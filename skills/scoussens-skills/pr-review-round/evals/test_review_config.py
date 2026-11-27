@@ -113,11 +113,12 @@ class ConfigTests(unittest.TestCase):
             git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "profile")
             self.assertEqual(self.run_config(root)["uncommitted"], [])
 
-    def test_template_and_alternate_profile(self):
+    def test_alternate_config_file(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             template = root / "profile.json"
-            shutil.copyfile(SKILL / "assets/review.template.json", template)
+            template.write_text(json.dumps({"schema_version": 1, "sections": {
+                "tracker": {"policy": []}, "review": {"execution": {"reviewers": "auto"}, "references": {}}}}))
             result = self.run_config(root, "--config", "profile.json")
             self.assertEqual(result["profile"], str(template))
             self.assertEqual(len(result["references"]), 5)

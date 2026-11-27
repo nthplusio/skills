@@ -24,7 +24,7 @@ merging anything on the strength of a claim nobody checked.
 
 ## Repository configuration
 
-Read [references/review-profile.md](references/review-profile.md), then run `python3 <this skill>/scripts/review_config.py --root <repository>` (add `--config <repository-relative-path>` when the caller supplies one). Read the resolved setup outputs, ticket/execution policies and applicable review references. `configuring-reviews` can create or tailor this profile; it is not required to run a review. Without a profile, use bundled defaults and existing repository guidance. A broken explicit profile or reference is a configuration gap, not permission to silently skip checks.
+Read [references/review-profile.md](references/review-profile.md), then run `python3 <this skill>/scripts/review_config.py --root <repository>` (add `--config <repository-relative-path>` when the caller supplies one). Read the resolved setup outputs, ticket/execution policies and applicable review references. `configuring-skills` can create or tailor these settings; it is not required to run a review. Without a profile, use bundled defaults and existing repository guidance. A broken explicit profile or reference is a configuration gap, not permission to silently skip checks.
 
 The starting checklists cover [conventions](references/defaults/conventions.md), [data](references/defaults/data-layer.md), [integrations](references/defaults/integration.md), [security](references/defaults/security.md) and [verification](references/defaults/verification.md). Repository profiles can extend, replace, disable or add categories. Choose checks from changed behavior and reference applicability, not only path-based risk hints. Record the selected rules and coverage; these heuristics do not override repository requirements, acceptance criteria or action gates.
 
@@ -63,7 +63,7 @@ first message:
    authority file by hand.
 
 The user can save their answers as the repository default through
-`configuring-reviews` (`round` in the profile); do not write the profile yourself.
+`configuring-skills` (`round` in the `review` section); do not write the config file yourself.
 
 | Kind | The round, in mode `auto` | Default |
 |---|---|---|

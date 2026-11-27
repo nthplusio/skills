@@ -1,11 +1,12 @@
 ---
 name: configuring-skills
 description: >-
-  Sets and checks the settings that skills in this pack read, in one committed
+  Sets and checks the settings that skills in this pack read, such as PR review
+  references, round defaults and ticket-policy pointers, in one committed
   repository file and one personal file that can target a repository. Use when
-  setting up skills for a repository, changing a skill's defaults, seeing where
-  a setting comes from, or adding a settings section to a new skill. Not for
-  running the skill being configured or for storing secrets.
+  setting up skills or code reviews for a repository, changing a skill's
+  defaults, seeing where a setting comes from, or adding a settings section to a
+  new skill. Not for running the skill being configured or for storing secrets.
 ---
 
 # Configure skills
@@ -39,7 +40,7 @@ Match an entry by `remote`, which the resolver compares as `host/owner/name` in 
 
 ## Steps
 
-1. **Find the declarations.** Each configurable skill ships `config/<section>.section.json`. Collect them from the installed skills the user wants to configure. A section in a file with no declaration at hand belongs to a skill this machine lacks; report it and leave it alone.
+1. **Find the declarations.** Each configurable skill ships `config/<section>.section.json`. Collect them from the installed skills the user wants to configure. When a declaration names a `guide`, read that file in the owning skill's folder and follow it for that section; it says what to discover and ask beyond the declared questions. For reviews, the `review` declaration ships in `pr-review-round`. A section in a file with no declaration at hand belongs to a skill this machine lacks; report it and leave it alone.
 2. **Show the current state.** Run `python3 <this skill>/scripts/skills_config.py check --declaration <file> [--declaration <file> ...] --root <repository>`, then `get <section> --declaration <file>` for each section in scope. Show each value with its `sources` layer, and name every key in `personal_overrides`.
 3. **Ask.** Ask only the declarations' `question`s that have no answer yet, or that the user wants to change. Lead with a recommended answer from what the repository already has, such as an existing tracker policy file. For each answer, ask which layer takes it: the repository file, which teammates share, a personal default, or a personal entry for this repository. Reuse answers given earlier in the conversation.
 4. **Write after a yes.** Show the diff of each file. Write only after the user confirms. Then run `check` again; a non-zero exit names the bad value in one line.
@@ -69,7 +70,7 @@ Ship `config/<section>.section.json` in the skill's folder:
 }
 ```
 
-A declaration may use only `type` (`object`, `array`, `string`, `boolean`, `integer`), `enum`, `default`, `properties`, `additionalProperties`, `items`, `file` and `question`. Name the section after the skill, or a shorter name no other skill uses. Add optional keys without a version bump; bump `version` for a breaking change and have the skill refuse the older shape with the command that fixes it.
+Add `"guide": "references/<file>.md"` beside `version` when a section needs interview guidance beyond its questions; the path is from the skill's folder and must exist. Inside `properties`, a declaration may use only `type` (`object`, `array`, `string`, `boolean`, `integer`), `enum`, `default`, `properties`, `additionalProperties`, `items`, `file` and `question`. Name the section after the skill, or a shorter name no other skill uses. Add optional keys without a version bump; bump `version` for a breaking change and have the skill refuse the older shape with the command that fixes it.
 
 A skill installs alone, so it carries identical copies of `scripts/skills_config.py` and, when it reads the tracker, `config/tracker.section.json`. This skill owns both. Change them here, copy them to every consumer, and run `python3 -B -m unittest discover -s <this skill>/evals`; it fails on any copy that differs.
 

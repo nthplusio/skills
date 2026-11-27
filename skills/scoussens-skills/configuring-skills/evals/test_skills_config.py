@@ -141,6 +141,22 @@ class Case(unittest.TestCase):
         self.declaration.write_text(json.dumps({**DECLARATION, "properties": {"x": {"type": "string", "required": True}}}))
         self.assertIn("uses keys outside", self.cli("get", "triage", "--declaration", self.declaration, ok=False))
 
+    def test_a_guide_must_be_a_file_in_the_declaring_skill(self):
+        # Catches: a guide path nobody checks, which the interview would then fail to read.
+        skill = Path(self.tmp.name) / "some-skill"
+        (skill / "config").mkdir(parents=True)
+        (skill / "references").mkdir()
+        (skill / "references/guide.md").write_text("Ask about X.")
+        declaration = skill / "config/triage.section.json"
+        for guide, ok in (("references/guide.md", True), ("references/missing.md", False), ("../repo/docs/placement.md", False)):
+            with self.subTest(guide=guide):
+                declaration.write_text(json.dumps({**DECLARATION, "guide": guide}))
+                if ok:
+                    self.assertEqual(skills_config.load_declaration(declaration)["guide"], guide)
+                else:
+                    with self.assertRaisesRegex(ValueError, "guide must name a file"):
+                        skills_config.load_declaration(declaration)
+
     def test_revision_and_files_follow_pointed_file_contents(self):
         self.write(repository={"placement": ["docs/placement.md"]})
         first = self.get()

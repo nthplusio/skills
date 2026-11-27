@@ -70,10 +70,16 @@ def load(path, label, personal=False):
 
 def load_declaration(path):
     declared = json.loads(Path(path).read_text())
-    if not isinstance(declared, dict) or declared.keys() - {"section", "version", "properties"} \
+    if not isinstance(declared, dict) or declared.keys() - {"section", "version", "guide", "properties"} \
             or not isinstance(declared.get("section"), str) or type(declared.get("version")) is not int \
             or not isinstance(declared.get("properties"), dict):
-        raise ValueError(f"declaration {path}: expected section, version and properties")
+        raise ValueError(f"declaration {path}: expected section, version, properties and an optional guide")
+    # The guide is the owning skill's interview guidance, a path from the skill folder that holds config/.
+    skill = Path(path).resolve().parents[1]
+    guide = declared.get("guide")
+    if guide is not None and (not isinstance(guide, str) or Path(guide).is_absolute()
+                              or not (skill / guide).resolve().is_relative_to(skill) or not (skill / guide).is_file()):
+        raise ValueError(f"declaration {path}: guide must name a file inside its skill folder: {guide}")
 
     def walk(schema, where):
         if not isinstance(schema, dict) or schema.keys() - SCHEMA_KEYS or schema.get("type", "object") not in TYPES:
