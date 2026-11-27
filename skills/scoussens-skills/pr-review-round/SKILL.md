@@ -52,7 +52,9 @@ first message:
    each with every allowed answer and its meaning, as `questions` prints them,
    and the recommended answer. Name the profile's settings so the user can
    change one in a word. When `review_config.py` lists `uncommitted` files, say
-   so: the round uses them, but other clones and CI do not.
+   so: the round uses them, but other clones and CI do not. When `questions`
+   prints a personal-override line, name those settings too: your personal
+   config changed what the repository committed, and teammates' rounds do not.
 3. After the answers, update `answers.json`, run `authority.py init --repo
    <owner/repo> --scope $RUN/scope.json --answers answers.json --root <repository>
    --out $RUN/authority.json`, and show the user the summary it prints. An

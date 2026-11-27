@@ -124,6 +124,10 @@ def resolve(root, config=None, personal=None):
         "references": references,
         "disabled": disabled,
         "personal_overrides": [f"{s['section']}.{key}" for s in (review, tracker) for key in s["personal_overrides"]],
+        # The layer each value came from, so a caller can say "from your personal config" rather than "the profile".
+        "sources": {"review": review["sources"], "tracker": tracker["sources"]},
+        "personal": next((layer["file"] for s in (review, tracker) for layer in s["layers"]
+                          if layer["layer"].startswith("personal")), None),
     }
     # Hash contents and logical paths, not installation-specific absolute paths.
     # Consumers use this revision to invalidate reused reviews after policy edits.

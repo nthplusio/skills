@@ -76,8 +76,21 @@ def watch_until(window, now):
 
 
 def profile_round(root):
+    """The configured round defaults, the repository config path, and where each setting came from."""
     resolved = resolve(root)
-    return resolved["round"], resolved["profile"]
+    layers, overrides = resolved["sources"]["review"], resolved["personal_overrides"]
+
+    def origin(key):
+        # `profile` is the repository's committed file. A personal value is `personal-override` when it
+        # replaced or cleared a committed one, which teammates running the same round do not get.
+        key = f"round.{key}"
+        if not layers.get(key, "default").startswith("personal"):
+            return "profile"
+        return "personal-override" if any(f"review.{key}" == o or f"review.{key}".startswith(o + ".")
+                                          for o in overrides) else "personal"
+    return resolved["round"], resolved["profile"], {
+        "origin": origin, "personal": resolved["personal"],
+        "personal_overrides": [o for o in overrides if o.startswith("review.round")]}
 
 
 def validate_answers(answers):
@@ -100,9 +113,12 @@ def validate_answers(answers):
         raise ValueError("answers.instruction: record the user's exact words")
 
 
-def build(repo, prs, answers, round_, profile=None, now=None):
-    """The authority record: each value from the answer, then the profile, then the default."""
+def build(repo, prs, answers, round_, profile=None, now=None, config=None):
+    """The authority record: each value from the answer, then the configured value, then the default.
+    `config` is profile_round's third value; without it a configured value is labelled `profile`."""
     validate_answers(answers)
+    config = config or {}
+    origin = config.get("origin", lambda key: "profile")
     sources = {"policies": {}, "mode": "answer" if "mode" in answers else "default"}
     run = {"mode": answers.get("mode", "once")}
     if run["mode"] == "watch":
@@ -110,13 +126,13 @@ def build(repo, prs, answers, round_, profile=None, now=None):
     if "level" in answers:
         level, sources["level"] = answers["level"], "answer"
     elif round_.get("level"):
-        level, sources["level"] = round_["level"], "profile"
+        level, sources["level"] = round_["level"], origin("level")
     else:
         level, sources["level"] = "assess", "default"
     if "approvals" in answers:
         approvals, sources["approvals"] = answers["approvals"], "answer"
     elif round_.get("level") and level != "assess":
-        approvals, sources["approvals"] = round_.get("approvals", False), "profile"
+        approvals, sources["approvals"] = round_.get("approvals", False), origin("approvals")
     else:
         approvals, sources["approvals"] = False, "default"
     if approvals and level == "assess":
@@ -130,7 +146,7 @@ def build(repo, prs, answers, round_, profile=None, now=None):
                                  + (" with approvals" if entry["with_approvals"] else "") + f"; the level is {level}"
                                  + (" with approvals" if approvals else " without approvals"))
         elif kind in round_.get("policies", {}):
-            mode, source = round_["policies"][kind], "profile"
+            mode, source = round_["policies"][kind], origin(f"policies.{kind}")
         else:
             mode, source = entry["default"], "default"
         # A profile or default `auto` the chosen level cannot use asks instead.
@@ -140,7 +156,8 @@ def build(repo, prs, answers, round_, profile=None, now=None):
     return {"version": 2, "repository": repo, "prs": prs, "level": level, "approvals": approvals,
             "policies": policies, **run, "sources": sources,
             "instruction": answers.get("instruction") or f"review profile {profile or '(none)'}: round defaults",
-            "profile": profile, "actions": actions, "possible_landing": possible_landing(actions, []), "grants": []}
+            "profile": profile, "personal": config.get("personal"),
+            "personal_overrides": config.get("personal_overrides", []), "actions": actions, "possible_landing": possible_landing(actions, []), "grants": []}
 
 
 def grant(record, pr, action, instruction, at=None):
@@ -161,12 +178,14 @@ def grant(record, pr, action, instruction, at=None):
     return updated
 
 
-SOURCE = {"answer": "your answer", "profile": "the review profile", "default": "the default"}
+SOURCE = {"answer": "your answer", "profile": "the review profile", "default": "the default",
+          "personal": "your personal config", "personal-override": "your personal config, over the repository's value"}
 MODE = {"auto": "yes, without asking", "ask": "ask me for each PR", "never": "never"}
 
 
 def describe(record):
-    origin = lambda source: SOURCE[source] + (f" ({record['profile']})" if source == "profile" and record["profile"] else "")
+    path = {"profile": record["profile"], "personal": record.get("personal"), "personal-override": record.get("personal")}
+    origin = lambda source: SOURCE[source] + (f" ({path[source]})" if path.get(source) else "")
     lines = [f"Repository {record['repository']}, PRs " + ", ".join(f"#{n}" for n in record["prs"]) + ".",
              f"Work level: {record['level']} (from {origin(record['sources']['level'])}).",
              f"Approvals: {'yes' if record['approvals'] else 'no'} (from {origin(record['sources']['approvals'])})."]
@@ -179,6 +198,9 @@ def describe(record):
     if mode != "once":
         lines.append("This choice lets the round subscribe to events on these PRs, or schedule its own wake-ups, "
                      "and it removes them when it stops. It authorizes no write on a PR.")
+    if record.get("personal_overrides"):
+        lines.append("Your personal config overrides the repository's committed settings for "
+                     + ", ".join(record["personal_overrides"]) + ". Others running this round get the repository's values.")
     lines.append("Writes allowed on every PR: " + (", ".join(record["actions"]) or "none") + ".")
     lines.append(f"Can a write make a PR merge: {'yes' if record['possible_landing'] else 'no'}.")
     lines += [f"Granted: {g['action']} on #{g['pr']} (\"{g['instruction']}\")." for g in record["grants"]]
@@ -234,16 +256,22 @@ def main():
     args = parser.parse_args()
     try:
         if args.command == "questions":
-            round_, profile = profile_round(args.root)
+            round_, profile, config = profile_round(args.root)
             questions = open_questions(round_, read(args.answers) if args.answers else {})
             for key, question, options, recommended in questions:
                 print(f"{key}: {question} Recommended: {recommended}.")
                 for value, meaning in options.items():
                     print(f"  - {value}: {meaning}")
-            settled = ([f"level {round_['level']}", f"approvals {'yes' if round_['approvals'] else 'no'}"]
-                       if round_["level"] else []) + [f"{kind} {mode}" for kind, mode in round_["policies"].items()]
-            if settled:
-                print(f"From the review profile {profile}: " + "; ".join(settled) + ". Name any to change it.")
+            settled = ([("level", f"level {round_['level']}"),
+                        ("approvals", f"approvals {'yes' if round_['approvals'] else 'no'}")] if round_["level"] else []) \
+                + [(f"policies.{kind}", f"{kind} {mode}") for kind, mode in round_["policies"].items()]
+            for mine, where in ((False, f"the review profile {profile}"), (True, f"your personal config {config['personal']}")):
+                group = [text for key, text in settled if config["origin"](key).startswith("personal") == mine]
+                if group:
+                    print(f"From {where}: " + "; ".join(group) + ". Name any to change it.")
+            if config["personal_overrides"]:
+                print(f"Your personal config ({config['personal']}) overrides the repository for "
+                      + ", ".join(config["personal_overrides"]) + ". Others running this round get the repository's values.")
             if not questions:
                 print("No open questions.")
         elif args.command == "init":
@@ -252,8 +280,8 @@ def main():
             prs = read(args.scope)
             if not isinstance(prs, list) or not prs or any(type(n) is not int or n <= 0 for n in prs):
                 raise ValueError(f"{args.scope}: expected the JSON list of PR numbers queue.py --save-scope writes")
-            round_, profile = profile_round(args.root)
-            record = build(args.repo, prs, read(args.answers), round_, profile)
+            round_, profile, config = profile_round(args.root)
+            record = build(args.repo, prs, read(args.answers), round_, profile, config=config)
             args.out.write_text(json.dumps(record, indent=2) + "\n")
             print("\n".join(describe(record)))
         elif args.command == "show":

@@ -1,5 +1,6 @@
 """authority.py's public CLI and ledger.check_authority; temporary repositories only, no forge calls."""
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -65,6 +66,31 @@ class AuthorityTests(unittest.TestCase):
         self.assertEqual(self.run_cli("show", self.tmp / "authority.json"), shown)
         self.assertIn("Work level: review (from your answer).", shown)
         self.assertIn("auto-merge-sweep: yes, without asking (from the default).", shown)
+
+    def test_personal_settings_are_labelled_and_an_override_of_the_repository_is_named(self):
+        # Catches: calling a personal value "the review profile", or hiding that a personal entry
+        # changed what this repository committed, which teammates running the round would not get.
+        self.profile({"level": "review", "approvals": True, "policies": {"dismiss-human-review": "never"}})
+        personal = self.tmp / "personal.json"
+        personal.write_text(json.dumps({"schema_version": 1,
+            "sections": {"review": {"round": {"policies": {"auto-merge-sweep": "ask"}}}},
+            "repositories": [{"match": {"path": str(self.root)}, "sections": {"review": {"round": {"approvals": False}}}}]}))
+        os.environ["NTHPLUSIO_SKILLS_CONFIG"] = str(personal)
+        self.addCleanup(os.environ.pop, "NTHPLUSIO_SKILLS_CONFIG")
+        record, shown = self.init({})
+        self.assertEqual((record["level"], record["approvals"]), ("review", False))
+        self.assertEqual((record["sources"]["level"], record["sources"]["approvals"]), ("profile", "personal-override"))
+        self.assertEqual(record["sources"]["policies"]["auto-merge-sweep"], "personal")
+        self.assertEqual(record["sources"]["policies"]["dismiss-human-review"], "profile")
+        self.assertEqual(record["personal_overrides"], ["review.round.approvals"])
+        self.assertEqual(record["personal"], str(personal))
+        self.assertIn(f"Approvals: no (from your personal config, over the repository's value ({personal})).", shown)
+        self.assertIn("overrides the repository's committed settings for review.round.approvals", shown)
+        asked = self.run_cli("questions", "--root", self.root)
+        self.assertIn("overrides the repository for review.round.approvals", asked)
+        self.assertIn(f"From the review profile {self.root / '.nthplusio-skills/config.json'}: level review; "
+                      "dismiss-human-review never.", asked)
+        self.assertIn(f"From your personal config {personal}: approvals no; auto-merge-sweep ask.", asked)
 
     def test_profile_fills_unanswered_settings_and_the_instruction_names_it(self):
         self.profile({"level": "moderate", "approvals": True, "policies": {"dismiss-human-review": "never"}})
