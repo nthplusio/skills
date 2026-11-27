@@ -9,7 +9,7 @@ description: >-
 
 # Configure reviews
 
-Keep repository choices in `<repository>/.nthplusio-skills/review.json`, not in a global review skill. Each repository gets its own profile. A caller can supply another profile path explicitly. Read [the profile contract](references/review-profile.md) before editing one.
+Keep repository choices in the `review` and `tracker` sections of `<repository>/.nthplusio-skills/config.json`, the skills config that `configuring-skills` owns, not in a global review skill. If the repository still has `.nthplusio-skills/review.json`, run `python3 <this skill>/scripts/review_config.py migrate --root <repository>` first. Each repository gets its own profile. A caller can supply another profile path explicitly. Read [the profile contract](references/review-profile.md) before editing one.
 
 Read [report writing](references/report-writing.md) before authoring the discovery summary or draft. It defaults to `speak-clearly` first, then `writing-in-voice`, using enabled helpers when available.
 

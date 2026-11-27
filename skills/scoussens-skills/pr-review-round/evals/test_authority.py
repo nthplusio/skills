@@ -22,9 +22,9 @@ class AuthorityTests(unittest.TestCase):
         (self.tmp / "scope.json").write_text("[3614, 3620]\n")
 
     def profile(self, round_):
-        path = self.root / ".nthplusio-skills" / "review.json"
+        path = self.root / ".nthplusio-skills" / "config.json"
         path.parent.mkdir(exist_ok=True)
-        path.write_text(json.dumps({"schema_version": 1, "round": round_}))
+        path.write_text(json.dumps({"schema_version": 1, "sections": {"review": {"round": round_}}}))
 
     def run_cli(self, *args, ok=True):
         result = subprocess.run([sys.executable, "-B", str(SCRIPT), *map(str, args)], text=True, capture_output=True)
@@ -74,7 +74,7 @@ class AuthorityTests(unittest.TestCase):
         self.assertEqual(record["sources"]["level"], "profile")
         self.assertEqual(record["sources"]["policies"]["dismiss-human-review"], "profile")
         self.assertEqual(record["sources"]["policies"]["auto-merge-sweep"], "default")
-        self.assertIn(".nthplusio-skills/review.json", record["instruction"])
+        self.assertIn(".nthplusio-skills/config.json", record["instruction"])
         self.assertIn("dismiss-human-review: never (from the review profile", shown)
         record, _ = self.init({"policies": {"auto-merge-sweep": "ask"}, "instruction": "ask before sweeping"})
         self.assertEqual((record["level"], record["policies"]["auto-merge-sweep"], record["sources"]["policies"]["auto-merge-sweep"]),

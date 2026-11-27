@@ -1,8 +1,12 @@
 {
   "schema_version": 1,
-  "guidance": [],
-  "tracker": {"policy": []},
-  "execution": {"reviewers": "auto", "policy": []},
-  "round": {"policies": {}},
-  "references": {}
+  "sections": {
+    "tracker": {"policy": []},
+    "review": {
+      "guidance": [],
+      "execution": {"reviewers": "auto", "policy": []},
+      "round": {"policies": {}},
+      "references": {}
+    }
+  }
 }

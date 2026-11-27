@@ -1,12 +1,24 @@
 #!/usr/bin/env python3
-"""Resolve repository review policy and bundled references without executing it."""
+"""Resolve repository review policy and bundled references without executing it.
+
+  review_config.py [--root DIR] [--config PATH] [--personal FILE]   print the resolved review policy
+  review_config.py migrate [--root DIR]                             move .nthplusio-skills/review.json into config.json
+
+Settings come from the `review` and `tracker` sections that skills_config.py resolves from the
+repository and personal config files. This script adds the review rules: decision kinds, the
+level and approvals pairing, and how repository references combine with the bundled checklists.
+"""
 import argparse
 import hashlib
 import json
 from pathlib import Path
-import subprocess
+
+from skills_config import REPOSITORY_FILE, resolve as resolve_section, uncommitted as git_uncommitted
 
 
+SKILL = Path(__file__).resolve().parents[1]
+LEGACY = ".nthplusio-skills/review.json"
+DECLARATIONS = {name: SKILL / "config" / f"{name}.section.json" for name in ("review", "tracker")}
 DEFAULTS = ("conventions", "data-layer", "integration", "security", "verification")
 LEVELS = ("assess", "review", "moderate", "major")
 # Write decisions a review round settles once, at its start, instead of in a chat message per PR.
@@ -57,70 +69,39 @@ def supports(kind, level, approvals):
     return level in LEVELS[1:] and (approvals is True or not KINDS[kind]["with_approvals"])
 
 
-def fields(value, allowed, location):
-    if not isinstance(value, dict) or value.keys() - set(allowed):
-        raise ValueError(f"{location}: expected an object with only {', '.join(allowed)}")
+def absolute(root, names):
+    """The resolver already checked these exist inside the repository."""
+    return list(dict.fromkeys(str((root / name).resolve()) for name in names))
 
 
-def files(root, value, location):
-    if not isinstance(value, list) or any(not isinstance(p, str) or not p for p in value):
-        raise ValueError(f"{location}: expected a list of repository-relative file paths")
-    resolved = []
-    for name in value:
-        path = (root / name).resolve()
-        if Path(name).is_absolute() or not path.is_relative_to(root) or not path.is_file():
-            raise ValueError(f"{location}: missing or outside-repository file: {name}")
-        resolved.append(str(path))
-    return list(dict.fromkeys(resolved))
-
-
-def resolve(root, config=None):
+def resolve(root, config=None, personal=None):
     root = Path(root).resolve()
-    name = config if config is not None else ".nthplusio-skills/review.json"
-    profile = root / name
     if not root.is_dir():
         raise ValueError(f"repository root does not exist: {root}")
-    data = {}
-    if profile.exists() or profile.is_symlink() or config is not None:
-        profile = Path(files(root, [name], "profile")[0])
-        data = json.loads(profile.read_text())
-        fields(data, ("schema_version", "guidance", "tracker", "execution", "references", "round"), "profile")
-        if type(data.get("schema_version")) is not int or data["schema_version"] != 1:
-            raise ValueError("profile: schema_version must be 1")
-    tracker = data.get("tracker", {})
-    fields(tracker, ("policy",), "tracker")
-    execution = data.get("execution", {})
-    fields(execution, ("reviewers", "policy"), "execution")
-    reviewers = execution.get("reviewers", "auto")
-    if reviewers not in ("auto", "serial", "parallel"):
-        raise ValueError("execution.reviewers: expected auto, serial or parallel")
-    # The repository's default work level for a review round; a request that names a level overrides it.
-    round_ = data.get("round", {})
-    fields(round_, ("level", "approvals", "policies"), "round")
+    if config is None and (root / LEGACY).exists():
+        raise ValueError(f"{LEGACY} is the old review profile; run `python3 {Path(__file__).resolve()} migrate "
+                         f"--root {root}` to move it into {REPOSITORY_FILE}")
+    review = resolve_section(root, "review", DECLARATIONS["review"], personal, config)
+    tracker = resolve_section(root, "tracker", DECLARATIONS["tracker"], personal, config)
+    values = review["values"]
+    execution, round_ = values.get("execution", {}), values.get("round", {})
     level, approvals, policies = round_.get("level"), round_.get("approvals", False), round_.get("policies", {})
-    if level is not None and level not in LEVELS:
-        raise ValueError("round.level: expected " + ", ".join(LEVELS))
-    if type(approvals) is not bool or (approvals and level in (None, "assess")):
-        raise ValueError("round.approvals: expected true or false, and true only with review, moderate or major")
-    fields(policies, KINDS, "round.policies")
+    if approvals and level in (None, "assess"):
+        raise ValueError("round.approvals: true only with review, moderate or major")
     for kind, mode in policies.items():
-        if mode not in MODES:
-            raise ValueError(f"round.policies.{kind}: expected " + ", ".join(MODES))
+        if kind not in KINDS:
+            raise ValueError(f"round.policies.{kind}: unknown kind; expected " + ", ".join(KINDS))
         if mode == "auto" and level is not None and not supports(kind, level, approvals):
             raise ValueError(f"round.policies.{kind}: auto needs level review or above"
                              + (" with approvals" if KINDS[kind]["with_approvals"] else ""))
-    overrides = data.get("references", {})
-    if not isinstance(overrides, dict) or any(not name.strip() for name in overrides):
-        raise ValueError("references: expected an object keyed by category name")
-    references = {}
-    disabled = []
+    overrides = values.get("references", {})
+    if any(not name.strip() for name in overrides):
+        raise ValueError("references: category names must not be blank")
+    references, disabled = {}, []
     for name in dict.fromkeys((*DEFAULTS, *overrides)):
         override = overrides.get(name, {})
-        fields(override, ("mode", "files"), f"references.{name}")
         mode = override.get("mode", "extend")
-        if mode not in ("extend", "replace", "disable"):
-            raise ValueError(f"references.{name}: expected extend, replace or disable")
-        selected = files(root, override.get("files", []), f"references.{name}.files")
+        selected = absolute(root, override.get("files", []))
         if mode == "disable":
             if selected:
                 raise ValueError(f"references.{name}: disable accepts no files")
@@ -129,26 +110,27 @@ def resolve(root, config=None):
         if (mode == "replace" or name not in DEFAULTS) and not selected:
             raise ValueError(f"references.{name}: supply at least one file")
         if mode == "extend" and name in DEFAULTS:
-            default = Path(__file__).resolve().parents[1] / "references" / "defaults" / f"{name}.md"
+            default = SKILL / "references" / "defaults" / f"{name}.md"
             if not default.is_file():
                 raise ValueError(f"bundled reference missing: {default}; repair this skill installation")
             selected.insert(0, str(default))
         references[name] = selected
     result = {
-        "profile": str(profile) if data else None,
-        "guidance": files(root, data.get("guidance", []), "guidance"),
-        "tracker": {"policy": files(root, tracker.get("policy", []), "tracker.policy")},
-        "execution": {"reviewers": reviewers, "policy": files(root, execution.get("policy", []), "execution.policy")},
+        "profile": review["config"],
+        "guidance": absolute(root, values.get("guidance", [])),
+        "tracker": {"policy": absolute(root, tracker["values"].get("policy", []))},
+        "execution": {"reviewers": execution.get("reviewers", "auto"), "policy": absolute(root, execution.get("policy", []))},
         "round": {"level": level, "approvals": approvals, "policies": policies},
         "references": references,
         "disabled": disabled,
+        "personal_overrides": [f"{s['section']}.{key}" for s in (review, tracker) for key in s["personal_overrides"]],
     }
     # Hash contents and logical paths, not installation-specific absolute paths.
     # Consumers use this revision to invalidate reused reviews after policy edits.
-    inputs = {"profile": data}
+    inputs = {"profile": {"review": values, "tracker": tracker["values"]}}
     paths = [*result["guidance"], *result["tracker"]["policy"], *result["execution"]["policy"],
              *(path for selected in references.values() for path in selected)]
-    defaults = Path(__file__).resolve().parents[1] / "references" / "defaults"
+    defaults = SKILL / "references" / "defaults"
     for value in paths:
         path = Path(value)
         key = f"builtin/{path.name}" if path.is_relative_to(defaults) else f"repository/{path.relative_to(root)}"
@@ -158,36 +140,58 @@ def resolve(root, config=None):
 
 
 def uncommitted(root, result):
-    """The profile and referenced repository files that Git has no committed copy of: untracked, ignored,
-    added or changed. Other clones and CI review without them. None when Git cannot tell."""
+    """The config file and referenced repository files that Git has no committed copy of: untracked,
+    ignored, added or changed. Other clones and CI review without them. None when Git cannot tell."""
     root = Path(root).resolve()
     paths = [result["profile"] or "", *result["guidance"], *result["tracker"]["policy"],
              *result["execution"]["policy"], *(p for selected in result["references"].values() for p in selected)]
-    bundled = Path(__file__).resolve().parents[1]
-    names = list(dict.fromkeys(str(Path(p).relative_to(root)) for p in paths
-                               if p and Path(p).is_relative_to(root) and not Path(p).is_relative_to(bundled)))
-    if not names:
-        return []
+    return git_uncommitted(root, [p for p in paths if p and not Path(p).is_relative_to(SKILL)])
 
-    def git(*args):
-        done = subprocess.run(["git", "-C", str(root), *args], capture_output=True, text=True)
-        return done.stdout if done.returncode == 0 else None
-    top = git("rev-parse", "--show-toplevel")
-    status = top and git("status", "--porcelain=v1", "-z", "--untracked-files=all", "--ignored=matching", "--", *names)
-    if status is None or top is None:
-        return None
-    entries = [e[3:] for e in status.split("\0") if len(e) > 3 and e[2] == " "]
-    found = {str((Path(top.strip()) / e).resolve().relative_to(root)) for e in entries}
-    return sorted(n for n in names if n in found)
+
+def migrate(root):
+    """Move the old review profile into the review and tracker sections. Safe to rerun."""
+    root = Path(root).resolve()
+    legacy, target = root / LEGACY, root / REPOSITORY_FILE
+    if not legacy.exists():
+        resolve(root)
+        return f"nothing to migrate: {LEGACY} does not exist"
+    old = json.loads(legacy.read_text())
+    if not isinstance(old, dict) or old.get("schema_version") != 1:
+        raise ValueError(f"{LEGACY}: expected schema_version 1")
+    previous = target.read_text() if target.exists() else None
+    config = json.loads(previous) if previous else {"schema_version": 1}
+    sections = config.setdefault("sections", {})
+    review = {k: v for k, v in old.items() if k not in ("schema_version", "tracker")}
+    for name, value in (("review", review), ("tracker", old.get("tracker"))):
+        if value and name in sections:
+            raise ValueError(f"{REPOSITORY_FILE} already has a {name} section; merge {LEGACY} by hand, then delete it")
+        if value:
+            sections[name] = value
+    target.parent.mkdir(exist_ok=True)
+    target.write_text(json.dumps(config, indent=2) + "\n")
+    legacy_text = legacy.read_text()
+    legacy.unlink()
+    try:
+        resolve(root)
+    except (ValueError, OSError):
+        legacy.write_text(legacy_text)
+        target.write_text(previous) if previous is not None else target.unlink()
+        raise
+    return f"moved {LEGACY} into the review and tracker sections of {REPOSITORY_FILE}"
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("command", nargs="?", choices=["resolve", "migrate"], default="resolve")
     parser.add_argument("--root", type=Path, default=Path.cwd())
-    parser.add_argument("--config", help="Repository-relative alternate profile path")
+    parser.add_argument("--config", help="Repository-relative alternate config file")
+    parser.add_argument("--personal", help="Personal config file; default as skills_config.py")
     args = parser.parse_args()
     try:
-        result = resolve(args.root, args.config)
+        if args.command == "migrate":
+            print(migrate(args.root))
+            return
+        result = resolve(args.root, args.config, args.personal)
     except (ValueError, OSError) as error:
         parser.exit(2, f"Review configuration error: {error}\n")
     result["uncommitted"] = uncommitted(args.root, result)

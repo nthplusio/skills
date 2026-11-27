@@ -14,7 +14,8 @@ SKILL = Path(__file__).resolve().parents[1]
 class ConfigTests(unittest.TestCase):
     def run_config(self, root, *args, skill=SKILL, ok=True):
         result = subprocess.run([sys.executable, "-B", str(skill / "scripts/review_config.py"),
-                                 "--root", str(root), *args], text=True, capture_output=True)
+                                 "--root", str(root), "--personal", str(root / "no-personal.json"), *args],
+                                text=True, capture_output=True)
         self.assertEqual(result.returncode, 0 if ok else 2, result.stderr)
         if not ok:
             self.assertIn("Review configuration error:", result.stderr)
@@ -22,10 +23,11 @@ class ConfigTests(unittest.TestCase):
             return result.stderr
         return json.loads(result.stdout)
 
-    def profile(self, root, **changes):
-        path = root / ".nthplusio-skills/review.json"
+    def profile(self, root, schema_version=1, tracker=None, **review):
+        path = root / ".nthplusio-skills/config.json"
         path.parent.mkdir(exist_ok=True)
-        path.write_text(json.dumps({"schema_version": 1, **changes}))
+        sections = {"review": review, **({"tracker": tracker} if tracker is not None else {})}
+        path.write_text(json.dumps({"schema_version": schema_version, "sections": sections}))
         return path
 
     def test_unconfigured_and_independently_installed_skills_ship_defaults(self):
@@ -106,7 +108,7 @@ class ConfigTests(unittest.TestCase):
             git("add", "clean.md", "edited.md")
             git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "rules")
             (root / "edited.md").write_text("Changed locally")
-            self.assertEqual(self.run_config(root)["uncommitted"], [".nthplusio-skills/review.json", "edited.md"])
+            self.assertEqual(self.run_config(root)["uncommitted"], [".nthplusio-skills/config.json", "edited.md"])
             git("add", "-A")
             git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "profile")
             self.assertEqual(self.run_config(root)["uncommitted"], [])
@@ -150,6 +152,35 @@ class ConfigTests(unittest.TestCase):
                 with self.subTest(case=case):
                     self.profile(root, **case)
                     self.run_config(root, ok=False)
+
+    def test_old_profile_stops_until_migrated_and_migration_keeps_every_setting(self):
+        # Catches: reading review.json and config.json side by side, or a migration that drops the tracker.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "tickets.md").write_text("Local tickets")
+            old = {"schema_version": 1, "tracker": {"policy": ["tickets.md"]}, "round": {"level": "review", "approvals": True}}
+            (root / ".nthplusio-skills").mkdir()
+            (root / ".nthplusio-skills/review.json").write_text(json.dumps(old))
+            self.assertIn("migrate", self.run_config(root, ok=False))
+            run = lambda: subprocess.run([sys.executable, "-B", str(SKILL / "scripts/review_config.py"), "migrate",
+                                          "--root", str(root)], text=True, capture_output=True, check=True).stdout
+            self.assertIn("moved", run())
+            self.assertIn("nothing to migrate", run())
+            self.assertFalse((root / ".nthplusio-skills/review.json").exists())
+            result = self.run_config(root)
+            self.assertEqual(result["tracker"]["policy"], [str(root / "tickets.md")])
+            self.assertEqual(result["round"], {"level": "review", "approvals": True, "policies": {}})
+
+    def test_a_personal_entry_for_the_repository_overrides_it_and_is_named(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self.profile(root, round={"level": "review", "approvals": True})
+            personal = root / "no-personal.json"
+            personal.write_text(json.dumps({"schema_version": 1, "repositories": [
+                {"match": {"path": str(root)}, "sections": {"review": {"round": {"approvals": False}}}}]}))
+            result = self.run_config(root)
+            self.assertEqual((result["round"]["level"], result["round"]["approvals"]), ("review", False))
+            self.assertEqual(result["personal_overrides"], ["review.round.approvals"])
 
     def test_references_cannot_escape_repository_by_path_or_symlink(self):
         with tempfile.TemporaryDirectory() as tmp:
