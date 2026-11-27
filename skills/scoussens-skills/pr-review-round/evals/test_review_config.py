@@ -1,5 +1,8 @@
 """Public CLI contract; temporary repositories only, no tracker or model calls."""
+import os
+os.environ["NTHPLUSIO_SKILLS_CONFIG"] = os.devnull  # read no personal config; a test that needs one patches this
 import json
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -171,6 +174,50 @@ class ConfigTests(unittest.TestCase):
             result = self.run_config(root)
             self.assertEqual(result["tracker"]["policy"], [str(root / "tickets.md")])
             self.assertEqual(result["round"], {"level": "review", "approvals": True, "policies": {}})
+
+    def migrate(self, root, *args, env=None, ok=True):
+        result = subprocess.run([sys.executable, "-B", str(SKILL / "scripts/review_config.py"), "migrate",
+                                 "--root", str(root), *args], text=True, capture_output=True,
+                                env={**os.environ, **(env or {})})
+        self.assertEqual(result.returncode, 0 if ok else 2, result.stderr)
+        self.assertNotIn("Traceback", result.stderr)
+        return result.stdout if ok else result.stderr
+
+    def test_migration_ignores_the_personal_file(self):
+        # Catches: a broken or stricter personal file crashing a valid migration after review.json is gone.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / ".nthplusio-skills").mkdir()
+            (root / ".nthplusio-skills/review.json").write_text(json.dumps({"schema_version": 1, "round": {"level": "review"}}))
+            for personal in ({"schema_version": 1, "repositories": ["x"]},
+                             {"schema_version": 1, "sections": {"review": {"round": {"policies": {"invented": "auto"}}}}}):
+                with self.subTest(personal=personal):
+                    (root / "personal.json").write_text(json.dumps(personal))
+                    self.assertIn("moved", self.migrate(root, env={"NTHPLUSIO_SKILLS_CONFIG": str(root / "personal.json")}))
+                    self.assertFalse((root / ".nthplusio-skills/review.json").exists())
+                    (root / ".nthplusio-skills/config.json").unlink()
+                    (root / ".nthplusio-skills/review.json").write_text(json.dumps({"schema_version": 1, "round": {"level": "review"}}))
+
+    def test_a_review_json_beside_a_migrated_config_is_removed_when_equal_and_named_when_not(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self.profile(root, round={"level": "review"})
+            legacy = root / ".nthplusio-skills/review.json"
+            legacy.write_text(json.dumps({"schema_version": 1, "round": {"level": "review"}}))
+            self.assertIn("moved", self.migrate(root))
+            self.assertFalse(legacy.exists())
+            legacy.write_text(json.dumps({"schema_version": 1, "round": {"level": "major"}}))
+            self.assertIn("different review", self.migrate(root, ok=False))
+            self.assertTrue(legacy.exists())
+
+    def test_migrate_converts_an_alternate_profile_in_place(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "alt.json").write_text(json.dumps({"schema_version": 1, "round": {"level": "moderate"}}))
+            self.run_config(root, "--config", "alt.json", ok=False)
+            self.migrate(root, "--config", "alt.json")
+            self.assertEqual(self.run_config(root, "--config", "alt.json")["round"]["level"], "moderate")
+            self.assertIn("already", self.migrate(root, "--config", "alt.json"))
 
     def test_a_personal_entry_for_the_repository_overrides_it_and_is_named(self):
         with tempfile.TemporaryDirectory() as tmp:

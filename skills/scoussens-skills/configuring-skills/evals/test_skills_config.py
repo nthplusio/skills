@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 SKILL = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(SKILL / "scripts"))
@@ -152,10 +153,10 @@ class Case(unittest.TestCase):
             with self.subTest(guide=guide):
                 declaration.write_text(json.dumps({**DECLARATION, "guide": guide}))
                 if ok:
-                    self.assertEqual(skills_config.load_declaration(declaration)["guide"], guide)
+                    self.assertEqual(skills_config.load_declaration(declaration, check_guide=True)["guide"], guide)
                 else:
                     with self.assertRaisesRegex(ValueError, "guide must name a file"):
-                        skills_config.load_declaration(declaration)
+                        skills_config.load_declaration(declaration, check_guide=True)
 
     def test_revision_and_files_follow_pointed_file_contents(self):
         self.write(repository={"placement": ["docs/placement.md"]})
@@ -196,9 +197,48 @@ class Case(unittest.TestCase):
 
     def test_environment_variable_names_the_personal_file(self):
         self.write(personal={"sections": {"triage": {"duplicates": "native"}}})
-        os.environ["NTHPLUSIO_SKILLS_CONFIG"] = str(self.personal)
-        self.addCleanup(os.environ.pop, "NTHPLUSIO_SKILLS_CONFIG")
-        self.assertEqual(skills_config.resolve(self.repo, "triage", self.declaration)["values"]["duplicates"], "native")
+        with mock.patch.dict(os.environ, {"NTHPLUSIO_SKILLS_CONFIG": str(self.personal)}):
+            self.assertEqual(skills_config.resolve(self.repo, "triage", self.declaration)["values"]["duplicates"], "native")
+
+    def test_an_empty_object_keeps_the_lower_values(self):
+        # Catches: {} replacing a whole object, which wiped a repository's round settings.
+        self.write(repository={"intake": {"defect": "INT-1", "suggestion": "INT-2"}}, personal=self.targeted({"intake": {}}))
+        got = self.get()
+        self.assertEqual(got["values"]["intake"], {"defect": "INT-1", "suggestion": "INT-2"})
+        self.assertEqual(got["sources"]["intake.defect"], "repository")
+        self.assertEqual(got["personal_overrides"], [])
+
+    def test_a_targeted_value_equal_to_the_repository_value_is_not_an_override(self):
+        self.write(repository={"duplicates": "native"}, personal=self.targeted({"duplicates": "native"}))
+        self.assertEqual(self.get()["personal_overrides"], [])
+
+    def test_a_malformed_personal_file_is_an_error_not_a_traceback_or_a_silent_skip(self):
+        for personal, text in (({"repositories": ["x"]}, "expected an object with only match and sections"),
+                               ({"repositories": [{"match": {"remote": 42}, "sections": {}}]}, "match values must be strings"),
+                               ({"repositories": [{"match": {"remote": TARGET}, "section": {}}]}, "expected an object with only match and sections")):
+            with self.subTest(personal=personal):
+                self.write(personal=personal)
+                self.assertIn(text, self.cli("get", "triage", "--declaration", self.declaration, ok=False))
+
+    def test_a_key_with_a_dot_is_rejected(self):
+        # Catches: override paths such as environments."a.b" that cannot be told apart from nesting.
+        self.write(repository={"environments": {"staging.eu": {"build_lookup": "x"}}})
+        self.assertIn("must not contain a dot", self.cli("get", "triage", "--declaration", self.declaration, ok=False))
+
+    def test_a_repository_config_symlinked_outside_the_repository_is_refused(self):
+        outside = Path(self.tmp.name) / "outside.json"
+        outside.write_text(json.dumps({"schema_version": 1, "sections": {"triage": {"duplicates": "native"}}}))
+        (self.repo / skills_config.REPOSITORY_FILE).symlink_to(outside)
+        self.assertIn("outside-repository config", self.cli("get", "triage", "--declaration", self.declaration, ok=False))
+
+    def test_a_missing_guide_fails_check_but_not_get(self):
+        # A broken guide is an installation fault for setup; it must not stop a skill reading its settings.
+        skill = Path(self.tmp.name) / "some-skill"
+        (skill / "config").mkdir(parents=True)
+        declaration = skill / "config/triage.section.json"
+        declaration.write_text(json.dumps({**DECLARATION, "guide": "references/missing.md"}))
+        self.assertEqual(self.cli("get", "triage", "--declaration", declaration)["values"]["duplicates"], "comment")
+        self.assertIn("guide must name a file", self.cli("check", "--declaration", declaration, ok=False))
 
 
 class SharedCopies(unittest.TestCase):
@@ -217,7 +257,7 @@ class SharedCopies(unittest.TestCase):
     def test_every_shipped_declaration_is_valid(self):
         for path in sorted(SKILL.parent.glob("*/config/*.section.json")):
             with self.subTest(path=str(path.relative_to(SKILL.parent))):
-                declared = skills_config.load_declaration(path)
+                declared = skills_config.load_declaration(path, check_guide=True)
                 self.assertEqual(path.name, f"{declared['section']}.section.json")
 
 

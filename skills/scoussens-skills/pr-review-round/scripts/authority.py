@@ -83,14 +83,14 @@ def profile_round(root):
     def origin(key):
         # `profile` is the repository's committed file. A personal value is `personal-override` when it
         # replaced or cleared a committed one, which teammates running the same round do not get.
+        # Overrides come first: a cleared value's layer is `default`, but the personal config chose it.
         key = f"round.{key}"
-        if not layers.get(key, "default").startswith("personal"):
-            return "profile"
-        return "personal-override" if any(f"review.{key}" == o or f"review.{key}".startswith(o + ".")
-                                          for o in overrides) else "personal"
+        if any(f"review.{key}" == o or f"review.{key}".startswith(o + ".") for o in overrides):
+            return "personal-override"
+        return "personal" if layers.get(key, "default").startswith("personal") else "profile"
     return resolved["round"], resolved["profile"], {
-        "origin": origin, "personal": resolved["personal"],
-        "personal_overrides": [o for o in overrides if o.startswith("review.round")]}
+        "origin": origin, "personal": resolved["personal"], "personal_overrides": overrides,
+        "personal_settings": resolved["personal_settings"]}
 
 
 def validate_answers(answers):
@@ -157,7 +157,8 @@ def build(repo, prs, answers, round_, profile=None, now=None, config=None):
             "policies": policies, **run, "sources": sources,
             "instruction": answers.get("instruction") or f"review profile {profile or '(none)'}: round defaults",
             "profile": profile, "personal": config.get("personal"),
-            "personal_overrides": config.get("personal_overrides", []), "actions": actions, "possible_landing": possible_landing(actions, []), "grants": []}
+            "personal_overrides": config.get("personal_overrides", []),
+            "personal_settings": config.get("personal_settings", []), "actions": actions, "possible_landing": possible_landing(actions, []), "grants": []}
 
 
 def grant(record, pr, action, instruction, at=None):
@@ -201,6 +202,9 @@ def describe(record):
     if record.get("personal_overrides"):
         lines.append("Your personal config overrides the repository's committed settings for "
                      + ", ".join(record["personal_overrides"]) + ". Others running this round get the repository's values.")
+    others = [key for key in record.get("personal_settings", []) if key not in record.get("personal_overrides", [])]
+    if others:
+        lines.append("Your personal config also sets " + ", ".join(others) + ", which the repository leaves unset.")
     lines.append("Writes allowed on every PR: " + (", ".join(record["actions"]) or "none") + ".")
     lines.append(f"Can a write make a PR merge: {'yes' if record['possible_landing'] else 'no'}.")
     lines += [f"Granted: {g['action']} on #{g['pr']} (\"{g['instruction']}\")." for g in record["grants"]]

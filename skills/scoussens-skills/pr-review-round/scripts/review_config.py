@@ -2,7 +2,7 @@
 """Resolve repository review policy and bundled references without executing it.
 
   review_config.py [--root DIR] [--config PATH] [--personal FILE]   print the resolved review policy
-  review_config.py migrate [--root DIR]                             move .nthplusio-skills/review.json into config.json
+  review_config.py migrate [--root DIR] [--config PATH]             move review.json (or an old-shape PATH) into the config shape
 
 Settings come from the `review` and `tracker` sections that skills_config.py resolves from the
 repository and personal config files. This script adds the review rules: decision kinds, the
@@ -11,6 +11,7 @@ level and approvals pairing, and how repository references combine with the bund
 import argparse
 import hashlib
 import json
+import os
 from pathlib import Path
 
 from skills_config import REPOSITORY_FILE, resolve as resolve_section, uncommitted as git_uncommitted
@@ -124,6 +125,9 @@ def resolve(root, config=None, personal=None):
         "references": references,
         "disabled": disabled,
         "personal_overrides": [f"{s['section']}.{key}" for s in (review, tracker) for key in s["personal_overrides"]],
+        # Every key a personal layer set, overriding the repository or not, so a report can name them all.
+        "personal_settings": [f"{s['section']}.{key}" for s in (review, tracker)
+                              for key, layer in s["sources"].items() if layer.startswith("personal")],
         # The layer each value came from, so a caller can say "from your personal config" rather than "the profile".
         "sources": {"review": review["sources"], "tracker": tracker["sources"]},
         "personal": next((layer["file"] for s in (review, tracker) for layer in s["layers"]
@@ -152,36 +156,43 @@ def uncommitted(root, result):
     return git_uncommitted(root, [p for p in paths if p and not Path(p).is_relative_to(SKILL)])
 
 
-def migrate(root):
-    """Move the old review profile into the review and tracker sections. Safe to rerun."""
+def migrate(root, config=None):
+    """Move an old review profile into the config shape. Safe to rerun.
+
+    Without --config it moves .nthplusio-skills/review.json into config.json. With it, the old-shape file at that
+    path is rewritten in place. It validates without the personal file, whose problems are not the repository's."""
     root = Path(root).resolve()
-    legacy, target = root / LEGACY, root / REPOSITORY_FILE
-    if not legacy.exists():
-        resolve(root)
-        return f"nothing to migrate: {LEGACY} does not exist"
-    old = json.loads(legacy.read_text())
+    legacy, target = root / (config or LEGACY), root / (config or REPOSITORY_FILE)
+    name = config or LEGACY
+    old = json.loads(legacy.read_text()) if legacy.exists() else None
+    if old is None or (config is not None and isinstance(old, dict) and "sections" in old):
+        resolve(root, config, personal=os.devnull)
+        return f"nothing to migrate: {name} is already in the config shape" if old else f"nothing to migrate: {name} does not exist"
     if not isinstance(old, dict) or old.get("schema_version") != 1:
-        raise ValueError(f"{LEGACY}: expected schema_version 1")
-    previous = target.read_text() if target.exists() else None
-    config = json.loads(previous) if previous else {"schema_version": 1}
-    sections = config.setdefault("sections", {})
-    review = {k: v for k, v in old.items() if k not in ("schema_version", "tracker")}
-    for name, value in (("review", review), ("tracker", old.get("tracker"))):
-        if value and name in sections:
-            raise ValueError(f"{REPOSITORY_FILE} already has a {name} section; merge {LEGACY} by hand, then delete it")
-        if value:
-            sections[name] = value
-    target.parent.mkdir(exist_ok=True)
-    target.write_text(json.dumps(config, indent=2) + "\n")
+        raise ValueError(f"{name}: expected schema_version 1")
+    wanted = {key: value for key, value in (("review", {k: v for k, v in old.items() if k not in ("schema_version", "tracker")}),
+                                            ("tracker", old.get("tracker"))) if value}
+    previous = target.read_text() if target.exists() and target != legacy else None
+    data = json.loads(previous) if previous else {"schema_version": 1}
+    sections = data.setdefault("sections", {})
+    different = [key for key, value in wanted.items() if key in sections and sections[key] != value]
+    if different:
+        raise ValueError(f"{REPOSITORY_FILE} already has different {' and '.join(different)} settings than {name}; "
+                         f"merge them by hand, then delete {name}")
+    sections.update(wanted)
     legacy_text = legacy.read_text()
-    legacy.unlink()
+    target.parent.mkdir(exist_ok=True)
+    target.write_text(json.dumps(data, indent=2) + "\n")
+    if target != legacy:
+        legacy.unlink()
     try:
-        resolve(root)
-    except (ValueError, OSError):
+        resolve(root, config, personal=os.devnull)
+    except BaseException:
         legacy.write_text(legacy_text)
-        target.write_text(previous) if previous is not None else target.unlink()
+        if target != legacy:
+            target.write_text(previous) if previous is not None else target.unlink()
         raise
-    return f"moved {LEGACY} into the review and tracker sections of {REPOSITORY_FILE}"
+    return f"moved {name} into the review and tracker sections of {config or REPOSITORY_FILE}"
 
 
 def main():
@@ -193,7 +204,7 @@ def main():
     args = parser.parse_args()
     try:
         if args.command == "migrate":
-            print(migrate(args.root))
+            print(migrate(args.root, args.config))
             return
         result = resolve(args.root, args.config, args.personal)
     except (ValueError, OSError) as error:

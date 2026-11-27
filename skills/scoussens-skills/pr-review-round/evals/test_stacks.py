@@ -1,4 +1,6 @@
 """GitHub-native stacked PRs with local forge doubles; no live API calls or writes."""
+import os
+os.environ["NTHPLUSIO_SKILLS_CONFIG"] = os.devnull  # read no personal config; a test that needs one patches this
 import contextlib
 import io
 import json

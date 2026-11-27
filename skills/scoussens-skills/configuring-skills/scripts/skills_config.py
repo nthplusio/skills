@@ -19,6 +19,7 @@ import subprocess
 
 REPOSITORY_FILE = ".nthplusio-skills/config.json"
 TARGETED = "personal:repository"
+MISSING = object()
 SCHEMA_KEYS = {"type", "enum", "default", "properties", "additionalProperties", "items", "file", "question"}
 TYPES = {"object": dict, "array": list, "string": str, "boolean": bool, "integer": int}
 SECRET = re.compile(r"(sk-[A-Za-z0-9]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|xox[abp]-[A-Za-z0-9-]{10,}|-----BEGIN [A-Z ]*PRIVATE KEY)")
@@ -48,9 +49,12 @@ def personal_path(given=None):
 
 def repository_path(root, config=None):
     """The repository file: the standard path, or an explicit repository-relative one that must exist."""
-    path = (root / (config or REPOSITORY_FILE)).resolve()
+    raw = root / (config or REPOSITORY_FILE)
+    path = raw.resolve()
     if config is not None and (Path(config).is_absolute() or not path.is_relative_to(root) or not path.is_file()):
         raise ValueError(f"missing or outside-repository config file: {config}")
+    if (raw.exists() or raw.is_symlink()) and not path.is_relative_to(root):
+        raise ValueError(f"outside-repository config file: {config or REPOSITORY_FILE} points to {path}")
     return path
 
 
@@ -65,19 +69,29 @@ def load(path, label, personal=False):
         raise ValueError(f"{label} {path}: schema_version must be 1")
     if not isinstance(data.get("sections", {}), dict) or not isinstance(data.get("repositories", []), list):
         raise ValueError(f"{label} {path}: sections must be an object and repositories a list")
+    for index, entry in enumerate(data.get("repositories", [])):
+        where = f"{label} {path}: repositories[{index}]"
+        if not isinstance(entry, dict) or entry.keys() - {"match", "sections"} or not isinstance(entry.get("sections", {}), dict):
+            raise ValueError(f"{where}: expected an object with only match and sections")
+        match = entry.get("match")
+        if not isinstance(match, dict) or not match or match.keys() - {"remote", "path"}:
+            raise ValueError(f"{where}.match: expected remote, path or both")
+        if any(not isinstance(value, str) or not value for value in match.values()):
+            raise ValueError(f"{where}.match: match values must be strings")
     return data
 
 
-def load_declaration(path):
+def load_declaration(path, check_guide=False):
     declared = json.loads(Path(path).read_text())
     if not isinstance(declared, dict) or declared.keys() - {"section", "version", "guide", "properties"} \
             or not isinstance(declared.get("section"), str) or type(declared.get("version")) is not int \
             or not isinstance(declared.get("properties"), dict):
         raise ValueError(f"declaration {path}: expected section, version, properties and an optional guide")
     # The guide is the owning skill's interview guidance, a path from the skill folder that holds config/.
+    # Only setup reads it, so only `check` requires it; a missing guide must not stop a skill reading settings.
     skill = Path(path).resolve().parents[1]
     guide = declared.get("guide")
-    if guide is not None and (not isinstance(guide, str) or Path(guide).is_absolute()
+    if check_guide and guide is not None and (not isinstance(guide, str) or Path(guide).is_absolute()
                               or not (skill / guide).resolve().is_relative_to(skill) or not (skill / guide).is_file()):
         raise ValueError(f"declaration {path}: guide must name a file inside its skill folder: {guide}")
 
@@ -94,8 +108,7 @@ def load_declaration(path):
 
 
 def matches(match, root, remote):
-    if not isinstance(match, dict) or not match or match.keys() - {"remote", "path"}:
-        raise ValueError("personal repositories[].match: expected remote, path or both")
+    """`load` already checked the shape."""
     if "remote" in match and (remote is None or normalize_remote(match["remote"]) != remote):
         return False
     return "path" not in match or Path(match["path"]).expanduser().resolve() == root
@@ -120,6 +133,8 @@ def validate(value, schema, where, root):
     if isinstance(value, dict):
         properties, extra = schema.get("properties"), schema.get("additionalProperties")
         for key, item in value.items():
+            if "." in key:
+                raise ValueError(f"{where}.{key}: a key must not contain a dot")
             if properties is not None and key in properties:
                 validate(item, properties[key], f"{where}.{key}", root)
             elif isinstance(extra, dict):
@@ -169,8 +184,9 @@ def merge(base, over, layer, sources, default, touched, path=""):
             if fallback is not None:
                 out[key] = copy.deepcopy(fallback)
                 mark(fallback, "default", sources, here)
-        elif isinstance(value, dict) and value and isinstance(out.get(key), dict):
-            sources.pop(here, None)
+        elif isinstance(value, dict) and isinstance(out.get(key), dict):
+            if value:
+                sources.pop(here, None)
             out[key] = merge(out[key], value, layer, sources, fallback, touched, here)
         else:
             drop(sources, here)
@@ -178,6 +194,15 @@ def merge(base, over, layer, sources, default, touched, path=""):
             mark(value, layer, sources, here)
             touched.append(here)
     return out
+
+
+def at(value, path):
+    """The value at a dotted path, or MISSING. Keys cannot contain dots, so the path is unambiguous."""
+    for part in path.split("."):
+        if not isinstance(value, dict) or part not in value:
+            return MISSING
+        value = value[part]
+    return value
 
 
 def pointed(value, schema, found):
@@ -225,12 +250,14 @@ def resolve(root, section, declaration, personal=None, config=None):
         if data is None:
             continue
         validate(data, schema, f"{name} {section}", root)
-        before, touched = dict(sources), []
+        before, previous, touched = dict(sources), values, []
         values = merge(values, data, name, sources, base, touched)
         used.append({"layer": name, "file": str(path)})
         if name.startswith(TARGETED):
-            overrides.update(p for p in touched for k, layer in before.items() if layer == "repository"
-                             and (k == p or k.startswith(p + ".") or p.startswith(k + ".")))
+            # An override replaced or cleared a value the repository set, and changed it.
+            overrides.update(p for p in touched if at(previous, p) != at(values, p)
+                             and any(layer == "repository" and (k == p or k.startswith(p + ".") or p.startswith(k + "."))
+                                     for k, layer in before.items()))
     files = sorted(set(pointed(values, schema, [])))
     inputs = {"values": values, **{f"repository/{f}": (root / f).read_text() for f in files}}
     return {
@@ -265,7 +292,7 @@ def check(root, declarations, personal=None, config=None):
     root = Path(root).resolve()
     checked = {}
     for path in declarations:
-        section = load_declaration(path)["section"]
+        section = load_declaration(path, check_guide=True)["section"]
         checked[section] = resolve(root, section, path, personal, config)["revision"]
     present = set()
     private = load(personal_path(personal), "personal config", personal=True) or {}

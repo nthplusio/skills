@@ -1,4 +1,6 @@
 """Recorded forge-response cases; no live API calls or writes."""
+import os
+os.environ["NTHPLUSIO_SKILLS_CONFIG"] = os.devnull  # read no personal config; a test that needs one patches this
 import contextlib
 import copy
 import importlib.util

@@ -181,6 +181,12 @@ Earlier versions of this pack shipped `orchestration-setup` and
 folders from your skills directory. `harness-discovery` was named
 `orchestration-discovery` before that; there is no alias for either.
 
+`configuring-reviews` is retired too: `configuring-skills` sets review settings
+in the `review` and `tracker` sections of `.nthplusio-skills/config.json`.
+Delete an installed `configuring-reviews` folder, because an old copy still
+writes `.nthplusio-skills/review.json`, which stops every review round until
+`pr-review-round/scripts/review_config.py migrate` moves it.
+
 `npm run test:skills` runs every skill's `evals/test_*.py`, including
 `harness-discovery`'s state tests and the `dashboard` renderer tests.
 

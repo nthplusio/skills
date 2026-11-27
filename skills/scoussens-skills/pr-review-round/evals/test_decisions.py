@@ -1,3 +1,5 @@
+import os
+os.environ["NTHPLUSIO_SKILLS_CONFIG"] = os.devnull  # read no personal config; a test that needs one patches this
 import copy
 import json
 import os

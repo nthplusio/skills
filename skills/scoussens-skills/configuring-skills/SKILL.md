@@ -51,7 +51,7 @@ The personal file is lost with an orb. To keep it, the user can store a copy in 
 ## Rules
 
 - **No secrets in either file.** Name a secret instead, such as `{"env": "LINEAR_API_KEY"}` or the harness connection a skill uses. The resolver rejects values that look like tokens and non-empty values under keys ending in `token`, `secret`, `password` or `api_key`. That check is a backstop, not the control.
-- **Shape here, meaning in the skill.** The resolver checks types, allowed values, unknown keys and that file paths exist inside the repository. A rule that ties two keys together lives in the owning skill's code.
+- **Shape here, meaning in the skill.** The resolver checks types, allowed values, unknown keys, that no key contains a dot, and that file paths exist inside the repository. A rule that ties two keys together lives in the owning skill's code.
 - **Policy prose stays in Markdown.** Put a value inline only when a script or skill branches on it. Otherwise point to the file that owns the rule, with a key the declaration marks `"file": true`.
 
 ## Adding a section to a skill
@@ -70,7 +70,7 @@ Ship `config/<section>.section.json` in the skill's folder:
 }
 ```
 
-Add `"guide": "references/<file>.md"` beside `version` when a section needs interview guidance beyond its questions; the path is from the skill's folder and must exist. Inside `properties`, a declaration may use only `type` (`object`, `array`, `string`, `boolean`, `integer`), `enum`, `default`, `properties`, `additionalProperties`, `items`, `file` and `question`. Name the section after the skill, or a shorter name no other skill uses. Add optional keys without a version bump; bump `version` for a breaking change and have the skill refuse the older shape with the command that fixes it.
+Add `"guide": "references/<file>.md"` beside `version` when a section needs interview guidance beyond its questions; the path is from the skill's folder. `check` fails when it is missing; `get` does not, so a broken guide never stops a skill reading its settings. Inside `properties`, a declaration may use only `type` (`object`, `array`, `string`, `boolean`, `integer`), `enum`, `default`, `properties`, `additionalProperties`, `items`, `file` and `question`. Name the section after the skill, or a shorter name no other skill uses. Add optional keys without a version bump; bump `version` for a breaking change and have the skill refuse the older shape with the command that fixes it.
 
 A skill installs alone, so it carries identical copies of `scripts/skills_config.py` and, when it reads the tracker, `config/tracker.section.json`. This skill owns both. Change them here, copy them to every consumer, and run `python3 -B -m unittest discover -s <this skill>/evals`; it fails on any copy that differs.
 
