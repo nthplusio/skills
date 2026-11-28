@@ -72,6 +72,8 @@ Ship `config/<section>.section.json` in the skill's folder:
 
 Add `"guide": "references/<file>.md"` beside `version` when a section needs interview guidance beyond its questions; the path is from the skill's folder. `check` fails when it is missing; `get` does not, so a broken guide never stops a skill reading its settings. Inside `properties`, a declaration may use only `type` (`object`, `array`, `string`, `boolean`, `integer`), `enum`, `default`, `properties`, `additionalProperties`, `items`, `file` and `question`. Name the section after the skill, or a shorter name no other skill uses. Add optional keys without a version bump; bump `version` for a breaking change and have the skill refuse the older shape with the command that fixes it.
 
+Mark a section that several skills read with `"shared": true`, as `tracker` is. A skill's `get` then leaves out top-level keys its copy does not declare and lists them in `ignored`, so adding a key never stops an older consumer; `check` still rejects them, so setup catches a typo. Add a key to a shared section only in this skill's copy, then copy it out.
+
 A skill installs alone, so it carries identical copies of `scripts/skills_config.py` and, when it reads the tracker, `config/tracker.section.json`. This skill owns both. Change them here, copy them to every consumer, and run `python3 -B -m unittest discover -s <this skill>/evals`; it fails on any copy that differs.
 
 The skill then reads its settings with `python3 <skill>/scripts/skills_config.py get <section> --declaration <skill>/config/<section>.section.json --root <repository>`, or imports `resolve` from the copy. Save the printed `revision` with any work that should be redone when settings or the files they point to change.

@@ -125,6 +125,8 @@ def resolve(root, config=None, personal=None):
         "references": references,
         "disabled": disabled,
         "personal_overrides": [f"{s['section']}.{key}" for s in (review, tracker) for key in s["personal_overrides"]],
+        # Tracker keys this copy's declaration does not know yet: left out, not an error, so a newer skill can add them.
+        "ignored": [f"{s['section']}.{item['key']} ({item['layer']})" for s in (review, tracker) for item in s["ignored"]],
         # Every key a personal layer set, overriding the repository or not, so a report can name them all.
         "personal_settings": [f"{s['section']}.{key}" for s in (review, tracker)
                               for key, layer in s["sources"].items() if layer.startswith("personal")],

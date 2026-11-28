@@ -220,6 +220,18 @@ class Case(unittest.TestCase):
                 self.write(personal=personal)
                 self.assertIn(text, self.cli("get", "triage", "--declaration", self.declaration, ok=False))
 
+    def test_a_shared_section_ignores_keys_an_older_copy_lacks_and_check_still_rejects_them(self):
+        # Catches: a new tracker key stopping every older consumer, or `check` letting a typo through.
+        self.declaration.write_text(json.dumps({**DECLARATION, "shared": True}))
+        self.write(repository={"duplicates": "native", "kind": "linear"})
+        got = self.cli("get", "triage", "--declaration", self.declaration)
+        self.assertEqual(got["values"]["duplicates"], "native")
+        self.assertNotIn("kind", got["values"])
+        self.assertEqual(got["ignored"], [{"layer": "repository", "key": "kind"}])
+        self.assertIn("kind: unknown key", self.cli("check", "--declaration", self.declaration, ok=False))
+        self.declaration.write_text(json.dumps(DECLARATION))
+        self.assertIn("unknown key", self.cli("get", "triage", "--declaration", self.declaration, ok=False))
+
     def test_a_key_with_a_dot_is_rejected(self):
         # Catches: override paths such as environments."a.b" that cannot be told apart from nesting.
         self.write(repository={"environments": {"staging.eu": {"build_lookup": "x"}}})

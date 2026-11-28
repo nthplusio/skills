@@ -1,12 +1,65 @@
 {
   "section": "tracker",
   "version": 1,
+  "shared": true,
   "properties": {
     "policy": {
       "type": "array",
       "items": {"type": "string", "file": true},
       "default": [],
       "question": "Which existing files describe how this repository tracks work: where tickets live, how to link and write them, and who changes their status? An empty list means skills discover it from repository instructions."
+    },
+    "kind": {
+      "type": "string",
+      "question": "Which tracker holds this repository's tickets, such as linear, github, gitlab, jira or local? Skills use the matching connection or CLI; the policy files describe the workflow."
+    },
+    "project": {
+      "type": "string",
+      "question": "Which tracker project or board holds this repository's work, by name or ID?"
+    },
+    "teams": {
+      "type": "array",
+      "items": {"type": "string"},
+      "question": "Which tracker teams can own this repository's tickets, by key, such as UI or API? Routing rules between them belong in a policy file."
+    },
+    "labels": {
+      "type": "object",
+      "question": "Which existing tracker labels mean bug, feature and needs-info here? Skills apply these instead of creating new labels.",
+      "additionalProperties": {"type": "string"}
+    },
+    "priority_scale": {
+      "type": "object",
+      "question": "What does the tracker call each priority, from urgent to low?",
+      "properties": {
+        "urgent": {"type": "string"},
+        "high": {"type": "string"},
+        "medium": {"type": "string"},
+        "low": {"type": "string"}
+      }
+    },
+    "capabilities": {
+      "type": "object",
+      "question": "How should a duplicate, a related ticket, a sub-issue, a priority and an attachment be recorded: with the tracker's native field, a comment, a label, or not at all? Skills check the session's tools can do it before a write.",
+      "additionalProperties": {"type": "string", "enum": ["native", "comment", "label", "none"]}
+    },
+    "create": {
+      "type": "object",
+      "question": "What status and assignee should a newly filed ticket get when the approved plan leaves them open?",
+      "properties": {
+        "status": {"type": "string"},
+        "assignee": {"type": "string"}
+      }
+    },
+    "template": {
+      "type": "string",
+      "file": true,
+      "question": "Which repository file holds the ticket template new tickets follow, if any?"
+    },
+    "writes": {
+      "type": "string",
+      "enum": ["ask", "never"],
+      "default": "ask",
+      "question": "May a skill write to the tracker after you approve a plan (ask), or never? No setting lets a skill write without approval."
     }
   }
 }

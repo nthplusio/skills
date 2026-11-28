@@ -131,7 +131,7 @@ class ConfigTests(unittest.TestCase):
     def test_invalid_configuration_never_silently_falls_back(self):
         cases = [
             {"referneces": {}}, {"execution": {"reviewers": "Amp"}},
-            {"tracker": {"provider": "invented"}}, {"guidance": "rules.md"},
+            {"guidance": "rules.md"},
             {"references": {"data-layer": {"mode": "replace"}}},
             {"references": {"security": {"mode": "optional"}}},
             {"references": {"custom": {}}},
@@ -229,6 +229,17 @@ class ConfigTests(unittest.TestCase):
             result = self.run_config(root)
             self.assertEqual((result["round"]["level"], result["round"]["approvals"]), ("review", False))
             self.assertEqual(result["personal_overrides"], ["review.round.approvals"])
+
+    def test_a_tracker_key_this_copy_does_not_know_is_ignored_and_listed(self):
+        # The tracker section is shared; a newer skill may add keys before this copy knows them.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self.profile(root, tracker={"policy": [], "provider": "invented"})
+            result = self.run_config(root)
+            self.assertEqual(result["tracker"], {"policy": []})
+            self.assertEqual(result["ignored"], ["tracker.provider (repository)"])
+            self.profile(root, round={"levle": "review"})
+            self.run_config(root, ok=False)
 
     def test_references_cannot_escape_repository_by_path_or_symlink(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -83,10 +83,12 @@ def load(path, label, personal=False):
 
 def load_declaration(path, check_guide=False):
     declared = json.loads(Path(path).read_text())
-    if not isinstance(declared, dict) or declared.keys() - {"section", "version", "guide", "properties"} \
+    if not isinstance(declared, dict) or declared.keys() - {"section", "version", "guide", "shared", "properties"} \
             or not isinstance(declared.get("section"), str) or type(declared.get("version")) is not int \
             or not isinstance(declared.get("properties"), dict):
         raise ValueError(f"declaration {path}: expected section, version, properties and an optional guide")
+    if type(declared.get("shared", False)) is not bool:
+        raise ValueError(f"declaration {path}: shared must be true or false")
     # The guide is the owning skill's interview guidance, a path from the skill folder that holds config/.
     # Only setup reads it, so only `check` requires it; a missing guide must not stop a skill reading settings.
     skill = Path(path).resolve().parents[1]
@@ -219,7 +221,10 @@ def pointed(value, schema, found):
     return found
 
 
-def resolve(root, section, declaration, personal=None, config=None):
+def resolve(root, section, declaration, personal=None, config=None, strict=False):
+    """A `shared` section, which several skills read from their own copies of its declaration, may gain keys
+    before every copy knows them. Outside `strict` mode its unknown top-level keys are left out and listed in
+    `ignored`, so an older consumer keeps working; `check` runs strict, so a typo still fails setup."""
     root = Path(root).resolve()
     if not root.is_dir():
         raise ValueError(f"repository root does not exist: {root}")
@@ -242,13 +247,17 @@ def resolve(root, section, declaration, personal=None, config=None):
         for index, entry in enumerate(private.get("repositories", [])):
             if matches(entry.get("match"), root, remote):
                 layers.append((f"{TARGETED}[{index}]", mine, entry.get("sections", {}).get(section)))
-    sources, used, overrides = {}, [], set()
+    sources, used, overrides, ignored = {}, [], set(), []
     mark(base, "default", sources, "")
     sources.pop("", None)
     values = base
     for name, path, data in layers:
         if data is None:
             continue
+        if declared.get("shared") and not strict and isinstance(data, dict):
+            unknown = sorted(data.keys() - schema["properties"].keys())
+            ignored += [{"layer": name, "key": key} for key in unknown]
+            data = {k: v for k, v in data.items() if k not in unknown}
         validate(data, schema, f"{name} {section}", root)
         before, previous, touched = dict(sources), values, []
         values = merge(values, data, name, sources, base, touched)
@@ -265,7 +274,7 @@ def resolve(root, section, declaration, personal=None, config=None):
         "repository": {"root": str(root), "remote": remote},
         "config": str(shared_path) if shared else None,
         "values": values, "sources": sources, "layers": used,
-        "personal_overrides": sorted(overrides), "files": files,
+        "personal_overrides": sorted(overrides), "files": files, "ignored": ignored,
         "revision": hashlib.sha256(json.dumps(inputs, sort_keys=True).encode()).hexdigest(),
     }
 
@@ -293,7 +302,7 @@ def check(root, declarations, personal=None, config=None):
     checked = {}
     for path in declarations:
         section = load_declaration(path, check_guide=True)["section"]
-        checked[section] = resolve(root, section, path, personal, config)["revision"]
+        checked[section] = resolve(root, section, path, personal, config, strict=True)["revision"]
     present = set()
     private = load(personal_path(personal), "personal config", personal=True) or {}
     shared = load(repository_path(root, config), "repository config") or {}
