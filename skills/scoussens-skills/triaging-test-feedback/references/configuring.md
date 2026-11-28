@@ -1,0 +1,15 @@
+# Configuring triage
+
+`configuring-skills` reads this file when it sets up the `triage` section and the `tracker` keys triage uses.
+
+**Discover first.** Read the repository's tracker policy files and recent tickets. Propose the intake parents from existing open umbrella tickets for defects and suggestions, the teams that own recent bug tickets, and the labels already in use. Do not create a parent, team or label during setup.
+
+**Ask what discovery cannot settle:**
+
+- The intake parents, if no open umbrella ticket is obvious.
+- The placement rules. Put them in a repository Markdown file, such as `docs/agents/triage-placement.md`, and point `placement` at it. Cover which parents may take children (never a done one), how tester words map to priority, and which team owns which area.
+- For each test environment, how to find the exact build it runs and who can look it up. A description is enough, such as "the System Health page, Build tab". Never store a command.
+- Whether tickets should carry screenshots as attachments or links. Set `tracker.capabilities.attachments` to match what the tracker can do.
+- `tracker.create`: the status and assignee a filed ticket takes when the plan leaves them open.
+
+Put the repository's shared choices in the repository file. A personal preference, such as stricter `writes: never` while trying the skill, goes in the personal file.
