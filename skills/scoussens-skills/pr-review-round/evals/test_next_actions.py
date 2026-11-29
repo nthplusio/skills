@@ -282,5 +282,24 @@ class NextActionTests(unittest.TestCase):
         self.assertIn("#42     review again: base moved and GitHub has not reported the PR mergeable", work)
         self.assertEqual(self.slept.call_count, len(freshness.MERGEABLE_WAITS))
 
+    def test_carry_is_suggested_only_for_a_move_carry_accepts(self):
+        # Live #3382 (base overlap) and #3745 (conflict): --next offered a carry the carry always refuses.
+        self.save(assessment(43))
+        forge = {"/files": [{"filename": "src/app.py"}],
+                 "compare": {"status": "ahead", "files": [{"filename": "src/app.py"}]},
+                 "timeline": [{"event": "commented", "created_at": "2026-11-12T08:00:00Z",
+                               "user": {"login": "alex", "type": "User"}}]}
+        moved = dict(baseRefOid="c" * 40)
+        for changes, reason in ((moved, "base changed files this PR changes: src/app.py"),
+                                ({**moved, "mergeable": "CONFLICTING"}, "GitHub reports the PR conflicting")):
+            work, _ = self.sections(self.next_actions([row(43, **changes)], [43], forge=forge, target="c" * 40))
+            self.assertIn(f"#43     review again: {reason}", work)
+            self.assertNotIn("--carry", work)
+        # A person's comment is a move carry accepts once the round has read it.
+        work, _ = self.sections(self.next_actions([row(43, updatedAt="2026-11-12T08:05:00Z")], [43], forge=forge))
+        self.assertIn("#43     review again: commented by alex since the assessment", work)
+        self.assertIn('reapprove.py 43 --carry --read "<why>"', work)
+
+
 if __name__ == "__main__":
     unittest.main()

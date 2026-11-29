@@ -64,6 +64,7 @@ class Benign:
 @dataclass(frozen=True)
 class Stale:
     reasons: tuple
+    readable: bool = False  # every reason is new discussion, which `reapprove.py --carry --read` accepts once read
 
     def record(self):
         return {"verdict": "stale", "reasons": list(self.reasons)}
@@ -103,14 +104,12 @@ def classify(assessment, live, *, policy, repo, number, writes, conflict_ok=Fals
         return Stale(("head changed",))
     if assessment["evidence_inputs"]["policy"] != policy:
         return Stale(("review policy changed; resolve configuration and review affected checks again",))
-    stale, benign = [], []
-    for found_stale, found_benign in (_base_move(assessment, live, repo, number, conflict_ok),
-                                      _discussion_move(assessment["evidence_inputs"]["forge"], live["forge"],
-                                                       repo, number, writes)):
-        stale += found_stale
-        benign += found_benign
+    base_stale, base_benign = _base_move(assessment, live, repo, number, conflict_ok)
+    talk_stale, talk_benign = _discussion_move(assessment["evidence_inputs"]["forge"], live["forge"], repo, number,
+                                               writes)
+    stale, benign = base_stale + talk_stale, base_benign + talk_benign
     if stale:
-        return Stale(tuple(stale))
+        return Stale(tuple(stale), readable=not base_stale)
     if benign:
         return Benign(live["target"], live["base"], tuple(benign))
     return Fresh()
