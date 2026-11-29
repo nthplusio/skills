@@ -15,6 +15,7 @@ from unittest.mock import patch
 SKILL = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(SKILL / "scripts"))
 import authority as authority_script
+import freshness
 import ledger
 from decision_fixtures import assessment, HEAD, BASE, REVISION
 from test_owner_decisions import adr_gated
@@ -26,13 +27,13 @@ spec.loader.exec_module(queue)
 PENDING = [{"name": "test", "status": "IN_PROGRESS", "conclusion": None}]
 
 
-def row(number, head=HEAD, decision="REVIEW_REQUIRED", auto=False, checks=(), node=None):
+def row(number, head=HEAD, decision="REVIEW_REQUIRED", auto=False, checks=(), node=None, **changes):
     return {"number": number, "title": f"PR {number}", "author": {"login": "author"},
             "createdAt": f"2026-11-{number - 10:02d}T12:00:00Z", "isDraft": False, "reviewDecision": decision,
             "headRefOid": head, "baseRefOid": BASE, "updatedAt": REVISION, "mergeStateStatus": "CLEAN",
             "mergeable": "MERGEABLE", "additions": 1, "deletions": 0, "headRefName": f"pr-{number}",
             "isCrossRepository": False, "autoMergeRequest": {"enabledAt": REVISION} if auto else None,
-            "_checks": list(checks), **({"id": node} if node else {})}
+            "_checks": list(checks), **({"id": node} if node else {}), **changes}
 
 
 def evidence(approved_at=None, others=(), timeline=()):
@@ -72,10 +73,12 @@ class NextActionTests(unittest.TestCase):
             ledger.record_assessment(self.round, item, "owner/repo")
 
     def next_actions(self, rows, scope, reviews=None, base_only=(), policies=None, others=None, timeline=None,
-                     queued=(), runs=None):
+                     queued=(), runs=None, forge=None, target=BASE):
         """Run `queue.py main --scope --next --authority` against these listed rows; returns what it printed.
         `others` and `timeline` map a PR to more reviews and to timeline events; `queued` names merge-queue nodes;
-        `runs` maps an Actions run id to its `gh api repos/.../actions/runs/<id>` payload."""
+        `runs` maps an Actions run id to its `gh api repos/.../actions/runs/<id>` payload; `forge` maps a REST
+        route fragment to what freshness.py reads there, first match wins; `target` is the base branch tip.
+        `self.slept` counts freshness.py's waits for GitHub to compute mergeability."""
         (self.tmp / "scope.json").write_text(json.dumps(scope))
         record = authority_script.build("owner/repo", scope, {"level": "review", "approvals": True, "mode": "settle",
                                                                "instruction": "settle it", "policies": policies or {}}, {})
@@ -99,6 +102,10 @@ class NextActionTests(unittest.TestCase):
                     (reviews or {}).get(n), (others or {}).get(n, ()), (timeline or {}).get(n, ()))), \
                 patch.object(subprocess, "run", side_effect=queued_reply(queued)), \
                 patch.object(queue, "reapprove_check", side_effect=lambda slug, n, since=None: ({"base_only": n in base_only}, None)), \
+                patch.object(queue, "target_state", side_effect=lambda slug, ref: {"ref": ref, "sha": target}), \
+                patch.object(freshness, "_api", side_effect=lambda path, paginate=False: next(
+                    v for k, v in (forge or {}).items() if k in path)), \
+                patch.object(freshness.time, "sleep") as self.slept, \
                 contextlib.redirect_stdout(output):
             queue.main()
         return output.getvalue()
@@ -250,6 +257,30 @@ class NextActionTests(unittest.TestCase):
         self.assertNotIn("#40", work)
         self.assertIn("#40     GitHub: auto-merge is on", waiting)
 
+    def queued_after_base_move(self, number, queued):
+        """An approved PR at the reviewed head whose base moved, with GitHub's mergeability UNKNOWN throughout."""
+        self.save(assessment(number))
+        rows = [row(number, decision="APPROVED", node=f"PR_{number}", baseRefOid="c" * 40, mergeable="UNKNOWN",
+                    mergeStateStatus="UNKNOWN")]
+        forge = {"/files": [{"filename": "src/app.py"}],
+                 "compare": {"status": "ahead", "files": [{"filename": "docs/other.md"}]},
+                 f"pulls/{number}": {"head": {"sha": HEAD}, "mergeable": None}}
+        return self.next_actions(rows, [number], reviews={number: HEAD}, forge=forge, target="c" * 40,
+                                 queued={f"PR_{number}"} if queued else ())
+
+    def test_a_queued_pr_whose_base_moved_settles_without_waiting_on_mergeability(self):
+        # Live #3663 and #3735: GitHub reports mergeability UNKNOWN for a PR in the merge queue, so the round
+        # listed "review again" on every wake and never settled; the 2 s/4 s retry read UNKNOWN again.
+        text = self.queued_after_base_move(41, queued=True)
+        work, waiting = self.sections(text)
+        self.assertNotIn("#41", work)
+        self.assertIn("#41     GitHub: in the merge queue", waiting)
+        self.assertTrue(text.rstrip().endswith("settled: no scoped PR has an action left for the round"), text)
+        self.assertEqual(self.slept.call_count, 0)
+        # Outside the queue, unknown mergeability is still read again and then holds.
+        work, _ = self.sections(self.queued_after_base_move(42, queued=False))
+        self.assertIn("#42     review again: base moved and GitHub has not reported the PR mergeable", work)
+        self.assertEqual(self.slept.call_count, len(freshness.MERGEABLE_WAITS))
 
 if __name__ == "__main__":
     unittest.main()

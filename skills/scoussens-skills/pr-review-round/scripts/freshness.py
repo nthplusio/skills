@@ -6,7 +6,8 @@ Every guard asks the same question, so one classifier answers it:
     Fresh   nothing the assessment depends on moved.
     Benign  only the base or the discussion moved, and neither can change the
             verdict: the base changed no file this PR changes and GitHub still
-            reports the PR mergeable, or (after a retarget, or a base change
+            reports the PR mergeable or the PR is in the merge queue, which owns
+            the merge check, or (after a retarget, or a base change
             the compare API cannot show) merging the head into the live base
             changes exactly what the round reviewed; new discussion is bot
             comments, automated status events, or writes this round recorded
@@ -88,7 +89,7 @@ def live_from_view(state):
     conflicting = (True if mergeable == "CONFLICTING" or merge_state in ("DIRTY", "CONFLICTING")
                    else False if mergeable == "MERGEABLE" else None)
     return {"head": state.get("headRefOid"), "base": state.get("baseRefOid"), "forge": state.get("updatedAt"),
-            "target": state.get("target"), "conflicting": conflicting}
+            "target": state.get("target"), "conflicting": conflicting, "queued": state.get("queue_state") == "queued"}
 
 
 def classify(assessment, live, *, policy, repo, number, writes, conflict_ok=False):
@@ -129,11 +130,13 @@ def _base_move(assessment, live, repo, number, conflict_ok=False):
     if not moves:
         return [], []
     conflicting = _conflicting(live, repo, number)
+    # GitHub reports mergeability UNKNOWN for a PR in the merge queue; the queue runs the merge check itself.
+    queued = conflicting is None and live.get("queued")
     if conflicting and conflict_ok:
         moved = ", ".join(f"{old[:9]}..{new[:9]}" for old, new in sorted(moves))
         return [], [f'{target["ref"]} moved ({moved}) and GitHub reports the PR conflicting with it; the review '
                     "covers the reviewed head, and the author's resolving push is a new head"]
-    if conflicting is not False:
+    if conflicting is not False and not queued:
         return ["GitHub reports the PR conflicting" if conflicting
                 else "base moved and GitHub has not reported the PR mergeable"], []
     changed = _pr_files(repo, number)
@@ -151,14 +154,16 @@ def _base_move(assessment, live, repo, number, conflict_ok=False):
         return ["base changed files this PR changes: " + ", ".join(overlap[:5])
                 + (f" and {len(overlap) - 5} more" if len(overlap) > 5 else "")], []
     return [], [f'{target["ref"]} moved {saved["sha"][:9]}..{target["sha"][:9]}: {len(touched)} file(s), '
-                "none changed by this PR, and GitHub reports it mergeable"]
+                "none changed by this PR, and " + ("the merge queue checks the merge" if queued
+                                                   else "GitHub reports it mergeable")]
 
 
 def _conflicting(live, repo, number):
-    """GitHub's conflict flag; while it is still computing after a base move, wait briefly and read again."""
+    """GitHub's conflict flag; while it is still computing after a base move, wait briefly and read again.
+    A queued PR stays UNKNOWN, so it is not read again."""
     conflicting = live.get("conflicting")
     for wait in MERGEABLE_WAITS:
-        if conflicting is not None:
+        if conflicting is not None or live.get("queued"):
             break
         time.sleep(wait)
         pr = _api(f"repos/{repo}/pulls/{number}")

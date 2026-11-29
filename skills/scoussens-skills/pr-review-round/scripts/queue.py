@@ -292,7 +292,8 @@ def print_next(prs, scoped, slug, authority, saved, mine, looks, request_states,
         assessment = saved[p["number"]]
         # The PR's live base, not the saved ref: a stacked PR's base is its parent's branch, then the base it is retargeted to.
         ref = p.get("baseRefName") or (assessment["evidence_inputs"].get("target") or {}).get("ref")
-        live = live_from_view({**p, "target": target_state(slug, ref)})
+        live = live_from_view({**p, "target": target_state(slug, ref),
+                               "queue_state": queue_state(p.get("id"), p["headRefOid"])})
         verdict = classify(assessment, live, policy=review_config(".")["revision"], repo=slug,
                            number=p["number"], writes=writes(slug))
         return list(verdict.reasons) if isinstance(verdict, Stale) else []
