@@ -234,7 +234,11 @@ def round_work(p, saved, mine, look, requests, stacked, own, allowed, base_only,
         else:
             waits.append(f"owner: {why}; dismissing it needs the dismiss-bot-review policy on auto or a grant")
     answered = any((d.get("waiver") or {}).get("answer") for d in saved["decisions"])
-    if p.get("autoMergeRequest"):
+    # An approval the round owes is its work whatever the author's auto-merge: with auto-merge on, it is the merge.
+    owed = not author and not own and mine != "approved at head" and p.get("reviewDecision") != "APPROVED"
+    if owed and allowed("approve"):
+        actions.append(("decision answered: " if answered else "land: ") + "approve, then auto-merge")
+    elif p.get("autoMergeRequest"):
         waits.append("GitHub: auto-merge is on; required checks and the merge queue decide")
     elif author:
         pass  # nothing lands until the branch changes, and that is a new head to review
@@ -269,8 +273,6 @@ def round_work(p, saved, mine, look, requests, stacked, own, allowed, base_only,
             waits.append("another approver: you cannot approve your own PR; approvers.py names who can")
     elif mine == "approved at head":
         waits.append("another approver: still REVIEW_REQUIRED after the round's approval")
-    elif allowed("approve"):
-        actions.append(("decision answered: " if answered else "land: ") + "approve, then auto-merge")
     else:
         waits.append("another approver: nothing unresolved, and this round may not approve")
     return actions, asks, waits

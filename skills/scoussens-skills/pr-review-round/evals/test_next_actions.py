@@ -239,6 +239,17 @@ class NextActionTests(unittest.TestCase):
         self.assertNotIn("#27", work)
         self.assertIn("removed from the merge queue again after the round's one flake requeue", waiting)
 
+    def test_an_approval_the_round_owes_is_listed_when_the_author_turned_auto_merge_on(self):
+        # Live #3382 and #3663: auto-merge on hid the approval the round owed, so --next never listed it.
+        self.save(assessment(40))
+        rows = [row(40, auto=True)]
+        work, _ = self.sections(self.next_actions(rows, [40]))
+        self.assertIn("#40     land: approve, then auto-merge", work)
+        # Once the round approved at the head, nothing is owed and GitHub decides.
+        work, waiting = self.sections(self.next_actions(rows, [40], reviews={40: HEAD}))
+        self.assertNotIn("#40", work)
+        self.assertIn("#40     GitHub: auto-merge is on", waiting)
+
 
 if __name__ == "__main__":
     unittest.main()
