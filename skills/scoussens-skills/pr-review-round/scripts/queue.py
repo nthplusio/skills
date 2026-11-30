@@ -44,7 +44,7 @@ from ledger import (OWNED, assessments, check_authority, gh_said, handled_reques
                     repo_slug, state_dir, target_state, unresolved, waiting, writes)
 from freshness import Stale, classify, live_from_view
 from review_config import resolve as review_config
-from branch_rules import gate_lines
+from branch_rules import gate_lines, requires_merge_queue
 from stacks import stack_of, label as stack_label, missing_members
 from reapprove import check as reapprove_check
 from findings import superseded_bot_reviews
@@ -130,17 +130,18 @@ def blocker_of(pr, red, mine=None):
     """Who has to act. This is the most useful column: a conflict or a stale
     branch is the author's problem and approving does not clear it, so those
     must never be answered with 'request changes'. An approval of yours at the
-    head that leaves the PR REVIEW_REQUIRED needs someone else, not you again."""
+    head that leaves the PR REVIEW_REQUIRED needs someone else, not you again. Behind a base that requires a
+    merge queue (`_queue_base`) is nobody's work: the queue tests the PR on the latest base."""
     ms, rd = pr["mergeStateStatus"], pr.get("reviewDecision")
     if ms in ("DIRTY", "CONFLICTING"):
         return "AUTHOR: conflicts"
-    if ms == "BEHIND":
+    if ms == "BEHIND" and not pr.get("_queue_base"):
         return "AUTHOR: behind base"
     if red:
         return "AUTHOR: red CI"
     if rd == "CHANGES_REQUESTED":
         return "REVIEW: changes-req"
-    if rd == "APPROVED" and ms == "CLEAN":
+    if rd == "APPROVED" and ms in ("CLEAN", "BEHIND"):
         return "-> MERGEABLE NOW"
     if rd == "REVIEW_REQUIRED" and mine == "approved at head":
         return "REVIEW: another approver"
@@ -468,6 +469,10 @@ def main():
         p.update(detail or {"files": [], "statusCheckRollup": []})
         p["_degraded"] = detail is None
 
+    # Read once per round; unreadable (None) keeps BEHIND as the author's.
+    queue_base = requires_merge_queue(slug, base) is True
+    for p in prs:
+        p["_queue_base"] = queue_base and p.get("baseRefName") == base
     saved = handled_requests(slug)
     assessed = assessments(slug)
     login = me()

@@ -129,7 +129,9 @@ Three rules hold regardless:
 
 **Branch writes.** At `moderate` and above, merge the base into a behind
 branch with `branch_write.py update-branch`, and push a small fix from a
-worktree at the reviewed head with `branch_write.py push-fix`. A fix is for a
+worktree at the reviewed head with `branch_write.py push-fix`. A base that
+requires a merge queue needs no such merge, because the queue tests each PR
+on the latest base, so `queue.py` does not list it there. A fix is for a
 confirmed finding with an obvious smallest change: a failing check, a typo, a
 missed rename, a merge conflict. A design question or a fix over the cap is a
 finding for the author, or worker work at `major`. Either write makes a new
