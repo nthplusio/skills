@@ -40,6 +40,21 @@ RUN_MODES = {
     "settle": "keep working until no scoped PR has an action left for the round, then report",
     "watch": "keep working until the window ends, then report",
 }
+# The answers each intake question takes, each with what it means, so the user can choose without the docs.
+LEVEL_OPTIONS = {
+    "assess": "read and report only; no writes on any PR",
+    "review": "also post comment and request-changes reviews",
+    "moderate": "also update branches and push small fixes",
+    "major": "also hand larger fixes to a delegated agent",
+}
+APPROVAL_OPTIONS = {"yes": "approve PRs that pass review", "no": "never approve; report the verdict instead"}
+POLICY_OPTIONS = {
+    "auto": "the round makes this write on its own, within its level",
+    "ask": "the round holds this write until you grant it for that PR",
+    "never": "the round never makes this write",
+}
+MODE_OPTIONS = {**{mode: meaning for mode, meaning in RUN_MODES.items() if mode != "watch"},
+                "watch": "keep working until an end time or for a duration you give, such as 4h, then report"}
 
 
 def watch_until(window, now):
@@ -172,25 +187,24 @@ def describe(record):
 
 
 def open_questions(round_, answers):
-    """The questions neither the profile nor the answers settle, each with its recommended answer."""
+    """The questions neither the profile nor the answers settle, each with its allowed answers and their
+    meanings, and its recommended answer."""
     validate_answers(answers)
     questions = []
     level = answers.get("level") or round_.get("level")
     approvals = answers.get("approvals", round_.get("approvals", False) if round_.get("level") else None)
     if not level:
-        questions.append(("level", "How far should the round go: assess, review, moderate or major?", "review"))
+        questions.append(("level", "How far should the round go?", LEVEL_OPTIONS, "review"))
     if approvals is None and level != "assess":
-        questions.append(("approvals", "May the round approve PRs that pass review?", "no"))
+        questions.append(("approvals", "May the round approve PRs that pass review?", APPROVAL_OPTIONS, "no"))
     for kind, entry in KINDS.items():
         if kind in answers.get("policies", {}) or kind in round_.get("policies", {}):
             continue
         if level and approvals is not None and not supports(kind, level, approvals):
             continue  # this level cannot use auto, so the answer is moot: the write is asked for
-        questions.append((kind, entry["question"], entry["default"]))
+        questions.append((kind, entry["question"], POLICY_OPTIONS, entry["default"]))
     if "mode" not in answers:
-        questions.append(("mode", "Should the round stop after one pass (once), keep working on its own until no PR "
-                          "has an action left for it (settle), or keep working for a set time (watch, with a duration "
-                          "or end time)?", "once"))
+        questions.append(("mode", "How long should the round keep working?", MODE_OPTIONS, "once"))
     return questions
 
 
@@ -222,8 +236,10 @@ def main():
         if args.command == "questions":
             round_, profile = profile_round(args.root)
             questions = open_questions(round_, read(args.answers) if args.answers else {})
-            for key, question, recommended in questions:
+            for key, question, options, recommended in questions:
                 print(f"{key}: {question} Recommended: {recommended}.")
+                for value, meaning in options.items():
+                    print(f"  - {value}: {meaning}")
             settled = ([f"level {round_['level']}", f"approvals {'yes' if round_['approvals'] else 'no'}"]
                        if round_["level"] else []) + [f"{kind} {mode}" for kind, mode in round_["policies"].items()]
             if settled:

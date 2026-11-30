@@ -97,6 +97,11 @@ class AuthorityTests(unittest.TestCase):
                     "dismiss-human-review:", "own-pr-landing:", "reapprove-base-only:", "requeue-flake:"):
             self.assertIn(key, every)
         self.assertIn("Recommended: ask.", every)
+        # Every question lists each answer it takes with what it means.
+        for option in ("  - assess: ", "  - review: ", "  - moderate: ", "  - major: ", "  - yes: ", "  - no: ",
+                       "  - auto: ", "  - ask: ", "  - never: ", "  - once: ", "  - settle: ", "  - watch: "):
+            self.assertIn(option, every)
+        self.assertEqual(every.count("  - never: "), sum("Recommended" in line for line in every.splitlines()) - 3)
         self.profile({"level": "review", "approvals": True, "policies": {"auto-merge-sweep": "auto"}})
         (self.tmp / "answers.json").write_text(json.dumps({"policies": {"dismiss-bot-review": "never", "dismiss-human-review": "ask"}, "instruction": "x"}))
         left = self.run_cli("questions", "--root", self.root, "--answers", self.tmp / "answers.json")
@@ -107,7 +112,7 @@ class AuthorityTests(unittest.TestCase):
 
     def test_run_mode_round_trips_and_is_asked_only_when_unanswered(self):
         asked = self.run_cli("questions", "--root", self.root)
-        self.assertIn("mode: Should the round stop after one pass (once)", asked)
+        self.assertIn("mode: How long should the round keep working?", asked)
         self.assertIn("Recommended: once.", asked)
         record, shown = self.init({"level": "review", "instruction": "review them"})
         self.assertEqual((record["mode"], record["sources"]["mode"]), ("once", "default"))

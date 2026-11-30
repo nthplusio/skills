@@ -49,7 +49,8 @@ first message:
    only what the request and the profile's `round` block leave open, each with its
    recommended answer, and which settings the profile set.
 2. Ask those questions in one batch with the base branch and destination below,
-   each with its recommended answer. Name the profile's settings so the user can
+   each with every allowed answer and its meaning, as `questions` prints them,
+   and the recommended answer. Name the profile's settings so the user can
    change one in a word. When `review_config.py` lists `uncommitted` files, say
    so: the round uses them, but other clones and CI do not.
 3. After the answers, update `answers.json`, run `authority.py init --repo
