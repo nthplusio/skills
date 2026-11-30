@@ -22,9 +22,10 @@ round's rather than a previous one's.
 The default is the **previous round's end time**, read from the ledger. A fixed
 clock window is wrong in both directions: too wide and it reports PRs that
 landed before the round opened (and then warns you never reviewed them), too
-narrow and it drops a long round's earliest merges. With no completed round it
-uses the start of the round `ledger.py start` opened, and only with neither
-does it fall back to 12h and say so on stderr.
+narrow and it drops a long round's earliest merges. With no completed round, or
+one that ended after the open round began, it uses the start of the round
+`ledger.py start` opened, and only with neither does it fall back to 12h and say
+so on stderr.
 
 ``--scope`` is the file `queue.py --save-scope` wrote. With it every record
 carries ``in_scope``, and the PRs that joined after that snapshot are named on
@@ -237,14 +238,18 @@ def main():
             started = ledger.open_round(base)
         except Exception:
             started = None
-        if prev and prev.get("ended_at"):
-            since = prev["ended_at"]
+        ended = (prev or {}).get("ended_at")
+        start = (started or {}).get("started_at")
+        # A round closed after the open one began would cut off the open round's earliest writes.
+        if ended and not (start and start < ended):
+            since = ended
             print(f"[since] previous round ended {since} -- using that as the "
                   f"round boundary", file=sys.stderr)
-        elif started and started.get("started_at"):
-            since = started["started_at"]
-            print(f"[since] no completed round in the ledger; using the start of the open "
-                  f"round ({since}) as the round boundary", file=sys.stderr)
+        elif start:
+            since = start
+            print(("[since] the last completed round ended after the open round began"
+                   if ended else "[since] no completed round in the ledger")
+                  + f"; using the start of the open round ({since}) as the round boundary", file=sys.stderr)
         else:
             since = (datetime.now(timezone.utc) - timedelta(hours=12)).strftime("%Y-%m-%dT%H:%M:%SZ")
             print(f"[since] no completed round in the ledger; falling back to a "

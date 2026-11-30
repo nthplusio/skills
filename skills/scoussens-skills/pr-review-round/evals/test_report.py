@@ -565,6 +565,21 @@ class ReportTests(unittest.TestCase):
             _, errors, gh = self.collect([[], []], raw, argv=())
             self.assertIn(f"previous round ended {ended}", errors)
 
+    def test_a_round_closed_after_the_open_round_began_does_not_bound_it(self):
+        # Live 2026-11-30: closing an older round mid-round moved the boundary past the open round's start,
+        # dropping its earliest writes until the round passed --since by hand.
+        raw, _ = fixture()
+        clock = iter(["2026-11-30T10:00:00Z", "2026-11-30T11:00:00Z", "2026-11-30T12:00:00Z"])
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, XDG_STATE_HOME=tmp), \
+                patch.object(ledger, "repo_slug", return_value="sample/product"), \
+                patch.object(ledger, "_now", side_effect=lambda: next(clock)):
+            older = ledger.round_start("main", "sample/product")
+            ledger.round_start("main", "sample/product")
+            ledger.round_end(older, [], "sample/product", reconciliation=[])
+            _, errors, gh = self.collect([[], []], raw, argv=())
+        self.assertIn("start of the open round (2026-11-30T11:00:00Z)", errors)
+        self.assertIn("merged:>=2026-11-30T11:00:00Z", gh.call_args_list[1][0][0])
+
 
 if __name__ == "__main__":
     unittest.main()
