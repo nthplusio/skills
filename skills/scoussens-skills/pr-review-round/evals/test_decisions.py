@@ -151,3 +151,7 @@ class RelatedTests(unittest.TestCase):
         # The latest assessment of a PR in the round is the one that counts.
         dropped = judged + [assessment(21)]
         self.assertEqual(len(ledger.relation_blockers(pairs, dropped)), 2)
+        # Live: pairs of two PRs that both joined after the scope was saved held the round open.
+        joined = pairs + [{"prs": [30, 31], "files": ["src/b.py"], "mentions": []}]
+        self.assertEqual(ledger.relation_blockers(joined, judged, scope=[12, 15, 20, 21]),
+                         ledger.relation_blockers(pairs, judged))

@@ -612,7 +612,10 @@ def main():
         args.save_scope.write_text(json.dumps(numbers) + "\n")
         print(f"\nSaved the round's scope: {len(numbers)} PR(s) -> {args.save_scope}")
     if args.save_scope or args.scope:
-        print(f"Related pairs to judge -> {related.save(args.save_scope or args.scope, found)}")
+        # A pair the round judges has at least one PR in its scope; two PRs that both JOINED later are not its work.
+        within = set(numbers if args.save_scope else scoped)
+        mine = [e for e in found if within & set(e["prs"])]
+        print(f"Related pairs to judge -> {related.save(args.save_scope or args.scope, mine)}")
     if scoped is not None:
         joined = [f"#{n}" for n in numbers if n not in scoped]
         left = []

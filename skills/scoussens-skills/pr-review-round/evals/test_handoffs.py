@@ -498,6 +498,13 @@ class HandoffTests(unittest.TestCase):
         self.assertIn("  #16  1 file(s): src/store.py · merged since it branched: #12\n", text)
         # A shared lockfile does not relate #18 to anything.
         self.assertEqual([e["prs"] for e in saved], [[16, 17]])
+        # Live: #16 and #17 both joined after a scope of #18 alone was saved, so their pair is not the round's.
+        with tempfile.TemporaryDirectory() as tmp, \
+                patch.object(queue, "base_changes", side_effect=lambda slug, p: base.get(p["number"], {"files": []})):
+            scope = Path(tmp) / "scope.json"
+            scope.write_text("[18]")
+            run_queue(reads, raw, argv=["--scope", str(scope)])
+            self.assertEqual(json.loads((Path(tmp) / "scope.related.json").read_text()), [])
 
     def test_requests_the_base_listing_cannot_show_are_named_and_stay_out_of_scope(self):
         details = {"files": [{"path": "src/store.py"}], "statusCheckRollup": []}
