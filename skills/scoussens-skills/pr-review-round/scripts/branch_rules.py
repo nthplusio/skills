@@ -56,6 +56,17 @@ def review_rules(repo, branch):
     return merged
 
 
+def requires_merge_queue(repo, branch):
+    """True when a ruleset on the branch requires a merge queue, which tests each PR on the latest base, so a
+    branch behind it needs no update; None when unreadable."""
+    if not repo or not branch:
+        return None
+    rules = _read(f"repos/{repo}/rules/branches/{quote(branch, safe='')}?per_page=100")
+    if not isinstance(rules, list) or len(rules) >= 100:
+        return None
+    return any(isinstance(rule, dict) and rule.get("type") == "merge_queue" for rule in rules)
+
+
 def describe(rules):
     """Readable lines for the rules that are switched on; an unknown flag keeps its API name."""
     if rules is None:

@@ -47,10 +47,12 @@ def evidence(approved_at=None, others=(), timeline=()):
 BOT = {"login": "review-bot[bot]", "type": "Bot"}
 
 
-def queued_reply(queued, removed=None):
+def queued_reply(queued, removed=None, rules=()):
     """The merge-queue GraphQL reads: PR node ids in `queued` have an entry at their head; `removed` maps a node
-    id to GitHub's reason for its last removal from the queue."""
+    id to GitHub's reason for its last removal from the queue. `rules` is the base's ruleset read."""
     def run(command, **kwargs):
+        if "/rules/branches/" in command[2]:
+            return subprocess.CompletedProcess(command, 0, json.dumps(list(rules)), "")
         node = next(a.split("=", 1)[1] for a in command if a.startswith("id="))
         if "timelineItems" in command[4]:
             reason = (removed or {}).get(node)
@@ -78,15 +80,16 @@ class NextActionTests(unittest.TestCase):
             ledger.record_assessment(self.round, item, "owner/repo")
 
     def next_actions(self, rows, scope, reviews=None, base_only=(), policies=None, others=None, timeline=None,
-                     queued=(), runs=None, forge=None, target=BASE, removed=None):
+                     queued=(), runs=None, forge=None, target=BASE, removed=None,
+                     rules=(), level="review"):
         """Run `queue.py main --scope --next --authority` against these listed rows; returns what it printed.
         `others` and `timeline` map a PR to more reviews and to timeline events; `queued` names merge-queue nodes,
         and `removed` maps a node to GitHub's reason for its last merge queue removal;
         `runs` maps an Actions run id to its `gh api repos/.../actions/runs/<id>` payload; `forge` maps a REST
         route fragment to what freshness.py reads there, first match wins; `target` is the base branch tip.
-        `self.slept` counts freshness.py's waits for GitHub to compute mergeability."""
+        `self.slept` counts freshness.py's waits for GitHub to compute mergeability; `rules` is the base's rulesets; `level` is the round's level."""
         (self.tmp / "scope.json").write_text(json.dumps(scope))
-        record = authority_script.build("owner/repo", scope, {"level": "review", "approvals": True, "mode": "settle",
+        record = authority_script.build("owner/repo", scope, {"level": level, "approvals": True, "mode": "settle",
                                                                "instruction": "settle it", "policies": policies or {}}, {})
         (self.tmp / "authority.json").write_text(json.dumps(record))
         scoped = [r for r in rows if r["number"] in scope]
@@ -106,7 +109,7 @@ class NextActionTests(unittest.TestCase):
                 patch.object(queue, "stack_of", return_value=None), \
                 patch.object(queue, "collect", side_effect=lambda slug, n: evidence(
                     (reviews or {}).get(n), (others or {}).get(n, ()), (timeline or {}).get(n, ()))), \
-                patch.object(subprocess, "run", side_effect=queued_reply(queued, removed)), \
+                patch.object(subprocess, "run", side_effect=queued_reply(queued, removed, rules)), \
                 patch.object(queue, "reapprove_check", side_effect=lambda slug, n, since=None: ({"base_only": n in base_only}, None)), \
                 patch.object(queue, "target_state", side_effect=lambda slug, ref: {"ref": ref, "sha": target}), \
                 patch.object(freshness, "_api", side_effect=lambda path, paginate=False: next(
@@ -192,6 +195,20 @@ class NextActionTests(unittest.TestCase):
         live = [{**reviews[0], "commit_id": HEAD}, reviews[1]]
         text = self.next_actions(rows, [23], others={23: live}, policies={"dismiss-bot-review": "auto"})
         self.assertNotIn("dismiss", text)
+
+    def test_behind_a_merge_queue_base_is_not_an_update_branch(self):
+        # Live #3811: BEHIND on a base with strict checks and a required merge queue listed update-branch.
+        self.save(assessment(26))
+        rows = [row(26, mergeStateStatus="BEHIND", baseRefName="main")]
+        strict = {"type": "required_status_checks", "parameters": {"strict_required_status_checks_policy": True}}
+        work, waiting = self.sections(self.next_actions(rows, [26], level="moderate",
+                                                        rules=[strict, {"type": "merge_queue"}]))
+        self.assertNotIn("update-branch", work)
+        self.assertIn("#26     land: approve, then auto-merge", work)
+        self.assertNotIn("behind base", waiting)
+        work, _ = self.sections(self.next_actions(rows, [26], level="moderate", rules=[strict]))
+        self.assertIn("#26     update the branch: branch_write.py update-branch", work)
+        self.assertNotIn("land:", work)
 
     def test_the_sweep_skips_a_pr_already_in_the_merge_queue(self):
         self.save(assessment(24), assessment(25))
