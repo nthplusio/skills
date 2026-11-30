@@ -560,8 +560,11 @@ def round_blockers(reconciliation):
     return blockers
 
 
-def relation_blockers(pairs, recorded):
-    """Each related pair needs a relation on either PR's assessment from this round."""
+def relation_blockers(pairs, recorded, scope=None):
+    """Each related pair with a PR in the round's scope needs a relation on either PR's assessment from this
+    round. A pair of two PRs that both joined after the scope was saved is outside the round."""
+    if scope is not None:
+        pairs = [pair for pair in pairs if set(scope) & set(pair["prs"])]
     latest = {a["number"]: a for a in recorded}
     judged = lambda n, other: any(r["pr"] == other for r in (latest.get(n) or {}).get("relations", []))
     return [f'PRs #{a} and #{b}: related ({", ".join(pair["files"][:3] + pair["mentions"]) or "named"}) '
@@ -783,7 +786,8 @@ def main():
             blockers.append(f'related pairs unknown: {related_path(options["--scope"])} unreadable; '
                             "run queue.py <base> --scope <scope.json> again")
         else:
-            blockers += relation_blockers(pairs, [a for a in assessment_history(repo) if a.get("round") == rid])
+            blockers += relation_blockers(pairs, [a for a in assessment_history(repo) if a.get("round") == rid],
+                                         scope)
         if not blockers:
             try:
                 round_end(rid, scope, repo, reconciliation=[rows[n] for n in scope])
