@@ -186,8 +186,8 @@ def round_work(p, saved, mine, look, requests, stacked, own, allowed, base_only,
     (actions, asks, waits). An owner decision is yours by `ledger.waiting`'s rule for `login`.
 
     `allowed(action)` asks the authority file; `base_only(since)` and `stale()` read the forge, so they run
-    only where the answer matters. `base_only` checks since the round's approval, or since `since`; `queued()`
-    reads merge-queue membership."""
+    only where the answer matters. `base_only` checks since the round's approval, or since `since`; `stale()`
+    returns freshness.py's Stale verdict or None; `queued()` reads merge-queue membership."""
     actions, asks, waits = [], [], []
     if requests["unhandled"]:
         actions.append(f'record a disposition for {requests["unhandled"]} review request(s)')
@@ -204,10 +204,12 @@ def round_work(p, saved, mine, look, requests, stacked, own, allowed, base_only,
             actions.append("review: no saved assessment" if look == "new"
                            else f'review at new head {p["headRefOid"][:9]}')
         return actions, asks, waits
-    reasons = stale() if look in ("base moved", "discussion changed") else []
-    if reasons:
-        return actions + ["review again: " + "; ".join(reasons) + "; or read it and, when the review holds, "
-                          f'reapprove.py {p["number"]} --carry --read "<why>"'], asks, waits
+    verdict = stale() if look in ("base moved", "discussion changed") else None
+    if verdict:
+        # Carry refuses every reason but new discussion, so only that gets the carry offer.
+        carry = (f'; or read it and, when the review holds, reapprove.py {p["number"]} --carry --read "<why>"'
+                 if verdict.readable else "")
+        return actions + ["review again: " + "; ".join(verdict.reasons) + carry], asks, waits
     red, pending, rerun = checks_of(p)
     waits += [rerun_line(c, p["_base_changed"]) for c in rerun]
     blocker = blocker_of(p, red, mine)
@@ -234,7 +236,11 @@ def round_work(p, saved, mine, look, requests, stacked, own, allowed, base_only,
         else:
             waits.append(f"owner: {why}; dismissing it needs the dismiss-bot-review policy on auto or a grant")
     answered = any((d.get("waiver") or {}).get("answer") for d in saved["decisions"])
-    if p.get("autoMergeRequest"):
+    # An approval the round owes is its work whatever the author's auto-merge: with auto-merge on, it is the merge.
+    owed = not author and not own and mine != "approved at head" and p.get("reviewDecision") != "APPROVED"
+    if owed and allowed("approve"):
+        actions.append(("decision answered: " if answered else "land: ") + "approve, then auto-merge")
+    elif p.get("autoMergeRequest"):
         waits.append("GitHub: auto-merge is on; required checks and the merge queue decide")
     elif author:
         pass  # nothing lands until the branch changes, and that is a new head to review
@@ -269,8 +275,6 @@ def round_work(p, saved, mine, look, requests, stacked, own, allowed, base_only,
             waits.append("another approver: you cannot approve your own PR; approvers.py names who can")
     elif mine == "approved at head":
         waits.append("another approver: still REVIEW_REQUIRED after the round's approval")
-    elif allowed("approve"):
-        actions.append(("decision answered: " if answered else "land: ") + "approve, then auto-merge")
     else:
         waits.append("another approver: nothing unresolved, and this round may not approve")
     return actions, asks, waits
@@ -290,10 +294,11 @@ def print_next(prs, scoped, slug, authority, saved, mine, looks, request_states,
         assessment = saved[p["number"]]
         # The PR's live base, not the saved ref: a stacked PR's base is its parent's branch, then the base it is retargeted to.
         ref = p.get("baseRefName") or (assessment["evidence_inputs"].get("target") or {}).get("ref")
-        live = live_from_view({**p, "target": target_state(slug, ref)})
+        live = live_from_view({**p, "target": target_state(slug, ref),
+                               "queue_state": queue_state(p.get("id"), p["headRefOid"])})
         verdict = classify(assessment, live, policy=review_config(".")["revision"], repo=slug,
                            number=p["number"], writes=writes(slug))
-        return list(verdict.reasons) if isinstance(verdict, Stale) else []
+        return verdict if isinstance(verdict, Stale) else None
 
     listed = {p["number"] for p in prs}
     work, yours, others = [], [], []
