@@ -47,10 +47,15 @@ def evidence(approved_at=None, others=(), timeline=()):
 BOT = {"login": "review-bot[bot]", "type": "Bot"}
 
 
-def queued_reply(queued):
-    """The merge-queue GraphQL read: PR node ids in `queued` have an entry at their head."""
+def queued_reply(queued, removed=None):
+    """The merge-queue GraphQL reads: PR node ids in `queued` have an entry at their head; `removed` maps a node
+    id to GitHub's reason for its last removal from the queue."""
     def run(command, **kwargs):
         node = next(a.split("=", 1)[1] for a in command if a.startswith("id="))
+        if "timelineItems" in command[4]:
+            reason = (removed or {}).get(node)
+            payload = {"data": {"node": {"timelineItems": {"nodes": [{"reason": reason}] if reason else []}}}}
+            return subprocess.CompletedProcess(command, 0, json.dumps(payload), "")
         entry = {"id": "entry", "state": "QUEUED", "position": 1} if node in queued else None
         payload = {"data": {"node": {"headRefOid": HEAD, "mergeQueueEntry": entry}}}
         return subprocess.CompletedProcess(command, 0, json.dumps(payload), "")
@@ -73,9 +78,10 @@ class NextActionTests(unittest.TestCase):
             ledger.record_assessment(self.round, item, "owner/repo")
 
     def next_actions(self, rows, scope, reviews=None, base_only=(), policies=None, others=None, timeline=None,
-                     queued=(), runs=None, forge=None, target=BASE):
+                     queued=(), runs=None, forge=None, target=BASE, removed=None):
         """Run `queue.py main --scope --next --authority` against these listed rows; returns what it printed.
-        `others` and `timeline` map a PR to more reviews and to timeline events; `queued` names merge-queue nodes;
+        `others` and `timeline` map a PR to more reviews and to timeline events; `queued` names merge-queue nodes,
+        and `removed` maps a node to GitHub's reason for its last merge queue removal;
         `runs` maps an Actions run id to its `gh api repos/.../actions/runs/<id>` payload; `forge` maps a REST
         route fragment to what freshness.py reads there, first match wins; `target` is the base branch tip.
         `self.slept` counts freshness.py's waits for GitHub to compute mergeability."""
@@ -100,7 +106,7 @@ class NextActionTests(unittest.TestCase):
                 patch.object(queue, "stack_of", return_value=None), \
                 patch.object(queue, "collect", side_effect=lambda slug, n: evidence(
                     (reviews or {}).get(n), (others or {}).get(n, ()), (timeline or {}).get(n, ()))), \
-                patch.object(subprocess, "run", side_effect=queued_reply(queued)), \
+                patch.object(subprocess, "run", side_effect=queued_reply(queued, removed)), \
                 patch.object(queue, "reapprove_check", side_effect=lambda slug, n, since=None: ({"base_only": n in base_only}, None)), \
                 patch.object(queue, "target_state", side_effect=lambda slug, ref: {"ref": ref, "sha": target}), \
                 patch.object(freshness, "_api", side_effect=lambda path, paginate=False: next(
@@ -233,18 +239,31 @@ class NextActionTests(unittest.TestCase):
         self.assertNotIn("author: red CI", text)
 
 
+    REMOVED = [{"event": "added_to_merge_queue", "created_at": "2026-11-11T19:00:00Z"},
+               {"event": "removed_from_merge_queue", "created_at": "2026-11-11T19:20:00Z"}]
+
     def test_a_pr_the_merge_queue_removed_is_a_flake_requeue_not_a_sweep(self):
         self.save(assessment(27))
-        removed = {27: [{"event": "added_to_merge_queue", "created_at": "2026-11-11T19:00:00Z"},
-                        {"event": "removed_from_merge_queue", "created_at": "2026-11-11T19:20:00Z"}]}
-        rows = [row(27, decision="APPROVED")]
-        work, _ = self.sections(self.next_actions(rows, [27], timeline=removed, policies={"requeue-flake": "auto"}))
+        rows = [row(27, decision="APPROVED", node="PR_27")]
+        removal = dict(timeline={27: self.REMOVED}, removed={"PR_27": "failed_checks"},
+                       policies={"requeue-flake": "auto"})
+        work, _ = self.sections(self.next_actions(rows, [27], **removal))
         self.assertIn("#27     requeue-flake: removed from the merge queue", work)
         self.assertNotIn("sweep", work)
         ledger.record_write("owner/repo", 27, "requeue", HEAD)
-        work, waiting = self.sections(self.next_actions(rows, [27], timeline=removed, policies={"requeue-flake": "auto"}))
+        work, waiting = self.sections(self.next_actions(rows, [27], **removal))
         self.assertNotIn("#27", work)
         self.assertIn("removed from the merge queue again after the round's one flake requeue", waiting)
+
+    def test_only_a_removal_for_failed_checks_is_offered_a_flake_requeue(self):
+        # Live #3828 (manual) and #3827 (merge_conflict): --next offered requeue-flake for every removal.
+        self.save(assessment(28))
+        rows = [row(28, decision="APPROVED", node="PR_28")]
+        for reason in ("manual", "merge_conflict"):
+            work, waiting = self.sections(self.next_actions(rows, [28], timeline={28: self.REMOVED},
+                                                            removed={"PR_28": reason}, policies={"requeue-flake": "auto"}))
+            self.assertNotIn("#28", work)
+            self.assertIn(f"#28     owner: removed from the merge queue ({reason}), not for failed checks", waiting)
 
     def test_your_own_pr_in_the_merge_queue_is_not_listed_to_land(self):
         # Live #3820 and #3822: the user's own PRs already in the merge queue were listed as "land your own PR".

@@ -120,6 +120,8 @@ class LandingTests(unittest.TestCase):
                 return freshness_read(reads or {}, command)
             elif command[:3] == ["gh", "api", "graphql"] and "stackEntry" in command[4]:
                 payload = {"data": {"repository": {"pullRequest": {"stackEntry": current.get("stack_entry")}}}}
+            elif command[:3] == ["gh", "api", "graphql"] and "timelineItems" in command[4]:
+                payload = {"data": {"node": {"timelineItems": {"nodes": [{"reason": current.get("removal")}]}}}}
             elif command[:3] == ["gh", "api", "graphql"]:
                 if current.get("queue_state") == "unknown":
                     return subprocess.CompletedProcess(command, 1, "", "queue unavailable")
@@ -189,8 +191,9 @@ class LandingTests(unittest.TestCase):
             item = assessment(evidence_inputs={**assessment()["evidence_inputs"],
                                                "policy": ledger.review_config(".")["revision"]})
             permission = authority(grants=(), policies={"requeue-flake": "auto"})
-            run = lambda text, prior=(): (log.write_text(text), self.run_land(
-                [state(), state(queue_state="queued")], ["--requeue-flake", "--failure-log", str(log), f"17:{HEAD}"],
+            run = lambda text, prior=(), removal="FAILED_CHECKS": (log.write_text(text), self.run_land(
+                [state(removal=removal), state(queue_state="queued")],
+                ["--requeue-flake", "--failure-log", str(log), f"17:{HEAD}"],
                 item=item, permission=permission, prior=prior))[1]
             flaky = "FAILED tests/test_preview.py::test_preview_pair_timeout - TimeoutError"
             writes, output, _ = run(flaky)
@@ -205,6 +208,11 @@ class LandingTests(unittest.TestCase):
             writes, output, _ = run("FAILED tests/test_store.py::test_rollback - AssertionError")
             self.assertEqual(writes, 0, output)
             self.assertIn("names no test the profile's flakes reference lists", output)
+            # Live #3828 and #3827: a removal for any reason but failed checks is not a flake, whatever the log says.
+            for reason in ("manual", "merge_conflict", None):
+                writes, output, _ = run(flaky, removal=reason)
+                self.assertEqual(writes, 0, output)
+                self.assertIn(f"removal reason is {reason or 'unreadable'}, not failed_checks", output)
 
     def test_conflict_is_not_landed(self):
         _, output, code = self.run_land([state(), state(mergeStateStatus="DIRTY")])
