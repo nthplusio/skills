@@ -244,6 +244,8 @@ def round_work(p, saved, mine, look, requests, stacked, own, allowed, base_only,
         waits.append("GitHub: auto-merge is on; required checks and the merge queue decide")
     elif author:
         pass  # nothing lands until the branch changes, and that is a new head to review
+    elif queued():
+        waits.append("GitHub: in the merge queue")
     elif p.get("reviewDecision") == "APPROVED":
         if (stacked or {}).get("kind") == "branch":
             parent = stacked["entries"][0]["number"]
@@ -252,8 +254,6 @@ def round_work(p, saved, mine, look, requests, stacked, own, allowed, base_only,
             actions.append("land: approved stack layer; land.py --enqueue --stack-method")
         elif stacked:
             waits.append("owner: approved stack layer; landing it with land.py --enqueue needs a merge grant")
-        elif queued():
-            waits.append("GitHub: in the merge queue")
         elif p.get("_dequeued"):
             # The sweep would requeue it whatever failed; a flake requeue is the one automatic way back.
             if p.get("_requeued"):

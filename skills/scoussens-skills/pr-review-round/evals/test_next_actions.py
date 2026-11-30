@@ -246,6 +246,17 @@ class NextActionTests(unittest.TestCase):
         self.assertNotIn("#27", work)
         self.assertIn("removed from the merge queue again after the round's one flake requeue", waiting)
 
+    def test_your_own_pr_in_the_merge_queue_is_not_listed_to_land(self):
+        # Live #3820 and #3822: the user's own PRs already in the merge queue were listed as "land your own PR".
+        self.save(assessment(29))
+        rows = [row(29, node="PR_29", author={"login": "reviewer"})]
+        own = {"own-pr-landing": "auto"}
+        work, waiting = self.sections(self.next_actions(rows, [29], queued={"PR_29"}, policies=own))
+        self.assertNotIn("#29", work)
+        self.assertIn("#29     GitHub: in the merge queue", waiting)
+        work, _ = self.sections(self.next_actions(rows, [29], policies=own))
+        self.assertIn("#29     land your own PR", work)
+
     def test_an_approval_the_round_owes_is_listed_when_the_author_turned_auto_merge_on(self):
         # Live #3382 and #3663: auto-merge on hid the approval the round owed, so --next never listed it.
         self.save(assessment(40))
