@@ -48,7 +48,7 @@ from branch_rules import gate_lines
 from stacks import stack_of, label as stack_label, missing_members
 from reapprove import check as reapprove_check
 from findings import superseded_bot_reviews
-from merge_queue import queue_state
+from merge_queue import queue_state, removal_reason
 import related
 
 # Two phases on purpose. Asking for `files` + `statusCheckRollup` across a
@@ -244,6 +244,8 @@ def round_work(p, saved, mine, look, requests, stacked, own, allowed, base_only,
         waits.append("GitHub: auto-merge is on; required checks and the merge queue decide")
     elif author:
         pass  # nothing lands until the branch changes, and that is a new head to review
+    elif queued():
+        waits.append("GitHub: in the merge queue")
     elif p.get("reviewDecision") == "APPROVED":
         if (stacked or {}).get("kind") == "branch":
             parent = stacked["entries"][0]["number"]
@@ -252,9 +254,7 @@ def round_work(p, saved, mine, look, requests, stacked, own, allowed, base_only,
             actions.append("land: approved stack layer; land.py --enqueue --stack-method")
         elif stacked:
             waits.append("owner: approved stack layer; landing it with land.py --enqueue needs a merge grant")
-        elif queued():
-            waits.append("GitHub: in the merge queue")
-        elif p.get("_dequeued"):
+        elif p.get("_dequeued") == "failed_checks":
             # The sweep would requeue it whatever failed; a flake requeue is the one automatic way back.
             if p.get("_requeued"):
                 waits.append("owner: removed from the merge queue again after the round's one flake requeue")
@@ -264,6 +264,8 @@ def round_work(p, saved, mine, look, requests, stacked, own, allowed, base_only,
                                "if the failure is a listed flake")
             else:
                 waits.append("owner: removed from the merge queue for a failing check; the requeue-flake policy is not auto")
+        elif p.get("_dequeued"):
+            waits.append(f'owner: removed from the merge queue ({p["_dequeued"]}), not for failed checks; a person requeues it')
         elif allowed("sweep-auto-merge"):
             actions.append("sweep: approved with auto-merge off; land.py --enable-auto-merge")
         else:
@@ -487,7 +489,8 @@ def main():
         p["_stale_bot"] = superseded_bot_reviews(evidence["pr"].get("reviews", []), head)
         queue_events = [e.get("event") for e in evidence.get("timeline", [])
                         if e.get("event") in ("added_to_merge_queue", "removed_from_merge_queue")]
-        p["_dequeued"] = queue_events[-1:] == ["removed_from_merge_queue"]
+        p["_dequeued"] = ((removal_reason(p.get("id")) or "reason unreadable")
+                          if queue_events[-1:] == ["removed_from_merge_queue"] else None)
         p["_requeued"] = any(w.get("number") == p["number"] and w.get("action") == "requeue" for w in writes(slug))
         p["_base_changed"] = max((e.get("created_at") or "" for e in evidence.get("timeline", [])
                                   if e.get("event") in ("base_ref_changed", "automatic_base_change_succeeded")),
