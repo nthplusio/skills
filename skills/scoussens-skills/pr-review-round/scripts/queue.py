@@ -494,7 +494,7 @@ def main():
         p["_stale_bot"] = superseded_bot_reviews(evidence["pr"].get("reviews", []), head)
         queue_events = [e.get("event") for e in evidence.get("timeline", [])
                         if e.get("event") in ("added_to_merge_queue", "removed_from_merge_queue")]
-        # GraphQL also sees a re-add after the removal; an unreadable read keeps the removal.
+        # GraphQL also sees a re-add or a push after the removal; an unreadable read keeps the removal.
         last = ((last_queue_event(p.get("id")) or ("removed", None))
                 if queue_events[-1:] == ["removed_from_merge_queue"] else (None, None))
         p["_readded"] = last[0] == "added"

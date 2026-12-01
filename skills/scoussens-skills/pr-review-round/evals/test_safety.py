@@ -124,6 +124,7 @@ class LandingTests(unittest.TestCase):
                 removal = current.get("removal")
                 payload = {"data": {"node": {"timelineItems": {"nodes": [
                     {"__typename": "AddedToMergeQueueEvent"} if removal == "added"
+                    else {"__typename": "PullRequestCommit"} if removal == "pushed"
                     else {"__typename": "RemovedFromMergeQueueEvent", "reason": removal}]}}}}
             elif command[:3] == ["gh", "api", "graphql"]:
                 if current.get("queue_state") == "unknown":
@@ -221,6 +222,10 @@ class LandingTests(unittest.TestCase):
                 writes, output, code = run(flaky, removal="added", queue=queued)
                 self.assertEqual((writes, code), (0, 0), output)
                 self.assertIn("already back in the merge queue, so there is nothing to requeue", output)
+            # A push after the removal means that failure judged an older head.
+            writes, output, _ = run(flaky, removal="pushed")
+            self.assertEqual(writes, 0, output)
+            self.assertIn("a new head came after the last merge queue removal", output)
 
     def test_conflict_is_not_landed(self):
         _, output, code = self.run_land([state(), state(mergeStateStatus="DIRTY")])

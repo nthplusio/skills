@@ -43,11 +43,11 @@ helper prints the head-bound command a person can run. It never bypasses.
 --requeue-flake puts a PR the merge queue removed for a failing check back in the
 queue, under the requeue-flake policy (action requeue), with every --enqueue gate.
 A PR already back in the queue has nothing to requeue. Otherwise it goes ahead
-only when the PR's last queue event is a removal for failed_checks, the failing log
-(`gh run view <run> --log-failed` of the merge-group run) names a test that a
-line of the profile's `flakes` reference lists beside a ticket key, and only
-once per PR: the ledger records the requeue, so a second removal holds for a
-person.
+only when the PR's last queue event is a removal for failed_checks with no push
+after it, the failing log (`gh run view <run> --log-failed` of the merge-group
+run) names a test that a line of the profile's `flakes` reference lists beside a
+ticket key, and only once per PR: the ledger records the requeue, so a second
+removal holds for a person.
 """
 import argparse
 import json
@@ -286,6 +286,9 @@ def main():
             elif args.requeue_flake and any(w.get("number") == number and w.get("action") == "requeue"
                                             for w in writes(args.repo)):
                 outcome = "HELD: the round already requeued this PR once after a flaky failure; a person decides now"
+            elif args.requeue_flake and last[0] == "pushed":
+                outcome = ("HELD: a new head came after the last merge queue removal, so that failure judged an "
+                           "older head; review and land this head normally")
             elif args.requeue_flake and last[1] != "failed_checks":
                 outcome = (f"HELD: GitHub's last merge queue removal reason is {last[1] or 'unreadable'}, not "
                            "failed_checks; only a failed check can be a flake, so a person decides")

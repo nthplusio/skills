@@ -301,6 +301,16 @@ class NextActionTests(unittest.TestCase):
         self.assertNotIn("#31", work)
         self.assertIn("#31     GitHub: in the merge queue", waiting)
 
+    def test_a_new_head_after_a_merge_conflict_removal_is_handled_like_any_head(self):
+        # Live #3810: the queue removed it for a merge conflict, the author pushed a new head and the round
+        # approved it there; --next then held it as a removal for a person to requeue.
+        self.save(assessment(32))
+        rows = [row(32, decision="APPROVED", node="PR_32")]
+        work, waiting = self.sections(self.next_actions(rows, [32], reviews={32: HEAD}, timeline={32: self.REMOVED},
+                                                        removed={"PR_32": ["merge_conflict", "pushed"]}))
+        self.assertIn("#32     sweep: approved with auto-merge off", work)
+        self.assertNotIn("removed from the merge queue", waiting)
+
     def test_your_own_pr_in_the_merge_queue_is_not_listed_to_land(self):
         # Live #3820 and #3822: the user's own PRs already in the merge queue were listed as "land your own PR".
         self.save(assessment(29))
