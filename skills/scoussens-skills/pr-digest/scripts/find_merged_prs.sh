@@ -40,7 +40,10 @@
 #   from GitHub is itself always UTC, so matching that avoids drift.
 #
 # Output: JSON array (gh's own --json shape) — number, title, mergedAt,
-# url, author, headRefName — sorted by merge time, oldest first.
+# url, author, headRefName, additions, deletions, changedFiles, mergeCommit
+# — sorted by merge time, oldest first. The diffstat fields cost nothing
+# extra in the same call and let a light pass skip `gh pr view` entirely;
+# mergeCommit feeds check_deployed.sh without a per-PR lookup.
 set -euo pipefail
 
 REPO="${1:?usage: find_merged_prs.sh <owner/repo> <branch> <start-utc-iso> <end-utc-iso> [limit]}"
@@ -75,7 +78,7 @@ gh pr list \
   --state merged \
   --base "$BRANCH" \
   --search "merged:${START}..${END}" \
-  --json number,title,mergedAt,url,author,headRefName \
+  --json number,title,mergedAt,url,author,headRefName,additions,deletions,changedFiles,mergeCommit \
   --limit "$LIMIT" > "$TMP/prs.json"
 if (( $(jq 'length' "$TMP/prs.json") >= LIMIT )); then
   echo "error: merged PR results reached limit $LIMIT for $REPO; coverage may be incomplete. Increase the limit (max 1000) or split the time window and deduplicate PR numbers." >&2

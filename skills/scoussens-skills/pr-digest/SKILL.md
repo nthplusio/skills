@@ -74,6 +74,13 @@ than re-ask.
   destination if unresolved. Carry known settings and publication authority
   into the shared contract; destination availability alone grants no permission.
 
+**A refresh request makes it a running digest.** "Keep it updated," "every
+N minutes," "until I stop it," or "since 7 AM and keep going" asks for a
+digest whose window starts at a fixed time and ends at each refresh. Confirm
+the start and interval, then follow
+[references/running-digest.md](references/running-digest.md) for the
+schedule, the page's subtitle and refresh log, each refresh and stopping.
+
 **The period question is moot in inventory scope, so don't ask it there.**
 An inventory is a live snapshot with no window. Offering a period anyway
 invites the user to answer a question you're about to ignore — on the first
@@ -105,8 +112,18 @@ named a branch.
 
 **Period**: *inventory scope has no period — skip straight to Step 2c.*
 Otherwise, once Step 0 settles on a period, convert it to explicit UTC
-ISO-8601 instants (`date -u -d "..." +%Y-%m-%dT%H:%M:%SZ`) before doing
-anything else, and use the current calendar week (Monday through now) as
+ISO-8601 instants before doing anything else. With GNU date, put the zone
+inside the `-d` string as a `TZ="..."` prefix:
+
+```bash
+date -u -d 'TZ="America/Chicago" 2026-11-30 07:00' +%Y-%m-%dT%H:%M:%SZ
+# 2026-11-30T13:00:00Z
+```
+
+A zone name after the time (`-d "2026-11-30 07:00 America/Chicago"`) fails
+with `invalid date`. BSD/macOS `date` has no `-d`; there, use
+`python3 -c 'from datetime import datetime; from zoneinfo import ZoneInfo as Z; print(datetime(2026,11,30,7,0,tzinfo=Z("America/Chicago")).astimezone(Z("UTC")).strftime("%Y-%m-%dT%H:%M:%SZ"))'`.
+Use the current calendar week (Monday through now) as
 the concrete shape of "this week so far" rather than a trailing "last 7
 days" — a trailing window drifts across weekday boundaries and produces a
 different-shaped digest depending on what day someone happens to run it,
@@ -331,6 +348,12 @@ consolidation week? a feature push? routine maintenance plus one big
 migration?). The test: a synthesis that would fit any other week has not
 earned its conclusion.
 
+Under the paragraph, add two short lists when they have entries; omit an
+empty one. **Needs action**: operator steps and owner decisions the PRs ask
+for, from their Tenant Impact, Rollout, migration and "please confirm" text,
+each with its PR number. **Changes users will notice**: behavior a user sees
+differently, one line each. On large windows these are the parts readers use.
+
 **In inventory scope the synthesis answers a different question** — not
 "what did this window add up to" but "what is this backlog, really." A
 typical answer: a large backlog is *not* a review-throughput problem,
@@ -361,12 +384,22 @@ animation.
    custom JS). The reader who wants the takeaway first can open it in one
    click; the reader who wants to browse PR-by-PR isn't forced past a wall
    of prose to get to the list.
-3. If in-review PRs were requested, **two tabs** — "Merged" and "Ready for
+3. A sticky **filter bar**: a search box and multi-select category chips
+   built from the section `<h2>` headings, with an "All" chip, per-category
+   counts, a "Showing N of M PRs" line and an empty state. Read
+   [references/filter-bar.md](references/filter-bar.md) and use its markup,
+   styles and script as written; it lists what to check before publishing.
+   Put every card, compact rows included, in an `<article>` under an `<h2>`
+   so the bar can filter it. When the reader asks to track validation, add
+   [accepted marks](references/accepted-marks.md); when they give deployed
+   commits or ask what's live where, add
+   [deployment badges](references/deployments.md).
+4. If in-review PRs were requested, **two tabs** — "Merged" and "Ready for
    review" — plain buttons toggling which panel is visible (a few lines of
    vanilla JS; track the active tab with a class, no framework needed).
    Skip the tabs entirely when the digest is merged-only; a single
    always-visible section doesn't need tab chrome.
-4. The themed merged-PR sections (Step 4) inside the "Merged" tab/panel;
+5. The themed merged-PR sections (Step 4) inside the "Merged" tab/panel;
    the flat ready-for-review list inside the other.
 
 **Layout in inventory scope** — same skeleton, four substitutions:
@@ -375,7 +408,8 @@ animation.
    ready, authors, tickets touched, how many are stale past 30 days, and
    **how many are closable now**. That last tile is the one that turns a
    survey into something actionable.
-2. Synthesis stays at the top, still collapsed, still first.
+2. Synthesis stays at the top, still collapsed, still first, with the
+   filter bar under it; workstreams become its chips.
 3. Tabs become "Ready for review" and "Drafts" — put ready first, it's the
    actionable half even though it's the smaller one.
 4. Inside the drafts panel, lead with **one callout listing the PRs that
