@@ -24,6 +24,8 @@ repo = args[args.index("--repo") + 1]
 assert repo in ("target/product", "other/product")
 assert args[args.index("--base") + 1] == "staging"
 state = args[args.index("--state") + 1]
+fields = args[args.index("--json") + 1].split(",")
+assert {"additions", "deletions", "changedFiles"} <= set(fields), "diffstat fields missing from --json"
 if state == "merged":
     assert args[args.index("--search") + 1] == "merged:2026-10-01T00:00:00Z..2026-10-30T00:00:00Z"
 time.sleep(0.02)
@@ -136,6 +138,40 @@ class ListTests(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual([row["number"] for row in json.loads(result.stdout)], expected)
         self.assertEqual(list(self.scratch.iterdir()), [])
+
+    def test_deployed_check_follows_each_service_build(self):
+        repo = self.root / "deployed"
+        git = lambda *a: subprocess.run(["git", "-C", str(repo), *a], check=True,
+                                        capture_output=True, text=True).stdout.strip()
+        subprocess.run(["git", "init", "-q", "-b", "main", str(repo)], check=True)
+        git("config", "user.email", "t@example.com"); git("config", "user.name", "t")
+        shas = []
+        for n in range(3):
+            git("commit", "-q", "--allow-empty", "-m", f"PR {n}")
+            shas.append(git("rev-parse", "HEAD"))
+        git("checkout", "-q", "-b", "side", shas[0])
+        git("commit", "-q", "--allow-empty", "-m", "PR 9 on a side branch")
+        side = git("rev-parse", "HEAD")
+        merged = self.root / "merged.json"
+        merged.write_text(json.dumps([{"number": n + 1, "mergeCommit": {"oid": sha}} for n, sha in enumerate(shas)]
+                                     + [{"number": 9, "mergeCommit": {"oid": side}}]))
+        envs = self.root / "envs.json"
+        envs.write_text(json.dumps({"test": {"label": "Test", "services": {"web": shas[0][:7], "api": shas[1]}},
+                                    "prod": {"services": {"web": shas[2]}}}))
+        result = subprocess.run(["bash", str(self.installed / "scripts/check_deployed.sh"), str(repo),
+                                 str(merged), str(envs)], capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        out = json.loads(result.stdout)
+        self.assertEqual(out["test"]["services"]["web"], shas[0])
+        self.assertEqual(out["test"]["prs"], {"1": ["web", "api"], "2": ["api"], "3": [], "9": []})
+        self.assertEqual(out["prod"]["label"], "prod")
+        self.assertEqual(out["prod"]["prs"], {"1": ["web"], "2": ["web"], "3": ["web"], "9": []})
+        envs.write_text(json.dumps({"test": {"services": {"web": "deadbeef"}}}))
+        result = subprocess.run(["bash", str(self.installed / "scripts/check_deployed.sh"), str(repo),
+                                 str(merged), str(envs)], capture_output=True, text=True)
+        self.assertEqual(result.returncode, 3)
+        self.assertEqual(result.stdout, "")
+        self.assertIn("deadbeef is not in", result.stderr)
 
 
 if __name__ == "__main__":
