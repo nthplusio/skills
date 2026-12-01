@@ -49,14 +49,23 @@ BOT = {"login": "review-bot[bot]", "type": "Bot"}
 
 def queued_reply(queued, removed=None, rules=()):
     """The merge-queue GraphQL reads: PR node ids in `queued` have an entry at their head; `removed` maps a node
-    id to GitHub's reason for its last removal from the queue. `rules` is the base's ruleset read."""
+    id to GitHub's reason for its last removal from the queue, or to its queue events and pushes in order: a reason,
+    "added" or "pushed". Each read sees the last event of the types it asks for. `rules` is the base's ruleset read."""
+    types = {"added": ("ADDED_TO_MERGE_QUEUE_EVENT", "AddedToMergeQueueEvent"),
+             "pushed": ("PULL_REQUEST_COMMIT", "PullRequestCommit")}
+
     def run(command, **kwargs):
         if "/rules/branches/" in command[2]:
             return subprocess.CompletedProcess(command, 0, json.dumps(list(rules)), "")
         node = next(a.split("=", 1)[1] for a in command if a.startswith("id="))
         if "timelineItems" in command[4]:
-            reason = (removed or {}).get(node)
-            payload = {"data": {"node": {"timelineItems": {"nodes": [{"reason": reason}] if reason else []}}}}
+            events = (removed or {}).get(node) or []
+            seen = [e for e in ([events] if isinstance(events, str) else events)
+                    if types.get(e, ("REMOVED_FROM_MERGE_QUEUE_EVENT",))[0] in command[4]]
+            last = seen[-1] if seen else None
+            event = ({"__typename": types[last][1]} if last in types
+                     else {"__typename": "RemovedFromMergeQueueEvent", "reason": last} if last else None)
+            payload = {"data": {"node": {"timelineItems": {"nodes": [event] if event else []}}}}
             return subprocess.CompletedProcess(command, 0, json.dumps(payload), "")
         entry = {"id": "entry", "state": "QUEUED", "position": 1} if node in queued else None
         payload = {"data": {"node": {"headRefOid": HEAD, "mergeQueueEntry": entry}}}
@@ -281,6 +290,16 @@ class NextActionTests(unittest.TestCase):
                                                             removed={"PR_28": reason}, policies={"requeue-flake": "auto"}))
             self.assertNotIn("#28", work)
             self.assertIn(f"#28     owner: removed from the merge queue ({reason}), not for failed checks", waiting)
+
+    def test_a_pr_someone_put_back_in_the_merge_queue_has_nothing_to_requeue(self):
+        # Live #3818: Seth had re-added it, and the round still treated it as a removal.
+        self.save(assessment(31))
+        rows = [row(31, decision="APPROVED", node="PR_31")]
+        work, waiting = self.sections(self.next_actions(rows, [31], timeline={31: self.REMOVED},
+                                                        removed={"PR_31": ["failed_checks", "added"]},
+                                                        policies={"requeue-flake": "auto"}))
+        self.assertNotIn("#31", work)
+        self.assertIn("#31     GitHub: in the merge queue", waiting)
 
     def test_your_own_pr_in_the_merge_queue_is_not_listed_to_land(self):
         # Live #3820 and #3822: the user's own PRs already in the merge queue were listed as "land your own PR".

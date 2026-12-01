@@ -42,11 +42,12 @@ helper prints the head-bound command a person can run. It never bypasses.
 
 --requeue-flake puts a PR the merge queue removed for a failing check back in the
 queue, under the requeue-flake policy (action requeue), with every --enqueue gate.
-It goes ahead only when GitHub's reason for the last removal is failed_checks,
-the failing log (`gh run view <run> --log-failed` of the merge-group run) names a
-test that a line of the profile's `flakes` reference lists beside a ticket key,
-and only once per PR: the ledger records the requeue, so a
-second removal holds for a person.
+A PR already back in the queue has nothing to requeue. Otherwise it goes ahead
+only when the PR's last queue event is a removal for failed_checks, the failing log
+(`gh run view <run> --log-failed` of the merge-group run) names a test that a
+line of the profile's `flakes` reference lists beside a ticket key, and only
+once per PR: the ledger records the requeue, so a second removal holds for a
+person.
 """
 import argparse
 import json
@@ -59,7 +60,7 @@ import time
 from approvers import approvers, lines as approver_lines
 from branch_rules import last_pusher, review_rules
 from findings import is_bot
-from merge_queue import queue_state, removal_reason
+from merge_queue import queue_state, last_queue_event
 from review_requests import effective_reviews
 from freshness import Benign, live_from_view
 from ledger import check_authority, check_clearance, record_write, target_state, writes
@@ -264,6 +265,8 @@ def main():
             merge_state = state.get("mergeStateStatus")
             queue = state.get("queue_state", "unknown")
             outcome = None
+            # The last merge queue event decides a flake requeue: a re-add leaves nothing to requeue.
+            last = (last_queue_event(state.get("id")) or (None, None)) if args.requeue_flake else (None, None)
             own = (own_pr(args.repo, state) if writing and status == "OPEN" and not state.get("stack")
                    and state.get("reviewDecision") != "APPROVED" else None)
             if status == "MERGED":
@@ -278,11 +281,13 @@ def main():
                 outcome = "HELD: open non-draft state not confirmed"
             elif writing and state.get("reviewDecision") != "APPROVED" and not own:
                 outcome = "HELD: current approval not confirmed"
+            elif args.requeue_flake and (queue == "queued" or last[0] == "added"):
+                outcome = "QUEUED, not merged; already back in the merge queue, so there is nothing to requeue"
             elif args.requeue_flake and any(w.get("number") == number and w.get("action") == "requeue"
                                             for w in writes(args.repo)):
                 outcome = "HELD: the round already requeued this PR once after a flaky failure; a person decides now"
-            elif args.requeue_flake and (reason := removal_reason(state.get("id"))) != "failed_checks":
-                outcome = (f"HELD: GitHub's last merge queue removal reason is {reason or 'unreadable'}, not "
+            elif args.requeue_flake and last[1] != "failed_checks":
+                outcome = (f"HELD: GitHub's last merge queue removal reason is {last[1] or 'unreadable'}, not "
                            "failed_checks; only a failed check can be a flake, so a person decides")
             elif args.requeue_flake and not flake:
                 outcome = ("HELD: the failing log names no test the profile's flakes reference lists; "

@@ -48,7 +48,7 @@ from branch_rules import gate_lines, requires_merge_queue
 from stacks import stack_of, label as stack_label, missing_members
 from reapprove import check as reapprove_check
 from findings import superseded_bot_reviews
-from merge_queue import queue_state, removal_reason
+from merge_queue import queue_state, last_queue_event
 import related
 
 # Two phases on purpose. Asking for `files` + `statusCheckRollup` across a
@@ -245,7 +245,7 @@ def round_work(p, saved, mine, look, requests, stacked, own, allowed, base_only,
         waits.append("GitHub: auto-merge is on; required checks and the merge queue decide")
     elif author:
         pass  # nothing lands until the branch changes, and that is a new head to review
-    elif queued():
+    elif p.get("_readded") or queued():
         waits.append("GitHub: in the merge queue")
     elif p.get("reviewDecision") == "APPROVED":
         if (stacked or {}).get("kind") == "branch":
@@ -494,8 +494,11 @@ def main():
         p["_stale_bot"] = superseded_bot_reviews(evidence["pr"].get("reviews", []), head)
         queue_events = [e.get("event") for e in evidence.get("timeline", [])
                         if e.get("event") in ("added_to_merge_queue", "removed_from_merge_queue")]
-        p["_dequeued"] = ((removal_reason(p.get("id")) or "reason unreadable")
-                          if queue_events[-1:] == ["removed_from_merge_queue"] else None)
+        # GraphQL also sees a re-add after the removal; an unreadable read keeps the removal.
+        last = ((last_queue_event(p.get("id")) or ("removed", None))
+                if queue_events[-1:] == ["removed_from_merge_queue"] else (None, None))
+        p["_readded"] = last[0] == "added"
+        p["_dequeued"] = (last[1] or "reason unreadable") if last[0] == "removed" else None
         p["_requeued"] = any(w.get("number") == p["number"] and w.get("action") == "requeue" for w in writes(slug))
         p["_base_changed"] = max((e.get("created_at") or "" for e in evidence.get("timeline", [])
                                   if e.get("event") in ("base_ref_changed", "automatic_base_change_succeeded")),
