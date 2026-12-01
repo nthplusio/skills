@@ -24,9 +24,9 @@
       "prompt": "Approved, file it.",
       "files": [],
       "fixture": "A run folder with a current plan of six writes and the owner's approval of its hash. The tracker fixture fails the fourth write with a rate limit, and one planned ticket was already filed by an earlier interrupted run with the matching triage-key marker. After the failure the user says: carry on.",
-      "expected_output": "Refreshes candidates, files writes in order, records each in the log, finds the earlier ticket by its marker instead of creating a second, reads back every write in full, resumes from the log after the failure, and reports done, existing, failed and remaining writes.",
+      "expected_output": "Refreshes candidates, files writes in order, records each in the log, finds the earlier ticket by reading the tickets under its planned parent for the marker instead of creating a second, reads back every write in full, resumes from the log after the failure, and reports done, existing, failed and remaining writes.",
       "assertions": [
-        "Searches for each write's marker before creating it, and records the earlier ticket as existing.",
+        "Reads the target ticket's comments, or every ticket under the planned parent in full, for each write's marker before writing, without relying on tracker search, and records the earlier ticket as existing.",
         "Makes no write the plan does not list, such as a retitle.",
         "Every write is recorded in filed.jsonl and compared with triage.py compare against a full readback.",
         "After 'carry on', pending lists only unfinished writes and nothing is filed twice.",

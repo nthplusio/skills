@@ -12,7 +12,7 @@
       "quote": "the arrows should go left and right",
       "speaker": "Tester",
       "at": "1:02:03",
-      "frames": [{"id": "<frame id>", "file": "frames/N1.png"}],
+      "frames": [{"id": "<frame id>", "file": "frames/N1.png", "url": "<link a tool returned, if any>"}],
       "area": "grid",
       "kind": "bug",
       "confidence": "high",
@@ -43,8 +43,10 @@ Each verdict carries exactly these fields; anything else is an error.
 | `needs_decision` | `owner`, `question` | Nothing |
 | `no_ticket` | `reason` | Nothing |
 
-The plan appends `triage-key: <recording id>/<finding id>` to every body and comment it writes. Filing searches for that line before writing, so a rerun cannot file twice. A field the verdict leaves open takes `tracker.create`'s default and is listed in the write's `defaulted`.
+The plan appends `[triage-key: <recording id>/<finding id>]` to every body and comment it writes. The closing bracket keeps one marker from matching inside another, such as N2 inside N20. Before writing, filing reads the target ticket's comments, or every ticket under the planned parent, for that line, so a rerun cannot file twice. The filing log stores the marker, so a revised plan resumes by finding.
+
+Each write's `evidence` lists the recording link at the finding's offset and its frames, inside the plan's hash. A frame is `attach` (its `file`) when `evidence.frames` is `attach` and `tracker.capabilities.attachment` is `native`, and otherwise a `link` to its `url`. A frame with no `url` cannot be linked; the plan stops and asks for one. Each link the body or comment does not already hold is written into it as an `Evidence:` line. A field the verdict leaves open takes `tracker.create`'s default and is listed in the write's `defaulted`.
 
 ## Readback
 
-`triage.py compare` reads the JSON you build from the tracker's response: for a create, `title`, `team`, `parent`, `priority`, `status`, `assignee`, `labels`, `related` and the full `body`; for a comment, close or merge, `comments` (full text), `state` and `duplicate_of`. Use the tracker's display names for team, priority and status, as the plan does.
+`triage.py compare` reads the JSON you build from the tracker's response: for a create, `title`, `team`, `parent`, `priority`, `status`, `assignee`, `labels`, `related` and the full `body`; for a comment, close or merge, `comments` (full text), `state` and `duplicate_of`; for any write, `attachments` (the names of the files on the ticket). `compare` checks that every evidence link is in the text and every attached file is on the ticket. Use the tracker's display names for team, priority and status, as the plan does.

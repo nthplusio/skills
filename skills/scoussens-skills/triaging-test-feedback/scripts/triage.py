@@ -3,13 +3,14 @@
 
   triage.py cited CANDIDATES --recording ID           tickets that already cite the recording
   triage.py check LEDGER                              validate findings and verdicts; print counts
-  triage.py plan LEDGER --tracker TRACKER.json        print the frozen plan with its hash
-  triage.py pending PLAN --approved HASH --filed LOG  writes the approval covers and the log has not finished
-  triage.py record LOG --write W1 --status done|existing|failed [--ticket ID] [--url URL] [--note TEXT]
+  triage.py plan LEDGER --tracker TRACKER.json --triage TRIAGE.json   print the frozen plan with its hash
+  triage.py pending PLAN --approved HASH --filed LOG --tracker TRACKER.json
+                                                      writes the approval covers and the log has not finished
+  triage.py record LOG --plan PLAN --write W1 --status done|existing|failed [--ticket ID] [--url URL] [--note TEXT]
   triage.py compare PLAN --write W1 --readback TICKET.json
 
-TRACKER.json is `skills_config.py get tracker` output. LOG is a JSON Lines filing log; the last line for a
-write wins, so a rerun resumes. No command contacts a tracker.
+TRACKER.json and TRIAGE.json are `skills_config.py get` output. LOG is a JSON Lines filing log keyed by each
+write's marker, so a rerun of a revised plan resumes by finding, not by write number. No command contacts a tracker.
 """
 import argparse
 from datetime import datetime, timezone
@@ -103,13 +104,39 @@ def cited(candidates, recording):
 
 
 def key(ledger, finding):
-    """The marker a rerun searches for before it files, so a retry cannot file twice."""
-    return f"triage-key: {ledger['recording']['id']}/{finding['id']}"
+    """The marker filing looks for before it writes, so a retry cannot file twice.
+
+    The closing bracket ends it, so the N2 marker is not found inside the N20 one."""
+    return f"[triage-key: {ledger['recording']['id']}/{finding['id']}]"
 
 
-def plan(ledger, tracker):
+def evidence(ledger, finding, frames):
+    """The recording link and frames a write carries. They are part of the write, so the hash covers them."""
+    items = []
+    if ledger["recording"].get("url"):
+        items.append({"link": ledger["recording"]["url"], "at": finding["at"]})
+    for frame in finding.get("frames") or []:
+        if frames == "none":
+            break
+        if frames == "attach":
+            items.append({"attach": frame["file"], "frame": frame.get("id")})
+        elif frame.get("url"):
+            items.append({"link": frame["url"], "frame": frame.get("id")})
+        else:
+            fail(f"finding {finding['id']}: frame {frame.get('id') or frame.get('file')} has no url to link; "
+                 "add the link a tool returned, or attach frames")
+    return items
+
+
+def plan(ledger, tracker, settings=None):
     counts = check(ledger)
-    defaults = tracker.get("values", tracker).get("create", {})
+    tracker = tracker.get("values", tracker)
+    defaults = tracker.get("create", {})
+    # Frames are attached only when the tracker can take an attachment; otherwise they become links.
+    settings = settings or {}
+    frames = settings.get("values", settings).get("evidence", {}).get("frames", "link")
+    if frames == "attach" and (tracker.get("capabilities") or {}).get("attachment") != "native":
+        frames = "link"
     writes, reported = [], []
     for finding in ledger["findings"]:
         verdict = finding["verdict"]
@@ -117,21 +144,26 @@ def plan(ledger, tracker):
         if not action:
             reported.append({"finding": finding["id"], "verdict": verdict})
             continue
-        write = {"id": f"W{len(writes) + 1}", "finding": finding["id"], "action": action, "key": key(ledger, finding)}
+        write = {"id": f"W{len(writes) + 1}", "finding": finding["id"], "action": action, "key": key(ledger, finding),
+                 "evidence": evidence(ledger, finding, frames)}
+        # Links go in the written text, so the body readback proves they landed.
+        links = [f"Evidence: {e['link']}" + (f" at {e['at']}" if e.get("at") else "") for e in write["evidence"]
+                 if "link" in e and e["link"] not in (verdict.get("body") or verdict.get("comment") or "")]
+        mark = "\n\n".join(filter(None, ["\n".join(links), write["key"]]))
         if action == "create":
             fields = {k: verdict[k] for k in ("team", "parent", "priority", "title", "labels", "related") if verdict.get(k)}
             # An open field takes the configured default, and the plan says so, so approval covers it.
             defaulted = [k for k in ("assignee", "status") if not verdict.get(k)]
             fields.update({k: verdict.get(k) or defaults.get(k) for k in ("assignee", "status")})
-            fields["body"] = f"{verdict['body'].rstrip()}\n\n{write['key']}"
+            fields["body"] = f"{verdict['body'].rstrip()}\n\n{mark}"
             write.update(fields=fields, defaulted=defaulted)
         elif action == "comment":
-            write.update(ticket=verdict["ticket"], body=f"{verdict['comment'].rstrip()}\n\n{write['key']}")
+            write.update(ticket=verdict["ticket"], body=f"{verdict['comment'].rstrip()}\n\n{mark}")
         elif action == "close":
-            write.update(ticket=verdict["ticket"], body=f"{verdict['comment'].rstrip()}\n\n{write['key']}")
+            write.update(ticket=verdict["ticket"], body=f"{verdict['comment'].rstrip()}\n\n{mark}")
         else:
             write.update(ticket=verdict["duplicate"], keep=verdict["keep"],
-                         body=f"{verdict['comment'].rstrip()}\n\n{write['key']}")
+                         body=f"{verdict['comment'].rstrip()}\n\n{mark}")
         writes.append(write)
     frozen = {"recording": ledger["recording"]["id"], "build": ledger.get("build"), "writes": writes, "reported": reported}
     frozen["hash"] = hashlib.sha256(json.dumps(frozen, sort_keys=True).encode()).hexdigest()[:12]
@@ -140,27 +172,35 @@ def plan(ledger, tracker):
 
 
 def entries(log):
+    """The last log line for each marker. Write numbers change when a plan is revised; markers do not."""
     path = Path(log)
     latest = {}
     for line in path.read_text().splitlines() if path.exists() else []:
         if line.strip():
             entry = json.loads(line)
-            latest[entry["write"]] = entry
+            latest[entry["key"]] = entry
     return latest
 
 
-def pending(frozen, approved, log):
+def pending(frozen, approved, log, tracker):
+    writes = tracker.get("values", tracker).get("writes", "ask")
+    if writes != "ask":
+        fail(f"tracker.writes is {writes!r}, not 'ask'; this plan can be shown but not filed")
     body = {k: v for k, v in frozen.items() if k not in ("hash", "counts")}
     if hashlib.sha256(json.dumps(body, sort_keys=True).encode()).hexdigest()[:12] != frozen["hash"]:
         fail("plan: its contents no longer match its hash; regenerate it and ask for approval again")
     if approved != frozen["hash"]:
         fail(f"approval covers plan {approved}, not {frozen['hash']}; show the current plan and ask again")
     done = entries(log)
-    return [w for w in frozen["writes"] if done.get(w["id"], {}).get("status") not in ("done", "existing")]
+    return [w for w in frozen["writes"] if done.get(w["key"], {}).get("status") not in ("done", "existing")]
 
 
-def record(log, write, status, ticket=None, url=None, note=None):
-    entry = {"write": write, "status": status, "ticket": ticket, "url": url, "note": note,
+def record(log, frozen, write, status, ticket=None, url=None, note=None):
+    planned = next((w for w in frozen["writes"] if w["id"] == write), None)
+    if planned is None:
+        fail(f"plan {frozen['hash']} has no write {write}")
+    entry = {"write": write, "key": planned["key"], "plan": frozen["hash"], "status": status,
+             "ticket": ticket, "url": url, "note": note,
              "at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")}
     with open(log, "a") as handle:
         handle.write(json.dumps(entry) + "\n")
@@ -196,8 +236,15 @@ def compare(frozen, write_id, readback):
             problems.append(f"state: planned closed, read back {readback.get('state')!r}")
         if write["action"] == "mark_duplicate" and write["keep"] not in readback.get("duplicate_of", []):
             problems.append(f"duplicate_of: planned {write['keep']}, read back {readback.get('duplicate_of')!r}")
-    if write["key"] not in str(readback.get("body", "")) + " ".join(map(str, readback.get("comments", []))):
+    text = str(readback.get("body", "")) + " ".join(map(str, readback.get("comments", [])))
+    if write["key"] not in text:
         problems.append(f"marker: {write['key']} is missing, so a rerun could file this again")
+    attached = " ".join(map(str, readback.get("attachments", [])))
+    for item in write.get("evidence", []):
+        if "link" in item and item["link"] not in text:
+            problems.append(f"evidence: link {item['link']} is not in the ticket")
+        if "attach" in item and Path(item["attach"]).name not in attached:
+            problems.append(f"evidence: {Path(item['attach']).name} is not attached")
     return problems
 
 
@@ -211,12 +258,15 @@ def main():
     make = sub.add_parser("plan")
     make.add_argument("ledger")
     make.add_argument("--tracker", required=True)
+    make.add_argument("--triage", required=True)
     wait = sub.add_parser("pending")
     wait.add_argument("plan")
     wait.add_argument("--approved", required=True)
     wait.add_argument("--filed", required=True)
+    wait.add_argument("--tracker", required=True)
     log = sub.add_parser("record")
     log.add_argument("log")
+    log.add_argument("--plan", required=True)
     log.add_argument("--write", required=True)
     log.add_argument("--status", required=True, choices=("done", "existing", "failed"))
     for name in ("--ticket", "--url", "--note"):
@@ -232,11 +282,11 @@ def main():
         elif args.command == "cited":
             result = cited(read(args.candidates), args.recording)
         elif args.command == "plan":
-            result = plan(read(args.ledger), read(args.tracker))
+            result = plan(read(args.ledger), read(args.tracker), read(args.triage))
         elif args.command == "pending":
-            result = pending(read(args.plan), args.approved, args.filed)
+            result = pending(read(args.plan), args.approved, args.filed, read(args.tracker))
         elif args.command == "record":
-            result = record(args.log, args.write, args.status, args.ticket, args.url, args.note)
+            result = record(args.log, read(args.plan), args.write, args.status, args.ticket, args.url, args.note)
         else:
             result = compare(read(args.plan), args.write, read(args.readback))
             print(json.dumps(result, indent=2))
