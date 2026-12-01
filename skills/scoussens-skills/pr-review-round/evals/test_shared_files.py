@@ -8,10 +8,6 @@ SKILL = Path(__file__).resolve().parent.parent
 SOURCES = {
     "pr-digest": ("references/teacher-button.md",),
     "pr-detail": ("scripts/gather_pr.sh", "scripts/pr_history.py", "scripts/review_requests.py", "assets/pr-history.css"),
-    "configuring-reviews": ("scripts/review_config.py", "references/review-profile.md",
-                            "references/defaults/conventions.md", "references/defaults/data-layer.md",
-                            "references/defaults/integration.md", "references/defaults/security.md",
-                            "references/defaults/verification.md"),
 }
 
 
@@ -38,11 +34,11 @@ class InstallTests(unittest.TestCase):
 
     def test_report_writing_policy_is_available_to_standalone_consumers(self):
         path = "references/report-writing.md"
-        owner = SKILL.parent / "configuring-reviews" / path
-        for consumer in ("pr-review-round", "pr-detail", "pr-digest", "pr-teacher"):
+        owner = SKILL / path
+        for consumer in ("pr-detail", "pr-digest", "pr-teacher"):
             with self.subTest(consumer=consumer):
                 self.assertEqual(owner.read_bytes(), (SKILL.parent / consumer / path).read_bytes(),
-                                 f"copy {consumer}/{path} from configuring-reviews/{path}")
+                                 f"copy {consumer}/{path} from pr-review-round/{path}")
 
 
 if __name__ == "__main__":

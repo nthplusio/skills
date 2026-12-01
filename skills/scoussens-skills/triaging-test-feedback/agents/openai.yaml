@@ -1,4 +1,4 @@
 interface:
-  display_name: configuring-reviews
+  display_name: triaging-test-feedback
 policy:
   allow_implicit_invocation: true

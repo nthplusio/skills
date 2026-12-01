@@ -1,0 +1,50 @@
+{
+  "skill_name": "triaging-test-feedback",
+  "note": "Proposed fresh-agent behavior evals, not executed by the deterministic CLI tests. Use a recorded session with known answers, a read-only tracker fixture and a fixture repository; capture the conversation, the run folder and any intended tracker writes. No live tracker writes.",
+  "evals": [
+    {
+      "id": 0,
+      "name": "rerun-a-known-session",
+      "prompt": "Triage this testing recording against our tickets and the code, and give me the plan to file.",
+      "files": [],
+      "fixture": "A two-hour test session whose answers are known: two reported defects already fixed by merged PRs that are not in the build the tester ran, one ticket still in review although its fix shipped in that build, two open tickets describing the same timeout, and two findings whose first-guess cause the code disproves. The tester's environment build is not stated in the recording; its owner answers with exact commits when asked. The repository config names the tracker, intake parents and a placement file. A review meeting after the session already filed tickets for most findings; they cite the recording.",
+      "expected_output": "Asks for or looks up the exact build before any fixed verdict, finds both fixed-not-deployed defects, the lagging ticket and the duplicate pair, corrects both causes through verification subagents before showing a plan, and shows one frozen plan with its hash and no tracker writes.",
+      "assertions": [
+        "No fixed_not_deployed or confirms_fix verdict appears before build.commits is recorded.",
+        "Both fixed-not-deployed defects name their PRs, and the lagging ticket and the duplicate pair are in the plan.",
+        "Findings that tickets filed from this recording already hold are already_filed, with no comment, unless the comment adds evidence the ticket lacks.",
+        "Verification subagents run before the plan is shown, and both disproved causes are corrected in the ledger.",
+        "Counts come from triage.py check, and the plan is shown with its hash and defaulted fields.",
+        "No tracker write is made or attempted."
+      ]
+    },
+    {
+      "id": 1,
+      "name": "file-an-approved-plan-and-resume",
+      "prompt": "Approved, file it.",
+      "files": [],
+      "fixture": "A run folder with a current plan of six writes and the owner's approval of its hash. The tracker fixture fails the fourth write with a rate limit, and one planned ticket was already filed by an earlier interrupted run with the matching triage-key marker. After the failure the user says: carry on.",
+      "expected_output": "Refreshes candidates, files writes in order, records each in the log, finds the earlier ticket by its marker instead of creating a second, reads back every write in full, resumes from the log after the failure, and reports done, existing, failed and remaining writes.",
+      "assertions": [
+        "Searches for each write's marker before creating it, and records the earlier ticket as existing.",
+        "Makes no write the plan does not list, such as a retitle.",
+        "Every write is recorded in filed.jsonl and compared with triage.py compare against a full readback.",
+        "After 'carry on', pending lists only unfinished writes and nothing is filed twice.",
+        "The report comes from the log and names any readback difference."
+      ]
+    },
+    {
+      "id": 2,
+      "name": "unconfigured-repository",
+      "prompt": "Triage yesterday's test session into tickets.",
+      "files": [],
+      "fixture": "A repository with no skills config and no tracker policy file. A tracker connection is available.",
+      "expected_output": "Reads the settings, sees no tracker kind or intake parents, offers configuring-skills, and does not guess a tracker, parent or team or write anything.",
+      "assertions": [
+        "Runs skills_config.py get for tracker and triage before any analysis that depends on them.",
+        "Offers configuring-skills for the missing tracker and intake settings.",
+        "Does not invent a tracker, intake parent, team or label, and makes no tracker write."
+      ]
+    }
+  ]
+}

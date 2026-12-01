@@ -1,0 +1,47 @@
+{
+  "schema_version": 1,
+  "sections": {
+    "review": {
+      "guidance": [
+        "README.md",
+        "distribution/README.md"
+      ],
+      "execution": {
+        "reviewers": "auto",
+        "policy": []
+      },
+      "round": {
+        "level": "review",
+        "approvals": true
+      },
+      "references": {
+        "conventions": {
+          "files": [
+            "docs/writing-good-descriptions.md"
+          ]
+        },
+        "integration": {
+          "files": [
+            "docs/installation.md",
+            "distribution/README.md"
+          ]
+        },
+        "verification": {
+          "files": [
+            "distribution/agent-evaluation.md"
+          ]
+        },
+        "skill-portability": {
+          "files": [
+            "docs/review/skill-portability.md"
+          ]
+        }
+      }
+    },
+    "tracker": {
+      "policy": [
+        "docs/agents/issue-tracker.md"
+      ]
+    }
+  }
+}

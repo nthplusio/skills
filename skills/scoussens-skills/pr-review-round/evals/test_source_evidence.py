@@ -1,4 +1,6 @@
 """Public report/CLI regressions for missing records versus missing review."""
+import os
+os.environ["NTHPLUSIO_SKILLS_CONFIG"] = os.devnull  # read no personal config; a test that needs one patches this
 import contextlib
 import copy
 import hashlib

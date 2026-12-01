@@ -1,3 +1,5 @@
+import os
+os.environ["NTHPLUSIO_SKILLS_CONFIG"] = os.devnull  # read no personal config; a test that needs one patches this
 import copy
 import io
 import json
@@ -109,8 +111,8 @@ class DecisionTests(unittest.TestCase):
             try:
                 os.chdir(tmp)
                 Path("rules.md").write_text("Initial repository convention")
-                Path("custom.json").write_text(json.dumps({"schema_version": 1, "references": {
-                    "conventions": {"files": ["rules.md"]}}}))
+                Path("custom.json").write_text(json.dumps({"schema_version": 1, "sections": {"review": {"references": {
+                    "conventions": {"files": ["rules.md"]}}}}}))
                 item = assessment()
                 item["evidence_inputs"]["policy"] = ledger.review_config(".", "custom.json")["revision"]
                 saved = {**bundle(item), "review_config": "custom.json"}

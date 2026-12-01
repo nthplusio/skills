@@ -1,0 +1,55 @@
+{
+  "section": "triage",
+  "version": 1,
+  "guide": "references/configuring.md",
+  "properties": {
+    "intake": {
+      "type": "object",
+      "question": "Which open parent ticket takes new defects, and which takes new suggestions?",
+      "properties": {
+        "defect": {"type": "string"},
+        "suggestion": {"type": "string"}
+      }
+    },
+    "placement": {
+      "type": "array",
+      "items": {"type": "string", "file": true},
+      "default": [],
+      "question": "Which repository files hold the placement rules, such as which parents may take children, how tester words map to priority, and which team owns which area?"
+    },
+    "candidates": {
+      "type": "object",
+      "question": "How far back should the duplicate search look, and should it include closed tickets?",
+      "properties": {
+        "window_days": {"type": "integer", "default": 30},
+        "include_closed": {"type": "boolean", "default": true}
+      }
+    },
+    "decisions": {
+      "type": "object",
+      "question": "How many days of recent decision meetings should be read before calling anything an open decision?",
+      "properties": {
+        "window_days": {"type": "integer", "default": 14}
+      }
+    },
+    "evidence": {
+      "type": "object",
+      "question": "Should each ticket carry the screenshots as attachments, as links, or not at all, and should it quote the transcript?",
+      "properties": {
+        "frames": {"type": "string", "enum": ["attach", "link", "none"], "default": "link"},
+        "transcript_quotes": {"type": "boolean", "default": true}
+      }
+    },
+    "environments": {
+      "type": "object",
+      "question": "For each environment testers use, how do you find the exact build it runs, and who can look it up?",
+      "additionalProperties": {
+        "type": "object",
+        "properties": {
+          "build_lookup": {"type": "string"},
+          "owner": {"type": "string"}
+        }
+      }
+    }
+  }
+}

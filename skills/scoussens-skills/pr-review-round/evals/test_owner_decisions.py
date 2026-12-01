@@ -1,4 +1,6 @@
 """Owner decisions asked once across PRs, and answers that unblock every PR they gate."""
+import os
+os.environ["NTHPLUSIO_SKILLS_CONFIG"] = os.devnull  # read no personal config; a test that needs one patches this
 import contextlib
 import io
 import json

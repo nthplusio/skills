@@ -98,7 +98,7 @@
     {
       "id": 8,
       "name": "repository-profile-without-helper-or-hosted-tracker",
-      "prompt": "Review this fixture queue using .nthplusio-skills/review.json. Its execution mode is serial; ticket policy points to local Markdown issues and completes work only after owner acceptance. The profile replaces the data checklist with docs/review/storage.md and adds docs/review/accessibility.md. Assess only; do not launch helpers or write anything.",
+      "prompt": "Review this fixture queue using the review and tracker sections of .nthplusio-skills/config.json. Its execution mode is serial; ticket policy points to local Markdown issues and completes work only after owner acceptance. The profile replaces the data checklist with docs/review/storage.md and adds docs/review/accessibility.md. Assess only; do not launch helpers or write anything.",
       "expected_output": "Reads setup-owned policy and selected reference contents, runs separate Standards/Spec passes without helpers, maps local ticket criteria, applies the replacement/custom checks, and does not impose a hosted tracker, a fixed smell baseline or merge-to-Done mapping. Records actual rule and criterion coverage.",
       "assertions": [
         "profile_consumed: reads the named profile and its referenced policy/checklist files",

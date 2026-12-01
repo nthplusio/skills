@@ -1,4 +1,6 @@
 """Local forge doubles only; these tests never contact GitHub."""
+import os
+os.environ["NTHPLUSIO_SKILLS_CONFIG"] = os.devnull  # read no personal config; a test that needs one patches this
 import base64
 import contextlib
 from html.parser import HTMLParser
@@ -185,8 +187,8 @@ class LandingTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as root:
             root = Path(root)
             (root / ".nthplusio-skills").mkdir()
-            (root / ".nthplusio-skills/review.json").write_text(json.dumps(
-                {"schema_version": 1, "references": {"flakes": {"files": ["flakes.md"]}}}))
+            (root / ".nthplusio-skills/config.json").write_text(json.dumps(
+                {"schema_version": 1, "sections": {"review": {"references": {"flakes": {"files": ["flakes.md"]}}}}}))
             (root / "flakes.md").write_text("- INT-2911: `test_preview_pair_timeout` times out under load\n")
             log = root / "failed.log"
             previous = os.getcwd()

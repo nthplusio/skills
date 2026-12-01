@@ -1,4 +1,6 @@
 """queue.py --next: the work list a settle or watch round acts on, against recorded forge reads and a temporary ledger."""
+import os
+os.environ["NTHPLUSIO_SKILLS_CONFIG"] = os.devnull  # read no personal config; a test that needs one patches this
 import contextlib
 import copy
 import importlib.util

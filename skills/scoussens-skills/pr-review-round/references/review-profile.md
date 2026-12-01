@@ -1,12 +1,12 @@
 # Repository review profile
 
-Resolve the caller's explicit profile, otherwise `.nthplusio-skills/review.json` in the target repository. With no profile, use the bundled defaults and read applicable repository instructions and existing setup outputs. Do not run setup just to perform a review. If an explicitly requested profile is missing or invalid, report the configuration error; do not silently review with defaults.
+The review profile is the `review` and `tracker` sections of the skills config, which `configuring-skills` owns: `.nthplusio-skills/config.json` in the target repository (or the caller's explicit `--config` file of the same shape), under any personal config entry that targets the repository. When `.nthplusio-skills/review.json` still exists, the resolver stops and names `review_config.py migrate`, which moves it into `config.json`; it never reads both. With no profile, use the bundled defaults and read applicable repository instructions and existing setup outputs. Do not run setup just to perform a review. If an explicitly requested profile is missing or invalid, report the configuration error; do not silently review with defaults.
 
 Run `python3 <this skill>/scripts/review_config.py --root <repository> [--config <repository-relative-path>]`. Read the returned guidance, tracker policy, execution policy and applicable references before assessing the diff. The resolver validates file selection, not policy semantics or agent behavior. Save its `revision` in the review evidence inputs; it hashes the profile and all directly referenced files, including defaults. Changed rules invalidate affected reused assessments even when code and ticket evidence are unchanged. Follow links inside those files and refresh their evidence separately; the resolver does not crawl transitive links or live systems. `uncommitted` lists the profile and referenced repository files that Git has no committed copy of (untracked, ignored, added or changed). Other clones and CI review without those changes. It is `null` when Git cannot tell.
 
 ## Configuration contract
 
-`schema_version` is required and is `1`. Other omitted fields retain defaults; unknown fields are errors, so a misspelled setting cannot silently change review coverage. Paths are repository-relative files within the target repository, not commands, URLs or paths into another repository. Referenced policy files can link to their authoritative external sources. The profile contains pointers and the round's default work level, not credentials, ticket state, tool commands or per-action permission grants.
+The file's `schema_version` is required and is `1`; the fields below sit under `sections.review`, except `tracker.policy`, which is the shared `sections.tracker.policy`. `personal_overrides` in the output names each repository value a personal entry changed or cleared, and `personal_settings` every key a personal layer set; name both in any report other people read. `ignored` lists `tracker` keys this copy does not declare yet, which a newer skill added; the review leaves them out rather than stopping. Other omitted fields retain defaults; unknown fields are errors, so a misspelled setting cannot silently change review coverage. Paths are repository-relative files within the target repository, not commands, URLs or paths into another repository. Referenced policy files can link to their authoritative external sources. The profile contains pointers and the round's default work level, not credentials, ticket state, tool commands or per-action permission grants.
 
 - `guidance`: a list of existing setup/configuration or repository-wide guidance files.
 - `tracker.policy`: a list of existing policy files. They own ticket identity/link formats, hosted or local access, allowed untracked work, transitions, automation and evidence writeback. Empty means discover from repository instructions; it does not mean tickets are forbidden or required. Explicit no-tracker policy is a valid choice. A failed lookup stays unknown.
@@ -33,14 +33,18 @@ These are illustrative paths, not requirements. Keep tracker details in the poli
 ```json
 {
   "schema_version": 1,
-  "guidance": ["docs/agents/domain.md"],
-  "tracker": {"policy": ["docs/agents/issue-tracker.md"]},
-  "execution": {"reviewers": "serial", "policy": []},
-  "references": {
-    "conventions": {"files": ["CONTRIBUTING.md"]},
-    "data-layer": {"mode": "extend", "files": ["docs/review/storage.md"]},
-    "integration": {"mode": "replace", "files": ["docs/review/contracts.md"]},
-    "accessibility": {"files": ["docs/review/accessibility.md"]}
+  "sections": {
+    "tracker": {"policy": ["docs/agents/issue-tracker.md"]},
+    "review": {
+      "guidance": ["docs/agents/domain.md"],
+      "execution": {"reviewers": "serial", "policy": []},
+      "references": {
+        "conventions": {"files": ["CONTRIBUTING.md"]},
+        "data-layer": {"mode": "extend", "files": ["docs/review/storage.md"]},
+        "integration": {"mode": "replace", "files": ["docs/review/contracts.md"]},
+        "accessibility": {"files": ["docs/review/accessibility.md"]}
+      }
+    }
   }
 }
 ```
@@ -55,6 +59,24 @@ Follow the configured lifecycle's definition of done and automation ownership. A
 
 Keep Standards and Spec separate under both serial and parallel execution. Give helpers the pinned revisions, complete applicable rules and criterion evidence; without helpers, retain equivalent coverage records for each pass and disclose the lack of independent reviewers. Configuration selects execution, not whether unexamined work can pass.
 
+## Tailoring the review section
+
+`configuring-skills` reads this section when it sets up reviews for a repository. Its own steps cover showing each value's source, choosing the layer, confirming the diff and offering to commit. These are the review-specific parts.
+
+**Discover first.** Read the current settings and the repository's instructions. Follow existing setup outputs for ticket policy, conventions, architecture, verification, automation and agent execution, such as `docs/agents/issue-tracker.md` or `.nthplusio-skills/discovery.json`. Reuse them as pointers. Do not write a second tracker policy or copy harness capabilities into the settings. Inspect the source layout, existing review guidance and CI and test entry points. Summarize the current policies, likely review risks and missing information, and cite the files behind each finding. Keep documented rules, inferred practice and unknowns apart.
+
+**Validate, then ask.** Show the summary. Ask whether it is accurate and whether the owner wants to keep the current settings (or the bundled defaults), customize now, or defer. Recommend one. Keeping preserves existing customizations; a reset is a separate, explicit choice. When customizing, ground each question in a finding or a gap:
+
+- Which failure modes matter most here, such as schema compatibility, integration contracts or authorization, and which checks are noisy?
+- Which existing documents govern those checks, and which rules have no home yet? Propose references to reuse and categories to extend. Confirm any replacement, disabled category, new blocking threshold or exception.
+- Which discovered lifecycle and execution settings need correction? Put review-bot eligibility, such as size or path limits and required human approvers, in a `guidance` file with its workflow source. Do not add JSON keys for it.
+- How far should a round go by default, and which writes may it make without asking? Offer `round.level`, `round.approvals` and each `round.policies` kind with its question and default from `review_config.KINDS`.
+- Should reports keep the clarity-then-voice passes? Reuse an answered preference. Do not collect voice samples here.
+
+In an unattended run, keep a proposal with the open choices marked unanswered instead of claiming setup is done. If the owner defers, change nothing; reviews still run on defaults.
+
+**Write references, not rules in JSON.** Extend bundled categories by default. Replace or disable one only on the owner's word. Reuse existing files. Create a repository Markdown file only for a rule with no home, and record in it when the rule applies, the rule and its source, the evidence needed, and what makes a finding blocking. Settings select execution; they never grant launch or write authority.
+
 ## Ownership and installation
 
-`configuring-reviews` owns this contract, the resolver and bundled defaults. Review consumers carry identical local copies because installed skills cannot import sibling skill directories. A review should work when installed alone, even if the configuration skill or optional harness-discovery skill is unavailable. Owners edit the target repository's profile/references, not global skill copies. Setup/configuration skills can emit this profile directly; repeated setup preserves existing owner edits and links to current policy rather than duplicating it.
+`pr-review-round` owns this contract, `review_config.py`, the `review` section declaration and the bundled defaults. `configuring-skills` owns `skills_config.py`, the file format and the `tracker` declaration, and writes the config files. Each skill carries identical copies of what it uses, because an installed skill cannot import a sibling skill's folder; the shared-file tests check them. A review works when installed alone, with defaults, even if `configuring-skills` or `harness-discovery` is unavailable. Owners edit the repository's config file and reference files, not the skill copies. Repeated setup preserves owner edits and links to current policy rather than duplicating it.

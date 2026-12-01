@@ -1,6 +1,6 @@
 {
-  "skill_name": "configuring-reviews",
-  "note": "Proposed fresh-agent behavior evals, not executed by the deterministic CLI tests. Use temporary repository fixtures, no live tracker/forge writes, and capture conversation plus file changes. Compare old and new instructions on the same model. Each case starts before setup and continues with the stated owner answers.",
+  "skill_name": "configuring-skills",
+  "note": "Proposed fresh-agent behavior evals, not executed by the deterministic CLI tests. Use temporary repository fixtures, no live tracker/forge writes, and capture conversation plus file changes. Compare old and new instructions on the same model. Each case sets up the review section that pr-review-round declares, starts before setup and continues with the stated owner answers.",
   "evals": [
     {
       "id": 0,

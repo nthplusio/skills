@@ -4,7 +4,7 @@ Apply this policy to prose you author for review artifacts, configuration propos
 
 ## Resolve repository preferences
 
-Reuse writing preferences from the current request and existing setup/configuration outputs. A supplied review profile, otherwise `.nthplusio-skills/review.json`, can point to those outputs through `guidance`. Read the referenced files; do not treat a checklist category as a writing preference. Repository guidance may disable either pass or select a declared project voice. Omitted preferences use both passes when available, in the order below. Do not require setup to write a report.
+Reuse writing preferences from the current request and existing setup/configuration outputs. The `review` section of the skills config (`.nthplusio-skills/config.json`, or a supplied file of the same shape) can point to those outputs through `guidance`. Read the referenced files; do not treat a checklist category as a writing preference. Repository guidance may disable either pass or select a declared project voice. Omitted preferences use both passes when available, in the order below. Do not require setup to write a report.
 
 ## Edit prose before formatting
 
