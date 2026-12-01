@@ -51,14 +51,23 @@ BOT = {"login": "review-bot[bot]", "type": "Bot"}
 
 def queued_reply(queued, removed=None, rules=()):
     """The merge-queue GraphQL reads: PR node ids in `queued` have an entry at their head; `removed` maps a node
-    id to GitHub's reason for its last removal from the queue. `rules` is the base's ruleset read."""
+    id to GitHub's reason for its last removal from the queue, or to its queue events and pushes in order: a reason,
+    "added" or "pushed". Each read sees the last event of the types it asks for. `rules` is the base's ruleset read."""
+    types = {"added": ("ADDED_TO_MERGE_QUEUE_EVENT", "AddedToMergeQueueEvent"),
+             "pushed": ("PULL_REQUEST_COMMIT", "PullRequestCommit")}
+
     def run(command, **kwargs):
         if "/rules/branches/" in command[2]:
             return subprocess.CompletedProcess(command, 0, json.dumps(list(rules)), "")
         node = next(a.split("=", 1)[1] for a in command if a.startswith("id="))
         if "timelineItems" in command[4]:
-            reason = (removed or {}).get(node)
-            payload = {"data": {"node": {"timelineItems": {"nodes": [{"reason": reason}] if reason else []}}}}
+            events = (removed or {}).get(node) or []
+            seen = [e for e in ([events] if isinstance(events, str) else events)
+                    if types.get(e, ("REMOVED_FROM_MERGE_QUEUE_EVENT",))[0] in command[4]]
+            last = seen[-1] if seen else None
+            event = ({"__typename": types[last][1]} if last in types
+                     else {"__typename": "RemovedFromMergeQueueEvent", "reason": last} if last else None)
+            payload = {"data": {"node": {"timelineItems": {"nodes": [event] if event else []}}}}
             return subprocess.CompletedProcess(command, 0, json.dumps(payload), "")
         entry = {"id": "entry", "state": "QUEUED", "position": 1} if node in queued else None
         payload = {"data": {"node": {"headRefOid": HEAD, "mergeQueueEntry": entry}}}
@@ -283,6 +292,47 @@ class NextActionTests(unittest.TestCase):
                                                             removed={"PR_28": reason}, policies={"requeue-flake": "auto"}))
             self.assertNotIn("#28", work)
             self.assertIn(f"#28     owner: removed from the merge queue ({reason}), not for failed checks", waiting)
+
+    def test_a_pr_someone_put_back_in_the_merge_queue_has_nothing_to_requeue(self):
+        # Live #3818: Seth had re-added it, and the round still treated it as a removal.
+        self.save(assessment(31))
+        rows = [row(31, decision="APPROVED", node="PR_31")]
+        work, waiting = self.sections(self.next_actions(rows, [31], timeline={31: self.REMOVED},
+                                                        removed={"PR_31": ["failed_checks", "added"]},
+                                                        policies={"requeue-flake": "auto"}))
+        self.assertNotIn("#31", work)
+        self.assertIn("#31     GitHub: in the merge queue", waiting)
+
+    def test_a_new_head_after_a_merge_conflict_removal_is_handled_like_any_head(self):
+        # Live #3810: the queue removed it for a merge conflict, the author pushed a new head and the round
+        # approved it there; --next then held it as a removal for a person to requeue.
+        self.save(assessment(32))
+        rows = [row(32, decision="APPROVED", node="PR_32")]
+        work, waiting = self.sections(self.next_actions(rows, [32], reviews={32: HEAD}, timeline={32: self.REMOVED},
+                                                        removed={"PR_32": ["merge_conflict", "pushed"]}))
+        self.assertIn("#32     sweep: approved with auto-merge off", work)
+        self.assertNotIn("removed from the merge queue", waiting)
+
+    def test_an_approval_dismissed_because_the_merge_base_moved_waits_on_the_author(self):
+        # Live #3828: GitHub dismissed the round's approval three times at an unchanged head, and --next kept
+        # offering the approval and a carry, which GitHub dismissed again until the author merged the base.
+        moved = "The merge-base changed after approval."
+        cases = [(33, {}, moved, False), (34, {}, "Outdated after the rebase discussion.", True),
+                 (35, {"updatedAt": "2026-11-12T08:05:00Z"}, moved, False),
+                 (36, {"updatedAt": "2026-11-12T08:05:00Z"}, "Outdated after the rebase discussion.", True)]
+        for n, changes, message, offered in cases:
+            with self.subTest(changes=changes, message=message):
+                self.save(assessment(n))
+                dismissed = [{"id": 7, "state": "DISMISSED", "user": {"login": "reviewer"},
+                              "submitted_at": "2026-11-12T08:00:00Z", "commit_id": HEAD}]
+                event = {"event": "review_dismissed", "created_at": "2026-11-12T08:05:00Z",
+                         "actor": {"login": "author", "type": "User"},
+                         "dismissed_review": {"review_id": 7, "state": "approved", "dismissal_message": message}}
+                work, waiting = self.sections(self.next_actions(
+                    [row(n, **changes)], [n], others={n: dismissed}, timeline={n: [event]}, forge={"timeline": [event]}))
+                self.assertEqual(f"#{n}" in work, offered, work)
+                self.assertEqual(f"#{n}     author: merge the base; GitHub dismisses approvals while the merge "
+                                 "base moves" in waiting, not offered, waiting)
 
     def test_your_own_pr_in_the_merge_queue_is_not_listed_to_land(self):
         # Live #3820 and #3822: the user's own PRs already in the merge queue were listed as "land your own PR".

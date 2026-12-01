@@ -48,7 +48,7 @@ from branch_rules import gate_lines, requires_merge_queue
 from stacks import stack_of, label as stack_label, missing_members
 from reapprove import check as reapprove_check
 from findings import superseded_bot_reviews
-from merge_queue import queue_state, removal_reason
+from merge_queue import queue_state, last_queue_event
 import related
 
 # Two phases on purpose. Asking for `files` + `statusCheckRollup` across a
@@ -196,6 +196,8 @@ def round_work(p, saved, mine, look, requests, stacked, own, allowed, base_only,
         waits.append("unknown: request coverage (" + ", ".join(requests["gaps"]) + "); report it")
     if p.get("_degraded"):
         return actions + ["read it again: its files and checks were unreadable"], asks, waits
+    if p.get("_merge_base_dismissed"):
+        return actions, asks, waits + ["author: merge the base; GitHub dismisses approvals while the merge base moves"]
     if look in ("new", "HEAD MOVED"):
         if mine in ("DISMISSED", "approved at old head") and allowed("reapprove") and base_only(None):
             actions.append("reapprove: only clean base merges since the round's approval")
@@ -245,7 +247,7 @@ def round_work(p, saved, mine, look, requests, stacked, own, allowed, base_only,
         waits.append("GitHub: auto-merge is on; required checks and the merge queue decide")
     elif author:
         pass  # nothing lands until the branch changes, and that is a new head to review
-    elif queued():
+    elif p.get("_readded") or queued():
         waits.append("GitHub: in the merge queue")
     elif p.get("reviewDecision") == "APPROVED":
         if (stacked or {}).get("kind") == "branch":
@@ -491,11 +493,21 @@ def main():
         stale[p["number"]] = [m for m in markers if m["head"] != head]
         request_states[p["number"]] = reconcile(evidence, [m for m in markers if m["head"] == head])
         mine[p["number"]] = my_review_of(evidence, login, head)
+        # GitHub dismisses the round's approval at an unchanged head each time the merge base moves, until the
+        # author merges the base, so neither a carry nor another approval sticks.
+        review = effective_reviews(evidence["pr"].get("reviews", [])).get(login) if login else None
+        p["_merge_base_dismissed"] = bool(review) and review["state"] == "DISMISSED" and review.get("commit_id") == head \
+            and any(e.get("event") == "review_dismissed" and (e.get("dismissed_review") or {}).get("review_id") == review.get("id")
+                    and e["dismissed_review"].get("dismissal_message") == "The merge-base changed after approval."
+                    for e in evidence.get("timeline", []))
         p["_stale_bot"] = superseded_bot_reviews(evidence["pr"].get("reviews", []), head)
         queue_events = [e.get("event") for e in evidence.get("timeline", [])
                         if e.get("event") in ("added_to_merge_queue", "removed_from_merge_queue")]
-        p["_dequeued"] = ((removal_reason(p.get("id")) or "reason unreadable")
-                          if queue_events[-1:] == ["removed_from_merge_queue"] else None)
+        # GraphQL also sees a re-add or a push after the removal; an unreadable read keeps the removal.
+        last = ((last_queue_event(p.get("id")) or ("removed", None))
+                if queue_events[-1:] == ["removed_from_merge_queue"] else (None, None))
+        p["_readded"] = last[0] == "added"
+        p["_dequeued"] = (last[1] or "reason unreadable") if last[0] == "removed" else None
         p["_requeued"] = any(w.get("number") == p["number"] and w.get("action") == "requeue" for w in writes(slug))
         p["_base_changed"] = max((e.get("created_at") or "" for e in evidence.get("timeline", [])
                                   if e.get("event") in ("base_ref_changed", "automatic_base_change_succeeded")),

@@ -158,8 +158,8 @@ def validate_assessment(assessment):
     ids = [d["id"] for d in assessment["decisions"]]
     if len(set(ids)) != len(ids):
         raise ValueError("duplicate decision IDs")
-    if any(d["kind"] == "ready" for d in assessment["decisions"]) and len(ids) != 1:
-        raise ValueError("ready cannot mask another decision")
+    if any(d["kind"] == "ready" for d in assessment["decisions"]) and any(map(_holds, assessment["decisions"])):
+        raise ValueError("ready cannot mask a decision that holds approval")
     for relation in assessment.get("relations", []):
         if (type(relation.get("pr")) is not int or relation["pr"] == assessment["number"]
                 or relation.get("kind") not in RELATIONS or not relation.get("evidence")):
@@ -172,12 +172,16 @@ def validate_assessment(assessment):
                              "decision naming who closes or keeps which PR")
 
 
+def _holds(d):
+    return d["kind"] != "ready" and not d.get("waiver") and (
+        d["severity"] == "blocking" or d["kind"] == "reviewer-incomplete" or d.get("subject"))
+
+
 def unresolved(assessment):
     """Decisions that hold approval: blocking ones, unfinished review, and any unanswered decision with a
     `subject`, whatever its severity, because a shared decision waits on a person."""
     validate_assessment(assessment)
-    return [d for d in assessment["decisions"] if d["kind"] != "ready" and not d.get("waiver")
-            and (d["severity"] == "blocking" or d["kind"] == "reviewer-incomplete" or d.get("subject"))]
+    return [d for d in assessment["decisions"] if _holds(d)]
 
 
 def target_state(repo, ref):

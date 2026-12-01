@@ -123,7 +123,11 @@ class LandingTests(unittest.TestCase):
             elif command[:3] == ["gh", "api", "graphql"] and "stackEntry" in command[4]:
                 payload = {"data": {"repository": {"pullRequest": {"stackEntry": current.get("stack_entry")}}}}
             elif command[:3] == ["gh", "api", "graphql"] and "timelineItems" in command[4]:
-                payload = {"data": {"node": {"timelineItems": {"nodes": [{"reason": current.get("removal")}]}}}}
+                removal = current.get("removal")
+                payload = {"data": {"node": {"timelineItems": {"nodes": [
+                    {"__typename": "AddedToMergeQueueEvent"} if removal == "added"
+                    else {"__typename": "PullRequestCommit"} if removal == "pushed"
+                    else {"__typename": "RemovedFromMergeQueueEvent", "reason": removal}]}}}}
             elif command[:3] == ["gh", "api", "graphql"]:
                 if current.get("queue_state") == "unknown":
                     return subprocess.CompletedProcess(command, 1, "", "queue unavailable")
@@ -193,8 +197,8 @@ class LandingTests(unittest.TestCase):
             item = assessment(evidence_inputs={**assessment()["evidence_inputs"],
                                                "policy": ledger.review_config(".")["revision"]})
             permission = authority(grants=(), policies={"requeue-flake": "auto"})
-            run = lambda text, prior=(), removal="FAILED_CHECKS": (log.write_text(text), self.run_land(
-                [state(removal=removal), state(queue_state="queued")],
+            run = lambda text, prior=(), removal="FAILED_CHECKS", queue="not_queued": (log.write_text(text), self.run_land(
+                [state(removal=removal, queue_state=queue), state(queue_state="queued")],
                 ["--requeue-flake", "--failure-log", str(log), f"17:{HEAD}"],
                 item=item, permission=permission, prior=prior))[1]
             flaky = "FAILED tests/test_preview.py::test_preview_pair_timeout - TimeoutError"
@@ -215,6 +219,15 @@ class LandingTests(unittest.TestCase):
                 writes, output, _ = run(flaky, removal=reason)
                 self.assertEqual(writes, 0, output)
                 self.assertIn(f"removal reason is {reason or 'unreadable'}, not failed_checks", output)
+            # Live #3818: a PR someone already put back in the queue has nothing to requeue.
+            for queued in ("not_queued", "queued"):
+                writes, output, code = run(flaky, removal="added", queue=queued)
+                self.assertEqual((writes, code), (0, 0), output)
+                self.assertIn("already back in the merge queue, so there is nothing to requeue", output)
+            # A push after the removal means that failure judged an older head.
+            writes, output, _ = run(flaky, removal="pushed")
+            self.assertEqual(writes, 0, output)
+            self.assertIn("a new head came after the last merge queue removal", output)
 
     def test_conflict_is_not_landed(self):
         _, output, code = self.run_land([state(), state(mergeStateStatus="DIRTY")])

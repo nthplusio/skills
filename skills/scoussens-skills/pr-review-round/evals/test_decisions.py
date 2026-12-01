@@ -1,6 +1,7 @@
 import os
 os.environ["NTHPLUSIO_SKILLS_CONFIG"] = os.devnull  # read no personal config; a test that needs one patches this
 import copy
+import io
 import json
 import os
 from pathlib import Path
@@ -68,6 +69,29 @@ class DecisionTests(unittest.TestCase):
         item["decisions"].append({**assessment()["decisions"][0], "id": "ready"})
         with self.assertRaisesRegex(ValueError, "cannot mask"):
             ledger.validate_assessment(item)
+
+    def test_record_takes_ready_beside_a_note_and_refuses_ready_beside_a_gate(self):
+        # Live 2026-11-30: record refused a ready decision next to a non-blocking note with no subject.
+        note = {**assessment(kind="code")["decisions"][0], "id": "note", "severity": "non-blocking"}
+        cases = [({}, 0, "recorded 1 assessment(s)"), ({"subject": "adr:183"}, 1, "cannot mask"),
+                 ({"severity": "blocking"}, 1, "cannot mask")]
+        for changes, code, said in cases:
+            with self.subTest(changes=changes), tempfile.TemporaryDirectory() as tmp, \
+                    patch.dict(os.environ, XDG_STATE_HOME=tmp), patch.object(ledger, "repo_slug", return_value="owner/repo"):
+                item = assessment()
+                item["decisions"].append({**note, **changes})
+                path = Path(tmp) / "assessments.json"
+                path.write_text(json.dumps(bundle(item)))
+                rid = ledger.round_start("main", "owner/repo")
+                with patch.object(sys, "argv", ["ledger.py", "record", rid, str(path)]), \
+                        patch("sys.stdout", new_callable=io.StringIO) as out:
+                    try:
+                        ledger.main()
+                        exit_code, message = 0, out.getvalue()
+                    except SystemExit as error:
+                        exit_code, message = 1, str(error.code)
+                self.assertEqual(exit_code, code, message)
+                self.assertIn(said, message)
 
     def test_clearance_requires_current_assessment_and_no_unresolved_decisions(self):
         for kind in ("code", "evidence", "decision", "reviewer-incomplete"):
