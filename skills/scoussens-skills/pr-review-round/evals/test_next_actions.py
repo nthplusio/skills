@@ -311,6 +311,27 @@ class NextActionTests(unittest.TestCase):
         self.assertIn("#32     sweep: approved with auto-merge off", work)
         self.assertNotIn("removed from the merge queue", waiting)
 
+    def test_an_approval_dismissed_because_the_merge_base_moved_waits_on_the_author(self):
+        # Live #3828: GitHub dismissed the round's approval three times at an unchanged head, and --next kept
+        # offering the approval and a carry, which GitHub dismissed again until the author merged the base.
+        moved = "The merge-base changed after approval."
+        cases = [(33, {}, moved, False), (34, {}, "Outdated after the rebase discussion.", True),
+                 (35, {"updatedAt": "2026-11-12T08:05:00Z"}, moved, False),
+                 (36, {"updatedAt": "2026-11-12T08:05:00Z"}, "Outdated after the rebase discussion.", True)]
+        for n, changes, message, offered in cases:
+            with self.subTest(changes=changes, message=message):
+                self.save(assessment(n))
+                dismissed = [{"id": 7, "state": "DISMISSED", "user": {"login": "reviewer"},
+                              "submitted_at": "2026-11-12T08:00:00Z", "commit_id": HEAD}]
+                event = {"event": "review_dismissed", "created_at": "2026-11-12T08:05:00Z",
+                         "actor": {"login": "author", "type": "User"},
+                         "dismissed_review": {"review_id": 7, "state": "approved", "dismissal_message": message}}
+                work, waiting = self.sections(self.next_actions(
+                    [row(n, **changes)], [n], others={n: dismissed}, timeline={n: [event]}, forge={"timeline": [event]}))
+                self.assertEqual(f"#{n}" in work, offered, work)
+                self.assertEqual(f"#{n}     author: merge the base; GitHub dismisses approvals while the merge "
+                                 "base moves" in waiting, not offered, waiting)
+
     def test_your_own_pr_in_the_merge_queue_is_not_listed_to_land(self):
         # Live #3820 and #3822: the user's own PRs already in the merge queue were listed as "land your own PR".
         self.save(assessment(29))

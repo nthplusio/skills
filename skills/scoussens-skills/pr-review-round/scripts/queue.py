@@ -196,6 +196,8 @@ def round_work(p, saved, mine, look, requests, stacked, own, allowed, base_only,
         waits.append("unknown: request coverage (" + ", ".join(requests["gaps"]) + "); report it")
     if p.get("_degraded"):
         return actions + ["read it again: its files and checks were unreadable"], asks, waits
+    if p.get("_merge_base_dismissed"):
+        return actions, asks, waits + ["author: merge the base; GitHub dismisses approvals while the merge base moves"]
     if look in ("new", "HEAD MOVED"):
         if mine in ("DISMISSED", "approved at old head") and allowed("reapprove") and base_only(None):
             actions.append("reapprove: only clean base merges since the round's approval")
@@ -491,6 +493,13 @@ def main():
         stale[p["number"]] = [m for m in markers if m["head"] != head]
         request_states[p["number"]] = reconcile(evidence, [m for m in markers if m["head"] == head])
         mine[p["number"]] = my_review_of(evidence, login, head)
+        # GitHub dismisses the round's approval at an unchanged head each time the merge base moves, until the
+        # author merges the base, so neither a carry nor another approval sticks.
+        review = effective_reviews(evidence["pr"].get("reviews", [])).get(login) if login else None
+        p["_merge_base_dismissed"] = bool(review) and review["state"] == "DISMISSED" and review.get("commit_id") == head \
+            and any(e.get("event") == "review_dismissed" and (e.get("dismissed_review") or {}).get("review_id") == review.get("id")
+                    and e["dismissed_review"].get("dismissal_message") == "The merge-base changed after approval."
+                    for e in evidence.get("timeline", []))
         p["_stale_bot"] = superseded_bot_reviews(evidence["pr"].get("reviews", []), head)
         queue_events = [e.get("event") for e in evidence.get("timeline", [])
                         if e.get("event") in ("added_to_merge_queue", "removed_from_merge_queue")]
