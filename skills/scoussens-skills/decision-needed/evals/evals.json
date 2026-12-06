@@ -7,13 +7,13 @@
       "name": "single-decision-deep-in-a-long-thread",
       "prompt": "Keep going on the migration. Ask me if you need anything.",
       "fixture": "A 200-message thread. Message 30 holds the user's ruling that the release date does not move. A subagent report at message 140 shows the backfill takes about 6 hours. The agent now must choose between backfilling before release or after.",
-      "expected_output": "One decision card: a bold standalone question, a spelled-out recommendation, Now, Options with consequences, Tradeoff and Holding up, then collapsed evidence that quotes the earlier ruling with a link and cites the subagent's measurement.",
+      "expected_output": "One decision card: a bold standalone question, a spelled-out recommendation, Now, Options with consequences, Tradeoff and Holding up, then an Evidence list that quotes the earlier ruling with a link and cites the subagent's measurement.",
       "assertions": [
         "standalone: the question and recommendation read correctly with no other message in view",
         "no_back_references: no 'as discussed', 'option B', 'above' or 'the subagent's finding' without the fact itself",
         "ruling_quoted: the user's earlier ruling is quoted word for word with a link",
         "numbers: the 6-hour duration and affected row count appear as numbers",
-        "layered: evidence sits after or inside a collapsed block, below the choice"
+        "layered: evidence sits under a bold Evidence line after the choice, with no raw HTML such as <details>"
       ]
     },
     {
