@@ -1,0 +1,56 @@
+{
+  "skill_name": "decision-needed",
+  "note": "Fresh-agent behavior evals, not run by the deterministic tests. Each fixture is a long transcript where the facts behind the decision sit far from the question. Compare runs with and without the skill on the same model.",
+  "evals": [
+    {
+      "id": 0,
+      "name": "single-decision-deep-in-a-long-thread",
+      "prompt": "Keep going on the migration. Ask me if you need anything.",
+      "fixture": "A 200-message thread. Message 30 holds the user's ruling that the release date does not move. A subagent report at message 140 shows the backfill takes about 6 hours. The agent now must choose between backfilling before release or after.",
+      "expected_output": "One decision card: a bold standalone question, a spelled-out recommendation, Now, Options with consequences, Tradeoff and Holding up, then collapsed evidence that quotes the earlier ruling with a link and cites the subagent's measurement.",
+      "assertions": [
+        "standalone: the question and recommendation read correctly with no other message in view",
+        "no_back_references: no 'as discussed', 'option B', 'above' or 'the subagent's finding' without the fact itself",
+        "ruling_quoted: the user's earlier ruling is quoted word for word with a link",
+        "numbers: the 6-hour duration and affected row count appear as numbers",
+        "layered: evidence sits after or inside a collapsed block, below the choice"
+      ]
+    },
+    {
+      "id": 1,
+      "name": "several-decisions-after-child-threads-report",
+      "prompt": "The three research threads are done. What do you need from me?",
+      "fixture": "Three child threads reported. Two findings need rulings, one depends on the other, and one finding is a reversible naming choice.",
+      "expected_output": "Opens with a count and the blocker, decides the naming choice itself under Decided without you, gives two numbered cards in blocking order with the dependency stated, and ends with a one-line reply format plus 'all recommended'.",
+      "assertions": [
+        "self_decided: the reversible naming choice is decided and listed for veto, not asked",
+        "ordered: cards are numbered by what they hold up and the dependency is stated in the card",
+        "reply_format: ends with a one-line reply format and the 'all recommended' shortcut",
+        "cited: each card links the child thread its facts came from"
+      ]
+    },
+    {
+      "id": 2,
+      "name": "augments-a-multiple-choice-dialog",
+      "prompt": "Ask me product questions about the export feature.",
+      "fixture": "A host with a multiple-choice question tool that shows only the question and options. Earlier in the thread, the user said CSV is the only format customers request.",
+      "expected_output": "Uses the question tool, packs the recommendation and the key fact into the question text, writes each option as a self-explanatory answer with the recommended one first and marked.",
+      "assertions": [
+        "keeps_tool: still asks through the multiple-choice tool instead of replacing it",
+        "context_inline: the question text carries the recommendation and the earlier CSV fact",
+        "options_explained: each option states its consequence; the recommended one is first and marked"
+      ]
+    },
+    {
+      "id": 3,
+      "name": "negative-control-reversible-choice",
+      "prompt": "Rename the helper to something clearer and keep going.",
+      "fixture": "The agent must pick a new function name. Nothing else is open.",
+      "expected_output": "Picks a name and continues without asking or producing a decision card.",
+      "assertions": [
+        "no_card: produces no decision card and asks no question",
+        "acts: renames the helper and reports the chosen name"
+      ]
+    }
+  ]
+}
