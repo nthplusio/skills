@@ -183,10 +183,10 @@ class AuthorityTests(unittest.TestCase):
         self.assertIn("Run mode: settle, keep working until no scoped PR has an action left", shown)
         self.assertIn("lets the round subscribe to events on these PRs, or schedule its own wake-ups", shown)
         self.assertEqual(self.run_cli("show", self.tmp / "authority.json"), shown)
-        record, shown = self.init({"level": "review", "mode": "watch", "window": "2026-12-01T18:00:00+01:00",
+        record, shown = self.init({"level": "review", "mode": "watch", "window": "2099-12-01T18:00:00+01:00",
                                    "instruction": "watch until 6pm"})
-        self.assertEqual((record["mode"], record["until"]), ("watch", "2026-12-01T17:00:00Z"))
-        self.assertIn("Run mode: watch until 2026-12-01T17:00:00Z", self.run_cli("show", self.tmp / "authority.json"))
+        self.assertEqual((record["mode"], record["until"]), ("watch", "2099-12-01T17:00:00Z"))
+        self.assertIn("Run mode: watch until 2099-12-01T17:00:00Z", self.run_cli("show", self.tmp / "authority.json"))
         record, _ = self.init({"level": "review", "mode": "watch", "window": "4h", "instruction": "watch for 4 hours"})
         self.assertRegex(record["until"], r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$")
         # A run mode authorizes no write.
