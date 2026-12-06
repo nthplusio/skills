@@ -32,9 +32,9 @@ with zipfile.ZipFile(sys.argv[1]) as z:
  print(json.dumps({i.filename: {"sha256": hashlib.sha256(z.read(i)).hexdigest(), "mode": i.external_attr >> 16, "text": z.read(i).decode() if i.filename.endswith(("SKILL.md", "README.md", "openai.yaml", "plugin.json", "LICENSE")) else None} for i in z.infolist()}))`, path], { encoding: 'utf8', maxBuffer: 8 * 1024 * 1024 }))
 }
 
-test('catalog covers 27 sources, five host-enforced policies and nine explain-to requirements', () => {
+test('catalog covers 28 sources, five host-enforced policies and nine explain-to requirements', () => {
   const catalog = loadCatalog()
-  assert.equal(catalog.entries.length, 27)
+  assert.equal(catalog.entries.length, 28)
   assert.equal(catalog.entries.filter((e) => e.activation === 'manual-only').length, 5)
   assert.equal(catalog.entries.filter((e) => e.required.includes('explain-to')).length, 9)
   assert.deepEqual(closure(catalog, ['pr-teacher']).map((e) => e.name), ['explain-to', 'pr-teacher'])
@@ -49,7 +49,7 @@ test('build real archives with all tracked resources, licenses, policy and repro
   const root = fixture(t)
   const before = discoverSkillDirs(root)
   const result = build(root)
-  assert.equal(result.archives.length, 6)
+  assert.equal(result.archives.length, 7)
   const catalog = loadCatalog(root)
   const tracked = execFileSync('git', ['ls-files', '-z', 'skills'], { cwd: root, encoding: 'utf8' }).split('\0').filter(Boolean)
   for (const name of result.archives) {
@@ -60,7 +60,7 @@ test('build real archives with all tracked resources, licenses, policy and repro
     assert(entries[`${prefix}/LICENSE`])
     const plugin = name.startsWith('nthplusio-')
     const sourceNames = plugin ? paths.filter((p) => /^.*\/skills\/[^/]+\/SKILL.md$/.test(p)).map((p) => p.split('/')[2]) : [prefix]
-    assert.equal(sourceNames.length, plugin ? (name.includes('conversation') ? 4 : 25) : 1)
+    assert.equal(sourceNames.length, plugin ? (name.includes('conversation') ? 5 : 26) : 1)
     assert(!sourceNames.includes('picking-skills') && !sourceNames.includes('pstack-sync'))
     if (plugin) {
       const portable = JSON.parse(entries[`${prefix}/plugin.json`].text)
@@ -110,7 +110,7 @@ test('generated metadata excludes native mods and preserves native Claude entrie
   assert.deepEqual(openai.plugins[0].source, { source: 'local', path: './' })
   assert.deepEqual(openai.plugins[0].policy, { installation: 'AVAILABLE', authentication: 'ON_INSTALL' })
   const claude = readJson(join(root, '.claude-plugin/marketplace.json')).plugins.at(-1)
-  assert.equal(claude.skills.length, 25)
+  assert.equal(claude.skills.length, 26)
 })
 
 test('missing companions, cycles and unreviewed closure fail rather than silently dropping dependencies', (t) => {
