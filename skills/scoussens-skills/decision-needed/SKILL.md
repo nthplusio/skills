@@ -38,7 +38,7 @@ Your memory of a long thread is compressed and drifts. Before you write the card
 
 When the ask is an action only the user can take, such as signing in, granting access, or approving a spend, make layer 1 the request ("Will you sign in to the staging account so the migration test can run?") and replace **Options** with **What you do:** the exact step, where to do it, and what happens if they wait.
 
-**Layer 3, evidence on demand.** The citations and links, the user's earlier rulings quoted word for word with a link, what was ruled out and why, and what is already settled. Collapse it with `<details><summary>Evidence and history</summary>…</details>` where the host renders that. Otherwise, put it in nested bullets after layer 2. When it runs past about 15 lines, move it to a linked document and keep layers 1 and 2 in the message.
+**Layer 3, evidence on demand.** The citations and links, the user's earlier rulings quoted word for word with a link, what was ruled out and why, and what is already settled. Put it after layer 2 under a bold **Evidence:** line, as nested bullets. Do not use HTML such as `<details>`: chat hosts, Amp threads included, show the tags as raw text. Use the host's own collapsible syntax only when you have seen it render in that host. When it runs past about 15 lines, move it to a linked document and keep layers 1 and 2 in the message.
 
 Layers 1 and 2 must be enough to answer. Layer 3 is for checking, and links add evidence without carrying the explanation. Keep layers 1 and 2 under about 120 words per card, with each bullet one or two sentences. Move background, quotes, and numbers the choice does not turn on into layer 3.
 
@@ -92,11 +92,8 @@ With this skill:
 - **Tradeoff:** one week of incomplete regional reports. Finance's filing deadline is 15 January, so a week's delay is safe (inferred from their stated deadline).
 - **Holding up:** cutting the release branch on Thursday.
 
-<details><summary>Evidence and history</summary>
-
-- The backfill dry run on a staging copy took 5 h 48 m ([backfill subthread](https://example.com/threads/backfill-dry-run)).
-- Your ruling on 28 November: "The release date doesn't move for anything short of data loss." ([message](https://example.com/threads/release-plan#ruling)).
-- Finance needs the field for Q4 filing ([3 November finance sync, 14:20](https://example.com/meetings/finance-sync)).
-- Ruled out: running the backfill during the release, because it locks the orders table (`db/migrate/backfill_tax_region.rb:14`).
-
-</details>
+- **Evidence:**
+  - The backfill dry run on a staging copy took 5 h 48 m ([backfill subthread](https://example.com/threads/backfill-dry-run)).
+  - Your ruling on 28 November: "The release date doesn't move for anything short of data loss." ([message](https://example.com/threads/release-plan#ruling)).
+  - Finance needs the field for Q4 filing ([3 November finance sync, 14:20](https://example.com/meetings/finance-sync)).
+  - Ruled out: running the backfill during the release, because it locks the orders table (`db/migrate/backfill_tax_region.rb:14`).
