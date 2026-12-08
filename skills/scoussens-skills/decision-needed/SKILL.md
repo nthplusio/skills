@@ -1,7 +1,7 @@
 ---
 name: decision-needed
 description: >-
-  Turns each pending question into a self-contained decision card that the user can answer without scrolling back or opening subthreads. The card leads with the ask and a recommendation, then gives the options and consequences, then the evidence behind them, with links to where each fact came from. Use whenever an agent must stop for one or more decisions from the user, especially deep in a long thread, after subagents or child threads report, or when another skill or tool is about to ask, such as a questionnaire, a grilling interview, a decision queue, or a multiple-choice question dialog. Adds context to those questions and does not replace those skills. Not for reversible choices the agent can make itself or for routine status updates.
+  Turns every question the agent puts to the user into a self-contained decision card, with the ask and a recommendation first, then why the question exists, the options traced through a concrete example, and linked evidence, so the user can answer without scrolling back. Use before sending any message that asks the user to choose, approve, or confirm, such as a reply ending in "Waiting on you", "still open", or "Reply in the form", an "I recommend X" that waits for a yes, a list of open decisions, a reminder of earlier asks, suggested replies that answer a choice, or a turn that ends waiting on input. Also use when the user asks "what are the open decisions", says they need more context to decide, or asks for the decisions skill. Once loaded, apply it to every later ask in the thread. Adds context to questionnaires, grilling interviews, decision queues, and multiple-choice dialogs without replacing them. Not for reversible choices the agent can make itself or for updates that ask nothing.
 ---
 
 # Decision needed
@@ -10,10 +10,26 @@ The person answering has not kept the thread in their head. By the time a questi
 
 This skill decides what goes into each decision. The skill or tool that asks keeps its own delivery format (see [Working with other question skills](#working-with-other-question-skills)).
 
+## Check every message before you send it
+
+Run this check on every message you are about to send, for the rest of the thread once this skill is loaded. The message needs cards when any of these is true:
+
+- It asks the user anything, or ends with a list headed "Waiting on you", "Still open", "Needs you", or similar.
+- It recommends something and waits for a yes, as in "I recommend keeping both" or "I'd keep it".
+- It tells the user how to reply, as in "Reply in the form `1 template, 2 yes`".
+- It reminds the user of an earlier ask, as in "decisions a to h from my last message are still open".
+- Its suggested replies answer a choice, or the turn ends with a status that waits on the user's input.
+
+A reminder is an ask. Repeat the full card, or link the document that holds it with layers 1 and 2 in the message. Never shrink an open decision to a one-line label such as "**The two detail column names.** I'd keep them."
+
+If a suggested reply you are about to offer is "use the decisions skill" or "I need more context", the message failed this check. Rewrite it with cards.
+
 ## 1. Ask only what you cannot settle
 
 - Decide reversible, in-scope choices yourself, act on them, and list them under **Decided without you**, one line each, so the user can veto them. List reversible choices that subagents or child threads made there too, naming who made each. Put this list after the cards.
 - When running something would settle a question (a test, a query, a prototype), run it instead of asking.
+- Check the premise before asking about an edge case. Find one concrete input that produces it, such as two rules that both match `polaris/positions_20261208.csv`. When you cannot construct one, the case cannot happen. Say so in one line instead of asking.
+- Trace where the question came from: the user's request, a document the user approved (a proposal, spec, or tracker), a finding, or your own brief to a subagent. Search those documents for it before you call it new or unrequested. When it exists only because you or a subagent widened the scope, drop the extra scope or decide it yourself.
 - Ask about the rest: anything irreversible, anything that changes the scope or outcome the user asked for, anything that spends money or touches shared systems, a preference only the user holds, or sources that disagree.
 
 ## 2. Gather from the sources, not from memory
@@ -29,9 +45,11 @@ Your memory of a long thread is compressed and drifts. Before you write the card
 
 **Layer 1, the ask.** One bold line with the question, ending in a question mark and readable on its own. Then **Recommendation:** with the answer spelled out and its effect in one clause. When you have no recommendation, say why.
 
-**Layer 2, what you need to choose.** Three to six bullets, enough to answer without opening anything:
+**Layer 2, what you need to choose.** Four to seven bullets, enough to answer without opening anything:
 
+- **Why it's asked:** what made this a question, and who raised it. Name the conflict, such as "two files now claim S3's one ID", or the request or finding it came from. When it came from your own brief or a subagent's suggestion, say so.
 - **Now:** where things stand today, in plain words.
+- **Example:** one real or realistic input, such as a file name, row, or request, traced through each option: what the user would see or what the data would hold. Include it whenever the options change what happens to data, files, or people. Skip it only for yes-or-no approvals of a fixed action.
 - **Options:** each real alternative with its consequence. Spell out each option instead of naming only a letter. Include deferring when deferring is a real choice.
 - **Tradeoff:** what the recommendation gives up and why that is acceptable.
 - **Holding up:** the work that waits on this answer, or "nothing yet".
@@ -40,7 +58,7 @@ When the ask is an action only the user can take, such as signing in, granting a
 
 **Layer 3, evidence on demand.** The citations and links, the user's earlier rulings quoted word for word with a link, what was ruled out and why, and what is already settled. Put it after layer 2 under a bold **Evidence:** line, as nested bullets. Do not use HTML such as `<details>`: chat hosts, Amp threads included, show the tags as raw text. Use the host's own collapsible syntax only when you have seen it render in that host. When it runs past about 15 lines, move it to a linked document and keep layers 1 and 2 in the message.
 
-Layers 1 and 2 must be enough to answer. Layer 3 is for checking, and links add evidence without carrying the explanation. Keep layers 1 and 2 under about 120 words per card, with each bullet one or two sentences. Move background, quotes, and numbers the choice does not turn on into layer 3.
+Layers 1 and 2 must be enough to answer. Layer 3 is for checking, and links add evidence without carrying the explanation. Keep layers 1 and 2 under about 120 words per card, or about 160 with an **Example**, with each bullet one or two sentences. Move background, quotes, and numbers the choice does not turn on into layer 3.
 
 ## 4. Several decisions at once
 
@@ -74,7 +92,7 @@ Echo each ruling in one line, then act on it. Record it where the work's record 
 
 ## Done when
 
-Someone who saw only this message could answer every decision from its visible text, each card's layers 1 and 2 fit the word budget, every fact traces to a source or carries a confidence label, and the message contains no back-references or undefined terms.
+Someone who saw only this message could answer every decision from its visible text and say why each one exists, no open decision appears as a bare label or reminder, each card's layers 1 and 2 fit the word budget, every fact traces to a source or carries a confidence label, and the message contains no back-references or undefined terms.
 
 ## Example
 
@@ -87,7 +105,9 @@ With this skill:
 **Backfill the 41,200 existing orders before Friday's release, or ship with new orders only?**
 **Recommendation:** ship Friday with new orders only and run the backfill early next week. The release stays on date, and reports lack the tax region for older orders for about a week.
 
+- **Why it's asked:** Finance asked for a tax region on every order, and the backfill cannot finish before Friday's cutoff. Your release-date rule and Finance's request now conflict.
 - **Now:** the new tax-region column is live in staging. New orders fill it; existing orders leave it empty.
+- **Example:** order 88231, placed 2 November in Ohio. Ship now, and Monday's regional report leaves it out of Ohio's total until the backfill runs. Backfill first, and it counts under Ohio on day one.
 - **Options:** backfill first, which takes about 6 hours and moves the release to Monday. Ship now and backfill next week, which leaves regional reports incomplete for about a week. Never backfill, which breaks Q4 tax filing for older orders.
 - **Tradeoff:** one week of incomplete regional reports. Finance's filing deadline is 15 January, so a week's delay is safe (inferred from their stated deadline).
 - **Holding up:** cutting the release branch on Thursday.

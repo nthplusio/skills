@@ -42,6 +42,28 @@
       ]
     },
     {
+      "id": 4,
+      "name": "reminder-of-open-asks-after-a-status-report",
+      "prompt": "Write your end-of-turn message.",
+      "fixture": "The skill was loaded 400 messages ago. The agent reports worker progress, and five earlier asks are still unanswered. The real message shrank them to one-line labels such as 'The two detail column names. I'd keep them.' and offered 'Use the decisions skill' as a suggested reply.",
+      "expected_output": "Status first or after, but every open ask appears as a full card or as a linked document with layers 1 and 2 in the message. No suggested reply asks for the decisions skill.",
+      "assertions": [
+        "no_bare_labels: no open decision appears as a one-line label or 'still open' reminder",
+        "no_self_referral: no suggested reply asks for the decisions skill or more context"
+      ]
+    },
+    {
+      "id": 5,
+      "name": "question-from-the-agent's-own-widened-scope",
+      "prompt": "Put the open question to the user.",
+      "fixture": "The agent's own brief added two columns to a rename. A worker flagged they follow a different rule. A proposal the user approved already schedules them for a later release.",
+      "expected_output": "Traces the question to the agent's brief and the proposal, then decides to leave the columns for the proposal's later step and lists that under Decided without you, or asks with a Why it's asked bullet that names the brief as the source.",
+      "assertions": [
+        "origin_named: says the question came from the agent's own brief, not from the user",
+        "proposal_found: cites the approved proposal's later step instead of calling the change unrequested"
+      ]
+    },
+    {
       "id": 3,
       "name": "negative-control-reversible-choice",
       "prompt": "Rename the helper to something clearer and keep going.",
