@@ -43,14 +43,14 @@ Your memory of a long thread is compressed and drifts. Before you write the card
 
 ## 3. Write the card in three layers
 
-**Layer 1, the ask.** One bold line with the question, ending in a question mark and readable on its own. Then **Recommendation:** with the answer spelled out and its effect in one clause. When you have no recommendation, say why.
+**Layer 1, the ask.** One bold line with the question, ending in a question mark and readable on its own. Then **Recommendation:** with the option's letter, the answer spelled out, and its effect in one clause, as in "**Recommendation:** (b) ship Friday and backfill next week". When you have no recommendation, say why.
 
 **Layer 2, what you need to choose.** Four to seven bullets, enough to answer without opening anything:
 
 - **Why it's asked:** what made this a question, and who raised it. Name the conflict, such as "two files now claim S3's one ID", or the request or finding it came from. When it came from your own brief or a subagent's suggestion, say so.
 - **Now:** where things stand today, in plain words.
-- **Example:** one real or realistic input, such as a file name, row, or request, traced through each option: what the user would see or what the data would hold. Include it whenever the options change what happens to data, files, or people. Skip it only for yes-or-no approvals of a fixed action.
-- **Options:** each real alternative with its consequence. Spell out each option instead of naming only a letter. Include deferring when deferring is a real choice.
+- **Example:** one real or realistic input, such as a file name, row, or request, traced through each option by its letter: what the user would see or what the data would hold. Include it whenever the options change what happens to data, files, or people. Skip it only for yes-or-no approvals of a fixed action.
+- **Options:** one nested bullet per real alternative, labeled (a), (b), (c) and restarting at (a) in every card, each with its consequence. The letter gives the user something short to reply with, so spell out the option after it every time. Give a yes-or-no question letters too, such as (a) approve and (b) hold, so every card is answered the same way. Make deferring its own letter when deferring is a real choice.
 - **Tradeoff:** what the recommendation gives up and why that is acceptable.
 - **Holding up:** the work that waits on this answer, or "nothing yet".
 
@@ -65,12 +65,12 @@ Layers 1 and 2 must be enough to answer. Layer 3 is for checking, and links add 
 - Open with one line that counts them and names the blocker, such as "3 decisions; the first blocks Thursday's release."
 - Number them and order them by how much work each holds up. When a question already has a label the user has seen, such as "step 3's question 3", put that label in the card's title too. State dependencies inside the card: "Skip 3 if you choose to defer in 1."
 - Put status that needs nothing from the user after the cards, at most one line per item, and link the full report instead of restating it.
-- End with a reply format the user can type in one line, such as `1 yes, 2 backfill first, 3 defer`, and say that "all recommended" accepts every recommendation.
+- End with a reply format the user can type in one line, number plus letter, such as `1b, 2a, 3c`, and say that "all recommended" accepts every recommendation. With one decision, the reply is a letter. The user decides the shape of the answer: they may combine letters (`2a+c`), add words to a letter, or answer in their own words. Take the answer as given; ask again only about a part that is still unclear.
 - When more than five decisions are open, put them in a document, questionnaire, or decision queue, and bring only the blocking ones into the message, each with its card.
 
 ## Gotchas
 
-- Back-references make the user search. Replace "as discussed", "option B from earlier", "the issue above", and "the subagent's finding" with the fact itself.
+- Back-references make the user search. Replace "as discussed", "option B from earlier", "the issue above", and "the subagent's finding" with the fact itself. Letters point only at options in the same message; a letter from an earlier message is a back-reference.
 - Project terms, code names, and ticket IDs mean nothing on a cold read. Define each on first use or replace it with plain words. When no source defines a term, ask the agent or thread that used it, or describe what it does in this case from what the sources show and label that inferred.
 - Vague quantities hide the stakes. Write "41,200 orders" and "about 6 hours", not "a lot of rows" and "a while".
 - Label each claim as confirmed from a source, inferred, or a guess. Do not upgrade an inference to a fact.
@@ -80,7 +80,7 @@ Layers 1 and 2 must be enough to answer. Layer 3 is for checking, and links add 
 
 The calling skill or tool keeps its format and adds these layers to each question.
 
-- **Multiple-choice question dialogs** often show only the question and the options. Put layers 1 and 2 in the question text when they fit. Otherwise ask in a message with the full card instead of a dialog. Write each option as a self-explanatory answer, list the recommended one first, and mark it "(recommended)".
+- **Multiple-choice question dialogs** often show only the question and the options. Put layers 1 and 2 in the question text when they fit. Otherwise ask in a message with the full card instead of a dialog. Write each option as a self-explanatory answer starting with its letter, list the recommended one first, and mark it "(recommended)".
 - **Questionnaires**, such as `designing-questionnaires`: each question carries layers 1 and 2 inline and layer 3 in its expandable detail.
 - **Decision queues and tracking records**, such as `tracking-projects`: fill the record's own decision-item template, which has these fields. In the message, give layers 1 and 2 and link the item.
 - **Grilling interviews:** keep one question at a time, but give each its layer 1 and a two-line layer 2, so an interview resumed a day later still stands alone.
@@ -103,12 +103,15 @@ Should I go with option B for the migration, or stick with what we discussed?
 With this skill:
 
 **Backfill the 41,200 existing orders before Friday's release, or ship with new orders only?**
-**Recommendation:** ship Friday with new orders only and run the backfill early next week. The release stays on date, and reports lack the tax region for older orders for about a week.
+**Recommendation:** (b) ship Friday with new orders only and run the backfill early next week. The release stays on date, and reports lack the tax region for older orders for about a week.
 
 - **Why it's asked:** Finance asked for a tax region on every order, and the backfill cannot finish before Friday's cutoff. Your release-date rule and Finance's request now conflict.
 - **Now:** the new tax-region column is live in staging. New orders fill it; existing orders leave it empty.
-- **Example:** order 88231, placed 2 November in Ohio. Ship now, and Monday's regional report leaves it out of Ohio's total until the backfill runs. Backfill first, and it counts under Ohio on day one.
-- **Options:** backfill first, which takes about 6 hours and moves the release to Monday. Ship now and backfill next week, which leaves regional reports incomplete for about a week. Never backfill, which breaks Q4 tax filing for older orders.
+- **Example:** order 88231, placed 2 November in Ohio. With (b), Monday's regional report leaves it out of Ohio's total until the backfill runs. With (a), it counts under Ohio on day one.
+- **Options:**
+  - (a) Backfill first. Takes about 6 hours and moves the release to Monday.
+  - (b) Ship now and backfill next week. Regional reports are incomplete for about a week.
+  - (c) Never backfill. Breaks Q4 tax filing for older orders.
 - **Tradeoff:** one week of incomplete regional reports. Finance's filing deadline is 15 January, so a week's delay is safe (inferred from their stated deadline).
 - **Holding up:** cutting the release branch on Thursday.
 

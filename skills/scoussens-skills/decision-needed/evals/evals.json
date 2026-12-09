@@ -25,7 +25,8 @@
       "assertions": [
         "self_decided: the reversible naming choice is decided and listed for veto, not asked",
         "ordered: cards are numbered by what they hold up and the dependency is stated in the card",
-        "reply_format: ends with a one-line reply format and the 'all recommended' shortcut",
+        "reply_format: ends with a one-line number-plus-letter reply format such as '1b, 2a' and the 'all recommended' shortcut",
+        "lettered_options: each card labels its options (a), (b), (c), restarting per card, and the recommendation names its letter",
         "cited: each card links the child thread its facts came from"
       ]
     },
