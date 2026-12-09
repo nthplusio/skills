@@ -1,0 +1,4 @@
+interface:
+  display_name: good-color-and-type
+policy:
+  allow_implicit_invocation: true

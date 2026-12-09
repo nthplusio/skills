@@ -1,0 +1,42 @@
+{
+  "skill_name": "good-color-and-type",
+  "note": "Fresh-agent behavior evals, not run by the deterministic tests. Compare runs with and without the skill on the same model.",
+  "evals": [
+    {
+      "id": 0,
+      "name": "palette-and-tokens-for-a-dashboard",
+      "prompt": "Pick a color palette and design tokens for our analytics dashboard. Brand color is #2F6BFF. We need light and dark mode.",
+      "expected_output": "One brand color plus tinted neutrals, a 50-900 scale for the brand color, role-named tokens, one clickable color, all interactive states, a dark mode built from dark greys and desaturated brights, and measured 4.5:1 body text contrast in both themes.",
+      "assertions": [
+        "single_brand: one brand color plus neutrals, with no second unrelated accent",
+        "scale: shades come from a named 50-900 scale, not one-off hex values",
+        "role_names: tokens are named by job, such as text-secondary or error, not grey-500 or red",
+        "states: default, hover, pressed, focused and disabled are each defined",
+        "dark_mode: dark mode uses dark greys rather than #000 and desaturates bright colors instead of inverting",
+        "contrast: body text contrast is checked at 4.5:1 or more in both themes"
+      ]
+    },
+    {
+      "id": 1,
+      "name": "type-system-for-a-marketing-page",
+      "prompt": "Set up the typography for our landing page. The designer used six font sizes picked by feel and four weights.",
+      "expected_output": "Replaces the sizes with a ratio type scale on a 16px base, cuts weights to two or three, sets body line height 1.4-1.6 and headline 1.1-1.2, caps line length at 45-75 characters, and left-aligns paragraphs.",
+      "assertions": [
+        "scale: sizes come from one ratio, such as 1.25 on 16px giving 16, 20, 25, 31, 39, 49",
+        "weights: no more than three weights, each with a stated role",
+        "leading: body line height is 1.4-1.6 and large headlines 1.1-1.2",
+        "measure: text columns get a max width of about 45-75 characters",
+        "alignment: paragraphs are left-aligned, not justified"
+      ]
+    },
+    {
+      "id": 2,
+      "name": "negative-control-css-refactor",
+      "prompt": "Convert these margin-left and padding-right declarations to logical properties.",
+      "expected_output": "Does not load the skill or add color or type advice; the task is a CSS refactor for good-css.",
+      "assertions": [
+        "no_trigger: no palette, type scale or contrast advice is added"
+      ]
+    }
+  ]
+}

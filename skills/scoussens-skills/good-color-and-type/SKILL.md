@@ -1,0 +1,121 @@
+---
+name: good-color-and-type
+description: >-
+  Design rules for color and typography in interfaces — one brand color plus
+  neutrals, 60-30-10, a 50–900 scale, role-named tokens, states, dark mode,
+  contrast, then type anatomy, spacing, a ratio type scale, weights, pairing
+  and fine details, with one cheatsheet. Use when choosing or reviewing colors,
+  a palette, brand or accent colors, dark mode, contrast or accessibility of
+  text, design tokens, typography, fonts or font pairing, a type scale, font
+  sizes, weights, line height, letter spacing, or line length, or when a UI
+  looks flat, noisy, or hard to read. Not for writing the CSS itself; use
+  good-css for that and modern-web-guidance for browser support.
+---
+
+# Good color and type
+
+Design-level rules for choosing color and type in a UI. Apply them when you pick values, then check the result against the [cheatsheet](#cheatsheet). These rules decide *what* the values are. To write them as CSS, use `good-css` when it is installed: its `references/foundations.md` covers `oklch()`, `color-mix()`, one token set for light and dark, and a fluid type scale, and `references/text-and-media.md` covers tabular numbers and labels centered with `text-box`. For browser support, use `modern-web-guidance`.
+
+## Color
+
+### Hierarchy
+
+- Mute most colors. Keep bright, saturated color for the one thing that needs attention, such as the main button.
+- Run the greyscale test. View the screen in black and white. If the hierarchy disappears, it depends on hue instead of contrast; fix it with lightness, size, or weight.
+
+### Palette
+
+- Use one brand color and many neutrals.
+- Split the screen 60-30-10: 60% dominant neutral, 30% secondary, 10% accent.
+- Build a 10-step scale (50, 100 … 900) from the brand color and pick steps from it. Never invent a one-off shade. A quick way in a design tool is to put a black frame under a frame of the main color, lower the top frame's opacity in 20% steps, and color-pick each result.
+- Tint the greys toward the brand hue, warm or cool, so they belong to the palette.
+
+### Interfaces
+
+- Name colors by their job, not their look: `text-secondary`, `surface-raised`, `error`, not `grey-500` or `red`.
+- Red means error and green means success. Never use them as decoration.
+- Give clickable things one color, and use that color for nothing else.
+- Design every interactive state: default, hover, pressed, focused, disabled. A state is usually one scale step lighter or darker than its default.
+- Dark mode is not an inversion. Use dark greys, not pure black. Show depth with lighter surfaces. Desaturate bright colors so they do not glow.
+
+### Accessibility
+
+- Never rely on color alone. Pair it with an icon, a message, or a label, and label chart data directly. Contrast for text is in [Contrast](#contrast).
+
+### Fine details
+
+- Hues differ in perceived lightness: yellow reads far lighter than blue at the same value. Trust your eyes over the numbers.
+- Judge a color in place on the real screen, never as a lone swatch.
+- Tint shadows with the color of the surface behind them instead of 25% black.
+
+## Typography
+
+### Anatomy
+
+- A typeface is the design, such as Helvetica. A font is one style or weight of it.
+- Serif reads traditional or editorial; sans reads clean and contemporary. Neither is better; pick for the product's tone.
+- Align text to its baseline, not to the edge of its text box.
+- A larger x-height reads better at small sizes, which suits UI text.
+- Use cap height to line text up with icons.
+- Keep line spacing loose enough that ascenders and descenders never collide.
+
+### Spacing
+
+- **Tracking (letter spacing).** Leave body text at the default. Add a little only to short ALL CAPS labels.
+- **Kerning.** Check pairs such as AV, To and Ty by eye on logos and large headlines.
+- **Leading (line height).** Body 1.4–1.6× the font size. Large headlines 1.1–1.2×.
+- **Line length.** 45–75 characters. Give text columns a max width on wide screens.
+- **Alignment.** Left-align by default, ragged right. Center only short headlines. Avoid justified text on the web.
+
+### Size and hierarchy
+
+- Body text is at least 16px on the web.
+- Build a type scale from one ratio and pick sizes only from it. A 1.25 ratio on 16px gives 16, 20, 25, 31, 39, 49.
+- Use two or three weights: Regular for body, Medium or Semibold for labels, Bold for headlines.
+- Build hierarchy from size, weight, color and space, using as few of these as you can. Size alone is usually enough.
+
+### Choosing and pairing
+
+- One good type family can carry a whole brand.
+- When you pair two, make them clearly different, such as a serif with a sans. Two near-identical fonts look like a mistake.
+- Use display fonts for large text and text fonts for reading. When a family ships optical sizes (Text and Display cuts), use each at the size it was drawn for.
+
+### Fine details
+
+- Fix widows and orphans, especially in headlines, by rewording or adding a manual break.
+- Use tabular figures for prices, timers, tables and dashboard numbers.
+- Hang punctuation for quotes and bullets so the text edge stays straight.
+- Adjust round letters and quote marks by eye so they look aligned (optical alignment).
+- Use sentence case by default in UI. Use Title Case for formal contexts. Use ALL CAPS only for short labels.
+
+## Contrast
+
+Body text needs a contrast ratio of at least 4.5:1 against its background (WCAG). Measure it with a contrast tool; never estimate it. This applies in every theme, including dark mode and disabled-looking text that must still be read.
+
+## Cheatsheet
+
+| Area | Rule |
+| --- | --- |
+| Palette | One brand color plus neutrals, split 60/30/10 |
+| Shades | Pick from a 50–900 scale; never invent a shade |
+| Tokens | Name colors by role, not appearance |
+| Links and buttons | One color for clickable things only |
+| States | Default, hover, pressed, focused, disabled, about one step apart |
+| Dark mode | Dark greys, lighter surfaces for depth, desaturated brights |
+| Contrast | Body text at least 4.5:1, measured with a tool |
+| Meaning | Never color alone; add an icon, message or label |
+| Judging | Judge colors in place, not as swatches |
+| Family | One family, 2–3 weights |
+| Size | Body 16px or more; sizes from a ratio type scale, never guessed |
+| Line height | Body 1.4–1.6, headlines 1.1–1.2 |
+| Line length | 45–75 characters per line |
+| Tracking | Extra tracking on short ALL CAPS labels only |
+| Alignment | Left-align paragraphs |
+| Numbers | Tabular figures in tables, prices and timers |
+
+## Sources
+
+Derived from two X articles by Isaac ([@isaacdsign](https://x.com/isaacdsign)), condensed and reworded rather than quoted:
+
+- "Color for Designers", https://x.com/isaacdsign/status/2130374365435060500
+- "Typography for Beginners: the 25 terms every designer should know", https://x.com/isaacdsign/status/2129490920429044005
