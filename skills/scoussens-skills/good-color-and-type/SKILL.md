@@ -35,7 +35,7 @@ Design-level rules for choosing color and type in a UI. Apply them when you pick
 - Name colors by their job, not their look: `text-secondary`, `surface-raised`, `error`, not `grey-500` or `red`.
 - Red means error and green means success. Never use them as decoration.
 - Give clickable things one color, and use that color for nothing else.
-- Design every interactive state: default, hover, pressed, focused, disabled. A state is usually one scale step lighter or darker than its default.
+- Design every interactive state: default, hover, pressed, focused, disabled. A state is usually one scale step lighter or darker than its default. Pick that step from the scale; never draw a state by changing `opacity`, such as `hover:opacity-90`, because that shows the background through and leaves the state off the palette.
 - Dark mode is not an inversion. Use dark greys, not pure black. Show depth with lighter surfaces. Desaturate bright colors so they do not glow.
 
 ### Accessibility
@@ -95,6 +95,8 @@ Body text needs a contrast ratio of at least 4.5:1 against its background (WCAG)
 
 Controls and meaningful icons need at least 3:1 against what surrounds them (WCAG non-text contrast). This covers input borders, checkbox and toggle outlines, focus rings, and an icon that is a control's only visible cue. Measure the color people see after any `opacity` or transparency is applied: a control faded with `opacity` until hover fails on touch screens, which never hover. Disabled controls are exempt.
 
+Logos and wordmarks, including every part of a lockup, are exempt from both ratios. Do not report a logo's grey fill as low-contrast text.
+
 ## Cheatsheet
 
 | Area | Rule |
@@ -103,7 +105,7 @@ Controls and meaningful icons need at least 3:1 against what surrounds them (WCA
 | Shades | Pick from a 50–900 scale; never invent a shade |
 | Tokens | Name colors by role, not appearance |
 | Links and buttons | One color for clickable things only |
-| States | Default, hover, pressed, focused, disabled, about one step apart |
+| States | Default, hover, pressed, focused, disabled, one scale step apart, never opacity |
 | Dark mode | Dark greys, lighter surfaces for depth, desaturated brights |
 | Contrast | Body text at least 4.5:1, measured with a tool |
 | Controls | Borders, focus rings and control icons at least 3:1, after opacity |
@@ -124,4 +126,4 @@ Derived from two X articles by Isaac ([@isaacdsign](https://x.com/isaacdsign)), 
 - "Color for Designers", https://x.com/isaacdsign/status/2130374365435060500
 - "Typography for Beginners: the 25 terms every designer should know", https://x.com/isaacdsign/status/2129490920429044005
 
-Two rules are additions, not from the articles: the 3:1 contrast for controls and icons, from WCAG 2.2 success criterion 1.4.11 (Non-text Contrast), and the smaller size for dense app screens.
+These rules are additions, not from the articles: the 3:1 contrast for controls and icons, from WCAG 2.2 success criterion 1.4.11 (Non-text Contrast); the logo exemption, from success criterion 1.4.3 (Contrast (Minimum)); the smaller size for dense app screens; and the ban on states drawn with opacity.
