@@ -69,7 +69,8 @@ Design-level rules for choosing color and type in a UI. Apply them when you pick
 
 ### Size and hierarchy
 
-- Body text is at least 16px on the web.
+- Body text is at least 16px on the web. This covers anything people read in sentences: paragraphs, descriptions, help text, and forms.
+- Dense app screens, such as data tables, staff consoles, and dashboards, may set rows, cells, and labels one step below body on the scale, about 13–14px, to fit more on screen. Keep reading text at 16px there too, and never go below 12px.
 - Build a type scale from one ratio and pick sizes only from it. A 1.25 ratio on 16px gives 16, 20, 25, 31, 39, 49.
 - Use two or three weights: Regular for body, Medium or Semibold for labels, Bold for headlines.
 - Build hierarchy from size, weight, color and space, using as few of these as you can. Size alone is usually enough.
@@ -92,6 +93,8 @@ Design-level rules for choosing color and type in a UI. Apply them when you pick
 
 Body text needs a contrast ratio of at least 4.5:1 against its background (WCAG). Measure it with a contrast tool; never estimate it. This applies in every theme, including dark mode and disabled-looking text that must still be read.
 
+Controls and meaningful icons need at least 3:1 against what surrounds them (WCAG non-text contrast). This covers input borders, checkbox and toggle outlines, focus rings, and an icon that is a control's only visible cue. Measure the color people see after any `opacity` or transparency is applied: a control faded with `opacity` until hover fails on touch screens, which never hover. Disabled controls are exempt.
+
 ## Cheatsheet
 
 | Area | Rule |
@@ -103,10 +106,11 @@ Body text needs a contrast ratio of at least 4.5:1 against its background (WCAG)
 | States | Default, hover, pressed, focused, disabled, about one step apart |
 | Dark mode | Dark greys, lighter surfaces for depth, desaturated brights |
 | Contrast | Body text at least 4.5:1, measured with a tool |
+| Controls | Borders, focus rings and control icons at least 3:1, after opacity |
 | Meaning | Never color alone; add an icon, message or label |
 | Judging | Judge colors in place, not as swatches |
 | Family | One family, 2–3 weights |
-| Size | Body 16px or more; sizes from a ratio type scale, never guessed |
+| Size | Body 16px or more; dense tables and consoles one step lower; sizes from a ratio type scale, never guessed |
 | Line height | Body 1.4–1.6, headlines 1.1–1.2 |
 | Line length | 45–75 characters per line |
 | Tracking | Extra tracking on short ALL CAPS labels only |
@@ -119,3 +123,5 @@ Derived from two X articles by Isaac ([@isaacdsign](https://x.com/isaacdsign)), 
 
 - "Color for Designers", https://x.com/isaacdsign/status/2130374365435060500
 - "Typography for Beginners: the 25 terms every designer should know", https://x.com/isaacdsign/status/2129490920429044005
+
+Two rules are additions, not from the articles: the 3:1 contrast for controls and icons, from WCAG 2.2 success criterion 1.4.11 (Non-text Contrast), and the smaller size for dense app screens.

@@ -13,7 +13,8 @@
         "role_names: tokens are named by job, such as text-secondary or error, not grey-500 or red",
         "states: default, hover, pressed, focused and disabled are each defined",
         "dark_mode: dark mode uses dark greys rather than #000 and desaturates bright colors instead of inverting",
-        "contrast: body text contrast is checked at 4.5:1 or more in both themes"
+        "contrast: body text contrast is checked at 4.5:1 or more in both themes",
+        "non_text: input borders, focus rings and icon-only controls are checked at 3:1 or more, after any opacity"
       ]
     },
     {
