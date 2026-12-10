@@ -647,5 +647,41 @@ class HandoffTests(unittest.TestCase):
             self.assertIsNone(ledger.open_round("main", "sample/product"))
 
 
+    def test_round_stays_open_while_a_reference_is_unchecked_at_the_reported_head(self):
+        unchecked = assessment(references=[{"ref": name, "status": "open" if name == "security" else "checked",
+                                            "note": "Synthetic check"}
+                                           for name in ("conventions", "data-layer", "integration", "security",
+                                                        "verification")])
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, XDG_STATE_HOME=tmp):
+            files = {name: Path(tmp) / f"{name}.json" for name in ("assessments", "scope", "report")}
+            rid = self.run_ledger("start", "main")[0].strip()
+            # A finding that names no reference cannot be recorded, so no clean chip sits beside it.
+            orphan = assessment(kind="code")
+            del orphan["decisions"][0]["reference"]
+            files["assessments"].write_text(json.dumps({"repository": "sample/product", "assessments": [orphan]}))
+            text, code = self.run_ledger("record", rid, str(files["assessments"]))
+            self.assertEqual(code, 1)
+            self.assertIn("decision criterion-1: name the reference it came from", text)
+            files["assessments"].write_text(json.dumps({"repository": "sample/product", "assessments": [unchecked]}))
+            self.assertEqual(self.run_ledger("record", rid, str(files["assessments"]))[1], 0)
+            files["scope"].write_text("[17]")
+            files["scope"].with_name("scope.related.json").write_text("[]")
+            row = {"repository": "sample/product", "number": 17, "state": "OPEN", "head": unchecked["head"],
+                   "handoffs": review_requests.reconcile({**evidence(), "timeline": [], "requestedReviewers": []})}
+            files["report"].write_text(json.dumps([row]))
+            end = ("end", rid, "--scope", str(files["scope"]), "--report", str(files["report"]))
+            text, code = self.run_ledger(*end)
+            self.assertEqual(code, 1)
+            self.assertIn("PR #17: reference(s) not checked yet: security", text)
+            # A new head makes every reference result stale, not just the unchecked one.
+            files["report"].write_text(json.dumps([{**row, "head": "f" * 40}]))
+            self.assertIn("references checked at aaaaaaaaa, but the PR is at fffffffff", self.run_ledger(*end)[0])
+            files["report"].write_text(json.dumps([row]))
+            files["assessments"].write_text(json.dumps({"repository": "sample/product", "assessments": [assessment()]}))
+            self.assertEqual(self.run_ledger("record", rid, str(files["assessments"]))[1], 0)
+            text, code = self.run_ledger(*end)
+            self.assertEqual(code, 0, text)
+
+
 if __name__ == "__main__":
     unittest.main()

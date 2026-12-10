@@ -219,7 +219,7 @@ python3 $S/queue.py <base> --save-scope $RUN/scope.json   # 2. triage (step 2); 
 python3 $S/ledger.py record $RID $RUN/assessments.json    # 3. after reviewing (steps 3-4); every scoped PR, clean ones too
 python3 $S/queue.py <base> --scope $RUN/scope.json        # 4. before reporting (step 7); names PRs that JOINED or LEFT, adds their pairs
 python3 $S/round_report.py <base> --scope $RUN/scope.json > $RUN/round.json    # 5. after the last write is read back
-python3 $S/ledger.py end $RID --scope $RUN/scope.json --report $RUN/round.json # 6. closes the round, or prints each blocker
+python3 $S/ledger.py end $RID --scope $RUN/scope.json --report $RUN/round.json # 6. closes the round, or prints each blocker (including unchecked references)
 ```
 
 `assessments.json` is `{"repository": "<owner/repo>", "assessments": [...]}`, with the assessment schema in [`references/report.md`](references/report.md). Run command 3 again after reviewing a JOINED PR or changing an assessment. When command 6 prints a blocker you cannot clear in this round, report the round as unfinished and name that blocker.
@@ -308,7 +308,11 @@ For every PR, in this order:
    relation on the assessment. A superseded or duplicate PR gets a blocking
    owner decision, never `ready`, and `ledger.py end` holds the round until
    every saved pair has a relation.
-8. **Decide, then apply the authority gate.** Verdict table, guarded write
+8. **Brief every reviewer from `brief.py`.** Run `brief.py <n> --head <full-sha> [--ticket KEY ...]` from the
+   target repository root and give its output, unedited, to each helper or serial pass; add PR-specific notes
+   after it. It names every guidance file, tracker policy and enabled reference from the resolved profile and asks
+   for one `references` entry each, so briefs cannot drift between rounds. Never write a brief by hand.
+9. **Decide, then apply the authority gate.** Verdict table, guarded write
    commands, and API race limits are in
    [`references/writing-reviews.md`](references/writing-reviews.md). In
    assessment-only mode, retain the proposed verdict and evidence locally.

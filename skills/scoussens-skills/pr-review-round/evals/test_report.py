@@ -125,6 +125,40 @@ class ReportTests(unittest.TestCase):
         self.assertIn("Nothing rendered", done.stderr)
         self.assertNotIn("Traceback", done.stderr)
 
+    def test_reference_chips_follow_findings_and_an_owner_waiver(self):
+        _, record = fixture()
+        refs = [{"ref": name, "status": status, "note": f"{name} note"} for name, status in
+                (("conventions", "checked"), ("data-layer", "na"), ("integration", "checked"),
+                 ("security", "checked"), ("verification", "open"), ("ticket:APP-217", "checked"))]
+        decision = lambda id, kind, ref, severity="blocking", **more: {
+            **assessment(kind=kind)["decisions"][0], "id": id, "reference": ref, "severity": severity, **more}
+        item = assessment(482, head=record["head"], base=record["base"], references=refs, decisions=[
+            decision("sec", "code", "security"), decision("tidy", "code", "conventions", "non-blocking"),
+            decision("ac5", "evidence", "ticket:APP-217", "blocking")])
+        results = dict((name, result) for name, result, _ in ledger.reference_results(item))
+        # A non-blocking note leaves its reference clean; a blocker fails it; nothing links integration.
+        self.assertEqual(results, {"conventions": "clean", "data-layer": "na", "integration": "clean",
+                                   "security": "failed", "verification": "open", "ticket:APP-217": "failed"})
+        criterion = item["decisions"][2]["criterion"]
+        item["decisions"][2]["waiver"] = {"actor": "owner", "source": "accept 482/ac5", "at": REVISION,
+                                          "scope": "this PR", "criterion": criterion}
+        self.assertEqual(dict((n, r) for n, r, _ in ledger.reference_results(item))["ticket:APP-217"], "waived")
+        source = render([record], "main", assessments={"repository": record["repository"], "assessments": [item]})
+        self.assertIn("Review references · 1 of 1 open changes fail one or more", source)
+        self.assertIn("References · 1 failed · 1 not checked yet · 1 waived by owner · 2 clean", source)
+        self.assertRegex(source, r'data-result="failed"><span class="glyph" aria-hidden="true">✗</span>Security')
+        self.assertIn('APP-217<span class="sr">: Waived by owner', source)
+
+
+    def test_brief_names_every_enabled_reference_and_ticket(self):
+        from brief import brief
+        text = brief(3687, "a" * 40, ["UI-964"], ".")
+        for name in ("conventions", "data-layer", "integration", "security", "verification", "ticket:UI-964"):
+            self.assertIn(f'"ref": "{name}"', text)
+        self.assertIn("`bundled/security.md`", text)
+        self.assertIn("Standards pass", text)
+
+
     def test_unstable_snapshot_cannot_present_a_current_proposal(self):
         _, record = fixture()
         record["history"]["gaps"] = ["snapshot-consistency"]

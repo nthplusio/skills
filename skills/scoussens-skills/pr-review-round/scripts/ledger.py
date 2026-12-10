@@ -7,11 +7,13 @@ Run a round:
     python3 ledger.py record <round-id> <assessments.json>  # save every assessment, clean ones too
     python3 ledger.py end <round-id> --scope <scope.json> --report <round.json>
 
-`record` refuses a round id that `start` did not print. `end` closes the round
-only when every scoped PR is in the report with complete request coverage and
-no unhandled request, and every related pair in `<scope>.related.json` has a
-relation on an assessment from this round; otherwise it prints each blocker
-and exits 1.
+`record` refuses a round id that `start` did not print, and an assessment
+without a result for every enabled review reference or with a finding no
+reference links. `end` closes the round only when every scoped PR is in the
+report with complete request coverage and no unhandled request, every open PR's
+latest assessment is at its head with no reference left `open`, and every
+related pair in `<scope>.related.json` has a relation on an assessment from
+this round; otherwise it prints each blocker and exits 1.
 
 Settle owner decisions in one batch:
 
@@ -81,6 +83,11 @@ RELATIONS = {
     "supersedes": "Supersedes", "superseded-by": "Superseded by", "duplicates": "Duplicates",
     "conflicts": "Conflicts with", "depends-on": "Depends on", "independent": "Overlaps, independent of",
 }
+# What a reviewer records per review reference. The result a report shows is derived from the decisions that
+# name the reference, so an owner's answer through `decide` changes it without anyone editing the record.
+REFERENCE_STATUSES = ("checked", "na", "open")
+RESULTS = {"failed": "Failed", "open": "Not checked yet", "waived": "Waived by owner", "clean": "Clean",
+           "na": "Does not apply"}
 
 
 def validate_assessment(assessment):
@@ -158,6 +165,29 @@ def validate_assessment(assessment):
     ids = [d["id"] for d in assessment["decisions"]]
     if len(set(ids)) != len(ids):
         raise ValueError("duplicate decision IDs")
+    references = assessment.get("references")
+    if references is not None:
+        if not isinstance(references, list):
+            raise ValueError("references is a list with one entry per review reference")
+        names = []
+        for ref in references:
+            name = ref.get("ref")
+            if not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9][\w-]*(:\S+)?", name):
+                raise ValueError('a reference names a review category, such as "security", or a ticket, such as '
+                                 '"ticket:UI-964"')
+            if ref.get("status") not in REFERENCE_STATUSES or not ref.get("note"):
+                raise ValueError(f"reference {name}: status is checked, na or open, with a note saying what was "
+                                 "checked or why not")
+            names.append(name)
+        if len(set(names)) != len(names):
+            raise ValueError("duplicate reference")
+    for decision in assessment["decisions"]:
+        source = decision.get("reference")
+        if source is None:
+            continue
+        checked = {r["ref"]: r["status"] for r in references or []}
+        if checked.get(source) != "checked":
+            raise ValueError(f'decision {decision["id"]}: reference {source} must be a checked entry in references')
     if any(d["kind"] == "ready" for d in assessment["decisions"]) and any(map(_holds, assessment["decisions"])):
         raise ValueError("ready cannot mask a decision that holds approval")
     for relation in assessment.get("relations", []):
@@ -182,6 +212,62 @@ def unresolved(assessment):
     `subject`, whatever its severity, because a shared decision waits on a person."""
     validate_assessment(assessment)
     return [d for d in assessment["decisions"] if _holds(d)]
+
+
+def reference_results(assessment):
+    """[(ref, result, note)] with result in RESULTS. A checked reference fails while a linked finding that is not
+    a non-blocking note stands unwaived; a waiver on a linked finding makes it waived."""
+    results = []
+    for ref in assessment.get("references") or []:
+        linked = [d for d in assessment["decisions"] if d.get("reference") == ref["ref"] and d["kind"] != "ready"]
+        result = ref["status"]
+        if result == "checked":
+            if any(not d.get("waiver") and (_holds(d) or d["severity"] != "non-blocking") for d in linked):
+                result = "failed"
+            elif any(d.get("waiver") for d in linked):
+                result = "waived"
+            else:
+                result = "clean"
+        results.append((ref["ref"], result, ref["note"]))
+    return results
+
+
+def reference_gaps(assessment, enabled):
+    """What a new assessment still owes before `record` saves it: a result for every enabled review reference, and
+    a reference for every finding, so a report never shows a clean chip beside an unlinked blocker."""
+    references = assessment.get("references")
+    if references is None:
+        return ["no references: record a result for each enabled review reference (" + ", ".join(enabled) + ")"]
+    named = {r["ref"] for r in references}
+    return ([f"reference {name}: no result" for name in enabled if name not in named]
+            + [f'decision {d["id"]}: name the reference it came from in its reference field'
+               for d in assessment["decisions"]
+               if d["kind"] not in ("ready", "reviewer-incomplete") and not d.get("reference")])
+
+
+def reference_blockers(rows, history):
+    """An open PR closes a round only when its latest saved assessment is at the reported head and checked every
+    reference it records. A PR the round never assessed has every reference unchecked."""
+    latest = {}
+    for item in history:
+        latest[item["number"]] = item
+    blockers = []
+    for row in rows:
+        if row.get("state") != "OPEN":
+            continue
+        number, item = row["number"], latest.get(row["number"])
+        if item is None:
+            blockers.append(f"PR #{number}: no saved assessment, so no reference was checked")
+        elif row.get("head") and item["head"] != row["head"]:
+            blockers.append(f'PR #{number}: references checked at {item["head"][:9]}, but the PR is at '
+                            f'{row["head"][:9]}')
+        elif item.get("references") is None:
+            blockers.append(f'PR #{number}: the assessment at {item["head"][:9]} records no reference results')
+        else:
+            unchecked = [r["ref"] for r in item["references"] if r["status"] == "open"]
+            if unchecked:
+                blockers.append(f'PR #{number}: reference(s) not checked yet: {", ".join(unchecked)}')
+    return blockers
 
 
 def target_state(repo, ref):
@@ -696,13 +782,20 @@ def main():
         if ended:
             sys.exit(f"round {rid} closed at {ended}; run `ledger.py start <base>` and record into the round it "
                      "prints. Nothing recorded")
+        try:
+            enabled = list(review_config(os.getcwd(), bundle.get("review_config"))["references"])
+        except (ValueError, OSError) as error:
+            sys.exit(f"review configuration error: {error}; nothing recorded")
         # Validate every assessment before writing any, so a bad one records nothing.
         for item in bundle["assessments"]:
             try:
                 validate_assessment(item)
+                gaps = reference_gaps(item, enabled)
             except (ValueError, KeyError, TypeError, AttributeError) as error:
                 number = item.get("number") if isinstance(item, dict) else "?"
                 sys.exit(f"PR #{number}: {error}; nothing recorded")
+            if gaps:
+                sys.exit(f'PR #{item["number"]}: ' + "; ".join(gaps) + "; nothing recorded")
         for item in bundle["assessments"]:
             record_assessment(rid, item, repo)
         print(f'recorded {len(bundle["assessments"])} assessment(s) in round {rid}')
@@ -783,6 +876,7 @@ def main():
         rows = {r.get("number"): r for r in report}
         blockers = [f"PR #{n}: not in the report; run round_report.py again with --scope" for n in scope if n not in rows]
         blockers += round_blockers([rows[n] for n in scope if n in rows])
+        blockers += reference_blockers([rows[n] for n in scope if n in rows], assessment_history(repo))
         from related import related_path
         try:
             pairs = json.loads(related_path(options["--scope"]).read_text())

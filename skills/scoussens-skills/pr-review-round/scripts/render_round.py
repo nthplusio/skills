@@ -9,11 +9,102 @@ from string import Template
 
 from md_to_html import render as markdown
 from pr_history import format_time, render as history_html
-from ledger import (DECISIONS, RELATIONS, assessment_current, marker_current, unresolved, validate_assessment,
-                    waiting as waiting_on_owner)
+from ledger import (DECISIONS, RELATIONS, RESULTS, assessment_current, marker_current, reference_results, unresolved,
+                    validate_assessment, waiting as waiting_on_owner)
 from stacks import label as stack_label
 
 REPORT_BUDGET = 100_000
+GLYPHS = {"failed": "✗", "open": "○", "waived": "!", "clean": "✓", "na": "–"}
+WORST = tuple(GLYPHS)  # failed first: a matrix cell shows the worst result of the references it covers
+
+
+def ref_label(name):
+    return name.split(":", 1)[1] if name.startswith("ticket:") else name.replace("-", " ").capitalize()
+
+
+def ref_chip(name, result, extra=""):
+    return (f'<span class="ref-chip" data-result="{result}"><span class="glyph" aria-hidden="true">{GLYPHS[result]}'
+            f'</span>{escape(extra or ref_label(name))}<span class="sr">: {RESULTS[result]}</span></span>')
+
+
+def ref_strip(results, stale):
+    """One chip per reference, failures first, with a tally a skimming reader can read alone."""
+    ordered = sorted(results, key=lambda item: WORST.index(item[1]))
+    counts = [f"{sum(r == result for _, r, _ in results)} {RESULTS[result].lower()}" for result in WORST[:4]
+              if any(r == result for _, r, _ in results)]
+    return (f'<div class="ref-strip">{"".join(ref_chip(n, r) for n, r, _ in ordered)}</div>'
+            f'<p class="muted">References · {escape(" · ".join(counts))}'
+            + (" · checked at an earlier head; review again" if stale else "") + '</p>')
+
+
+def ref_notes(results):
+    return ('<section class="ref-notes"><h3>Reference results</h3>' + "".join(
+        f'<p>{ref_chip(n, r)} {escape(note)}</p>' for n, r, note in results) + '</section>')
+
+
+def ref_trail(history):
+    """Each reference that ever failed or stayed unchecked, across this PR's saved assessments, oldest first."""
+    rounds, trail = [], {}
+    for item in history:
+        if not item.get("references"):
+            continue
+        key = item.get("round") or item["assessed_at"]
+        if key not in rounds:
+            rounds.append(key)
+        for name, result, _ in reference_results(item):
+            steps = trail.setdefault(name, [])
+            step = (f"R{rounds.index(key) + 1}", result)
+            steps[-1:] = [step] if steps and steps[-1][0] == step[0] else steps[-1:] + [step]
+    rows = [(name, steps) for name, steps in trail.items() if any(r in ("failed", "open") for _, r in steps)]
+    if not rows:
+        return ""
+    end = {"clean": "addressed", "waived": "waived", "na": "no longer applies"}
+    return ('<section class="ref-trail"><h3>Reference history</h3><p class="muted">R1 is this PR\'s first saved '
+            'assessment.</p>' + "".join(
+                f'<p><span class="muted">{escape(ref_label(name))}</span> '
+                + ' → '.join(ref_chip(name, r, label) for label, r in steps)
+                + f' <span class="muted">{end.get(steps[-1][1], "still " + RESULTS[steps[-1][1]].lower())}</span></p>'
+                for name, steps in rows) + '</section>')
+
+
+def ref_matrix(entries):
+    """entries: [(number, url, results or None)]. Tickets share one column, showing the worst ticket result."""
+    if not entries:
+        return ""
+    columns = []
+    for _, _, results in entries:
+        for name, _, _ in results or []:
+            column = "Ticket" if name.startswith("ticket:") else name
+            if column not in columns:
+                columns.append(column)
+    columns.sort(key=lambda c: c == "Ticket")
+    cells, failed = [], {c: 0 for c in columns}
+    for number, url, results in entries:
+        row = f'<tr><th scope="row"><a href="{escape(url, quote=True)}">#{number}</a></th>'
+        if results is None:
+            row += f'<td colspan="{len(columns)}" class="muted">No reference results recorded</td>'
+        for column in columns if results is not None else []:
+            found = [(n, r) for n, r, _ in results if (n.startswith("ticket:") if column == "Ticket" else n == column)]
+            if not found:
+                row += '<td class="muted">·</td>'
+                continue
+            result = min((r for _, r in found), key=WORST.index)
+            failed[column] += result == "failed"
+            label = ", ".join(ref_label(n) for n, _ in found)
+            row += (f'<td><span class="glyph" data-result="{result}" title="{escape(label, quote=True)}">'
+                    f'{GLYPHS[result]}</span><span class="sr">{escape(label)}: {RESULTS[result]}</span></td>')
+        cells.append(row + '</tr>')
+    total = sum(1 for _, _, results in entries if results and any(r == "failed" for _, r, _ in results))
+    head = "".join(f'<th scope="col">{escape(ref_label(c) if c != "Ticket" else c)}'
+                   f'<span class="muted">{f"{failed[c]} failed" if failed[c] else ""}</span></th>' for c in columns)
+    legend = " ".join(f'<span><span class="glyph" data-result="{k}">{g}</span> {RESULTS[k]}</span>'
+                      for k, g in GLYPHS.items())
+    return (f'<section class="ref-matrix"><h2>Review references · {total} of {len(entries)} open changes fail one '
+            f'or more</h2><p class="muted ref-legend">{legend}</p><div class="matrix-wrap"><table>'
+            f'<thead><tr><th scope="col">Change</th>{head}</tr></thead><tbody>{"".join(cells)}</tbody></table></div>'
+            '</section>')
+
+
 ANOTHER_APPROVER = "Another eligible approver to review. This reviewer's approval did not clear the branch's review rules."
 
 
@@ -35,6 +126,7 @@ def render(records, base, timezone="UTC", assessments=None, compact=False):
         raise ValueError("assessments refer to PR(s) outside the report: " + ", ".join(f"#{n}" for n in stray)
                          + ". A report covers one base; a PR on another base is rendered from its own round's report")
     current_proposals = []
+    matrix_entries = []
     for record in records:
         number = record["number"]
         proposal = proposals.get(number) or record.get("assessment")
@@ -43,6 +135,7 @@ def render(records, base, timezone="UTC", assessments=None, compact=False):
         posted_urls = {r.get("url") for r in record["reviews"]
                        if r.get("url") and r.get("commit_id") == record["head"] and r.get("state") not in ("DISMISSED", "PENDING")}
         posted_urls.update(c["url"] for c in record["comments"] if c.get("url") and record["head"] in c.get("body", ""))
+        references = ""
         if proposal:
             validate_assessment(proposal)
             # round_report.py classified this proposal with the guards' rule; anything else needs an exact match.
@@ -68,6 +161,14 @@ def render(records, base, timezone="UTC", assessments=None, compact=False):
                           f'{escape("; ".join(fresh["reasons"]))}</p>' if classified and fresh.get("reasons") else '') +
                        f'<p>Recommended next person · {escape(decision["owner"])}</p>'
                        f'<p>{escape(decision["unblock"])}</p>')
+            results = reference_results(proposal) if proposal.get("references") is not None else None
+            if results is not None:
+                references = ref_strip(results, not matches)
+                current += ref_notes(results)
+            if not compact:
+                current += ref_trail(record.get("assessment_history") or [proposal])
+            if record["state"] == "OPEN":
+                matrix_entries.append((number, record["url"], results))
             for relation in proposal.get("relations", []):
                 current += (f'<p>{escape(RELATIONS[relation["kind"]])} #{relation["pr"]} · '
                             f'{escape(relation["evidence"])}</p>')
@@ -238,6 +339,9 @@ def render(records, base, timezone="UTC", assessments=None, compact=False):
                       f'<a href="{escape(url, quote=True)}">Original evidence on GitHub</a>{"".join(request_notes)}{current}</details>')
         else:
             detail = history_html(record["history"], timezone, evidence)
+        if not proposal and record["state"] == "OPEN":
+            matrix_entries.append((number, url, None))
+            references = '<p class="muted">References · not assessed, so none checked yet</p>' 
         request_summary = ('Review requested again' if any(r["renewed"] for r in waiting) else 'Review requested') if waiting else 'No outstanding request'
         if handoffs["coverage"] != "complete":
             request_summary = request_summary + ' · Request coverage unknown' if waiting else 'Request coverage unknown'
@@ -249,6 +353,7 @@ def render(records, base, timezone="UTC", assessments=None, compact=False):
                     f'<h2><a href="{escape(url, quote=True)}">#{number}</a> {escape(summary)}</h2>'
                     f'<span class="verdict">{escape(status)}</span></div>'
                     f'<p class="current-action"><strong>Next</strong> {escape(owner)}<span class="muted">{basis}</span></p>'
+                    f'{references}'
                     f'<p class="muted">Observed on GitHub · {escape(forge_status.removeprefix("GitHub "))}</p>'
                     f'<p class="muted">{escape(request_summary)}</p>{detail}</article>')
     # One batch for the owner: each open owner or evidence decision once, with every PR it gates.
@@ -273,7 +378,7 @@ def render(records, base, timezone="UTC", assessments=None, compact=False):
         base=escape(base), timezone=escape(timezone), count=len(records),
         merged=sum(record["state"] == "MERGED" for record in records), rows="".join(rows),
         collected=escape(max((r["history"].get("collectedAt") or "Unknown" for r in records), default="No PR evidence")),
-        complete=complete, waiting=waiting, unhandled=unhandled_requests, unknown=unknown_requests,
+        complete=complete, waiting=waiting, matrix=ref_matrix(matrix_entries), unhandled=unhandled_requests, unknown=unknown_requests,
         bounded="Full history is linked, not embedded, to meet the report budget." if compact else "",
         synthesis=f'<p>{escape(assessments["synthesis"])}</p>' if not compact and assessments and assessments.get("synthesis") else "",
         history_css=(assets / "pr-history.css").read_text())

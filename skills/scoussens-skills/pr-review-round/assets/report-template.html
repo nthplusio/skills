@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>PR review round · $base</title>
 <style>
-:root { color-scheme: light dark; --bg: light-dark(oklch(99% 0 none), oklch(17% 0 none)); --text: light-dark(oklch(24% 0 none), oklch(92% 0 none)); --muted: light-dark(oklch(46% 0 none), oklch(73% 0 none)); --border: light-dark(oklch(86% 0 none), oklch(36% 0 none)); --warning: light-dark(oklch(48% .11 65), oklch(79% .12 75)); --link: light-dark(oklch(47% .14 250), oklch(79% .11 250)); }
+:root { color-scheme: light dark; --bg: light-dark(oklch(99% 0 none), oklch(17% 0 none)); --text: light-dark(oklch(24% 0 none), oklch(92% 0 none)); --muted: light-dark(oklch(46% 0 none), oklch(73% 0 none)); --border: light-dark(oklch(86% 0 none), oklch(36% 0 none)); --warning: light-dark(oklch(48% .11 65), oklch(79% .12 75)); --link: light-dark(oklch(47% .14 250), oklch(79% .11 250)); --ok: light-dark(oklch(50% .13 150), oklch(78% .14 150)); --danger: light-dark(oklch(53% .19 25), oklch(72% .16 25)); }
 * { box-sizing: border-box; }
 body { margin: 0; color: var(--text); background: var(--bg); font: 14px/1.5 system-ui, sans-serif; }
 main { max-inline-size: 1280px; margin-inline: auto; padding: clamp(16px, 2vi, 28px); }
@@ -27,6 +27,27 @@ summary { cursor: pointer; min-block-size: 32px; padding-block: 4px; }
 summary:active, a:active { opacity: .7; }
 :focus-visible { outline: 2px solid var(--link); outline-offset: 3px; }
 code { font-family: ui-monospace, monospace; font-size: 12px; overflow-wrap: anywhere; }
+.ref-strip { display: flex; flex-wrap: wrap; gap: 6px; margin-block: 6px 2px; }
+.ref-chip { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; line-height: 18px; padding: 1px 8px; border-radius: 999px; box-shadow: inset 0 0 0 1px var(--border); }
+.ref-chip[data-result="na"] { color: var(--muted); }
+.ref-chip[data-result="open"] { box-shadow: none; outline: 1px dashed var(--muted); outline-offset: -1px; }
+.ref-chip[data-result="failed"] { box-shadow: inset 0 0 0 1px var(--danger); }
+.glyph { font-size: 11px; min-inline-size: 10px; text-align: center; }
+[data-result="clean"] > .glyph, .glyph[data-result="clean"] { color: var(--ok); }
+[data-result="failed"] > .glyph, .glyph[data-result="failed"] { color: var(--danger); }
+[data-result="waived"] > .glyph, .glyph[data-result="waived"] { color: var(--warning); }
+[data-result="open"] > .glyph, .glyph[data-result="open"], [data-result="na"] > .glyph, .glyph[data-result="na"] { color: var(--muted); }
+.sr { position: absolute; inline-size: 1px; block-size: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.ref-matrix { border-block-start: 1px solid var(--border); padding-block: 10px; }
+.ref-legend { display: flex; flex-wrap: wrap; gap: 4px 12px; }
+.matrix-wrap { overflow-x: auto; position: relative; }
+.ref-matrix table { border-collapse: collapse; font-size: 12px; min-inline-size: 100%; }
+.ref-matrix th, .ref-matrix td { padding: 4px 8px; text-align: center; border-block-start: 1px solid var(--border); }
+.ref-matrix th { font-weight: 400; color: var(--muted); }
+.ref-matrix thead th { border-block-start: 0; vertical-align: bottom; }
+.ref-matrix thead th span { display: block; }
+.ref-matrix th:first-child { text-align: start; }
+.ref-matrix td .glyph { font-size: 13px; }
 @media (hover: hover) and (pointer: fine) { summary:hover { text-decoration: underline; } }
 $history_css
 </style>
@@ -39,6 +60,7 @@ $history_css
 <p class="muted">Read the summary and next action, then open Details for the reasons. ↩ marks a review that asked the developer for changes, not an unresolved problem.</p>
 <details class="report-notes"><summary>About this report · collected $collected</summary>
 <p>Times use $timezone. Recommendations in this report are not reviews posted to GitHub.</p>$synthesis</details></header>
+$matrix
 $waiting
 $rows
 <footer class="muted">Before merging, a maintainer must check the code version, required tests, and permission to merge. An earlier approval does not replace those checks.</footer>
