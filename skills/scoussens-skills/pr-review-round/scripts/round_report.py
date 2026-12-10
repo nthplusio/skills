@@ -479,7 +479,7 @@ def main():
         # not to the stricter inputs that keep a recommendation current.
         rec["handoffs"] = reconcile(evidence, [marker for item in rec["assessment_history"]
                                                if marker_current(item, rec["head"])
-                                               for marker in item.get("request_events", [])])
+                                               for marker in item.get("request_events", [])], who)
 
     json.dump(out, sys.stdout, indent=2)
     sys.stdout.write("\n")

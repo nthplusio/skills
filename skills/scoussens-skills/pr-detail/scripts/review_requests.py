@@ -102,8 +102,12 @@ def collect(repo, number):
     return evidence
 
 
-def reconcile(evidence, handled=()):
+def reconcile(evidence, handled=(), me=None):
     """Every observed request keeps its own disposition; duplicate IDs collapse.
+
+    With `me`, the round's own login, an outstanding request to another person is `waiting-on-other`: it names who
+    owes the review and does not hold the round, which cannot answer it. Teams stay unhandled, because membership
+    is never inferred.
 
     Local markers cannot claim a forge response. Team membership is never inferred.
     """
@@ -140,6 +144,8 @@ def reconcile(evidence, handled=()):
             disposition = "answered" if responses else "removed"
         elif marker and marker["at"] >= event["at"]:
             disposition = marker["disposition"]
+        elif me and target.startswith("user:") and target != "user:" + me:
+            disposition = "waiting-on-other"
         else:
             disposition = "unhandled"
         # Outstanding requests remain work even if a later review is visible.
@@ -167,6 +173,7 @@ def reconcile(evidence, handled=()):
     return dict(coverage="unknown" if gaps else "complete", gaps=sorted(set(gaps)), requests=result,
                 outstanding=outstanding,
                 unhandled=sum(r["disposition"] == "unhandled" for r in result),
+                waiting_on_others=sorted({r["target"][5:] for r in result if r["disposition"] == "waiting-on-other"}),
                 effectiveReviews={who: r["state"] for who, r in effective_reviews(reviews).items()})
 
 

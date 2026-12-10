@@ -17,6 +17,8 @@ For every request event, record one disposition:
 - `removed`: the request was removed or is no longer outstanding without an observed response.
 - `answered`: a later submitted review from the requested user is observed and the request is no longer outstanding. Preserve response URLs and the actual verdict; a comment response is not approval.
 
+- `waiting-on-other`: derived, not supplied. The request is outstanding to a person other than the round's own login, so it names who owes the review and does not hold the round's close. A team request stays `unhandled`, because membership is never inferred.
+
 `unhandled` means no disposition has been established. Duplicate delivery of the same event ID creates no extra work. A new request has its own identity even at the same head. If ordering or coverage is uncertain, keep that limitation visible rather than claiming every handoff is reconciled.
 
 ## Save local dispositions
