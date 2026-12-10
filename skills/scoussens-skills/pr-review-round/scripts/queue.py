@@ -44,7 +44,7 @@ from ledger import (OWNED, assessments, check_authority, gh_said, handled_reques
                     repo_slug, state_dir, target_state, unresolved, waiting, writes)
 from freshness import Stale, classify, live_from_view
 from review_config import resolve as review_config
-from branch_rules import gate_lines, requires_merge_queue
+from branch_rules import gate_lines, requires_merge_queue, review_rules
 from stacks import stack_of, label as stack_label, missing_members
 from reapprove import check as reapprove_check
 from findings import superseded_bot_reviews
@@ -192,6 +192,8 @@ def round_work(p, saved, mine, look, requests, stacked, own, allowed, base_only,
     actions, asks, waits = [], [], []
     if requests["unhandled"]:
         actions.append(f'record a disposition for {requests["unhandled"]} review request(s)')
+    if requests.get("waiting_on_others"):
+        waits.append("reviewer: requested from " + ", ".join(requests["waiting_on_others"]) + "; the round does not answer it")
     if requests["coverage"] != "complete":
         waits.append("unknown: request coverage (" + ", ".join(requests["gaps"]) + "); report it")
     if p.get("_degraded"):
@@ -217,8 +219,11 @@ def round_work(p, saved, mine, look, requests, stacked, own, allowed, base_only,
     waits += [rerun_line(c, p["_base_changed"]) for c in rerun]
     blocker = blocker_of(p, red, mine)
     author = blocker.startswith("AUTHOR:")
-    if blocker == "AUTHOR: behind base" and allowed("update-branch"):
+    if blocker == "AUTHOR: behind base" and allowed("update-branch") and not p.get("_last_push_rule"):
         actions.append("update the branch: branch_write.py update-branch")
+    elif blocker == "AUTHOR: behind base" and allowed("update-branch"):
+        waits.append("author: behind base; merge it yourself, because the base requires approval of the last push "
+                     "from someone other than its pusher and the round's update would block its own approval")
     elif author:
         waits.append("author: " + blocker.split(": ", 1)[1])
     elif pending:
@@ -473,8 +478,11 @@ def main():
 
     # Read once per round; unreadable (None) keeps BEHIND as the author's.
     queue_base = requires_merge_queue(slug, base) is True
+    # A round that pushes a base merge becomes the last pusher, and under this rule cannot approve what it pushed.
+    last_push_rule = (review_rules(slug, base) or {}).get("require_last_push_approval") is True
     for p in prs:
         p["_queue_base"] = queue_base and p.get("baseRefName") == base
+        p["_last_push_rule"] = last_push_rule and p.get("baseRefName") == base
     saved = handled_requests(slug)
     assessed = assessments(slug)
     login = me()
@@ -491,7 +499,7 @@ def main():
         head = (final or p).get("headRefOid")
         markers = [m for m in saved if m["number"] == p["number"]]
         stale[p["number"]] = [m for m in markers if m["head"] != head]
-        request_states[p["number"]] = reconcile(evidence, [m for m in markers if m["head"] == head])
+        request_states[p["number"]] = reconcile(evidence, [m for m in markers if m["head"] == head], login)
         mine[p["number"]] = my_review_of(evidence, login, head)
         # GitHub dismisses the round's approval at an unchanged head each time the merge base moves, until the
         # author merges the base, so neither a carry nor another approval sticks.

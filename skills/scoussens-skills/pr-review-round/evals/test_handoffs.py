@@ -223,6 +223,41 @@ class HandoffTests(unittest.TestCase):
         raw["requestedReviewers"] = ["user:reviewer"]
         self.assertEqual(review_requests.reconcile(raw)["unhandled"], 1)
 
+    def test_a_request_to_someone_else_waits_on_them_and_does_not_hold_the_round(self):
+        # The fixture's only request targets user:reviewer.
+        self.assertEqual(review_requests.reconcile(evidence(), me="reviewer")["unhandled"], 1)
+        state = review_requests.reconcile(evidence(), me="seth")
+        self.assertEqual((state["unhandled"], state["waiting_on_others"]), (0, ["reviewer"]))
+        self.assertEqual(state["requests"][0]["disposition"], "waiting-on-other")
+        self.assertEqual(ledger.round_blockers([{"number": 17, "handoffs": state}]), [])
+        # A team request stays unhandled: membership is never inferred.
+        raw = evidence()
+        raw["timeline"] = [request(target="team:data")]
+        raw["requestedReviewers"] = ["team:data"]
+        self.assertEqual(review_requests.reconcile(raw, me="seth")["requests"][0]["disposition"], "unhandled")
+
+
+    def test_relate_writes_a_validated_relation_and_refuses_an_unready_superseded_pr(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "a.json"
+            path.write_text(json.dumps({"repository": "sample/product", "assessments": [assessment(17), assessment(18)]}))
+            text, code = self.run_ledger("relate", "17", "conflicts", "18", "--evidence", "both edit store.py",
+                                         "--assessments", str(path))
+            self.assertEqual(code, 0, text)
+            # Relating again replaces, not appends.
+            self.run_ledger("relate", "17", "independent", "18", "--evidence", "different hunks",
+                            "--assessments", str(path))
+            saved = json.loads(path.read_text())["assessments"]
+            self.assertEqual(saved[0]["relations"], [{"pr": 18, "kind": "independent", "evidence": "different hunks"}])
+            # A ready PR cannot be superseded; the file stays as it was.
+            before = path.read_text()
+            text, code = self.run_ledger("relate", "18", "superseded-by", "17", "--evidence", "x",
+                                         "--assessments", str(path))
+            self.assertEqual(code, 1)
+            self.assertIn("cannot be ready", text)
+            self.assertEqual(path.read_text(), before)
+
+
     def test_unknown_coverage_never_claims_no_request(self):
         for gap in ("timeline", "reviews", "review-requests", "snapshot-consistency", "pagination-limit"):
             raw = evidence()

@@ -220,6 +220,11 @@ class NextActionTests(unittest.TestCase):
         work, _ = self.sections(self.next_actions(rows, [26], level="moderate", rules=[strict]))
         self.assertIn("#26     update the branch: branch_write.py update-branch", work)
         self.assertNotIn("land:", work)
+        # Live #3979: under a last-push rule the round's own base merge would block its approval, so the author merges.
+        last_push = {"type": "pull_request", "parameters": {"require_last_push_approval": True}}
+        work, waiting = self.sections(self.next_actions(rows, [26], level="moderate", rules=[strict, last_push]))
+        self.assertNotIn("update-branch", work)
+        self.assertIn("behind base; merge it yourself", waiting)
 
     def test_the_sweep_skips_a_pr_already_in_the_merge_queue(self):
         self.save(assessment(24), assessment(25))
