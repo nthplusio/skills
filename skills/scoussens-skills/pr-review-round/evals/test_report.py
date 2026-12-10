@@ -158,6 +158,13 @@ class ReportTests(unittest.TestCase):
             self.assertIn(f'"ref": "{name}"', text)
         self.assertIn("`bundled/security.md`", text)
         self.assertIn("Standards pass", text)
+        from brief import prior
+        saved = assessment(3687)
+        revision = saved["evidence_inputs"]["policy"]
+        self.assertIs(prior(3687, saved["head"], revision, [saved]), saved)
+        # A new head or a changed policy needs a fresh review.
+        self.assertIsNone(prior(3687, "f" * 40, revision, [saved]))
+        self.assertIsNone(prior(3687, saved["head"], "another-revision", [saved]))
 
 
     def test_unstable_snapshot_cannot_present_a_current_proposal(self):

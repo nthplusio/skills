@@ -1,17 +1,28 @@
 #!/usr/bin/env python3
 """Print a reviewer brief for one PR from the resolved review profile.
 
-  brief.py <pr> --head <full-sha> [--ticket KEY ...] [--root DIR] [--config PATH]
+  brief.py <pr> --head <full-sha> [--ticket KEY ...] [--root DIR] [--config PATH] [--again "<why>"]
 
 Hand the output to each reviewer, helper or serial pass, unedited apart from PR-specific notes added after it.
 The brief names every guidance file, tracker policy and enabled reference, asks for separate Standards and Spec
 passes, and gives the `references` entries `ledger.py record` requires, so briefs cannot drift between rounds.
+
+It refuses (exit 3) when the ledger already holds an assessment of this head under the same policy revision,
+because reviewing it again repeats work: carry that assessment with reapprove.py --carry instead. Pass
+--again with the reason (new discussion, a requirement change) when a fresh review is really needed.
 """
 import argparse
 import json
 from pathlib import Path
 
 from review_config import SKILL, resolve
+
+
+def prior(number, head, revision, history):
+    """The latest saved assessment of this exact head under this policy revision, or None."""
+    same = [a for a in history if a["number"] == number and a["head"] == head
+            and a["evidence_inputs"].get("policy") == revision]
+    return same[-1] if same else None
 
 
 def brief(number, head, tickets, root, config=None):
@@ -51,8 +62,21 @@ if __name__ == "__main__":
     parser.add_argument("--ticket", action="append", default=[])
     parser.add_argument("--root", type=Path, default=Path.cwd())
     parser.add_argument("--config")
+    parser.add_argument("--again", help="why this head needs another review despite a saved assessment")
     args = parser.parse_args()
     try:
-        print(brief(args.pr, args.head, args.ticket, args.root, args.config), end="")
+        revision = resolve(args.root, args.config)["revision"]
+        text = brief(args.pr, args.head, args.ticket, args.root, args.config)
     except (ValueError, OSError) as error:
         parser.exit(2, f"brief.py: review configuration error: {error}\n")
+    if not args.again:
+        import ledger
+        repo = ledger.repo_slug()
+        saved = prior(args.pr, args.head, revision, ledger.assessment_history(repo)) if repo else None
+        if saved:
+            parser.exit(3, f"brief.py: #{args.pr} was assessed at {args.head[:9]} under this policy on "
+                           f'{saved["assessed_at"]} (round {saved.get("round")}); carry it with reapprove.py '
+                           f'{args.pr} --carry, or pass --again "<why>" to review it again\n')
+    print(text, end="")
+    if args.again:
+        print(f"\nReviewing this head again because: {args.again}")

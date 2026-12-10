@@ -305,13 +305,16 @@ For every PR, in this order:
    supersession claim the way
    [technique 13](references/verification-playbook.md) says: every behaviour
    of the older PR is in the newer one or named as dropped. Record the
-   relation on the assessment. A superseded or duplicate PR gets a blocking
+   relation with `ledger.py relate <n> <kind> <other> --evidence ... --assessments $RUN/assessments.json`,
+   never by editing the file. A superseded or duplicate PR gets a blocking
    owner decision, never `ready`, and `ledger.py end` holds the round until
    every saved pair has a relation.
 8. **Brief every reviewer from `brief.py`.** Run `brief.py <n> --head <full-sha> [--ticket KEY ...]` from the
    target repository root and give its output, unedited, to each helper or serial pass; add PR-specific notes
    after it. It names every guidance file, tracker policy and enabled reference from the resolved profile and asks
    for one `references` entry each, so briefs cannot drift between rounds. Never write a brief by hand.
+   It exits 3 when this head was already assessed under the same policy; carry that assessment instead,
+   or pass `--again "<why>"` when new discussion or requirements need a fresh look.
 9. **Decide, then apply the authority gate.** Verdict table, guarded write
    commands, and API race limits are in
    [`references/writing-reviews.md`](references/writing-reviews.md). In

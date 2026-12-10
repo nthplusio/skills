@@ -27,6 +27,13 @@ clear at its saved head or still blocked by the gates it names. An answer can
 arrive after its round closed, so `decide` appends to that round; `record` refuses
 a closed round.
 
+Record how two PRs relate, in the round's assessments file (never by hand):
+
+    python3 ledger.py relate <pr> <kind> <other-pr> --evidence "<what decided it>" --assessments <f>
+
+`relate` replaces any earlier relation between the two on <pr>'s entry, validates the entry and writes the
+file only when it still holds; `record` then saves it.
+
 Read a round's history:
 
     python3 ledger.py open               # findings still open, per PR
@@ -851,6 +858,33 @@ def main():
                                     else f'clear at {saved[number]["head"][:9]}: nothing unresolved in its saved '
                                          "assessment of that head; if the PR's head has moved, review or carry it "
                                          "first, otherwise, with approvals on, approve it with review_write.py approve"))
+        return
+
+    if cmd == "relate":
+        import argparse
+        parser = argparse.ArgumentParser(prog="ledger.py relate")
+        parser.add_argument("pr", type=int)
+        parser.add_argument("kind", choices=list(RELATIONS))
+        parser.add_argument("other", type=int)
+        parser.add_argument("--evidence", required=True)
+        parser.add_argument("--assessments", required=True)
+        args = parser.parse_args(sys.argv[2:])
+        try:
+            with open(args.assessments) as f:
+                bundle = json.load(f)
+            item = next(a for a in bundle["assessments"] if a["number"] == args.pr)
+        except (OSError, ValueError, KeyError, TypeError, StopIteration):
+            sys.exit(f"no assessment for #{args.pr} in {args.assessments}; assess it first. Nothing written")
+        updated = {**item, "relations": [r for r in item.get("relations", []) if r.get("pr") != args.other]
+                   + [{"pr": args.other, "kind": args.kind, "evidence": args.evidence}]}
+        try:
+            validate_assessment(updated)
+        except ValueError as error:
+            sys.exit(f"#{args.pr}: {error}. Nothing written")
+        bundle["assessments"] = [updated if a is item else a for a in bundle["assessments"]]
+        with open(args.assessments, "w") as f:
+            json.dump(bundle, f, indent=2)
+        print(f'#{args.pr} {RELATIONS[args.kind].lower()} #{args.other}')
         return
 
     if cmd == "end":
