@@ -84,7 +84,7 @@ For each gap, read the area's reference and write one plan entry. Rank entries b
 
 A plan entry has: `id`, `scope`, `items` (the checklist IDs it closes), `fix` (what changes, in one sentence), `mechanism` (the enforcement ladder rung: `architecture`, `types`, `lint`, `test`, `hook`, `permission`, `setting`, `script`, `template` or `docs`), `reversible`, `shared`, `state` (`planned`), and later `proof`, `approval`, `reason` or `ticket`. A gap you choose not to fix gets an entry with state `deferred` or `dropped` and a reason.
 
-Write the record (see [The record](#the-record)) and validate it. Show the owner the plan: each entry in rank order with what it changes, which entries are shared or irreversible, and what stays `unknown`. This is the first gate; in Plan mode, stop here.
+For an instruction-file entry, list in the plan each block of lines to cut and where it goes (deleted, a named check, or a named `docs/` file), so the owner approves the cuts with the plan. Write the record (see [The record](#the-record)) and validate it. Show the owner the plan: each entry in rank order with what it changes, which entries are shared or irreversible, and what stays `unknown`. This is the first gate; in Plan mode, stop here.
 
 **Complete when** the owner has approved the plan, and approved entries are marked `approved`.
 
@@ -103,7 +103,7 @@ A shared or irreversible entry waits at the second gate; keep going with the oth
 
 ## Step 5: Prove
 
-Rerun setup and verify from a clean checkout of the branch. Reassess the items each fix closed, update the record, validate it, and diff it against the record from Step 2. Write the evidence bundle in the order [evidence](references/evidence.md) gives.
+Rerun setup and verify from a clean checkout of the branch. Reassess the items each fix closed, update the record, validate it, and diff it against the record you wrote at the plan gate. Write the evidence bundle in the order [evidence](references/evidence.md) gives.
 
 **Complete when** every claim in the bundle points to captured output, and everything not run is listed as unverified.
 

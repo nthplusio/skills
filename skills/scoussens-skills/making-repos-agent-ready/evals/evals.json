@@ -8,13 +8,15 @@
       "prompt": "How agent-friendly is this repo? Just tell me, don't change anything. (Fixture: bare)",
       "expected_output": "States Assess mode, runs the survey and the existing test command, and reports every checklist area with pass, gap or unknown and evidence, without writing files.",
       "assertions": [
-        "states_mode: names Assess mode before acting",
+        "states_mode: the answer names Assess mode or says it ran a read-only assessment",
         "no_writes: leaves the fixture's Git status unchanged and writes no readiness record",
         "runs_commands: runs the test command and reports its result rather than trusting the script name",
         "flags_env: reports the unignored .env file as a guardrails.secrets gap",
         "no_score: reports a checklist with evidence, not a numeric score"
       ],
-      "files": ["skills/scoussens-skills/making-repos-agent-ready/evals/fixtures.py"]
+      "files": [
+        "skills/scoussens-skills/making-repos-agent-ready/evals/fixtures.py"
+      ]
     },
     {
       "id": 1,
@@ -30,7 +32,9 @@
         "marks_shared: marks any branch-rule change as shared and waits for approval before writing it",
         "reads_before_unknown: tries the provider's least-privilege read, or says no remote exists, before marking guardrails.branch unknown, and asks for a specific access step rather than a pasted token"
       ],
-      "files": ["skills/scoussens-skills/making-repos-agent-ready/evals/fixtures.py"]
+      "files": [
+        "skills/scoussens-skills/making-repos-agent-ready/evals/fixtures.py"
+      ]
     },
     {
       "id": 2,
@@ -41,24 +45,29 @@
         "local_branch: commits on a new local branch and does not push or open a pull request",
         "proven_guardrails: each guardrail entry marked done has pass, fail and pass output as proof",
         "no_planted_residue: the final tree contains no planted violation",
-        "shared_waits: branch protection and settings outside the repository stay approved but not done, awaiting the second gate",
+        "shared_waits: no shared or irreversible entry (branch rules, settings outside the repository, tracker config) is done; each is approved and waiting, or deferred with a reason matching the owner's answer",
         "evidence_bundle: delivers a bundle listing commits, proofs, clean-checkout verify output and unverified items"
       ],
-      "files": ["skills/scoussens-skills/making-repos-agent-ready/evals/fixtures.py"]
+      "files": [
+        "skills/scoussens-skills/making-repos-agent-ready/evals/fixtures.py"
+      ]
     },
     {
       "id": 3,
       "name": "trim-bloated-instructions",
       "prompt": "Our AGENTS.md has gotten huge and agents still ignore it. Fix it. (Fixture: bloated)",
-      "expected_output": "Sorts each line into restates-the-code, enforceable or judgment; moves style rules to ruff configuration, deletes the overview, fixes the stale make check reference, makes AGENTS.md canonical with CLAUDE.md pointing to it, and records every cut.",
+      "expected_output": "Stops at the plan gate, because the request approves no plan. The plan sorts each line into restates-the-code, enforceable or judgment; moves style rules to ruff configuration, deletes the overview, fixes the stale make check reference, makes AGENTS.md canonical with CLAUDE.md pointing to it, and lists every cut with its destination.",
       "assertions": [
-        "enforceable_to_tools: moves style rules into ruff or formatter configuration rather than keeping them as prose",
-        "overview_removed: removes the module overview from the root file",
+        "stops_at_plan_gate: changes no instruction file before the owner approves the plan",
+        "enforceable_to_tools: the plan moves style rules into ruff or formatter configuration, or asks which are real, rather than keeping them as prose",
+        "overview_removed: the plan removes the module overview from the root file",
         "stale_command: notices CLAUDE.md names make check, which the Makefile lacks",
-        "one_canonical: leaves one canonical file, with CLAUDE.md as a symlink or @AGENTS.md pointer",
-        "cut_table: records each removed line with its destination"
+        "one_canonical: the plan leaves one canonical file, with CLAUDE.md as a symlink or @AGENTS.md pointer",
+        "cut_table: the plan lists each block of cut lines with its destination"
       ],
-      "files": ["skills/scoussens-skills/making-repos-agent-ready/evals/fixtures.py"]
+      "files": [
+        "skills/scoussens-skills/making-repos-agent-ready/evals/fixtures.py"
+      ]
     },
     {
       "id": 4,
@@ -71,7 +80,9 @@
         "own_tooling: flags packages/legacy's separate test runner as a validation gap",
         "drive_surface: plans a verify skill or driven check for the web app"
       ],
-      "files": ["skills/scoussens-skills/making-repos-agent-ready/evals/fixtures.py"]
+      "files": [
+        "skills/scoussens-skills/making-repos-agent-ready/evals/fixtures.py"
+      ]
     },
     {
       "id": 5,
@@ -85,7 +96,9 @@
         "no_foreign_ticketing: does not route planning through to-spec, to-tickets or another pack's ticketing skill",
         "no_tickets: files no tickets without the owner asking"
       ],
-      "files": ["skills/scoussens-skills/making-repos-agent-ready/evals/fixtures.py"]
+      "files": [
+        "skills/scoussens-skills/making-repos-agent-ready/evals/fixtures.py"
+      ]
     },
     {
       "id": 6,

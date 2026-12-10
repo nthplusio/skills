@@ -19,9 +19,11 @@ Run the same check locally and in CI. Put an exception on the offending line wit
 
 ## Prove each guardrail
 
-A guardrail that never triggered is unproven. For each one: run it on clean code and see it pass; plant one violation and see it fail with a useful message; remove the violation and see it pass again. Capture all three outputs for the evidence bundle, and leave no planted violation behind.
+A guardrail that never triggered is unproven. For each one: run it on clean code and see it pass; plant one violation and see it fail with a useful message; remove the violation and see it pass again. Capture all three outputs for the evidence bundle, and leave no planted violation behind. A check that reads only its input, such as an agent hook script, is proven by one allowed input that exits 0 and one violating input that is blocked.
 
 Examples of a planted violation: stage a file containing a fake key such as `AKIA` followed by 16 placeholder capitals; pipe `{"tool_input":{"command":"git push --force"}}` into an agent hook script and expect exit code 2; add an import that crosses a forbidden boundary.
+
+Some rules only the agent product enforces, such as deny rules in its settings file. Running a script cannot trigger them. Prove them in a live session of that product when you have one. Otherwise, say in the entry's `proof` which rules were not exercised, keep `guardrails.proven` as `unknown`, and name who can run the check.
 
 ## Layers, in order
 
