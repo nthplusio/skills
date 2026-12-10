@@ -218,7 +218,7 @@ RID=$(python3 $S/ledger.py start <base>)                  # 1. before triage; us
 python3 $S/queue.py <base> --save-scope $RUN/scope.json   # 2. triage (step 2); writes the round's scope once, related pairs beside it
 python3 $S/ledger.py record $RID $RUN/assessments.json    # 3. after reviewing (steps 3-4); every scoped PR, clean ones too
 python3 $S/queue.py <base> --scope $RUN/scope.json        # 4. before reporting (step 7); names PRs that JOINED or LEFT, adds their pairs
-python3 $S/round_report.py <base> --scope $RUN/scope.json > $RUN/round.json    # 5. after the last write is read back
+python3 $S/round_report.py <base> --scope $RUN/scope.json > $RUN/round.json    # 5. after the last write is read back; collects PRs 6 at a time (PR_REVIEW_ROUND_WORKERS), so do not poll it
 python3 $S/ledger.py end $RID --scope $RUN/scope.json --report $RUN/round.json # 6. closes the round, or prints each blocker (including unchecked references)
 ```
 

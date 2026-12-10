@@ -67,10 +67,17 @@ def ref_trail(history):
                 for name, steps in rows) + '</section>')
 
 
-def ref_matrix(entries):
-    """entries: [(number, url, results or None)]. Tickets share one column, showing the worst ticket result."""
+def all_clean(results):
+    return bool(results) and all(r in ("clean", "na") for _, r, _ in results)
+
+
+def ref_matrix(entries, fold=False):
+    """entries: [(number, url, results or None)]. Tickets share one column, showing the worst ticket result.
+    With fold, changes whose every reference is clean or does not apply share one line instead of a row each."""
     if not entries:
         return ""
+    folded = [(n, u) for n, u, results in entries if fold and all_clean(results)]
+    entries = [e for e in entries if not (fold and all_clean(e[2]))]
     columns = []
     for _, _, results in entries:
         for name, _, _ in results or []:
@@ -95,20 +102,25 @@ def ref_matrix(entries):
                     f'{GLYPHS[result]}</span><span class="sr">{escape(label)}: {RESULTS[result]}</span></td>')
         cells.append(row + '</tr>')
     total = sum(1 for _, _, results in entries if results and any(r == "failed" for _, r, _ in results))
+    clean_line = ('<p class="muted">All clean or not applicable · ' + ", ".join(
+        f'<a href="{escape(u, quote=True)}">#{n}</a>' for n, u in folded) + '</p>') if folded else ""
     head = "".join(f'<th scope="col">{escape(ref_label(c) if c != "Ticket" else c)}'
                    f'<span class="muted">{f"{failed[c]} failed" if failed[c] else ""}</span></th>' for c in columns)
     legend = " ".join(f'<span><span class="glyph" data-result="{k}">{g}</span> {RESULTS[k]}</span>'
                       for k, g in GLYPHS.items())
-    return (f'<section class="ref-matrix"><h2>Review references · {total} of {len(entries)} open changes fail one '
-            f'or more</h2><p class="muted ref-legend">{legend}</p><div class="matrix-wrap"><table>'
-            f'<thead><tr><th scope="col">Change</th>{head}</tr></thead><tbody>{"".join(cells)}</tbody></table></div>'
-            '</section>')
+    table = (f'<div class="matrix-wrap"><table><thead><tr><th scope="col">Change</th>{head}</tr></thead>'
+             f'<tbody>{"".join(cells)}</tbody></table></div>') if entries else ""
+    return (f'<section class="ref-matrix"><h2>Review references · {total} of {len(entries) + len(folded)} open '
+            f'changes fail one or more</h2><p class="muted ref-legend">{legend}</p>{table}{clean_line}</section>')
 
 
 ANOTHER_APPROVER = "Another eligible approver to review. This reviewer's approval did not clear the branch's review rules."
 
 
-def render(records, base, timezone="UTC", assessments=None, compact=False):
+def render(records, base, timezone="UTC", assessments=None, compact=False, fold=False):
+    """compact drops embedded history; fold also folds rows with nothing open to one line. Each tier is
+    tried only when the one before it is over REPORT_BUDGET."""
+    compact = compact or fold
     rows = []
     complete = 0
     unhandled_requests = 0
@@ -332,7 +344,15 @@ def render(records, base, timezone="UTC", assessments=None, compact=False):
             basis = " · Report recommendation, not posted" if matches else " · Earlier recommendation, not posted; stale"
             if matches and all(d.get("posted_action", {}).get("url") in posted_urls for d in proposal["decisions"]):
                 basis = " · Action posted on GitHub; assessment remains local"
-        if compact:
+        settled = verdict in ("MERGED", "CLOSED") or bool(proposal and matches and not unresolved(proposal))
+        if fold and settled and proposal and proposal.get("references") is not None \
+                and all_clean(reference_results(proposal)):
+            references = f'<p class="muted">References · all {len(proposal["references"])} clean or not applicable</p>'
+        if fold and settled:
+            # Nothing waits on anyone here, so the row keeps its status, next step and chips and links the rest.
+            detail = (f'<p class="muted"><a href="{escape(url, quote=True)}">Evidence on GitHub</a> · detail omitted '
+                      'to fit the report budget; the retained round JSON holds it.</p>')
+        elif compact:
             detail = ('<details><summary>Evidence and limits</summary>'
                       '<p>Full history omitted to keep this report within its publication budget. '
                       'Read the linked PR and retained round JSON; this is not additional verification.</p>'
@@ -378,14 +398,19 @@ def render(records, base, timezone="UTC", assessments=None, compact=False):
         base=escape(base), timezone=escape(timezone), count=len(records),
         merged=sum(record["state"] == "MERGED" for record in records), rows="".join(rows),
         collected=escape(max((r["history"].get("collectedAt") or "Unknown" for r in records), default="No PR evidence")),
-        complete=complete, waiting=waiting, matrix=ref_matrix(matrix_entries), unhandled=unhandled_requests, unknown=unknown_requests,
-        bounded="Full history is linked, not embedded, to meet the report budget." if compact else "",
+        complete=complete, waiting=waiting, matrix=ref_matrix(matrix_entries, fold=fold), unhandled=unhandled_requests, unknown=unknown_requests,
+        bounded=("Changes with nothing open show one line; full history is linked, not embedded, to meet the report "
+                 "budget." if fold else "Full history is linked, not embedded, to meet the report budget."
+                 if compact else ""),
         synthesis=f'<p>{escape(assessments["synthesis"])}</p>' if not compact and assessments and assessments.get("synthesis") else "",
         history_css=(assets / "pr-history.css").read_text())
     if len(result.encode("utf-8")) > REPORT_BUDGET:
         if not compact:
             return render(records, base, timezone, assessments, compact=True)
-        raise ValueError("decision rows exceed 100 KB; use a short Markdown decision document with linked round JSON, not a runtime loader")
+        if not fold:
+            return render(records, base, timezone, assessments, fold=True)
+        raise ValueError("open decision rows exceed 100 KB even with settled changes folded to one line; publish the "
+                         "matrix and Waiting on you as a short Markdown document linked to the round JSON")
     return result
 
 

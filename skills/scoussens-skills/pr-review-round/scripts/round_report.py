@@ -53,6 +53,7 @@ import hashlib
 import os
 import subprocess
 import sys
+import threading
 import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -69,8 +70,25 @@ from requirements import requirement_gaps
 from stacks import stack_of, missing_members
 
 
+# Concurrent PR collections. Each runs several paginated gh calls; six stays well under GitHub's secondary limits.
+WORKERS = int(os.environ.get("PR_REVIEW_ROUND_WORKERS", "6"))
 LIST_FIELDS = ("id,headRefOid,baseRefOid,updatedAt,number,title,url,author,createdAt,isDraft,reviewDecision,"
                "mergeable,mergeStateStatus,additions,deletions,state,mergedAt,headRefName,isCrossRepository,baseRefName")
+
+
+def in_parallel(fn, items):
+    """fn over items with at most WORKERS running at once, results in input order. Plain threads, because this
+    folder's queue.py shadows the standard library module concurrent.futures needs."""
+    items, results, gate = list(items), {}, threading.Semaphore(WORKERS)
+    def run(i, item):
+        with gate:
+            results[i] = fn(item)
+    threads = [threading.Thread(target=run, args=pair) for pair in enumerate(items)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    return [results[i] for i in range(len(items))]
 
 
 def history_evidence(slug, pr):
@@ -317,7 +335,7 @@ def main():
             sys.exit(f"could not reconcile scoped PR #{number}; coverage unknown")
         by_number[number] = snapshot
     # Upper stack layers target the branch below them, so `--base` misses them.
-    stacks = {n: stack_of(slug, n) for n in by_number}
+    stacks = dict(zip(by_number, in_parallel(lambda n: stack_of(slug, n), by_number)))
     for number in missing_members(stacks.values(), set(by_number), base):
         snapshot = gh(["gh", "pr", "view", str(number), "--repo", slug, "--json", LIST_FIELDS])
         if not snapshot or snapshot.get("number") != number:
@@ -336,14 +354,18 @@ def main():
     # Head branches in this repository, for the last-push check on a gated approval.
     branches = {p["number"]: p.get("headRefName") for p in prs if p.get("headRefName") and not p.get("isCrossRepository")}
 
+    # The forge reads per PR are independent and dominate the run, so fetch them together before the loop.
+    def fetch(p):
+        queued = queue_state(p.get("id"), p.get("headRefOid")) if p.get("state") == "OPEN" else "not_queued"
+        return queued, history_evidence(slug, p)
+    fetched = dict(zip((p["number"] for p in prs), in_parallel(fetch, prs)))
+
     out = []
     for p in prs:
         n = p["number"]
         # A stacked PR's diff is against its own base branch, so that branch is what its assessment depends on.
         pr_target = target if p.get("baseRefName") in (None, base) else target_state(slug, p["baseRefName"])
-        p["queue_state"] = (queue_state(p.get("id"), p.get("headRefOid"))
-                            if p.get("state") == "OPEN" else "not_queued")
-        evidence = history_evidence(slug, p)
+        p["queue_state"], evidence = fetched[n]
         # Collection is later than enumeration; keep its lifecycle state too.
         for key in ("state", "mergedAt", "closedAt", "reviewDecision", "updatedAt", "headRefOid", "baseRefOid", "isDraft", "mergedBy"):
             if key in evidence.get("pr", {}):

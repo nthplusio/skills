@@ -18,6 +18,7 @@ sys.path.insert(0, str(SKILL / "scripts"))
 import ledger
 import round_report
 from pr_history import normalize
+import render_round
 from render_round import render
 from decision_fixtures import assessment, REVISION, TARGET
 
@@ -291,6 +292,35 @@ class ReportTests(unittest.TestCase):
         self.assertIn("Full history omitted", source)
         self.assertIn("retained round JSON", source)
         self.assertNotIn("<script", source)
+
+    def test_settled_rows_and_clean_matrix_rows_fold_when_compact_is_over_budget(self):
+        records, items = [], []
+        for number in range(5000, 5060):
+            _, record = fixture()
+            record["number"] = number
+            records.append(record)
+            items.append(assessment(number, head=record["head"], base=record["base"],
+                                    provenance="Reused prior-round check. " * 30))
+        _, blocked = fixture()
+        blocked["number"] = 5999
+        records.append(blocked)
+        items.append(assessment(5999, kind="code", head=blocked["head"], base=blocked["base"]))
+        bundle = {"repository": blocked["repository"], "assessments": items}
+        render_round.REPORT_BUDGET = 10**9
+        try:
+            self.assertGreater(len(render(records, "main", assessments=bundle, compact=True).encode()), 100_000)
+        finally:
+            render_round.REPORT_BUDGET = 100_000
+        source = render(records, "main", assessments=bundle)
+        self.assertLessEqual(len(source.encode()), 100_000)
+        self.assertEqual(len(Tags(source).rows), 61)
+        self.assertIn("Changes with nothing open show one line", source)
+        self.assertIn("All clean or not applicable", source)
+        # The PR with open work keeps its matrix row and its compact detail.
+        self.assertIn('<th scope="row"><a href="https://example.test/pr/482">#5999</a>', source)
+        row = source[source.index('data-pr="5999"'):]
+        self.assertIn("Evidence and limits", row[:row.index("</article>")])
+
 
     def test_owned_decisions_do_not_certify_incomplete_review_or_stale_evidence(self):
         records, proposals = [], []
