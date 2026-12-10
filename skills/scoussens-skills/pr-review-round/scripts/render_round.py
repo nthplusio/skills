@@ -149,6 +149,24 @@ def check(value, schema=SCHEMA, where="round"):
                   if isinstance(item, dict) else f"{where}[{i}]")
 
 
+def reviewer(records):
+    """The login the round reviews as, from round_report.py; None for reports collected before it was saved."""
+    return next((r["reviewer"] for r in records if r.get("reviewer")), None)
+
+
+def reviewed_label(record, proposal, timezone):
+    """When this round's reviewer last looked: its review this round, an earlier review that still stands at this
+    head, or a local assessment. "not reviewed" only when none exists."""
+    if record["reviewed_at"]:
+        return format_time(record["reviewed_at"], timezone)
+    earlier = record.get("my_review") or {}
+    if earlier.get("submitted_at") and earlier.get("at_head") and not earlier.get("dismissed"):
+        return "reviewed " + format_time(earlier["submitted_at"], timezone) + ", earlier round"
+    if proposal:
+        return "assessed " + format_time(proposal["assessed_at"], timezone)
+    return "not reviewed"
+
+
 def summary_markdown(records, assessments=None, timezone="UTC"):
     """The chat summary, grouped by outcome, from the same records as the page."""
     proposals = {a["number"]: a for a in (assessments or {}).get("assessments", [])}
@@ -169,17 +187,20 @@ def summary_markdown(records, assessments=None, timezone="UTC"):
             bad = [n for n, res, _ in reference_results(proposal) if res in ("failed", "open")]
             if bad and r["state"] == "OPEN":
                 failing.append(f'#{r["number"]} ' + ", ".join(ref_label(n) for n in bad))
-        when = format_time(r["reviewed_at"], timezone) if r["reviewed_at"] else "not reviewed"
+        when = reviewed_label(r, proposal, timezone)
         if group:
             groups[group].append(f'- [#{r["number"]}]({r["url"]}) ({when}) {what}')
     lines = []
     for name, rows in groups.items():
         if rows:
             lines += [f"**{name} · {len(rows)}**", *rows, ""]
-    decisions = waiting_on_owner([p for p in proposals.values()])
-    if decisions:
-        lines += [f"**Waiting on you · {len(decisions)}**"] + [
-            f'- `{g["key"]}` ({", ".join(f"#{n}" for n in g["prs"])}): {g["question"]}' for g in decisions] + [""]
+    decisions = waiting_on_owner(list(proposals.values()), reviewer(records))
+    for title, rows in (("Waiting on you", [g for g in decisions if g["mine"]]),
+                        ("Waiting on someone else", [g for g in decisions if not g["mine"]])):
+        if rows:
+            lines += [f"**{title} · {len(rows)}**"] + [
+                f'- `{g["key"]}` ({", ".join(f"#{n}" for n in g["prs"])}): {g["owner"]}, {g["question"]}'
+                for g in rows] + [""]
     if failing:
         lines += ["**References failed or not checked**", *(f"- {line}" for line in failing), ""]
     return "\n".join(lines).rstrip() + "\n"
@@ -233,7 +254,8 @@ def render(records, base, timezone="UTC", assessments=None, compact=False, fold=
             if matches and not any(d["kind"] == "reviewer-incomplete" for d in proposal["decisions"]):
                 complete += 1
             decision = (blockers or proposal["decisions"])[0]
-            label = "Report recommendation · not posted to GitHub" if matches else "Earlier recommendation · inputs changed or incomplete; review again"
+            label = ("Report recommendation · " + ("review or comment posted on GitHub at this head" if posted_urls
+                                                   else "not posted to GitHub")) if matches else "Earlier recommendation · inputs changed or incomplete; review again"
             current = (f'<section class="proposal"><h3>{label} · {escape(DECISIONS[decision["kind"]])}</h3>'
                        f'<p class="muted">Assessed {escape(proposal["assessed_at"])} at '
                        f'<code>{escape(proposal["head"])}</code></p>'
@@ -413,6 +435,8 @@ def render(records, base, timezone="UTC", assessments=None, compact=False, fold=
             basis = " · Report recommendation, not posted" if matches else " · Earlier recommendation, not posted; stale"
             if matches and all(d.get("posted_action", {}).get("url") in posted_urls for d in proposal["decisions"]):
                 basis = " · Action posted on GitHub; assessment remains local"
+            elif matches and posted_urls:
+                basis = " · Review or comment posted on GitHub at this head"
         settled = verdict in ("MERGED", "CLOSED") or bool(proposal and matches and not unresolved(proposal))
         if fold and settled and proposal and proposal.get("references") is not None \
                 and all_clean(reference_results(proposal)):
@@ -446,7 +470,9 @@ def render(records, base, timezone="UTC", assessments=None, compact=False, fold=
                     f'<p class="muted">Observed on GitHub · {escape(forge_status.removeprefix("GitHub "))}</p>'
                     f'<p class="muted">{escape(request_summary)}</p>{detail}</article>')
     # One batch for the owner: each open owner or evidence decision once, with every PR it gates.
-    groups = waiting_on_owner(current_proposals)
+    groups = waiting_on_owner(current_proposals, reviewer(records))
+    others = [g for g in groups if not g["mine"]]
+    groups = [g for g in groups if g["mine"]]
     waiting = ""
     if groups:
         waiting = ('<section class="waiting"><h2>Waiting on you · ' + str(len(groups)) + ' decision'
@@ -462,6 +488,12 @@ def render(records, base, timezone="UTC", assessments=None, compact=False, fold=
                         + f'{escape(group["unblock"])} · Answer: “accept {key}”, “waive {key}”, '
                         f'“rescope {key} to …” or “reject {key}”</span></li>')
         waiting += '</ul></section>'
+    if others:
+        # Someone else owes these, so the report names them without asking the round's user.
+        waiting += ('<section class="waiting"><h2>Waiting on someone else · ' + str(len(others)) + '</h2><ul>'
+                    + "".join(f'<li data-decision="{escape(g["key"], quote=True)}"><strong>{escape(g["key"])}</strong> · '
+                              + ", ".join(f'#{n}' for n in g["prs"]) + f' · {escape(g["owner"])}: '
+                              f'{escape(g["question"])}</li>' for g in others) + '</ul></section>')
     assets = Path(__file__).resolve().parents[1] / "assets"
     result = Template((assets / "report-template.html").read_text()).substitute(
         base=escape(base), timezone=escape(timezone), count=len(records),
@@ -503,5 +535,7 @@ if __name__ == "__main__":
         (args.out_dir / "summary.md").write_text(summary_markdown(records, bundle, args.timezone))
     except ValueError as error:
         sys.exit(f"render_round.py: {error}. Nothing rendered")
-    print(f'{args.out_dir / "report.html"} ({len(page.encode()) // 1024} KB)\n{args.out_dir / "summary.md"}\n'
+    tier = ("folded" if "Changes with nothing open show one line" in page else "compact"
+            if "Full history is linked, not embedded" in page else "full")
+    print(f'{args.out_dir / "report.html"} ({len(page.encode()) // 1024} KB, {tier} tier)\n{args.out_dir / "summary.md"}\n'
           f'{len(records)} changes · {sum(r["state"] == "MERGED" for r in records)} merged')

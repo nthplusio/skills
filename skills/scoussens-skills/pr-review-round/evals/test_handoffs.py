@@ -257,6 +257,21 @@ class HandoffTests(unittest.TestCase):
             self.assertIn("cannot be ready", text)
             self.assertEqual(path.read_text(), before)
 
+    def test_record_keeps_this_rounds_relations_when_the_file_is_rebuilt(self):
+        # Live round 11: rebuilding assessments.json dropped every relation, so each relate had to run again.
+        related = {**assessment(17), "round": "r1", "relations": [{"pr": 18, "kind": "conflicts", "evidence": "store.py"}]}
+        other_round = {**related, "round": "r0", "relations": [{"pr": 19, "kind": "independent", "evidence": "x"}]}
+        moved = {**assessment(17), "head": "f" * 40}
+        items, kept = ledger.keep_relations([assessment(17), moved, assessment(18)], "r1", [other_round, related])
+        self.assertEqual(kept, 1)
+        self.assertEqual(items[0]["relations"], related["relations"])
+        # A new head is a new review, and an earlier round's relation is not this round's.
+        self.assertNotIn("relations", items[1])
+        self.assertNotIn("relations", items[2])
+        # A relation the rebuilt entry already states wins.
+        judged = {**assessment(17), "relations": [{"pr": 18, "kind": "independent", "evidence": "re-read"}]}
+        self.assertEqual(ledger.keep_relations([judged], "r1", [related]), ([judged], 0))
+
 
     def test_unknown_coverage_never_claims_no_request(self):
         for gap in ("timeline", "reviews", "review-requests", "snapshot-consistency", "pagination-limit"):

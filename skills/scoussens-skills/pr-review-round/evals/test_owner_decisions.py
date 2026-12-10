@@ -14,7 +14,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import ledger
-from render_round import render
+from render_round import render, summary_markdown
 from decision_fixtures import assessment
 from test_report import fixture
 
@@ -169,6 +169,34 @@ class OwnerDecisionTests(unittest.TestCase):
         self.assertIn("adr:183 · #3716", yours)
         self.assertNotIn("3717", yours)
         self.assertIn("evidence:3717-screenshots · #3717 · il-bilal (author)", others)
+
+    def test_the_report_does_not_ask_the_user_what_an_author_owes(self):
+        # Live round 11: four decisions the authors owed sat under "Waiting on you" in the report.
+        records, proposals = [], []
+        for number in (3716, 3717):
+            _, record = fixture()
+            record.update(number=number, reviewer="reviewer", reviewed_at=None)
+            records.append(record)
+        mine = adr_gated(3716, head=records[0]["head"], base=records[0]["base"])
+        mine["decisions"][0]["owner_login"] = "reviewer"
+        screenshots = assessment(3717, kind="evidence", owner="il-bilal (author)", head=records[1]["head"],
+                                 base=records[1]["base"])
+        screenshots["decisions"][0].update(id="screenshots", owner_login="il-bilal")
+        bundle = {"repository": records[0]["repository"], "assessments": [mine, screenshots]}
+        page = render(records, "main", assessments=bundle)
+        yours, others = page.split('<section class="waiting">')[1:3]
+        self.assertIn("Waiting on you · 1 decision", yours)
+        self.assertNotIn("3717", yours)
+        self.assertIn("Waiting on someone else · 1", others)
+        self.assertIn("<strong>3717/screenshots</strong> · #3717 · il-bilal (author)", others)
+        self.assertNotIn("accept 3717/screenshots", others)
+        summary = summary_markdown(records, bundle)
+        yours, others = summary.split("**Waiting on you · 1**")[1].split("**Waiting on someone else · 1**")
+        self.assertNotIn("3717", yours)
+        self.assertIn("`3717/screenshots` (#3717): il-bilal (author)", others)
+        # Assessed this round without a new review: the summary says so instead of "not reviewed".
+        self.assertNotIn("not reviewed", summary)
+        self.assertIn("assessed ", summary)
 
     def test_the_report_asks_a_decision_shared_by_two_prs_once(self):
         records, proposals = [], []

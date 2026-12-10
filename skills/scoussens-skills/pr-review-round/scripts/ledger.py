@@ -32,7 +32,8 @@ Record how two PRs relate, in the round's assessments file (never by hand):
     python3 ledger.py relate <pr> <kind> <other-pr> --evidence "<what decided it>" --assessments <f>
 
 `relate` replaces any earlier relation between the two on <pr>'s entry, validates the entry and writes the
-file only when it still holds; `record` then saves it.
+file only when it still holds; `record` then saves it. When you rebuild the file later in the round, `record`
+keeps each relation this round already saved at the same head and writes it back to the file.
 
 Read a round's history:
 
@@ -137,7 +138,9 @@ def validate_assessment(assessment):
             raise ValueError("a rejection names actor, source and time, on an unwaived evidence or owner decision")
         subject = decision.get("subject")
         if subject is not None and (not isinstance(subject, str) or not re.fullmatch(r"[a-z][a-z0-9-]*:\S+", subject)):
-            raise ValueError('subject is a shared key such as "adr:183", the same on every PR the decision gates')
+            raise ValueError(f'subject {subject!r} must be "<kind>:<id>": a lowercase kind, a colon and an id with no '
+                             'spaces, such as "adr:183" or "linear:IL-4073", the same on every PR the decision gates. '
+                             'Leave subject out when the decision gates one PR')
         login = decision.get("owner_login")
         if login is not None and (not isinstance(login, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9-]*(\[bot\])?", login)):
             raise ValueError("owner_login is the forge login of the one person who answers the decision")
@@ -657,6 +660,23 @@ def round_blockers(reconciliation):
     return blockers
 
 
+def keep_relations(items, rid, history):
+    """Rebuilding the round's assessments file drops relations `relate` wrote into it. Carry each relation an
+    earlier record in this round made at the same head onto the new entry, unless the entry already relates
+    to that PR. Returns (items, number kept)."""
+    earlier = {}
+    for a in history:
+        if a.get("round") == rid:
+            earlier[(a["number"], a["head"])] = a.get("relations", [])
+    kept, out = 0, []
+    for item in items:
+        have = {r["pr"] for r in item.get("relations", [])}
+        extra = [r for r in earlier.get((item["number"], item["head"]), []) if r["pr"] not in have]
+        kept += len(extra)
+        out.append({**item, "relations": item.get("relations", []) + extra} if extra else item)
+    return out, kept
+
+
 def relation_blockers(pairs, recorded, scope=None):
     """Each related pair with a PR in the round's scope needs a relation on either PR's assessment from this
     round. A pair of two PRs that both joined after the scope was saved is outside the round."""
@@ -803,9 +823,15 @@ def main():
                 sys.exit(f"PR #{number}: {error}; nothing recorded")
             if gaps:
                 sys.exit(f'PR #{item["number"]}: ' + "; ".join(gaps) + "; nothing recorded")
+        bundle["assessments"], kept = keep_relations(bundle["assessments"], rid, assessment_history(repo))
         for item in bundle["assessments"]:
             record_assessment(rid, item, repo)
-        print(f'recorded {len(bundle["assessments"])} assessment(s) in round {rid}')
+        if kept:
+            with open(sys.argv[3], "w") as f:
+                json.dump(bundle, f, indent=2)
+        print(f'recorded {len(bundle["assessments"])} assessment(s) in round {rid}'
+              + (f"; kept {kept} relation(s) recorded earlier this round and wrote them back to {sys.argv[3]}"
+                 if kept else ""))
         return
 
     if cmd in ("waiting", "decide"):

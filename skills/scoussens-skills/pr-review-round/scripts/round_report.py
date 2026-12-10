@@ -394,6 +394,8 @@ def main():
             "url": p["url"],
             "title": p["title"],
             "author": (p.get("author") or {}).get("login"),
+            # The login this round reviews as; decisions another login owes are not asked of it.
+            "reviewer": who,
             "created_at": p["createdAt"],
             "additions": p.get("additions"),
             "deletions": p.get("deletions"),

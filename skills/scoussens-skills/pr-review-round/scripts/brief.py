@@ -7,8 +7,8 @@ Hand the output to each reviewer, helper or serial pass, unedited apart from PR-
 The brief names every guidance file, tracker policy and enabled reference, asks for separate Standards and Spec
 passes, and gives the `references` entries `ledger.py record` requires, so briefs cannot drift between rounds.
 
-It refuses (exit 3) when the ledger already holds an assessment of this head under the same policy revision,
-because reviewing it again repeats work: carry that assessment with reapprove.py --carry instead. Pass
+It refuses (exit 3) when the ledger already holds an assessment of this head under the same policy revision
+with a result for every reference, because reviewing it again repeats work: carry that assessment with reapprove.py --carry instead. Pass
 --again with the reason (new discussion, a requirement change) when a fresh review is really needed.
 """
 import argparse
@@ -18,10 +18,13 @@ from pathlib import Path
 from review_config import SKILL, resolve
 
 
-def prior(number, head, revision, history):
-    """The latest saved assessment of this exact head under this policy revision, or None."""
+def prior(number, head, revision, history, refs):
+    """The latest saved assessment of this exact head under this policy revision that gives a result for every
+    reference in `refs`, or None. One without those results, such as one saved before references were recorded,
+    cannot close the round, so this head still needs a review."""
     same = [a for a in history if a["number"] == number and a["head"] == head
-            and a["evidence_inputs"].get("policy") == revision]
+            and a["evidence_inputs"].get("policy") == revision
+            and set(refs) <= {r.get("ref") for r in a.get("references") or []}]
     return same[-1] if same else None
 
 
@@ -47,7 +50,11 @@ def brief(number, head, tickets, root, config=None):
         "or the PR's stated contract when it has no ticket). Keep their outcomes separate; a pass on one never "
         "masks a failure on the other.",
         "## Report back\nFor each finding: the `reference` it came from (one of the names above), `axis`, "
-        "`severity`, `file:line` at this head and the observation. Then this list, filled in:\n\n```json\n"
+        "`severity`, `file:line` at this head and the observation. When one person owes the answer, such as the "
+        "author who owes screenshots or a test run, give their forge login as `owner_login`; the report lists it "
+        "under waiting on someone else, not as a question for the round's user. When one decision gates more than "
+        "one PR, give the same `subject` on each, written `<kind>:<id>` such as `adr:183` or `linear:IL-4073`. "
+        "Then this list, filled in:\n\n```json\n"
         + json.dumps(skeleton, indent=2) + "\n```",
     ]
     if policy["disabled"]:
@@ -65,18 +72,21 @@ if __name__ == "__main__":
     parser.add_argument("--again", help="why this head needs another review despite a saved assessment")
     args = parser.parse_args()
     try:
-        revision = resolve(args.root, args.config)["revision"]
+        policy = resolve(args.root, args.config)
+        revision = policy["revision"]
+        refs = list(policy["references"]) + [f"ticket:{key}" for key in args.ticket]
         text = brief(args.pr, args.head, args.ticket, args.root, args.config)
     except (ValueError, OSError) as error:
         parser.exit(2, f"brief.py: review configuration error: {error}\n")
     if not args.again:
         import ledger
         repo = ledger.repo_slug()
-        saved = prior(args.pr, args.head, revision, ledger.assessment_history(repo)) if repo else None
+        saved = prior(args.pr, args.head, revision, ledger.assessment_history(repo), refs) if repo else None
         if saved:
             parser.exit(3, f"brief.py: #{args.pr} was assessed at {args.head[:9]} under this policy on "
-                           f'{saved["assessed_at"]} (round {saved.get("round")}); carry it with reapprove.py '
-                           f'{args.pr} --carry, or pass --again "<why>" to review it again\n')
+                           f'{saved["assessed_at"]} (round {saved.get("round")}), with a result for every '
+                           f'reference; carry it with reapprove.py {args.pr} --carry, or pass --again "<why>" '
+                           "to review it again\n")
     print(text, end="")
     if args.again:
         print(f"\nReviewing this head again because: {args.again}")

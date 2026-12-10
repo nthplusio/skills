@@ -60,7 +60,7 @@ separate from queued rows. Conflicted and closed PRs are not merged.
 
 ## Waiting on you
 
-Owner and evidence decisions are asked in one batch, never one chat message at a time. `round_report.py` prints them on stderr under **WAITING ON YOU**, `ledger.py waiting --assessments <f>` prints them on demand, and `render_round.py` adds a **Waiting on you** section above the PR rows. Each line is one decision key with every PR it gates, the question, the round's recommendation and the short answer forms:
+Owner and evidence decisions are asked in one batch, never one chat message at a time. `round_report.py` prints them on stderr under **WAITING ON YOU**, `ledger.py waiting --assessments <f>` prints them on demand, and `render_round.py` adds a **Waiting on you** section above the PR rows. A decision whose `owner_login` is not the round's login (`reviewer` in the round JSON) goes under **Waiting on someone else** instead, with who owes it and no answer forms; set `owner_login` to the author when the author owes evidence such as screenshots or a test run. Each line is one decision key with every PR it gates, the question, the round's recommendation and the short answer forms:
 
 ```text
 adr:183 · #3614, #3616, #3620 · Product owner: Accept ADR 183, which this PR implements (ADR 183 is accepted)
@@ -85,7 +85,7 @@ python3 "$S/round_report.py" <base> --scope <scope.json> --tickets <tickets.json
     --timezone <IANA-zone> --assessments <assessments.json> --out-dir "$RUN_DIR"
 ```
 
-It prints three lines: the page path, the summary path and a count. Publish `$RUN_DIR/report.html` by path (for
+It prints three lines: the page path with its size and tier (`full`, `compact` or `folded`), the summary path and a count. Publish `$RUN_DIR/report.html` by path (for
 example the artifact tool's `content_path`) to the same artifact every time, and paste `$RUN_DIR/summary.md` as the
 chat summary. Neither file needs to enter the conversation. When data changes, rerun both commands; the visual
 stays the same because only the JSON changed. A record that fails the schema renders nothing; regenerate the JSON

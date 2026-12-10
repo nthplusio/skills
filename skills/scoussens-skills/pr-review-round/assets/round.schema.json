@@ -14,6 +14,7 @@
       "title": {"type": "string"},
       "summary": {"type": ["string", "null"]},
       "author": {"type": ["string", "null"]},
+      "reviewer": {"type": ["string", "null"]},
       "head": {"type": ["string", "null"]},
       "base": {"type": ["string", "null"]},
       "state": {"type": "string", "enum": ["OPEN", "MERGED", "CLOSED"]},

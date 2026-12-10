@@ -161,10 +161,15 @@ class ReportTests(unittest.TestCase):
         from brief import prior
         saved = assessment(3687)
         revision = saved["evidence_inputs"]["policy"]
-        self.assertIs(prior(3687, saved["head"], revision, [saved]), saved)
+        refs = [r["ref"] for r in saved["references"]]
+        self.assertIs(prior(3687, saved["head"], revision, [saved], refs), saved)
         # A new head or a changed policy needs a fresh review.
-        self.assertIsNone(prior(3687, "f" * 40, revision, [saved]))
-        self.assertIsNone(prior(3687, saved["head"], "another-revision", [saved]))
+        self.assertIsNone(prior(3687, "f" * 40, revision, [saved], refs))
+        self.assertIsNone(prior(3687, saved["head"], "another-revision", [saved], refs))
+        # Live round 11: five unchanged heads saved before references existed were skipped, yet `end` needs them.
+        older = {k: v for k, v in saved.items() if k != "references"}
+        self.assertIsNone(prior(3687, saved["head"], revision, [older], refs))
+        self.assertIsNone(prior(3687, saved["head"], revision, [saved], refs + ["ticket:UI-964"]))
 
 
     def test_unstable_snapshot_cannot_present_a_current_proposal(self):
@@ -196,6 +201,11 @@ class ReportTests(unittest.TestCase):
         self.assertIn('Source review complete · merge checks pending', collapsed)
         self.assertIn('Observed on GitHub · changes requested', collapsed)
         self.assertIn('Report recommendation, not posted', collapsed)
+        # Live round 11: #3936 and #4023 got comments this round and still read "not posted".
+        record["reviews"][0]["url"] = "https://example.test/pr/482#review-11"
+        page = render([record], "main", assessments={"repository": record["repository"], "assessments": [proposal]})
+        self.assertIn('Review or comment posted on GitHub at this head', page)
+        self.assertNotIn('not posted', page.split('<article class="pr-row"', 1)[1].split('<details', 1)[0])
         for verdict, label in [('APPROVED', 'GitHub approved · not merged'),
                                ('APPROVED_QUEUED', 'Queued · not merged'),
                                ('APPROVED_QUEUE_UNKNOWN', 'GitHub approved · queue unknown')]:
