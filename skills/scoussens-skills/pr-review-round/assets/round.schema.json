@@ -1,0 +1,43 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "pr-review-round/round.schema.json",
+  "title": "round_report.py output",
+  "description": "The only input render_round.py accepts. round_report.py writes it; nobody edits it by hand. render_round.py checks every record against this file before rendering and renders nothing when one fails.",
+  "type": "array",
+  "items": {
+    "type": "object",
+    "required": ["repository", "number", "url", "title", "author", "head", "state", "verdict", "reviewed_at", "reviews", "comments", "history"],
+    "properties": {
+      "repository": {"type": "string"},
+      "number": {"type": "integer"},
+      "url": {"type": "string"},
+      "title": {"type": "string"},
+      "summary": {"type": ["string", "null"]},
+      "author": {"type": ["string", "null"]},
+      "head": {"type": ["string", "null"]},
+      "base": {"type": ["string", "null"]},
+      "state": {"type": "string", "enum": ["OPEN", "MERGED", "CLOSED"]},
+      "verdict": {"type": "string"},
+      "queue_state": {"type": "string", "enum": ["queued", "not_queued", "unknown"]},
+      "reviewed_at": {"type": ["string", "null"]},
+      "reviews": {
+        "type": "array",
+        "items": {"type": "object", "required": ["state", "submitted_at", "body"],
+                  "properties": {"state": {"type": "string"}, "submitted_at": {"type": "string"}, "body": {"type": "string"},
+                                 "commit_id": {"type": ["string", "null"]}, "url": {"type": ["string", "null"]}}}
+      },
+      "comments": {
+        "type": "array",
+        "items": {"type": "object", "required": ["created_at", "body"],
+                  "properties": {"created_at": {"type": "string"}, "body": {"type": "string"}}}
+      },
+      "history": {"type": "object", "required": ["gaps"], "properties": {"gaps": {"type": "array"}}},
+      "assessment": {"type": ["object", "null"]},
+      "assessment_history": {"type": "array"},
+      "handoffs": {"type": "object"},
+      "requirements_gaps": {"type": "array"},
+      "merge_evidence": {"type": "object"},
+      "stack": {"type": ["object", "null"]}
+    }
+  }
+}

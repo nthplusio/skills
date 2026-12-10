@@ -1,6 +1,6 @@
 # Reporting the round
 
-Produce exactly one report artifact: the HTML page, or a short Markdown decision document when HTML adds no value, delivered at the authorized
+Produce exactly one report artifact, the HTML page `render_round.py` writes, delivered at the authorized
 destination. Refresh that same page when reconciling the round; do not create a
 parallel document or second report artifact. Accompany it with a brief chat or
 terminal summary that links to the page. Retained JSON is supporting evidence,
@@ -26,7 +26,7 @@ settings governed the round.
 
 ## Terminal summary
 
-Group by outcome, because that is the question being asked. Lead with what
+`render_round.py --out-dir` writes this summary as `summary.md`; paste it. The shape below is what it produces. Group by outcome, because that is the question being asked. Lead with what
 landed. One line per PR naming the *finding* — "silently reverts the
 shared-config consolidation" is information; "12 files changed" is not.
 
@@ -74,15 +74,22 @@ A rejected decision still blocks its PRs but is not asked again. Stale assessmen
 
 ## HTML artifact
 
-Build from the bundled template, using a run-specific directory:
+The page and the chat summary always come from the same command, the same template and the same JSON shape
+(`assets/round.schema.json`). Never write either by hand, restyle the template, or read the HTML back:
 
 ```bash
 RUN_DIR=$(mktemp -d "${TMPDIR:-/tmp}/pr-round.XXXXXX")
 python3 "$S/round_report.py" <base> --scope <scope.json> --tickets <tickets.json> \
     --assessments <assessments.json> > "$RUN_DIR/round.json" &&
   python3 "$S/render_round.py" "$RUN_DIR/round.json" --base <base> \
-    --timezone <IANA-zone> --assessments <assessments.json> > "$RUN_DIR/report.html"
+    --timezone <IANA-zone> --assessments <assessments.json> --out-dir "$RUN_DIR"
 ```
+
+It prints three lines: the page path, the summary path and a count. Publish `$RUN_DIR/report.html` by path (for
+example the artifact tool's `content_path`) to the same artifact every time, and paste `$RUN_DIR/summary.md` as the
+chat summary. Neither file needs to enter the conversation. When data changes, rerun both commands; the visual
+stays the same because only the JSON changed. A record that fails the schema renders nothing; regenerate the JSON
+with `round_report.py` instead of patching it.
 
 Omit `--tickets` or `--assessments` when not supplied. The timezone defaults to
 UTC. Use the reader's known timezone when available. Rendering is offline and
@@ -190,13 +197,10 @@ harness") describes. Settings, availability, and silence are not publication
 consent. If the only available destination is public or its audience is unknown,
 hold the upload and return a local draft until disclosure is authorized.
 
-If an `artifact-design` skill is available, load it first — it calibrates how
-much design the page warrants.
-
 The page answers, for a teammate who was not there: what came in, what landed,
 what is blocked and on whose desk, what the notable findings were.
 
-Keep one value sentence, status, named next action and posted/not-posted indicator visible per PR. Count queue coverage separately from substantive review completion; an evidence gap is not verification. Before publishing, enforce both the 100 KB UTF-8 view budget and the destination's actual limit (use the smaller). The renderer replaces oversized embedded history with explicit evidence links and a gap note, preserving every row. If decision rows alone exceed the budget, return a short Markdown document with links. Retain full raw JSON separately; no silent truncation or compressed runtime loader. Regenerate timestamps/counts/status from records rather than patching transient states manually.
+Keep one value sentence, status, named next action and posted/not-posted indicator visible per PR. Count queue coverage separately from substantive review completion; an evidence gap is not verification. Before publishing, enforce both the 100 KB UTF-8 view budget and the destination's actual limit (use the smaller). The renderer replaces oversized embedded history with explicit evidence links and a gap note, preserving every row. If open changes alone exceed the budget even with settled changes folded, split the round by base or scope and render each; never fall back to a hand-written document. Retain full raw JSON separately; no silent truncation or compressed runtime loader. Regenerate timestamps/counts/status from records rather than patching transient states manually.
 
 - Header: base branch, date, counts (reviewed / merged / blocked).
 - A dense row per PR: **PR number linked**, plain summary, status, and next

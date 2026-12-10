@@ -322,6 +322,36 @@ class ReportTests(unittest.TestCase):
         self.assertIn("Evidence and limits", row[:row.index("</article>")])
 
 
+    def test_out_dir_writes_the_page_and_summary_and_a_bad_record_writes_nothing(self):
+        _, record = fixture()
+        merged = {**record, "number": 483, "url": "https://example.test/pr/483", "state": "MERGED", "verdict": "MERGED"}
+        bundle = {"repository": record["repository"],
+                  "assessments": [assessment(482, kind="code", head=record["head"], base=record["base"])]}
+        with tempfile.TemporaryDirectory() as tmp:
+            report, supplied, out = Path(tmp) / "round.json", Path(tmp) / "a.json", Path(tmp) / "out"
+            report.write_text(json.dumps([record, merged]))
+            supplied.write_text(json.dumps(bundle))
+            run = lambda path, target: subprocess.run(
+                [sys.executable, "-B", str(SKILL / "scripts/render_round.py"), str(path), "--base", "main",
+                 "--assessments", str(supplied), "--out-dir", str(target)], capture_output=True, text=True)
+            done = run(report, out)
+            self.assertEqual(done.returncode, 0, done.stderr)
+            self.assertEqual(len(done.stdout.splitlines()), 3)
+            self.assertIn("2 changes · 1 merged", done.stdout)
+            summary = (out / "summary.md").read_text()
+            self.assertIn("**Merged · 1**", summary)
+            self.assertIn("[#482](https://example.test/pr/482)", summary)
+            self.assertIn("Live workflow acceptance", summary)
+            self.assertIn("#482 Verification", summary)
+            self.assertIn("Review references", (out / "report.html").read_text())
+            del record["history"]
+            report.write_text(json.dumps([record]))
+            done = run(report, Path(tmp) / "bad")
+            self.assertEqual(done.returncode, 1)
+            self.assertIn("PR #482: missing history", done.stderr)
+            self.assertFalse((Path(tmp) / "bad").exists())
+
+
     def test_owned_decisions_do_not_certify_incomplete_review_or_stale_evidence(self):
         records, proposals = [], []
         for number, kind, owner in [(3397, "code", "Author"), (3341, "evidence", "Operator"), (3345, "reviewer-incomplete", "Reviewer")]:

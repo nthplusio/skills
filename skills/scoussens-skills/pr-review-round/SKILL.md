@@ -162,7 +162,7 @@ settings. In that same first message, which also asks the authority questions, l
 settings sheet (`references/settings-sheet.md` there), passing the artifact (a
 round report: what came in, what landed, what is blocked and on whose desk),
 the settings this skill fixes (reader: a teammate who was not there; output:
-one decision report built as [`references/report.md`](references/report.md) says, with its short Markdown fallback;
+one decision report rendered by `render_round.py` as [`references/report.md`](references/report.md) says;
 interaction, length, and anchor as that spec sets them), and the one open
 setting, the page's destination if not already fixed. Reuse known settings and
 in-scope publication approval; ask only unresolved consequential choices.
@@ -422,9 +422,9 @@ In assessment-only mode, combine that observed forge state with your local
 verdicts. Label them **proposed, not posted**, with the reviewed head and local
 assessment time; do not invent a submitted review timestamp.
 
-Run `render_round.py` with saved evidence and optional `--assessments` as
-[`references/report.md`](references/report.md) specifies. Use its template rather
-than rebuilding the report layout. Each row shows the compact handoff trail and
+Run `render_round.py ... --out-dir $RUN_DIR` with saved evidence and optional `--assessments` as
+[`references/report.md`](references/report.md) specifies. Publish `report.html` by path to the same artifact and
+paste `summary.md`; do not read, rewrite or restyle either. The template and schema fix the visual. Each row shows the compact handoff trail and
 expands into original objections, inline findings, and review-round detail.
 Write the summary and next action for product owners using the family language
 guidance. Keep the summary, status, next person/action, and trail visible. Put

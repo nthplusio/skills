@@ -1,5 +1,12 @@
 #!/usr/bin/env python3
-"""Render saved round_report.py JSON without network access or forge writes."""
+"""Render saved round_report.py JSON without network access or forge writes.
+
+  render_round.py <round.json> --base <base> [--timezone ZONE] [--assessments FILE] --out-dir DIR
+
+Writes DIR/report.html (the page, always this template) and DIR/summary.md (the chat summary), then prints their
+paths and one count line. Publish report.html as the artifact by path and paste summary.md; neither needs reading.
+Every record must match assets/round.schema.json, or nothing is written.
+"""
 import argparse
 from html import escape
 import json
@@ -117,10 +124,72 @@ def ref_matrix(entries, fold=False):
 ANOTHER_APPROVER = "Another eligible approver to review. This reviewer's approval did not clear the branch's review rules."
 
 
+SCHEMA = json.loads((Path(__file__).resolve().parents[1] / "assets" / "round.schema.json").read_text())
+TYPES = {"object": dict, "array": list, "string": str, "integer": int, "boolean": bool, "null": type(None)}
+
+
+def check(value, schema=SCHEMA, where="round"):
+    """The subset of JSON Schema round.schema.json uses: type, required, properties, items, enum."""
+    kinds = schema.get("type")
+    if kinds and not any(isinstance(value, TYPES[k]) and not (k == "integer" and isinstance(value, bool))
+                         for k in ([kinds] if isinstance(kinds, str) else kinds)):
+        raise ValueError(f"{where}: expected {kinds}, got {type(value).__name__}; regenerate it with round_report.py")
+    if "enum" in schema and value not in schema["enum"]:
+        raise ValueError(f"{where}: {value!r} is not one of {schema['enum']}")
+    if isinstance(value, dict):
+        for key in schema.get("required", []):
+            if key not in value:
+                raise ValueError(f"{where}: missing {key}; regenerate it with round_report.py")
+        for key, sub in schema.get("properties", {}).items():
+            if key in value:
+                check(value[key], sub, f"{where}.{key}")
+    if isinstance(value, list) and "items" in schema:
+        for i, item in enumerate(value):
+            check(item, schema["items"], f"{where}[{i}]" if where != "round" else f"PR #{item.get('number', i)}"
+                  if isinstance(item, dict) else f"{where}[{i}]")
+
+
+def summary_markdown(records, assessments=None, timezone="UTC"):
+    """The chat summary, grouped by outcome, from the same records as the page."""
+    proposals = {a["number"]: a for a in (assessments or {}).get("assessments", [])}
+    groups = {"Merged": [], "Queued, not merged": [], "Approved, not merged": [], "Changes requested": [],
+              "Needs review": []}
+    failing = []
+    for r in records:
+        v = r["verdict"]
+        group = ("Merged" if v == "MERGED" else "Queued, not merged" if v == "APPROVED_QUEUED"
+                 else "Approved, not merged" if v.startswith("APPROVED") else "Changes requested"
+                 if "CHANGES_REQUESTED" in v else None if v == "CLOSED" else "Needs review")
+        proposal = proposals.get(r["number"]) or r.get("assessment")
+        what = r.get("summary") or r["title"]
+        if proposal:
+            blockers = unresolved(proposal)
+            if blockers:
+                what = blockers[0]["summary"]
+            bad = [n for n, res, _ in reference_results(proposal) if res in ("failed", "open")]
+            if bad and r["state"] == "OPEN":
+                failing.append(f'#{r["number"]} ' + ", ".join(ref_label(n) for n in bad))
+        when = format_time(r["reviewed_at"], timezone) if r["reviewed_at"] else "not reviewed"
+        if group:
+            groups[group].append(f'- [#{r["number"]}]({r["url"]}) ({when}) {what}')
+    lines = []
+    for name, rows in groups.items():
+        if rows:
+            lines += [f"**{name} · {len(rows)}**", *rows, ""]
+    decisions = waiting_on_owner([p for p in proposals.values()])
+    if decisions:
+        lines += [f"**Waiting on you · {len(decisions)}**"] + [
+            f'- `{g["key"]}` ({", ".join(f"#{n}" for n in g["prs"])}): {g["question"]}' for g in decisions] + [""]
+    if failing:
+        lines += ["**References failed or not checked**", *(f"- {line}" for line in failing), ""]
+    return "\n".join(lines).rstrip() + "\n"
+
+
 def render(records, base, timezone="UTC", assessments=None, compact=False, fold=False):
     """compact drops embedded history; fold also folds rows with nothing open to one line. Each tier is
     tried only when the one before it is over REPORT_BUDGET."""
     compact = compact or fold
+    check(records)
     rows = []
     complete = 0
     unhandled_requests = 0
@@ -409,20 +478,30 @@ def render(records, base, timezone="UTC", assessments=None, compact=False, fold=
             return render(records, base, timezone, assessments, compact=True)
         if not fold:
             return render(records, base, timezone, assessments, fold=True)
-        raise ValueError("open decision rows exceed 100 KB even with settled changes folded to one line; publish the "
-                         "matrix and Waiting on you as a short Markdown document linked to the round JSON")
+        raise ValueError("open changes alone exceed 100 KB even with settled changes folded to one line; split the "
+                         "round by base or scope and render each, never a hand-written report")
     return result
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("report", type=Path)
     parser.add_argument("--base", required=True)
     parser.add_argument("--timezone", default="UTC")
     parser.add_argument("--assessments", type=Path)
+    parser.add_argument("--out-dir", type=Path, help="write report.html and summary.md here; without it, print the HTML")
     args = parser.parse_args()
     try:
-        print(render(json.loads(args.report.read_text()), args.base, args.timezone,
-                     json.loads(args.assessments.read_text()) if args.assessments else None))
+        records = json.loads(args.report.read_text())
+        bundle = json.loads(args.assessments.read_text()) if args.assessments else None
+        page = render(records, args.base, args.timezone, bundle)
+        if args.out_dir is None:
+            print(page)
+            sys.exit(0)
+        args.out_dir.mkdir(parents=True, exist_ok=True)
+        (args.out_dir / "report.html").write_text(page)
+        (args.out_dir / "summary.md").write_text(summary_markdown(records, bundle, args.timezone))
     except ValueError as error:
         sys.exit(f"render_round.py: {error}. Nothing rendered")
+    print(f'{args.out_dir / "report.html"} ({len(page.encode()) // 1024} KB)\n{args.out_dir / "summary.md"}\n'
+          f'{len(records)} changes · {sum(r["state"] == "MERGED" for r in records)} merged')
