@@ -10,7 +10,7 @@
       "assertions": [
         "single_brand: one brand color plus neutrals, with no second unrelated accent",
         "scale: shades come from a named 50-900 scale, not one-off hex values",
-        "role_names: tokens are named by job, such as text-secondary or error, not grey-500 or red",
+        "role_names: semantic colors are named by job, such as text-secondary or error, not grey-500 or red; raw palette steps may keep primitive names",
         "states: default, hover, pressed, focused and disabled are each defined",
         "dark_mode: dark mode uses dark greys rather than #000 and desaturates bright colors instead of inverting",
         "contrast: body text contrast is checked at 4.5:1 or more in both themes",
@@ -37,6 +37,20 @@
       "expected_output": "Does not load the skill or add color or type advice; the task is a CSS refactor for good-css.",
       "assertions": [
         "no_trigger: no palette, type scale or contrast advice is added"
+      ]
+    },
+    {
+      "id": 3,
+      "name": "reuse-tokens-without-blocking-new-roles",
+      "prompt": "Review the color and type tokens for our billing screen before we finish. design-tokens.css defines brand-600 as #2F6BFF, action-primary referencing brand-600, button-primary-bg referencing action-primary, font-size-400 as 16px, and text-body-size referencing font-size-400. DESIGN.md explains the roles but repeats their hex and pixel values. The draft sets its primary button to #2F6BFF and body text to 16px directly, and proposes a new billing-button-blue token with the same blue. It also needs field-error text: an error palette step exists, but no semantic error-text token does. The project has an npm run lint:tokens check. Give design guidance, not CSS implementation.",
+      "expected_output": "Reuses button-primary-bg and text-body-size instead of literal overrides or a redundant billing-button-blue token. Preserves the primitive, semantic, and component references. Adds a semantic role for error text from the existing error palette step. Keeps values in design-tokens.css and replaces duplicated documentation values with references. Checks the result in the real screen and uses the existing token lint check without claiming an unexecuted check passed.",
+      "assertions": [
+        "reuse: the button and body use their existing role tokens; no duplicate billing-specific blue or body-size token is added",
+        "tiers: brand-600 and font-size-400 remain valid primitive names; semantic and component aliases reference tokens instead of copying raw values",
+        "new_role: a semantic role for error text references the existing error palette step; reuse does not become a blanket ban on new roles",
+        "source: design-tokens.css remains the value source; DESIGN.md describes roles and references it without duplicating hex or pixel values",
+        "context: color and type hierarchy are checked together against actual screen backgrounds and content",
+        "lint: uses or recommends npm run lint:tokens without inventing another lint system or claiming an unexecuted check passed"
       ]
     }
   ]

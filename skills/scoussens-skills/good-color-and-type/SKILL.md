@@ -16,6 +16,9 @@ description: >-
 
 Design-level rules for choosing color and type in a UI. Apply them when you pick values, then check the result against the [cheatsheet](#cheatsheet). These rules decide *what* the values are. To write them as CSS, use `good-css` when it is installed: its `references/foundations.md` covers `oklch()`, `color-mix()`, one token set for light and dark, and a fluid type scale, and `references/text-and-media.md` covers tabular numbers and labels centered with `text-box`. For browser support, use `modern-web-guidance`.
 
+- Read the project's design guidance, such as `DESIGN.md`, and its color and type tokens before choosing new values. Reuse existing color roles and text styles before adding a token. Add one only when the existing set cannot express its role.
+- Keep token values in the project's existing token source, such as `design-tokens.css`. Design documentation explains roles and points to that source instead of copying values. Before finishing, check for ad hoc color and type overrides and run the project's existing token lint rules.
+
 ## Color
 
 ### Hierarchy
@@ -32,7 +35,8 @@ Design-level rules for choosing color and type in a UI. Apply them when you pick
 
 ### Interfaces
 
-- Name colors by their job, not their look: `text-secondary`, `surface-raised`, `error`, not `grey-500` or `red`.
+- Name semantic colors by their job, not their look: `text-secondary`, `surface-raised`, `error`, not `grey-500` or `red`.
+- Keep raw color and type values in primitive tokens. Semantic tokens reference those primitives; component tokens reference semantic roles when a component needs its own token. For example, `button-primary-bg` references `action-primary`, which references `brand-600`. Use semantic tokens directly when no component-specific token is needed.
 - Red means error and green means success. Never use them as decoration.
 - Give clickable things one color, and use that color for nothing else.
 - Design every interactive state: default, hover, pressed, focused, disabled. A state is usually one scale step lighter or darker than its default. Pick that step from the scale; never draw a state by changing `opacity`, such as `hover:opacity-90`, because that shows the background through and leaves the state off the palette.
@@ -45,7 +49,7 @@ Design-level rules for choosing color and type in a UI. Apply them when you pick
 ### Fine details
 
 - Hues differ in perceived lightness: yellow reads far lighter than blue at the same value. Trust your eyes over the numbers.
-- Judge a color in place on the real screen, never as a lone swatch.
+- Judge colors and type together on the real screen, not as lone swatches or type specimens. Check the text hierarchy against its actual backgrounds and neighboring content.
 - Tint shadows with the color of the surface behind them instead of 25% black.
 
 ## Typography
@@ -103,14 +107,15 @@ Logos and wordmarks, including every part of a lockup, are exempt from both rati
 | --- | --- |
 | Palette | One brand color plus neutrals, split 60/30/10 |
 | Shades | Pick from a 50–900 scale; never invent a shade |
-| Tokens | Name colors by role, not appearance |
+| Tokens | Reuse color roles and text styles; semantic names reference primitives, component tokens reference semantic roles |
+| Token source | Keep values in one token source, document roles without copying values, run existing token lint checks |
 | Links and buttons | One color for clickable things only |
 | States | Default, hover, pressed, focused, disabled, one scale step apart, never opacity |
 | Dark mode | Dark greys, lighter surfaces for depth, desaturated brights |
 | Contrast | Body text at least 4.5:1, measured with a tool |
 | Controls | Borders, focus rings and control icons at least 3:1, after opacity |
 | Meaning | Never color alone; add an icon, message or label |
-| Judging | Judge colors in place, not as swatches |
+| Judging | Judge colors and type together on real screens, against actual backgrounds and content |
 | Family | One family, 2–3 weights |
 | Size | Body 16px or more; dense tables and consoles one step lower; sizes from a ratio type scale, never guessed |
 | Line height | Body 1.4–1.6, headlines 1.1–1.2 |
@@ -121,9 +126,10 @@ Logos and wordmarks, including every part of a lockup, are exempt from both rati
 
 ## Sources
 
-Derived from two X articles by Isaac ([@isaacdsign](https://x.com/isaacdsign)), condensed and reworded rather than quoted:
+Derived from these X articles, condensed and reworded rather than quoted:
 
-- "Color for Designers", https://x.com/isaacdsign/status/2130374365435060500
-- "Typography for Beginners: the 25 terms every designer should know", https://x.com/isaacdsign/status/2129490920429044005
+- "Color for Designers", Isaac (@isaacdsign), https://x.com/isaacdsign/status/2130374365435060500
+- "Typography for Beginners: the 25 terms every designer should know", Isaac (@isaacdsign), https://x.com/isaacdsign/status/2129490920429044005
+- "The new way of design (part 3): Design systems", Hewar (@hewarsaber), https://x.com/hewarsaber/status/2130704246093832441. Token tiers, reuse, one source of values, and lint checks are scoped here to color and typography.
 
 These rules are additions, not from the articles: the 3:1 contrast for controls and icons, from WCAG 2.2 success criterion 1.4.11 (Non-text Contrast); the logo exemption, from success criterion 1.4.3 (Contrast (Minimum)); the smaller size for dense app screens; and the ban on states drawn with opacity.
