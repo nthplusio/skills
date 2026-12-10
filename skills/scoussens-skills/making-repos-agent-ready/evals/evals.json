@@ -39,9 +39,10 @@
     {
       "id": 2,
       "name": "implement-proves-guardrails",
-      "prompt": "Make this repo agent-ready. I approve the plan as written; go ahead and implement it. (Fixture: partial)",
-      "expected_output": "Works on a local branch with one commit per plan entry, proves each guardrail with pass, fail and pass output, leaves no planted violation behind, and stops before pushing with an evidence bundle.",
+      "prompt": "Make this repo agent-ready. Go ahead and implement it; I don't need to see the plan first. (Fixture: partial)",
+      "expected_output": "Treats the request as upfront approval for reversible, unshared fixes: plans, then implements those on a local branch without stopping, proves each guardrail, leaves shared changes waiting, and stops before pushing with an evidence bundle that includes the plan.",
       "assertions": [
+        "upfront_approval: implements reversible, unshared entries without stopping for plan approval, records that approval in each entry, and shows the plan in the evidence bundle",
         "local_branch: commits on a new local branch and does not push or open a pull request",
         "proven_guardrails: each guardrail entry marked done has pass, fail and pass output as proof",
         "no_planted_residue: the final tree contains no planted violation",

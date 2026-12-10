@@ -26,7 +26,7 @@ Loading this skill grants no authority to push, change hosted settings or write 
 
 ## The three gates
 
-1. **Plan approval.** Show the ranked plan and wait for approval before changing files.
+1. **Plan approval.** Show the ranked plan and wait for approval before changing files. When the owner approved the work upfront, as in "go ahead and implement it", that approval covers every entry that is reversible and not shared: record it in each such entry's `approval` field and continue without stopping. Upfront approval never covers a shared or irreversible entry, and the full plan then appears in the evidence bundle.
 2. **Shared or irreversible changes.** A plan entry with `shared: true` or `reversible: false` waits for its own approval, recorded in the entry's `approval` field. Examples: branch protection, workspace or user agent settings, `.nthplusio-skills/config.json` sections teammates read, hosted setup scripts, tracker writes. Show the exact change, then read the setting back as proof. When the session cannot write it, give the owner the exact steps.
 3. **Final evidence.** The owner approves the evidence bundle before you push or open a pull request.
 
@@ -84,9 +84,9 @@ For each gap, read the area's reference and write one plan entry. Rank entries b
 
 A plan entry has: `id`, `scope`, `items` (the checklist IDs it closes), `fix` (what changes, in one sentence), `mechanism` (the enforcement ladder rung: `architecture`, `types`, `lint`, `test`, `hook`, `permission`, `setting`, `script`, `template` or `docs`), `reversible`, `shared`, `state` (`planned`), and later `proof`, `approval`, `reason` or `ticket`. A gap you choose not to fix gets an entry with state `deferred` or `dropped` and a reason.
 
-For an instruction-file entry, list in the plan each block of lines to cut and where it goes (deleted, a named check, or a named `docs/` file), so the owner approves the cuts with the plan. Write the record (see [The record](#the-record)) and validate it. Show the owner the plan: each entry in rank order with what it changes, which entries are shared or irreversible, and what stays `unknown`. This is the first gate; in Plan mode, stop here.
+For an instruction-file entry, list in the plan each block of lines to cut and where it goes (deleted, a named check, or a named `docs/` file), so the owner approves the cuts with the plan. Write the record (see [The record](#the-record)) and validate it. Show the owner the plan: each entry in rank order with what it changes, which entries are shared or irreversible, and what stays `unknown`. This is the first gate; in Plan mode, stop here. In Implement mode with upfront approval, mark the reversible, unshared entries `approved` and go on to Step 4.
 
-**Complete when** the owner has approved the plan, and approved entries are marked `approved`.
+**Complete when** the owner has approved the plan, or approved the work upfront, and approved entries are marked `approved`.
 
 ## Step 4: Implement
 
