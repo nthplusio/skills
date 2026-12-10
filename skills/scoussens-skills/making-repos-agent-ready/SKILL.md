@@ -56,7 +56,7 @@ Run the read-only inventory against the target repository, resolving the path re
 python3 <this skill>/scripts/survey.py --root <repository> > <scratch>/survey.json
 ```
 
-The survey lists instruction files, detected agents, native commands with guessed roles, hooks, CI files and which commands they mention, test layers, setup and environment files, templates, tracker settings, a previous readiness record, and monorepo workspaces with each package's kind and own tooling. Its role guesses are leads. Then run the commands the survey found (setup, verify, test, lint, typecheck), recording exit codes and times, inside a budget of about 15 minutes in total. Try setup and verify once in a fresh worktree for `flow.worktree`.
+The survey lists instruction files, detected agents, native commands with guessed roles, hooks, CI files and which commands they mention, test layers, setup and environment files, templates, tracker settings, a previous readiness record, and monorepo workspaces with each package's kind and own tooling. Its role guesses are leads. Then clone the repository into a scratch directory outside it, and in that clone run the commands the survey found (setup, verify, test, lint, typecheck), recording exit codes and times, inside a budget of about 15 minutes in total. The clean clone also settles `environment.setup-command` and `flow.worktree`. Running commands there keeps the target unchanged, which Assess mode promises.
 
 Read the hosted facts the survey cannot see (its `not_observed` list) with the access the session already has, following [hosted access](references/hosted-access.md). For each one that a read could not settle, ask the owner now, in one message, for the least-privilege way to read it. Meanwhile, go on with the rest of the survey.
 
@@ -66,12 +66,12 @@ Pick the scopes: `repo`, plus one scope per workspace the survey marks `app` (na
 
 ## Step 2: Assess
 
-Read [the checklist](references/checklist.md). Mark every item for the `repo` scope, and the app items for each app scope, as `pass`, `gap`, `unknown` or `n/a`, each with evidence. A hosted fact stays `unknown` only when its read failed and the owner has not yet given access; name the person who can check it.
+Read [the checklist](references/checklist.md). Mark every item for the `repo` scope, and the four Verification items for each app scope, as `pass`, `gap`, `unknown` or `n/a`, each with evidence. A hosted fact stays `unknown` only when its read failed and the owner has not yet given access; name the person who can check it.
 
-When `.nthplusio-skills/agent-readiness.json` exists, read it first, keep an item's earlier status unless new evidence changes it, and compare with:
+When `.nthplusio-skills/agent-readiness.json` exists, copy it to scratch before you write anything, keep an item's earlier status unless new evidence changes it, and compare the copy with the new record:
 
 ```bash
-python3 <this skill>/scripts/record.py diff <old record> <new record>
+python3 <this skill>/scripts/record.py diff <scratch copy> <repository>/.nthplusio-skills/agent-readiness.json
 ```
 
 Name every regression. In Assess mode, report the checklist and stop.

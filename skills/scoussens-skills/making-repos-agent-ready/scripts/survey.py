@@ -70,7 +70,7 @@ DELEGATING_RE = re.compile(r"\b(turbo|nx|lerna)\b|\s-r\b|--recursive|--workspace
 
 def git(root, *args):
     try:
-        out = subprocess.run(["git", "-C", root, *args], capture_output=True, text=True, timeout=30)
+        out = subprocess.run(["git", "--no-optional-locks", "-C", root, *args], capture_output=True, text=True, timeout=30)
     except (OSError, subprocess.TimeoutExpired):
         return None
     return out.stdout.strip() if out.returncode == 0 else None
@@ -88,6 +88,14 @@ def list_files(root, is_git_root):
         for name in filenames:
             found.append(os.path.relpath(os.path.join(dirpath, name), root).replace(os.sep, "/"))
     return sorted(found)
+
+
+def as_dict(value):
+    return value if isinstance(value, dict) else {}
+
+
+def as_list(value):
+    return value if isinstance(value, list) else []
 
 
 def match(files, patterns):
@@ -163,13 +171,13 @@ def detect_agents(root, files):
     present = lambda *patterns: bool(match(files, patterns))
     agents = {}
     if present("CLAUDE.md", "*/CLAUDE.md", ".claude/*", ".claude/*/*", ".mcp.json"):
-        settings = read_json(root, ".claude/settings.json") or {}
-        perms = settings.get("permissions", {}) if isinstance(settings, dict) else {}
+        settings = as_dict(read_json(root, ".claude/settings.json"))
+        perms = as_dict(settings.get("permissions"))
         agents["claude-code"] = {
             "settings": ".claude/settings.json" if ".claude/settings.json" in files else None,
-            "allow_rules": len(perms.get("allow", []) or []),
-            "deny_rules": len(perms.get("deny", []) or []),
-            "hook_events": sorted((settings.get("hooks") or {}).keys()) if isinstance(settings, dict) else [],
+            "allow_rules": len(as_list(perms.get("allow"))),
+            "deny_rules": len(as_list(perms.get("deny"))),
+            "hook_events": sorted(as_dict(settings.get("hooks")).keys()),
         }
     if present(".agents/setup", ".amp/*", ".amp/*/*", ".agents/skills/*/SKILL.md"):
         agents["amp"] = {"orb_setup": ".agents/setup" if ".agents/setup" in files else None}
@@ -208,12 +216,20 @@ def hooks(root, files, is_git_root):
     return found
 
 
+def mentioned(command, text):
+    """True when CI text runs this command, not merely a longer one that starts with it."""
+    if re.search(re.escape(command["run"]) + r"(?![\w:.-])", text):
+        return True
+    shorthand = re.match(r"(npm|pnpm|yarn|bun) run (test|start)$", command["run"])
+    return bool(shorthand) and bool(re.search(rf"\b{shorthand.group(1)} {shorthand.group(2)}(?![\w:.-])", text))
+
+
 def ci_entries(root, files, commands):
     entries = []
     for pattern, provider in CI_PATTERNS:
         for rel in match(files, [pattern]):
             text = read(root, rel) or ""
-            mentions = sorted({c["run"] for c in commands if c["run"] in text or (c["name"] == "test" and re.search(r"\b(npm|pnpm|yarn|bun) test\b", text))})
+            mentions = sorted({c["run"] for c in commands if mentioned(c, text)})
             entries.append({"provider": provider, "path": rel, "mentions": mentions})
     return entries
 
@@ -252,7 +268,7 @@ def apps(root, files, manager, root_commands):
     for pattern in workspace_globs(root):
         for path in sorted(glob.glob(os.path.join(root, pattern))):
             rel = os.path.relpath(path, root).replace(os.sep, "/")
-            if not os.path.isfile(os.path.join(path, "package.json")):
+            if rel in (".", "..") or rel.startswith("../") or not os.path.isfile(os.path.join(path, "package.json")):
                 continue
             scripts = package_scripts(root, f"{rel}/package.json", manager)
             names = {s["name"] for s in scripts}
@@ -295,7 +311,7 @@ def survey(root):
     tracker = None
     config = read_json(root, ".nthplusio-skills/config.json")
     if isinstance(config, dict):
-        section = (config.get("sections") or {}).get("tracker")
+        section = as_dict(config.get("sections")).get("tracker")
         tracker = sorted(section.keys()) if isinstance(section, dict) else None
     record = read_json(root, ".nthplusio-skills/agent-readiness.json")
     remote = git(root, "remote", "get-url", "origin") if is_git_root else None

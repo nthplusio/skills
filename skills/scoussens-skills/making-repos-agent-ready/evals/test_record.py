@@ -67,6 +67,16 @@ class RecordTest(unittest.TestCase):
         data["plan"][0]["approval"] = "owner approved in thread on 2026-12-10"
         self.assertEqual(self.problems(data), [])
 
+    def test_malformed_records_are_reported_not_raised(self):
+        data = good_record()
+        data["items"][0]["id"] = ["validation.fast"]
+        data["plan"][0]["items"] = [{}]
+        problems = self.problems(data)
+        self.assertTrue(any("must be strings" in p for p in problems), problems)
+        self.assertTrue(any("must list the checklist IDs" in p for p in problems), problems)
+        self.assertEqual(record.diff([], {"items": [{"id": "x"}, "junk", {"id": "y", "scope": "repo", "status": "weird"}]})["added"],
+                         ["x@None: None", "y@repo: weird"])
+
     def test_diff_puts_regressions_apart_from_improvements(self):
         old, new = good_record(), good_record()
         status = {i["id"]: i for i in new["items"] if i["scope"] == "repo"}

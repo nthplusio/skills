@@ -2,7 +2,7 @@
 
 Each item has a fixed ID, so a rerun compares like with like. `scripts/record.py` reads the IDs from the bold code spans in this file; add or rename an item here and nowhere else.
 
-Mark each item `pass`, `gap`, `unknown` or `n/a` for each scope, with evidence: a file and line, a command with its observed output, or a setting you read. A name in the survey is a lead, not evidence; run the command before you mark it `pass`. Use `unknown` only after a read failed, and say what access would settle it and who has that access. Use `n/a` only for the app items in a scope with nothing to run or drive.
+Mark each item `pass`, `gap`, `unknown` or `n/a` for each scope, with evidence: a file and line, a command with its observed output, or a setting you read. A name in the survey is a lead, not evidence; run the command before you mark it `pass`. Use `unknown` only after a read failed, and say what access would settle it and who has that access. An app scope gets only the four Verification items; every other item is assessed once, in the `repo` scope. Use `n/a` only for Verification items in a scope with nothing to run or drive.
 
 ## Instructions
 

@@ -62,8 +62,11 @@ def validate(record, ids):
         if not isinstance(item, dict):
             problems.append(f"{where} must be an object")
             continue
-        key = (item.get("id"), item.get("scope"))
         where = f"{where} {item.get('id')}@{item.get('scope')}"
+        if not text(item.get("id")) or not text(item.get("scope")):
+            problems.append(f"{where}: id and scope must be strings")
+            continue
+        key = (item.get("id"), item.get("scope"))
         if item.get("id") not in ids:
             problems.append(f"{where}: unknown id; run `record.py items` for the checklist IDs")
         if item.get("scope") not in scopes:
@@ -90,11 +93,14 @@ def validate(record, ids):
             problems.append(f"{where} must be an object")
             continue
         where = f"{where} {entry.get('id')}"
-        if not text(entry.get("id")) or entry.get("id") in plan_ids:
+        if not text(entry.get("id")) or not text(entry.get("scope")):
+            problems.append(f"{where}: id and scope must be strings")
+            continue
+        if entry.get("id") in plan_ids:
             problems.append(f"{where}: id must be present and unique")
         plan_ids.add(entry.get("id"))
         targets = entry.get("items")
-        if not isinstance(targets, list) or not targets:
+        if not isinstance(targets, list) or not targets or not all(text(t) for t in targets):
             problems.append(f"{where}: items must list the checklist IDs this fix closes")
         else:
             for target in targets:
@@ -117,7 +123,7 @@ def validate(record, ids):
         gated = entry.get("shared") is True or entry.get("reversible") is False
         if gated and state == "done" and not text(entry.get("approval")):
             problems.append(f"{where}: a shared or irreversible fix needs the owner's approval recorded before it is done")
-        for target in targets if isinstance(targets, list) else []:
+        for target in targets if isinstance(targets, list) and all(text(t) for t in targets) else []:
             gaps.discard((target, entry.get("scope")))
     if plan and gaps:
         listed = ", ".join(f"{i}@{s}" for i, s in sorted(gaps))
@@ -125,9 +131,13 @@ def validate(record, ids):
     return problems
 
 
+def statuses(data):
+    items = data.get("items") if isinstance(data, dict) else None
+    return {(i.get("id"), i.get("scope")): i.get("status") for i in items or [] if isinstance(i, dict)}
+
+
 def diff(old, new):
-    before = {(i["id"], i["scope"]): i["status"] for i in old.get("items", [])}
-    after = {(i["id"], i["scope"]): i["status"] for i in new.get("items", [])}
+    before, after = statuses(old), statuses(new)
     groups = {"regressed": [], "improved": [], "changed": [], "added": [], "removed": []}
     for key in sorted(set(before) | set(after)):
         label = f"{key[0]}@{key[1]}"
@@ -137,7 +147,7 @@ def diff(old, new):
             groups["removed"].append(f"{label}: was {before[key]}")
         elif before[key] != after[key]:
             line = f"{label}: {before[key]} -> {after[key]}"
-            delta = RANK[after[key]] - RANK[before[key]]
+            delta = RANK.get(after[key], 1) - RANK.get(before[key], 1)
             groups["regressed" if delta < 0 else "improved" if delta > 0 else "changed"].append(line)
     return groups
 
@@ -157,8 +167,14 @@ def main(argv):
             print(f"✓ {argv[1]} is a valid readiness record")
         return 1 if problems else 0
     if len(argv) == 3 and argv[0] == "diff":
-        groups = diff(load(argv[1]), load(argv[2]))
-        print(f"revision {load(argv[1]).get('revision')} -> {load(argv[2]).get('revision')}")
+        try:
+            old, new = load(argv[1]), load(argv[2])
+        except (OSError, ValueError) as error:
+            print(f"✗ cannot read a record: {error}")
+            return 1
+        groups = diff(old, new)
+        revision = lambda r: r.get("revision") if isinstance(r, dict) else None
+        print(f"revision {revision(old)} -> {revision(new)}")
         for name, lines in groups.items():
             for line in lines:
                 print(f"{name}: {line}")

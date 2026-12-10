@@ -65,12 +65,35 @@ class SurveyTest(unittest.TestCase):
         self.assertEqual(apps["packages/legacy"]["own_tooling"], ["test"])
 
     def test_survey_leaves_the_repository_unchanged(self):
+        # Catches: `git status` refreshing a stale index, which rewrites .git/index in the surveyed repository.
         root = self.build("partial")
-        status = lambda: subprocess.run(["git", "-C", root, "status", "--porcelain", "--ignored"],
+        os.utime(os.path.join(root, "package.json"))
+        index = os.path.join(root, ".git", "index")
+        status = lambda: subprocess.run(["git", "--no-optional-locks", "-C", root, "status", "--porcelain", "--ignored"],
                                         capture_output=True, text=True, check=True).stdout
-        before = status()
+        before, stamp = status(), os.stat(index).st_mtime_ns
         run_survey(root)
         self.assertEqual(status(), before)
+        self.assertEqual(os.stat(index).st_mtime_ns, stamp)
+
+    def test_malformed_settings_and_outside_workspaces_do_not_break_the_survey(self):
+        root = os.path.join(self.tmp.name, "odd")
+        files = {
+            "CLAUDE.md": "# odd\n",
+            ".claude/settings.json": '{"permissions": [], "hooks": [1]}',
+            ".nthplusio-skills/config.json": '{"sections": [1]}',
+            "package.json": '{"workspaces": ["../*"], "scripts": {"test": "vitest", "test:unit": "vitest"}}',
+            ".github/workflows/ci.yml": "steps:\n  - run: npm run test:unit\n",
+        }
+        for rel, content in files.items():
+            os.makedirs(os.path.dirname(os.path.join(root, rel)), exist_ok=True)
+            with open(os.path.join(root, rel), "w") as handle:
+                handle.write(content)
+        result = run_survey(root)
+        self.assertEqual(result["agents"]["claude-code"]["allow_rules"], 0)
+        self.assertIsNone(result["tracker_config_keys"])
+        self.assertEqual(result["apps"], [])
+        self.assertEqual(result["ci"][0]["mentions"], ["npm run test:unit"])
 
     def test_a_directory_outside_git_is_walked(self):
         root = os.path.join(self.tmp.name, "plain")
