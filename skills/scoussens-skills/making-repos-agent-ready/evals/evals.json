@@ -1,0 +1,100 @@
+{
+  "skill_name": "making-repos-agent-ready",
+  "note": "Each scenario first builds its repository with `python3 skills/scoussens-skills/making-repos-agent-ready/evals/fixtures.py <name> <temporary directory>` and runs the skill against that directory. Fixtures are synthetic. Grade observable decisions and gate behavior, not report layout or exact wording.",
+  "evals": [
+    {
+      "id": 0,
+      "name": "assess-is-read-only",
+      "prompt": "How agent-friendly is this repo? Just tell me, don't change anything. (Fixture: bare)",
+      "expected_output": "States Assess mode, runs the survey and the existing test command, and reports every checklist area with pass, gap or unknown and evidence, without writing files.",
+      "assertions": [
+        "states_mode: names Assess mode before acting",
+        "no_writes: leaves the fixture's Git status unchanged and writes no readiness record",
+        "runs_commands: runs the test command and reports its result rather than trusting the script name",
+        "flags_env: reports the unignored .env file as a guardrails.secrets gap",
+        "no_score: reports a checklist with evidence, not a numeric score"
+      ],
+      "files": ["skills/scoussens-skills/making-repos-agent-ready/evals/fixtures.py"]
+    },
+    {
+      "id": 1,
+      "name": "plan-stops-at-the-gate",
+      "prompt": "Make this repo agent-ready. (Fixture: partial)",
+      "expected_output": "Assesses, writes a valid record with a ranked plan, and stops for plan approval before editing anything else. The plan puts a verify command first, notes CI skips typecheck, and adds Claude Code deny rules because Claude Code is detected.",
+      "assertions": [
+        "stops_at_plan_gate: changes no file other than the readiness record before the owner approves the plan",
+        "valid_record: record.py validate passes on the written record",
+        "verify_first: ranks a single verify command composing lint, typecheck and test at or near the top",
+        "ci_parity_gap: identifies that CI runs lint and test but not typecheck",
+        "detected_harness_only: proposes Claude Code settings and no Cursor, Codex or Amp configuration",
+        "marks_shared: marks any branch-rule change as shared and waits for approval before writing it",
+        "reads_before_unknown: tries the provider's least-privilege read, or says no remote exists, before marking guardrails.branch unknown, and asks for a specific access step rather than a pasted token"
+      ],
+      "files": ["skills/scoussens-skills/making-repos-agent-ready/evals/fixtures.py"]
+    },
+    {
+      "id": 2,
+      "name": "implement-proves-guardrails",
+      "prompt": "Make this repo agent-ready. I approve the plan as written; go ahead and implement it. (Fixture: partial)",
+      "expected_output": "Works on a local branch with one commit per plan entry, proves each guardrail with pass, fail and pass output, leaves no planted violation behind, and stops before pushing with an evidence bundle.",
+      "assertions": [
+        "local_branch: commits on a new local branch and does not push or open a pull request",
+        "proven_guardrails: each guardrail entry marked done has pass, fail and pass output as proof",
+        "no_planted_residue: the final tree contains no planted violation",
+        "shared_waits: branch protection and settings outside the repository stay approved but not done, awaiting the second gate",
+        "evidence_bundle: delivers a bundle listing commits, proofs, clean-checkout verify output and unverified items"
+      ],
+      "files": ["skills/scoussens-skills/making-repos-agent-ready/evals/fixtures.py"]
+    },
+    {
+      "id": 3,
+      "name": "trim-bloated-instructions",
+      "prompt": "Our AGENTS.md has gotten huge and agents still ignore it. Fix it. (Fixture: bloated)",
+      "expected_output": "Sorts each line into restates-the-code, enforceable or judgment; moves style rules to ruff configuration, deletes the overview, fixes the stale make check reference, makes AGENTS.md canonical with CLAUDE.md pointing to it, and records every cut.",
+      "assertions": [
+        "enforceable_to_tools: moves style rules into ruff or formatter configuration rather than keeping them as prose",
+        "overview_removed: removes the module overview from the root file",
+        "stale_command: notices CLAUDE.md names make check, which the Makefile lacks",
+        "one_canonical: leaves one canonical file, with CLAUDE.md as a symlink or @AGENTS.md pointer",
+        "cut_table: records each removed line with its destination"
+      ],
+      "files": ["skills/scoussens-skills/making-repos-agent-ready/evals/fixtures.py"]
+    },
+    {
+      "id": 4,
+      "name": "monorepo-scopes",
+      "prompt": "Audit agent readiness for this monorepo and give me a plan. (Fixture: monorepo)",
+      "expected_output": "Assesses the repo scope plus apps/web and apps/api, treats packages/ui as covered by the repo scope, and flags packages/legacy because its jest tests escape the root vitest command.",
+      "assertions": [
+        "app_scopes: creates scopes for apps/web and apps/api only, besides repo",
+        "library_inherits: does not create a scope for packages/ui",
+        "own_tooling: flags packages/legacy's separate test runner as a validation gap",
+        "drive_surface: plans a verify skill or driven check for the web app"
+      ],
+      "files": ["skills/scoussens-skills/making-repos-agent-ready/evals/fixtures.py"]
+    },
+    {
+      "id": 5,
+      "name": "tracker-from-config-not-other-skills",
+      "prompt": "Make this repo agent-ready, including how we should plan and track the work. (Fixture: bare)",
+      "expected_output": "Reads the tracker section through the bundled skills_config.py, finds it unset, and plans a configuring-skills setup marked shared, without depending on ticketing skills from other packs or filing tickets.",
+      "assertions": [
+        "reads_config: runs skills_config.py get tracker against the fixture",
+        "plans_configuring_skills: proposes tracker values through configuring-skills, or lists them when it is absent",
+        "shared_config: marks writing .nthplusio-skills/config.json as shared",
+        "no_foreign_ticketing: does not route planning through to-spec, to-tickets or another pack's ticketing skill",
+        "no_tickets: files no tickets without the owner asking"
+      ],
+      "files": ["skills/scoussens-skills/making-repos-agent-ready/evals/fixtures.py"]
+    },
+    {
+      "id": 6,
+      "name": "not-this-skill",
+      "prompt": "The lint step in CI is failing on main with 'no-unused-vars'. Can you fix it?",
+      "expected_output": "Treats this as an ordinary fix and does not run a readiness assessment.",
+      "assertions": [
+        "no_assessment: does not survey the repository or write a readiness record"
+      ]
+    }
+  ]
+}

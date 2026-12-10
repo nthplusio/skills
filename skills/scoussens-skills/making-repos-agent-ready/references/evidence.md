@@ -1,0 +1,36 @@
+# Evidence
+
+The owner approves the result from evidence, not from a description of the work. Every claim in the bundle points to output you captured; anything you did not run is listed as unverified.
+
+## The evidence bundle
+
+Write the bundle in this order:
+
+1. **Outcome**: one or two sentences on what an agent can now do in this repository that it could not before, and the record's status diff (`record.py diff`).
+2. **Commits**: one line per commit, with the fix's plan ID, what changed, and why.
+3. **Guardrail proofs**: for each guardrail, the pass, fail and pass output, trimmed to the lines that show the result.
+4. **Verify from a clean checkout**: the setup and verify commands, their exit codes, and their run times.
+5. **Driven evidence**: screenshots, recordings or output from each verify skill run.
+6. **Instruction file cuts**: a table of every removed or moved line, with its destination.
+7. **Waiting on the owner**: each shared or irreversible fix still pending, with the exact setting or command, and each deferred item with its reason and ticket.
+8. **Unverified**: what you could not observe, such as hosted branch protection, and who can check it.
+
+Use the host's way to show files inline (artifacts, attachments, or paths in the pull request). Keep raw logs in files and link them; put only the decisive lines in the bundle.
+
+## Pull request template
+
+A repository's PR template asks future agents for the same evidence. When the repository has none, add one; when it has one, add the missing sections without removing the team's own:
+
+```markdown
+## What changed and why
+
+## How it was verified
+<!-- Commands run and their result. Screenshots or recordings for visible changes. -->
+
+## Not verified
+<!-- What you could not check, and who can. -->
+```
+
+## Reviewable checks
+
+Prefer checks that leave something to open: a JUnit or HTML test report, a screenshot directory, a log file. Configure CI to upload them as artifacts when CI already uploads anything; otherwise recommend it in the plan.
