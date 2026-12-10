@@ -11,9 +11,8 @@ REVISION = "2026-11-11T20:00:00Z"
 
 
 def references():
-    """A checked result for each bundled reference."""
-    return [{"ref": name, "status": "checked", "note": "Synthetic check"}
-            for name in ("conventions", "data-layer", "integration", "security", "verification")]
+    """A checked result for each reference the profile resolved from the working directory enables."""
+    return [{"ref": name, "status": "checked", "note": "Synthetic check"} for name in resolve(".")["references"]]
 
 
 def assessment(number=17, kind="ready", owner="Reviewer", **changes):

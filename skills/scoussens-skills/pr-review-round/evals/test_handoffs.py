@@ -23,7 +23,7 @@ import stale_sweep
 import findings
 import prstate
 from render_round import render
-from decision_fixtures import assessment, HEAD, BASE, REVISION, TARGET
+from decision_fixtures import references, assessment, HEAD, BASE, REVISION, TARGET
 from test_report import fixture
 
 spec = importlib.util.spec_from_file_location("round_queue", SKILL / "scripts/queue.py")
@@ -648,10 +648,8 @@ class HandoffTests(unittest.TestCase):
 
 
     def test_round_stays_open_while_a_reference_is_unchecked_at_the_reported_head(self):
-        unchecked = assessment(references=[{"ref": name, "status": "open" if name == "security" else "checked",
-                                            "note": "Synthetic check"}
-                                           for name in ("conventions", "data-layer", "integration", "security",
-                                                        "verification")])
+        unchecked = assessment(references=[{**ref, "status": "open"} if ref["ref"] == "security" else ref
+                                           for ref in references()])
         with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, XDG_STATE_HOME=tmp):
             files = {name: Path(tmp) / f"{name}.json" for name in ("assessments", "scope", "report")}
             rid = self.run_ledger("start", "main")[0].strip()
