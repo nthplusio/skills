@@ -1,0 +1,76 @@
+# Readiness checklist
+
+Each item has a fixed ID, so a rerun compares like with like. `scripts/record.py` reads the IDs from the bold code spans in this file; add or rename an item here and nowhere else.
+
+Mark each item `pass`, `gap`, `unknown` or `n/a` for each scope, with evidence: a file and line, a command with its observed output, or a setting you read. A name in the survey is a lead, not evidence; run the command before you mark it `pass`. Use `unknown` only after a read failed, and say what access would settle it and who has that access. Use `n/a` only for the app items in a scope with nothing to run or drive.
+
+## Instructions
+
+Read [instructions](instructions.md) before planning fixes in this area.
+
+- **`instructions.canonical`** One root instruction file is canonical, normally `AGENTS.md`. Other agent files (`CLAUDE.md`, `GEMINI.md`, Copilot instructions) are symlinks to it or a one-line pointer, not diverging copies.
+- **`instructions.lean`** The root file is about 100 lines or fewer and holds only what an agent cannot find by looking: commands, traps where the code misleads, decisions made outside the repository, and rules corrected more than once. No repository overview, no style rules a formatter or linter owns.
+- **`instructions.commands`** The root file names the verify command and the single-test command near the top, and both commands work exactly as written.
+- **`instructions.map`** Longer material lives in `docs/` or path-scoped files, and the root file points to it. Nested instruction files exist only where rules differ from the root.
+- **`instructions.fresh`** Every command, path and tool the instruction files name exists. A stale command counts as a gap.
+
+## Guardrails
+
+Read [guardrails](guardrails.md) before planning fixes in this area.
+
+- **`guardrails.secrets`** Secret files are ignored by Git, no real secret is tracked, and agent settings for detected agents deny reading secret files.
+- **`guardrails.destructive`** Destructive commands (force-push, `reset --hard`, `clean -f`, dropping databases) are blocked by a hook or deny rule for detected agents, not only by prose.
+- **`guardrails.allowlist`** The repository's safe, frequent commands (verify, test, lint, format) are pre-allowed for detected agents, so routine work raises no approval prompt.
+- **`guardrails.invariants`** Each rule the repository must never break (layer boundaries, generated files, migrations) is enforced by a check whose failure message names the fix. Rules that live only in prose count as a gap.
+- **`guardrails.branch`** The default branch blocks force-push and deletion, requires the verify checks, and requires a review or an owner-chosen automated gate before merge. Read it as [hosted access](hosted-access.md) describes before you mark it `unknown`.
+- **`guardrails.proven`** Every guardrail above has been seen to fail on a violation. A hook or rule never triggered counts as `unknown`.
+
+## Validation
+
+Read [validation](validation.md) before planning fixes in this area.
+
+- **`validation.verify-command`** One command runs every fast deterministic check (format, lint, typecheck, unit tests) and exits non-zero on any failure.
+- **`validation.single-test`** A documented command runs one test file or one test by name.
+- **`validation.fast`** The verify command finishes in about five minutes or less on a warm checkout. Record the measured time.
+- **`validation.pre-commit`** A pre-commit hook runs the fast checks on changed files, so the agent sees failures in seconds, not after CI.
+- **`validation.actionable-errors`** Failures name the file and line and, for custom checks, the fix. Output is short enough to read: no thousands of lines of noise on a single failure.
+- **`validation.ci-parity`** CI runs the same verify command, not a different set of checks.
+
+## Verification
+
+Read [verification](verification.md) before planning fixes in this area.
+
+- **`verification.agent-runnable`** An agent can prove a behavior change end to end without a person: a test, a script, or a harness it runs itself and reads the result of.
+- **`verification.drive-surface`** For a scope with a UI, CLI or API, a project-local verify skill or script starts the surface, drives it and captures evidence (screenshots, output, responses). `n/a` for libraries.
+- **`verification.observable`** The running app writes logs or errors the agent can read locally, so a failed check can be diagnosed without a person.
+- **`verification.isolated`** Checks run against test data or a local instance, never shared production or staging state.
+
+## Planning and tracking
+
+Read [planning and tracking](planning-tracking.md) before planning fixes in this area.
+
+- **`planning.tracker-config`** The `tracker` section of `.nthplusio-skills/config.json` names the tracker kind and its policy files, or the repository's instructions name them unambiguously.
+- **`planning.ticket-template`** The ticket template asks for the problem, acceptance criteria, and how to verify.
+- **`planning.decisions`** Decisions an agent needs and cannot infer from code (architecture choices, rejected approaches) are recorded in files the instructions point to.
+
+## Implementation flow
+
+- **`flow.worktree`** Setup and verify work in a fresh Git worktree or clone, with no hidden state from the main checkout.
+- **`flow.parallel-safe`** Two checkouts can run verify at the same time: no fixed ports, shared temp paths or shared databases that collide.
+- **`flow.small-commits`** Recent history shows small, focused commits with descriptive messages, or the instructions ask for them.
+
+## Environment
+
+Read [environment](environment.md) before planning fixes in this area.
+
+- **`environment.setup-command`** One documented command installs dependencies and prepares local services from a clean checkout, and it succeeds when run.
+- **`environment.pinned`** Tool and runtime versions are pinned (lockfile plus a version file or `engines`/`packageManager`).
+- **`environment.agent-runtime`** Each detected agent's runtime can set the repository up without manual steps, such as Amp's `.agents/setup` or Copilot's setup workflow.
+- **`environment.env-template`** Required environment variables are listed in a template with safe placeholder values, and setup works with test credentials.
+
+## Evidence
+
+Read [evidence](evidence.md) before planning fixes in this area.
+
+- **`evidence.pr-template`** The pull request template asks for the commands run, their output, screenshots or recordings for visible changes, and what is not verified.
+- **`evidence.reviewable`** Checks leave artifacts a reviewer can open (test reports, screenshots, logs) instead of only a pass or fail line.
