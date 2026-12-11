@@ -107,6 +107,10 @@ def check_rm(segment, cwd):
 
 
 def check_command(command, cwd):
+    overwrite = next((m.group(1) for m in re.finditer(r"(?<![>&0-9])>\|?\s*([^\s;&|>]+)", command)
+                      if is_secret(m.group(1).strip("'\""))), None)
+    if overwrite:
+        return f"{overwrite} holds secrets that Git cannot restore; ask the owner before overwriting it"
     if DB_CLIENT.search(command) and DB_DROP.search(command):
         return "dropping a database or schema needs the owner; ask first"
     for segment in segments(command):
@@ -125,7 +129,7 @@ def check_command(command, cwd):
             reason = check_command(script, cwd) if script else None
             if reason:
                 return reason
-        if words and os.path.basename(words[0]) in ("rm", "shred", "truncate", "unlink"):
+        if words and os.path.basename(words[0]) in ("rm", "shred", "truncate", "unlink", "mv"):
             secret = next((w for w in words[1:] if is_secret(w)), None)
             if secret:
                 return f"{secret} holds secrets that Git cannot restore; ask the owner before removing it"

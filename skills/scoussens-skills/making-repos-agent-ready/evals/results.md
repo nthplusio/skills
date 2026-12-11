@@ -64,8 +64,8 @@ All 30 assertions passed.
 
 ### Skill changes from this run
 
-- `SKILL.md` Step 4: implement in a separate worktree, never in the owner's checkout. Save the checkout's status and the hashes of its untracked and ignored files first, never delete, move or overwrite a file the owner had, and compare before Step 4 is complete.
+- `SKILL.md`: Step 1 saves the owner's checkout (branch, status, hashes of untracked and ignored files). Every mode writes the record to scratch. Step 4 implements in a separate worktree, never deletes, moves or overwrites a file the owner had, and compares against the Step 1 snapshot. Step 6 removes the worktree.
 - `references/evidence.md`: the bundle reports the owner's checkout branch and whether those files changed.
-- `assets/agent-guard.py`: `rm`, `shred`, `truncate` and `unlink` on a secret file are blocked.
-- `scripts/record.py validate` prints status counts, and `SKILL.md` asks agents to quote them.
+- `assets/agent-guard.py`: `rm`, `mv`, `shred`, `truncate`, `unlink` and a `>` redirect onto a secret file are blocked.
+- `scripts/record.py validate` prints status counts per scope, and `SKILL.md` asks agents to quote them.
 - `evals.json`: cases 2 and 7 assert `owner_files_intact`, and cases 0 and 1 assert `counts_match_record`. The new assertions have not been run against workers yet.

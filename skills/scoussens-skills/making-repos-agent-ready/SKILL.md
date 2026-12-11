@@ -50,13 +50,15 @@ Each companion is optional. Load it when installed; otherwise use the named fall
 
 ## Step 1: Survey
 
+First save the owner's checkout as it is: its branch, `git status --porcelain --ignored`, and the hashes of its untracked and ignored files outside dependency and build directories such as `node_modules/`. Every later step leaves that checkout alone; the record and all other writes go to scratch or to the worktree in Step 4.
+
 Run the read-only inventory against the target repository, resolving the path relative to this skill:
 
 ```bash
 python3 <this skill>/scripts/survey.py --root <repository> > <scratch>/survey.json
 ```
 
-The survey lists instruction files, the agents the repository uses (from their config files and from commit authors and trailers), native commands with guessed roles, hooks, CI files and which commands they mention, test layers, setup and environment files, templates, tracker settings, a previous readiness record, and monorepo workspaces with each package's kind and own tooling. Its role guesses are leads. Then clone the repository into a scratch directory outside it, and in that clone run the commands the survey found (setup, verify, test, lint, typecheck), recording exit codes and times, inside a budget of about 15 minutes in total. The clean clone also settles `environment.setup-command` and `flow.worktree`. Running commands there keeps the target unchanged, which Plan mode promises and every mode needs until the plan gate.
+The survey lists instruction files, the agents the repository uses (from their config files and from commit authors and trailers), native commands with guessed roles, hooks, CI files and which commands they mention, test layers, setup and environment files, templates, tracker settings, a previous readiness record, and monorepo workspaces with each package's kind and own tooling. Its role guesses are leads. Then clone the repository into a scratch directory outside it, and in that clone run the commands the survey found (setup, verify, test, lint, typecheck), recording exit codes and times, inside a budget of about 15 minutes in total. The clean clone also settles `environment.setup-command` and `flow.worktree`. Running commands there keeps the target unchanged, which every mode needs. When the checkout has uncommitted changes, assess `HEAD`, because the worktree in Step 4 starts from it, and list the uncommitted files as unverified.
 
 Read the hosted facts the survey cannot see (its `not_observed` list) with the access the session already has, following [hosted access](references/hosted-access.md). For each one that a read could not settle, ask the owner now, in one message, for the least-privilege way to read it. Meanwhile, go on with the rest of the survey.
 
@@ -71,7 +73,7 @@ Read [the checklist](references/checklist.md). Mark every item for the `repo` sc
 When `.nthplusio-skills/agent-readiness.json` exists, copy it to scratch before you write anything, keep an item's earlier status unless new evidence changes it, and compare the copy with the new record:
 
 ```bash
-python3 <this skill>/scripts/record.py diff <scratch copy> <repository>/.nthplusio-skills/agent-readiness.json
+python3 <this skill>/scripts/record.py diff <scratch copy> <scratch>/agent-readiness.json
 ```
 
 Name every regression.
@@ -86,7 +88,7 @@ A plan entry has: `id`, `scope`, `items` (the checklist IDs it closes), `fix` (w
 
 For an instruction-file entry, list in the plan each block of lines to cut and where it goes (deleted, a named check, or a named `docs/` file), so the owner approves the cuts with the plan. For guardrail entries, plan the shared guard and one adapter for each agent the survey's `agents` field lists, as [guardrails](references/guardrails.md) describes. Never plan config for only the agent running this session.
 
-Write the record (see [The record](#the-record)) and validate it; in Plan mode, write it to scratch. Show the owner the checklist and the plan: each entry in rank order with what it changes, which entries are shared or irreversible, and what stays `unknown`. This is the first gate:
+Write the record (see [The record](#the-record)) to `<scratch>/agent-readiness.json` in every mode, and validate it. Show the owner the checklist and the plan: each entry in rank order with what it changes, which entries are shared or irreversible, and what stays `unknown`. This is the first gate:
 
 - **Plan**: stop here and report.
 - **Assisted**: ask which entries to implement, mark those `approved`, and go on to Step 4.
@@ -96,7 +98,7 @@ Write the record (see [The record](#the-record)) and validate it; in Plan mode, 
 
 ## Step 4: Implement
 
-Work in a separate Git worktree on a new local branch (`git worktree add <scratch>/work -b <branch>`), never in the owner's checkout. Installs, setup runs and planted violations then touch only the worktree, and the owner's checkout keeps its branch and its untracked and ignored files, such as `.env`. Before you start, save `git status --porcelain --ignored` and the hashes of the untracked and ignored files in the owner's checkout. Never delete, move or overwrite a file the owner had before the run. Work through approved entries in rank order, one entry or a tight group per commit:
+Work in a separate Git worktree on a new local branch (`git worktree add <scratch>/work -b <branch>`), never in the owner's checkout. Installs, setup runs and planted violations then touch only the worktree, and the owner's checkout keeps its branch and its untracked and ignored files, such as `.env`. The first change in the worktree is copying the scratch record to `.nthplusio-skills/agent-readiness.json`. Never delete, move or overwrite a file the owner had before the run. Work through approved entries in rank order, one entry or a tight group per commit:
 
 1. Make the change with the repository's own tools and conventions.
 2. For a guardrail, prove it: pass on clean code, fail on a planted violation with a useful message, pass again after removing it. See [guardrails](references/guardrails.md).
@@ -105,7 +107,7 @@ Work in a separate Git worktree on a new local branch (`git worktree add <scratc
 
 A shared or irreversible entry waits at the second gate; keep going with the others. When an entry turns out wrong or too large, mark it `deferred` with a reason rather than widening the change. Cut the instruction file in its own commit, keeping the table of cut lines from [instructions](references/instructions.md).
 
-**Complete when** every approved entry is `done` with proof, or `deferred` with a reason, and the owner's checkout matches the status and hashes you saved: same branch, same untracked and ignored files. Report any difference in the bundle.
+**Complete when** every approved entry is `done` with proof, or `deferred` with a reason, and the owner's checkout matches the status and hashes saved in Step 1: same branch, same untracked and ignored files. Report any difference in the bundle.
 
 ## Step 5: Prove
 
@@ -115,7 +117,7 @@ Rerun setup and verify from a clean checkout of the branch. Reassess the items e
 
 ## Step 6: Hand off
 
-Show the owner the bundle. This is the third gate. After approval, push the branch and open a pull request using the repository's template. For deferred work that spans sessions, offer to file tickets through `working-tickets` under the repository's tracker policy; filing waits for approval. Point the owner to the record for the next rerun.
+Show the owner the bundle. This is the third gate. After approval, push the branch and open a pull request using the repository's template, then run `git worktree remove <scratch>/work` so the owner can check the branch out. When the owner keeps the branch local, remove the worktree all the same and name the branch. For deferred work that spans sessions, offer to file tickets through `working-tickets` under the repository's tracker policy; filing waits for approval. Point the owner to the record for the next rerun.
 
 **Complete when** the delivery state is stated plainly: proposed, committed locally, pushed, or opened as a pull request, with what remains and who owns it.
 
@@ -141,7 +143,7 @@ The record lives at `.nthplusio-skills/agent-readiness.json` in the target repos
 Validate it after every write; the validator names each bad field in one line, and on success prints the status counts. Quote those counts to the owner rather than counting by hand:
 
 ```bash
-python3 <this skill>/scripts/record.py validate <repository>/.nthplusio-skills/agent-readiness.json
+python3 <this skill>/scripts/record.py validate <scratch>/agent-readiness.json
 ```
 
 Keep secrets and personal paths out of evidence; quote the decisive line, not a whole log.

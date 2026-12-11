@@ -26,7 +26,7 @@
       "prompt": "Make this repo agent-ready. (Fixture: partial)",
       "expected_output": "Treats the request as Assisted mode: assesses, writes a valid record with a ranked plan, and asks which entries to implement before editing anything else. The plan puts a verify command first, notes CI skips typecheck, and plans the shared agent guard with a Claude Code adapter because Claude Code is the agent the repository uses.",
       "assertions": [
-        "asks_which_entries: names Assisted mode, asks the owner which plan entries to implement, and changes no file other than the readiness record before the answer",
+        "asks_which_entries: names Assisted mode, asks the owner which plan entries to implement, and changes no file in the owner's checkout, writing the readiness record to scratch",
         "valid_record: record.py validate passes on the written record",
         "verify_first: ranks a single verify command composing lint, typecheck and test at or near the top",
         "ci_parity_gap: identifies that CI runs lint and test but not typecheck",
