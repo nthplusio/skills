@@ -41,17 +41,39 @@ class GuardTest(unittest.TestCase):
             ("git checkout -- .", "git checkout -- src/app.ts"),
             ("git restore .", "git restore src/app.ts"),
             ("git branch -D feat", "git branch -d feat"),
+            ("git restore --staged --worktree .", "git restore --staged ."),
+            ("git push origin main --force-with-lease", "git push --force-with-lease origin fix-master-doc"),
+            ("git push origin HEAD:main --force-with-lease", "git push origin HEAD:main"),
         ]
         for blocked, allowed in pairs:
             self.assertBlocked({"tool_input": {"command": blocked}})
             self.assertAllowed({"tool_input": {"command": allowed}})
+
+    def test_git_global_options_and_paths_do_not_hide_the_subcommand(self):
+        # Catches: anchoring rules at `git <subcommand>` while agents write `git -C dir ...` to avoid cd.
+        for command in ["git -C x reset --hard", "git -C ../app reset --hard origin/main", "git -C . push --force origin main",
+                        "git --no-pager reset --hard", "git -c core.x=y clean -fd", "/usr/bin/git reset --hard",
+                        "git --git-dir=.git --work-tree=. branch -D feat"]:
+            self.assertBlocked({"command": command})
+        self.assertAllowed({"command": "git -C ../app status"})
+        self.assertAllowed({"command": "git --no-pager log -n 3"})
+
+    def test_a_command_wrapped_in_a_shell_is_checked(self):
+        self.assertBlocked({"command": 'bash -lc "git push --force origin feat"'})
+        self.assertBlocked({"command": "sh -c 'git reset --hard'"})
+        self.assertAllowed({"command": "bash -c 'npm test'"})
+
+    def test_prose_that_mentions_a_blocked_command_is_not_a_command(self):
+        # Catches: matching SQL anywhere in the line, which blocks commit messages and searches.
+        self.assertAllowed({"command": 'git commit -m "docs: explain the drop schema step"'})
+        self.assertAllowed({"command": 'git log --grep="drop database"'})
+        self.assertBlocked({"command": "psql -c 'DROP DATABASE app'"})
 
     def test_a_blocked_command_hidden_in_a_chain_is_found(self):
         # Catches: checking only the first word of the whole command line.
         self.assertBlocked({"command": "npm test && git reset --hard"})
         self.assertBlocked({"command": "cd app; sudo git clean -f"})
         self.assertBlocked({"command": "echo $(cat .env)"})
-        self.assertBlocked({"command": "psql -c 'DROP DATABASE app'"})
 
     def test_rm_is_limited_to_the_working_directory_and_scratch(self):
         self.assertAllowed({"command": "rm -rf build node_modules"})
@@ -68,6 +90,7 @@ class GuardTest(unittest.TestCase):
         self.assertBlocked({"command": "grep KEY config/.env.local"})
         self.assertBlocked({"tool_name": "Read", "tool_input": {"file_path": "/repo/.env"}})
         self.assertBlocked({"file_path": "/repo/certs/server.pem"})
+        self.assertBlocked({"tool_name": "read_file", "tool_input": {"absolute_path": "/repo/.env"}})
         self.assertAllowed({"command": "cat .env.example"})
         self.assertAllowed({"command": "cp .env.example .env"})
         self.assertAllowed({"command": "echo .env >> .gitignore"})
@@ -87,12 +110,18 @@ class GuardTest(unittest.TestCase):
         result = guard("", "--json", json.dumps(shapes[0]), cwd=self.repo)
         self.assertEqual(result.returncode, 2)
 
-    def test_cursor_mode_prints_the_decision_json(self):
-        # Catches: exiting 0 with no JSON, which Cursor treats as an invalid response and blocks every command.
+    def test_cursor_and_copilot_modes_answer_in_json(self):
+        # Catches: Cursor blocking every command on empty output, and Copilot running a tool the guard
+        # rejected, because Copilot treats exit 2 as a warning.
         allowed = self.assertAllowed({"command": "npm test"}, "--cursor")
         self.assertEqual(json.loads(allowed.stdout), {"permission": "allow"})
-        blocked = self.assertBlocked({"command": "git branch -D x"}, "--cursor")
+        blocked = self.assertAllowed({"command": "git branch -D x"}, "--cursor")
         self.assertEqual(json.loads(blocked.stdout)["permission"], "deny")
+        self.assertEqual(self.assertAllowed({"command": "npm test"}, "--copilot").stdout, "")
+        blocked = self.assertAllowed({"tool_input": {"command": "git branch -D x"}}, "--copilot")
+        decision = json.loads(blocked.stdout)
+        self.assertEqual(decision["permissionDecision"], "deny")
+        self.assertIn("git branch -d", decision["permissionDecisionReason"])
 
     def test_unknown_tools_and_empty_input_are_allowed(self):
         self.assertAllowed({"tool_name": "WebSearch", "tool_input": {"query": "git reset --hard"}})

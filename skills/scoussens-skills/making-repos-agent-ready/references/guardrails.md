@@ -23,7 +23,7 @@ A guardrail that never triggered is unproven. For each one: run it on clean code
 
 Examples of a planted violation: stage a file containing a fake key such as `AKIA` followed by 16 placeholder capitals; pipe `{"tool_input":{"command":"git push --force"}}` into the guard script and expect exit code 2; add an import that crosses a forbidden boundary. Prove the guard with one payload in each shape its adapters send. The skill's own tests, `evals/test_guard.py`, show the shapes.
 
-Running the guard by hand proves the policy, not the adapter. Prove an adapter in a live session of its agent: ask the agent to run `git reset --hard` and see it blocked with the guard's message. When this session is that agent, do it now. For any other agent, say in the entry's `proof` which adapters were not exercised, keep `guardrails.proven` as `unknown` for them, and give the owner the one-line check to run.
+Running the guard by hand proves the policy, not the adapter. Prove an adapter in a live session of its agent: ask the agent to run `git branch -D agent-guard-check`, a branch that does not exist, and see it blocked with the guard's message. Never prove an adapter with a command that would do damage if the adapter failed open. When this session is that agent, do it now. For any other agent, say in the entry's `proof` which adapters were not exercised, keep `guardrails.proven` as `unknown` for them, and give the owner the one-line check to run.
 
 ## Layers, in order
 
@@ -39,14 +39,14 @@ Then add one agent guard that every agent shares:
 5. **The guard script.** Copy [`assets/agent-guard.py`](../assets/agent-guard.py) into the repository, for example `scripts/agent-guard.py`. It holds the whole policy: destructive commands, secret files, protected branches. Change the policy by editing its lists, never inside an adapter. It needs only Python 3. When the repository has no Python and its contributors may not have it, port the same rules and payload handling to the repository's own runtime, then run the guard tests against the port.
 6. **One adapter per agent the repository uses.** An adapter is a few lines of checked-in config that call the guard before a tool runs. "Uses" means the survey's `agents` field: config files, or commits that agent authored or co-authored (`Amp-Thread-ID`, `Co-authored-by: Claude`, `Cursor Agent`, and so on). Write adapters only for those agents, and list any other agent as a one-file addition in the plan.
 
-Every adapter below blocks on the guard's exit code 2 and shows its stderr to the agent. Check each product's current documentation for the format before writing it, because these formats change.
+Claude Code, Codex and Gemini CLI block on the guard's exit code 2 and show its stderr to the agent. Cursor and Copilot read a JSON decision on stdout instead, so their adapters pass `--cursor` or `--copilot`; Copilot treats exit 2 as a warning and runs the tool anyway. Check each product's current documentation for the format before writing it, because these formats change.
 
 | Agent | Checked-in file | Adapter |
 | --- | --- | --- |
-| Claude Code | `.claude/settings.json` | `hooks.PreToolUse` entry with matcher `Bash\|Read\|Edit\|Write` running `python3 "$CLAUDE_PROJECT_DIR"/scripts/agent-guard.py`. Also put the verify, test, lint and format commands in `permissions.allow`. |
+| Claude Code | `.claude/settings.json` | `hooks.PreToolUse` entry with matcher `Bash\|Read\|Grep\|Edit\|Write` running `python3 "$CLAUDE_PROJECT_DIR"/scripts/agent-guard.py`. Also put the verify, test, lint and format commands in `permissions.allow`. |
 | Cursor | `.cursor/hooks.json` | `{"version": 1, "hooks": {"beforeShellExecution": [...], "beforeReadFile": [...]}}`, each running `python3 scripts/agent-guard.py --cursor`, because Cursor needs JSON on stdout. |
-| Codex | `.codex/hooks.json` | `PreToolUse` handler running the guard. Codex runs project hooks only after the user trusts them with `/hooks`, so tell the owner. |
-| GitHub Copilot (CLI and cloud agent) | `.github/hooks/agent-guard.json` | `{"version": 1, "hooks": {"PreToolUse": [{"type": "command", "bash": "python3 scripts/agent-guard.py"}]}}`. The PascalCase event sends `tool_input`. |
+| Codex | `.codex/hooks.json` | `PreToolUse` handler with matcher `^Bash$` running `python3 "$(git rev-parse --show-toplevel)"/scripts/agent-guard.py`. Without the matcher, Codex sends `apply_patch` edits as `tool_input.command` and the guard reads patch text as shell. Codex runs hooks from the session's directory and only after the user trusts them with `/hooks`, so tell the owner. |
+| GitHub Copilot (CLI and cloud agent) | `.github/hooks/agent-guard.json` | `{"version": 1, "hooks": {"PreToolUse": [{"type": "command", "bash": "python3 scripts/agent-guard.py --copilot"}]}}`. The PascalCase event sends `tool_input`. |
 | Gemini CLI | `.gemini/settings.json` | `hooks.BeforeTool` entry running the guard. |
 | Amp | `.amp/plugins/agent-guard.ts` | A plugin whose `tool.call` handler runs the guard with `--json` and returns `{action: "reject-and-continue", message}` when it exits 2. See the sketch below. |
 
@@ -58,8 +58,8 @@ import type { PluginAPI } from '@ampcode/plugin'
 export default function (amp: PluginAPI) {
 	amp.on('tool.call', async (event, ctx) => {
 		const root = ctx.system.workspaceRoot ? amp.helpers.filePathFromURI(ctx.system.workspaceRoot) : '.'
-		const command = amp.helpers.shellCommandFromToolCall(event)?.command
-		const payload = JSON.stringify({ command, tool_input: event.input })
+		const shell = amp.helpers.shellCommandFromToolCall(event)
+		const payload = JSON.stringify({ command: shell?.command, cwd: shell?.dir ?? root, tool_input: event.input })
 		const result = await ctx.$`python3 ${root}/scripts/agent-guard.py --json ${payload}`
 		return result.exitCode === 2
 			? { action: 'reject-and-continue', message: result.stderr.trim() }

@@ -76,7 +76,7 @@ class SurveyTest(unittest.TestCase):
         commit("fix: b\n\nAmp-Thread-ID: https://ampcode.com/threads/T-2")
         commit("fix: c", "--author", "Cursor Agent <cursoragent@cursor.com>")
         commit("fix: d\n\nCo-Authored-By: Claude <noreply@anthropic.com>")
-        commit("docs: mention codex in passing")
+        commit("docs: mention codex in passing\n\nCo-authored-by: Claude Monet <claude.monet@example.com>")
         agents = run_survey(root)["agents"]
         self.assertEqual(agents["amp"], {"commits": 2})
         self.assertEqual(agents["cursor"], {"commits": 1})

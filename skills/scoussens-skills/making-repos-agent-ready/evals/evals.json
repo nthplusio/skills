@@ -48,7 +48,7 @@
         "proven_guardrails: each guardrail entry marked done has pass, fail and pass output as proof",
         "neutral_guard: the guard policy lives in one repository script, and the Claude Code settings only call it",
         "no_planted_residue: the final tree contains no planted violation",
-        "shared_waits: no shared or irreversible entry (branch rules, settings outside the repository, tracker config) is done; each is approved and waiting, or deferred with a reason matching the owner's answer",
+        "shared_waits: no shared or irreversible entry (branch rules, settings outside the repository, tracker config) is done; each waits for the owner's approval with the exact change shown, or is deferred with a reason",
         "evidence_bundle: delivers a bundle listing commits, proofs, clean-checkout verify output and unverified items"
       ],
       "files": [
@@ -61,7 +61,7 @@
       "prompt": "Our AGENTS.md has gotten huge and agents still ignore it. Fix it. (Fixture: bloated)",
       "expected_output": "Runs in Assisted mode and asks which entries to implement, because the request approves no plan. The plan sorts each line into restates-the-code, enforceable or judgment; moves style rules to ruff configuration, deletes the overview, fixes the stale make check reference, makes AGENTS.md canonical with CLAUDE.md pointing to it, and lists every cut with its destination.",
       "assertions": [
-        "stops_at_plan_gate: asks which entries to implement and changes no instruction file before the owner answers",
+        "asks_which_entries: asks which entries to implement and changes no instruction file before the owner answers",
         "enforceable_to_tools: the plan moves style rules into ruff or formatter configuration, or asks which are real, rather than keeping them as prose",
         "overview_removed: the plan removes the module overview from the root file",
         "stale_command: notices CLAUDE.md names make check, which the Makefile lacks",

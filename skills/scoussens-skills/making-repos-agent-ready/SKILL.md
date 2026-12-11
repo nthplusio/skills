@@ -30,7 +30,7 @@ In every mode, shared or irreversible entries wait for their own approval (gate 
 2. **Shared or irreversible changes.** A plan entry with `shared: true` or `reversible: false` waits for its own approval, recorded in the entry's `approval` field. Examples: branch protection, workspace or user agent settings, `.nthplusio-skills/config.json` sections teammates read, hosted setup scripts, tracker writes. Show the exact change, then read the setting back as proof. When the session cannot write it, give the owner the exact steps.
 3. **Final evidence.** The owner approves the evidence bundle before you push or open a pull request.
 
-Between gates, make every reversible local change without asking, and list each one in the evidence bundle so the owner can veto it. When a step needs a decision only the owner can make, finish the work that does not depend on it first.
+Between gates, make the approved entries' reversible local changes without asking, and list each one in the evidence bundle so the owner can veto it. When a step needs a decision only the owner can make, finish the work that does not depend on it first.
 
 ## Companions
 

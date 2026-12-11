@@ -8,8 +8,10 @@ Codex, Gemini CLI and Copilot (`tool_input`), Cursor (`command`, `file_path`)
 and Copilot camelCase (`toolArgs`). Plain text on stdin is treated as a command.
 
 Allowed: exit 0 with no output. Blocked: exit 2 with the reason and the fix on
-stderr, which every one of those hooks treats as a deny. `--cursor` also prints
-the JSON decision Cursor expects on stdout.
+stderr, which Claude Code, Codex, Gemini CLI and Cursor treat as a deny.
+`--cursor` and `--copilot` instead print the JSON decision those products read
+on stdout and exit 0, because Copilot treats exit 2 as a warning and runs the
+tool anyway.
 
 Edit BLOCKED_COMMANDS, SECRET_FILE and PROTECTED_BRANCHES to change the policy;
 the adapters never hold rules of their own.
@@ -27,14 +29,20 @@ PROTECTED_BRANCHES = ("main", "master")
 BLOCKED_COMMANDS = [
     (r"^git push\b.*(\s--force(\s|$)|\s-[a-zA-Z]*f[a-zA-Z]*(\s|$)|\s\+\S)",
      "force-push rewrites shared history; use --force-with-lease on your own branch"),
-    (r"^git push\b.*--force-with-lease\b.*\b(%s)\b" % "|".join(PROTECTED_BRANCHES),
+    (r"^git push\b(?=.*\s--force-with-lease\b)(?=.*\s(\S*:)?(refs/heads/)?(%s)(\s|$))" % "|".join(PROTECTED_BRANCHES),
      "force-push to a protected branch; open a pull request instead"),
     (r"^git reset\b.*--hard\b", "git reset --hard discards work; use git stash or git restore <file>"),
     (r"^git clean\b.*\s-[a-zA-Z]*f", "git clean -f deletes untracked files; delete named files instead"),
-    (r"^git (checkout|restore)\b.*\s(--\s+)?\.$", "discards every local change; restore named files instead"),
+    (r"^git checkout\b.*\s(--\s+)?\.$", "discards every local change; restore named files instead"),
+    (r"^git restore\b(?!(?=.*\s(--staged|-S)\b)(?!.*\s(--worktree|-W)\b)).*\s(--\s+)?\.$",
+     "discards every local change; restore named files instead"),
     (r"^git branch\b.*\s-[a-zA-Z]*D\b", "git branch -D deletes unmerged work; use git branch -d"),
-    (r"(?i)\bdrop\s+(database|schema)\b", "dropping a database or schema needs the owner; ask first"),
+    (r"(?i)^(psql|mysql|mariadb|sqlite3|mongosh|cockroach|clickhouse-client|duckdb)\b.*\bdrop\s+(database|schema)\b",
+     "dropping a database or schema needs the owner; ask first"),
 ]
+SHELLS = {"sh", "bash", "zsh", "dash", "ksh"}
+GIT_OPTION_WITH_VALUE = re.compile(r"^git (-C|-c|--git-dir|--work-tree|--namespace|--exec-path) +\S+ +")
+GIT_FLAG = re.compile(r"^git (--[a-z-]+(=\S+)?|-[pP]) +")
 
 SECRET_FILE = re.compile(r"(^|/)(\.env(\.[^/]*)?|[^/]*\.pem|id_(rsa|ed25519|ecdsa)|\.netrc)$")
 SECRET_TEMPLATE = re.compile(r"\.(example|sample|template|dist)$")
@@ -43,7 +51,7 @@ SECRET_TEMPLATE = re.compile(r"\.(example|sample|template|dist)$")
 READERS = {"cat", "less", "more", "head", "tail", "grep", "rg", "ag", "base64", "xxd", "od", "strings",
            "bat", "nl", "sed", "awk", "jq"}
 SCRATCH_ROOTS = ("/tmp", os.environ.get("TMPDIR", "/tmp"))
-PATH_KEYS = ("file_path", "path", "filePath", "notebook_path", "target_file")
+PATH_KEYS = ("file_path", "path", "filePath", "notebook_path", "target_file", "absolute_path")
 
 
 def is_secret(path):
@@ -54,8 +62,14 @@ def segments(command):
     """Split a shell command into simple commands at pipes, separators and subshells."""
     for part in re.split(r"\|\||&&|[|;&\n()]|`|\$\(", command):
         part = re.sub(r"^\s*((sudo|env|command|exec|nohup|time)\s+|\w+=\S*\s+)*", "", part).strip()
+        part = re.sub(r"\s+", " ", re.sub(r"^\S*/git\b", "git", part))
+        while True:  # `git -C dir reset --hard` is still `git reset --hard`
+            shorter = GIT_FLAG.sub("git ", GIT_OPTION_WITH_VALUE.sub("git ", part))
+            if shorter == part:
+                break
+            part = shorter
         if part:
-            yield re.sub(r"\s+", " ", part)
+            yield part
 
 
 def check_rm(segment, cwd):
@@ -83,6 +97,11 @@ def check_command(command, cwd):
             words = shlex.split(segment)
         except ValueError:
             words = segment.split(" ")
+        if words and os.path.basename(words[0]) in SHELLS:
+            script = next((words[i + 1] for i, w in enumerate(words[:-1]) if re.match(r"^-[a-z]*c$", w)), None)
+            reason = check_command(script, cwd) if script else None
+            if reason:
+                return reason
         if words and os.path.basename(words[0]) in READERS:
             secret = next((w for w in words[1:] if is_secret(w)), None)
             if secret:
@@ -118,7 +137,7 @@ def decide(payload, cwd):
 
 
 def main(argv):
-    cursor = "--cursor" in argv
+    cursor, copilot = "--cursor" in argv, "--copilot" in argv
     raw = argv[argv.index("--json") + 1] if "--json" in argv else sys.stdin.read()
     try:
         payload = json.loads(raw)
@@ -130,6 +149,11 @@ def main(argv):
         decision = {"permission": "deny", "user_message": reason, "agent_message": reason} if reason \
             else {"permission": "allow"}
         print(json.dumps(decision))
+        return 0
+    if copilot:
+        if reason:
+            print(json.dumps({"permissionDecision": "deny", "permissionDecisionReason": reason}))
+        return 0
     if reason:
         print(f"agent-guard: blocked: {reason}", file=sys.stderr)
         return 2

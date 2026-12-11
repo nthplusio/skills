@@ -67,12 +67,12 @@ PR_TEMPLATES = [".github/pull_request_template.md", ".github/PULL_REQUEST_TEMPLA
 ISSUE_TEMPLATES = [".github/ISSUE_TEMPLATE/*", ".github/ISSUE_TEMPLATE.md", ".gitlab/issue_templates/*"]
 # Authors and trailers agents leave on commits, which show agents that keep no config in the repository.
 COMMIT_MARKERS = {
-    "amp": re.compile(r"^Amp-Thread-ID:|^Co-authored-by: Amp\b", re.I | re.M),
-    "claude-code": re.compile(r"^Co-authored-by: Claude\b|Generated with \[Claude Code\]", re.I | re.M),
-    "cursor": re.compile(r"^Co-authored-by: Cursor\b|cursoragent@cursor\.com", re.I | re.M),
-    "codex": re.compile(r"^Co-authored-by: .*\bcodex\b|chatgpt-codex-connector", re.I | re.M),
-    "copilot": re.compile(r"^Co-authored-by: Copilot\b|copilot-swe-agent", re.I | re.M),
-    "gemini": re.compile(r"^Co-authored-by: Gemini\b|gemini-code-assist", re.I | re.M),
+    "amp": re.compile(r"^Amp-Thread-ID: https://ampcode\.com/threads/T-", re.I | re.M),
+    "claude-code": re.compile(r"<noreply@anthropic\.com>|Generated with \[Claude Code\]", re.I | re.M),
+    "cursor": re.compile(r"<cursoragent@cursor\.com>", re.I | re.M),
+    "codex": re.compile(r"<codex@openai\.com>|chatgpt-codex-connector", re.I | re.M),
+    "copilot": re.compile(r"\+Copilot@users\.noreply\.github\.com>|copilot-swe-agent", re.I | re.M),
+    "gemini": re.compile(r"gemini-code-assist", re.I | re.M),
 }
 DELEGATING_RE = re.compile(r"\b(turbo|nx|lerna)\b|\s-r\b|--recursive|--workspaces|\s-ws\b|--filter")
 
