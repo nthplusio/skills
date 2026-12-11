@@ -1,10 +1,10 @@
 ---
 name: making-repos-agent-ready
 description: >-
-  Assesses how well a repository and its agent runtime support AI coding agents,
-  plans ranked fixes, and implements them with proven guardrails, one verify
-  command, a lean AGENTS.md, a one-command setup and an evidence bundle for the
-  owner to approve. Use when asked to make a repo agent-ready or agent-friendly,
+  Assesses how well a repository supports AI coding agents, plans ranked fixes,
+  and implements them with proven agent-neutral guardrails, one verify command,
+  a lean AGENTS.md, a one-command setup and an evidence bundle for the owner to
+  approve. Runs in Plan (report only), Assisted (owner picks fixes) or Auto mode. Use when asked to make a repo agent-ready or agent-friendly,
   audit agent readiness, set up AGENTS.md or CLAUDE.md, add agent guardrails,
   hooks or permissions, or give agents a way to verify their own work. Not for
   one failing check, a single CI redesign (use optimize-ci) or writing one ticket.
@@ -16,21 +16,21 @@ Make a repository one where an agent does most of the work, checks it itself, an
 
 ## Choose the mode and authority
 
-Infer the mode from the request and state it before acting.
+Use the mode the owner names. Otherwise infer it from the request, and state it before acting. When the request is unclear, use Plan.
 
-- **Assess** surveys and writes the checklist. It changes nothing in the repository; write the record only when the owner asks.
-- **Plan** assesses, ranks fixes and writes the record. It stops at the plan gate.
-- **Implement** plans, then applies the approved fixes on a local branch. Pushing, opening a pull request, hosted settings, settings outside the repository and tracker writes each wait for their gate.
+- **Plan** shows what the skill would do. It runs Steps 1 to 3 and changes nothing in the repository: the record goes to scratch and the plan goes to the owner. Write the record into the repository only when the owner asks. Requests like "how agent-friendly is this?" or "just tell me" mean Plan.
+- **Assisted** runs Steps 1 to 3, then asks the owner which plan entries to implement. It implements only those entries, then proves them and presents the evidence (Steps 4 to 6). Requests like "make this repo agent-ready" or "fix our AGENTS.md", which approve no plan, mean Assisted.
+- **Auto** runs every step without stopping at the plan gate. It implements each reversible, unshared entry, verifies them, and presents the evidence with the full plan. Requests like "go ahead and implement it" or "I don't need to see the plan" mean Auto.
 
-Loading this skill grants no authority to push, change hosted settings or write to a tracker.
+In every mode, shared or irreversible entries wait for their own approval (gate 2), and pushing or opening a pull request waits for the final evidence (gate 3). Loading this skill grants no authority to push, change hosted settings or write to a tracker.
 
 ## The three gates
 
-1. **Plan approval.** Show the ranked plan and wait for approval before changing files. When the owner approved the work upfront, as in "go ahead and implement it", that approval covers every entry that is reversible and not shared: record it in each such entry's `approval` field and continue without stopping. Upfront approval never covers a shared or irreversible entry, and the full plan then appears in the evidence bundle.
+1. **Plan approval.** In Plan mode, the skill stops here. In Assisted mode, show the ranked plan and ask which entries to implement; the owner can pick entries by ID, say "all", or say "none". In Auto mode, the request is the approval for every reversible, unshared entry. Record the approval in each chosen entry's `approval` field. Auto never approves a shared or irreversible entry, and its evidence bundle shows the full plan.
 2. **Shared or irreversible changes.** A plan entry with `shared: true` or `reversible: false` waits for its own approval, recorded in the entry's `approval` field. Examples: branch protection, workspace or user agent settings, `.nthplusio-skills/config.json` sections teammates read, hosted setup scripts, tracker writes. Show the exact change, then read the setting back as proof. When the session cannot write it, give the owner the exact steps.
 3. **Final evidence.** The owner approves the evidence bundle before you push or open a pull request.
 
-Between gates, make every reversible local change without asking, and list each one in the evidence bundle so the owner can veto it. When a step needs a decision only the owner can make, finish the work that does not depend on it first.
+Between gates, make the approved entries' reversible local changes without asking, and list each one in the evidence bundle so the owner can veto it. When a step needs a decision only the owner can make, finish the work that does not depend on it first.
 
 ## Companions
 
@@ -56,7 +56,7 @@ Run the read-only inventory against the target repository, resolving the path re
 python3 <this skill>/scripts/survey.py --root <repository> > <scratch>/survey.json
 ```
 
-The survey lists instruction files, detected agents, native commands with guessed roles, hooks, CI files and which commands they mention, test layers, setup and environment files, templates, tracker settings, a previous readiness record, and monorepo workspaces with each package's kind and own tooling. Its role guesses are leads. Then clone the repository into a scratch directory outside it, and in that clone run the commands the survey found (setup, verify, test, lint, typecheck), recording exit codes and times, inside a budget of about 15 minutes in total. The clean clone also settles `environment.setup-command` and `flow.worktree`. Running commands there keeps the target unchanged, which Assess mode promises.
+The survey lists instruction files, the agents the repository uses (from their config files and from commit authors and trailers), native commands with guessed roles, hooks, CI files and which commands they mention, test layers, setup and environment files, templates, tracker settings, a previous readiness record, and monorepo workspaces with each package's kind and own tooling. Its role guesses are leads. Then clone the repository into a scratch directory outside it, and in that clone run the commands the survey found (setup, verify, test, lint, typecheck), recording exit codes and times, inside a budget of about 15 minutes in total. The clean clone also settles `environment.setup-command` and `flow.worktree`. Running commands there keeps the target unchanged, which Plan mode promises and every mode needs until the plan gate.
 
 Read the hosted facts the survey cannot see (its `not_observed` list) with the access the session already has, following [hosted access](references/hosted-access.md). For each one that a read could not settle, ask the owner now, in one message, for the least-privilege way to read it. Meanwhile, go on with the rest of the survey.
 
@@ -74,7 +74,7 @@ When `.nthplusio-skills/agent-readiness.json` exists, copy it to scratch before 
 python3 <this skill>/scripts/record.py diff <scratch copy> <repository>/.nthplusio-skills/agent-readiness.json
 ```
 
-Name every regression. In Assess mode, report the checklist and stop.
+Name every regression.
 
 **Complete when** every item has a status and evidence, and regressions are named.
 
@@ -84,9 +84,15 @@ For each gap, read the area's reference and write one plan entry. Rank entries b
 
 A plan entry has: `id`, `scope`, `items` (the checklist IDs it closes), `fix` (what changes, in one sentence), `mechanism` (the enforcement ladder rung: `architecture`, `types`, `lint`, `test`, `hook`, `permission`, `setting`, `script`, `template` or `docs`), `reversible`, `shared`, `state` (`planned`), and later `proof`, `approval`, `reason` or `ticket`. A gap you choose not to fix gets an entry with state `deferred` or `dropped` and a reason.
 
-For an instruction-file entry, list in the plan each block of lines to cut and where it goes (deleted, a named check, or a named `docs/` file), so the owner approves the cuts with the plan. Write the record (see [The record](#the-record)) and validate it. Show the owner the plan: each entry in rank order with what it changes, which entries are shared or irreversible, and what stays `unknown`. This is the first gate; in Plan mode, stop here. In Implement mode with upfront approval, mark the reversible, unshared entries `approved` and go on to Step 4.
+For an instruction-file entry, list in the plan each block of lines to cut and where it goes (deleted, a named check, or a named `docs/` file), so the owner approves the cuts with the plan. For guardrail entries, plan the shared guard and one adapter for each agent the survey's `agents` field lists, as [guardrails](references/guardrails.md) describes. Never plan config for only the agent running this session.
 
-**Complete when** the owner has approved the plan, or approved the work upfront, and approved entries are marked `approved`.
+Write the record (see [The record](#the-record)) and validate it; in Plan mode, write it to scratch. Show the owner the checklist and the plan: each entry in rank order with what it changes, which entries are shared or irreversible, and what stays `unknown`. This is the first gate:
+
+- **Plan**: stop here and report.
+- **Assisted**: ask which entries to implement, mark those `approved`, and go on to Step 4.
+- **Auto**: mark every reversible, unshared entry `approved` and go on to Step 4 without stopping.
+
+**Complete when** the plan is shown, and in Assisted or Auto mode the chosen entries are marked `approved`.
 
 ## Step 4: Implement
 
@@ -142,4 +148,4 @@ Keep secrets and personal paths out of evidence; quote the decisive line, not a 
 
 ## Scope
 
-This skill covers the repository and the setup each detected agent runtime runs. It does not change user-level or workspace-level agent settings, hosted repository settings or trackers without the owner's approval at the second gate, and it does not redesign CI beyond adding the verify command; hand that to `optimize-ci`.
+This skill covers the repository and the checked-in config of every agent the repository uses. It stays agent-neutral: policy lives in repository files every agent and person hits, and per-agent files are thin adapters to them. It does not change user-level or workspace-level agent settings, hosted repository settings or trackers without the owner's approval at the second gate, and it does not redesign CI beyond adding the verify command; hand that to `optimize-ci`.

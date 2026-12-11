@@ -28,7 +28,7 @@ Aim for about 100 lines or fewer. Write the positive instruction ("Import UI pri
 
 ## One canonical file
 
-Make `AGENTS.md` canonical when the detected agents read it (Amp, Codex, Cursor, Copilot and others do). For Claude Code, make `CLAUDE.md` a symlink to `AGENTS.md`, or a one-line file containing `@AGENTS.md` where symlinks are unreliable, such as Windows checkouts. Never create `AGENTS.md` beside an existing `CLAUDE.md` without folding the content into one file first. Put a rule that applies only under one directory in a nested `AGENTS.md` there; some agents load only the root file, so anything universal stays in the root.
+Make `AGENTS.md` canonical when the agents the repository uses read it (Amp, Codex, Cursor, Copilot and others do). For Claude Code, make `CLAUDE.md` a symlink to `AGENTS.md`, or a one-line file containing `@AGENTS.md` where symlinks are unreliable, such as Windows checkouts. Never create `AGENTS.md` beside an existing `CLAUDE.md` without folding the content into one file first. Put a rule that applies only under one directory in a nested `AGENTS.md` there; some agents load only the root file, so anything universal stays in the root.
 
 ## Stale references
 

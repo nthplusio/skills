@@ -12,7 +12,7 @@ A scope with a UI, CLI or API also gets a project-local verify skill. When pstac
 
 Interview the repository, not the owner, for five facts: the **surface** (UI, CLI, API), how to **run** it locally, how to **drive** it (`agent-browser` or Playwright for a UI, the binary for a CLI, `curl` or a test client for an API), how to **observe** it (logs, screenshots, responses), and how to **isolate** it (ports, test data, temporary directories).
 
-Write `.agents/skills/verify-<app>/SKILL.md` (or the detected agent's project skill directory) with these sections:
+Write `.agents/skills/verify-<app>/SKILL.md` (or the project skill directory of an agent the repository uses) with these sections:
 
 1. **Launch**: the exact commands, with a port and data directory that two checkouts cannot share.
 2. **Doctor**: one read-only check that the running instance is worth driving, such as a health endpoint or a `--version` call.

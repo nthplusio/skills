@@ -64,6 +64,26 @@ class SurveyTest(unittest.TestCase):
         self.assertEqual(apps["packages/ui"]["own_tooling"], [])
         self.assertEqual(apps["packages/legacy"]["own_tooling"], ["test"])
 
+    def test_agents_without_config_are_found_from_commit_trailers(self):
+        # Catches: reporting only agents that keep config files, which misses agents that commit here.
+        root = self.build("partial")
+        env = {**os.environ, "GIT_AUTHOR_NAME": "dev", "GIT_AUTHOR_EMAIL": "dev@example.com",
+               "GIT_COMMITTER_NAME": "dev", "GIT_COMMITTER_EMAIL": "dev@example.com"}
+        commit = lambda message, *extra: subprocess.run(
+            ["git", "-C", root, "-c", "commit.gpgsign=false", "commit", "-q", "--allow-empty", "-m", message, *extra],
+            check=True, env=env)
+        commit("fix: a\n\nAmp-Thread-ID: https://ampcode.com/threads/T-1")
+        commit("fix: b\n\nAmp-Thread-ID: https://ampcode.com/threads/T-2")
+        commit("fix: c", "--author", "Cursor Agent <cursoragent@cursor.com>")
+        commit("fix: d\n\nCo-Authored-By: Claude <noreply@anthropic.com>")
+        commit("docs: mention codex in passing\n\nCo-authored-by: Claude Monet <claude.monet@example.com>")
+        agents = run_survey(root)["agents"]
+        self.assertEqual(agents["amp"], {"commits": 2})
+        self.assertEqual(agents["cursor"], {"commits": 1})
+        self.assertEqual(agents["claude-code"]["commits"], 1)
+        self.assertEqual(agents["claude-code"]["allow_rules"], 1)
+        self.assertNotIn("codex", agents)
+
     def test_survey_leaves_the_repository_unchanged(self):
         # Catches: `git status` refreshing a stale index, which rewrites .git/index in the surveyed repository.
         root = self.build("partial")

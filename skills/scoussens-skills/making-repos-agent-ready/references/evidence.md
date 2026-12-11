@@ -6,7 +6,7 @@ The owner approves the result from evidence, not from a description of the work.
 
 Write the bundle in this order:
 
-1. **Outcome**: one or two sentences on what an agent can now do in this repository that it could not before, and the record's status diff (`record.py diff`). When the owner approved the work upfront, follow it with the plan as approved: each entry in rank order, its state, and which entries still wait for the owner.
+1. **Outcome**: one or two sentences on what an agent can now do in this repository that it could not before, and the record's status diff (`record.py diff`). In Assisted and Auto mode, follow it with the plan as approved: each entry in rank order, its state, and which entries still wait for the owner.
 2. **Commits**: one line per commit, with the fix's plan ID, what changed, and why.
 3. **Guardrail proofs**: for each guardrail, the pass, fail and pass output, trimmed to the lines that show the result.
 4. **Verify from a clean checkout**: the setup and verify commands, their exit codes, and their run times.
