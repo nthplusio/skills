@@ -157,14 +157,22 @@ def main(argv):
         print("\n".join(checklist_ids()))
         return 0
     if len(argv) == 2 and argv[0] == "validate":
+        data = None
         try:
-            problems = validate(load(argv[1]), set(checklist_ids()))
+            data = load(argv[1])
+            problems = validate(data, set(checklist_ids()))
         except (OSError, ValueError) as error:
             problems = [f"cannot read {argv[1]}: {error}"]
         for problem in problems:
             print(f"✗ {problem}")
         if not problems:
-            print(f"✓ {argv[1]} is a valid readiness record")
+            counts = {}
+            for (_, scope), status in statuses(data).items():
+                counts.setdefault(scope, {}).setdefault(status, 0)
+                counts[scope][status] += 1
+            summary = "; ".join(f"{scope}: " + ", ".join(f"{n[s]} {s}" for s in STATUSES if s in n)
+                                for scope, n in counts.items())
+            print(f"✓ {argv[1]} is a valid readiness record ({summary})")
         return 1 if problems else 0
     if len(argv) == 3 and argv[0] == "diff":
         try:

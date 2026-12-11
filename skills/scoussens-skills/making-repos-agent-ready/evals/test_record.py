@@ -1,6 +1,10 @@
+import contextlib
 import copy
+import io
+import json
 import os
 import sys
+import tempfile
 import unittest
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "scripts"))
@@ -39,6 +43,16 @@ class RecordTest(unittest.TestCase):
 
     def test_a_complete_record_is_valid(self):
         self.assertEqual(self.problems(good_record()), [])
+
+    def test_validate_prints_status_counts_per_scope(self):
+        # Catches: summing scopes together, which agents then quote as the repo checklist's counts.
+        with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as handle:
+            json.dump(good_record(), handle)
+        self.addCleanup(os.remove, handle.name)
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(record.main(["validate", handle.name]), 0)
+        self.assertIn(f"(repo: {len(IDS) - 2} pass, 2 gap; apps/web: 1 gap)", out.getvalue())
 
     def test_each_broken_field_is_named(self):
         # Catches: a validator that accepts an unproven or unapproved change, or a plan that silently drops a gap.
