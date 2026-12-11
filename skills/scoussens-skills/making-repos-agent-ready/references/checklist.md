@@ -18,9 +18,9 @@ Read [instructions](instructions.md) before planning fixes in this area.
 
 Read [guardrails](guardrails.md) before planning fixes in this area.
 
-- **`guardrails.secrets`** Secret files are ignored by Git, no real secret is tracked, and agent settings for detected agents deny reading secret files.
-- **`guardrails.destructive`** Destructive commands (force-push, `reset --hard`, `clean -f`, dropping databases) are blocked by a hook or deny rule for detected agents, not only by prose.
-- **`guardrails.allowlist`** The repository's safe, frequent commands (verify, test, lint, format) are pre-allowed for detected agents, so routine work raises no approval prompt.
+- **`guardrails.secrets`** Secret files are ignored by Git, no real secret is tracked, and the shared agent guard blocks reading them for every agent the repository uses.
+- **`guardrails.destructive`** Destructive commands (force-push, `reset --hard`, `clean -f`, dropping databases) are blocked by the shared agent guard, wired into every agent the repository uses through a checked-in adapter, not only by prose.
+- **`guardrails.allowlist`** The repository's safe, frequent commands (verify, test, lint, format) are pre-allowed for every agent the repository uses whose product supports an allowlist, so routine work raises no approval prompt.
 - **`guardrails.invariants`** Each rule the repository must never break (layer boundaries, generated files, migrations) is enforced by a check whose failure message names the fix. Rules that live only in prose count as a gap.
 - **`guardrails.branch`** The default branch blocks force-push and deletion, requires the verify checks, and requires a review or an owner-chosen automated gate before merge. Read it as [hosted access](hosted-access.md) describes before you mark it `unknown`.
 - **`guardrails.proven`** Every guardrail above has been seen to fail on a violation. A hook or rule never triggered counts as `unknown`.
@@ -65,7 +65,7 @@ Read [environment](environment.md) before planning fixes in this area.
 
 - **`environment.setup-command`** One documented command installs dependencies and prepares local services from a clean checkout, and it succeeds when run.
 - **`environment.pinned`** Tool and runtime versions are pinned (lockfile plus a version file or `engines`/`packageManager`).
-- **`environment.agent-runtime`** Each detected agent's runtime can set the repository up without manual steps, such as Amp's `.agents/setup` or Copilot's setup workflow.
+- **`environment.agent-runtime`** Each agent the repository uses has a runtime that can set the repository up without manual steps, such as Amp's `.agents/setup` or Copilot's setup workflow.
 - **`environment.env-template`** Required environment variables are listed in a template with safe placeholder values, and setup works with test credentials.
 
 ## Evidence

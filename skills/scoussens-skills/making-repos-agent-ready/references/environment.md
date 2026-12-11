@@ -18,7 +18,7 @@ List every required variable in a template such as `.env.example`, with safe pla
 
 ## Agent runtimes
 
-For each detected agent, make its runtime run the setup command:
+For each agent the repository uses, make its runtime run the setup command:
 
 - **Amp orbs**: `.agents/setup` runs when an orb starts. Load Amp's `orb-setup` skill when it is available and follow it. A project's pre-setup script lives in Amp project settings, outside the repository, so changing it is a shared change.
 - **GitHub Copilot coding agent**: `.github/workflows/copilot-setup-steps.yml` with a single job named `copilot-setup-steps`.

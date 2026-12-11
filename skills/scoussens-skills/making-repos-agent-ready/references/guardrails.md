@@ -21,9 +21,9 @@ Run the same check locally and in CI. Put an exception on the offending line wit
 
 A guardrail that never triggered is unproven. For each one: run it on clean code and see it pass; plant one violation and see it fail with a useful message; remove the violation and see it pass again. Capture all three outputs for the evidence bundle, and leave no planted violation behind. A check that reads only its input, such as an agent hook script, is proven by one allowed input that exits 0 and one violating input that is blocked.
 
-Examples of a planted violation: stage a file containing a fake key such as `AKIA` followed by 16 placeholder capitals; pipe `{"tool_input":{"command":"git push --force"}}` into an agent hook script and expect exit code 2; add an import that crosses a forbidden boundary.
+Examples of a planted violation: stage a file containing a fake key such as `AKIA` followed by 16 placeholder capitals; pipe `{"tool_input":{"command":"git push --force"}}` into the guard script and expect exit code 2; add an import that crosses a forbidden boundary. Prove the guard with one payload in each shape its adapters send. The skill's own tests, `evals/test_guard.py`, show the shapes.
 
-Some rules only the agent product enforces, such as deny rules in its settings file. Running a script cannot trigger them. Prove them in a live session of that product when you have one. Otherwise, say in the entry's `proof` which rules were not exercised, keep `guardrails.proven` as `unknown`, and name who can run the check.
+Running the guard by hand proves the policy, not the adapter. Prove an adapter in a live session of its agent: ask the agent to run `git reset --hard` and see it blocked with the guard's message. When this session is that agent, do it now. For any other agent, say in the entry's `proof` which adapters were not exercised, keep `guardrails.proven` as `unknown` for them, and give the owner the one-line check to run.
 
 ## Layers, in order
 
@@ -34,13 +34,41 @@ Install neutral layers first, because every agent and every person hits them:
 3. CI running the verify command.
 4. Hosted protection: required checks and review on the default branch. This is a shared change; it waits for the owner's approval, and without hosted access it stays a recommendation with the exact setting to change.
 
-Then add agent-specific config only for agents the survey detected (or `harness-discovery` reported). Check each product's current documentation for the file format before writing it.
+Then add one agent guard that every agent shares:
 
-- **Claude Code**: `.claude/settings.json` with `permissions.deny` for secret reads (for example `Read(./.env)`, `Read(./.env.*)`, `Read(./secrets/**)`) and destructive commands, `permissions.allow` for the repository's verify, test, lint and format commands, and a `PreToolUse` hook that blocks destructive Git commands by exiting with code 2.
-- **Amp**: permission rules in the workspace or project settings for the same commands; these live outside the repository, so writing them is a shared change. Inside the repository, rely on the neutral layers.
-- **Codex, Cursor, Copilot and others**: use their checked-in rule or permission files when they exist; otherwise rely on the neutral layers and say so.
+5. **The guard script.** Copy [`assets/agent-guard.py`](../assets/agent-guard.py) into the repository, for example `scripts/agent-guard.py`. It holds the whole policy: destructive commands, secret files, protected branches. Change the policy by editing its lists, never inside an adapter. It needs only Python 3. When the repository has no Python and its contributors may not have it, port the same rules and payload handling to the repository's own runtime, then run the guard tests against the port.
+6. **One adapter per agent the repository uses.** An adapter is a few lines of checked-in config that call the guard before a tool runs. "Uses" means the survey's `agents` field: config files, or commits that agent authored or co-authored (`Amp-Thread-ID`, `Co-authored-by: Claude`, `Cursor Agent`, and so on). Write adapters only for those agents, and list any other agent as a one-file addition in the plan.
 
-Leave user-level and workspace-level settings alone unless the owner approves the change at the shared-change gate.
+Every adapter below blocks on the guard's exit code 2 and shows its stderr to the agent. Check each product's current documentation for the format before writing it, because these formats change.
+
+| Agent | Checked-in file | Adapter |
+| --- | --- | --- |
+| Claude Code | `.claude/settings.json` | `hooks.PreToolUse` entry with matcher `Bash\|Read\|Edit\|Write` running `python3 "$CLAUDE_PROJECT_DIR"/scripts/agent-guard.py`. Also put the verify, test, lint and format commands in `permissions.allow`. |
+| Cursor | `.cursor/hooks.json` | `{"version": 1, "hooks": {"beforeShellExecution": [...], "beforeReadFile": [...]}}`, each running `python3 scripts/agent-guard.py --cursor`, because Cursor needs JSON on stdout. |
+| Codex | `.codex/hooks.json` | `PreToolUse` handler running the guard. Codex runs project hooks only after the user trusts them with `/hooks`, so tell the owner. |
+| GitHub Copilot (CLI and cloud agent) | `.github/hooks/agent-guard.json` | `{"version": 1, "hooks": {"PreToolUse": [{"type": "command", "bash": "python3 scripts/agent-guard.py"}]}}`. The PascalCase event sends `tool_input`. |
+| Gemini CLI | `.gemini/settings.json` | `hooks.BeforeTool` entry running the guard. |
+| Amp | `.amp/plugins/agent-guard.ts` | A plugin whose `tool.call` handler runs the guard with `--json` and returns `{action: "reject-and-continue", message}` when it exits 2. See the sketch below. |
+
+Amp has no command permission rules in `.amp/settings.json`; its checked-in guard is a project plugin, which Amp loads from `.amp/plugins/` and runs with Bun:
+
+```ts
+import type { PluginAPI } from '@ampcode/plugin'
+
+export default function (amp: PluginAPI) {
+	amp.on('tool.call', async (event, ctx) => {
+		const root = ctx.system.workspaceRoot ? amp.helpers.filePathFromURI(ctx.system.workspaceRoot) : '.'
+		const command = amp.helpers.shellCommandFromToolCall(event)?.command
+		const payload = JSON.stringify({ command, tool_input: event.input })
+		const result = await ctx.$`python3 ${root}/scripts/agent-guard.py --json ${payload}`
+		return result.exitCode === 2
+			? { action: 'reject-and-continue', message: result.stderr.trim() }
+			: { action: 'allow' }
+	})
+}
+```
+
+An adapter that cannot find the guard or Python fails open in most products, so the hook layers above still matter. Leave user-level and workspace-level agent settings alone unless the owner approves the change at the shared-change gate.
 
 ## Destructive commands to block
 
