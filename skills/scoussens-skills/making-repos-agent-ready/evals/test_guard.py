@@ -107,7 +107,6 @@ class GuardTest(unittest.TestCase):
         self.assertBlocked({"command": ": > .env"})
         self.assertAllowed({"command": "npm test > out.log 2>&1"})
         self.assertAllowed({"command": "echo .env >> .gitignore"})
-        self.assertAllowed({"command": "echo .env >> .gitignore"})
         self.assertAllowed({"tool_input": {"file_path": "/repo/src/env.ts"}})
         self.assertAllowed({"tool_name": "Grep", "tool_input": {"pattern": "KEY", "glob": "*.ts"}})
         self.assertAllowed({"tool_name": "Grep", "tool_input": {"pattern": "KEY", "glob": "*"}})

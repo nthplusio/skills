@@ -18,7 +18,7 @@ Make a repository one where an agent does most of the work, checks it itself, an
 
 Use the mode the owner names. Otherwise infer it from the request, and state it before acting. When the request is unclear, use Plan.
 
-- **Plan** shows what the skill would do. It runs Steps 1 to 3 and changes nothing in the repository: the record goes to scratch and the plan goes to the owner. Write the record into the repository only when the owner asks. Requests like "how agent-friendly is this?" or "just tell me" mean Plan.
+- **Plan** shows what the skill would do. It runs Steps 1 to 3 and changes nothing in the repository: the record goes to scratch and the plan goes to the owner. When the owner asks to keep the record, commit it on a branch in a worktree as Step 4 does, never in the owner's checkout. Requests like "how agent-friendly is this?" or "just tell me" mean Plan.
 - **Assisted** runs Steps 1 to 3, then asks the owner which plan entries to implement. It implements only those entries, then proves them and presents the evidence (Steps 4 to 6). Requests like "make this repo agent-ready" or "fix our AGENTS.md", which approve no plan, mean Assisted.
 - **Auto** runs every step without stopping at the plan gate. It implements each reversible, unshared entry, verifies them, and presents the evidence with the full plan. Requests like "go ahead and implement it" or "I don't need to see the plan" mean Auto.
 
@@ -52,13 +52,13 @@ Each companion is optional. Load it when installed; otherwise use the named fall
 
 First save the owner's checkout as it is: its branch, `git status --porcelain --ignored`, and the hashes of its untracked and ignored files outside dependency and build directories such as `node_modules/`. Every later step leaves that checkout alone; the record and all other writes go to scratch or to the worktree in Step 4.
 
-Run the read-only inventory against the target repository, resolving the path relative to this skill:
+Clone the repository into a scratch directory outside it, then run the read-only inventory against that clone, resolving the path relative to this skill:
 
 ```bash
-python3 <this skill>/scripts/survey.py --root <repository> > <scratch>/survey.json
+python3 <this skill>/scripts/survey.py --root <scratch clone> > <scratch>/survey.json
 ```
 
-The survey lists instruction files, the agents the repository uses (from their config files and from commit authors and trailers), native commands with guessed roles, hooks, CI files and which commands they mention, test layers, setup and environment files, templates, tracker settings, a previous readiness record, and monorepo workspaces with each package's kind and own tooling. Its role guesses are leads. Then clone the repository into a scratch directory outside it, and in that clone run the commands the survey found (setup, verify, test, lint, typecheck), recording exit codes and times, inside a budget of about 15 minutes in total. The clean clone also settles `environment.setup-command` and `flow.worktree`. Running commands there keeps the target unchanged, which every mode needs. When the checkout has uncommitted changes, assess `HEAD`, because the worktree in Step 4 starts from it, and list the uncommitted files as unverified.
+The survey lists instruction files, the agents the repository uses (from their config files and from commit authors and trailers), native commands with guessed roles, hooks, CI files and which commands they mention, test layers, setup and environment files, templates, tracker settings, a previous readiness record, and monorepo workspaces with each package's kind and own tooling. Its role guesses are leads. Then in that clone run the commands the survey found (setup, verify, test, lint, typecheck), recording exit codes and times, inside a budget of about 15 minutes in total. The clean clone also settles `environment.setup-command` and `flow.worktree`. Running commands there keeps the target unchanged, which every mode needs. When the checkout has uncommitted changes, assess `HEAD`, because the worktree in Step 4 starts from it, and list the uncommitted files as unverified.
 
 Read the hosted facts the survey cannot see (its `not_observed` list) with the access the session already has, following [hosted access](references/hosted-access.md). For each one that a read could not settle, ask the owner now, in one message, for the least-privilege way to read it. Meanwhile, go on with the rest of the survey.
 
@@ -98,7 +98,7 @@ Write the record (see [The record](#the-record)) to `<scratch>/agent-readiness.j
 
 ## Step 4: Implement
 
-Work in a separate Git worktree on a new local branch (`git worktree add <scratch>/work -b <branch>`), never in the owner's checkout. Installs, setup runs and planted violations then touch only the worktree, and the owner's checkout keeps its branch and its untracked and ignored files, such as `.env`. The first change in the worktree is copying the scratch record to `.nthplusio-skills/agent-readiness.json`. Never delete, move or overwrite a file the owner had before the run. Work through approved entries in rank order, one entry or a tight group per commit:
+Work in a separate Git worktree on a new local branch (`git worktree add <scratch>/work -b <branch>`), never in the owner's checkout. Installs, setup runs and planted violations then touch only the worktree, and the owner's checkout keeps its branch and its untracked and ignored files, such as `.env`. The first change in the worktree is copying the scratch record to `.nthplusio-skills/agent-readiness.json`. From then on that worktree file is the record you update and validate; leave the scratch copy untouched as the plan-gate baseline for Step 5. Never delete, move or overwrite a file the owner had before the run. Work through approved entries in rank order, one entry or a tight group per commit:
 
 1. Make the change with the repository's own tools and conventions.
 2. For a guardrail, prove it: pass on clean code, fail on a planted violation with a useful message, pass again after removing it. See [guardrails](references/guardrails.md).
@@ -140,10 +140,10 @@ The record lives at `.nthplusio-skills/agent-readiness.json` in the target repos
 }
 ```
 
-Validate it after every write; the validator names each bad field in one line, and on success prints the status counts. Quote those counts to the owner rather than counting by hand:
+Validate it after every write: the scratch copy until Step 4, then the worktree copy. The validator names each bad field in one line, and on success prints the status counts. Quote those counts to the owner rather than counting by hand:
 
 ```bash
-python3 <this skill>/scripts/record.py validate <scratch>/agent-readiness.json
+python3 <this skill>/scripts/record.py validate <record>
 ```
 
 Keep secrets and personal paths out of evidence; quote the decisive line, not a whole log.
