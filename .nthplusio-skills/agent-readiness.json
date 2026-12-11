@@ -305,7 +305,9 @@
       "mechanism": "setting",
       "reversible": true,
       "shared": true,
-      "state": "planned"
+      "state": "done",
+      "approval": "Owner approved in thread on 2026-12-11 ('agreed on the rest')",
+      "proof": "tracker.template = docs/plans/TEMPLATE.md; skills_config.py check exit 0"
     },
     {
       "id": "P8",
