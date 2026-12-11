@@ -52,13 +52,13 @@ Each companion is optional. Load it when installed; otherwise use the named fall
 
 First save the owner's checkout as it is: its branch, `git status --porcelain --ignored`, and the hashes of its untracked and ignored files outside dependency and build directories such as `node_modules/`. Every later step leaves that checkout alone; the record and all other writes go to scratch or to the worktree in Step 4.
 
-Clone the repository into a scratch directory outside it, then run the read-only inventory against that clone, resolving the path relative to this skill:
+Run the read-only inventory against the owner's checkout, resolving the path relative to this skill. It only reads, and it must see untracked files such as an unignored `.env`, which a clone lacks:
 
 ```bash
-python3 <this skill>/scripts/survey.py --root <scratch clone> > <scratch>/survey.json
+python3 <this skill>/scripts/survey.py --root <repository> > <scratch>/survey.json
 ```
 
-The survey lists instruction files, the agents the repository uses (from their config files and from commit authors and trailers), native commands with guessed roles, hooks, CI files and which commands they mention, test layers, setup and environment files, templates, tracker settings, a previous readiness record, and monorepo workspaces with each package's kind and own tooling. Its role guesses are leads. Then in that clone run the commands the survey found (setup, verify, test, lint, typecheck), recording exit codes and times, inside a budget of about 15 minutes in total. The clean clone also settles `environment.setup-command` and `flow.worktree`. Running commands there keeps the target unchanged, which every mode needs. When the checkout has uncommitted changes, assess `HEAD`, because the worktree in Step 4 starts from it, and list the uncommitted files as unverified.
+The survey lists instruction files, the agents the repository uses (from their config files and from commit authors and trailers), native commands with guessed roles, hooks, CI files and which commands they mention, test layers, setup and environment files, templates, tracker settings, a previous readiness record, and monorepo workspaces with each package's kind and own tooling. Its role guesses are leads. Then clone the repository into a scratch directory outside it, and in that clone run the commands the survey found (setup, verify, test, lint, typecheck), recording exit codes and times, inside a budget of about 15 minutes in total. The clean clone also settles `environment.setup-command` and `flow.worktree`. Running commands there keeps the target unchanged, which every mode needs. When the checkout has uncommitted changes, assess `HEAD`, because the worktree in Step 4 starts from it, and list the uncommitted files as unverified.
 
 Read the hosted facts the survey cannot see (its `not_observed` list) with the access the session already has, following [hosted access](references/hosted-access.md). For each one that a read could not settle, ask the owner now, in one message, for the least-privilege way to read it. Meanwhile, go on with the rest of the survey.
 
