@@ -164,7 +164,11 @@ def main(argv):
         for problem in problems:
             print(f"✗ {problem}")
         if not problems:
-            print(f"✓ {argv[1]} is a valid readiness record")
+            counts = {}
+            for status in statuses(load(argv[1])).values():
+                counts[status] = counts.get(status, 0) + 1
+            summary = ", ".join(f"{counts[s]} {s}" for s in STATUSES if s in counts)
+            print(f"✓ {argv[1]} is a valid readiness record ({summary})")
         return 1 if problems else 0
     if len(argv) == 3 and argv[0] == "diff":
         try:

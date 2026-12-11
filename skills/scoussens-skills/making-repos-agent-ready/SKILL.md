@@ -96,7 +96,7 @@ Write the record (see [The record](#the-record)) and validate it; in Plan mode, 
 
 ## Step 4: Implement
 
-Create a local branch. Work through approved entries in rank order, one entry or a tight group per commit:
+Work in a separate Git worktree on a new local branch (`git worktree add <scratch>/work -b <branch>`), never in the owner's checkout. Installs, setup runs and planted violations then touch only the worktree, and the owner's checkout keeps its branch and its untracked and ignored files, such as `.env`. Before you start, save `git status --porcelain --ignored` and the hashes of the untracked and ignored files in the owner's checkout. Never delete, move or overwrite a file the owner had before the run. Work through approved entries in rank order, one entry or a tight group per commit:
 
 1. Make the change with the repository's own tools and conventions.
 2. For a guardrail, prove it: pass on clean code, fail on a planted violation with a useful message, pass again after removing it. See [guardrails](references/guardrails.md).
@@ -105,7 +105,7 @@ Create a local branch. Work through approved entries in rank order, one entry or
 
 A shared or irreversible entry waits at the second gate; keep going with the others. When an entry turns out wrong or too large, mark it `deferred` with a reason rather than widening the change. Cut the instruction file in its own commit, keeping the table of cut lines from [instructions](references/instructions.md).
 
-**Complete when** every approved entry is `done` with proof, or `deferred` with a reason.
+**Complete when** every approved entry is `done` with proof, or `deferred` with a reason, and the owner's checkout matches the status and hashes you saved: same branch, same untracked and ignored files. Report any difference in the bundle.
 
 ## Step 5: Prove
 
@@ -138,7 +138,7 @@ The record lives at `.nthplusio-skills/agent-readiness.json` in the target repos
 }
 ```
 
-Validate it after every write; the validator names each bad field in one line:
+Validate it after every write; the validator names each bad field in one line, and on success prints the status counts. Quote those counts to the owner rather than counting by hand:
 
 ```bash
 python3 <this skill>/scripts/record.py validate <repository>/.nthplusio-skills/agent-readiness.json

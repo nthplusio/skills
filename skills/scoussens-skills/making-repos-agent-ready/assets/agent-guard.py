@@ -125,6 +125,10 @@ def check_command(command, cwd):
             reason = check_command(script, cwd) if script else None
             if reason:
                 return reason
+        if words and os.path.basename(words[0]) in ("rm", "shred", "truncate", "unlink"):
+            secret = next((w for w in words[1:] if is_secret(w)), None)
+            if secret:
+                return f"{secret} holds secrets that Git cannot restore; ask the owner before removing it"
         if words and os.path.basename(words[0]) in READERS:
             secret = next((w for w in words[1:] if is_secret(w)), None)
             if secret:
