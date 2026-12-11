@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "revision": "2ae09e9f94bd2c2c922abf58abd6f5e4e7068ddb",
+  "revision": "d3e1f987f98258b3a70eec909c77d07bdb10ecd2",
   "assessed_at": "2026-12-11",
   "scopes": [
     "repo"
@@ -9,50 +9,50 @@
     {
       "id": "instructions.canonical",
       "scope": "repo",
-      "status": "gap",
-      "evidence": "No root AGENTS.md or CLAUDE.md; survey lists only an eval fixture's AGENTS.md"
+      "status": "pass",
+      "evidence": "Root AGENTS.md is the only instruction file; Claude Code is not detected, so no CLAUDE.md"
     },
     {
       "id": "instructions.lean",
       "scope": "repo",
-      "status": "gap",
-      "evidence": "No root instruction file; agents rely on the 400-line README"
+      "status": "pass",
+      "evidence": "AGENTS.md is under 40 lines: commands, traps and pointers"
     },
     {
       "id": "instructions.commands",
       "scope": "repo",
-      "status": "gap",
-      "evidence": "Verify and single-test commands are spread across README.md:244-300"
+      "status": "pass",
+      "evidence": "AGENTS.md names npm run verify and the single-suite unittest command first; both ran (exit 0)"
     },
     {
       "id": "instructions.map",
       "scope": "repo",
-      "status": "gap",
-      "evidence": "No root file points into docs/"
+      "status": "pass",
+      "evidence": "AGENTS.md points to README sections, docs/writing-good-descriptions.md, docs/review/, docs/agents/issue-tracker.md and distribution/"
     },
     {
       "id": "instructions.fresh",
       "scope": "repo",
       "status": "pass",
-      "evidence": "No instruction file names a command; README commands all ran (exit 0)"
+      "evidence": "Every command in AGENTS.md ran in a clean clone (exit 0)"
     },
     {
       "id": "guardrails.secrets",
       "scope": "repo",
       "status": "gap",
-      "evidence": ".gitignore covers .private-terms and .orchestrate/bridge.json but not .env files; Amp permissions live outside the repository"
+      "evidence": ".gitignore now ignores .env and .env.*; Amp deny rules wait on P8 (workspace settings)"
     },
     {
       "id": "guardrails.destructive",
       "scope": "repo",
       "status": "gap",
-      "evidence": "Rulesets block force-push and deletion of main (gh api rules/branches/main), but nothing blocks local destructive commands for the detected agent (Amp)"
+      "evidence": "Unchanged locally; Amp permission rules wait on P8"
     },
     {
       "id": "guardrails.allowlist",
       "scope": "repo",
       "status": "gap",
-      "evidence": "Amp permission rules live in workspace or user settings, outside the repository"
+      "evidence": "Waits on P8"
     },
     {
       "id": "guardrails.invariants",
@@ -64,19 +64,19 @@
       "id": "guardrails.branch",
       "scope": "repo",
       "status": "gap",
-      "evidence": "Ruleset 'main' (gh api, push-access user): blocks deletion and force-push, requires 'validate' up to date; no required review; plugins, installed-files and browser-contracts jobs are not required"
+      "evidence": "Unchanged; P9 waits for the owner"
     },
     {
       "id": "guardrails.proven",
       "scope": "repo",
       "status": "unknown",
-      "evidence": "Validator proven by a planted bad skill; no other guardrail exists yet"
+      "evidence": "Validator and pre-commit hook proven pass/fail/pass; Amp permission rules (P8) not yet exercised"
     },
     {
       "id": "validation.verify-command",
       "scope": "repo",
-      "status": "gap",
-      "evidence": "No single command; CI's validate job runs validate, test:skills and test:distribution as separate steps"
+      "status": "pass",
+      "evidence": "npm run verify = validate, test:distribution, test:skills; exit 0 in a clean clone"
     },
     {
       "id": "validation.single-test",
@@ -93,8 +93,8 @@
     {
       "id": "validation.pre-commit",
       "scope": "repo",
-      "status": "gap",
-      "evidence": "No hook: husky, lefthook, .githooks and core.hooksPath all absent"
+      "status": "pass",
+      "evidence": ".githooks/pre-commit runs validate and check:private; .agents/setup sets core.hooksPath; blocked a planted bad skill"
     },
     {
       "id": "validation.actionable-errors",
@@ -105,8 +105,8 @@
     {
       "id": "validation.ci-parity",
       "scope": "repo",
-      "status": "gap",
-      "evidence": ".github/workflows/validate.yml runs the checks as separate steps; no shared command"
+      "status": "pass",
+      "evidence": "The validate job runs npm run verify, the same command agents run"
     },
     {
       "id": "verification.agent-runnable",
@@ -141,8 +141,8 @@
     {
       "id": "planning.ticket-template",
       "scope": "repo",
-      "status": "gap",
-      "evidence": "tracker.template unset; no issue templates; docs/plans/ files follow no shared shape"
+      "status": "pass",
+      "evidence": "docs/plans/TEMPLATE.md asks for problem, acceptance criteria and how to verify; pointing tracker.template at it waits on P7"
     },
     {
       "id": "planning.decisions",
@@ -172,13 +172,13 @@
       "id": "environment.setup-command",
       "scope": "repo",
       "status": "pass",
-      "evidence": "bash .agents/setup succeeded from a clean clone in 5.4 s"
+      "evidence": "bash .agents/setup succeeded from a clean clone and also installs the Git hook; documented in AGENTS.md"
     },
     {
       "id": "environment.pinned",
       "scope": "repo",
-      "status": "gap",
-      "evidence": "package-lock.json committed; no .nvmrc or engines (setup checks Node 22+ at runtime; CI uses Node 22)"
+      "status": "pass",
+      "evidence": ".nvmrc pins 22 and package.json engines.node is >=22"
     },
     {
       "id": "environment.agent-runtime",
@@ -195,14 +195,14 @@
     {
       "id": "evidence.pr-template",
       "scope": "repo",
-      "status": "gap",
-      "evidence": "No pull request template"
+      "status": "pass",
+      "evidence": ".github/pull_request_template.md asks what changed, how it was verified, and what is not verified"
     },
     {
       "id": "evidence.reviewable",
       "scope": "repo",
       "status": "gap",
-      "evidence": "CI uploads no artifacts (no upload-artifact in validate.yml)"
+      "evidence": "Unchanged; P10 deferred to optimize-ci"
     }
   ],
   "plan": [
@@ -217,7 +217,8 @@
       "mechanism": "script",
       "reversible": true,
       "shared": false,
-      "state": "approved",
+      "state": "done",
+      "proof": "Fresh clone: npm run verify exit 0 in 213 s (21 suites); with a planted skill named Wrong-Name it exits 1 with 'name \"Wrong-Name\" does not match its directory \"zz-plant\"'; plant removed, exit 0. CI validate job runs npm run verify; workflow YAML parses",
       "approval": "Upfront: owner asked to 'Run Implement mode on this repo in a new branch'"
     },
     {
@@ -231,7 +232,8 @@
       "mechanism": "hook",
       "reversible": true,
       "shared": false,
-      "state": "approved",
+      "state": "done",
+      "proof": "Fresh clone: bash .agents/setup exit 0 and core.hooksPath=.githooks; clean commit exit 0; commit with the planted Wrong-Name skill exit 1 and HEAD unchanged; plant removed, commit exit 0. .nvmrc 22 and engines.node >=22; npm install --package-lock-only exit 0",
       "approval": "Upfront: owner asked to 'Run Implement mode on this repo in a new branch'"
     },
     {
@@ -247,7 +249,8 @@
       "mechanism": "docs",
       "reversible": true,
       "shared": false,
-      "state": "approved",
+      "state": "done",
+      "proof": "AGENTS.md is 36 lines; every command in it ran in a fresh clone (setup, verify, validate, single-suite unittest exit 0); check:builder, check:upstream-pins and check:installed confirmed to call npx or npm pack",
       "approval": "Upfront: owner asked to 'Run Implement mode on this repo in a new branch'"
     },
     {
@@ -260,7 +263,8 @@
       "mechanism": "template",
       "reversible": true,
       "shared": false,
-      "state": "approved",
+      "state": "done",
+      "proof": ".github/pull_request_template.md added with What changed, How it was verified and Not verified sections",
       "approval": "Upfront: owner asked to 'Run Implement mode on this repo in a new branch'"
     },
     {
@@ -273,7 +277,8 @@
       "mechanism": "template",
       "reversible": true,
       "shared": false,
-      "state": "approved",
+      "state": "done",
+      "proof": "docs/plans/TEMPLATE.md added with Problem, Acceptance criteria, How to verify and Decisions",
       "approval": "Upfront: owner asked to 'Run Implement mode on this repo in a new branch'"
     },
     {
@@ -286,7 +291,8 @@
       "mechanism": "setting",
       "reversible": true,
       "shared": false,
-      "state": "approved",
+      "state": "done",
+      "proof": "git check-ignore: .env and .env.local ignored, .env.example not ignored. Verify caught the distribution test's plain git add of a .env; it now force-adds, passes (22/22), and still fails (exit 1) when the builder's private-path assertion is disabled",
       "approval": "Upfront: owner asked to 'Run Implement mode on this repo in a new branch'"
     },
     {
