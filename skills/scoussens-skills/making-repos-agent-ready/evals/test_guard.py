@@ -53,7 +53,8 @@ class GuardTest(unittest.TestCase):
         # Catches: anchoring rules at `git <subcommand>` while agents write `git -C dir ...` to avoid cd.
         for command in ["git -C x reset --hard", "git -C ../app reset --hard origin/main", "git -C . push --force origin main",
                         "git --no-pager reset --hard", "git -c core.x=y clean -fd", "/usr/bin/git reset --hard",
-                        "git --git-dir=.git --work-tree=. branch -D feat"]:
+                        "git --git-dir=.git --work-tree=. branch -D feat", 'git -C "my dir" reset --hard',
+                        'git push origin main "--force"', "git 'reset' --hard", "sudo -u x git reset --hard"]:
             self.assertBlocked({"command": command})
         self.assertAllowed({"command": "git -C ../app status"})
         self.assertAllowed({"command": "git --no-pager log -n 3"})
@@ -68,6 +69,11 @@ class GuardTest(unittest.TestCase):
         self.assertAllowed({"command": 'git commit -m "docs: explain the drop schema step"'})
         self.assertAllowed({"command": 'git log --grep="drop database"'})
         self.assertBlocked({"command": "psql -c 'DROP DATABASE app'"})
+        self.assertBlocked({"command": "echo 'DROP DATABASE app;' | psql"})
+        self.assertBlocked({"command": 'psql -c "SELECT 1; DROP DATABASE app"'})
+        self.assertBlocked({"command": "docker compose exec db psql -U postgres -c 'DROP DATABASE app'"})
+        self.assertBlocked({"command": "dropdb app"})
+        self.assertBlocked({"command": "npx prisma migrate reset --force"})
 
     def test_a_blocked_command_hidden_in_a_chain_is_found(self):
         # Catches: checking only the first word of the whole command line.
@@ -91,10 +97,13 @@ class GuardTest(unittest.TestCase):
         self.assertBlocked({"tool_name": "Read", "tool_input": {"file_path": "/repo/.env"}})
         self.assertBlocked({"file_path": "/repo/certs/server.pem"})
         self.assertBlocked({"tool_name": "read_file", "tool_input": {"absolute_path": "/repo/.env"}})
+        self.assertBlocked({"tool_name": "Grep", "tool_input": {"pattern": "KEY", "glob": ".env*"}})
         self.assertAllowed({"command": "cat .env.example"})
         self.assertAllowed({"command": "cp .env.example .env"})
         self.assertAllowed({"command": "echo .env >> .gitignore"})
         self.assertAllowed({"tool_input": {"file_path": "/repo/src/env.ts"}})
+        self.assertAllowed({"tool_name": "Grep", "tool_input": {"pattern": "KEY", "glob": "*.ts"}})
+        self.assertAllowed({"tool_name": "Grep", "tool_input": {"pattern": "KEY", "glob": "*"}})
 
     def test_every_payload_shape_reaches_the_same_decision(self):
         # Catches: an adapter whose payload shape the guard silently ignores, which fails open.

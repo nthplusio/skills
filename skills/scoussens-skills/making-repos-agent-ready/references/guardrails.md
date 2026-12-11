@@ -68,7 +68,7 @@ export default function (amp: PluginAPI) {
 }
 ```
 
-An adapter that cannot find the guard or Python fails open in most products, so the hook layers above still matter. Leave user-level and workspace-level agent settings alone unless the owner approves the change at the shared-change gate.
+When `python3` is missing, the shell exits 127 and most products let the tool run, so the hook layers above still matter. When the guard file is missing, Python exits 2: Claude Code, Codex, Gemini CLI and Cursor then block every tool call, and Copilot lets them all run. Keep the guard at the path its adapters name, and check it in the verify command. Leave user-level and workspace-level agent settings alone unless the owner approves the change at the shared-change gate.
 
 ## Destructive commands to block
 

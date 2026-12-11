@@ -7,7 +7,7 @@ stdin, or `--json PAYLOAD`, and understands the payload shapes of Claude Code,
 Codex, Gemini CLI and Copilot (`tool_input`), Cursor (`command`, `file_path`)
 and Copilot camelCase (`toolArgs`). Plain text on stdin is treated as a command.
 
-Allowed: exit 0 with no output. Blocked: exit 2 with the reason and the fix on
+Allowed: exit 0 with no output (`--cursor` prints an allow decision). Blocked: exit 2 with the reason and the fix on
 stderr, which Claude Code, Codex, Gemini CLI and Cursor treat as a deny.
 `--cursor` and `--copilot` instead print the JSON decision those products read
 on stdout and exit 0, because Copilot treats exit 2 as a warning and runs the
@@ -17,6 +17,7 @@ Edit BLOCKED_COMMANDS, SECRET_FILE and PROTECTED_BRANCHES to change the policy;
 the adapters never hold rules of their own.
 """
 
+import fnmatch
 import json
 import os
 import re
@@ -37,39 +38,59 @@ BLOCKED_COMMANDS = [
     (r"^git restore\b(?!(?=.*\s(--staged|-S)\b)(?!.*\s(--worktree|-W)\b)).*\s(--\s+)?\.$",
      "discards every local change; restore named files instead"),
     (r"^git branch\b.*\s-[a-zA-Z]*D\b", "git branch -D deletes unmerged work; use git branch -d"),
-    (r"(?i)^(psql|mysql|mariadb|sqlite3|mongosh|cockroach|clickhouse-client|duckdb)\b.*\bdrop\s+(database|schema)\b",
-     "dropping a database or schema needs the owner; ask first"),
+    (r"^dropdb\b", "dropping a database needs the owner; ask first"),
+    (r"\bprisma migrate reset\b", "prisma migrate reset drops the database; ask the owner first"),
 ]
+# Checked against the whole command line, because SQL often arrives through a pipe or inside quotes.
+DB_CLIENT = re.compile(r"\b(psql|mysql|mariadb|sqlite3|mongosh|cockroach|clickhouse-client|duckdb)\b")
+DB_DROP = re.compile(r"(?i)\bdrop\s+(database|schema)\b")
 SHELLS = {"sh", "bash", "zsh", "dash", "ksh"}
 GIT_OPTION_WITH_VALUE = re.compile(r"^git (-C|-c|--git-dir|--work-tree|--namespace|--exec-path) +\S+ +")
 GIT_FLAG = re.compile(r"^git (--[a-z-]+(=\S+)?|-[pP]) +")
 
 SECRET_FILE = re.compile(r"(^|/)(\.env(\.[^/]*)?|[^/]*\.pem|id_(rsa|ed25519|ecdsa)|\.netrc)$")
+SECRET_SAMPLES = (".env", ".env.local", "server.pem", "id_rsa", "id_ed25519", ".netrc")
 SECRET_TEMPLATE = re.compile(r"\.(example|sample|template|dist)$")
 # Commands that print a file's contents into the agent's context. Copying a template
 # to .env, or sourcing .env to run the app, stays allowed.
 READERS = {"cat", "less", "more", "head", "tail", "grep", "rg", "ag", "base64", "xxd", "od", "strings",
            "bat", "nl", "sed", "awk", "jq"}
 SCRATCH_ROOTS = ("/tmp", os.environ.get("TMPDIR", "/tmp"))
-PATH_KEYS = ("file_path", "path", "filePath", "notebook_path", "target_file", "absolute_path")
+PATH_KEYS = ("file_path", "path", "filePath", "notebook_path", "target_file", "absolute_path", "glob")
 
 
 def is_secret(path):
-    return bool(SECRET_FILE.search(path)) and not SECRET_TEMPLATE.search(path)
+    if SECRET_FILE.search(path):
+        return not SECRET_TEMPLATE.search(path)
+    # A glob such as `.env*` or `*.pem` that would match a secret file; a bare `*` would not.
+    pattern = path.rsplit("/", 1)[-1]
+    return bool(re.search(r"[*?[]", pattern)) and pattern.strip("*.") != "" \
+        and any(fnmatch.fnmatchcase(name, pattern) for name in SECRET_SAMPLES)
 
 
 def segments(command):
     """Split a shell command into simple commands at pipes, separators and subshells."""
     for part in re.split(r"\|\||&&|[|;&\n()]|`|\$\(", command):
-        part = re.sub(r"^\s*((sudo|env|command|exec|nohup|time)\s+|\w+=\S*\s+)*", "", part).strip()
-        part = re.sub(r"\s+", " ", re.sub(r"^\S*/git\b", "git", part))
-        while True:  # `git -C dir reset --hard` is still `git reset --hard`
-            shorter = GIT_FLAG.sub("git ", GIT_OPTION_WITH_VALUE.sub("git ", part))
-            if shorter == part:
-                break
-            part = shorter
-        if part:
-            yield part
+        normalized = normalize(part)
+        if normalized:
+            yield normalized
+            try:  # `git 'reset' --hard` and `git -C "my dir" reset --hard` once quotes are removed
+                unquoted = normalize(" ".join(w if " " not in w else "_" for w in shlex.split(part)))
+            except ValueError:
+                unquoted = normalized
+            if unquoted and unquoted != normalized:
+                yield unquoted
+
+
+def normalize(part):
+    part = re.sub(r"^\s*((sudo( -\S+( [a-z_][\w-]*(?= ))?)*|env|command|exec|nohup|time)\s+|\w+=\S*\s+)*", "",
+                  part).strip()
+    part = re.sub(r"\s+", " ", re.sub(r"^\S*/git\b", "git", part))
+    while True:  # `git -C dir reset --hard` is still `git reset --hard`
+        shorter = GIT_FLAG.sub("git ", GIT_OPTION_WITH_VALUE.sub("git ", part))
+        if shorter == part:
+            return part
+        part = shorter
 
 
 def check_rm(segment, cwd):
@@ -86,6 +107,8 @@ def check_rm(segment, cwd):
 
 
 def check_command(command, cwd):
+    if DB_CLIENT.search(command) and DB_DROP.search(command):
+        return "dropping a database or schema needs the owner; ask first"
     for segment in segments(command):
         for pattern, reason in BLOCKED_COMMANDS:
             if re.search(pattern, segment):
