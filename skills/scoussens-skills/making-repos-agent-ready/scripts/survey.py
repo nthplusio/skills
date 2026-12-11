@@ -65,6 +65,15 @@ TEST_FILE_RE = re.compile(r"(^|/)(test_[^/]+\.py|[^/]+_test\.(py|go)|[^/]+\.(tes
 PR_TEMPLATES = [".github/pull_request_template.md", ".github/PULL_REQUEST_TEMPLATE.md", ".github/PULL_REQUEST_TEMPLATE/*",
                 "docs/pull_request_template.md", "PULL_REQUEST_TEMPLATE.md", ".gitlab/merge_request_templates/*"]
 ISSUE_TEMPLATES = [".github/ISSUE_TEMPLATE/*", ".github/ISSUE_TEMPLATE.md", ".gitlab/issue_templates/*"]
+# Authors and trailers agents leave on commits, which show agents that keep no config in the repository.
+COMMIT_MARKERS = {
+    "amp": re.compile(r"^Amp-Thread-ID:|^Co-authored-by: Amp\b", re.I | re.M),
+    "claude-code": re.compile(r"^Co-authored-by: Claude\b|Generated with \[Claude Code\]", re.I | re.M),
+    "cursor": re.compile(r"^Co-authored-by: Cursor\b|cursoragent@cursor\.com", re.I | re.M),
+    "codex": re.compile(r"^Co-authored-by: .*\bcodex\b|chatgpt-codex-connector", re.I | re.M),
+    "copilot": re.compile(r"^Co-authored-by: Copilot\b|copilot-swe-agent", re.I | re.M),
+    "gemini": re.compile(r"^Co-authored-by: Gemini\b|gemini-code-assist", re.I | re.M),
+}
 DELEGATING_RE = re.compile(r"\b(turbo|nx|lerna)\b|\s-r\b|--recursive|--workspaces|\s-ws\b|--filter")
 
 
@@ -167,7 +176,19 @@ def instruction_files(root, files):
     return result
 
 
-def detect_agents(root, files):
+def commit_agents(root, limit=500):
+    """Count recent commits whose author or trailers name each agent."""
+    log = git(root, "log", f"-n{limit}", "--format=%an <%ae>%n%B%x00") or ""
+    counts = {}
+    for message in log.split("\0"):
+        for agent, pattern in COMMIT_MARKERS.items():
+            if pattern.search(message):
+                counts[agent] = counts.get(agent, 0) + 1
+    return counts
+
+
+def detect_agents(root, files, is_git_root=False):
+    """Agents the repository uses: from their config files and from recent commit trailers."""
     present = lambda *patterns: bool(match(files, patterns))
     agents = {}
     if present("CLAUDE.md", "*/CLAUDE.md", ".claude/*", ".claude/*/*", ".mcp.json"):
@@ -180,15 +201,19 @@ def detect_agents(root, files):
             "hook_events": sorted(as_dict(settings.get("hooks")).keys()),
         }
     if present(".agents/setup", ".amp/*", ".amp/*/*", ".agents/skills/*/SKILL.md"):
-        agents["amp"] = {"orb_setup": ".agents/setup" if ".agents/setup" in files else None}
+        agents["amp"] = {"orb_setup": ".agents/setup" if ".agents/setup" in files else None,
+                         "hooks": match(files, [".amp/plugins/*"])}
     if present(".cursorrules", ".cursor/*", ".cursor/*/*"):
-        agents["cursor"] = {}
+        agents["cursor"] = {"hooks": match(files, [".cursor/hooks.json"])}
     if present(".codex/*", "AGENTS.override.md"):
-        agents["codex"] = {}
-    if present(".github/copilot-instructions.md", ".github/workflows/copilot-setup-steps.yml", ".github/instructions/*"):
-        agents["copilot"] = {}
+        agents["codex"] = {"hooks": match(files, [".codex/hooks.json"])}
+    if present(".github/copilot-instructions.md", ".github/workflows/copilot-setup-steps.yml", ".github/instructions/*",
+               ".github/hooks/*.json"):
+        agents["copilot"] = {"hooks": match(files, [".github/hooks/*.json"])}
     if present("GEMINI.md", ".gemini/*"):
         agents["gemini"] = {}
+    for agent, count in (commit_agents(root) if is_git_root else {}).items():
+        agents.setdefault(agent, {})["commits"] = count
     if present("AGENTS.md") and not agents:
         agents["agents-md-only"] = {}
     return agents
@@ -330,7 +355,7 @@ def survey(root):
         },
         "file_count": len(files),
         "instructions": instruction_files(root, files),
-        "agents": detect_agents(root, files),
+        "agents": detect_agents(root, files, is_git_root),
         "project_skills": project_skills(files),
         "package_managers": managers,
         "commands": [{k: v for k, v in c.items() if k != "body"} for c in commands],
