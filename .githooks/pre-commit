@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+# Fast checks before every commit: the pack validator (builder rules, links,
+# evals, catalog sync) and the private-terms scan. The full suite, including
+# every skill's tests, runs with `npm run verify` and in CI.
+set -euo pipefail
+npm run -s validate
+npm run -s check:private

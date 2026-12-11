@@ -41,7 +41,8 @@
     "tracker": {
       "policy": [
         "docs/agents/issue-tracker.md"
-      ]
+      ],
+      "template": "docs/plans/TEMPLATE.md"
     }
   }
 }

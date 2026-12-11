@@ -5,8 +5,12 @@
   "description": "A skills.sh pack — reusable skills for AI coding agents.",
   "license": "MIT",
   "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
   "scripts": {
     "validate": "node scripts/validate-skills.mjs && node scripts/build-distribution.mjs check",
+    "verify": "npm run validate && npm run test:distribution && npm run test:skills",
     "distribution:sync": "node scripts/build-distribution.mjs sync",
     "build:distribution": "node scripts/build-distribution.mjs",
     "test:distribution": "node --test scripts/tests/*.test.mjs",

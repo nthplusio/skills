@@ -1,0 +1,353 @@
+{
+  "schema_version": 1,
+  "revision": "d3e1f987f98258b3a70eec909c77d07bdb10ecd2",
+  "assessed_at": "2026-12-11",
+  "scopes": [
+    "repo"
+  ],
+  "items": [
+    {
+      "id": "instructions.canonical",
+      "scope": "repo",
+      "status": "pass",
+      "evidence": "Root AGENTS.md is the only instruction file; Claude Code is not detected, so no CLAUDE.md"
+    },
+    {
+      "id": "instructions.lean",
+      "scope": "repo",
+      "status": "pass",
+      "evidence": "AGENTS.md is under 40 lines: commands, traps and pointers"
+    },
+    {
+      "id": "instructions.commands",
+      "scope": "repo",
+      "status": "pass",
+      "evidence": "AGENTS.md names npm run verify and the single-suite unittest command first; both ran (exit 0)"
+    },
+    {
+      "id": "instructions.map",
+      "scope": "repo",
+      "status": "pass",
+      "evidence": "AGENTS.md points to README sections, docs/writing-good-descriptions.md, docs/review/, docs/agents/issue-tracker.md and distribution/"
+    },
+    {
+      "id": "instructions.fresh",
+      "scope": "repo",
+      "status": "pass",
+      "evidence": "Every command in AGENTS.md ran in a clean clone (exit 0)"
+    },
+    {
+      "id": "guardrails.secrets",
+      "scope": "repo",
+      "status": "gap",
+      "evidence": ".gitignore now ignores .env and .env.*; Amp deny rules wait on P8 (workspace settings)"
+    },
+    {
+      "id": "guardrails.destructive",
+      "scope": "repo",
+      "status": "gap",
+      "evidence": "Unchanged locally; Amp permission rules wait on P8"
+    },
+    {
+      "id": "guardrails.allowlist",
+      "scope": "repo",
+      "status": "gap",
+      "evidence": "Waits on P8"
+    },
+    {
+      "id": "guardrails.invariants",
+      "scope": "repo",
+      "status": "pass",
+      "evidence": "scripts/validate-skills.mjs enforces builder rules with fix-naming errors; a planted bad SKILL.md failed with 'name \"Wrong-Name\" does not match its directory'"
+    },
+    {
+      "id": "guardrails.branch",
+      "scope": "repo",
+      "status": "gap",
+      "evidence": "Unchanged; P9 waits for the owner"
+    },
+    {
+      "id": "guardrails.proven",
+      "scope": "repo",
+      "status": "unknown",
+      "evidence": "Validator and pre-commit hook proven pass/fail/pass; Amp permission rules (P8) not yet exercised"
+    },
+    {
+      "id": "validation.verify-command",
+      "scope": "repo",
+      "status": "pass",
+      "evidence": "npm run verify = validate, test:distribution, test:skills; exit 0 in a clean clone"
+    },
+    {
+      "id": "validation.single-test",
+      "scope": "repo",
+      "status": "pass",
+      "evidence": "python3 -B -m unittest discover -s skills/scoussens-skills/<skill>/evals runs one suite (configuring-skills: exit 0, 1.6 s); README.md:194 names test:skills"
+    },
+    {
+      "id": "validation.fast",
+      "scope": "repo",
+      "status": "pass",
+      "evidence": "Clean clone: validate 0.4 s, test:distribution 6.1 s, test:skills 213 s; total under 4 minutes"
+    },
+    {
+      "id": "validation.pre-commit",
+      "scope": "repo",
+      "status": "pass",
+      "evidence": ".githooks/pre-commit runs validate and check:private; .agents/setup sets core.hooksPath; blocked a planted bad skill"
+    },
+    {
+      "id": "validation.actionable-errors",
+      "scope": "repo",
+      "status": "pass",
+      "evidence": "Planted bad skill produced two one-line errors naming the file and the fix"
+    },
+    {
+      "id": "validation.ci-parity",
+      "scope": "repo",
+      "status": "pass",
+      "evidence": "The validate job runs npm run verify, the same command agents run"
+    },
+    {
+      "id": "verification.agent-runnable",
+      "scope": "repo",
+      "status": "pass",
+      "evidence": "Each skill's evals/test_*.py and scripts/tests run locally with pass/fail exit codes; 21 suites passed"
+    },
+    {
+      "id": "verification.drive-surface",
+      "scope": "repo",
+      "status": "n/a",
+      "evidence": "A skills pack with no UI, CLI or API to drive; plugin tests run under test:plugins"
+    },
+    {
+      "id": "verification.observable",
+      "scope": "repo",
+      "status": "n/a",
+      "evidence": "No running service"
+    },
+    {
+      "id": "verification.isolated",
+      "scope": "repo",
+      "status": "pass",
+      "evidence": "Tests use temporary fixtures and homes; check:installed uses isolated homes (README.md:110)"
+    },
+    {
+      "id": "planning.tracker-config",
+      "scope": "repo",
+      "status": "pass",
+      "evidence": ".nthplusio-skills/config.json tracker.policy points to docs/agents/issue-tracker.md, which names local Markdown requirements in docs/plans/ and optional Linear links"
+    },
+    {
+      "id": "planning.ticket-template",
+      "scope": "repo",
+      "status": "pass",
+      "evidence": "docs/plans/TEMPLATE.md asks for problem, acceptance criteria and how to verify; pointing tracker.template at it waits on P7"
+    },
+    {
+      "id": "planning.decisions",
+      "scope": "repo",
+      "status": "pass",
+      "evidence": "docs/plans/ and docs/research/ record decisions; README records retired skills and why"
+    },
+    {
+      "id": "flow.worktree",
+      "scope": "repo",
+      "status": "pass",
+      "evidence": "Fresh clone: bash .agents/setup exit 0 (5.4 s), then every check exit 0"
+    },
+    {
+      "id": "flow.parallel-safe",
+      "scope": "repo",
+      "status": "pass",
+      "evidence": "Two clones ran test:distribution and a skill suite at the same time; all four exit 0"
+    },
+    {
+      "id": "flow.small-commits",
+      "scope": "repo",
+      "status": "pass",
+      "evidence": "git log: conventional, single-purpose commits with Amp-Thread-ID trailers"
+    },
+    {
+      "id": "environment.setup-command",
+      "scope": "repo",
+      "status": "pass",
+      "evidence": "bash .agents/setup succeeded from a clean clone and also installs the Git hook; documented in AGENTS.md"
+    },
+    {
+      "id": "environment.pinned",
+      "scope": "repo",
+      "status": "pass",
+      "evidence": ".nvmrc pins 22 and package.json engines.node is >=22"
+    },
+    {
+      "id": "environment.agent-runtime",
+      "scope": "repo",
+      "status": "pass",
+      "evidence": ".agents/setup and .agents/resume prepare an Amp orb"
+    },
+    {
+      "id": "environment.env-template",
+      "scope": "repo",
+      "status": "pass",
+      "evidence": "No required environment variables; PRIVATE_TERMS is optional and documented in README.md:331"
+    },
+    {
+      "id": "evidence.pr-template",
+      "scope": "repo",
+      "status": "pass",
+      "evidence": ".github/pull_request_template.md asks what changed, how it was verified, and what is not verified"
+    },
+    {
+      "id": "evidence.reviewable",
+      "scope": "repo",
+      "status": "gap",
+      "evidence": "Unchanged; P10 deferred to optimize-ci"
+    }
+  ],
+  "plan": [
+    {
+      "id": "P1",
+      "scope": "repo",
+      "items": [
+        "validation.verify-command",
+        "validation.ci-parity"
+      ],
+      "fix": "Add npm run verify (validate, test:distribution, test:skills) and have CI's validate job run it",
+      "mechanism": "script",
+      "reversible": true,
+      "shared": false,
+      "state": "done",
+      "proof": "Fresh clone: npm run verify exit 0 in 213 s (21 suites); with a planted skill named Wrong-Name it exits 1 with 'name \"Wrong-Name\" does not match its directory \"zz-plant\"'; plant removed, exit 0. CI validate job runs npm run verify; workflow YAML parses",
+      "approval": "Upfront: owner asked to 'Run Implement mode on this repo in a new branch'"
+    },
+    {
+      "id": "P2",
+      "scope": "repo",
+      "items": [
+        "validation.pre-commit",
+        "environment.pinned"
+      ],
+      "fix": "Add .githooks/pre-commit (validate, check:private), install it from .agents/setup, pin Node 22 in .nvmrc and engines",
+      "mechanism": "hook",
+      "reversible": true,
+      "shared": false,
+      "state": "done",
+      "proof": "Fresh clone: bash .agents/setup exit 0 and core.hooksPath=.githooks; clean commit exit 0; commit with the planted Wrong-Name skill exit 1 and HEAD unchanged; plant removed, commit exit 0. .nvmrc 22 and engines.node >=22; npm install --package-lock-only exit 0",
+      "approval": "Upfront: owner asked to 'Run Implement mode on this repo in a new branch'"
+    },
+    {
+      "id": "P3",
+      "scope": "repo",
+      "items": [
+        "instructions.canonical",
+        "instructions.lean",
+        "instructions.commands",
+        "instructions.map"
+      ],
+      "fix": "Add a root AGENTS.md with commands, traps and pointers into README and docs",
+      "mechanism": "docs",
+      "reversible": true,
+      "shared": false,
+      "state": "done",
+      "proof": "AGENTS.md is 36 lines; every command in it ran in a fresh clone (setup, verify, validate, single-suite unittest exit 0); check:builder, check:upstream-pins and check:installed confirmed to call npx or npm pack",
+      "approval": "Upfront: owner asked to 'Run Implement mode on this repo in a new branch'"
+    },
+    {
+      "id": "P4",
+      "scope": "repo",
+      "items": [
+        "evidence.pr-template"
+      ],
+      "fix": "Add .github/pull_request_template.md",
+      "mechanism": "template",
+      "reversible": true,
+      "shared": false,
+      "state": "done",
+      "proof": ".github/pull_request_template.md added with What changed, How it was verified and Not verified sections",
+      "approval": "Upfront: owner asked to 'Run Implement mode on this repo in a new branch'"
+    },
+    {
+      "id": "P5",
+      "scope": "repo",
+      "items": [
+        "planning.ticket-template"
+      ],
+      "fix": "Add docs/plans/TEMPLATE.md with problem, acceptance criteria and how to verify",
+      "mechanism": "template",
+      "reversible": true,
+      "shared": false,
+      "state": "done",
+      "proof": "docs/plans/TEMPLATE.md added with Problem, Acceptance criteria, How to verify and Decisions",
+      "approval": "Upfront: owner asked to 'Run Implement mode on this repo in a new branch'"
+    },
+    {
+      "id": "P6",
+      "scope": "repo",
+      "items": [
+        "guardrails.secrets"
+      ],
+      "fix": "Ignore .env and .env.* in .gitignore",
+      "mechanism": "setting",
+      "reversible": true,
+      "shared": false,
+      "state": "done",
+      "proof": "git check-ignore: .env and .env.local ignored, .env.example not ignored. Verify caught the distribution test's plain git add of a .env; it now force-adds, passes (22/22), and still fails (exit 1) when the builder's private-path assertion is disabled",
+      "approval": "Upfront: owner asked to 'Run Implement mode on this repo in a new branch'"
+    },
+    {
+      "id": "P7",
+      "scope": "repo",
+      "items": [
+        "planning.ticket-template"
+      ],
+      "fix": "Set tracker.template to docs/plans/TEMPLATE.md in .nthplusio-skills/config.json through configuring-skills",
+      "mechanism": "setting",
+      "reversible": true,
+      "shared": true,
+      "state": "done",
+      "approval": "Owner approved in thread on 2026-12-11 ('agreed on the rest')",
+      "proof": "tracker.template = docs/plans/TEMPLATE.md; skills_config.py check exit 0"
+    },
+    {
+      "id": "P8",
+      "scope": "repo",
+      "items": [
+        "guardrails.secrets",
+        "guardrails.destructive",
+        "guardrails.allowlist",
+        "guardrails.proven"
+      ],
+      "fix": "Amp permission rules in workspace settings: deny reading .env and .private-terms, ask before force-push, reset --hard, clean -f, branch -D; allow npm run verify, validate, test:* and unittest",
+      "mechanism": "permission",
+      "reversible": true,
+      "shared": true,
+      "state": "planned"
+    },
+    {
+      "id": "P9",
+      "scope": "repo",
+      "items": [
+        "guardrails.branch"
+      ],
+      "fix": "Ruleset 'main': add plugins, installed-files and browser-contracts as required checks, and decide on a required review or the Cursor approval check as the review gate",
+      "mechanism": "setting",
+      "reversible": true,
+      "shared": true,
+      "state": "planned"
+    },
+    {
+      "id": "P10",
+      "scope": "repo",
+      "items": [
+        "evidence.reviewable"
+      ],
+      "fix": "Upload test reports as CI artifacts",
+      "mechanism": "script",
+      "reversible": true,
+      "shared": false,
+      "state": "deferred",
+      "reason": "CI redesign belongs to optimize-ci; recommendation only"
+    }
+  ]
+}

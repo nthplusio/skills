@@ -188,7 +188,8 @@ test('untracked private files are excluded and tracked credentials are rejected'
   writeFileSync(secret, 'SYNTHETIC_TEST_VALUE=not-a-real-secret\n')
   const result = build(root)
   assert(!Object.keys(inspectZip(join(result.dist, `speak-clearly-${loadCatalog(root).version}.zip`))).some((p) => p.endsWith('.env')))
-  execFileSync('git', ['add', secret], { cwd: root })
+  // .gitignore ignores .env files, so a tracked credential arrives only through a forced add.
+  execFileSync('git', ['add', '-f', secret], { cwd: root })
   assert.throws(() => build(root), /Private resource path/)
 })
 

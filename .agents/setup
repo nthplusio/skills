@@ -13,6 +13,9 @@ node -e '
 '
 npm --version
 
+printf '\nInstall the tracked Git hooks\n'
+git config core.hooksPath .githooks
+
 # Amp provides Node.js and npm. Matching snapshots skip setup; stale snapshots
 # reuse npm's download cache while npm ci restores the exact lockfile versions.
 printf '\nInstall locked dependencies, including development tools\n'

@@ -1,0 +1,36 @@
+# nthplusio/skills
+
+A skills.sh pack and Claude Code plugin marketplace. Each skill under `skills/scoussens-skills/<name>/` installs as one directory.
+
+## Commands
+
+- Setup from a fresh clone: `bash .agents/setup` (installs locked dependencies and the pre-commit hook).
+- Verify before you hand work back: `npm run verify` (validator, distribution contracts, every skill's tests; about 4 minutes).
+- One skill's tests: `python3 -B -m unittest discover -s skills/scoussens-skills/<skill>/evals`.
+- Fast checks only: `npm run validate` (under a second; the pre-commit hook runs it with `npm run check:private`).
+- After adding, renaming or describing a skill: `npm run distribution:sync`, then commit the regenerated `README.md`, `.claude-plugin/*.json` and `agents/openai.yaml` files.
+
+`check:builder`, `check:upstream-pins` and `check:installed` fetch packages or upstream sources; run them when you change packaging or pinned upstreams. `test:plugins` calls the `claude` CLI; when it is a stub, use the fallback in `docs/installation.md`.
+
+## Traps
+
+- A `description` containing `": "` parses as a YAML mapping, and the pack builder silently drops the skill. Introduce trigger phrases with a dash; `npm run validate` catches it.
+- Links in a skill must stay inside its own directory. To share a file, copy it and add a test that the copies match; `configuring-skills` owns `scripts/skills_config.py` and `config/tracker.section.json`, and its tests fail on a stale copy.
+- `scripts/tests/distribution.test.mjs` hard-codes skill counts; raise them when you add a skill.
+- `npm run build:distribution` reads only Git-tracked files: stage new files first.
+- Never commit names of employers, clients, people or private trackers; `npm run check:private` scans for them when `.private-terms` or `PRIVATE_TERMS` is set.
+- Keep `__pycache__/` and other binaries out of skill folders; the builder omits them.
+
+## Where things are
+
+- Skill layout, validation and adding a skill: `README.md` (Layout, Adding a skill, Validation).
+- Writing descriptions that trigger: `docs/writing-good-descriptions.md`.
+- Review references and portability checks: `docs/review/`, configured in `.nthplusio-skills/config.json`.
+- Requirements and plans: `docs/plans/` (start from `docs/plans/TEMPLATE.md`); tracker policy in `docs/agents/issue-tracker.md`.
+- Packaging contract and agent evals: `distribution/README.md`, `distribution/agent-evaluation.md`.
+- Agent readiness record: `.nthplusio-skills/agent-readiness.json`, owned by `making-repos-agent-ready`.
+
+## Working rules
+
+- One logical change per commit, with a conventional subject such as `feat(<skill>): …`.
+- Fill in the pull request template's verification sections with the commands you ran and their output.
