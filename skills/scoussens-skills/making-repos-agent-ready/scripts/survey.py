@@ -178,7 +178,7 @@ def instruction_files(root, files):
     return result
 
 
-def commit_agents(root, limit=500):
+def commit_agents(root, limit=5000):
     """Count recent commits whose author or trailers name each agent."""
     log = git(root, "log", f"-n{limit}", "--format=%an <%ae>%n%B%x00") or ""
     counts = {}
@@ -359,7 +359,9 @@ def workspace_dirs(root, files):
             dirs.add("/".join(parts[:2]))
         elif len(parts) == 3 and parts[0] in PACKAGE_DIRS and parts[2] in MANIFESTS:
             dirs.add("/".join(parts[:2]))
-    return sorted(dirs)
+    # A package inside another, such as a uv member at apps/airflow/dags, belongs to the outer one's scope;
+    # its manifest is listed there.
+    return sorted(d for d in dirs if not any(d.startswith(o + "/") for o in dirs))
 
 
 def apps(root, files, manager, root_commands):
@@ -388,7 +390,9 @@ def apps(root, files, manager, root_commands):
             first = (s["body"].split() or [""])[0]
             if root_body is None or (not DELEGATING_RE.search(root_body) and first not in root_body):
                 own.append(s["name"])
-        result.append({"path": rel, "kind": "app" if runnable else "library", "manifests": manifests,
+        # A folder under apps/ with no manifest and no image, such as database init scripts, has nothing to run.
+        kind = "other" if not manifests and not match(files, [f"{rel}/Dockerfile*"]) else "app" if runnable else "library"
+        result.append({"path": rel, "kind": kind, "manifests": manifests,
                        "lockfiles": lockfiles, "scripts": sorted(names), "own_tooling": sorted(set(own))})
     return result
 

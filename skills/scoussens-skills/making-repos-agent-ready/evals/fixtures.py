@@ -77,7 +77,9 @@ FIXTURES = {
     "polyglot": {
         "files": {
             "pyproject.toml": "[project]\nname = 'root'\n\n[tool.uv.workspace]\nexclude = [\"apps/old\"]\n"
-                              "members = [\"apps/api\", \"apps/devtools\", \"tools/codegen\"]\n",
+                              "members = [\"apps/api\", \"apps/devtools\", \"apps/airflow/dags\", \"tools/codegen\"]\n",
+            "apps/postgres/init.sql": "CREATE TABLE t (id int);\n",
+            "apps/postgres/README.md": "# postgres\n",
             "tools/codegen/pyproject.toml": "[project]\nname = 'codegen'\n",
             "uv.lock": "version = 1\n",
             "apps/api/pyproject.toml": "[project]\nname = 'api'\n",
