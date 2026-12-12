@@ -8,7 +8,14 @@ export default function (amp: PluginAPI) {
 		const shell = amp.helpers.shellCommandFromToolCall(event)
 		const input = event.input as Record<string, unknown>
 		const cwd = shell?.dir ?? (typeof input.workdir === 'string' ? input.workdir : root)
-		const payload = JSON.stringify({ command: shell?.command, cwd, tool_input: input })
+		// Send only what the guard reads: file contents in edit calls can exceed the argv size limit,
+		// and a failed spawn would let the call through.
+		const paths = Object.fromEntries(
+			['file_path', 'path', 'filePath', 'notebook_path', 'target_file', 'absolute_path', 'glob']
+				.filter((key) => typeof input[key] === 'string')
+				.map((key) => [key, input[key]]),
+		)
+		const payload = JSON.stringify({ command: shell?.command, cwd, tool_input: paths })
 		const result = await ctx.$`python3 ${root}/scripts/agent-guard.py --json ${payload}`
 		return result.exitCode === 2
 			? { action: 'reject-and-continue', message: result.stderr.trim() }
