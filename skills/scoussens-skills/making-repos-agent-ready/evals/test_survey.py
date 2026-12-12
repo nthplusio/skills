@@ -69,8 +69,18 @@ class SurveyTest(unittest.TestCase):
         # recipes whose parameters have defaults, and missing CI that runs hook jobs by name.
         result = run_survey(self.build("polyglot"))
         apps = {a["path"]: a for a in result["apps"]}
-        self.assertEqual(sorted(apps), ["apps/airflow", "apps/api", "apps/devtools", "apps/web", "tools/codegen"])
+        # apps/airflow/dags is a uv member one level inside apps/airflow, so it is part of that scope; the deeper
+        # plugins/sensors member keeps its own entry, because apps/airflow's manifests do not reach it.
+        self.assertEqual(sorted(apps), ["apps/airflow", "apps/airflow/plugins/sensors", "apps/api", "apps/devtools",
+                                        "apps/postgres", "apps/web", "services/billing", "services/gateway",
+                                        "tools/codegen"])
         self.assertEqual(apps["tools/codegen"]["kind"], "library")
+        # Catches: calling a service "other" because its manifest is not a Node or Python file, or sits deep.
+        self.assertEqual(apps["apps/postgres"]["kind"], "other")
+        self.assertEqual(apps["services/billing"]["kind"], "app")
+        self.assertEqual(apps["services/billing"]["manifests"], ["pom.xml"])
+        self.assertEqual(apps["services/gateway"]["kind"], "app")
+        self.assertEqual(apps["apps/airflow"]["kind"], "app")
         self.assertEqual(apps["apps/web"]["lockfiles"], ["pnpm-lock.yaml"])
         self.assertEqual(apps["apps/airflow"]["manifests"], ["dags/pyproject.toml"])
         self.assertEqual(apps["apps/api"]["manifests"], ["pyproject.toml"])
@@ -95,7 +105,14 @@ class SurveyTest(unittest.TestCase):
         commit("fix: c", "--author", "Cursor Agent <cursoragent@cursor.com>")
         commit("fix: d\n\nCo-Authored-By: Claude <noreply@anthropic.com>")
         commit("docs: mention codex in passing\n\nCo-authored-by: Claude Monet <claude.monet@example.com>")
+        commit("feat: e\n\nCo-authored-by: Copilot <223556219+Copilot@users.noreply.github.com>")
+        # Catches: a window so short that an agent whose last commit is a few weeks old drops out. A busy
+        # monorepo had 164 Copilot trailers, all older than its last 500 commits.
+        later = "".join(f"commit refs/heads/main\ncommitter dev <dev@example.com> 1700000000 +0000\ndata 10\nchore {n:04d}\n"
+                        + ("from refs/heads/main^0\n" if n == 0 else "") for n in range(600))
+        subprocess.run(["git", "-C", root, "fast-import", "--quiet"], input=later, text=True, check=True)
         agents = run_survey(root)["agents"]
+        self.assertEqual(agents["copilot"], {"commits": 1})
         self.assertEqual(agents["amp"], {"commits": 2})
         self.assertEqual(agents["cursor"], {"commits": 1})
         self.assertEqual(agents["claude-code"]["commits"], 1)

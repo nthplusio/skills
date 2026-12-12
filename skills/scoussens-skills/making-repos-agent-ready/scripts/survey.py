@@ -178,7 +178,7 @@ def instruction_files(root, files):
     return result
 
 
-def commit_agents(root, limit=500):
+def commit_agents(root, limit=5000):
     """Count recent commits whose author or trailers name each agent."""
     log = git(root, "log", f"-n{limit}", "--format=%an <%ae>%n%B%x00") or ""
     counts = {}
@@ -339,7 +339,10 @@ def workspace_globs(root):
     return [g for g in globs if not g.startswith("!")]
 
 
-MANIFESTS = ("package.json", "pyproject.toml", "requirements.txt", "go.mod", "Cargo.toml", "Gemfile", "Dockerfile")
+MANIFESTS = ("package.json", "pyproject.toml", "requirements.txt", "go.mod", "Cargo.toml", "Gemfile", "Dockerfile",
+             "pom.xml", "build.gradle", "build.gradle.kts", "composer.json", "mix.exs")
+# A folder holding only these has nothing to build or run, such as database init scripts or a compose file.
+DATA_EXTENSIONS = (".sql", ".md", ".txt", ".conf", ".cfg", ".ini", ".yml", ".yaml", ".json", ".toml", ".csv", ".sh")
 # Top-level directories that hold deployable units by convention, even without a workspace file.
 APP_DIRS = ("apps", "services")
 PACKAGE_DIRS = ("packages", "libs")
@@ -359,7 +362,9 @@ def workspace_dirs(root, files):
             dirs.add("/".join(parts[:2]))
         elif len(parts) == 3 and parts[0] in PACKAGE_DIRS and parts[2] in MANIFESTS:
             dirs.add("/".join(parts[:2]))
-    return sorted(dirs)
+    # A package one level inside another, such as a uv member at apps/airflow/dags, belongs to the outer one's
+    # scope, whose manifests list it. Deeper packages keep their own entry, because the outer one cannot see them.
+    return sorted(d for d in dirs if not any(d.startswith(o + "/") and d.count("/") - o.count("/") == 1 for o in dirs))
 
 
 def apps(root, files, manager, root_commands):
@@ -388,7 +393,10 @@ def apps(root, files, manager, root_commands):
             first = (s["body"].split() or [""])[0]
             if root_body is None or (not DELEGATING_RE.search(root_body) and first not in root_body):
                 own.append(s["name"])
-        result.append({"path": rel, "kind": "app" if runnable else "library", "manifests": manifests,
+        inside = [f for f in files if f.startswith(rel + "/")]
+        data_only = all(os.path.basename(f).lower().endswith(DATA_EXTENSIONS) for f in inside)
+        kind = "other" if not manifests and data_only else "app" if runnable else "library"
+        result.append({"path": rel, "kind": kind, "manifests": manifests,
                        "lockfiles": lockfiles, "scripts": sorted(names), "own_tooling": sorted(set(own))})
     return result
 

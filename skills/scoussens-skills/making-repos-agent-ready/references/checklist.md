@@ -2,13 +2,13 @@
 
 Each item has a fixed ID, so a rerun compares like with like. `scripts/record.py` reads the IDs from the bold code spans in this file; add or rename an item here and nowhere else.
 
-Mark each item `pass`, `gap`, `unknown` or `n/a` for each scope, with evidence: a file and line, a command with its observed output, or a setting you read. A name in the survey is a lead, not evidence; run the command before you mark it `pass`. Use `unknown` only after a read failed or a check could not run, and say what access would settle it and who has that access. A check that exists but needs credentials or services the session lacks, such as a drive surface behind a private developer profile, is `unknown`, not `pass`. An app scope gets only the four Verification items; every other item is assessed once, in the `repo` scope. Use `n/a` only for Verification items in a scope with nothing to run or drive.
+Mark each item `pass`, `gap`, `unknown` or `n/a` for each scope, with evidence: a file and line, a command with its observed output, or a setting you read. A name in the survey is a lead, not evidence; run the command before you mark it `pass`. Use `unknown` only after a read failed or a check could not run, and say what access would settle it and who has that access. A check that exists but needs credentials or services the session lacks, such as a drive surface behind a private developer profile, is `unknown`, not `pass`. The `repo` scope gets every item, including the four Verification items for the repository as a whole; an app scope gets only the four Verification items. Use `n/a` only for Verification items in a scope with nothing to run or drive.
 
 ## Instructions
 
 Read [instructions](instructions.md) before planning fixes in this area.
 
-- **`instructions.canonical`** One root instruction file is canonical, normally `AGENTS.md`. Other agent files (`CLAUDE.md`, `GEMINI.md`, Copilot instructions) are symlinks to it or a one-line pointer, not diverging copies.
+- **`instructions.canonical`** One root instruction file is canonical, normally `AGENTS.md`. Other agent files (`CLAUDE.md`, `GEMINI.md`, Copilot instructions) are absent where the agent reads `AGENTS.md` itself, or are a symlink or one-line import of it, never diverging copies.
 - **`instructions.lean`** The root file is about 100 lines or fewer and holds only what an agent cannot find by looking: commands, traps where the code misleads, decisions made outside the repository, and rules corrected more than once. No repository overview, no style rules a formatter or linter owns.
 - **`instructions.commands`** The root file names the verify command and the single-test command near the top, and both commands work exactly as written.
 - **`instructions.map`** Longer material lives in `docs/` or path-scoped files, and the root file points to it. Nested instruction files exist only where rules differ from the root.
