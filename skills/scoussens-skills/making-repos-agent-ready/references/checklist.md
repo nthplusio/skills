@@ -29,7 +29,7 @@ Read [guardrails](guardrails.md) before planning fixes in this area.
 
 Read [validation](validation.md) before planning fixes in this area.
 
-- **`validation.verify-command`** One command runs every fast deterministic check (format, lint, typecheck, unit tests) and exits non-zero on any failure.
+- **`validation.verify-command`** One command runs every fast deterministic check (format, lint, typecheck, unit tests) and exits non-zero on any failure. Mark it `pass` only when the command runs those checks in a clean checkout; a command that exits 127 because its tools are not installed is still a `gap`.
 - **`validation.single-test`** A documented command runs one test file or one test by name.
 - **`validation.fast`** The verify command finishes in about five minutes or less on a warm checkout. Record the measured time.
 - **`validation.pre-commit`** A pre-commit hook runs the fast checks on changed files, so the agent sees failures in seconds, not after CI.
