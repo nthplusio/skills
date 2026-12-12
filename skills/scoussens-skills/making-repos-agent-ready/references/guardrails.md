@@ -50,6 +50,8 @@ Claude Code, Codex and Gemini CLI block on the guard's exit code 2 and show its 
 | Gemini CLI | `.gemini/settings.json` | `hooks.BeforeTool` entry running the guard. |
 | Amp | `.amp/plugins/agent-guard.ts` | A plugin whose `tool.call` handler runs the guard with `--json` and returns `{action: "reject-and-continue", message}` on any exit but 0. See the sketch below. |
 
+Check that Git tracks each adapter file before you plan it: `git check-ignore -v <file>`. A repository that ignores `.claude/*` to keep personal tool state out also ignores `.claude/settings.json`, which Claude Code treats as the team's shared file; personal settings belong in the ignored `.claude/settings.local.json`. Plan the adapter with a `!.claude/settings.json` line after the ignore rule, and ask the owner at the plan gate, because it reverses a choice someone made. When the owner declines, drop the entry and say in the plan that Claude Code runs without the guard.
+
 Amp has no command permission rules in `.amp/settings.json`; its checked-in guard is a project plugin, which Amp loads from `.amp/plugins/` and runs with Bun:
 
 ```ts
