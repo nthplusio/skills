@@ -47,6 +47,7 @@ class GuardTest(unittest.TestCase):
             ("git push --delete origin feat", "git push --tags origin"),
             ("git push origin :main", "git push origin feat:feat"),
             ("git push -d origin feat", "git push -u origin feat"),
+            ("git push -du origin feat", "git push origin feat -o 'mr.title=x :y'"),
             ("git branch --delete --force feat", "git branch --delete feat"),
             ("git branch -df feat", "git branch -f feat HEAD"),
         ]
@@ -78,6 +79,13 @@ class GuardTest(unittest.TestCase):
         self.assertAllowed({"command": "git commit -m 'note (git push --force is blocked)'"})
         self.assertBlocked({"command": 'echo "$(cat .env)"'})
         self.assertBlocked({"command": "(git reset --hard)"})
+        # Catches: a quote-aware split fooled by heredocs, comments, escapes or quotes inside substitutions.
+        for hidden in ["cat <<EOF\ndon't\nEOF\ngit reset --hard", "git commit -F - <<'EOF'\nIt's fixed\nEOF\ngit reset --hard",
+                       "echo hi # don't\ngit reset --hard", 'echo \\"; git reset --hard; echo \\"',
+                       "echo \\'; git reset --hard", 'echo "a\\\\"; git reset --hard',
+                       'echo "$(echo "x"; git reset --hard)"', 'echo "`echo "x"; git reset --hard`"']:
+            self.assertBlocked({"command": hidden})
+        self.assertAllowed({"command": 'git commit -m "closes #12"'})
         self.assertBlocked({"command": "psql -c 'DROP DATABASE app'"})
         self.assertBlocked({"command": "echo 'DROP DATABASE app;' | psql"})
         self.assertBlocked({"command": 'psql -c "SELECT 1; DROP DATABASE app"'})
