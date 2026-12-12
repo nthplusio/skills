@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "revision": "d3e1f987f98258b3a70eec909c77d07bdb10ecd2",
-  "assessed_at": "2026-12-11",
+  "assessed_at": "2026-12-12",
   "scopes": [
     "repo"
   ],
@@ -39,20 +39,20 @@
     {
       "id": "guardrails.secrets",
       "scope": "repo",
-      "status": "gap",
-      "evidence": ".gitignore now ignores .env and .env.*; Amp deny rules wait on P8 (workspace settings)"
+      "status": "pass",
+      "evidence": "scripts/agent-guard.py blocks reading, removing or overwriting .env*, *.pem and keys for Amp, Claude Code and Cursor; .env and .env.* are gitignored. Proof: Read .env -> exit 2 (Claude shape), Cursor deny JSON, Amp --json exit 2"
     },
     {
       "id": "guardrails.destructive",
       "scope": "repo",
-      "status": "gap",
-      "evidence": "Unchanged locally; Amp permission rules wait on P8"
+      "status": "pass",
+      "evidence": "The shared guard blocks force-push, reset --hard, clean -f, branch -D and database drops; adapters in .amp/plugins/agent-guard.ts, .claude/settings.json and .cursor/hooks.json call it. Proof: git push --force -> 2, git -C . branch -D -> Cursor deny, git reset --hard -> Amp exit 2"
     },
     {
       "id": "guardrails.allowlist",
       "scope": "repo",
-      "status": "gap",
-      "evidence": "Waits on P8"
+      "status": "pass",
+      "evidence": "Claude Code permissions.allow lists npm run verify, validate, test:distribution, test:skills, distribution:sync and unittest discover; Amp and Cursor allow by default through the guard"
     },
     {
       "id": "guardrails.invariants",
@@ -70,7 +70,7 @@
       "id": "guardrails.proven",
       "scope": "repo",
       "status": "unknown",
-      "evidence": "Validator and pre-commit hook proven pass/fail/pass; Amp permission rules (P8) not yet exercised"
+      "evidence": "Guard proven pass/fail/pass: removing the reset rule failed scripts/tests/agent-guard.test.mjs (2 fail), restoring passed (3 pass). Amp plugin listed active by `amp plugins list`; no adapter exercised in a live agent session yet"
     },
     {
       "id": "validation.verify-command",
@@ -318,11 +318,13 @@
         "guardrails.allowlist",
         "guardrails.proven"
       ],
-      "fix": "Amp permission rules in workspace settings: deny reading .env and .private-terms, ask before force-push, reset --hard, clean -f, branch -D; allow npm run verify, validate, test:* and unittest",
-      "mechanism": "permission",
+      "fix": "Add the shared agent guard scripts/agent-guard.py with checked-in adapters for the agents this repository uses (Amp plugin, Claude Code PreToolUse hook and allowlist, Cursor hooks.json) and a test that keeps it identical to the skill asset",
+      "mechanism": "hook",
       "reversible": true,
-      "shared": true,
-      "state": "planned"
+      "shared": false,
+      "state": "done",
+      "approval": "Auto mode: owner said 'Apply the skill in Auto mode to add the guard and adapters to this repo' (2026-12-12)",
+      "proof": "test: planted rule removal -> 2 fail, restored -> 3 pass; Claude payload force-push -> 2, verify -> 0; Cursor branch -D -> deny, npm test -> allow; Amp --json reset --hard -> 2, validate -> 0; amp plugins list: .amp/plugins/agent-guard.ts active"
     },
     {
       "id": "P9",

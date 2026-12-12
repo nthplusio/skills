@@ -15,6 +15,7 @@ A skills.sh pack and Claude Code plugin marketplace. Each skill under `skills/sc
 ## Traps
 
 - A `description` containing `": "` parses as a YAML mapping, and the pack builder silently drops the skill. Introduce trigger phrases with a dash; `npm run validate` catches it.
+- `scripts/agent-guard.py` blocks destructive Git commands and secret-file reads for Amp, Claude Code and Cursor through `.amp/plugins/`, `.claude/settings.json` and `.cursor/hooks.json`. It is a copy of `making-repos-agent-ready/assets/agent-guard.py`; change the asset, copy it over, and the distribution tests check they match.
 - Links in a skill must stay inside its own directory. To share a file, copy it and add a test that the copies match; `configuring-skills` owns `scripts/skills_config.py` and `config/tracker.section.json`, and its tests fail on a stale copy.
 - `scripts/tests/distribution.test.mjs` hard-codes skill counts; raise them when you add a skill.
 - `npm run build:distribution` reads only Git-tracked files: stage new files first.

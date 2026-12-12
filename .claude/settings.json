@@ -1,0 +1,22 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(npm run verify)",
+      "Bash(npm run validate)",
+      "Bash(npm run test:distribution)",
+      "Bash(npm run test:skills)",
+      "Bash(npm run distribution:sync)",
+      "Bash(python3 -B -m unittest discover:*)"
+    ]
+  },
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash|Read|Grep|Edit|Write",
+        "hooks": [
+          { "type": "command", "command": "python3 \"$CLAUDE_PROJECT_DIR\"/scripts/agent-guard.py" }
+        ]
+      }
+    ]
+  }
+}
