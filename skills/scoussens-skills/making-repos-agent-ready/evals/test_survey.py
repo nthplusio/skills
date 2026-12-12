@@ -64,6 +64,21 @@ class SurveyTest(unittest.TestCase):
         self.assertEqual(apps["packages/ui"]["own_tooling"], [])
         self.assertEqual(apps["packages/legacy"]["own_tooling"], ["test"])
 
+    def test_polyglot_monorepo_without_a_js_workspace(self):
+        # Catches: finding apps only through JS workspace globs, counting only root lockfiles, dropping just
+        # recipes whose parameters have defaults, and missing CI that runs hook jobs by name.
+        result = run_survey(self.build("polyglot"))
+        apps = {a["path"]: a for a in result["apps"]}
+        self.assertEqual(sorted(apps), ["apps/airflow", "apps/api", "apps/devtools", "apps/web"])
+        self.assertEqual(apps["apps/web"]["lockfiles"], ["pnpm-lock.yaml"])
+        self.assertEqual(apps["apps/airflow"]["manifests"], ["dags/pyproject.toml"])
+        self.assertEqual(apps["apps/api"]["manifests"], ["pyproject.toml"])
+        self.assertEqual(result["package_managers"], ["pnpm", "uv"])
+        just = [c["name"] for c in result["commands"] if c["source"] == "Justfile"]
+        self.assertEqual(just, ["dev", "doctor", "worktree", "api-push", "ci-fast"])
+        self.assertEqual([j["name"] for j in result["hooks"]["jobs"]], ["api-ruff", "api-pytest-selected", "web-lint-full"])
+        self.assertEqual(result["ci"][0]["hook_jobs"], ["pre-push:api-pytest-selected"])
+
     def test_agents_without_config_are_found_from_commit_trailers(self):
         # Catches: reporting only agents that keep config files, which misses agents that commit here.
         root = self.build("partial")
