@@ -81,6 +81,8 @@ def split_simple(command):
     A commit message such as "fix (see git reset --hard)" stays inside its `git commit` command. A heredoc,
     a comment or an unclosed quote can fool a quote-aware scan into hiding a command, so those fall back to
     splitting everywhere, which may block a harmless command but never allows a hidden one."""
+    if re.search(r"\bcase\b", command) and ("$(" in command or "`" in command):
+        return NAIVE_SPLIT.split(command)  # a case pattern's `)` would close the substitution early
     parts, current, quote, stack, i = [], "", None, [], 0
     while i < len(command):
         char, pair = command[i], command[i:i + 2]

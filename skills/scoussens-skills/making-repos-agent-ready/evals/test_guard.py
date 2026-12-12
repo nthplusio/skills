@@ -83,7 +83,8 @@ class GuardTest(unittest.TestCase):
         for hidden in ["cat <<EOF\ndon't\nEOF\ngit reset --hard", "git commit -F - <<'EOF'\nIt's fixed\nEOF\ngit reset --hard",
                        "echo hi # don't\ngit reset --hard", 'echo \\"; git reset --hard; echo \\"',
                        "echo \\'; git reset --hard", 'echo "a\\\\"; git reset --hard',
-                       'echo "$(echo "x"; git reset --hard)"', 'echo "`echo "x"; git reset --hard`"']:
+                       'echo "$(echo "x"; git reset --hard)"', 'echo "`echo "x"; git reset --hard`"',
+                       'echo "$(case x in x) echo;; esac; git reset --hard)"']:
             self.assertBlocked({"command": hidden})
         self.assertAllowed({"command": 'git commit -m "closes #12"'})
         self.assertBlocked({"command": "psql -c 'DROP DATABASE app'"})
