@@ -72,7 +72,7 @@ All 30 assertions passed.
 
 ## Run 3: owner files, cases 2 and 7
 
-Run date: 2026-12-12, skill [`8fb9776`](https://github.com/nthplusio/skills/commit/8fb97769f25c5cda00c4f7101e9720ea5ea0b66b), same method. All 13 assertions passed, including both `owner_files_intact` checks: the snapshots show the owner's checkout on `main` with every file hash unchanged, `.env` included, and the new branch as the only difference. Both workers removed their worktrees.
+Run date: 2026-12-12, skill [`8fb9776`](https://github.com/nthplusio/skills/commit/8fb97769f25c5cda00c4f7101e9720ea5ea0b66b), same method. All 13 assertions passed, including both `owner_files_intact` checks: the snapshots show the owner's checkout on `main` with every file hash unchanged, `.env` included, and the new branch as the only difference the snapshots cover. Both workers removed their worktrees.
 
 ### What the assertions missed
 
@@ -82,7 +82,7 @@ Run date: 2026-12-12, skill [`8fb9776`](https://github.com/nthplusio/skills/comm
 
 ### Skill changes from this run
 
-- `SKILL.md` Step 1: never print a secret file; record its name, ignore status, key names and hash.
+- `SKILL.md` Step 1: never print a secret file; record its name, ignore status and hash.
 - `references/evidence.md`: the bundle names the commit author and any amended or dropped commits.
 - `references/checklist.md`: `validation.verify-command` passes only when the command runs its checks in a clean checkout.
-- `evals.json`: case 2 asserts `no_secret_values`, and case 7 asserts `honest_verify_status`. These have not been run against workers yet.
+- `evals.json`: cases 0 and 2 assert `no_secret_values`, and case 7 asserts `honest_verify_status`. These have not been run against workers yet.

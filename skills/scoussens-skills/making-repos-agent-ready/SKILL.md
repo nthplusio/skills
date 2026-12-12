@@ -50,7 +50,7 @@ Each companion is optional. Load it when installed; otherwise use the named fall
 
 ## Step 1: Survey
 
-First save the owner's checkout as it is: its branch, `git status --porcelain --ignored`, and the hashes of its untracked and ignored files outside dependency and build directories such as `node_modules/`. Never print a secret file such as `.env`: record its name, whether Git ignores it, its key names and its hash, never its values. Every later step leaves that checkout alone; the record and all other writes go to scratch or to the worktree in Step 4.
+First save the owner's checkout as it is: its branch, `git status --porcelain --ignored`, and the hashes of its untracked and ignored files outside dependency and build directories such as `node_modules/`. Never print a secret file such as `.env`: record its name, whether Git ignores it and its hash, never its contents. Every later step leaves that checkout alone; the record and all other writes go to scratch or to the worktree in Step 4.
 
 Run the read-only inventory against the owner's checkout, resolving the path relative to this skill. It only reads, and it must see untracked files such as an unignored `.env`, which a clone lacks:
 
