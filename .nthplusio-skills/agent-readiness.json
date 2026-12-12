@@ -70,7 +70,7 @@
       "id": "guardrails.proven",
       "scope": "repo",
       "status": "unknown",
-      "evidence": "Guard proven pass/fail/pass: removing the reset rule failed scripts/tests/agent-guard.test.mjs (2 fail), restoring passed (3 pass). Amp plugin listed active by `amp plugins list`; no adapter exercised in a live agent session yet"
+      "evidence": "Guard proven pass/fail/pass: removing the reset rule failed scripts/tests/agent-guard.test.mjs (2 fail), restoring passed (3 pass). Amp adapter proven live: a session asked to delete the missing branch agent-guard-check with --delete --force got 'Tool rejected by plugin: agent-guard: blocked'. Claude Code and Cursor adapters not yet exercised in a live session"
     },
     {
       "id": "validation.verify-command",

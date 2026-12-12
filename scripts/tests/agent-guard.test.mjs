@@ -22,6 +22,17 @@ test('every agent adapter calls the guard at its checked-in path', () => {
   }
 })
 
+test('the adapters block when the guard cannot run', () => {
+  // Catches: an adapter that lets every call through when python3 or the guard is missing.
+  const claude = JSON.parse(readFileSync(join(ROOT, '.claude/settings.json'), 'utf8')).hooks.PreToolUse[0]
+  assert.match(claude.hooks[0].command, /\|\| exit 2$/)
+  for (const tool of ['Bash', 'Read', 'Grep', 'Edit', 'MultiEdit', 'Write', 'NotebookEdit']) {
+    assert.ok(claude.matcher.split('|').includes(tool), `Claude Code matcher lacks ${tool}`)
+  }
+  // The Amp plugin allows only on exit 0, never as the fallback branch of an exit-2 check.
+  assert.doesNotMatch(readFileSync(join(ROOT, '.amp/plugins/agent-guard.ts'), 'utf8'), /:\s*\{ action: 'allow' \}/)
+})
+
 test('the guard blocks a destructive command and allows the verify command', () => {
   const blocked = guard({ tool_input: { command: 'git reset --hard' } })
   assert.equal(blocked.status, 2)

@@ -37,7 +37,11 @@ BLOCKED_COMMANDS = [
     (r"^git checkout\b.*\s(--\s+)?\.$", "discards every local change; restore named files instead"),
     (r"^git restore\b(?!(?=.*\s(--staged|-S)\b)(?!.*\s(--worktree|-W)\b)).*\s(--\s+)?\.$",
      "discards every local change; restore named files instead"),
+    (r"^git push\b.*(\s(--delete|-d|--mirror|--prune)(\s|$)|\s:\S)",
+     "deleting remote branches needs the owner; ask first"),
     (r"^git branch\b.*\s-[a-zA-Z]*D\b", "git branch -D deletes unmerged work; use git branch -d"),
+    (r"^git branch\b(?=.*\s(--delete|-[a-zA-Z]*d[a-zA-Z]*)(\s|$))(?=.*\s(--force|-[a-zA-Z]*f[a-zA-Z]*)(\s|$))",
+     "git branch --delete --force deletes unmerged work; use git branch -d"),
     (r"^dropdb\b", "dropping a database needs the owner; ask first"),
     (r"\bprisma migrate reset\b", "prisma migrate reset drops the database; ask the owner first"),
 ]
@@ -68,9 +72,43 @@ def is_secret(path):
         and any(fnmatch.fnmatchcase(name, pattern) for name in SECRET_SAMPLES)
 
 
+def split_simple(command):
+    """Split at pipes, separators and subshells outside quotes; inside double quotes, only at `$(` and backticks.
+
+    A commit message such as "fix (see git reset --hard)" stays inside its `git commit` command."""
+    parts, current, quote, depth, i = [], "", None, 0, 0
+    while i < len(command):
+        char, pair = command[i], command[i:i + 2]
+        if quote == "'":
+            current += char
+            quote = None if char == "'" else quote
+        elif pair == "$(" or char == "`" or (char == ")" and (quote is None or depth)):
+            parts.append(current)
+            current = ""
+            depth += 1 if pair == "$(" else -1 if char == ")" and depth else 0
+            i += 1 if pair == "$(" else 0
+        elif quote == '"':
+            current += char
+            quote = None if char == '"' and command[i - 1] != "\\" else quote
+        elif char in "'\"":
+            current += char
+            quote = char
+        elif pair in ("||", "&&"):
+            parts.append(current)
+            current = ""
+            i += 1
+        elif char in "|;&\n(":
+            parts.append(current)
+            current = ""
+        else:
+            current += char
+        i += 1
+    return parts + [current]
+
+
 def segments(command):
     """Split a shell command into simple commands at pipes, separators and subshells."""
-    for part in re.split(r"\|\||&&|[|;&\n()]|`|\$\(", command):
+    for part in split_simple(command):
         normalized = normalize(part)
         if normalized:
             yield normalized
@@ -134,7 +172,9 @@ def check_command(command, cwd):
             if secret:
                 return f"{secret} holds secrets that Git cannot restore; ask the owner before removing it"
         if words and os.path.basename(words[0]) in READERS:
-            secret = next((w for w in words[1:] if is_secret(w)), None)
+            # `--glob=*.pem` names the files to read; `--glob '!*.pem'` excludes them.
+            values = (re.sub(r"^--i?glob=|^-g", "", w) for w in words[1:])
+            secret = next((v for v in values if is_secret(v) and not v.startswith("!")), None)
             if secret:
                 return f"{secret} holds secrets; read the .env.example template or ask the owner for the value"
     return None
