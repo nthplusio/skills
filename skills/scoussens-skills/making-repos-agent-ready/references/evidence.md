@@ -8,7 +8,7 @@ Write the bundle in this order:
 
 1. **Outcome**: one or two sentences on what an agent can now do in this repository that it could not before, and the record's status diff (`record.py diff`). In Assisted and Auto mode, follow it with the plan as approved: each entry in rank order, its state, and which entries still wait for the owner.
 2. **Owner's checkout**: the branch it is on and whether its untracked and ignored files match the hashes saved in Step 1, and that the worktree was removed. Name any file that changed.
-3. **Commits**: one line per commit, with the fix's plan ID, what changed, and why.
+3. **Commits**: the author identity the commits carry, then one line per commit, with the fix's plan ID, what changed, and why. Name any amended or dropped commits, because their objects stay in the shared Git store until it is pruned.
 4. **Guardrail proofs**: for each guardrail, the pass, fail and pass output, trimmed to the lines that show the result.
 5. **Verify from a clean checkout**: the setup and verify commands, their exit codes, and their run times.
 6. **Driven evidence**: screenshots, recordings or output from each verify skill run.
