@@ -155,7 +155,9 @@ def package_scripts(root, rel, manager):
 
 def make_targets(root, rel, tool):
     text = read(root, rel) or ""
-    pattern = r"^([A-Za-z0-9_][A-Za-z0-9_.-]*)\s*:(?!=)" if tool == "make" else r"^@?([A-Za-z0-9_][A-Za-z0-9_-]*)[^:=\n]*:(?!=)"
+    # A just recipe's parameters may carry quoted defaults (`dev *args="":`); `name := value` is an assignment.
+    pattern = r"^([A-Za-z0-9_][A-Za-z0-9_.-]*)\s*:(?!=)" if tool == "make" else \
+        r"^@?([A-Za-z0-9_][A-Za-z0-9_-]*)(?:\s+[^\s:=\"']+(?:=(?:\"[^\"]*\"|'[^']*'|[^\s:\"']+))?)*\s*:(?!=)"
     names = []
     for line in text.splitlines():
         found = re.match(pattern, line)
@@ -226,6 +228,41 @@ def project_skills(files):
     return skills
 
 
+GIT_HOOKS = ("pre-commit", "pre-push", "commit-msg", "prepare-commit-msg", "post-checkout", "post-merge")
+
+
+def hook_jobs(root, files):
+    """Named jobs in lefthook and pre-commit configs, as {"hook", "name"}; CI may run them by name."""
+    jobs = []
+    for rel in match(files, ["lefthook.yml", "lefthook.yaml", ".lefthook.yml"]):
+        hook, block = None, None
+        for line in (read(root, rel) or "").splitlines():
+            indent = len(line) - len(line.lstrip(" "))
+            top = re.match(r"^([\w-]+):\s*$", line)
+            if top:
+                hook, block = (top.group(1) if top.group(1) in GIT_HOOKS else None), None
+                continue
+            if not hook or not line.strip() or line.lstrip().startswith("#"):
+                continue
+            named = re.match(r"^\s*-\s*name:\s*['\"]?([\w.-]+)", line)
+            if named:
+                jobs.append({"hook": hook, "name": named.group(1)})
+                continue
+            if re.match(r"^\s+(commands|scripts):\s*$", line):
+                block = [indent, None]
+            elif block and indent <= block[0]:
+                block = None
+            elif block:
+                key = re.match(r"^\s+['\"]?([\w.-]+)['\"]?:\s*$", line)
+                block[1] = block[1] or indent
+                if key and indent == block[1]:
+                    jobs.append({"hook": hook, "name": key.group(1)})
+    if ".pre-commit-config.yaml" in files:
+        for found in re.finditer(r"^\s*-\s*id:\s*['\"]?([\w.-]+)", read(root, ".pre-commit-config.yaml") or "", re.M):
+            jobs.append({"hook": "pre-commit", "name": found.group(1)})
+    return jobs
+
+
 def hooks(root, files, is_git_root):
     found = {
         "husky": [f for f in match(files, [".husky/*"]) if not f.startswith(".husky/_")],
@@ -233,6 +270,7 @@ def hooks(root, files, is_git_root):
         "lefthook": bool(match(files, ["lefthook.yml", "lefthook.yaml", ".lefthook.yml"])),
         "githooks_dir": match(files, [".githooks/*"]),
         "core_hooks_path": git(root, "config", "--get", "core.hooksPath") if is_git_root else None,
+        "jobs": hook_jobs(root, files),
     }
     pkg = read_json(root, "package.json")
     if isinstance(pkg, dict):
@@ -249,13 +287,26 @@ def mentioned(command, text):
     return bool(shorthand) and bool(re.search(rf"\b{shorthand.group(1)} {shorthand.group(2)}(?![\w:.-])", text))
 
 
-def ci_entries(root, files, commands):
+def runs_hook_job(job, text):
+    """True when CI runs the whole hook, or names the job, with or without a -selected/-full style suffix.
+
+    Only hyphenated names count by name alone, because single words such as `lint` or `test` appear in any CI file."""
+    if re.search(rf"\b(lefthook run|pre-commit run --hook-stage) {re.escape(job['hook'])}(?![\w-])", text):
+        return True
+    if job["hook"] == "pre-commit" and re.search(r"\bpre-commit run(?! --hook-stage)\b|pre-commit/action@", text):
+        return True
+    names = {n for n in (job["name"], re.sub(r"-(selected|full|fast|all|changed)$", "", job["name"])) if "-" in n}
+    return any(re.search(rf"(?<![\w.-]){re.escape(n)}(?![\w.-])", text) for n in names)
+
+
+def ci_entries(root, files, commands, jobs):
     entries = []
     for pattern, provider in CI_PATTERNS:
         for rel in match(files, [pattern]):
             text = read(root, rel) or ""
             mentions = sorted({c["run"] for c in commands if mentioned(c, text)})
-            entries.append({"provider": provider, "path": rel, "mentions": mentions})
+            hook_jobs_run = sorted({f"{j['hook']}:{j['name']}" for j in jobs if runs_hook_job(j, text)})
+            entries.append({"provider": provider, "path": rel, "mentions": mentions, "hook_jobs": hook_jobs_run})
     return entries
 
 
@@ -281,7 +332,34 @@ def workspace_globs(root):
                     globs.append(item.group(1))
                 elif line.strip() and not line.startswith((" ", "\t")):
                     in_packages = False
+    pyproject = read(root, "pyproject.toml") or ""
+    uv = re.search(r"^\[tool\.uv\.workspace\](?:(?!^\[)[\s\S])*?^members\s*=\s*\[([^\]]*)\]", pyproject, re.M)
+    if uv:
+        globs += re.findall(r"['\"]([^'\"]+)['\"]", uv.group(1))
     return [g for g in globs if not g.startswith("!")]
+
+
+MANIFESTS = ("package.json", "pyproject.toml", "requirements.txt", "go.mod", "Cargo.toml", "Gemfile", "Dockerfile")
+# Top-level directories that hold deployable units by convention, even without a workspace file.
+APP_DIRS = ("apps", "services")
+PACKAGE_DIRS = ("packages", "libs")
+
+
+def workspace_dirs(root, files):
+    """Package directories from JS and uv workspace globs, plus apps/* and services/* by convention."""
+    dirs = set()
+    for pattern in workspace_globs(root):
+        for path in glob.glob(os.path.join(root, pattern)):
+            rel = os.path.relpath(path, root).replace(os.sep, "/")
+            if rel not in (".", "..") and not rel.startswith("../") and os.path.isdir(path):
+                dirs.add(rel)
+    for f in files:
+        parts = f.split("/")
+        if len(parts) >= 3 and parts[0] in APP_DIRS:
+            dirs.add("/".join(parts[:2]))
+        elif len(parts) == 3 and parts[0] in PACKAGE_DIRS and parts[2] in MANIFESTS:
+            dirs.add("/".join(parts[:2]))
+    return sorted(dirs)
 
 
 def apps(root, files, manager, root_commands):
@@ -290,24 +368,28 @@ def apps(root, files, manager, root_commands):
         if c["role"] and c["source"] == "package.json":
             root_by_role.setdefault(c["role"], c.get("body", ""))
     result = []
-    for pattern in workspace_globs(root):
-        for path in sorted(glob.glob(os.path.join(root, pattern))):
-            rel = os.path.relpath(path, root).replace(os.sep, "/")
-            if rel in (".", "..") or rel.startswith("../") or not os.path.isfile(os.path.join(path, "package.json")):
+    for rel in workspace_dirs(root, files):
+        manifests = sorted(f[len(rel) + 1:] for f in files if f.startswith(rel + "/")
+                           and f.count("/") - rel.count("/") <= 2 and os.path.basename(f) in MANIFESTS)
+        if not manifests and rel.split("/")[0] not in APP_DIRS:
+            continue
+        lockfiles = sorted(f[len(rel) + 1:] for f in files if f.startswith(rel + "/") and os.path.basename(f) in LOCKFILES)
+        own_manager = next((LOCKFILES[os.path.basename(f)] for f in lockfiles if "/" not in f), manager)
+        has_pkg = os.path.isfile(os.path.join(root, rel, "package.json"))
+        scripts = package_scripts(root, f"{rel}/package.json", own_manager) if has_pkg else []
+        names = {s["name"] for s in scripts}
+        runnable = bool(names & {"dev", "start", "serve", "preview"}) or bool(match(files, [f"{rel}/Dockerfile*"])) \
+            or rel.split("/")[0] in APP_DIRS
+        own = []
+        for s in scripts:
+            if s["role"] not in ("test", "lint", "typecheck"):
                 continue
-            scripts = package_scripts(root, f"{rel}/package.json", manager)
-            names = {s["name"] for s in scripts}
-            runnable = bool(names & {"dev", "start", "serve", "preview"}) or bool(match(files, [f"{rel}/Dockerfile*"]))
-            own = []
-            for s in scripts:
-                if s["role"] not in ("test", "lint", "typecheck"):
-                    continue
-                root_body = root_by_role.get(s["role"])
-                first = (s["body"].split() or [""])[0]
-                if root_body is None or (not DELEGATING_RE.search(root_body) and first not in root_body):
-                    own.append(s["name"])
-            result.append({"path": rel, "kind": "app" if runnable else "library", "scripts": sorted(names),
-                           "own_tooling": sorted(set(own))})
+            root_body = root_by_role.get(s["role"])
+            first = (s["body"].split() or [""])[0]
+            if root_body is None or (not DELEGATING_RE.search(root_body) and first not in root_body):
+                own.append(s["name"])
+        result.append({"path": rel, "kind": "app" if runnable else "library", "manifests": manifests,
+                       "lockfiles": lockfiles, "scripts": sorted(names), "own_tooling": sorted(set(own))})
     return result
 
 
@@ -316,8 +398,10 @@ def survey(root):
     toplevel = git(root, "rev-parse", "--show-toplevel")
     is_git_root = toplevel is not None and os.path.realpath(toplevel) == os.path.realpath(root)
     files = list_files(root, is_git_root)
-    managers = sorted({m for f, m in LOCKFILES.items() if f in files})
-    manager = next((m for m in ("pnpm", "yarn", "bun", "npm") if m in managers), None)
+    # Lockfiles anywhere count: a polyglot monorepo may keep pnpm-lock.yaml only under apps/web.
+    managers = sorted({LOCKFILES[os.path.basename(f)] for f in files if os.path.basename(f) in LOCKFILES})
+    root_managers = {m for f, m in LOCKFILES.items() if f in files}
+    manager = next((m for m in ("pnpm", "yarn", "bun", "npm") if m in root_managers), None)
 
     commands = package_scripts(root, "package.json", manager) if "package.json" in files else []
     for rel, tool in (("Makefile", "make"), ("makefile", "make"), ("justfile", "just"), ("Justfile", "just")):
@@ -343,6 +427,7 @@ def survey(root):
     if remote:
         remote = re.sub(r"//[^@/]+@", "//", remote)
 
+    hook_info = hooks(root, files, is_git_root)
     return {
         "schema_version": 1,
         "root": root,
@@ -360,8 +445,8 @@ def survey(root):
         "package_managers": managers,
         "commands": [{k: v for k, v in c.items() if k != "body"} for c in commands],
         "python_tools": python_tools,
-        "hooks": hooks(root, files, is_git_root),
-        "ci": ci_entries(root, files, commands),
+        "hooks": hook_info,
+        "ci": ci_entries(root, files, commands, hook_info["jobs"]),
         "tests": {"frameworks": frameworks, "test_files": len(test_files),
                   "e2e": bool({"playwright", "cypress"} & set(frameworks)) or bool(match(files, ["e2e/*", "*/e2e/*"]))},
         "environment": {

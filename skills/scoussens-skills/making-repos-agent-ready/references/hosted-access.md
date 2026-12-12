@@ -11,8 +11,11 @@ Prefer endpoints that need the least permission. On GitHub, read rulesets first,
 ```bash
 gh api repos/<owner>/<repo>/rules/branches/<default-branch>
 gh api repos/<owner>/<repo> --jq .permissions
+gh api repos/<owner>/<repo>/rulesets/<id>                            # bypass actors for each ruleset
 gh api repos/<owner>/<repo>/branches/<default-branch>/protection    # classic; needs admin
 ```
+
+`.permissions` reports the signed-in person's role, not what the token may read. A GitHub App or integration token can show `admin: true` and still get `403 Resource not accessible by integration` on classic protection, because the app was never granted Administration access. Treat that 403 as a token limit, not proof the person lacks access, and use the ask below.
 
 An empty ruleset list combined with a 403 on classic protection is still `unknown`, not "unprotected". Only an explicit "Branch not protected" response proves that classic protection is absent. On GitLab, `glab api projects/:id/protected_branches` and the project's merge-request approval settings play the same role. For other providers, read their documentation for the equivalent endpoints.
 
@@ -38,4 +41,4 @@ When the session cannot make the write (it lacks permission or a tool), mark the
 
 ## What a pass looks like for branch rules
 
-`guardrails.branch` passes when the default branch blocks force-push and deletion, requires the verify checks with the branch up to date, and requires a review or an equivalent automated gate the owner has chosen. Record any part that is missing as a gap, with the smallest change that closes it.
+`guardrails.branch` passes when the default branch blocks force-push and deletion, requires the verify checks with the branch up to date, and requires a review or an equivalent automated gate the owner has chosen. Force-push counts as blocked only when no one who can push can force-push: a `non_fast_forward` rule or classic `allow_force_pushes: false`, and no bypass actor in `always` mode. A required pull request with an `always` bypass for an integration or team still lets that actor force-push, so record it as a gap that names the actor. Record any part that is missing as a gap, with the smallest change that closes it, such as adding `non_fast_forward` or changing the bypass to `pull_request` mode.

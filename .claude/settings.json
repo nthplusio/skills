@@ -12,9 +12,9 @@
   "hooks": {
     "PreToolUse": [
       {
-        "matcher": "Bash|Read|Grep|Edit|Write",
+        "matcher": "Bash|Read|Grep|Edit|MultiEdit|Write|NotebookEdit",
         "hooks": [
-          { "type": "command", "command": "python3 \"$CLAUDE_PROJECT_DIR\"/scripts/agent-guard.py" }
+          { "type": "command", "command": "python3 \"$CLAUDE_PROJECT_DIR\"/scripts/agent-guard.py || exit 2" }
         ]
       }
     ]

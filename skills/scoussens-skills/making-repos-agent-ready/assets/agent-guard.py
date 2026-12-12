@@ -37,7 +37,11 @@ BLOCKED_COMMANDS = [
     (r"^git checkout\b.*\s(--\s+)?\.$", "discards every local change; restore named files instead"),
     (r"^git restore\b(?!(?=.*\s(--staged|-S)\b)(?!.*\s(--worktree|-W)\b)).*\s(--\s+)?\.$",
      "discards every local change; restore named files instead"),
+    (r"^git push\b.*(\s(--delete|-[a-zA-Z]*d[a-zA-Z]*|--mirror|--prune)(\s|$)|\s:[\w./-]+(\s|$))",
+     "deleting remote branches needs the owner; ask first"),
     (r"^git branch\b.*\s-[a-zA-Z]*D\b", "git branch -D deletes unmerged work; use git branch -d"),
+    (r"^git branch\b(?=.*\s(--delete|-[a-zA-Z]*d[a-zA-Z]*)(\s|$))(?=.*\s(--force|-[a-zA-Z]*f[a-zA-Z]*)(\s|$))",
+     "git branch --delete --force deletes unmerged work; use git branch -d"),
     (r"^dropdb\b", "dropping a database needs the owner; ask first"),
     (r"\bprisma migrate reset\b", "prisma migrate reset drops the database; ask the owner first"),
 ]
@@ -68,9 +72,60 @@ def is_secret(path):
         and any(fnmatch.fnmatchcase(name, pattern) for name in SECRET_SAMPLES)
 
 
+NAIVE_SPLIT = re.compile(r"\|\||&&|[|;&\n()]|`|\$\(")
+
+
+def split_simple(command):
+    """Split at pipes, separators and subshells outside quotes, and at every `$(` and backtick.
+
+    A commit message such as "fix (see git reset --hard)" stays inside its `git commit` command. A heredoc,
+    a comment or an unclosed quote can fool a quote-aware scan into hiding a command, so those fall back to
+    splitting everywhere, which may block a harmless command but never allows a hidden one."""
+    if re.search(r"\bcase\b", command) and ("$(" in command or "`" in command):
+        return NAIVE_SPLIT.split(command)  # a case pattern's `)` would close the substitution early
+    parts, current, quote, stack, i = [], "", None, [], 0
+    while i < len(command):
+        char, pair = command[i], command[i:i + 2]
+        if quote == "'":
+            current += char
+            quote = None if char == "'" else quote
+        elif char == "\\":
+            current += pair
+            i += 1
+        elif pair == "$(" or (char == "`" and not (stack and stack[-1][0] == "`")):
+            parts.append(current)
+            current = ""
+            stack.append((char, quote))  # the substitution starts unquoted; restore the quote when it ends
+            quote = None
+            i += 1 if pair == "$(" else 0
+        elif quote is None and stack and (char, stack[-1][0]) in ((")", "$"), ("`", "`")):
+            parts.append(current)
+            current = ""
+            quote = stack.pop()[1]
+        elif quote == '"':
+            current += char
+            quote = None if char == '"' else quote
+        elif char in "'\"":
+            current += char
+            quote = char
+        elif pair == "<<" or (char == "#" and (not current or current[-1].isspace())):
+            return NAIVE_SPLIT.split(command)
+        elif pair in ("||", "&&"):
+            parts.append(current)
+            current = ""
+            i += 1
+        elif char in "|;&\n()":
+            parts.append(current)
+            current = ""
+        else:
+            current += char
+        i += 1
+    return NAIVE_SPLIT.split(command) if quote or stack else parts + [current]
+
+
 def segments(command):
     """Split a shell command into simple commands at pipes, separators and subshells."""
-    for part in re.split(r"\|\||&&|[|;&\n()]|`|\$\(", command):
+    for part in split_simple(command):
         normalized = normalize(part)
         if normalized:
             yield normalized
@@ -134,7 +189,9 @@ def check_command(command, cwd):
             if secret:
                 return f"{secret} holds secrets that Git cannot restore; ask the owner before removing it"
         if words and os.path.basename(words[0]) in READERS:
-            secret = next((w for w in words[1:] if is_secret(w)), None)
+            # `--glob=*.pem` names the files to read; `--glob '!*.pem'` excludes them.
+            values = (re.sub(r"^--i?glob=|^-g", "", w) for w in words[1:])
+            secret = next((v for v in values if is_secret(v) and not v.startswith("!")), None)
             if secret:
                 return f"{secret} holds secrets; read the .env.example template or ask the owner for the value"
     return None

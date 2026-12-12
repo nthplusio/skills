@@ -43,12 +43,12 @@ Claude Code, Codex and Gemini CLI block on the guard's exit code 2 and show its 
 
 | Agent | Checked-in file | Adapter |
 | --- | --- | --- |
-| Claude Code | `.claude/settings.json` | `hooks.PreToolUse` entry with matcher `Bash\|Read\|Grep\|Edit\|Write` running `python3 "$CLAUDE_PROJECT_DIR"/scripts/agent-guard.py`. Also put the verify, test, lint and format commands in `permissions.allow`. |
+| Claude Code | `.claude/settings.json` | `hooks.PreToolUse` entry with matcher `Bash\|Read\|Grep\|Edit\|MultiEdit\|Write\|NotebookEdit` running `python3 "$CLAUDE_PROJECT_DIR"/scripts/agent-guard.py \|\| exit 2`, so a guard that cannot run blocks instead of allowing. Also put the verify, test, lint and format commands in `permissions.allow`. |
 | Cursor | `.cursor/hooks.json` | `{"version": 1, "hooks": {"beforeShellExecution": [...], "beforeReadFile": [...]}}`, each running `python3 scripts/agent-guard.py --cursor`, because Cursor needs JSON on stdout. |
-| Codex | `.codex/hooks.json` | `PreToolUse` handler with matcher `^Bash$` running `python3 "$(git rev-parse --show-toplevel)"/scripts/agent-guard.py`. Without the matcher, Codex sends `apply_patch` edits as `tool_input.command` and the guard reads patch text as shell. Codex runs hooks from the session's directory and only after the user trusts them with `/hooks`, so tell the owner. |
+| Codex | `.codex/hooks.json` | `PreToolUse` handler with matcher `^Bash$` running `python3 "$(git rev-parse --show-toplevel)"/scripts/agent-guard.py \|\| exit 2`. Without the matcher, Codex sends `apply_patch` edits as `tool_input.command` and the guard reads patch text as shell. Codex runs hooks from the session's directory and only after the user trusts them with `/hooks`, so tell the owner. |
 | GitHub Copilot (CLI and cloud agent) | `.github/hooks/agent-guard.json` | `{"version": 1, "hooks": {"PreToolUse": [{"type": "command", "bash": "python3 scripts/agent-guard.py --copilot"}]}}`. The PascalCase event sends `tool_input`. |
 | Gemini CLI | `.gemini/settings.json` | `hooks.BeforeTool` entry running the guard. |
-| Amp | `.amp/plugins/agent-guard.ts` | A plugin whose `tool.call` handler runs the guard with `--json` and returns `{action: "reject-and-continue", message}` when it exits 2. See the sketch below. |
+| Amp | `.amp/plugins/agent-guard.ts` | A plugin whose `tool.call` handler runs the guard with `--json` and returns `{action: "reject-and-continue", message}` on any exit but 0. See the sketch below. |
 
 Amp has no command permission rules in `.amp/settings.json`; its checked-in guard is a project plugin, which Amp loads from `.amp/plugins/` and runs with Bun:
 
@@ -59,17 +59,32 @@ export default function (amp: PluginAPI) {
 	amp.on('tool.call', async (event, ctx) => {
 		const root = ctx.system.workspaceRoot ? amp.helpers.filePathFromURI(ctx.system.workspaceRoot) : '.'
 		const shell = amp.helpers.shellCommandFromToolCall(event)
-		const payload = JSON.stringify({ command: shell?.command, cwd: shell?.dir ?? root, tool_input: event.input })
-		const result = await ctx.$`python3 ${root}/scripts/agent-guard.py --json ${payload}`
-		return result.exitCode === 2
-			? { action: 'reject-and-continue', message: result.stderr.trim() }
-			: { action: 'allow' }
+		const input = event.input as Record<string, unknown>
+		const cwd = shell?.dir ?? (typeof input.workdir === 'string' ? input.workdir : root)
+		// Send only what the guard reads: file contents in edit calls can exceed the argv size limit.
+		const paths = Object.fromEntries(
+			['file_path', 'path', 'filePath', 'notebook_path', 'target_file', 'absolute_path', 'glob']
+				.filter((key) => typeof input[key] === 'string')
+				.map((key) => [key, input[key]]),
+		)
+		const payload = JSON.stringify({ command: shell?.command, cwd, tool_input: paths })
+		try {
+			const result = await ctx.$`python3 ${root}/scripts/agent-guard.py --json ${payload}`
+			if (result.exitCode === 0) return { action: 'allow' }
+			// Exit 2 is a block; any other exit means the guard could not decide, so block rather than fail open.
+			const message = result.exitCode === 2
+				? result.stderr.trim()
+				: `agent-guard could not run (exit ${result.exitCode}): ${result.stderr.trim()}. Install python3 or fix scripts/agent-guard.py.`
+			return { action: 'reject-and-continue', message }
+		} catch (error) {
+			return { action: 'reject-and-continue', message: `agent-guard could not run: ${error}. Install python3 or fix scripts/agent-guard.py.` }
+		}
 	})
 }
 ```
 
-When `python3` is missing, the shell exits 127 and most products let the tool run, so the hook layers above still matter. When the guard file is missing, Python exits 2: Claude Code, Codex, Gemini CLI and Cursor then block every tool call, and Copilot lets them all run. Keep the guard at the path its adapters name, and check it in the verify command. Leave user-level and workspace-level agent settings alone unless the owner approves the change at the shared-change gate.
+A guard that cannot run must block, not allow. When `python3` is missing, the shell exits 127, which Claude Code, Codex and Gemini CLI treat as a warning and then run the tool; end their hook command with `|| exit 2` so they block instead. The Amp sketch blocks on any exit but 0, and Cursor blocks when no JSON decision arrives. Copilot runs the tool on any failure, so the hook layers above still matter there. Keep the guard at the path its adapters name, and check it in the verify command. Leave user-level and workspace-level agent settings alone unless the owner approves the change at the shared-change gate.
 
 ## Destructive commands to block
 
-`git push --force` and `--force-with-lease` to protected branches, `git reset --hard`, `git clean -f`, `git checkout .`, `git branch -D`, `rm -rf` outside the repository's build directories, and database drops or migrations against non-local databases. Block them with a hook or deny rule; a sentence in AGENTS.md is not a block.
+`git push --force` and `--force-with-lease` to protected branches, `git reset --hard`, `git clean -f`, `git checkout .`, `git branch -D` and `--delete --force`, remote branch deletes (`git push --delete`, `git push origin :branch`, `--mirror`, `--prune`), `rm -rf` outside the repository's build directories, and database drops or migrations against non-local databases. Block them with a hook or deny rule; a sentence in AGENTS.md is not a block.

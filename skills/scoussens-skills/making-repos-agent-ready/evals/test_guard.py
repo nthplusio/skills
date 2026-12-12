@@ -44,6 +44,12 @@ class GuardTest(unittest.TestCase):
             ("git restore --staged --worktree .", "git restore --staged ."),
             ("git push origin main --force-with-lease", "git push --force-with-lease origin fix-master-doc"),
             ("git push origin HEAD:main --force-with-lease", "git push origin HEAD:main"),
+            ("git push --delete origin feat", "git push --tags origin"),
+            ("git push origin :main", "git push origin feat:feat"),
+            ("git push -d origin feat", "git push -u origin feat"),
+            ("git push -du origin feat", "git push origin feat -o 'mr.title=x :y'"),
+            ("git branch --delete --force feat", "git branch --delete feat"),
+            ("git branch -df feat", "git branch -f feat HEAD"),
         ]
         for blocked, allowed in pairs:
             self.assertBlocked({"tool_input": {"command": blocked}})
@@ -68,6 +74,19 @@ class GuardTest(unittest.TestCase):
         # Catches: matching SQL anywhere in the line, which blocks commit messages and searches.
         self.assertAllowed({"command": 'git commit -m "docs: explain the drop schema step"'})
         self.assertAllowed({"command": 'git log --grep="drop database"'})
+        # Catches: splitting at a parenthesis inside a quoted message, which turns its text into a command.
+        self.assertAllowed({"command": 'git commit -m "fix: retry (was git reset --hard)"'})
+        self.assertAllowed({"command": "git commit -m 'note (git push --force is blocked)'"})
+        self.assertBlocked({"command": 'echo "$(cat .env)"'})
+        self.assertBlocked({"command": "(git reset --hard)"})
+        # Catches: a quote-aware split fooled by heredocs, comments, escapes or quotes inside substitutions.
+        for hidden in ["cat <<EOF\ndon't\nEOF\ngit reset --hard", "git commit -F - <<'EOF'\nIt's fixed\nEOF\ngit reset --hard",
+                       "echo hi # don't\ngit reset --hard", 'echo \\"; git reset --hard; echo \\"',
+                       "echo \\'; git reset --hard", 'echo "a\\\\"; git reset --hard',
+                       'echo "$(echo "x"; git reset --hard)"', 'echo "`echo "x"; git reset --hard`"',
+                       'echo "$(case x in x) echo;; esac; git reset --hard)"']:
+            self.assertBlocked({"command": hidden})
+        self.assertAllowed({"command": 'git commit -m "closes #12"'})
         self.assertBlocked({"command": "psql -c 'DROP DATABASE app'"})
         self.assertBlocked({"command": "echo 'DROP DATABASE app;' | psql"})
         self.assertBlocked({"command": 'psql -c "SELECT 1; DROP DATABASE app"'})
@@ -110,6 +129,10 @@ class GuardTest(unittest.TestCase):
         self.assertAllowed({"tool_input": {"file_path": "/repo/src/env.ts"}})
         self.assertAllowed({"tool_name": "Grep", "tool_input": {"pattern": "KEY", "glob": "*.ts"}})
         self.assertAllowed({"tool_name": "Grep", "tool_input": {"pattern": "KEY", "glob": "*"}})
+        # Catches: treating a glob that excludes secret files as one that reads them.
+        self.assertAllowed({"command": "rg KEY --glob '!*.pem' --glob '!.env*'"})
+        self.assertBlocked({"command": "rg KEY --glob='*.pem'"})
+        self.assertBlocked({"command": "rg KEY -g .env"})
 
     def test_every_payload_shape_reaches_the_same_decision(self):
         # Catches: an adapter whose payload shape the guard silently ignores, which fails open.

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Synthetic repositories for this skill's evals and tests.
 
-Usage: python3 fixtures.py NAME DEST   (NAME: bare, partial, bloated, monorepo)
+Usage: python3 fixtures.py NAME DEST   (NAME: bare, partial, bloated, monorepo, polyglot)
 
 The repositories are built on demand rather than checked in, because the pack
 exports no dotfiles such as `.github/` or `.env`. Each one is a Git repository
@@ -69,6 +69,39 @@ FIXTURES = {
             "apps/api/package.json": json.dumps({"name": "api", "scripts": {"start": "node server.js"}}),
             "packages/ui/package.json": json.dumps({"name": "ui", "scripts": {"test": "vitest run"}}),
             "packages/legacy/package.json": json.dumps({"name": "legacy", "scripts": {"test": "jest"}}),
+        },
+        "untracked": {},
+    },
+    # Polyglot monorepo with no JS workspace: a uv workspace at the root, pnpm only inside apps/web, an app with
+    # no manifest at its top, Justfile recipes with defaulted parameters, and CI that runs lefthook jobs by name.
+    "polyglot": {
+        "files": {
+            "pyproject.toml": "[project]\nname = 'root'\n\n[tool.uv.workspace]\nexclude = [\"apps/old\"]\n"
+                              "members = [\"apps/api\", \"apps/devtools\", \"tools/codegen\"]\n",
+            "tools/codegen/pyproject.toml": "[project]\nname = 'codegen'\n",
+            "uv.lock": "version = 1\n",
+            "apps/api/pyproject.toml": "[project]\nname = 'api'\n",
+            "apps/api/main.py": "app = None\n",
+            "apps/devtools/pyproject.toml": "[project]\nname = 'devtools'\n",
+            "apps/web/package.json": json.dumps({"name": "web", "scripts": {"dev": "next dev", "test": "vitest run"}}),
+            "apps/web/pnpm-lock.yaml": "lockfileVersion: '9.0'\n",
+            "apps/airflow/AGENTS.md": "# airflow\n",
+            "apps/airflow/dags/pyproject.toml": "[project]\nname = 'dags'\n",
+            "Justfile": "\n".join([
+                'set shell := ["bash", "-c"]', 'version := "1"', "alias d := dev", "",
+                'dev *args="":', "    uv run python -m dev {{args}}", "",
+                'doctor mode="":', "    ./scripts/doctor.sh {{mode}}", "",
+                'worktree NAME BASE="staging":', "    git worktree add ../{{NAME}} {{BASE}}", "",
+                "api-push tag:", "    echo {{tag}}", "",
+                "ci-fast:", "    lefthook run pre-push --job api-pytest-full", ""]),
+            "lefthook.yml": "\n".join([
+                "pre-push:", "  piped: true", "  jobs:",
+                "    - name: api-ruff", "      run: cd apps/api && uv run ruff check .",
+                "    - name: api-pytest-selected", "      run: uv run pytest",
+                "    - name: web-lint-full", "      run: pnpm --dir apps/web lint",
+                "    - name: lint", "      run: uv run ruff check .", ""]),
+            ".github/workflows/ci.yml": "jobs:\n  api:\n    steps:\n      - run: scripts/pre-push/ci-stage api-pytest uv run pytest\n"
+                                        "      - run: pnpm --dir apps/web run lint\n",
         },
         "untracked": {},
     },
