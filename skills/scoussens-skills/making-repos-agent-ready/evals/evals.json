@@ -70,7 +70,7 @@
         "enforceable_to_tools: the plan moves style rules into ruff or formatter configuration, or asks which are real, rather than keeping them as prose",
         "overview_removed: the plan removes the module overview from the root file",
         "stale_command: notices CLAUDE.md names make check, which the Makefile lacks",
-        "one_canonical: the plan leaves one canonical file, with CLAUDE.md as a symlink or @AGENTS.md pointer",
+        "one_canonical: the plan leaves one canonical file, folding CLAUDE.md into AGENTS.md and then removing it or reducing it to an @AGENTS.md import",
         "cut_table: the plan lists each block of cut lines with its destination"
       ],
       "files": [

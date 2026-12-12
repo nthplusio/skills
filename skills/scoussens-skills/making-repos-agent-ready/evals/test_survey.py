@@ -69,11 +69,17 @@ class SurveyTest(unittest.TestCase):
         # recipes whose parameters have defaults, and missing CI that runs hook jobs by name.
         result = run_survey(self.build("polyglot"))
         apps = {a["path"]: a for a in result["apps"]}
-        # apps/airflow/dags is a uv member inside apps/airflow, so it is part of that scope, not its own.
-        self.assertEqual(sorted(apps), ["apps/airflow", "apps/api", "apps/devtools", "apps/postgres", "apps/web",
+        # apps/airflow/dags is a uv member one level inside apps/airflow, so it is part of that scope; the deeper
+        # plugins/sensors member keeps its own entry, because apps/airflow's manifests do not reach it.
+        self.assertEqual(sorted(apps), ["apps/airflow", "apps/airflow/plugins/sensors", "apps/api", "apps/devtools",
+                                        "apps/postgres", "apps/web", "services/billing", "services/gateway",
                                         "tools/codegen"])
         self.assertEqual(apps["tools/codegen"]["kind"], "library")
+        # Catches: calling a service "other" because its manifest is not a Node or Python file, or sits deep.
         self.assertEqual(apps["apps/postgres"]["kind"], "other")
+        self.assertEqual(apps["services/billing"]["kind"], "app")
+        self.assertEqual(apps["services/billing"]["manifests"], ["pom.xml"])
+        self.assertEqual(apps["services/gateway"]["kind"], "app")
         self.assertEqual(apps["apps/airflow"]["kind"], "app")
         self.assertEqual(apps["apps/web"]["lockfiles"], ["pnpm-lock.yaml"])
         self.assertEqual(apps["apps/airflow"]["manifests"], ["dags/pyproject.toml"])
