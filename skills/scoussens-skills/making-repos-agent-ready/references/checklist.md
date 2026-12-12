@@ -2,7 +2,7 @@
 
 Each item has a fixed ID, so a rerun compares like with like. `scripts/record.py` reads the IDs from the bold code spans in this file; add or rename an item here and nowhere else.
 
-Mark each item `pass`, `gap`, `unknown` or `n/a` for each scope, with evidence: a file and line, a command with its observed output, or a setting you read. A name in the survey is a lead, not evidence; run the command before you mark it `pass`. Use `unknown` only after a read failed, and say what access would settle it and who has that access. An app scope gets only the four Verification items; every other item is assessed once, in the `repo` scope. Use `n/a` only for Verification items in a scope with nothing to run or drive.
+Mark each item `pass`, `gap`, `unknown` or `n/a` for each scope, with evidence: a file and line, a command with its observed output, or a setting you read. A name in the survey is a lead, not evidence; run the command before you mark it `pass`. Use `unknown` only after a read failed or a check could not run, and say what access would settle it and who has that access. A check that exists but needs credentials or services the session lacks, such as a drive surface behind a private developer profile, is `unknown`, not `pass`. An app scope gets only the four Verification items; every other item is assessed once, in the `repo` scope. Use `n/a` only for Verification items in a scope with nothing to run or drive.
 
 ## Instructions
 
@@ -22,8 +22,8 @@ Read [guardrails](guardrails.md) before planning fixes in this area.
 - **`guardrails.destructive`** Destructive commands (force-push, `reset --hard`, `clean -f`, dropping databases) are blocked by the shared agent guard, wired into every agent the repository uses through a checked-in adapter, not only by prose.
 - **`guardrails.allowlist`** The repository's safe, frequent commands (verify, test, lint, format) are pre-allowed for every agent the repository uses whose product supports an allowlist, so routine work raises no approval prompt.
 - **`guardrails.invariants`** Each rule the repository must never break (layer boundaries, generated files, migrations) is enforced by a check whose failure message names the fix. Rules that live only in prose count as a gap.
-- **`guardrails.branch`** The default branch blocks force-push and deletion, requires the verify checks, and requires a review or an owner-chosen automated gate before merge. Read it as [hosted access](hosted-access.md) describes before you mark it `unknown`.
-- **`guardrails.proven`** Every guardrail above has been seen to fail on a violation. A hook or rule never triggered counts as `unknown`.
+- **`guardrails.branch`** The default branch blocks force-push and deletion for everyone who can push, including bypass actors, requires the verify checks, and requires a review or an owner-chosen automated gate before merge. Read it as [hosted access](hosted-access.md) describes before you mark it `unknown`.
+- **`guardrails.proven`** Every guardrail above has been seen to fail on a violation. A hook or rule never triggered counts as `unknown`. When the guardrails above are missing, mark this `gap` and let the plan entry that adds them close it too.
 
 ## Validation
 

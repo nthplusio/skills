@@ -8,7 +8,7 @@ The repository decides how its work is tracked. Read that decision from the pack
 python3 <this skill>/scripts/skills_config.py get tracker --declaration <this skill>/config/tracker.section.json --root <repository>
 ```
 
-Read every file `tracker.policy` points to. Note which keys have values, and name any `personal_overrides` and `ignored` keys in the assessment, because a teammate will not see personal values.
+Its `repository.remote` is `null` unless a personal entry matches by remote; read the remote from the survey's `git.remote` instead. Read every file `tracker.policy` points to. Note which keys have values, and name any `personal_overrides` and `ignored` keys in the assessment, because a teammate will not see personal values.
 
 Mark `planning.tracker-config`:
 
