@@ -69,14 +69,17 @@ class SurveyTest(unittest.TestCase):
         # recipes whose parameters have defaults, and missing CI that runs hook jobs by name.
         result = run_survey(self.build("polyglot"))
         apps = {a["path"]: a for a in result["apps"]}
-        self.assertEqual(sorted(apps), ["apps/airflow", "apps/api", "apps/devtools", "apps/web"])
+        self.assertEqual(sorted(apps), ["apps/airflow", "apps/api", "apps/devtools", "apps/web", "tools/codegen"])
+        self.assertEqual(apps["tools/codegen"]["kind"], "library")
         self.assertEqual(apps["apps/web"]["lockfiles"], ["pnpm-lock.yaml"])
         self.assertEqual(apps["apps/airflow"]["manifests"], ["dags/pyproject.toml"])
         self.assertEqual(apps["apps/api"]["manifests"], ["pyproject.toml"])
         self.assertEqual(result["package_managers"], ["pnpm", "uv"])
         just = [c["name"] for c in result["commands"] if c["source"] == "Justfile"]
         self.assertEqual(just, ["dev", "doctor", "worktree", "api-push", "ci-fast"])
-        self.assertEqual([j["name"] for j in result["hooks"]["jobs"]], ["api-ruff", "api-pytest-selected", "web-lint-full"])
+        self.assertEqual([j["name"] for j in result["hooks"]["jobs"]],
+                         ["api-ruff", "api-pytest-selected", "web-lint-full", "lint"])
+        # `lint` appears in CI as a plain word, not as the hook job, and web-lint-full is never run by name.
         self.assertEqual(result["ci"][0]["hook_jobs"], ["pre-push:api-pytest-selected"])
 
     def test_agents_without_config_are_found_from_commit_trailers(self):

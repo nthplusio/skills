@@ -288,10 +288,14 @@ def mentioned(command, text):
 
 
 def runs_hook_job(job, text):
-    """True when CI runs the whole hook, or names the job, with or without a -selected/-full style suffix."""
+    """True when CI runs the whole hook, or names the job, with or without a -selected/-full style suffix.
+
+    Only hyphenated names count by name alone, because single words such as `lint` or `test` appear in any CI file."""
     if re.search(rf"\b(lefthook run|pre-commit run --hook-stage) {re.escape(job['hook'])}(?![\w-])", text):
         return True
-    names = {job["name"], re.sub(r"-(selected|full|fast|all|changed)$", "", job["name"])}
+    if job["hook"] == "pre-commit" and re.search(r"\bpre-commit run(?! --hook-stage)\b|pre-commit/action@", text):
+        return True
+    names = {n for n in (job["name"], re.sub(r"-(selected|full|fast|all|changed)$", "", job["name"])) if "-" in n}
     return any(re.search(rf"(?<![\w.-]){re.escape(n)}(?![\w.-])", text) for n in names)
 
 
@@ -329,7 +333,7 @@ def workspace_globs(root):
                 elif line.strip() and not line.startswith((" ", "\t")):
                     in_packages = False
     pyproject = read(root, "pyproject.toml") or ""
-    uv = re.search(r"^\[tool\.uv\.workspace\][^\[]*?^members\s*=\s*\[([^\]]*)\]", pyproject, re.M | re.S)
+    uv = re.search(r"^\[tool\.uv\.workspace\](?:(?!^\[)[\s\S])*?^members\s*=\s*\[([^\]]*)\]", pyproject, re.M)
     if uv:
         globs += re.findall(r"['\"]([^'\"]+)['\"]", uv.group(1))
     return [g for g in globs if not g.startswith("!")]

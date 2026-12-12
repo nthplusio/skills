@@ -76,7 +76,9 @@ FIXTURES = {
     # no manifest at its top, Justfile recipes with defaulted parameters, and CI that runs lefthook jobs by name.
     "polyglot": {
         "files": {
-            "pyproject.toml": "[project]\nname = 'root'\n\n[tool.uv.workspace]\nmembers = [\"apps/api\", \"apps/devtools\"]\n",
+            "pyproject.toml": "[project]\nname = 'root'\n\n[tool.uv.workspace]\nexclude = [\"apps/old\"]\n"
+                              "members = [\"apps/api\", \"apps/devtools\", \"tools/codegen\"]\n",
+            "tools/codegen/pyproject.toml": "[project]\nname = 'codegen'\n",
             "uv.lock": "version = 1\n",
             "apps/api/pyproject.toml": "[project]\nname = 'api'\n",
             "apps/api/main.py": "app = None\n",
@@ -96,8 +98,10 @@ FIXTURES = {
                 "pre-push:", "  piped: true", "  jobs:",
                 "    - name: api-ruff", "      run: cd apps/api && uv run ruff check .",
                 "    - name: api-pytest-selected", "      run: uv run pytest",
-                "    - name: web-lint-full", "      run: pnpm --dir apps/web lint", ""]),
-            ".github/workflows/ci.yml": "jobs:\n  api:\n    steps:\n      - run: scripts/pre-push/ci-stage api-pytest uv run pytest\n",
+                "    - name: web-lint-full", "      run: pnpm --dir apps/web lint",
+                "    - name: lint", "      run: uv run ruff check .", ""]),
+            ".github/workflows/ci.yml": "jobs:\n  api:\n    steps:\n      - run: scripts/pre-push/ci-stage api-pytest uv run pytest\n"
+                                        "      - run: pnpm --dir apps/web run lint\n",
         },
         "untracked": {},
     },
