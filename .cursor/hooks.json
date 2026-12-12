@@ -1,0 +1,7 @@
+{
+  "version": 1,
+  "hooks": {
+    "beforeShellExecution": [{ "command": "python3 scripts/agent-guard.py --cursor" }],
+    "beforeReadFile": [{ "command": "python3 scripts/agent-guard.py --cursor" }]
+  }
+}
