@@ -70,7 +70,7 @@ Pick the scopes: `repo`, plus one scope per workspace the survey marks `app` (na
 
 Read [the checklist](references/checklist.md). Mark every item for the `repo` scope, and the four Verification items for each app scope, as `pass`, `gap`, `unknown` or `n/a`, each with evidence. A hosted fact stays `unknown` only when its read failed and the owner has not yet given access; name the person who can check it.
 
-When `.nthplusio-skills/agent-readiness.json` exists, copy it to scratch before you write anything, keep an item's earlier status unless new evidence changes it, copy ticket links from the last readiness pull request's body into the matching plan entries' `ticket` field, and compare the copy with the new record:
+When `.nthplusio-skills/agent-readiness.json` exists, copy it to scratch before you write anything, keep an item's earlier status unless new evidence changes it, copy ticket links from the last readiness pull request's body into the scratch copy's matching plan entries and carry each `ticket` forward to the same entry when Step 3 writes the new plan, and compare the copy with the new record:
 
 ```bash
 python3 <this skill>/scripts/record.py diff <scratch copy> <scratch>/agent-readiness.json

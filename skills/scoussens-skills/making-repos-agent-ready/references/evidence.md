@@ -13,7 +13,7 @@ Show the owner the bundle in this order. In the pull request, put the same parts
 5. **Verify from a clean checkout**: the setup and verify commands, their exit codes, and their run times.
 6. **Driven evidence**: screenshots, recordings or output from each verify skill run.
 7. **Instruction file cuts**: a table of every removed or moved line, with its destination.
-8. **Waiting on the owner**: each shared or irreversible fix still pending, with the exact setting or command, and each deferred item with its reason, and its ticket or the offer to file one.
+8. **Waiting on the owner**: each shared or irreversible fix still pending, with the exact setting or command, and each deferred item with its reason, and its ticket, the offer to file one, or that `tracker.writes` is `never`.
 9. **Unverified**: what you could not observe, such as hosted branch protection, and who can check it.
 
 Use the host's way to show files inline (artifacts, attachments, or paths in the pull request). Keep raw logs in files and link them; put only the decisive lines in the bundle.
