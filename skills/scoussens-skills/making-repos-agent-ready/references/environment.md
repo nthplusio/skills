@@ -6,7 +6,7 @@ An agent can verify nothing in a repository it cannot start. Each new agent sess
 
 Reuse the existing setup script when there is one; otherwise write `scripts/setup` (or the ecosystem's convention, such as an npm `setup` script or a `make setup` target). It installs dependencies from the lockfile, installs Git hooks, copies the environment template when no local file exists, and starts or prepares local services. Make it idempotent: running it twice converges to the same state.
 
-Prove it from a clean checkout: clone the repository (or `git worktree add`) into a temporary directory, run the setup command, then run the verify command. Record the time and output. Remove the temporary checkout afterwards.
+Prove it from a clean checkout: clone the repository into a temporary directory (not a worktree, which shares the owner's `.git/config` that setup may write), run the setup command, then run the verify command. Record the time and output. Remove the temporary checkout afterwards.
 
 ## Pins
 

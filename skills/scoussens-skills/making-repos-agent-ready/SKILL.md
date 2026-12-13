@@ -98,7 +98,7 @@ Write the record (see [The record](#the-record)) to `<scratch>/agent-readiness.j
 
 ## Step 4: Implement
 
-Work in a separate Git worktree on a new local branch (`git worktree add <scratch>/work -b <branch>`), never in the owner's checkout. Installs, setup runs and planted violations then touch only the worktree, and the owner's checkout keeps its branch and its untracked and ignored files, such as `.env`. The first change in the worktree is copying the scratch record to `.nthplusio-skills/agent-readiness.json`. From then on that worktree file is the record you update and validate; leave the scratch copy untouched as the plan-gate baseline for Step 5. Never delete, move or overwrite a file the owner had before the run. A worktree shares `.git/config` with the owner's checkout, so `git config` there changes the owner's settings too; pass a setting for one command instead (`git -c core.hooksPath=.githooks commit ...`), and leave writing it to the setup command the owner runs. Work through approved entries in rank order, one entry or a tight group per commit:
+Work in a separate Git worktree on a new local branch (`git worktree add <scratch>/work -b <branch>`), never in the owner's checkout. Installs and planted violations then touch only the worktree, and the owner's checkout keeps its branch and its untracked and ignored files, such as `.env`. The first change in the worktree is copying the scratch record to `.nthplusio-skills/agent-readiness.json`. From then on that worktree file is the record you update and validate; leave the scratch copy untouched as the plan-gate baseline for Step 5. Never delete, move or overwrite a file the owner had before the run. A worktree shares `.git/config` with the owner's checkout, so `git config` there changes the owner's settings too; pass a setting for one command instead (`git -c core.hooksPath=.githooks commit ...`), and run the setup command in a scratch clone of the branch, never in the worktree. Work through approved entries in rank order, one entry or a tight group per commit:
 
 1. Make the change with the repository's own tools and conventions.
 2. For a guardrail, prove it: pass on clean code, fail on a planted violation with a useful message, pass again after removing it. See [guardrails](references/guardrails.md).
@@ -111,7 +111,7 @@ A shared or irreversible entry waits at the second gate; keep going with the oth
 
 ## Step 5: Prove
 
-Rerun setup and verify from a clean checkout of the branch. Reassess the items each fix closed, update the record, validate it, and diff it against the record you wrote at the plan gate. Write the evidence bundle in the order [evidence](references/evidence.md) gives.
+Rerun setup and verify in a fresh clone of the branch. Reassess the items each fix closed, update the record, validate it, and diff it against the record you wrote at the plan gate. Write the evidence bundle in the order [evidence](references/evidence.md) gives.
 
 **Complete when** every claim in the bundle points to captured output, and everything not run is listed as unverified.
 

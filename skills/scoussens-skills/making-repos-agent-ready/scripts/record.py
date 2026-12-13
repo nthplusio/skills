@@ -148,7 +148,7 @@ def diff(old, new):
             groups["removed"].append(f"{label}: was {before[key]}")
         elif before[key] != after[key]:
             line = f"{label}: {before[key]} -> {after[key]}"
-            delta = RANK.get(after[key], 1) - RANK.get(before[key], 1)
+            delta = RANK.get(after[key], 0) - RANK.get(before[key], 0)
             groups["regressed" if delta < 0 else "improved" if delta > 0 else "changed"].append(line)
     return groups
 

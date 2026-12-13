@@ -12,7 +12,7 @@ Name one command that runs format check, lint, typecheck and unit tests, and exi
 
 When a repository already has several `check:*` scripts, the verify command runs the fast, deterministic ones. Slow, networked or account-bound checks stay separate and are named in the instruction file with when to run them.
 
-Measure the verify command on a warm checkout and record the time. Run times vary between runs on the same code, so when a run is near the five-minute line or the two runs you have differ by more than about a fifth, record both times and judge `validation.fast` on the slower one. Over about five minutes, plan a split: the pre-commit hook runs the changed-file subset, and the full command stays the CI gate. For a deeper CI redesign, hand off to `optimize-ci` when it is installed.
+Measure the verify command on a warm checkout and record the time. Run times vary between runs on the same code, so when a run is within about a fifth of the five-minute line, run it a second time, record both times and judge `validation.fast` on the slower one. Over about five minutes, plan a split: the pre-commit hook runs the changed-file subset, and the full command stays the CI gate. For a deeper CI redesign, hand off to `optimize-ci` when it is installed.
 
 ## Single test
 
