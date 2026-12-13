@@ -20,7 +20,8 @@ CHECKLIST = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "refe
 STATUSES = ("pass", "gap", "unknown", "n/a")
 MECHANISMS = ("architecture", "types", "lint", "test", "hook", "permission", "setting", "script", "template", "docs")
 STATES = ("planned", "approved", "done", "deferred", "dropped")
-RANK = {"pass": 3, "n/a": 3, "unknown": 1, "gap": 0}
+# unknown ranks with gap: losing the evidence for a gap is not progress, so gap <-> unknown is only "changed".
+RANK = {"pass": 3, "n/a": 3, "unknown": 0, "gap": 0}
 
 
 def checklist_ids(path=CHECKLIST):
