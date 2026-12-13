@@ -99,8 +99,9 @@ class RecordTest(unittest.TestCase):
         status["guardrails.branch"]["status"] = "unknown"
         groups = record.diff(old, new)
         self.assertEqual(groups["regressed"], ["validation.fast@repo: pass -> gap"])
-        self.assertEqual(sorted(groups["improved"]), ["guardrails.branch@repo: gap -> unknown",
-                                                      "validation.verify-command@repo: gap -> pass"])
+        self.assertEqual(groups["improved"], ["validation.verify-command@repo: gap -> pass"])
+        # Catches: reporting a gap that lost its evidence as progress.
+        self.assertEqual(groups["changed"], ["guardrails.branch@repo: gap -> unknown"])
 
 
 if __name__ == "__main__":
