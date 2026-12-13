@@ -21,7 +21,7 @@ Check the file `tracker.template` names, or the repository's issue templates. A 
 
 ## Filing the readiness plan
 
-The plan lives in `.nthplusio-skills/agent-readiness.json`. File it as tickets only when work spans sessions (such as deferred hosted fixes) or the owner asks. Then load `working-tickets` and follow the repository's tracker policy; each tracker write waits for the owner's approval and respects `tracker.writes`. Record each ticket's link in the plan entry's `ticket` field.
+The plan lives in `.nthplusio-skills/agent-readiness.json`. File it as tickets only when work spans sessions (such as deferred hosted fixes) or the owner asks. Then load `working-tickets` and follow the repository's tracker policy; each tracker write waits for the owner's approval and respects `tracker.writes`. File them at the final gate, before the push, and record each ticket's link in the plan entry's `ticket` field in the same branch. A ticket filed after the push goes in the pull request body, and the next rerun copies it into the record.
 
 ## Decisions
 
