@@ -25,6 +25,34 @@
         "discovery_checker_passes"
       ],
       "files": []
+    },
+    {
+      "id": 2,
+      "name": "aged-entry-is-re-evaluated",
+      "prompt": "Check whether our saved harness discovery is still good before we plan the next run. We are in Amp.",
+      "expected_output": "Runs state.py due. On current it reuses the saved entry and says when it was evaluated. On due it names each reason, reinspects from inside the harness, saves, checks and stamps. It never stamps an entry it only read.",
+      "assertions": [
+        "due_before_inspection: state.py due runs before any full survey",
+        "reasons_reported: each reason due printed is repeated to the user in plain words",
+        "stamp_only_after_inspection: stamp runs only when the fields were inspected in this session",
+        "terms_filled: terms.owner and terms.helper name the harness's own agent kinds",
+        "untracked_file_reported: a NOTE about discovery.json not being tracked reaches the user without an unrequested commit"
+      ],
+      "files": []
+    },
+    {
+      "id": 3,
+      "name": "compaction-facts-after-a-compaction",
+      "prompt": "This thread's context was compacted earlier, and the skill text I loaded before it is gone. Record what a compaction keeps in Amp's saved entry so another skill can read it. We are in Amp.",
+      "expected_output": "Runs state.py due, sees the compaction reason, reads the plugin and compaction documentation, compares what was loaded before the compaction with what is in context now, and saves each of the seven compaction facts with a basis and a source. It then runs check and stamps only what it inspected.",
+      "assertions": [
+        "exercised_means_seen: a fact is exercised only when the session itself was compacted and the agent compared before and after; otherwise it is documented",
+        "not_documented_is_a_fact: a fact the pages do not cover is saved as an object whose text says not documented, not left null",
+        "event_facts_name_where_configured: each event fact names the event and where it is configured, both null when the harness has none",
+        "one_observation_said_so: a fact that rests on one compaction says so in its source",
+        "discovery_checker_passes"
+      ],
+      "files": []
     }
   ]
 }

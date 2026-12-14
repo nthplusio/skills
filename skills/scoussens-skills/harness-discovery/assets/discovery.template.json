@@ -8,11 +8,16 @@
   },
   "harnesses": {
     "REPLACE_WITH_DISCOVERED_HARNESS_NAME": {
+      "aliases": [],
       "context": "REPLACE_WITH_EXECUTION_CONTEXT",
       "observed_at": "REPLACE_WITH_ISO_TIMESTAMP",
       "sources": [],
       "owner_term": "REPLACE_WITH_OWNER_TERM",
       "helper_term": "REPLACE_WITH_HELPER_TERM",
+      "terms": {
+        "owner": [],
+        "helper": []
+      },
       "owners": {
         "launch": null,
         "inspect": null,
@@ -45,6 +50,15 @@
       "instructions": {
         "user": null,
         "project": null
+      },
+      "compaction": {
+        "summary": null,
+        "skills": null,
+        "guidance": null,
+        "context_event": null,
+        "summary_event": null,
+        "nearest_event": null,
+        "restore": null
       },
       "ask_user": null,
       "models": {

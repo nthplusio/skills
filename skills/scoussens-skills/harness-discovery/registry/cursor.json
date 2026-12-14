@@ -1,0 +1,288 @@
+{
+  "name": "Cursor",
+  "fingerprint": {
+    "command": "v=$({ cursor-agent --version || grok --version; } 2>/dev/null | grep -oE '[0-9]+\\.[0-9]+' | head -n 1); [ -n \"$v\" ] && printf '%s\\n' \"$v\"",
+    "value": null,
+    "note": "Not run: no Cursor CLI is installed where this entry was written, so there is no recorded value and `seed` and `due` report the fingerprint as unverifiable until a session in Cursor stamps it. The command prints the first two number groups of the version the installed CLI reports, trying the legacy `cursor-agent` and then the unified `grok` CLI, so a patch release does not move it. It is a proxy: the sources document no command that lists the agent's tools, the format of the version output was not observed, and a session in the desktop app with neither CLI on its PATH gets no value. The `discovery.max_age_days` age rule covers tool changes the version does not show."
+  },
+  "entry": {
+    "aliases": [
+      "Grok Build"
+    ],
+    "basis": "documentation",
+    "context": "Not exercised. Written from documentation and Cursor's own plugin repository on 2026-12-14, in a session with no Cursor editor or CLI. https://cursor.com/docs redirected to https://docs.grok.com/build, where the product is named Grok Build and has three surfaces: the desktop app (the editor and its Agents Window), the Terminal UI (the `grok` command, which the docs name as the update target of the legacy `cursor-agent` CLI), and Cloud Agents (formerly Background Agents). Identifiers keep their Cursor names: `.cursor/`, `cursor-agent`, `@cursor/sdk`, `CURSOR_API_KEY`, api.cursor.com, cursor.com/agents. A fact marked Terminal UI was documented for `grok` 2.x only.",
+    "observed_at": "2026-12-14T18:04:09+00:00",
+    "sources": [
+      "https://cursor.com/docs and https://cursor.com/llms.txt (fetched 2026-12-14; both redirect to docs.grok.com, whose index is https://docs.grok.com/build/agents-window/llms.txt)",
+      "https://docs.grok.com/build.md (read 2026-12-14)",
+      "https://docs.grok.com/build/agents-window/subagents.md (read 2026-12-14)",
+      "https://docs.grok.com/build/agents-window/agent/overview.md (read 2026-12-14)",
+      "https://docs.grok.com/build/agents-window/agent/agents-window.md (read 2026-12-14)",
+      "https://docs.grok.com/build/agents-window/agent/projects.md (read 2026-12-14)",
+      "https://docs.grok.com/build/agents-window/agent/plan-mode.md (read 2026-12-14)",
+      "https://docs.grok.com/build/agents-window/agent/prompting.md (read 2026-12-14)",
+      "https://docs.grok.com/build/agents-window/agent/tools/canvas.md (read 2026-12-14)",
+      "https://docs.grok.com/build/agents-window/configuration/worktrees.md (read 2026-12-14)",
+      "https://docs.grok.com/build/agents-window/help/ai-features/multi-agent.md, background-agents.md, side-chats.md, conversation-search.md, shared-transcripts.md and cloud-agents.md (read 2026-12-14)",
+      "https://docs.grok.com/build/agents-window/customize-cursor.md (read 2026-12-14)",
+      "https://docs.grok.com/build/agents-window/skills.md and https://docs.grok.com/build/agents-window/help/customization/skills.md (read 2026-12-14)",
+      "https://docs.grok.com/build/agents-window/rules.md (read 2026-12-14)",
+      "https://docs.grok.com/build/agents-window/hooks.md (subagentStart, subagentStop and cloud support sections, read 2026-12-14)",
+      "https://docs.grok.com/build/agents-window/plugins.md (plugin reload and local plugin lines, read 2026-12-14)",
+      "https://docs.grok.com/build/agents-window/cloud-agent.md (read 2026-12-14)",
+      "https://docs.grok.com/build/agents-window/cloud-agent/capabilities.md (read 2026-12-14)",
+      "https://docs.grok.com/build/agents-window/cloud-agent/automations.md (read 2026-12-14)",
+      "https://docs.grok.com/build/agents-window/cloud-agent/settings.md (read 2026-12-14)",
+      "https://docs.grok.com/build/agents-window/cloud-agent/best-practices.md (read 2026-12-14)",
+      "https://docs.grok.com/build/agents-window/cloud-agent/apps.md (read 2026-12-14)",
+      "https://docs.grok.com/build/agents-window/cloud-agent/self-hosted.md and https://docs.grok.com/build/agents-window/cloud-agent/self-hosted/my-machines.md (checkout and worker lines, read 2026-12-14)",
+      "https://docs.grok.com/build/agents-window/cloud-agent/api/endpoints.md (agents, runs, streams, artifacts, lifecycle, Projects, Project chats, automations and models sections, read 2026-12-14)",
+      "https://docs.grok.com/build/agents-window/cloud-agent/api/webhooks.md (read 2026-12-14)",
+      "https://docs.grok.com/build/agents-window/api.md (read 2026-12-14)",
+      "https://docs.grok.com/build/agents-window/sdk/typescript.md (overview, creating agents, runs, steering, resuming, lifecycle, configuration sources, subagents, artifacts and known limitations sections, read 2026-12-14)",
+      "https://docs.grok.com/build/agents-window/integrations/slack.md and https://docs.grok.com/build/agents-window/cloud-agent/mobile.md (notification lines, read 2026-12-14)",
+      "https://docs.grok.com/build/agents-window/models-and-pricing.md (read 2026-12-14)",
+      "https://docs.grok.com/build/overview.md and https://docs.grok.com/build/whats-new.md (read 2026-12-14)",
+      "https://docs.grok.com/build/modes-and-commands.md (read 2026-12-14)",
+      "https://docs.grok.com/build/cli/reference.md and https://docs.grok.com/build/cli/headless-scripting.md (read 2026-12-14)",
+      "https://docs.grok.com/build/features/subagents.md, agent-messaging.md, workflows.md, worktrees.md, cloud-send.md, sessions.md, background-tasks.md, dashboard.md, remote-control.md, plan-mode.md, project-rules.md and skills-plugins-marketplaces.md (read 2026-12-14)",
+      "https://docs.grok.com/build/settings/reference.md (models, subagents, skills and compat sections, read 2026-12-14)",
+      "/tmp/upstream/plugins, a clone of https://github.com/cursor/plugins at commit 0a7e681 (read 2026-12-14): orchestrate/README.md, orchestrate/skills/orchestrate/SKILL.md and references/spawning.md, cursor-sdk/skills/cursor-sdk/SKILL.md and references/runtime-choice.md, advisor/skills/advisor/SKILL.md, thermos/skills/thermos/SKILL.md, and the pstack plugin's mode, recall, how and automate-me skills",
+      "skills/scoussens-skills/pstack-sync/dialects/cursor.json and skills/scoussens-skills/pstack-sync/harness/TEMPLATE.md in this pack (read 2026-12-14)",
+      "https://docs.grok.com/build/agents-window/agent/prompting (Context usage, Custom modes; read 2026-12-14)",
+      "https://docs.grok.com/build/features/hooks (Terminal UI hooks; read 2026-12-14)",
+      "https://docs.grok.com/build/features/project-rules (Terminal UI AGENTS.md; read 2026-12-14)",
+      "https://forum.cursor.com/t/nested-agents-md-rules-vanish-after-summarization-and-cursor-thinks-theyre-still-there/175331 (Cursor staff reply, 2026-10-19)"
+    ],
+    "owner_term": "cloud agent",
+    "helper_term": "subagent",
+    "owners": {
+      "launch": "A cloud agent has three documented launch routes. (1) Cloud Agents API v1 (public beta, https://api.cursor.com, Basic or Bearer auth with a user or service account API key): `POST /v1/agents` with `prompt.text`; optional `model.id` and `model.params`; `repos[].url` with `startingRef` or `prUrl`; `env` (type cloud, pool or machine, with a name); `workOnCurrentBranch`; `autoCreatePR`; `name` (up to 100 characters); `mode` (agent or plan); `customSubagents`; `mcpServers`; `envVars`; and a client-supplied `agentId` (bc-<uuid>) that makes a repeated create return 409 instead of a duplicate. It returns the durable agent and its first run at once. (2) The TypeScript SDK `@cursor/sdk` with `CURSOR_API_KEY`: `Agent.create({ model, cloud: { repos, autoCreatePR } })`, then `agent.send(prompt)` returns a Run; leaving `cloud` out silently selects the local runtime. Cursor's own orchestrate plugin launches every worker this way from a script, naming each agent `<run>/<task>`. (3) Terminal UI 2.x, from a shell inside the repository: `grok cloud send -m <task>` with `--model`, `--session <id>` to send a saved session, and `--push`; it needs an `origin` remote and prints the agent's link. In the app the user picks Cloud in the Run-in menu under the agent input. A cloud agent starts from the remote repository, not from the launcher's working tree; only cloud send carries local work, by pushing unpushed commits, uncommitted changes and untracked files to a temporary branch on `origin`. Cloud agents need connected source control and a plan that includes them.",
+      "inspect": "Reads through the API: `GET /v1/agents/{id}` (status ACTIVE, IDLE or ARCHIVED; `url`; `latestRunId`), `GET /v1/agents/{id}/runs` and `GET /v1/agents/{id}/runs/{runId}` (status CREATING, RUNNING, WAITING_FOR_BACKGROUND_WORK, FINISHED, ERROR, CANCELLED or EXPIRED; `result`; `durationMs`; `git.branches[]`), `GET /v1/agents` (newest first; `prUrl` filter; archived included by default), and the SSE streams `GET /v1/agents/{id}/runs/{runId}/stream` and `GET /v1/agents/{id}/stream`. SDK equivalents: `Agent.get`, `Agent.list`, `Agent.listRuns`, `Agent.getRun`, `run.conversation()`; agents the SDK started are hidden from the app's default list until the user filters by Source: SDK. Terminal UI: `grok cloud list --format text` and `grok cloud get <id> --format text` (adds the pull request link). The agent's `url` is a direct link of the form https://cursor.com/agents/<id>. Inside a cloud agent, the built-in Cloud MCP reads the current run and related runs (`run-info`, `list-cloud-agents`, `batch-fetch-details` with transcripts). Local chat transcripts are files at ~/.cursor/projects/<workspace slug>/agent-transcripts/<uuid>/<uuid>.jsonl, per Cursor's pstack plugin. The sources do not say how a pending question or approval shows in these reads.",
+      "message": "`POST /v1/agents/{id}/runs` with `prompt.text` starts a new run on the same conversation and workspace, so it wakes an idle agent. One run is active per agent: while one is, the call returns 409 agent_busy unless the body is only `prompt` plus `delivery: \"steer\"`, which answers 202 with `steered` (the running turn takes the prompt at its next safe step) or `queued` (it becomes the next follow-up). A steer that failed with a network or server error may still have arrived, and a retry can deliver it twice. SDK: `Agent.resume(agentId)` then `agent.send(...)`; `run.steer` works on local runs only. The API refuses follow-ups and steers addressed to a subagent; send them to its parent. A team setting (Team follow-ups) decides whether a teammate can message another person's agent. In the app, a message typed while the agent works queues, and Send now steers.",
+      "collect": "Wait for the run to end, then read its result: SDK `run.wait()` returns `status` (finished, error or cancelled), `result` (the final assistant text), `git.branches[{repoUrl, branch, prUrl}]`, `durationMs` and `usage`; the API gives the same from Get a run, or from the `result` event of the run stream. Code comes back as a branch pushed to the remote and, with `autoCreatePR`, a pull request; files the agent saved under its `artifacts/` directory come back through the artifact endpoints (see evidence). `git` is the agent's state, not one run's, so every run on an agent reports the same branches. Cursor's orchestrate plugin asks each worker to end with a structured handoff as its final message and reads the branch from that message, because the SDK left `git.branches[].branch` empty for its worker runs. A startup failure throws `CursorAgentError`; a run that started and failed returns status error.",
+      "close": "`POST /v1/agents/{id}/archive` (reversible and idempotent; the agent stays readable and takes no new runs), `POST /v1/agents/{id}/unarchive`, and `DELETE /v1/agents/{id}` (permanent). `POST /v1/agents/{id}/runs/{runId}/cancel` stops the active run for good; a new run continues the conversation. SDK: `Agent.archive`, `Agent.unarchive`, `Agent.delete`, `run.cancel()`. An archived agent's workspace state can be deleted.",
+      "resume": "Send a follow-up to the same agent ID: an IDLE agent accepts follow-ups, and its machine may have been hibernated or snapshotted in between. SDK `Agent.resume(agentId, options)` reattaches after the caller's process restarted and picks the runtime from the ID prefix (`bc-` is cloud); inline MCP servers, tool restrictions and a system prompt are not kept across resume and must be passed again. Terminal UI sessions resume with `grok --resume <session-id>` or `grok -c`, and a headless run prints its `sessionId` with `--output-format json`.",
+      "workspace_model": "selectable"
+    },
+    "helpers": {
+      "invoke": "The `Task` tool. The docs name the tool and what it does; its parameter names here come from Cursor's own plugin skills, not from a schema: `subagent_type` (a built-in type or the name of a definition), `description`, the task prompt, `model`, `readonly`, `run_in_background` and `resume`. A subagent starts with a clean context window and no conversation history, so the prompt must carry everything; it inherits the parent's tools, including MCP tools. Several Task calls in one message run at the same time. The main agent and its direct subagents can launch subagents; a subagent launched by a subagent cannot. Built-in types named across the sources: explore (runs on a faster model), browser, shell and generalPurpose. Subagents share the parent's checkout by default; the docs say that when asked for isolation each runs in its own Git worktree or cloud environment on its own branch until the parent merges, without naming the Task parameter that selects this.",
+      "collect": "A foreground subagent returns one final message to the parent as the tool result; the parent does not see its intermediate work. Every execution returns an agent ID. A background subagent returns at once and writes its state under ~/.cursor/subagents/, which the parent can read to check progress. A failed subagent returns an error status. For a local SDK agent the docs say a background subagent's result comes back as a follow-up turn on the same run; they do not say how a background result reaches the parent in the editor.",
+      "blocks_caller": true,
+      "follow_up": true,
+      "readonly": "`readonly: true` on the Task call (used that way in Cursor's plugin skills) or in a definition's frontmatter: the subagent cannot edit files or run state-changing shell commands. Cursor's pstack plugin warns that a read-only subagent also loses MCP access.",
+      "definitions": "Named subagent definitions are Markdown files with YAML frontmatter: `name` (defaults to the file name), `description` (the parent reads it to decide delegation), `model` (`inherit`, the default, or a model ID with optional bracket parameters such as `[effort=high,context=300k]`), `readonly` and `is_background`; the body is the subagent's prompt. Project definitions live in .cursor/agents/ and load in the editor, the legacy `cursor-agent` CLI and cloud agents; user definitions in ~/.cursor/agents/ load in the editor and on self-hosted workers only. .claude/agents/ and .grok/agents/ are read for compatibility, .cursor/ wins a name conflict, and a plugin ships definitions in its agents/ directory. Dispatch one by passing its name as Task `subagent_type`, by `/name` in a prompt, or by naming it; the parent also delegates on its own from the description. The API takes inline `customSubagents` (up to 20) and the SDK takes `agents`. The Terminal UI reads .grok/agents/ and ~/.grok/agents/ instead."
+    },
+    "monitoring": {
+      "notifications": "A foreground subagent's result arrives as the Task tool result. A cloud agent that a person owns can subscribe to events, which arrive as follow-up messages in its own conversation and wake it: GitHub pull request activity (comments, reviews, lifecycle changes) scoped to one pull request; GitHub CI on a branch, delivered once as a commit-wide result after every check has completed, so one pending check holds it back; Slack replies in a thread or messages in a channel; Linear issues created, changing state or commented; and timers. The agent subscribes when its prompt describes the wait or through the built-in `/subscribe` skill. Bursts of events coalesce into one wake, a subscription lasts at most 180 days, and the agent unsubscribes itself when the wait is over. Agents owned by a service account get no subscriptions. Nothing documented notifies the launcher of a cloud agent when it finishes: the v1 API says webhooks are coming, and only the legacy v0 API and Project chats send a signed `statusChange` POST when a run reaches FINISHED or ERROR. The user, not the launching agent, gets a Slack notification when an agent started from Slack completes, and an iOS push when an agent finishes a turn. Cloud agents retry failing GitHub Actions checks on pull requests they opened, up to 10 follow-ups, on Teams and Enterprise plans. Terminal UI: a monitor attached to a script turns each line it prints into a notification in the conversation.",
+      "wait": "SDK `run.wait()` holds the caller until the run is finished, error or cancelled; no timeout argument is documented. API: the run stream stays open until a `result` event and then `done`, reconnects with `Last-Event-ID`, and after its retention window answers 410, at which point Get a run has the final state. Polling is rate-limited per endpoint (Get an agent and Get a run: 300 a minute; opening a run stream: 20 a minute; `POST /v1/agents`: 100 a minute and 1,000 an hour). The sources describe no bounded-wait tool for the editor's agent; a foreground Task call is the only documented way it waits on another agent.",
+      "wake": "Cloud agent timer subscriptions: a one-off reminder after a delay or a recurring cron schedule wakes the same agent. The built-in `/loop` skill reruns a prompt or skill at an interval, or at a pace the agent chooses when none is given, until told to stop; `/goal <objective>` keeps an agent working across turns until the objective is met. Automations start a new cloud agent on a cron schedule or on an event (pull request, push, CI completed, Slack, Linear, Sentry, PagerDuty, or a POST to the automation's webhook URL); they are created in the app, in the web app, or by the `/automate` skill from a local session, and the API can only list them and change an automation's model. A Project's coordinator takes subscriptions and schedules when the user asks, shown and removed under the Project's Listening pill. Terminal UI: `/loop [interval] <prompt>` fires a new turn of the same session on each interval while the session runs."
+    },
+    "skills": {
+      "load": "When the app starts it discovers skills in the skill directories and presents them to the agent, which decides from each `description` when one is relevant; the rest of a skill (its body, scripts/, references/, assets/) loads on demand. Typing `/skill-name` attaches a skill to one message, and using it as a Custom Mode keeps it in context for the whole session. `disable-model-invocation: true` limits a skill to explicit invocation, and `paths` limits it to matching files. A subagent starts with a clean context, and the sources do not say whether a subagent or a cloud agent launched with a prompt loads the launcher's skills.",
+      "brief": "Pass applicable instructions explicitly; do not assume inheritance.",
+      "locations": "Editor and Agents Window: project .agents/skills/ and .cursor/skills/, searched recursively, including such folders in nested project directories, whose skills apply only to files under that directory; user ~/.agents/skills/ and ~/.cursor/skills/; .claude/skills/, .codex/skills/, ~/.claude/skills/ and ~/.codex/skills/ for compatibility; and skills that arrive with an installed plugin (local plugins sit in ~/.cursor/plugins/local/). The legacy `cursor-agent` CLI reads ~/.cursor/skills/ and ~/.agents/skills/. A hosted cloud agent reads the repository's project skills and, only when the user turns on Sync Skills for Cloud Agents, a synced copy of ~/.cursor/skills/; it never sees ~/.agents/skills/, and automation runs do not load synced skills. Terminal UI: ./.grok/skills/ up to the repository root, ~/.grok/skills/, ~/.agents/skills/, plugin skills and `[skills] paths`; the docs call ~/.agents/skills/ the only directory both surfaces read, while the settings reference lists a `[compat.cursor]` skills switch that is on by default.",
+      "reload": "No reload operation is documented. The docs say skills are discovered when the app starts, local plugins need a restart or the Developer: Reload Window command, and a running cloud agent keeps the plugin versions it started with, so start a new agent to pick up a change. SDK `agent.reload()` re-reads hooks, project MCP servers and subagent definitions; skills are not on its list. Whether a running editor chat sees a skill edited on disk is not stated.",
+      "frontmatter": "Editor and Agents Window read `name` (required; lowercase letters, numbers and hyphens; must match the folder name), `description` (required), `paths` (globs; the older `globs` still works), `disable-model-invocation`, `icon` and `color` (the badge shown when the skill is used as a Custom Mode) and `metadata`. The docs say any skill with valid frontmatter can back a Custom Mode and list no `mode` or `reminder` key, which Cursor's own plugin skills carry. The Terminal UI reads `name`, `description`, `when-to-use`, `paths`, `allowed-tools` (which grants and restricts nothing), `argument-hint`, `user-invocable` (default true; false hides the skill from the user and the model), `disable-model-invocation` and `metadata`; it accepts `model`, `effort`, `license` and `compatibility` without applying them and ignores other keys."
+    },
+    "instructions": {
+      "user": "User Rules, set in the app under Customize > Rules and not stored on the file system, apply to the agent in every project. Team Rules, set in the dashboard on Teams and Enterprise plans, are merged first: Team Rules, then Project Rules, then User Rules, with earlier sources winning a conflict. Cloud agents read user, team and repository rules. The docs name ~/.cursor/rules/*.mdc only for a self-hosted worker's own home folder, though Cursor's pstack plugin writes and reads a rule file there on the user's machine. Terminal UI: global rules in ~/.grok/.",
+      "project": ".cursor/rules/*.mdc (subfolders allowed), each with frontmatter `alwaysApply`, `globs` and `description` that decide whether the rule is always included, attached when a matching file is in context, picked by the agent from its description, or used only when @-mentioned; a plain .md file there is ignored by the app. AGENTS.md at the project root and in subdirectories; a nested file applies when working with files under its directory and is combined with its parents, the more specific winning. The Terminal UI reads AGENTS.md, Agents.md, AGENT.md, CLAUDE.md, Claude.md and CLAUDE.local.md from the repository root down to the working directory, every *.md in .grok/rules/, and plain *.md files (never .mdc, and ignoring their frontmatter) directly in .cursor/rules/ and .claude/rules/, all in full in every session; so AGENTS.md is the one project file every surface loads."
+    },
+    "compaction": {
+      "summary": {
+        "text": "Grok Build 'compresses older parts of the conversation into a summary' when the context window nears full. The context breakdown lists 'Summarized conversation' as its own category, apart from rules, skills, MCP instructions and subagent documentation. The docs publish no trigger and name no way to steer what the summary keeps: preCompact 'cannot block or modify the compaction behavior'.",
+        "basis": "documented",
+        "source": "https://docs.grok.com/build/agents-window/agent/prompting (Context usage, read 2026-12-14); https://docs.grok.com/build/agents-window/hooks.md (preCompact, read 2026-12-14)"
+      },
+      "skills": {
+        "text": "Not documented: no page read says whether the text of a skill invoked earlier survives a summarization. Two documented lines bear on it. A skill invoked with /skill-name 'attaches to one message, and it fades as the conversation moves on'. A skill used as a Custom Mode 'stays in context on every turn, even as the agent works for hours, until you exit the mode'. Skill descriptions are injected into the system context and listed apart from the summarized conversation.",
+        "basis": "documented",
+        "source": "https://docs.grok.com/build/agents-window/agent/prompting (Custom modes, Context usage, read 2026-12-14); https://docs.grok.com/build/agents-window/skills (How skills work, read 2026-12-14)"
+      },
+      "guidance": {
+        "text": "Root AGENTS.md and always-applied rules stay: Cursor staff say 'Put instructions that must survive long sessions in the root AGENTS.md or an always-applied rule, since those stay in context after summarization.' Nested AGENTS.md files and file-scoped rules are attached to the result of a Read tool call, once per conversation; 'After the conversation is summarized, that rule text can drop out of context and won't be attached again on later reads.' Creating or editing files, shell commands and searches do not attach them. That is a staff statement about the desktop app from before the rename to Grok Build; the docs pages say only that rule contents are 'included at the start of the model context' and are silent on summarization. Terminal UI: AGENTS.md and rule files load in full for every session; whether they are sent again after a compaction is not documented.",
+        "basis": "documented",
+        "source": "https://forum.cursor.com/t/nested-agents-md-rules-vanish-after-summarization-and-cursor-thinks-theyre-still-there/175331 (Cursor staff reply, 2026-10-19, about Cursor 3.24.18, not the docs); https://cursor.com/docs/context/rules (How rules work, read 2026-12-14); https://docs.grok.com/build/features/project-rules (Discovery, read 2026-12-14)"
+      },
+      "context_event": {
+        "name": null,
+        "configured": null,
+        "text": "None. preCompact is 'an observational hook that cannot block or modify the compaction behavior'; its only output is user_message, shown to the user. sessionStart returns additional_context, but it is added to 'the conversation's initial system context' and the hook runs when a conversation is created, not at a compaction. The Terminal UI lists PreCompact and PostCompact ('Conversation compaction runs') and documents no output for either; its page says 'For passive events, stdout is ignored'.",
+        "basis": "documented",
+        "source": "https://cursor.com/docs/agent/hooks (preCompact, sessionStart, read 2026-12-14); https://docs.grok.com/build/features/hooks (Events, The script contract, read 2026-12-14)"
+      },
+      "summary_event": {
+        "name": null,
+        "configured": null,
+        "text": "None. preCompact cannot modify the compaction and has no output that reaches the model. The Terminal UI's PreCompact documents no output.",
+        "basis": "documented",
+        "source": "https://cursor.com/docs/agent/hooks (preCompact, read 2026-12-14); https://docs.grok.com/build/features/hooks (read 2026-12-14)"
+      },
+      "nearest_event": {
+        "name": "postToolUse",
+        "configured": ".cursor/hooks.json at the project root or ~/.cursor/hooks.json, with \"version\": 1, plus team and enterprise sources. The Terminal UI reads JSON files in <project>/.grok/hooks/ and ~/.grok/hooks/ (event named PostToolUse), and also reads .cursor/hooks.json and .claude/settings.json; its project hooks need /hooks-trust.",
+        "text": "Fires after every successful tool call (a matcher filters by tool). Its output additional_context is 'injected into the conversation after the tool result', so a script can restate the instructions after each call; that costs tokens on every call. A preCompact script could leave a marker file that a later postToolUse script reads, so the text is added once after a compaction; the docs describe no such pairing and it was not tried. Other Agents Window events: beforeSubmitPrompt returns only continue and user_message, so it adds no context; stop may return followup_message, which submits a follow-up user message. Whether the Terminal UI's PostToolUse output reaches the model is not documented.",
+        "basis": "documented",
+        "source": "https://cursor.com/docs/agent/hooks (postToolUse, beforeSubmitPrompt, stop, read 2026-12-14); https://docs.grok.com/build/features/hooks (Configuration, The script contract, read 2026-12-14)"
+      },
+      "restore": {
+        "text": "Type /skill-name (or @skill-name) to attach the skill to the next message, or switch it on as a Custom Mode (Option+Enter or Alt+Enter on the skill in the / menu), which keeps it in context on every turn. For a nested AGENTS.md after a summary, Cursor staff advise asking the agent to read it ('read pkg/AGENTS.md') or @-mentioning it in the next message. Not documented: whether /skill-name after a summarization sends the full skill text again.",
+        "basis": "documented",
+        "source": "https://docs.grok.com/build/agents-window/agent/prompting (Custom modes, read 2026-12-14); https://docs.grok.com/build/agents-window/help/customization/skills (read 2026-12-14); https://forum.cursor.com/t/nested-agents-md-rules-vanish-after-summarization-and-cursor-thinks-theyre-still-there/175331 (Cursor staff reply, 2026-10-19, about Cursor 3.24.18, not the docs)"
+      }
+    },
+    "ask_user": "The agent has an ask-questions tool for clarifying questions during a task; the agent keeps reading, editing and running commands while it waits, and the answer is used when it arrives. Cursor's plugin skills call it `AskQuestion` and describe it as structured multiple choice; the docs give no schema or limits. Plan mode asks clarifying questions before it writes a plan. Per Cursor's orchestrate plugin, a cloud agent worker cannot ask a clarifying question mid-run, so its prompt must be complete.",
+    "models": {
+      "select": "Helper: pass `model` on the Task call, or leave it out to run on the parent's model; a definition's `model` frontmatter sets it per named subagent. Reasoning effort is part of the model choice and not a separate argument: a bracket parameter in a definition (`claude-opus-5[effort=high]`), or, in Cursor's plugin skills, a slug that carries the level (such as `claude-opus-5-5-xhigh-fast`). A model that a team admin blocked or the plan lacks falls back to a compatible one, and on a legacy request-based plan without Max Mode subagents run on Composer whatever was asked. Owner: `model.id` with `model.params` (items of `id` and `value`, for example reasoning effort or context window) on `POST /v1/agents`, on a Project, and in the SDK's `model` option, which a single `agent.send` can override; leaving `model` out resolves the user default, then the team default, then a system default. Cloud agents accept a curated set of models. Terminal UI: `-m` or `--model` and `--effort` on the command line, `--model` on `grok cloud send`, and a `model` option on a workflow agent.",
+      "list": "`GET /v1/models` returns each model `id` with its aliases, parameter definitions and accepted variants; SDK `Cursor.models.list()` returns the same; Terminal UI `grok models`. No operation that lists the slugs the Task tool accepts is documented: Cursor's plugin skills read them from the subagent model list in the session's tool description, or from the error the Task tool returns when it rejects a slug."
+    },
+    "evidence": {
+      "transfer": "From a cloud agent: commits pushed to a branch on the remote (an auto-generated `cursor/...` branch, or the starting ref when `workOnCurrentBranch` is true) and, optionally, a pull request, both reported in `git.branches[]`; and files under the agent's `artifacts/` directory through `GET /v1/agents/{id}/artifacts` and `GET /v1/agents/{id}/artifacts/download?path=...`, which returns a presigned URL valid for 15 minutes (SDK `agent.listArtifacts()` and `agent.downloadArtifact(path)`, cloud only). Into a cloud agent: the prompt and up to 5 images; a file committed to the branch it starts from, which is the pattern Cursor's orchestrate plugin uses for data several agents share; `envVars` for values that live with the agent; and, for a Project, `files` written into its shared context at creation (50 files, 256 KiB each, 2 MiB in total). A subagent in the shared checkout leaves its files on disk; an isolated subagent's changes stay on its branch until the parent merges them. A message, an agent ID or a branch name alone moves no files.",
+      "retain_before_close": "Have a cloud agent push its branch before it is archived or deleted: an archived agent stays readable, but its workspace state can be deleted, and a deleted agent returns 404. Download artifacts while the agent exists. Run streams expire after a retention window. Commit or push work in an Agents Window worktree: cleanup keeps the newest 25 worktrees per machine by default and removes older ones without reading Git status, so uncommitted changes and unpushed commits go with them."
+    },
+    "artifacts": [
+      {
+        "id": "canvas",
+        "label": "Canvas rendered beside the chat",
+        "present": "Ask for a dashboard, analysis, audit or report, or invoke the built-in `/canvas` skill; the agent builds an interactive React artifact, puts a card for it at the end of its reply, and the canvas stays in the workspace's canvas list. Cloud agents can build canvases too.",
+        "update": "Ask the agent to change or rerun it, or edit its source; the saved canvas is reopened without rerunning the agent.",
+        "audience": "The user in the app. Publish in the canvas toolbar creates or refreshes a read-only link to a snapshot that any signed-in member of the user's team can open in a browser.",
+        "interaction": null,
+        "auto_refresh": null,
+        "limits": [
+          "A canvas is a React artifact the agent writes, not an arbitrary HTML file.",
+          "Sharing needs a team, a paid plan and a privacy mode that allows storage, and a team admin can turn it off.",
+          "A shared link shows the snapshot from the last Publish; the docs describe no live update."
+        ]
+      },
+      {
+        "id": "app",
+        "label": "Web app built and hosted by a cloud agent",
+        "present": "Ask a cloud agent to build an app or to deploy a repository as an app; it prepares the app and shows the user a tray to preview and publish it. Publishing, which the user does, runs security checks and returns a live URL the user picks.",
+        "update": "Have an agent change the code and publish again; an Editor on the app can republish from their own agents.",
+        "audience": "People the owner invites, the whole team, or anyone with the link; private and team apps sit behind sign-in, and public sharing is off by default for Teams and Enterprise.",
+        "interaction": null,
+        "auto_refresh": null,
+        "limits": [
+          "Cloud agents only; not supported from a local session.",
+          "Nothing is live until the user publishes, and failed security checks block the publish."
+        ]
+      },
+      {
+        "id": "cloud-agent-artifact",
+        "label": "Files a cloud agent attaches to its run and pull request",
+        "present": "A cloud agent saves screenshots, videos and logs as artifacts; they show on the agent's page and on its pull request, and the artifact endpoints list them and return a download URL.",
+        "update": "The agent writes the file again under its `artifacts/` directory; the listing reports each file's path, size and update time.",
+        "audience": "People who can view the agent: members of its team who also have access to the repository. With Post artifacts to GitHub turned on, artifacts embedded in a pull request description use long public URLs.",
+        "interaction": null,
+        "auto_refresh": null,
+        "limits": [
+          "A download URL is presigned and expires after 15 minutes.",
+          "The sources show screenshots, videos and logs; they do not say an HTML file renders as a page.",
+          "Local SDK agents return no artifacts."
+        ]
+      }
+    ],
+    "limitations": [
+      "This entry comes from documentation and Cursor's plugin repository; nothing in it was exercised in Cursor, so the first session there should re-evaluate every field.",
+      "Name: the documentation at cursor.com/docs now lives at docs.grok.com/build and calls the product Grok Build. This entry answers to both names through `aliases`. Which name a session's own tools show was not observed.",
+      "Legacy `cursor-agent` CLI: the pages for its flags redirect to the Terminal UI (`grok`) pages. The sources show for `cursor-agent` only `--version`, `login`, `update --channel` and the `worker` commands, and which home-folder config it reads. Its headless, resume, model and worktree flags are not established; every Terminal UI fact here was documented for `grok` 2.x.",
+      "No built-in agent tool that launches a cloud agent is documented. From inside a session the routes are the API, the SDK or `grok cloud send`, each needing an API key or a signed-in CLI that the session may not have, or the user (Cloud in the Run-in menu, `/in-cloud`). The SDK does not pick up credentials from the installed app.",
+      "A cloud agent sends nothing back to its launcher on its own. Collection means holding `run.wait()` or a stream open, or polling within the rate limits; v1 webhooks are not available yet, and a worker cannot ask a question mid-run.",
+      "A cloud agent starts from the remote repository, so uncommitted and unpushed local work is absent unless `grok cloud send` pushed it to a temporary branch. Cloud agents need a plan that includes them and connected source control; the v1 API is in public beta, and Projects, Project chats and the agent stream are in beta.",
+      "Workspace: a hosted cloud agent is isolated, but `env` type machine or a repo-backed pool runs it in checkouts the self-hosted worker already has, without cloning or switching branches. A subagent shares the parent's checkout unless isolation is requested, and the Task parameter that requests it is not named in the sources.",
+      "Task tool parameters (`subagent_type`, `model`, `readonly`, `run_in_background`, `resume`) are taken from Cursor's plugin skills, not a schema. How a background subagent's result reaches the parent in the editor, any cap on parallel Task calls, and whether a subagent loads skills are not documented.",
+      "Model names differ by route: the API and SDK take a model `id` plus `params`, definitions take an ID with bracket parameters, and Cursor's plugin skills pass the Task tool slugs that include the effort level. No call lists the Task slugs, and a blocked or unavailable model is replaced by another one.",
+      "Not mapped under terms because no source shows an agent starting them: side chats (`/side`, `/btw`), a new chat started in a worktree or on This Mac from the Run-in menu, `/worktree`, `/best-of-n`, `/multitask`, a forked Terminal UI session (`/fork`), sessions dispatched from the Terminal UI dashboard, and Project chats, which only a service account API key can open.",
+      "Subscriptions belong to cloud agents that a person owns. Whether a local editor chat can subscribe or keeps a `/loop` running after the app closes, and how to remove one subscription outside a Project's Listening list, are not documented.",
+      "The question tool's name (`AskQuestion`) and its multiple-choice shape come from Cursor's plugin skills; the docs give no schema, option limit or rule for when it may be used. How a pending question or approval shows to a coordinator reading another agent's state is not documented.",
+      "No reload operation for skills is documented, and no way to show the user a local HTML file from a session is documented; `auto_refresh` is not documented for any destination.",
+      "Rate limits quoted are defaults that can be changed per team. Pages not read include the Python SDK, the v0 API reference, the SDK Bridge, the Agent SDK reference, self-hosted pools, MCP, permissions and sandbox; a fact missing here may be on them.",
+      "Compaction: no docs page says whether rules, AGENTS.md or skills are sent again after a summarization. The nested AGENTS.md facts come from a Cursor staff reply on the forum about Cursor 3.24.18 (October 2026), before the rename to Grok Build, so a current build may behave differently."
+    ],
+    "terms": {
+      "owner": [
+        {
+          "native": "cloud agent",
+          "tool": "Cloud Agents API `POST /v1/agents`, or `@cursor/sdk` `Agent.create` with `cloud`, or `grok cloud send`",
+          "model": true,
+          "effort": true,
+          "workspace": "selectable",
+          "notes": "Formerly background agent. Hosted, it has its own VM and clone and pushes to a new `cursor/...` branch unless `workOnCurrentBranch` is set; with `env` type machine or a repo-backed pool it runs on a self-hosted worker in the checkouts that machine already has. Effort is a `model.params` item. Its result is the run's final text plus the pushed branches and pull request, read by waiting on or polling the run; it does not report back on its own. Message it again by agent ID with a follow-up run or a steer. Launching needs an API key or the `grok` CLI.",
+          "completion": "pull",
+          "follow_up": true,
+          "launch": "api"
+        },
+        {
+          "native": "Project",
+          "tool": "Cloud Agents API `POST /v1/projects`, or New Project in the Agents Window",
+          "model": true,
+          "effort": true,
+          "workspace": "selectable",
+          "notes": "Beta. A coordinator agent that plans, delegates to agents it starts itself and writes no code. `model` sets the coordinator's model. It runs in the cloud unless `env` routes it to a self-hosted pool or machine, and it can start a local agent to test on the user's machine. Talk to it through its `coordinatorAgentId` with the agent endpoints: follow-up or steer to message it, the agent stream for its replies, and List project agents for the workers it started. A service account works in a Project through Project chats, each an agent of its own.",
+          "completion": "pull",
+          "follow_up": true,
+          "launch": "api"
+        },
+        {
+          "native": "session",
+          "tool": "`grok -p <prompt>` (Terminal UI headless run)",
+          "model": true,
+          "effort": true,
+          "workspace": "selectable",
+          "notes": "Terminal UI 2.x only; the legacy `cursor-agent` flags are not in the sources. A headless run holds the calling shell until the turn ends and returns plain text, one JSON object carrying `sessionId`, or streamed JSON events, per `--output-format`. `-m` and `--effort` choose the model and effort; `--always-approve` skips approval prompts. It works in the launcher's directory unless `--cwd` names another or `-w` starts it in a new Git worktree under ~/.grok/worktrees/ taken from the current HEAD with uncommitted changes (`--ref` bases it on a ref). Message it again with `-r <session-id>` or `-c`.",
+          "completion": "together",
+          "follow_up": true,
+          "launch": "shell"
+        },
+        {
+          "native": "local agent",
+          "tool": "`@cursor/sdk` `Agent.create` with `local: { cwd }`",
+          "model": true,
+          "effort": true,
+          "workspace": "selectable",
+          "notes": "The SDK's local runtime: the agent loop runs inside the caller's Node process (22.13 or later) on the files at `cwd`, so the caller decides whether that is its own checkout or a worktree it made. It does not outlive that process, does not branch, push or open pull requests, returns no artifacts, and runs tool calls without asking for approval. `run.wait()` returns its final text. Message it again with `agent.send`, steer a running turn with `run.steer`, or reattach after a restart with `Agent.resume` and its `agent-<uuid>` ID.",
+          "completion": "together",
+          "follow_up": true,
+          "launch": "api"
+        }
+      ],
+      "helper": [
+        {
+          "native": "subagent",
+          "tool": "Task",
+          "model": true,
+          "effort": true,
+          "workspace": "selectable",
+          "notes": "Shares the parent's checkout by default, so give parallel subagents separate files, or ask for isolation to put each in its own worktree or cloud environment on its own branch. `model` on the call or in the definition picks the model; effort rides in the model slug or a bracket parameter. A foreground call holds the parent and returns one final message; a background call returns at once. Each run returns an agent ID, and passing it as `resume` continues that subagent with its context. A subagent can launch its own subagents, but those cannot launch more. In the Terminal UI 2.x the built-in types are general-purpose, explore and plan, definitions live in .grok/agents/, and agents in one session can message each other mid-task (steer or queue, with caps of 16 messages to the main agent and 64 in all until the user writes again).",
+          "completion": null,
+          "follow_up": true,
+          "launch": "tool"
+        },
+        {
+          "native": "cloud subagent",
+          "tool": "`/in-cloud` typed in the Agents Window prompt",
+          "model": null,
+          "effort": null,
+          "workspace": "isolated",
+          "notes": "The user types `/in-cloud` and the next task submitted runs on its own VM and branch while the local agent keeps working; `/autopilot` hands it a pull request. It uses the repository's cloud environment and the team's MCP servers, not the local session's. The docs show it listed in the sidebar and opening a pull request. They do not say that an agent can start one without the user, how its result returns to the parent, or whether the launcher picks its model. The API refuses follow-ups addressed to a subagent; they go to the parent.",
+          "completion": null,
+          "follow_up": false,
+          "launch": "user"
+        },
+        {
+          "native": "workflow agent",
+          "tool": "`host.agent(prompt, options)` in a Terminal UI workflow module",
+          "model": true,
+          "effort": null,
+          "workspace": "unknown",
+          "notes": "Terminal UI 2.x only. A workflow is a JavaScript module (.grok/workflows/<name>.js, started with `/<name>`, or a script the agent writes when asked to use a workflow) that starts agents in the background of the session and returns one result to the conversation. `.wait()` resolves to each agent's `status` and `text`; options are `label`, `readonly`, `schema` for a structured answer, and `model`. An agent that is not read-only asks the user for approval. The user cannot message a workflow agent, a run can be stopped but not paused, and `--agent-budget` caps the agents at 1 to 1,024.",
+          "completion": "together",
+          "follow_up": false,
+          "launch": null
+        }
+      ]
+    }
+  }
+}

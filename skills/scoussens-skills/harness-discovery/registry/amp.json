@@ -2,78 +2,117 @@
   "name": "Amp",
   "fingerprint": {
     "command": "names=$(amp tools list 2>/dev/null | sed -n 's/^  \\([a-z_]*\\) .*/\\1/p') && [ -n \"$names\" ] && printf '%s\\n' \"$names\" | sort | sha1sum | cut -c1-12",
-    "value": "0f19bf3201be",
-    "note": "sha1 of the built-in tool names from `amp tools list`; it changes when Amp's tool set changes, not on every release. Observed with Amp CLI 0.0.1791907253 on 2026-10-13."
+    "value": "5e3c50683ee8",
+    "note": "sha1 of the tool names `amp tools list` prints. That list holds only the executor's tools, so a change to a thread tool such as create_thread does not move it; the `discovery.max_age_days` age rule covers those. Observed with Amp CLI 0.0.1797264054 on 2026-12-14."
   },
   "entry": {
-    "context": "Orb thread. Observed from an Amp orb whose agent ran as Claude Code (the Claude Agent SDK) with Amp's MCP tools; Amp-native tool names below come from `amp tools list`, the Amp docs, and the Amp MCP tool schemas, and were not all exercised in this session.",
-    "observed_at": "2026-10-13T18:30:00Z",
+    "context": "Orb thread. Observed from an Amp orb thread whose agent is built on the Claude Agent SDK. Tool facts come from the tool schemas this session was given, `tool_search` over the `amp` module, the Amp docs, and `amp` CLI help.",
+    "observed_at": "2026-12-14T18:23:53+00:00",
     "sources": [
-      "amp tools list (CLI 0.0.1791907253, 2026-10-13)",
-      "amp skill --help; amp skills repositories",
-      "Amp MCP tool schemas in session: create_thread, read_thread, get_thread_status, send_thread_message, find_thread, update_thread, ask_user_choice, list_agent_modes, upload_thread_file, download_thread_file, download_thread_changes, thread_file_url, set_schedule/get_schedule/update_schedule/clear_schedule (via tool_search), create_github_subscription",
-      "https://ampcode.com/docs/customize/skills",
-      "https://ampcode.com/docs/customize/agents-md",
-      "https://ampcode.com/docs/models-and-subagents",
-      "https://ampcode.com/docs/threads",
-      "https://ampcode.com/docs/orbs",
-      "https://ampcode.com/docs/orbs/agent-to-agent",
-      "https://ampcode.com/docs/orbs/automations",
-      "https://ampcode.com/docs/orbs/portals",
-      "https://ampcode.com/docs/tools",
-      "Official skills creating-artifacts and creating-views (materialized under ~/.cache/amp/global-skills/ampcode.com/official/)"
+      "Tool schemas in session (2026-12-14): create_thread, Task, subagent_stop, send_thread_message, read_thread, wait_for_threads, ask_user_choice, artifact, skill, set_thread_status, manage_amp",
+      "tool_search over the amp module (2026-12-14): set_schedule, list_schedules, get_thread_status, list_agent_modes, reload_configuration, upload_thread_file, download_thread_file, download_thread_changes, thread_file_url, create_github_subscription, find_thread, update_thread, notify_user",
+      "amp tools list; amp models; amp threads --help; amp skill --help; amp orb --help (CLI 0.0.1797264054, 2026-12-14)",
+      "https://ampcode.com/docs/customize/skills (read 2026-12-14)",
+      "https://ampcode.com/docs/customize/agents-md (read 2026-12-14)",
+      "Official skill building-skills (loaded 2026-12-14)",
+      "https://ampcode.com/docs/plugin-api (events, thread messages, compaction setting; read 2026-12-14)",
+      "https://ampcode.com/docs/customize/plugins (plugin locations, reloading; read 2026-12-14)",
+      "registry/amp.json"
     ],
     "owner_term": "thread",
     "helper_term": "subagent",
     "owners": {
-      "launch": "`create_thread` with a prompt and an intent; optional `agent_mode` (built-in low, medium, high, ultra, or a plugin or custom mode key), `executor` orb (default: a fresh orb and checkout from the project's default branch) or a live runner by `runner_id`, optional `worktree` on a runner. Returns immediately with the thread ID; the new thread does not inherit this conversation or uncommitted files.",
-      "inspect": "`read_thread` answers a question against the thread's full history or its current context window; `get_thread_status` returns the agent state, mode, and any pending user-input dialog; `find_thread` searches threads by keyword, file name, author, label, or date. None of these wake the thread. On the web, the thread URL plus `.md` or `amp threads markdown T-…` exports it.",
-      "message": "`send_thread_message` to a thread the user owns or can contribute to; it wakes the thread and starts a turn. A message answers a pending `ask_user_choice` dialog unless the dialog is marked requiresHuman, in which case the message queues behind it. `amp threads continue T-… -ox '<message>'` does the same from a shell.",
-      "collect": "Ask the owner in its prompt to `send_thread_message` its result back to the coordinator's thread ID, or (Amp native agent) call `wait_for_threads` then `read_thread`. Use one path, not both. Files come back only by explicit transfer (see evidence).",
-      "close": "`update_thread` with `archived: true` on a thread the user owns, or `amp threads archive`. The URL and history stay readable; archiving a thread does not archive the threads it created; an archived orb is not resumed for file downloads.",
+      "launch": "`create_thread` with a `prompt` and an `intent`; `model` takes a provider/model ID or a plugin, custom or external agent mode, and `effort` takes none, minimal, low, medium, high, xhigh or max for a model that supports it. Without `model` the thread runs on the model the user chose for new threads. `agent_mode` is deprecated. `executor` is orb (default: a fresh orb and checkout from the project's default branch) or runner with a `runner_id`, and a runner takes an optional `worktree` branch name. Returns at once with the thread ID; the new thread does not inherit this conversation, uncommitted files or unpushed commits.",
+      "inspect": "`read_thread` answers a question against the thread's full history or its current context window; `get_thread_status` returns the agent state, the model and reasoning effort the thread recorded running, and any pending user-input dialog; `find_thread` searches by keyword, repository, label or date, and `parent:<thread>` lists the threads a thread created. None of these wake the thread. `amp threads markdown T-…` renders one from a shell, with every heading one level deeper than it was written; `read_thread` answers in its own words, so neither returns a message verbatim.",
+      "message": "`send_thread_message` to a thread the user owns or can contribute to; it wakes the thread, starts a turn and carries a reply route. A message answers a pending dialog unless the dialog is marked requiresHuman, in which case the message queues behind it.",
+      "collect": "Ask the owner in its prompt to `send_thread_message` its result back to the coordinator's thread ID, or call `wait_for_threads` (up to 10 threads, up to 600 seconds a call) and then `read_thread`. Use one path, not both. A settled thread may be waiting on its owner, so read its outcome before counting it finished. Files come back only by explicit transfer (see evidence).",
+      "close": "`update_thread` with `archived: true` on a thread the user owns, or `amp threads archive`. Amp's guidance allows archiving only when the user asks or the thread's work is over. An archived orb is not resumed for file downloads.",
       "resume": "`send_thread_message` to the same thread, or open its URL and prompt. A paused orb wakes with conversation, files, and services in place; it pauses again a few minutes after the agent finishes.",
       "workspace_model": "selectable"
     },
     "helpers": {
-      "invoke": "`Task` (Amp native agent) with a prompt and subagent type; several independent calls issued in one message run in parallel. The subagent works in isolation on the same orb filesystem and cannot talk to other subagents. The Librarian is a built-in read-only subagent for code search; `oracle` is a second-opinion model for reasoning, not a subagent.",
-      "collect": "The subagent's final summary arrives as the tool result; the caller never sees its step-by-step work. A Task run in the background reports through a completion notification in the caller's thread. A Task started in the background instead returns immediately and reports through a completion notification in the caller's thread.",
+      "invoke": "`Task` with a `prompt` and a short `description`. It starts a separate run of the caller's own model with its own context, shell, web and file-editing tools, in the caller's workspace. `mode: wait` (default) holds the caller's next turn; `mode: async` returns the subagent's ID at once. Calls issued in one turn run at the same time. A subagent cannot message another subagent.",
+      "collect": "The subagent's one final message arrives as the tool result; the caller never sees its step-by-step work. Results of async subagents arrive together as user messages naming each ID: the caller's next turn starts only once every background subagent has finished or the user writes, so one slow subagent holds back the results of the fast ones. `subagent_stop` stops one.",
       "blocks_caller": true,
-      "follow_up": false,
-      "readonly": "No readonly parameter is documented for Task. Hold a helper to read-only by instruction in its prompt; the Librarian subagent is read-only by design.",
+      "follow_up": true,
+      "readonly": "Task has no read-only parameter. Hold a helper to read-only by instruction in its prompt; a subagent can edit the caller's workspace.",
       "definitions": "None. Amp has no named subagent definitions; a Task subagent takes its instructions from its prompt. To dispatch a definition file such as pstack-agents/<name>.md, give Task a prompt that states the file's absolute path and tells the subagent to read and follow it before the task."
     },
     "monitoring": {
-      "notifications": "A background Task notifies the caller's thread when it completes. GitHub events reach a thread through `create_github_subscription` (CI results, PR and issue comments, new PRs or issues). A `pr-comments` subscription is scoped to one PR number and also reports commits others push to that PR, and when it merges or enters or leaves a merge queue; reporting the merge ends it. A `ci` subscription is scoped to one commit SHA, so a new head needs a new one. `pr-review-requested` starts a new orb rather than waking this thread. The schema does not say that review submissions are delivered. `list_github_subscriptions` and `delete_github_subscription` list and remove them. A thread the coordinator launched does not notify on its own; it must be asked to message back.",
-      "wait": "`wait_for_threads` (Amp native agent) waits for named threads with a timeout and holds the caller; `get_thread_status` is the non-blocking check.",
-      "wake": "`set_schedule` saves one schedule and prompt on the current thread (one-time or repeating; one schedule per thread); when it fires Amp wakes the agent with a short message and `get_schedule` returns the prompt. Works while the thread is idle; an orb resumes if the task needs it. `update_schedule` and `clear_schedule` change or remove it; a failed run pauses the automation."
+      "notifications": "An async Task reports to the caller's thread when it finishes. GitHub events reach a thread through `create_github_subscription` (CI results, PR and issue comments, new PRs or issues, review requests). A `pr-comments` subscription is scoped to one PR number and also reports commits others push to that PR, and when it merges or enters or leaves a merge queue; reporting the merge ends it. A `ci` subscription is scoped to one commit SHA, so a new head needs a new one. A thread the coordinator launched does not notify on its own; it must be asked to message back. `notify_user` sends the thread owner a push notification, at most 10 per thread per hour.",
+      "wait": "`wait_for_threads` waits for up to 10 named threads to settle, with a timeout of up to 600 seconds, and holds the caller; on timeout it returns each thread's state and can be called again. `get_thread_status` is the non-blocking check.",
+      "wake": "`set_schedule` adds a one-time or repeating schedule with a saved prompt to a thread (the current one by default); each call adds a schedule, and `run_mode` fresh starts a new child thread per occurrence instead of waking the thread. `get_schedule`, `update_schedule`, `clear_schedule` and `list_schedules` read, change, remove and list them. Amp's guidance allows a schedule only when the user asked for scheduling or monitoring, and asks for a message back, not a schedule, when the awaited event is another thread finishing."
     },
     "skills": {
-      "load": "Amp lists every discovered skill's name and description to the model and loads the rest of SKILL.md with the `skill` tool when the model invokes it or the user types `/<name>`. A skill's instructions apply to the thread that loaded it, not to subagents it spawns.",
+      "load": "Amp lists every discovered skill's name and description to the model and loads the rest of SKILL.md with the `skill` tool when the skill is invoked. A skill's instructions apply to the thread that loaded it; a Task subagent has its own `skill` tool and loads what it needs.",
       "brief": "Pass applicable instructions explicitly; do not assume inheritance.",
       "locations": "In precedence order, first name wins: ~/.config/agents/skills/, ~/.agents/skills/, ~/.config/amp/skills/, .agents/skills/ in the project and parent directories, .claude/skills/ in those directories, ~/.claude/skills/, ~/.claude/plugins/cache/, directories in amp.skills.path, the personal skills repository, the workspace skills repository, then official Amp skills. Local directories are searched five levels deep; repository skills must sit in an immediate child directory of the repository root. `amp skills repositories` lists the personal and workspace repositories with their clone commands.",
-      "reload": "`reload_skills` tool rescans local directories and fetches the latest personal and workspace skills into the running session; new threads fetch them automatically. `amp skills list` in a shell does not reload a session.",
-      "frontmatter": "Amp reads `name` and `description`. It reads `mode` as an agent-mode override, so a Cursor custom-mode `mode: true` is wrong rather than ignored; `icon`, `color`, and `reminder` are ignored. `disable-model-invocation` is not documented; the key is harmless and the skill stays model-visible. `mcpServers` declares a bundled MCP server."
+      "reload": "`reload_configuration` rescans local skill directories and fetches the latest personal and workspace skills into the running thread, along with plugins, MCP servers, guidance, settings and agent modes; new threads fetch them automatically. `amp skills list` in a shell does not reload a session.",
+      "frontmatter": "Amp reads `name` and `description`, and `mcpServers` for a bundled MCP server. The official building-skills skill also lists `license`, `compatibility`, `metadata`, `allowed-tools`, `argument-hint`, `model`, `mode` (an agent-mode override, so a Cursor custom-mode `mode: true` is wrong rather than ignored) and `isolatedContext`. `disable-model-invocation` is in neither list; the skill stays model-visible."
     },
     "instructions": {
-      "user": "~/.config/amp/AGENTS.md and ~/.config/AGENTS.md; system-wide /etc/ampcode/AGENTS.md (or the macOS and Windows equivalents); the web app's Global AGENTS.md under personal Settings > Advanced and under Workspace Settings > Advanced. Workspace guidance is included before personal and repository guidance.",
-      "project": "AGENTS.md in the working directory and each parent up to $HOME, always included; AGENTS.md in a subtree when the agent reads a file there; AGENT.md or CLAUDE.md as the fallback name in a directory with no AGENTS.md; @-mentioned files, with `globs` front matter loading only after a matching file is read. AMP_IGNORE_GUIDANCE_FILES skips matching files."
+      "user": "~/.config/amp/AGENTS.md and ~/.config/AGENTS.md; system-wide /etc/ampcode/AGENTS.md (or the macOS and Windows equivalents); the web app's Global AGENTS.md under Settings > Instructions and Workspace Settings > Instructions. Workspace guidance is included before personal and repository guidance and does not apply to subagents.",
+      "project": "AGENTS.md in the working directory and each parent up to $HOME, always included; AGENTS.md in a subtree when the agent reads a file there; AGENT.md or CLAUDE.md as the fallback name in a directory with no AGENTS.md; `.claude/rules/` in the workspace root; @-mentioned files, with `globs` or `paths` front matter loading only after a matching file is read. AMP_IGNORE_GUIDANCE_FILES skips matching files."
+    },
+    "compaction": {
+      "summary": {
+        "text": "A model writes the summary. In the one compaction observed it kept the plan and listed the skills to load again, which the agent then did. Nothing guarantees it keeps either; the summary stands in for the older messages and is all of them that remains.",
+        "basis": "exercised",
+        "source": "Exercised in one Amp orb thread on 2026-12-14 whose context was compacted once; one observation."
+      },
+      "skills": {
+        "text": "Not kept. The text of skills loaded before the compaction was not in context afterwards; the skill tool had to be called again. The summary listed the skills to load again, so their names survived and their text did not.",
+        "basis": "exercised",
+        "source": "Exercised in one Amp orb thread on 2026-12-14 whose context was compacted once; one observation."
+      },
+      "guidance": {
+        "text": "Guidance at the repository root and the user's global guidance files were still in context. A guidance file in a subdirectory (an AGENTS.md beside the files being worked on) is delivered when a file tool first touches that directory; after the compaction it was no longer in context, and a new file-tool call in that directory did not deliver it again. About fifty minutes later in the same thread, right after a plugin was loaded with load_plugin, a create_file in a subfolder of that directory did deliver it again. So whether a subdirectory guidance file returns after a compaction is not dependable either way. In the same turn an AGENTS.md in a directory never touched before was delivered by the first create_file there. Whether reading the subdirectory file by path brings it back was not observed.",
+        "basis": "exercised",
+        "source": "Exercised in one Amp orb thread on 2026-12-14 whose context was compacted once; one observation of each behaviour."
+      },
+      "context_event": {
+        "name": null,
+        "configured": null,
+        "text": "None. Amp's plugin events are session.start, agent.start, agent.end, tool.call and tool.result, plus changes.prompt for the Ship and Push to Branch buttons. The plugin API page ties none of them to a compaction.",
+        "basis": "documented",
+        "source": "https://ampcode.com/docs/plugin-api (event map and event types, read 2026-12-14)"
+      },
+      "summary_event": {
+        "name": null,
+        "configured": null,
+        "text": "None. No event fires before a compaction, and the page names no way to change what the summary keeps. The one compaction setting it documents is compactionThresholdTokens on a plugin-defined agent: the estimated input-token count at which Amp compacts the thread, 90% of the model's input limit (or the model's own lower threshold) when omitted.",
+        "basis": "documented",
+        "source": "https://ampcode.com/docs/plugin-api (plugin agent definition, read 2026-12-14)"
+      },
+      "nearest_event": {
+        "name": "agent.start",
+        "configured": "A plugin: a file or directory in .amp/plugins/ (project), in ~/.config/amp/plugins/ or $XDG_CONFIG_HOME/amp/plugins/ (system), or a personal or workspace plugin in Amp settings. Run reload_configuration after a change. Plugins load in threads that have an orb, a runner or the CLI, not in Spaces or Puck.",
+        "text": "Fires when a user submits a prompt, including the first one after a compaction. The handler may return { message: { content, display } }, which Amp appends after the user's content in that user message, so a plugin can add a pointer such as 'load skill X again', or the skill's text, to every prompt. It cannot tell by itself that a compaction happened: ctx.thread.messages() returns by default the latest compaction summary (as a user message) followed by the messages after the cut point, and { full: true } returns the whole transcript, so comparing the two is the documented way to see one; the page names no flag that marks the summary. The page does not say whether a message from send_thread_message starts agent.start; exercised on 2026-12-14, it does: an agent.start plugin in .amp/plugins/, loaded with load_plugin, appended its text to two messages that worker threads sent to the thread. Other routes: agent.end may return { action: 'continue', userMessage } to start another turn (5 in a row by default); tool.result may replace the output of a tool that runs on the executor, but not of skill, Task or code_exec, which run on Amp's servers. Only that one route was exercised; the rest is from the page.",
+        "basis": "exercised",
+        "source": "Exercised in one Amp orb thread on 2026-12-14 (an agent.start plugin appended its message to two messages from worker threads). Documented: https://ampcode.com/docs/plugin-api (agent.start, agent.end, tool.result, thread messages, read 2026-12-14); https://ampcode.com/docs/customize/plugins (plugin locations, reloading, read 2026-12-14)"
+      },
+      "restore": {
+        "text": "Call the skill tool again with the skill's name, once per skill. It returned the full text after the compaction.",
+        "basis": "exercised",
+        "source": "Exercised in one Amp orb thread on 2026-12-14 whose context was compacted once; one observation."
+      }
     },
     "ask_user": "`ask_user_choice`: one question with 2 to 5 options and an optional free-text 'Other'; the thread blocks (and may sleep) until the user answers in a dialog. Amp's guidance allows it only when the user explicitly asked to be asked questions; otherwise questions go in the reply.",
     "models": {
-      "select": "For an owner: `create_thread` `agent_mode` with a built-in mode (low, medium, high, ultra) or a plugin or custom mode key; a mode named by the user, a skill, or a guidance file counts as an explicit choice. For a helper: Task takes no model; a subagent's model is routed independently of the main agent, and roles are pinned in Settings > Mode Dial > Tune Modes. `oracle` is the separate reasoning model.",
-      "list": "`list_agent_modes` returns the built-in effort rows, plugin modes, and custom agents this session may use; the /modes page shows current model routing."
+      "select": "For an owner: `create_thread` `model` with a provider/model ID such as anthropic/claude-sonnet-5-5, plus `effort`. A model named by the user, a skill or a guidance file counts as an explicit choice; otherwise leave `model` out. For a helper: Task takes no model and runs on the caller's model, so work that needs another model goes to a thread.",
+      "list": "`list_agent_modes` returns the models the workspace allows with each model's reasoning efforts and default effort, then plugin modes; `amp models` prints the same list in a shell."
     },
     "evidence": {
-      "transfer": "`upload_thread_file` (one file up to 4 MiB into another thread's workspace), `download_thread_file` (one file from a running or paused thread), `download_thread_changes` (every changed file from a thread's latest Changes capture, no executor needed), `thread_file_url` (temporary links, 3 hours), or push a branch. A message or commit ID does not transfer files.",
+      "transfer": "`upload_thread_file` (one file up to 4 MiB into another thread's workspace), `download_thread_file` (one file from a running or paused thread), `download_thread_changes` (every file a thread changed or added against the default branch, untracked files included, from its latest Changes capture; no executor needed, no push needed, files over 16 MiB are skipped), `thread_file_url` (a signed-in download link kept until the thread is archived or deleted), or push a branch. A message or commit ID does not transfer files.",
       "retain_before_close": "Push a branch for commits; for uncommitted work, `download_thread_changes` still works after the thread is archived, but `download_thread_file` does not resume an archived orb."
     },
     "artifacts": [
       {
         "id": "portal-page",
         "label": "HTML page served from the orb through a portal",
-        "present": "Write a self-contained HTML file and serve it from the orb (`creating-artifacts` skill: `.amp/in/artifacts/pages/<slug>.html` plus its share script, or `amp orb service start` and `amp orb portal <port>`); the portal URL is the link to share, written as a Markdown link titled \"amp-portal\".",
+        "present": "Serve a self-contained HTML file from the orb with `amp orb service start <name> --command '<command>' --portal`, or register a server that is already listening with `amp orb portal <port> --title '<title>'`; the portal URL it prints is the link to share, written as a Markdown link titled \"amp-portal\".",
         "update": "Rewrite the same file in place; the link stays stable. Restart the service only when the server does not pick up the change.",
-        "audience": "People who can view the thread. `amp orb portal … access` or the Portal tab can open a public link for 1 hour to 7 days that does not grant thread access.",
+        "audience": "People who can view the thread. `amp orb portal access` or the Portals tab changes who can open the link.",
         "interaction": "Review widget on every portal HTML page: a signed-in viewer selects an element and sends a comment, which arrives in the thread as a user message starting \"Portal page comment from\".",
         "auto_refresh": null,
         "limits": [
@@ -83,37 +122,81 @@
         ]
       },
       {
-        "id": "amp-view",
-        "label": "Inline interactive view in the reply",
-        "present": "A fenced `amp-view` code block holding one self-contained HTML document, rendered inline in the reply in a sandboxed frame that follows the reader's theme (`creating-views` skill).",
-        "update": "Post a new reply with a new block; a block is not revised in place.",
-        "audience": "Readers of the thread.",
+        "id": "artifact-visual",
+        "label": "Visual artifact attached to the thread",
+        "present": "`artifact` publish with kind visual and one self-contained HTML page as the content; link its URL, or embed it in the reply with Markdown image syntax.",
+        "update": "Publish again with the artifact's ID and the revision last read; the URL stays the same and earlier revisions are not kept.",
+        "audience": "Follows the thread's sharing by default; `artifact` share widens it to the workspace or to anyone with the link, each with the user's approval.",
         "interaction": null,
         "auto_refresh": null,
         "limits": [
-          "No network: inline all CSS, JS, images, and data; chart libraries and web fonts cannot load.",
-          "No popups, storage, or form submission; about 720px wide on desktop and 360px on phones; keep source under 100 KB."
+          "One page with its styles, scripts and data inline.",
+          "Whether a reader can comment on a visual was not verified; comments are documented on quoted text."
+        ]
+      },
+      {
+        "id": "artifact-document",
+        "label": "Document artifact attached to the thread",
+        "present": "`artifact` publish with kind document and Markdown content; the reply links it.",
+        "update": "Publish again with the artifact's ID and the revision last read, as full content or exact-match edits; people may edit it too, so read before updating.",
+        "audience": "Follows the thread's sharing by default; `artifact` share widens it to the workspace or to anyone with the link, each with the user's approval.",
+        "interaction": "Readers comment on the text they quote; `artifact` read lists the comments and a publish can reply to or resolve one.",
+        "auto_refresh": null,
+        "limits": [
+          "Markdown, not HTML; embed a visual artifact for a chart or page."
         ]
       },
       {
         "id": "local-file",
         "label": "Local HTML file in the orb",
-        "present": "Write the file under .amp/in/artifacts/ and link it with a file:// URI in the reply.",
+        "present": "Write the file under .amp/in/artifacts/ and embed it in the reply with Markdown image syntax and a file:// URI of its absolute path; it renders inline in the conversation.",
         "update": "Rewrite the file.",
-        "audience": "The agent only; the user cannot open file:// or localhost links from an orb.",
+        "audience": "Readers of the thread.",
         "interaction": null,
         "auto_refresh": null,
         "limits": [
-          "Not viewable by the user; use a portal page instead."
+          "An inline HTML file cannot load other files or URLs; inline its styles, scripts and data.",
+          "A localhost URL does not work for the user; use a portal for a running server."
         ]
       }
     ],
     "limitations": [
-      "Workspace model: an orb thread is isolated (own orb, checkout, and context, started from the default branch); a runner thread shares the runner's directory or takes a git worktree via create_thread's worktree option. The coordinator picks at launch with executor and runner_id.",
-      "Task, oracle, wait_for_threads, and reload_skills were not exercised here: this session's agent ran as Claude Code inside the orb, which exposes `Agent` instead of Task and lacks oracle and wait_for_threads. Their descriptions come from `amp tools list`, the docs, and the existing harness profile.",
-      "The docs do not document the frontmatter keys `disable-model-invocation` or `mode`; Amp reads only `name` and `description` per the skills page.",
-      "The docs give no Task API: no model parameter, no readonly parameter, and no documented follow-up to a finished subagent.",
-      "A launched thread sends nothing back on its own; collection depends on the prompt asking it to message the coordinator or on wait_for_threads."
-    ]
+      "Workspace model: an orb thread is isolated (own orb, checkout and context, started from the default branch); a runner thread shares the runner's directory or takes a Git worktree through create_thread's worktree option. The coordinator picks at launch.",
+      "Task has no model, effort or read-only parameter.",
+      "A launched thread sends nothing back on its own; collection depends on the prompt asking it to message the coordinator or on wait_for_threads.",
+      "Amp's own guidance restricts some tools to an explicit user request: schedules, ask_user_choice, archiving, and widening an artifact's or portal's access.",
+      "The fingerprint covers executor tools only; thread tools changed between 2026-10-13 and 2026-12-14 (agent_mode gave way to model and effort, reload_skills to reload_configuration) without being part of it.",
+      "Exercised in this evaluation: Task in async mode, whose results arrived together, and download_thread_changes on the session's own thread. Read from schemas and docs but not exercised: subagent_stop, wait_for_threads, schedules, GitHub subscriptions, runner threads and worktrees, and publishing an artifact.",
+      "Compaction: the skills, guidance, summary and restore facts are one observation from one compaction of one thread; the event facts come from the plugin API page, apart from nearest_event: one agent.start plugin was run and appended its message to messages from worker threads."
+    ],
+    "terms": {
+      "owner": [
+        {
+          "native": "thread",
+          "tool": "create_thread",
+          "model": true,
+          "effort": true,
+          "workspace": "selectable",
+          "notes": "An orb thread has its own orb and a checkout from the project's default branch. A runner thread shares the runner's directory, or takes a Git worktree when create_thread is given `worktree`. Its result reaches the launcher only when its prompt asks it to `send_thread_message` the launcher's thread; each such message wakes the launcher by itself.",
+          "completion": "each",
+          "follow_up": true,
+          "launch": "tool"
+        }
+      ],
+      "helper": [
+        {
+          "native": "subagent",
+          "tool": "Task",
+          "model": false,
+          "effort": false,
+          "workspace": "shared",
+          "notes": "Runs on the caller's model in the caller's workspace. Subagents started in one turn run at the same time, so give them separate files. Results of async subagents arrive together, so one slow subagent holds back the results of the fast ones.",
+          "completion": "together",
+          "follow_up": true,
+          "launch": "tool"
+        }
+      ]
+    },
+    "basis": "observed"
   }
 }

@@ -1,6 +1,7 @@
 """Run with python3 -B -m unittest discover -s <this directory> -v."""
 
 from copy import deepcopy
+from datetime import datetime, timedelta, timezone
 import json
 import os
 from pathlib import Path
@@ -15,9 +16,30 @@ SKILL = Path(__file__).resolve().parent.parent
 STATE = SKILL / "scripts" / "state.py"
 
 
+EVENT_FACTS = ("context_event", "summary_event", "nearest_event")
+
+
+def compaction_facts():
+    """Every fact under `compaction` recorded: the three event facts name an event, the others are plain."""
+    facts = {}
+    for key in json.loads((SKILL / "assets" / "discovery.template.json").read_text())["harnesses"][
+            "REPLACE_WITH_DISCOVERED_HARNESS_NAME"]["compaction"]:
+        facts[key] = {"text": f"What {key} is", "basis": "documented", "source": "https://example.test/docs (read 2026-10-09)"}
+        if key in EVENT_FACTS:
+            facts[key].update(name="PreCompact", configured="hooks object in settings.json")
+    return facts
+
+
+# An entry without its own fingerprint falls back to the shipped registry's, which asks the installed CLI
+# for its version. A test that reads `due` gives its entries this one, so its result does not depend on
+# which harness CLIs are on PATH.
+UNVERIFIABLE = {"command": "exit 3", "value": None}
+
+
 def discovery_document():
     discovery = json.loads((SKILL / "assets" / "discovery.template.json").read_text())
     facts = discovery["harnesses"].pop("REPLACE_WITH_DISCOVERED_HARNESS_NAME")
+    facts["compaction"] = compaction_facts()
     facts.update(context="Local terminal", observed_at="2026-10-09T12:00:00Z", sources=["Inspected tool inventory"],
                  owner_term="session", helper_term="subagent")
     facts["skills"]["load"] = "Load by skill name"
@@ -205,12 +227,85 @@ class StateTests(unittest.TestCase):
     def test_entries_saved_before_the_optional_fields_still_validate(self):
         discovery = discovery_document()
         for facts in discovery["harnesses"].values():
-            for field in ("instructions", "ask_user", "models"):
+            for field in ("instructions", "ask_user", "models", "compaction"):
                 del facts[field]
             del facts["helpers"]["readonly"], facts["skills"]["locations"], facts["skills"]["reload"]
         self.save(discovery)
         result = self.state("check", "discovery")
         self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_compaction_facts_follow_their_rule(self):
+        """Each fact is null or {text, basis, source}; the three event facts add name and configured, both text or both
+        null. basis is exercised or documented. Nothing is exercised in an entry written from documentation."""
+        discovery = discovery_document()
+        compaction = discovery["harnesses"]["Amp"]["compaction"]
+        compaction["skills"] = None
+        compaction["context_event"].update(name=None, configured=None, text="None. The documented events do not fire at a compaction.")
+        compaction["restore"]["basis"] = "exercised"
+        self.save(discovery)
+        self.assertEqual(self.state("check", "discovery").returncode, 0, "null facts, absent events and exercised facts are valid")
+
+        exercised_without_basis = deepcopy(discovery)
+        exercised_without_basis["harnesses"]["Amp"]["basis"] = "observed"
+        self.save(exercised_without_basis)
+        self.assertEqual(self.state("check", "discovery").returncode, 0)
+
+        def refused(change, message):
+            broken = deepcopy(discovery)
+            change(broken["harnesses"]["Amp"])
+            self.save(broken)
+            result = self.state("check", "discovery")
+            self.assertEqual(result.returncode, 1, result.stdout)
+            self.assertIn(message, result.stderr)
+
+        plain = "Amp.compaction.guidance must be null or an object with exactly the keys basis, source, text"
+        event = "Amp.compaction.nearest_event must be null or an object with exactly the keys basis, configured, name, source, text"
+        refused(lambda e: e["compaction"].pop("restore"), "Amp.compaction must have exactly the keys")
+        refused(lambda e: e["compaction"].update(invented=None), "Amp.compaction must have exactly the keys")
+        refused(lambda e: e.update(compaction=[]), "Amp.compaction must have exactly the keys")
+        refused(lambda e: e["compaction"].update(guidance="Root guidance stays"), plain)
+        refused(lambda e: e["compaction"]["guidance"].pop("source"), plain)
+        refused(lambda e: e["compaction"]["guidance"].update(name="x", configured="y"), plain)
+        refused(lambda e: e["compaction"]["nearest_event"].pop("name"), event)
+        refused(lambda e: e["compaction"]["nearest_event"].update(extra="x"), event)
+        refused(lambda e: e["compaction"]["guidance"].update(text=""), "Amp.compaction.guidance.text must be nonempty text")
+        refused(lambda e: e["compaction"]["guidance"].update(source="  "), "Amp.compaction.guidance.source must be nonempty text")
+        refused(lambda e: e["compaction"]["guidance"].update(basis="guessed"),
+                "Amp.compaction.guidance.basis must be one of exercised, documented")
+        refused(lambda e: e["compaction"]["nearest_event"].update(name=""), "Amp.compaction.nearest_event.name must be nonempty text")
+        refused(lambda e: e["compaction"]["nearest_event"].update(configured=None),
+                "Amp.compaction.nearest_event: name and configured are both text or both null")
+        refused(lambda e: e["compaction"]["nearest_event"].update(name=None),
+                "Amp.compaction.nearest_event: name and configured are both text or both null")
+        refused(lambda e: (e.update(basis="documentation"), e["compaction"]["restore"].update(basis="exercised")),
+                "Amp.compaction.restore is exercised, but Amp.basis says nothing in this entry was tried in the harness")
+
+    def test_an_entry_saved_before_compaction_facts_is_due_for_them_until_they_are_recorded(self):
+        discovery = self.mapped()
+        entry = discovery["harnesses"]["Claude Code"]
+        del entry["compaction"]
+        self.save(discovery)
+        self.assertEqual(self.state("check", "discovery").returncode, 0, "an older entry still validates")
+        self.assertEqual(self.state("resolve", "--harness", "claude-code").returncode, 0, "and still resolves")
+        lines = self.due()
+        self.assertTrue(lines[0].startswith("due claude-code reasons=compaction "), lines)
+        self.assertEqual(lines[1].split(": ")[0], "compaction")
+        for key in compaction_facts():
+            self.assertIn(key, lines[1])
+        refused = self.state("stamp", "--harness", "claude-code")
+        self.assertEqual(refused.returncode, 1)
+        self.assertIn("record what a compaction keeps under compaction before stamping", refused.stderr)
+
+        entry["compaction"] = {**compaction_facts(), "skills": None}
+        self.save(discovery)
+        lines = self.due()
+        self.assertTrue(lines[0].startswith("due claude-code reasons=compaction "), lines)
+        self.assertTrue(lines[1].endswith(": skills"), "a null fact is not established, and only it is named")
+
+        entry["compaction"] = compaction_facts()
+        self.save(discovery)
+        self.assertEqual(self.due()[0].split()[0], "current")
+        self.assertEqual(self.state("stamp", "--harness", "claude-code").returncode, 0)
 
     def test_versions_this_tool_cannot_read_are_refused(self):
         for found, message in ((0, "is older than 1"), (2, "update these skills"), ("1", "update these skills")):
@@ -257,6 +352,294 @@ class StateTests(unittest.TestCase):
 
         self.save(discovery_document())
         expect(("resolve", "--harness", "Claude"), "run harness-discovery")
+
+    def mapped(self, days_old=0, fingerprint=None, **owner):
+        """The test document with Claude Code's agents mapped to our terms and evaluated `days_old` days ago."""
+        discovery = discovery_document()
+        entry = discovery["harnesses"]["Claude Code"]
+        entry["owner_term"] = "teammate"
+        entry["terms"] = {
+            "owner": [{"native": "teammate", "tool": "TeamCreate", "model": True, "effort": None, "workspace": "shared",
+                       "notes": "Teammates share the lead's checkout.", **owner}],
+            "helper": [{"native": "subagent", "tool": "Agent", "model": True, "effort": False, "workspace": "shared"}],
+        }
+        entry["observed_at"] = (datetime.now(timezone.utc) - timedelta(days=days_old, minutes=5)).isoformat()
+        entry["fingerprint"] = fingerprint or dict(UNVERIFIABLE)
+        discovery["harnesses"]["Amp"]["fingerprint"] = dict(UNVERIFIABLE)
+        self.save(discovery)
+        return discovery
+
+    def due(self, *arguments, harness="claude-code"):
+        result = self.state("due", "--harness", harness, *arguments)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return result.stdout.splitlines()
+
+    def test_terms_must_map_native_agents_onto_our_terms_only(self):
+        self.mapped()
+        self.assertEqual(self.state("check", "discovery").returncode, 0)
+        resolved = json.loads(self.state("resolve", "--harness", "claude-code").stdout)
+        self.assertEqual([agent["native"] for agent in resolved["terms"]["owner"]], ["teammate"])
+
+        def refused(change, message):
+            discovery = self.mapped()
+            change(discovery["harnesses"]["Claude Code"])
+            self.save(discovery)
+            result = self.state("check", "discovery")
+            self.assertEqual(result.returncode, 1, result.stdout)
+            self.assertIn(message, result.stderr)
+
+        refused(lambda e: e["terms"].update(teammate=e["terms"].pop("owner")), "exactly the keys owner, helper")
+        refused(lambda e: e["terms"].pop("helper"), "exactly the keys owner, helper")
+        refused(lambda e: e["terms"]["helper"][0].update(native="teammate"), "names teammate twice")
+        refused(lambda e: e.update(owner_term="session"), "owner_term must be the native name")
+        refused(lambda e: e["terms"]["owner"][0].update(workspace="worktree"), "terms.owner.workspace must be one of")
+        refused(lambda e: e["terms"]["owner"][0].update(model="yes"), "terms.owner.model must be boolean or null")
+        refused(lambda e: e["terms"]["owner"][0].pop("tool"), "missing field 'tool'")
+        refused(lambda e: e["terms"]["owner"][0].update(completion="sometimes"), "terms.owner.completion must be one of each, together, pull")
+        refused(lambda e: e["terms"]["helper"][0].update(launch="magic"), "terms.helper.launch must be one of tool, shell, api, user")
+        refused(lambda e: e["terms"]["helper"][0].update(follow_up="yes"), "terms.helper.follow_up must be boolean or null")
+        discovery = self.mapped()
+        discovery["harnesses"]["Claude Code"]["terms"]["helper"][0].update(completion="together", launch="tool", follow_up=True)
+        discovery["harnesses"]["Claude Code"]["terms"]["owner"][0].update(completion=None, launch=None, follow_up=None)
+        self.save(discovery)
+        self.assertEqual(self.state("check", "discovery").returncode, 0, "the three fields are optional and may be null")
+
+    def test_a_term_the_harness_cannot_serve_keeps_an_empty_list(self):
+        discovery = self.mapped()
+        entry = discovery["harnesses"]["Claude Code"]
+        entry["terms"]["helper"] = []
+        entry["helper_term"] = "none"
+        self.save(discovery)
+        self.assertEqual(self.state("check", "discovery").returncode, 0)
+        self.assertEqual(self.due("--max-age-days", "30")[0].split()[0], "current")
+
+    def test_due_applies_the_age_limit_on_both_sides(self):
+        self.mapped(days_old=30)
+        lines = self.due("--max-age-days", "30")
+        self.assertEqual(lines, [f"current claude-code evaluated={(datetime.now(timezone.utc) - timedelta(days=30, minutes=5)).date()}"
+                                 " age=30d limit=30d fingerprint=unverifiable"])
+        self.mapped(days_old=31)
+        lines = self.due("--max-age-days", "30")
+        self.assertTrue(lines[0].startswith("due claude-code reasons=aged "), lines)
+        self.assertIn("31 days ago; discovery.max_age_days is 30", lines[1])
+        self.assertEqual(self.due("--max-age-days", "0")[0].split()[0], "current")
+
+    def test_due_reads_the_age_limit_from_the_discovery_setting(self):
+        self.mapped(days_old=20)
+        self.assertEqual(self.due()[0].split()[0], "current", "the declared default is 30 days")
+        (self.repository / ".nthplusio-skills" / "config.json").write_text(
+            json.dumps({"schema_version": 1, "sections": {"discovery": {"max_age_days": 14}}}))
+        lines = self.due()
+        self.assertEqual(lines[0].split()[:3], ["due", "claude-code", "reasons=aged"])
+        self.assertIn("limit=14d", lines[0])
+        self.assertEqual(self.due("--max-age-days", "21")[0].split()[0], "current", "the flag overrides the setting")
+
+    def test_due_names_every_reason(self):
+        self.mapped(days_old=40, fingerprint={"command": "printf 'v2'", "value": "v1"})
+        lines = self.due("--max-age-days", "30")
+        self.assertTrue(lines[0].startswith("due claude-code reasons=aged,changed "), lines)
+        self.assertIn("changed: fingerprint v1 recorded, v2 now", lines)
+        self.mapped(fingerprint={"command": "printf 'v1'", "value": "v1"})
+        self.assertTrue(self.due()[0].endswith("fingerprint=fresh"))
+        self.mapped(fingerprint={"command": "no-such-command-here", "value": "v1"})
+        self.assertEqual(self.due()[0].split()[0], "current", "a fingerprint that cannot run is not a reason")
+
+        unmapped = discovery_document()
+        unmapped["harnesses"]["Claude Code"]["fingerprint"] = dict(UNVERIFIABLE)
+        self.save(unmapped)
+        self.assertEqual(self.due("--max-age-days", "0")[0].split()[:3], ["due", "claude-code", "reasons=unmapped"])
+        self.assertEqual(self.due(harness="Cursor"), ["due cursor reasons=missing",
+                                                      f"missing: no saved entry for Cursor in {self.discovery_path.resolve()}"])
+        self.discovery_path.unlink()
+        self.assertEqual(self.due()[0], "due claude-code reasons=missing")
+
+    def test_stamp_records_the_evaluation_and_refuses_an_unmapped_entry(self):
+        result = self.state("stamp", "--harness", "claude-code")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("map this harness's agents under terms", result.stderr)
+
+        self.mapped(days_old=90, fingerprint={"command": "printf 'v2'", "value": "v1"})
+        self.assertTrue(self.due()[0].startswith("due claude-code reasons=aged,changed "))
+        result = self.state("stamp", "--harness", "claude-code")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        saved = json.loads(self.discovery_path.read_text())
+        entry = saved["harnesses"]["Claude Code"]
+        self.assertEqual(entry["fingerprint"]["value"], "v2")
+        age = datetime.now(timezone.utc) - datetime.fromisoformat(entry["observed_at"])
+        self.assertLess(age.total_seconds(), 60)
+        self.assertIn("Amp", saved["harnesses"], "other entries are kept")
+        self.assertTrue(self.due()[0].endswith("age=0d limit=30d fingerprint=fresh"))
+
+    def test_seed_keeps_the_evaluation_time_and_export_returns_the_fingerprint(self):
+        registry = self.registry(observed_at="2026-01-02T03:04:05+00:00")
+        self.discovery_path.unlink()
+        self.assertEqual(self.state_with_registry(registry, "seed", "--harness", "claude-code").returncode, 0)
+        entry = json.loads(self.discovery_path.read_text())["harnesses"]["Claude Code"]
+        self.assertEqual(entry["observed_at"], "2026-01-02T03:04:05+00:00", "seeding is not an evaluation")
+        self.assertEqual(entry["fingerprint"], {"command": "printf 'v1 extra words'", "value": "v1"})
+        (registry / "claude-code.json").unlink()
+        result = self.state_with_registry(registry, "export", "--harness", "claude-code")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        exported = json.loads((registry / "claude-code.json").read_text())
+        self.assertEqual(exported["fingerprint"], {"command": "printf 'v1 extra words'", "value": "v1"})
+        self.assertNotIn("fingerprint", exported["entry"])
+        self.assertEqual(exported["entry"]["observed_at"], "2026-01-02T03:04:05+00:00")
+
+    def test_resolve_lists_the_adapters_installed_skills_ship_for_the_harness(self):
+        skills = self.root / "skills"
+        for path in ("alpha/references/claude-code.md", "alpha/references/amp.md", "alpha/references/claude-code-notes.md",
+                     "beta/adapters/claude-code/run.ts", "beta/docs/claude-code.md", "gamma/SKILL.md"):
+            (skills / path).parent.mkdir(parents=True, exist_ok=True)
+            (skills / path).write_text("x")
+        command = [sys.executable, "-B", str(STATE), "resolve", "--harness", "Claude Code", "--root", str(self.repository)]
+        result = subprocess.run(command, capture_output=True, text=True, env={**os.environ, "NTHPLUSIO_SKILLS": str(skills)})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout)["adapters"], ["alpha/references/claude-code.md", "beta/adapters/claude-code"])
+
+    def test_an_entry_written_from_documentation_is_due_until_it_is_stamped_in_the_harness(self):
+        discovery = self.mapped()
+        discovery["harnesses"]["Claude Code"]["basis"] = "documentation"
+        self.save(discovery)
+        lines = self.due("--max-age-days", "30")
+        self.assertEqual(lines[0].split()[:3], ["due", "claude-code", "reasons=unexercised"])
+        self.assertEqual(self.due("--max-age-days", "0", harness="amp")[0].split()[:3], ["due", "amp", "reasons=unmapped"],
+                         "an entry with no basis was observed, so it is not unexercised")
+        self.assertEqual(self.state("stamp", "--harness", "claude-code").returncode, 0)
+        self.assertEqual(json.loads(self.discovery_path.read_text())["harnesses"]["Claude Code"]["basis"], "observed")
+        self.assertEqual(self.due("--max-age-days", "30")[0].split()[0], "current")
+        discovery["harnesses"]["Claude Code"]["basis"] = "guessed"
+        self.save(discovery)
+        result = self.state("check", "discovery")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("Claude Code.basis must be one of observed, documentation", result.stderr)
+
+    def test_adapters_names_the_known_harnesses_a_skill_does_not_serve(self):
+        skills, registry = self.root / "skills", self.registry()
+        self.registry(name="Cursor")
+        for path in ("alpha/references/claude-code.md", "alpha/references/plan.md", "beta/adapters/amp/run.ts",
+                     "beta/adapters/cursor.md", "beta/adapters/claude-code.md", "gamma/references/notes.md",
+                     "delta/references/codex.md"):
+            (skills / path).parent.mkdir(parents=True, exist_ok=True)
+            (skills / path).write_text("x")
+        command = [sys.executable, "-B", str(STATE), "adapters", "--root", str(self.repository)]
+        env = {**os.environ, "NTHPLUSIO_SKILLS": str(skills), "NTHPLUSIO_REGISTRY": str(registry)}
+        result = subprocess.run(command, capture_output=True, text=True, env=env)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        found = json.loads(result.stdout)
+        self.assertEqual(found["harnesses"], ["amp", "claude-code", "cursor"], "the registry and the saved file together")
+        self.assertEqual(found["skills"], {"alpha": ["claude-code"], "beta": ["amp", "claude-code", "cursor"]},
+                         "a file named for no known harness does not make a skill an adapter owner")
+        self.assertEqual(found["missing"], [{"skill": "alpha", "harness": "amp"}, {"skill": "alpha", "harness": "cursor"}])
+
+    def test_a_harness_answers_to_its_aliases(self):
+        discovery = self.mapped()
+        discovery["harnesses"]["Claude Code"]["aliases"] = ["Claude Build", "CC"]
+        self.save(discovery)
+        for name in ("Claude Build", "claude-build", "cc"):
+            with self.subTest(name=name):
+                result = self.state("resolve", "--harness", name)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(json.loads(result.stdout)["harness"]["name"], "Claude Code")
+        self.assertEqual(self.due("--max-age-days", "30", harness="Claude Build")[0].split()[:2], ["current", "claude-code"])
+        self.assertEqual(self.state("stamp", "--harness", "CC").returncode, 0)
+        self.assertEqual(self.due(harness="Claude")[0], "due claude reasons=missing", "part of a name is not an alias")
+        self.assertEqual(self.state("resolve", "--harness", "Claude").returncode, 1)
+
+    def test_one_name_means_one_harness(self):
+        def refused(aliases, message):
+            discovery = self.mapped()
+            discovery["harnesses"]["Claude Code"]["aliases"] = aliases
+            self.save(discovery)
+            result = self.state("check", "discovery")
+            self.assertEqual(result.returncode, 1, result.stdout)
+            self.assertIn(message, result.stderr)
+
+        refused(["AMP"], "Claude Code.aliases: AMP is already the name or an alias of Amp")
+        refused(["claude code"], "Claude Code.aliases: claude code is already the name or an alias of Claude Code")
+        refused(["Build", "build!"], "Claude Code.aliases: build! is already the name or an alias of Claude Code")
+        refused(["--"], "Claude Code.aliases: -- needs letters or digits")
+        refused("Build", "Claude Code.aliases must be a list of text")
+        refused([""], "Claude Code.aliases must be nonempty text")
+        discovery = self.mapped()
+        discovery["harnesses"]["Claude Code"]["aliases"] = ["Build"]
+        discovery["harnesses"]["Amp"]["aliases"] = ["build"]
+        self.save(discovery)
+        self.assertIn("Amp.aliases: build is already the name or an alias of Claude Code", self.state("check", "discovery").stderr)
+
+    def test_seed_finds_a_registry_entry_by_its_alias(self):
+        registry = self.registry(aliases=["Claude Build"])
+        self.discovery_path.unlink()
+        result = self.state_with_registry(registry, "seed", "--harness", "Claude Build")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(result.stdout.splitlines()[1].startswith("seeded Claude Code in "), result.stdout)
+        again = self.state_with_registry(registry, "seed", "--harness", "claude-build")
+        self.assertTrue(again.stdout.splitlines()[1].startswith("kept Claude Code in "), again.stdout)
+        resolved = json.loads(self.state_with_registry(registry, "resolve", "--harness", "Claude Build").stdout)
+        self.assertEqual(resolved["harness"]["slug"], "claude-code")
+        self.assertEqual(self.state_with_registry(registry, "check", "discovery").returncode, 0)
+        missing = self.state_with_registry(registry, "seed", "--harness", "Build")
+        self.assertEqual(missing.returncode, 1)
+        self.assertIn("no registry entry for Build", missing.stderr)
+
+    def test_seed_keeps_an_entry_saved_under_the_registry_entrys_alias(self):
+        registry = self.registry(name="Cursor", aliases=["Claude Code"])
+        before = self.discovery_path.read_bytes()
+        result = self.state_with_registry(registry, "seed", "--harness", "Cursor")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(result.stdout.splitlines()[1].startswith("kept Claude Code in "), result.stdout)
+        self.assertEqual(self.discovery_path.read_bytes(), before)
+
+    def test_check_refuses_an_alias_shared_by_two_registry_entries(self):
+        registry = self.registry(aliases=["Build"])
+        self.registry(name="Cursor", aliases=["build"])
+        result = self.state_with_registry(registry, "check", "discovery")
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn("registry: Cursor.aliases: build is already the name or an alias of Claude Code", result.stderr)
+
+    def test_an_adapter_named_for_an_alias_serves_the_harness(self):
+        skills, registry = self.root / "skills", self.registry(aliases=["Claude Build"])
+        self.registry(name="Cursor")
+        for path in ("alpha/references/claude-build.md", "alpha/references/cursor.md", "beta/references/cursor.md"):
+            (skills / path).parent.mkdir(parents=True, exist_ok=True)
+            (skills / path).write_text("x")
+        env = {**os.environ, "NTHPLUSIO_SKILLS": str(skills), "NTHPLUSIO_REGISTRY": str(registry)}
+        command = [sys.executable, "-B", str(STATE), "adapters", "--root", str(self.repository)]
+        found = json.loads(subprocess.run(command, capture_output=True, text=True, env=env).stdout)
+        self.assertEqual(found["harnesses"], ["amp", "claude-code", "cursor"])
+        self.assertEqual(found["skills"]["alpha"], ["claude-code", "cursor"])
+        self.assertIn({"skill": "beta", "harness": "claude-code"}, found["missing"])
+
+    def test_the_shipped_cursor_entry_answers_to_grok_build(self):
+        self.discovery_path.unlink()
+        result = self.state("seed", "--harness", "Grok Build")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(result.stdout.splitlines()[1].startswith("seeded Cursor in "), result.stdout)
+        for name in ("Cursor", "grok-build"):
+            with self.subTest(name=name):
+                self.assertEqual(json.loads(self.state("resolve", "--harness", name).stdout)["harness"]["name"], "Cursor")
+
+    def test_check_notes_discovery_that_git_does_not_track(self):
+        self.assertEqual(len(self.state("check", "discovery").stdout.splitlines()), 2, "outside Git there is nothing to note")
+        subprocess.run(["git", "init", "-q", str(self.repository)], check=True)
+        result = self.state("check", "discovery")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(f"NOTE: {self.discovery_path.resolve()} is not tracked by Git", result.stdout)
+        subprocess.run(["git", "-C", str(self.repository), "add", ".nthplusio-skills/discovery.json"], check=True)
+        self.assertNotIn("NOTE:", self.state("check", "discovery").stdout)
+
+    def test_every_shipped_registry_entry_maps_its_agents(self):
+        for path in sorted((SKILL / "registry").glob("*.json")):
+            with self.subTest(entry=path.name):
+                entry = json.loads(path.read_text())["entry"]
+                self.assertTrue(entry["terms"]["owner"] or entry["terms"]["helper"], "a seeded entry must not start unmapped")
+
+
+    def test_every_shipped_registry_entry_records_what_a_compaction_keeps(self):
+        for path in sorted((SKILL / "registry").glob("*.json")):
+            with self.subTest(entry=path.name):
+                entry = json.loads(path.read_text())["entry"]
+                self.assertEqual([key for key, fact in entry["compaction"].items() if fact is None], [],
+                                 "a seeded entry must not start due for its compaction facts")
 
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures"

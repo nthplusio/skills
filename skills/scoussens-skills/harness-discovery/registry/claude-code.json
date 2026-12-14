@@ -1,0 +1,280 @@
+{
+  "name": "Claude Code",
+  "fingerprint": {
+    "command": "claude --version 2>/dev/null | awk 'NR==1 {print $1}'",
+    "value": null,
+    "note": "First token of `claude --version`, the CLI's version number. Not run: the `claude` CLI was not installed where this entry was written, so `value` is null and `seed` answers stale or unverifiable until a session in Claude Code stamps one. The documentation names no shell command that lists a session's tools (it says to ask Claude, and the `system/init` event that lists them comes only from a started `claude -p --output-format stream-json` run), and it dates agent-tool changes to patch releases (Task renamed Agent in v2.1.63, ListAgents and cross-session SendMessage added in v2.1.224, TaskOutput removed in v2.1.277), so no shorter version prefix is safe. The value therefore changes on every release, patch releases included."
+  },
+  "entry": {
+    "basis": "documentation",
+    "context": "Documentation only. Written from Claude Code's documentation at code.claude.com/docs, fetched live on 2026-12-14, by an agent that was not running in Claude Code; no tool, command or flag below was run. The pages then described releases up to v2.1.346. Facts are for the terminal CLI unless a line names another surface.",
+    "observed_at": "2026-12-14T18:08:05+00:00",
+    "sources": [
+      "https://code.claude.com/docs/llms.txt (read 2026-12-14)",
+      "https://code.claude.com/docs/en/agents.md (read 2026-12-14)",
+      "https://code.claude.com/docs/en/sub-agents.md (read 2026-12-14)",
+      "https://code.claude.com/docs/en/agent-view.md (read 2026-12-14)",
+      "https://code.claude.com/docs/en/agent-teams.md (read 2026-12-14)",
+      "https://code.claude.com/docs/en/cross-session-messaging.md (read 2026-12-14)",
+      "https://code.claude.com/docs/en/workflows.md (read 2026-12-14)",
+      "https://code.claude.com/docs/en/worktrees.md (read 2026-12-14)",
+      "https://code.claude.com/docs/en/sessions.md (read 2026-12-14)",
+      "https://code.claude.com/docs/en/headless.md (read 2026-12-14)",
+      "https://code.claude.com/docs/en/claude-code-on-the-web.md (read 2026-12-14)",
+      "https://code.claude.com/docs/en/claude-projects.md (read 2026-12-14)",
+      "https://code.claude.com/docs/en/routines.md (read 2026-12-14)",
+      "https://code.claude.com/docs/en/scheduled-tasks.md (read 2026-12-14)",
+      "https://code.claude.com/docs/en/channels.md (read 2026-12-14)",
+      "https://code.claude.com/docs/en/ship-command.md (read 2026-12-14)",
+      "https://code.claude.com/docs/en/skills.md (read 2026-12-14)",
+      "https://code.claude.com/docs/en/memory.md (read 2026-12-14)",
+      "https://code.claude.com/docs/en/model-config.md (read 2026-12-14)",
+      "https://code.claude.com/docs/en/permission-modes.md (read 2026-12-14)",
+      "https://code.claude.com/docs/en/hooks.md (read 2026-12-14)",
+      "https://code.claude.com/docs/en/artifacts.md (read 2026-12-14)",
+      "https://code.claude.com/docs/en/desktop.md (read 2026-12-14)",
+      "https://code.claude.com/docs/en/tools-reference.md (read 2026-12-14)",
+      "https://code.claude.com/docs/en/cli-reference.md (read 2026-12-14)",
+      "https://code.claude.com/docs/en/commands.md (read 2026-12-14)",
+      "https://code.claude.com/docs/en/env-vars.md (read 2026-12-14)",
+      "https://code.claude.com/docs/en/errors.md (read 2026-12-14)",
+      "https://code.claude.com/docs/en/agent-sdk/typescript.md (read 2026-12-14)",
+      "https://code.claude.com/docs/en/agent-sdk/user-input.md (read 2026-12-14)",
+      "https://code.claude.com/docs/en/agent-sdk/subagents.md (read 2026-12-14)",
+      "https://code.claude.com/docs/en/context-window.md (read 2026-12-14)",
+      "https://code.claude.com/docs/en/how-claude-code-works.md (read 2026-12-14)"
+    ],
+    "owner_term": "background session",
+    "helper_term": "subagent",
+    "owners": {
+      "launch": "No tool starts an owner; a session starts one by running the `claude` CLI in a shell. Background session (first choice): `claude --bg` with the prompt as the positional argument, never with `-p`. `--name` sets its display name, `--model` and `--effort` its model and effort, `--agent <name>` runs a subagent definition as its main agent, and `--resume <full session ID>` continues an existing conversation in the background. It returns at once and prints a short ID with the attach, logs and stop commands. The session starts in the directory the command runs in, with a fresh conversation. In a directory that is not trusted and with no terminal for the trust dialog it exits with `Workspace not trusted`. Non-interactive session: `claude -p` with the prompt, plus `--output-format json` (the output carries `result` and `session_id`), `--model`, `--effort`, `--worktree <name>`, `--allowedTools`, `--permission-mode` and `--max-turns`; the command holds the shell until the run ends, and the run starts in Manual permission mode, where a call that needs approval is denied. Cloud session: `claude --cloud` with a task description, never with `-p`; it needs a claude.ai sign-in, and the cloud VM clones the current directory's GitHub remote at the current branch, so push first. Teammate (experimental; needs `CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS=1` and an interactive session): an `Agent` call that carries `name` and no `isolation` of its own launches a teammate, not a subagent. A project thread is started only by the Project coordinator in a project conversation at claude.ai/code or in the desktop or mobile app, not from the terminal CLI.",
+      "inspect": "`claude agents --json` prints the active local sessions as a JSON array and exits; `--all` adds completed background sessions and `--cwd <path>` limits it to sessions started under a directory. A background entry has `id`, `state` (working, blocked, done, failed or stopped), `status` (busy, waiting or idle), `waitingFor` (permission prompt, input needed, sandbox request, worker request or dialog open), `sessionId`, `name` and `cwd`. `claude logs <id|name>` prints a background session's recent output. `ListAgents` lists the subagents, teammates and other sessions that `SendMessage` can reach, with the name to use for each. These read state; the docs describe none of them as starting a turn in the session read. The files under ~/.claude/jobs/<id>/ are not a stable interface. A cloud session is read on its page at claude.ai/code/<session-id>; no CLI read of a cloud session's state or transcript is documented.",
+      "message": "`SendMessage` with `to` set to a name or ID from `ListAgents` and a plain-text message, plus an optional short `summary`. It reaches another session on this machine (background, interactive, or `claude -p` unless started with `--bare`), a teammate, and, while this session is connected to Remote Control, a cloud session or a session on another machine. An idle receiver starts a new turn with the message; a busy one reads it between tool calls. A message cannot answer a permission prompt, and a command in its text does not run. The receiver may hold or drop it: with no `crossSessionInbound` setting, a receiver that prompts for permissions takes each message unless the sender bypasses permission prompts, a receiver that bypasses them holds each message for the user's approval unless the sender bypasses too, and a `-p` receiver drops a held message after `dialogExpiry`, five minutes by default. From a shell, `claude -p` with a message and `--cloud <session-id>` queues the message into a cloud session and exits without waiting for a reply, and `claude -p --resume <session-id>` with a prompt sends a follow-up to a saved session that is not running and returns its answer. A person replies to a background session from agent view's peek panel or after `claude attach <id>`.",
+      "collect": "A background session reports to the user, not to the session that launched it. Use one of three paths: poll `claude agents --json --all` until `state` is done, failed, stopped or blocked and then read `claude logs <id>`; have the main conversation call `SendMessage` with `notify_when_idle` on a session on this machine, which returns one notice when that session next goes idle or exits and lapses after 12 hours; or ask the owner in its prompt to `SendMessage` its result to the launcher's session name. `done` means the last turn finished and the session awaits its next prompt, and `blocked` means it waits on the user. A background session that edited in a worktree it entered is instructed to commit, push the branch when the repository has a remote, and end with a report naming the path, branch or pull request. A `claude -p` run's result is its standard output: `result`, or `structured_output` with `--json-schema`. A cloud session cannot answer a message from another machine with `SendMessage`; read its transcript at claude.ai/code, or use `claude --teleport <session-id>` to bring its conversation and pushed branch into a clean checkout of the same repository. A teammate notifies the lead when it goes idle and includes its final answer.",
+      "close": "`claude stop <id>` stops a background session; its conversation stays on disk, and `/stop` sent to it does the same and keeps any worktree. `claude rm <id>` removes it from the list together with a worktree Claude created for it when that is safe; it keeps the worktree and the row when the worktree has uncommitted changes and refuses when it has unpushed commits. The transcript stays available to `claude --resume`. A `claude -p` session ends when its command exits. A teammate ends through a shutdown request the lead sends with `SendMessage`, which the teammate may refuse, or through `TaskStop` with its name or agent ID. A cloud session is archived or deleted from its menu at claude.ai/code; no CLI command for either is documented.",
+      "resume": "Send the session a message (see message). The supervisor stops the process of a background session that has been finished or waiting and unattached for about an hour; the conversation stays on disk and the session resumes when someone attaches or replies, and `claude respawn <id>` restarts one with its conversation intact. `claude --resume <full session ID> --bg` with a prompt continues a conversation as a background session, under the same ID or as a copy with a printed note. `claude -p --resume <session-id>` continues any saved session by ID from any directory, and `--fork-session` continues a copy under a new ID. Background sessions stop when the machine shuts down. A cloud session's VM is reclaimed after inactivity; reopening it at claude.ai/code restores the conversation but not running commands or subagents. In-process teammates are not restored when the lead's session is resumed.",
+      "workspace_model": "selectable"
+    },
+    "helpers": {
+      "invoke": "`Agent` with a `prompt` and a short `description`. `subagent_type` names a built-in type (general-purpose, Explore, Plan) or a definition; `model` takes an alias (sonnet, opus, haiku or fable); `effort` takes low, medium, high, xhigh or max; `isolation: worktree` gives the subagent its own Git worktree; `run_in_background` asks for a background run; `name`, in a session started with agent teams enabled, makes it addressable by name. The subagent starts in the caller's working directory with a fresh context: its own system prompt, the delegation prompt, the CLAUDE.md hierarchy and a Git status snapshot, and none of the caller's conversation. In an interactive terminal, VS Code or desktop session with fork mode on, which is the default, a subagent runs in the background and Claude cannot wait for it; in `claude -p` and the Agent SDK Claude can wait. With fork mode on, `Agent` with `subagent_type: fork` starts a fork that inherits the caller's whole conversation, system prompt, tools and model. `Workflow` with `script`, `name` or `scriptPath`, and optional `args`, runs a script whose `agent()`, `parallel()` and `pipeline()` calls start many subagents in the background. A skill whose frontmatter sets `context: fork` runs its content as the prompt of a subagent of the type in its `agent` field. Subagents run at the same time: at least 20 a session by default (`CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS`), after which `Agent` fails with `Concurrent subagent limit reached`; a workflow runs up to 16 agents at once by default and at most 1,000 `agent()` calls a run. A subagent may spawn its own subagents to three layers below the main conversation.",
+      "collect": "Only the subagent's final report comes back; its tool calls and intermediate output stay out of the caller's context. When Claude waits, the report is the `Agent` tool result with `status: completed` and a text block `agentId: <id>`. A background launch returns `status: async_launched` at once and the report arrives in a later turn as a completion notification; a failed one sends a message naming the error with its last output. A subagent stopped by its `maxTurns` limit returns output marked partial. `SendMessage` with the agent ID, or its name, as `to` resumes a finished subagent in the background with its full history. A workflow returns one consolidated result, and an `agent()` call given a `schema` returns JSON of that shape. `TaskStop` with a task ID, agent ID or name stops a running one. Each transcript is kept at ~/.claude/projects/<project>/<sessionId>/subagents/agent-<agentId>.jsonl.",
+      "blocks_caller": false,
+      "follow_up": true,
+      "readonly": "`Agent` has no read-only parameter. The built-in Explore and Plan types exclude Edit, Write and NotebookEdit but keep Bash and MCP tools. A definition narrows tools with `tools` (for example Read, Glob, Grep) or `disallowedTools`; leave Bash out to rule out writes through the shell. Otherwise hold a helper to read-only by instruction in its prompt.",
+      "definitions": "Markdown files with YAML frontmatter whose body is the subagent's system prompt. `name` and `description` are required; `tools`, `disallowedTools`, `model`, `effort`, `permissionMode`, `maxTurns`, `skills`, `mcpServers`, `hooks`, `memory`, `background`, `isolation` and `omitClaudeMd` are among the optional fields. Locations in priority order: managed settings, the `--agents` JSON flag (that session only), .claude/agents/ in the working directory and each parent up to the repository root, ~/.claude/agents/, then a plugin's agents/ directory, where the name is plugin-name:agent-name. Dispatch one by passing its `name` as `subagent_type` to `Agent`; `claude --agent <name>` runs a whole session as it, and a teammate can be spawned from one. Claude Code watches .claude/agents/ and ~/.claude/agents/, and the next delegation uses a changed file within a few seconds. A file with no `name`, no `description` or unparsable YAML is skipped, and a field Claude Code does not recognize is ignored without an error. A definition's `skills` list preloads those skills in full when the subagent starts."
+    },
+    "monitoring": {
+      "notifications": "A background subagent, fork or workflow reports to the session that started it when it finishes. A teammate sends the lead an idle notification that includes its final answer. A background session does not notify the session that launched it: `SendMessage` with `notify_when_idle` asks a session on this machine for one notice when it next goes idle or exits, works only from the main conversation, and lapses after 12 hours. Hooks fire on `SubagentStop`, `TeammateIdle`, `TaskCompleted`, `Stop` and `Notification`; the `agent_needs_input` and `agent_completed` notification types fire only while agent view is open in a terminal. Forge events: a GitHub trigger on a cloud scheduled task starts a new, independent cloud session for each matching pull request, release or issue event on one repository, with pull-request filters on author, title, body, base branch, head branch, labels, draft and merged; `RemoteTrigger` `create_webhook_trigger` or the task's edit dialog at claude.ai/code/routines adds one, and the edit dialog changes its triggers. `/autofix-pr` spawns a cloud session that receives new review comments and CI check failures for the current branch's pull request until told to stop or until Auto-fix is turned off on the web; it gets no event when an advancing base branch creates a merge conflict. `/ship` and `/steward` start a watch in the current session on its own open pull request (failing checks, merge conflicts, review comments); no watch starts in a background session. A channel (research preview) is an MCP server plugin that pushes events such as CI results into an open session started with `--channels`. `PushNotification` sends the user a desktop notification, or a phone push with Remote Control or in a cloud session.",
+      "wait": "No tool waits on other sessions with a timeout. A foreground `Agent` call or a `claude -p` shell command holds the caller until it returns; a foreground Bash command runs under a timeout of two minutes by default and ten minutes at most, then moves to the background unless it starts with `sleep`. `Monitor` runs a watch command in the background and feeds each output line to Claude without holding the turn, under a deadline of 5 minutes by default and 30 minutes at most (10 minutes in a `-p` run given one text prompt); at the deadline Claude gets one notice and can start the watch again. Polling `claude agents --json --all` is the supported way for a supervising session to read background-session state, and one call is the non-blocking check.",
+      "wake": "A completion notification from a background subagent or workflow, a `SendMessage` from another session, and a `notify_when_idle` notice each start a new turn in an idle session. `CronCreate` with a 5-field cron expression, a prompt and a recurring-or-once flag schedules a prompt in the current session; `CronList` lists the tasks and `CronDelete` cancels one by its 8-character ID. A session holds up to 50, the shortest interval is one minute, recurring tasks expire after 30 days, and a task fires only between turns while the session is running, with jitter and no catch-up for missed fires. `/loop` wraps the same tools, and `ScheduleWakeup` re-arms a self-paced loop between one minute and one hour out. A background session keeps its scheduled tasks firing with no terminal attached. `RemoteTrigger` (actions list, get, create, update, run, create_webhook_trigger, list_runs and get_run_log) manages cloud scheduled tasks, which start a fresh cloud session for each run on a schedule of one hour or longer, an API call or a GitHub event; they do not wake the session that created them."
+    },
+    "skills": {
+      "load": "Each skill's description is in context, and the full SKILL.md loads when the skill is invoked, by the user typing `/name` or by Claude through the `Skill` tool. The rendered content then stays in the conversation for later turns and is not read again from disk. A subagent does not see the skills its caller invoked; it can invoke project, user and plugin skills through its own `Skill` tool, and a definition's `skills` field preloads up to 32 in full. A fork inherits the caller's conversation. A teammate loads skills from project and user settings as a new session does, and ignores a definition's `skills` list. A cloud session loads the repository's .claude/skills/ and the skills enabled for the claude.ai account, not ~/.claude/skills/.",
+      "brief": "Pass applicable instructions explicitly; do not assume inheritance.",
+      "locations": ".claude/skills/<name>/SKILL.md in the managed settings directory (enterprise); ~/.claude/skills/<name>/SKILL.md (personal); .claude/skills/<name>/SKILL.md in the directory Claude Code starts in and each parent up to the repository root (project); <subdir>/.claude/skills/ below the start directory, which loads once Claude reads or edits a file there; .claude/skills/ in a directory added with `--add-dir`; a plugin's skills/<name>/SKILL.md, invoked as /plugin-name:skill-name; and skills enabled for the claude.ai account, synced to ~/.claude/skills/synced/. On a shared name enterprise wins over personal and personal over project; plugin skills are namespaced, so both load. Files in .claude/commands/ still work as skills. In a linked worktree with no .claude/skills at its root, the main checkout's project skills load. The documentation lists no .agents/skills/ location.",
+      "reload": "Claude Code watches ~/.claude/skills/, the project's .claude/skills/ and .claude/skills/ in `--add-dir` directories, and picks up an added, edited or removed skill within the running session, except in bare mode. `/reload-skills` rescans skill and command directories when a new skill does not appear, and `/reload-plugins` applies plugin changes. Skill content already in the conversation is not replaced.",
+      "frontmatter": "All fields are optional: `name`, `description`, `when_to_use`, `argument-hint`, `arguments`, `disable-model-invocation`, `user-invocable`, `allowed-tools`, `disallowed-tools`, `model`, `effort`, `context` (`fork` runs the skill in a subagent), `agent`, `background`, `hooks`, `paths`, `shell`, `metadata`, `license` and `compatibility`. `metadata`, `license` and `compatibility` are accepted and not acted on. A field outside this list, such as `mode`, is ignored without an error. `description` plus `when_to_use` is cut at 1,536 characters in the skill listing. A skill whose YAML does not parse still loads, with no fields set. A skill uploaded to claude.ai may carry only `name`, `description`, `license`, `compatibility`, `metadata` and `allowed-tools`; any other key fails the upload."
+    },
+    "instructions": {
+      "user": "~/.claude/CLAUDE.md and ~/.claude/rules/*.md. Organization-wide: a managed CLAUDE.md at /etc/claude-code/CLAUDE.md on Linux and WSL, /Library/Application Support/ClaudeCode/CLAUDE.md on macOS, or C:\\Program Files\\ClaudeCode\\CLAUDE.md on Windows. A project's cloud threads pick up nothing from the setup on the user's own machine.",
+      "project": "CLAUDE.md, .claude/CLAUDE.md and CLAUDE.local.md in the working directory and every directory above it, concatenated from the top directory down and loaded at launch; the same files in a subdirectory load once Claude reads or edits a file there. .claude/rules/**/*.md load at launch unless `paths` frontmatter scopes a rule to matching files. `@path` imports are expanded. AGENTS.md and .claude/AGENTS.md are read (v2.1.277 or later) only when no CLAUDE.md, .claude/CLAUDE.md or CLAUDE.local.md exists in the working directory or above it, unless the Project instructions setting is `claude-md-and-agents-md`; AGENTS.local.md, AGENTS.override.md and anything under .agents/ are never read as instructions. A subagent gets the same files, except the built-in Explore and Plan types and a definition that sets `omitClaudeMd`."
+    },
+    "compaction": {
+      "summary": {
+        "text": "The model writes the summary when the conversation nears the auto-compact window, on /compact, and after idle time. It 'keeps your requests and key code snippets, but detailed instructions from early in the conversation may be lost.' Steer it with a 'Compact Instructions' section in CLAUDE.md, with /compact followed by a focus (such as /compact focus on the API changes), or with a PreCompact event (summary_event). Context that hooks added earlier is summarized with the rest of the conversation.",
+        "basis": "documented",
+        "source": "https://code.claude.com/docs/en/how-claude-code-works.md (When context fills up, read 2026-12-14); https://code.claude.com/docs/en/context-window.md (What survives compaction, read 2026-12-14)"
+      },
+      "skills": {
+        "text": "Part of it. After the summary Claude Code re-attaches the most recent invocation of each skill, keeping the first 5,000 tokens of each, within a combined budget of 25,000 tokens. The budget fills from the most recently invoked skill, so older skills can be dropped whole when many were invoked. Truncation keeps the start of the file. Skill descriptions are rebuilt from the current skills (v2.1.304 or later).",
+        "basis": "documented",
+        "source": "https://code.claude.com/docs/en/skills.md (Skill content lifecycle, read 2026-12-14); https://code.claude.com/docs/en/context-window.md (What survives compaction, read 2026-12-14)"
+      },
+      "guidance": {
+        "text": "Re-read from disk: the project-root CLAUDE.md, unscoped .claude/rules/ files and auto memory; ~/.claude/CLAUDE.md is part of the startup content the page's example puts back. Not re-read: nested CLAUDE.md files in subdirectories and rules with paths: frontmatter. They load into the message history when Claude reads, writes or edits a file there, so the summary swallows them; the pages say they reload on demand, meaning at the next such access, and advise dropping paths: or moving the rule to the project-root CLAUDE.md when it must persist. AGENTS.md is read as the project instructions only when no CLAUDE.md applies; the compaction table does not name it, so whether it is read again after a compaction is not stated. The InstructionsLoaded event reports a re-load with load_reason compact.",
+        "basis": "documented",
+        "source": "https://code.claude.com/docs/en/context-window.md (What survives compaction, read 2026-12-14); https://code.claude.com/docs/en/memory.md (Instructions seem lost after /compact, AGENTS.md, read 2026-12-14); https://code.claude.com/docs/en/hooks.md (InstructionsLoaded, read 2026-12-14)"
+      },
+      "context_event": {
+        "name": "SessionStart (matcher compact)",
+        "configured": "The hooks object in ~/.claude/settings.json, .claude/settings.json, .claude/settings.local.json, managed policy settings, or a plugin's hooks/hooks.json. Claude Code holds back every settings-file hook until the workspace trust dialog is accepted; /hooks lists what is configured.",
+        "text": "Fires after an automatic or manual compaction. Its plain stdout, or JSON hookSpecificOutput.additionalContext, is added to Claude's context ('Claude Code runs them and adds their output to the compacted context'), so a hook can print a skill's text or a reminder to invoke it. Each string is capped at 10,000 characters; beyond that Claude Code saves the output to a file and puts only its path and the first 2,000 characters in context, without asking Claude to read it.",
+        "basis": "documented",
+        "source": "https://code.claude.com/docs/en/hooks.md (SessionStart, Add context for Claude, read 2026-12-14); https://code.claude.com/docs/en/context-window.md (What survives compaction, read 2026-12-14)"
+      },
+      "summary_event": {
+        "name": "PreCompact",
+        "configured": "The hooks object in ~/.claude/settings.json, .claude/settings.json, .claude/settings.local.json, managed policy settings, or a plugin's hooks/hooks.json. Claude Code holds back every settings-file hook until the workspace trust dialog is accepted; /hooks lists what is configured.",
+        "text": "Runs before a compaction; the matcher is manual or auto. Its input carries trigger and custom_instructions (what the user passed to /compact, otherwise null). On exit 0 its stdout becomes instructions for the compaction summary, under 10,000 characters per hook; longer output is cut. Exit code 2, or JSON decision block, blocks the compaction. PostCompact runs afterwards, receives compact_summary and has no decision control.",
+        "basis": "documented",
+        "source": "https://code.claude.com/docs/en/hooks.md (PreCompact, PostCompact, read 2026-12-14)"
+      },
+      "nearest_event": {
+        "name": null,
+        "configured": null,
+        "text": "Not needed: SessionStart with matcher compact fires at a compaction. Where a hook cannot be used, UserPromptSubmit (before each prompt) and PostToolUse (after each tool call) also accept additionalContext.",
+        "basis": "documented",
+        "source": "https://code.claude.com/docs/en/hooks.md (UserPromptSubmit, PostToolUse, read 2026-12-14)"
+      },
+      "restore": {
+        "text": "Invoke the skill again, by typing /skill-name or letting Claude call the Skill tool: 'The conversation was compacted: invoke the skill again to restore its full content.' A re-attached skill keeps only its first 5,000 tokens, so put the most important instructions near the top of SKILL.md. A file shown after compaction under the label 'Referenced file' is only a path; read it again for its text. A nested CLAUDE.md returns when Claude reads, writes or edits a file in its directory.",
+        "basis": "documented",
+        "source": "https://code.claude.com/docs/en/skills.md (Claude stops following a skill, read 2026-12-14); https://code.claude.com/docs/en/context-window.md (read 2026-12-14)"
+      }
+    },
+    "ask_user": "`AskUserQuestion`: 1 to 4 multiple-choice questions a call, each with a `header`, 2 to 4 options (`label` and `description`) and a `multiSelect` flag; the user picks options or types an answer under Other. A question stays open until answered unless the `askUserQuestionTimeout` setting is 60s, 5m or 10m, and it always waits in a background session. Subagents do not have the tool, `claude -p` runs with `--permission-prompts none` remove it, and `dontAsk` mode denies it. The docs describe it as for gathering requirements or clarifying ambiguity and set no further rule on when Claude may use it.",
+    "models": {
+      "select": "Helper: `Agent` `model` takes an alias (sonnet, opus, haiku or fable) and `effort` a level; a full model ID or `inherit` goes in a definition's `model` field. The first of these applies: the call's parameter, the definition, `CLAUDE_CODE_SUBAGENT_MODEL`, the caller's model. With `CLAUDE_CODE_SUBAGENT_MODEL_FORCE=1` the call's parameter and the definition are ignored. A family alias in the caller's own family runs the caller's version. A fork always runs on its parent's model. A workflow script may name a model for a stage. Owner: `--model` with an alias or full model name and `--effort` with low, medium, high, xhigh or max, on `claude --bg` or `claude -p`. A teammate runs on the model named when it is spawned, else its definition's, else `CLAUDE_CODE_SUBAGENT_MODEL`, else the lead's. No model option for `claude --cloud` is documented. An `availableModels` allowlist can substitute another model for the one requested.",
+      "list": "No documented tool or shell command prints the model names a session accepts. `/model` with no argument opens a picker for the user, and `/status` shows the current model. Documented aliases: default, best, fable, sonnet, opus, haiku, sonnet[1m], opus[1m] and opusplan; a full model name such as claude-opus-5-5 also works, and on other providers an inference profile ARN, deployment name or version name. The version an alias selects depends on the provider. Effort levels are low, medium, high, xhigh and max on Fable models, Opus 5.5, Sonnet 5.5, Haiku 5.5, Opus 5, Sonnet 5, Opus 4.8 and Opus 4.7, and low, medium, high and max on Opus 4.6 and Sonnet 4.6; other models take no effort, and an unsupported level falls back to the highest supported one at or below it."
+    },
+    "evidence": {
+      "transfer": "Agents on one machine share a filesystem and a repository. A worktree under <repo>/.claude/worktrees/<name>/ writes to the same .git directory as the main checkout, so a subagent's or background session's commits are reachable from the launcher's checkout by branch (`worktree-<name>` for a `--worktree` session) and its files by path. A background session that edited in a worktree it entered is instructed to commit, push when the repository has a remote, and report the path, branch or pull request. A cloud session hands work back by pushing a branch or opening a pull request on GitHub; `claude --teleport <session-id>` brings its conversation and pushed branch into a clean checkout of the same repository. `SendUserFile` sends files to the user from a cloud session or while a Remote Control client is connected. `SendMessage` carries plain text only, never files or conversation history.",
+      "retain_before_close": "Commit and push before removing a session. Deleting a session in agent view removes a worktree Claude created for it, uncommitted changes included; `claude rm <id>` keeps the worktree and the row when it has uncommitted changes and refuses when it has unpushed commits. A subagent's worktree is removed right away when it has no changes and no new commits; otherwise it stays until a periodic sweep removes worktrees older than `cleanupPeriodDays` (30 days by default) that hold no changed or untracked files and no unpushed commits. Gitignored files do not count as work and can be lost. A `claude -p` run leaves its `--worktree` in place and locked. Transcripts survive `claude rm` and age out after `cleanupPeriodDays`. Deleting a cloud session removes its data permanently, and a cloud thread whose sandbox cannot be resumed continues from a fresh clone, so uncommitted work there can be lost."
+    },
+    "artifacts": [
+      {
+        "id": "claude-ai-artifact",
+        "label": "Artifact page on claude.ai",
+        "present": "`Artifact` with action publish and `file_path` naming one local .html, .htm or .md file, plus an optional `title`. Claude prints the page's claude.ai URL and the user's browser opens it. Background subagents keep the tool.",
+        "update": "Publish again with `url` set to the artifact's URL; the page updates at the same URL. A publish that meets a newer version from another session fails and returns that content to merge; `force` discards it. `/artifacts` lists earlier artifacts and attaches one to the session.",
+        "audience": "Private to the user until they share it with the Share control in the page header: named people or everyone in their organization on Team and Enterprise plans, or a public link, which an Owner must first enable on those plans.",
+        "interaction": "People in the organization who are given the Commenter role comment on the page. A comment sent with Send to Claude, or one that mentions @claude, reaches the session that published the artifact, and Claude can read that thread and reply to or resolve it; given the artifact's URL, Claude also reads its comments on request. Viewers who hold only a public link see no comments.",
+        "auto_refresh": null,
+        "limits": [
+          "Needs a Pro, Max, Ultra, Team or Enterprise plan, a claude.ai sign-in and the Anthropic API as provider; not available with an API key, a gateway token, Amazon Bedrock, Google Cloud's Agent Platform or Microsoft Foundry, and off by default in `claude -p`, the Agent SDK and the GitHub Action. When it is unavailable Claude writes a local HTML file or says it cannot publish.",
+          "One self-contained static page of at most 16 MiB with no backend. Its Content Security Policy allows typefaces from Google Fonts and scripts from six CDN hosts (cdnjs, Tailwind, jQuery, unpkg, Plotly and some jsDelivr paths); any other external script or image and any `fetch`, XHR or WebSocket call fails, so inline other CSS and JavaScript and embed images as data URIs.",
+          "Publishing waits for the user's approval in plan mode, when the publish declares connector calls or file downloads, once the artifact is shared publicly, and when a scheduled task's turn publishes it.",
+          "The docs say an open page updates in place when Claude republishes; they do not say whether a page may reload itself or write to the clipboard."
+        ]
+      },
+      {
+        "id": "local-html-file",
+        "label": "Local HTML file on the machine the session runs on",
+        "present": "Write one self-contained HTML file and give its path in the reply. In a local desktop-app session the user clicks the path in the chat to open it in the Browser pane; the docs describe nothing that opens it from a terminal session, so the user opens the path in a browser themselves.",
+        "update": "Rewrite the file.",
+        "audience": "The user at the machine the session runs on.",
+        "interaction": null,
+        "auto_refresh": null,
+        "limits": [
+          "The docs describe no served preview or portal for a terminal session.",
+          "A file written in a cloud session stays in the cloud VM; `SendUserFile` sends a file to the user's device from a cloud session or while a Remote Control client is connected.",
+          "A file written by a background session or a worktree-isolated subagent lands in its worktree under .claude/worktrees/, not in the launcher's checkout."
+        ]
+      }
+    ],
+    "limitations": [
+      "Written from Claude Code's documentation on 2026-12-14; nothing in this entry was exercised in Claude Code. The first session there should re-evaluate every field, starting with `terms`.",
+      "Input names for `Agent`, `Workflow`, `AskUserQuestion`, `TaskStop`, `CronCreate`, `RemoteTrigger` and `Artifact` come from the Agent SDK's TypeScript reference; the tool schema an interactive session receives was not read. `SendMessage` and `ListAgents` have no input reference, so `to`, `summary` and `notify_when_idle` are the only `SendMessage` inputs the docs name. `Agent` `isolation` also lists `remote`, which no page read explains.",
+      "Preview and plan gates: background sessions and agent view are a research preview that the `disableAgentView` setting turns off; agent teams are experimental and off by default; channels and cloud scheduled tasks are research previews; Projects are a public beta. Cloud sessions, `--teleport`, `RemoteTrigger`, artifacts and reaching sessions beyond this machine need a claude.ai sign-in and do not work on Amazon Bedrock, Google Cloud's Agent Platform or Microsoft Foundry.",
+      "Launching an owner from inside a session is not described: the docs present `claude --bg`, `claude -p` and `claude --cloud` as commands a person runs in a shell. They do say a process started through the Bash tool carries `CLAUDE_CODE_CHILD_SESSION=1`, that an interactive session started inside another session is left out of the session picker and is saved as usual only with `CLAUDE_CODE_FORCE_SESSION_PERSISTENCE=1`, and that auto memory cannot be turned on in a session another session started. Whether a `--bg` or `-p` session started that way is trusted, saved and listed like one a person starts was not verified.",
+      "A background session never reports to the session that launched it, and no tool waits on it with a timeout. `notify_when_idle` works only from the main conversation and only for a session on this machine, needs v2.1.236 or later in both sessions, and lapses after 12 hours. A session reads its own name, for a worker to message back, from the first line of the `ListAgents` listing (v2.1.239 or later). No limit on the number of background sessions is documented; each draws on the account's rate limits, and all stop when the machine shuts down.",
+      "An unattended owner can stall. A background session that reaches a permission prompt, a question or its first prompt shows `blocked`; a reply answers a question but not a permission prompt or dialog, which needs a person to attach. A `claude -p` run starts in Manual mode and denies a call that needs approval unless `--allowedTools`, `--permission-mode` or an allow rule covers it. A `SendMessage` to a session can be held or dropped by its inbound rules, and `claude -p --resume` with redirected output sends nothing to a background session that is still running and exits with status 1.",
+      "Subagents: in an interactive terminal, VS Code or desktop session with fork mode on (the default from v2.1.302) a subagent runs in the background and Claude cannot wait for it, so `blocks_caller` is false there; in `claude -p` and the Agent SDK Claude can wait. A background subagent keeps a reduced tool set without `ListAgents` or the `Cron*` tools, and no subagent has `AskUserQuestion`, `Workflow`, `ScheduleWakeup` or `EnterPlanMode`. The built-in Explore and Plan types start without CLAUDE.md and can finish without an ID to resume.",
+      "Model choice for a helper is narrower than `model: true` suggests: `Agent` `model` takes an alias only, a full model ID needs a definition, an alias in the caller's own model family runs the caller's version, `CLAUDE_CODE_SUBAGENT_MODEL_FORCE=1` ignores both, and an `availableModels` allowlist can substitute another model. Per-call `effort` needs v2.1.292 or later, and the session's effort level does not apply to a subagent on another model. No command lists the model names a session accepts.",
+      "With agent teams enabled, an `Agent` call that carries `name` launches a teammate instead of a subagent in an interactive session: it works in the lead's working directory even when its definition sets `isolation: worktree`, and it reports by idle notification, not by tool result. Pass `isolation` on the call, or leave `name` off and address the subagent by agent ID, to keep a subagent. The docs tie `name` on `Agent` to a session started with agent teams enabled.",
+      "Worktree isolation is weaker than a separate clone. A new worktree branches from the remote's default branch, not the launcher's HEAD, so a worker does not see the launcher's unpushed commits unless `worktree.baseRef` is `head`, and never its uncommitted files; gitignored files are copied only through a `.worktreeinclude` file. The isolation checks do not stop a shell command that writes into the main checkout without git. A background session launched from inside a linked worktree, outside a Git repository, or with `worktree.bgIsolation` set to `none` edits the launcher's checkout in place.",
+      "Cross-session messaging needs v2.1.224 or later (v2.1.234 on native Windows), carries plain text only up to about a million characters, throttles bursts and repeats, and does not cross a container boundary or between WSL 2 and native Windows. Reaching a cloud session or another machine needs this session connected to Remote Control, and a cloud session cannot answer a message from another machine with `SendMessage`.",
+      "Cloud sessions: no model or effort option for `claude --cloud` is documented, the docs do not say whether the command prints the new session's ID, no CLI command reads a cloud session's state or transcript, and the session clones from GitHub, so a repository on another host is sent as a bundle and cannot push back. A project thread cannot be started from the terminal CLI, and the docs name no tool that starts one.",
+      "Teammates: one team a session, no nested teams, none from `claude -p` or the Agent SDK, a model fixed at spawn, no per-teammate permission mode, no worktree, and in-process teammates are lost when the lead's session is resumed. A teammate can fail to mark a task complete, which blocks the tasks that depend on it. Whether a per-call `effort` reaches a teammate is not stated.",
+      "Workflows: the docs do not say whether a script can set an agent's effort or worktree; a run takes no input once started; and a run does not continue by itself after its session is backgrounded or exited, since Claude must relaunch it, which can ask for approval. In Manual and accept-edits modes each run of a script Claude wrote asks the user to approve it. On the Pro plan workflows are off until turned on in `/config`.",
+      "Scheduling and events: a `CronCreate` task fires only between turns while the session's process runs, up to 30 minutes late for hourly or rarer schedules, with no catch-up, and a recurring one expires after 30 days. A cloud scheduled task runs a fresh clone in a new cloud session at most hourly and cannot wake the session that created it. Forge events reach a local session only through a channel plugin (research preview) or a `/ship` or `/steward` watch; no documented subscription delivers check results, reviews or merge-queue moves for a chosen pull request to a chosen local session. The docs do not say whether Claude can invoke `/autofix-pr`, `/ship` or `/steward` itself.",
+      "Skills and instructions: the skills page lists no .agents/skills/ location, so a pack installed only there is not loaded; AGENTS.md is read only when no CLAUDE.md, .claude/CLAUDE.md or CLAUDE.local.md exists at or above the working directory, and needs v2.1.277 or later; an unknown skill frontmatter key is ignored without a warning; a subagent sees none of the skills its caller invoked; cloud sessions read nothing under ~/.claude/.",
+      "Fingerprint: `claude --version` changes on every release, because the docs name no shell command that lists a session's tools. Many facts here carry a minimum version inside the 2.1 line, so an older installed CLI may lack them.",
+      "Compaction: every fact comes from code.claude.com pages read on 2026-12-14; no session was compacted and no hook was run. Whether AGENTS.md is read again after a compaction is not stated."
+    ],
+    "terms": {
+      "owner": [
+        {
+          "native": "background session",
+          "tool": "`claude --bg` in a shell",
+          "model": true,
+          "effort": true,
+          "workspace": "isolated",
+          "notes": "Research preview. `--model` and `--effort` set its model and effort. It starts in the directory the command runs in and reads that checkout; before its first edit Claude moves it into its own Git worktree under .claude/worktrees/, which branches from the remote's default branch, not the launcher's HEAD. It edits the launcher's checkout in place when that directory is already a linked worktree, is not a Git repository, or sets `worktree.bgIsolation` to `none`. The command returns a short ID at once; the result does not come back to the launcher, so poll `claude agents --json --all` and read `claude logs <id>`, or ask it to `SendMessage` its result. Message it again with `SendMessage`, or continue it with `claude --resume <full session ID> --bg`.",
+          "completion": "pull",
+          "follow_up": true,
+          "launch": "shell"
+        },
+        {
+          "native": "non-interactive session",
+          "tool": "`claude -p` in a shell",
+          "model": true,
+          "effort": true,
+          "workspace": "selectable",
+          "notes": "Runs in the directory the command starts in, or in its own worktree with `--worktree <name>`, which it leaves in place and locked. The command holds its caller until the run ends and prints the result (`result` and `session_id` with `--output-format json`), so for one call it behaves as a helper; it is an owner because `claude -p --resume <session-id>` with a new prompt continues it later from any directory. While it runs it is listed by `ListAgents` and takes `SendMessage`, unless started with `--bare`. It starts in Manual permission mode, where a call that needs approval is denied.",
+          "completion": "together",
+          "follow_up": true,
+          "launch": "shell"
+        },
+        {
+          "native": "cloud session",
+          "tool": "`claude --cloud` in a shell",
+          "model": null,
+          "effort": null,
+          "workspace": "isolated",
+          "notes": "Runs in a cloud VM on a clone of the current directory's GitHub remote at the current branch, so push first. Needs a claude.ai sign-in; no model or effort option for `--cloud` is documented. The docs do not say what the command prints, so how a launcher learns the new session's ID is unverified; the documented source of an ID is the session's menu at claude.ai/code. The result stays in the session there or comes back as a pushed branch or pull request, and `claude --teleport <session-id>` copies the conversation into a local checkout. Message it again with `claude -p` plus `--cloud <session-id>`, which queues the message without waiting for a reply, or with `SendMessage` while this session is connected to Remote Control. `/autofix-pr` and each run of a cloud scheduled task (`RemoteTrigger`) also start one.",
+          "completion": "pull",
+          "follow_up": true,
+          "launch": "shell"
+        },
+        {
+          "native": "teammate",
+          "tool": "`Agent` with `name`, in a session with agent teams enabled",
+          "model": true,
+          "effort": null,
+          "workspace": "shared",
+          "notes": "Experimental and off by default (`CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS=1`); interactive sessions only. A separate Claude Code instance with its own context that works in the lead's working directory with no worktree, so give teammates separate files. It stays running and addressable after a task, takes more work by name through `SendMessage`, and reports through an idle notification that carries its final answer. Its model is the one named when it spawns and is fixed from then on. The docs do not say whether a per-call `effort` applies; an in-process teammate takes `effort` from a subagent definition, else the lead's level when it runs on the lead's model. It lives inside the lead's session: one team a session, and in-process teammates are not restored when that session is resumed.",
+          "completion": "each",
+          "follow_up": true,
+          "launch": "tool"
+        }
+      ],
+      "helper": [
+        {
+          "native": "subagent",
+          "tool": "Agent",
+          "model": true,
+          "effort": true,
+          "workspace": "selectable",
+          "notes": "Works in the caller's working directory unless the call or its definition sets `isolation: worktree`, which gives it a temporary Git worktree branched from the remote's default branch, not the caller's HEAD. `model` on the call takes an alias only (sonnet, opus, haiku, fable); `effort` on the call needs v2.1.292 or later. Only its final report comes back: as the tool result when Claude waits, or as a completion notification in a later turn when it runs in the background, which is the default in an interactive session. `SendMessage` to its agent ID resumes it with its full history. Subagents started together run at the same time, so give them separate files or worktrees.",
+          "completion": null,
+          "follow_up": true,
+          "launch": "tool"
+        },
+        {
+          "native": "fork",
+          "tool": "`Agent` with `subagent_type: fork`",
+          "model": false,
+          "effort": false,
+          "workspace": "selectable",
+          "notes": "A subagent that inherits the caller's whole conversation, system prompt, tools and model; only its final result comes back, as a message when it finishes. It always runs on its parent's model, and the per-call `effort` input is documented for non-fork subagents only. It edits the caller's checkout unless the call passes `isolation: worktree`. A fork cannot start further forks. It needs fork mode on, the default from v2.1.302; `Agent(fork)` in `permissions.deny` or `CLAUDE_CODE_FORK_SUBAGENT=0` stops it, and the user starts one with `/subtask`. The docs do not say whether Claude can message a finished fork again.",
+          "completion": null,
+          "follow_up": null,
+          "launch": "tool"
+        },
+        {
+          "native": "workflow agent",
+          "tool": "Workflow",
+          "model": true,
+          "effort": null,
+          "workspace": "unknown",
+          "notes": "A subagent started by a workflow script's `agent()`, `parallel()` or `pipeline()` call. `Workflow` takes `script`, `name` or `scriptPath` and optional `args`, runs in the background and returns one consolidated result, so the caller never addresses a single agent or messages one again. A script may name a model for a stage; the docs do not say whether it can set effort or a worktree, and a subagent otherwise starts in the caller's working directory. Up to 16 run at once by default and 1,000 `agent()` calls a run. A stopped run is relaunched in the same session with `resumeFromRunId`, where completed agents return their saved results. Subagents do not have `Workflow`.",
+          "completion": "together",
+          "follow_up": false,
+          "launch": "tool"
+        },
+        {
+          "native": "forked skill",
+          "tool": "Skill",
+          "model": false,
+          "effort": false,
+          "workspace": "shared",
+          "notes": "A skill whose frontmatter sets `context: fork` runs its SKILL.md content as the prompt of a new subagent of the type in its `agent` field, with none of the caller's conversation. Its model and effort come from the skill's `model` and `effort` frontmatter, not from the call. It runs in the background and its result arrives when it completes; the caller waits for the result with `background: false`, in `claude -p`, in the Agent SDK and in the VS Code chat panel. Its edits land in the caller's checkout, outside the session's checkpoints. The docs do not describe messaging it again.",
+          "completion": null,
+          "follow_up": null,
+          "launch": "tool"
+        }
+      ]
+    }
+  }
+}

@@ -1,0 +1,11 @@
+{
+  "section": "discovery",
+  "version": 1,
+  "properties": {
+    "max_age_days": {
+      "type": "integer",
+      "default": 30,
+      "question": "After how many days should a saved harness evaluation be repeated, even when the harness's fingerprint still matches? 0 turns the age rule off."
+    }
+  }
+}
