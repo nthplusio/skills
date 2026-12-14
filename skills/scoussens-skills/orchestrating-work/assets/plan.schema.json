@@ -1,0 +1,88 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "orchestrating-work plan.json",
+  "description": "What one orchestrated run will do. The lead writes it; scripts/run.py checks it against this file at init, check and sync, then applies the rules a schema cannot state: names that must exist, loops, seats and depth.",
+  "type": "object",
+  "required": ["goal", "rootSlug", "baseBranch", "repoUrl", "authority", "tasks"],
+  "properties": {
+    "$schema": {"type": "string"},
+    "goal": {"$ref": "#/$defs/text", "description": "the owner's goal, in their words"},
+    "summary": {"type": "string", "description": "one plain line for a status page"},
+    "rootSlug": {"$ref": "#/$defs/name", "description": "lower-case words joined by hyphens; it names the workspace and prefixes branch names"},
+    "baseBranch": {"$ref": "#/$defs/text", "description": "the branch tasks start from when they set no startingRef"},
+    "prBase": {"type": "string", "description": "the branch the final pull request targets, when it differs from baseBranch"},
+    "repoUrl": {"$ref": "#/$defs/text", "description": "the repository every task works in"},
+    "acceptanceCriteria": {"type": "array", "items": {"type": "string"}, "description": "the checks the whole run must pass"},
+    "selfAgentId": {"type": "string", "description": "the lead's own handle"},
+    "authority": {"$ref": "#/$defs/authority"},
+    "tasks": {
+      "type": "array",
+      "minItems": 1,
+      "items": {"$ref": "#/$defs/task"},
+      "errorMessage": "must list at least one task"
+    }
+  },
+  "$defs": {
+    "text": {"type": "string", "pattern": "\\S", "errorMessage": "must be a non-empty string"},
+    "name": {
+      "type": "string",
+      "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$",
+      "errorMessage": "must be lower-case words joined by hyphens"
+    },
+    "strings": {
+      "type": "array",
+      "items": {"type": "string", "minLength": 1},
+      "errorMessage": "must be a list of non-empty strings"
+    },
+    "authority": {
+      "type": "object",
+      "description": "what the owner allows, written as \"authority\": {\"pushBranches\": true|false, \"openPullRequest\": true|false, \"offLimits\": [\"<system>\", ...]}; add \"closeWorkers\": true when the owner lets the lead close finished workers without asking",
+      "required": ["pushBranches", "openPullRequest", "offLimits"],
+      "additionalProperties": false,
+      "properties": {
+        "pushBranches": {"type": "boolean", "description": "true when workers may push branches to the remote, false when they may not"},
+        "openPullRequest": {"type": "boolean", "description": "true when the lead may open a pull request, false when it may not"},
+        "closeWorkers": {
+          "type": "boolean",
+          "description": "true when the lead may close a worker's agent on its own once nothing more is needed from it; false, or absent, when it asks the owner first"
+        },
+        "offLimits": {
+          "type": "array",
+          "items": {"$ref": "#/$defs/text"},
+          "description": "the systems no agent in this run may touch, such as \"production database\"; an empty list when the owner named none",
+          "errorMessage": "must be a list of non-empty strings"
+        }
+      }
+    },
+    "task": {
+      "type": "object",
+      "required": ["name", "type", "scopedGoal", "model"],
+      "additionalProperties": false,
+      "properties": {
+        "name": {"$ref": "#/$defs/name", "description": "lower-case words joined by hyphens, unique in the plan"},
+        "type": {"enum": ["worker", "subplanner", "verifier"]},
+        "scopedGoal": {"$ref": "#/$defs/text", "description": "the outcome this task owns, written to stand alone"},
+        "brief": {"type": "string"},
+        "pathsAllowed": {"$ref": "#/$defs/strings", "description": "globs the task may change: ** crosses directories, * stays within one"},
+        "pathsForbidden": {"$ref": "#/$defs/strings", "description": "globs the task must leave alone"},
+        "acceptance": {"$ref": "#/$defs/strings"},
+        "verify": {"type": "string"},
+        "startingRef": {"$ref": "#/$defs/text", "description": "the branch or commit to start from, when not baseBranch"},
+        "dependsOn": {"$ref": "#/$defs/strings", "description": "tasks that must finish and pass first"},
+        "model": {
+          "type": "string",
+          "pattern": "\\S",
+          "description": "the seat's model and effort from the orchestrate settings, such as anthropic/claude-sonnet-5-5@high",
+          "errorMessage": "is missing; name the seat's model from the orchestrate settings"
+        },
+        "maxAttempts": {"type": "integer", "minimum": 1, "errorMessage": "must be a whole number of 1 or more"},
+        "openPR": {"type": "boolean"},
+        "verifies": {"$ref": "#/$defs/name", "description": "verifier only: the one task it checks"},
+        "agent": {
+          "enum": ["owner", "helper", "lead"],
+          "description": "the pack's term for the agent this task is meant for. helper or lead is the lead's recorded choice to run file-changing work or a subplanner on the lead's own model; without it such a dispatch is refused"
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,293 @@
+{
+  "rootSlug": "demo",
+  "run": {
+    "schemaVersion": 2,
+    "runId": "demo-v2",
+    "writer": "T-lead",
+    "harness": "Amp",
+    "depth": 1,
+    "startedAt": "2026-12-14T18:39:25+00:00",
+    "revision": 11,
+    "settings": {
+      "seats": {
+        "lead": "anthropic/claude-opus-5-5@high",
+        "lead_hard": "anthropic/claude-fable-5-2@high",
+        "worker": "anthropic/claude-sonnet-5-5@high",
+        "worker_judgment": "anthropic/claude-opus-5-5@medium",
+        "worker_mechanical": "anthropic/claude-haiku-5-5@medium",
+        "verifier": "anthropic/claude-opus-5-5@medium",
+        "sublead": "anthropic/claude-opus-5-5@high",
+        "step_up": "anthropic/claude-opus-5-5@high"
+      },
+      "limits": {
+        "concurrent": 5,
+        "dispatches": 20,
+        "depth": 2,
+        "hours": 0
+      },
+      "retry": {
+        "rounds": 2,
+        "effort_ceiling": "high"
+      }
+    },
+    "settingsRevision": "02eb77900253f32a81af6bea60e394c4f01db3c5dd733b3dc33e73dd7b51f519",
+    "root": "/tmp/v2root",
+    "authority": {
+      "pushBranches": false,
+      "openPullRequest": false,
+      "offLimits": []
+    },
+    "agents": {
+      "source": "discovery",
+      "kinds": [
+        {
+          "native": "thread",
+          "term": "owner",
+          "tool": "create_thread",
+          "model": true,
+          "effort": true,
+          "workspace": "selectable"
+        },
+        {
+          "native": "subagent",
+          "term": "helper",
+          "tool": "Task",
+          "model": false,
+          "effort": false,
+          "workspace": "shared"
+        }
+      ]
+    },
+    "baseline": null
+  },
+  "tasks": [
+    {
+      "name": "a",
+      "type": "worker",
+      "branch": "orch/demo/a",
+      "startingRef": "main",
+      "startCommit": null,
+      "dependsOn": [],
+      "model": "anthropic/claude-sonnet-5-5@high",
+      "agentId": "T-a",
+      "handleKind": "thread",
+      "handleTerm": "owner",
+      "status": "handed-off",
+      "resultStatus": "success",
+      "handoffPath": "handoffs/a.1.md",
+      "startedAt": "2026-12-14T18:39:25+00:00",
+      "finishedAt": "2026-12-14T18:39:25+00:00",
+      "lastUpdate": "2026-12-14T18:39:25+00:00",
+      "note": null,
+      "attempts": 1,
+      "prNumber": null,
+      "verification": "unit-test-verified",
+      "verifiedAttempt": null,
+      "integration": {
+        "mode": "in-place",
+        "commit": null,
+        "ref": null,
+        "tip": null,
+        "attempt": 1,
+        "changed": null,
+        "at": "2026-12-14T18:39:25+00:00"
+      },
+      "history": [
+        {
+          "attempt": 1,
+          "agentId": "T-a",
+          "handleKind": "thread",
+          "term": "owner",
+          "model": "anthropic/claude-sonnet-5-5@high",
+          "startedAt": "2026-12-14T18:39:25+00:00",
+          "finishedAt": "2026-12-14T18:39:25+00:00",
+          "result": "finished",
+          "handoffPath": "handoffs/a.1.md"
+        }
+      ]
+    },
+    {
+      "name": "check",
+      "type": "verifier",
+      "branch": "orch/demo/check",
+      "startingRef": "main",
+      "startCommit": null,
+      "dependsOn": [
+        "a"
+      ],
+      "model": "anthropic/claude-opus-5-5@medium",
+      "agentId": "T-check",
+      "handleKind": "thread",
+      "handleTerm": "owner",
+      "status": "handed-off",
+      "resultStatus": "success",
+      "handoffPath": "handoffs/check.1.md",
+      "startedAt": "2026-12-14T18:39:25+00:00",
+      "finishedAt": "2026-12-14T18:39:25+00:00",
+      "lastUpdate": "2026-12-14T18:39:25+00:00",
+      "note": null,
+      "attempts": 1,
+      "prNumber": null,
+      "verification": "unit-test-verified",
+      "verifiedAttempt": 1,
+      "integration": null,
+      "history": [
+        {
+          "attempt": 1,
+          "agentId": "T-check",
+          "handleKind": "thread",
+          "term": "owner",
+          "model": "anthropic/claude-opus-5-5@medium",
+          "startedAt": "2026-12-14T18:39:25+00:00",
+          "finishedAt": "2026-12-14T18:39:25+00:00",
+          "result": "finished",
+          "handoffPath": "handoffs/check.1.md"
+        }
+      ]
+    },
+    {
+      "name": "b",
+      "type": "worker",
+      "branch": "orch/demo/b",
+      "startingRef": "main",
+      "startCommit": null,
+      "dependsOn": [],
+      "model": "anthropic/claude-opus-5-5@high",
+      "agentId": "S-b",
+      "handleKind": "subagent",
+      "handleTerm": "helper",
+      "status": "running",
+      "resultStatus": null,
+      "handoffPath": null,
+      "startedAt": "2026-12-14T18:39:25+00:00",
+      "finishedAt": null,
+      "lastUpdate": "2026-12-14T18:39:25+00:00",
+      "note": null,
+      "attempts": 1,
+      "prNumber": null,
+      "verification": null,
+      "verifiedAttempt": null,
+      "integration": null,
+      "history": [
+        {
+          "attempt": 1,
+          "agentId": "S-b",
+          "handleKind": "subagent",
+          "term": "helper",
+          "model": "anthropic/claude-opus-5-5@high",
+          "startedAt": "2026-12-14T18:39:25+00:00"
+        }
+      ]
+    },
+    {
+      "name": "own",
+      "type": "worker",
+      "branch": "orch/demo/own",
+      "startingRef": "main",
+      "startCommit": null,
+      "dependsOn": [],
+      "model": "anthropic/claude-opus-5-5@high",
+      "agentId": "T-lead",
+      "handleKind": "lead",
+      "handleTerm": "lead",
+      "status": "running",
+      "resultStatus": null,
+      "handoffPath": null,
+      "startedAt": "2026-12-14T18:39:25+00:00",
+      "finishedAt": null,
+      "lastUpdate": "2026-12-14T18:39:25+00:00",
+      "note": null,
+      "attempts": 1,
+      "prNumber": null,
+      "verification": null,
+      "verifiedAttempt": null,
+      "integration": null,
+      "history": [
+        {
+          "attempt": 1,
+          "agentId": "T-lead",
+          "handleKind": "lead",
+          "term": "lead",
+          "model": "anthropic/claude-opus-5-5@high",
+          "startedAt": "2026-12-14T18:39:25+00:00"
+        }
+      ]
+    },
+    {
+      "name": "c",
+      "type": "worker",
+      "branch": "orch/demo/c",
+      "startingRef": "main",
+      "startCommit": null,
+      "dependsOn": [],
+      "model": "anthropic/claude-sonnet-5-5@high",
+      "agentId": "T-c",
+      "handleKind": "thread",
+      "handleTerm": "owner",
+      "status": "pruned",
+      "resultStatus": "blocked",
+      "handoffPath": "handoffs/c.1.md",
+      "startedAt": "2026-12-14T18:39:25+00:00",
+      "finishedAt": "2026-12-14T18:39:25+00:00",
+      "lastUpdate": "2026-12-14T18:39:25+00:00",
+      "note": null,
+      "attempts": 1,
+      "prNumber": null,
+      "verification": null,
+      "verifiedAttempt": null,
+      "integration": null,
+      "history": [
+        {
+          "attempt": 1,
+          "agentId": "T-c",
+          "handleKind": "thread",
+          "term": "owner",
+          "model": "anthropic/claude-sonnet-5-5@high",
+          "startedAt": "2026-12-14T18:39:25+00:00",
+          "finishedAt": "2026-12-14T18:39:25+00:00",
+          "result": "finished",
+          "handoffPath": "handoffs/c.1.md"
+        }
+      ]
+    },
+    {
+      "name": "final",
+      "type": "verifier",
+      "branch": "orch/demo/final",
+      "startingRef": "main",
+      "startCommit": null,
+      "dependsOn": [
+        "a",
+        "b",
+        "own"
+      ],
+      "model": "anthropic/claude-opus-5-5@medium",
+      "agentId": null,
+      "handleKind": null,
+      "handleTerm": null,
+      "status": "pending",
+      "resultStatus": null,
+      "handoffPath": null,
+      "startedAt": null,
+      "finishedAt": null,
+      "lastUpdate": null,
+      "note": null,
+      "attempts": 0,
+      "prNumber": null,
+      "verification": null,
+      "verifiedAttempt": null,
+      "integration": null,
+      "history": []
+    }
+  ],
+  "attention": [
+    {
+      "at": "2026-12-14T18:39:25+00:00",
+      "message": "a: recorded as integrated with no receipt, because /tmp/v2root is not a Git repository; its changed paths were not compared with its pathsAllowed"
+    },
+    {
+      "at": "2026-12-14T18:39:25+00:00",
+      "message": "b and own work in the lead's checkout"
+    }
+  ]
+}

@@ -1,0 +1,61 @@
+{
+  "goal": "Ship it",
+  "rootSlug": "demo",
+  "baseBranch": "main",
+  "repoUrl": "https://github.com/example/repo",
+  "acceptanceCriteria": [
+    "it works"
+  ],
+  "authority": {
+    "pushBranches": false,
+    "openPullRequest": false,
+    "offLimits": []
+  },
+  "tasks": [
+    {
+      "name": "a",
+      "type": "worker",
+      "scopedGoal": "Do a",
+      "model": "anthropic/claude-sonnet-5-5@high",
+      "pathsAllowed": [
+        "packages/a/**"
+      ]
+    },
+    {
+      "name": "check",
+      "type": "verifier",
+      "scopedGoal": "Do check",
+      "model": "anthropic/claude-opus-5-5@medium",
+      "verifies": "a"
+    },
+    {
+      "name": "b",
+      "type": "worker",
+      "scopedGoal": "Do b",
+      "model": "anthropic/claude-sonnet-5-5@high",
+      "pathsAllowed": [
+        "packages/b/**"
+      ]
+    },
+    {
+      "name": "own",
+      "type": "worker",
+      "scopedGoal": "Do own",
+      "model": "anthropic/claude-sonnet-5-5@high",
+      "pathsAllowed": [
+        "packages/own/**"
+      ]
+    },
+    {
+      "name": "final",
+      "type": "verifier",
+      "scopedGoal": "Do final",
+      "model": "anthropic/claude-opus-5-5@medium",
+      "dependsOn": [
+        "a",
+        "b",
+        "own"
+      ]
+    }
+  ]
+}

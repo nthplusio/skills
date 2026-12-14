@@ -1,0 +1,855 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "orchestrating-work state.json",
+  "description": "The record of one orchestrated run. Only scripts/run.py writes it, and every command checks the file against this schema before it reads a value and again before it saves. A pending task may hold earlier attempts when it was pruned and put back. Two rules sit beside it in run.py because a schema cannot state them: task names are unique, and attempts equals the number of history entries.",
+  "type": "object",
+  "required": [
+    "rootSlug",
+    "run",
+    "tasks",
+    "attention"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "rootSlug": {
+      "type": "string",
+      "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$"
+    },
+    "run": {
+      "$ref": "#/$defs/run"
+    },
+    "tasks": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/row"
+      }
+    },
+    "attention": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/note"
+      }
+    }
+  },
+  "$defs": {
+    "moment": {
+      "type": "string",
+      "format": "date-time",
+      "description": "a time with its offset, as this script writes it: 2026-01-31T09:00:00+00:00"
+    },
+    "run": {
+      "type": "object",
+      "required": [
+        "schemaVersion",
+        "runId",
+        "writer",
+        "harness",
+        "depth",
+        "startedAt",
+        "revision",
+        "settings",
+        "settingsRevision",
+        "root",
+        "authority",
+        "agents",
+        "baseline",
+        "planDigest",
+        "closing"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "schemaVersion": {
+          "const": 4
+        },
+        "runId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "writer": {
+          "type": "string",
+          "minLength": 1,
+          "description": "the lead's handle; the only identity that may change the run"
+        },
+        "harness": {
+          "type": "string",
+          "minLength": 1
+        },
+        "depth": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "startedAt": {
+          "$ref": "#/$defs/moment"
+        },
+        "revision": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "settings": {
+          "$ref": "#/$defs/settings"
+        },
+        "settingsRevision": {
+          "type": "string"
+        },
+        "root": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "the repository the run works in, as an absolute path; null only while a run begun at schemaVersion 1 waits for its first sync"
+        },
+        "authority": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "plan.schema.json#/$defs/authority"
+            }
+          ],
+          "description": "plan.json's authority as init or the last sync read it; null only while a run begun at schemaVersion 1 waits for its first sync"
+        },
+        "agents": {
+          "type": "object",
+          "required": [
+            "source",
+            "kinds"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "source": {
+              "enum": [
+                "discovery",
+                "default"
+              ],
+              "description": "discovery when the kinds were read from .nthplusio-skills/discovery.json, default when nothing was saved for the harness"
+            },
+            "kinds": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/agentKind"
+              }
+            }
+          }
+        },
+        "baseline": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/$defs/baseline"
+            }
+          ],
+          "description": "what the working tree held when the run began, or at the first sync that could record it; null while the root is not a Git repository with a commit"
+        },
+        "planDigest": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "a digest of plan.json as init or the last sync read it; a command that acts on the plan refuses when plan.json no longer matches it. null only while a run begun at an earlier schemaVersion waits for its first sync"
+        },
+        "closing": {
+          "type": "object",
+          "required": [
+            "how",
+            "retain"
+          ],
+          "additionalProperties": false,
+          "description": "what harness-discovery saved about closing an agent on this harness, copied at init and sync",
+          "properties": {
+            "how": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "owners.close: how this harness closes an agent"
+            },
+            "retain": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "evidence.retain_before_close: what to fetch before closing"
+            }
+          }
+        }
+      }
+    },
+    "settings": {
+      "type": "object",
+      "description": "the orchestrate settings as resolved at init or sync --refresh-settings; only the values run.py reads are required",
+      "required": [
+        "seats",
+        "limits",
+        "retry"
+      ],
+      "properties": {
+        "seats": {
+          "type": "object",
+          "required": [
+            "step_up"
+          ],
+          "properties": {
+            "step_up": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "limits": {
+          "type": "object",
+          "required": [
+            "concurrent",
+            "dispatches",
+            "depth",
+            "hours"
+          ],
+          "properties": {
+            "concurrent": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "dispatches": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "depth": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "hours": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "task_hours": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        },
+        "retry": {
+          "type": "object",
+          "required": [
+            "rounds",
+            "effort_ceiling"
+          ],
+          "properties": {
+            "rounds": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "effort_ceiling": {
+              "enum": [
+                "low",
+                "medium",
+                "high",
+                "xhigh",
+                "max"
+              ]
+            }
+          }
+        }
+      }
+    },
+    "agentKind": {
+      "type": "object",
+      "description": "one kind of agent the harness can start, copied from harness-discovery's terms",
+      "required": [
+        "native",
+        "term",
+        "tool",
+        "model",
+        "effort",
+        "workspace",
+        "completion",
+        "follow_up",
+        "launch"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "native": {
+          "type": "string",
+          "pattern": "\\S",
+          "description": "the harness's own name for the agent; --handle-kind takes it"
+        },
+        "term": {
+          "enum": [
+            "owner",
+            "helper"
+          ],
+          "description": "the pack's term the native agent maps to"
+        },
+        "tool": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "model": {
+          "type": [
+            "boolean",
+            "null"
+          ],
+          "description": "whether the launcher can choose the agent's model; null when unknown"
+        },
+        "effort": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "workspace": {
+          "enum": [
+            "shared",
+            "isolated",
+            "selectable",
+            "unknown"
+          ]
+        },
+        "completion": {
+          "enum": [
+            "each",
+            "together",
+            "pull",
+            null
+          ],
+          "description": "each: every agent's result reaches the lead by itself; together: results arrive only when every agent started with it has finished; pull: nothing arrives, the lead must check; null when unknown"
+        },
+        "follow_up": {
+          "type": [
+            "boolean",
+            "null"
+          ],
+          "description": "whether the lead can send the agent a further message"
+        },
+        "launch": {
+          "enum": [
+            "tool",
+            "shell",
+            "api",
+            "user",
+            null
+          ],
+          "description": "how the lead starts it"
+        }
+      }
+    },
+    "baseline": {
+      "type": "object",
+      "required": [
+        "head",
+        "at",
+        "files"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "head": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{40,64}$",
+          "description": "the HEAD commit when the baseline was recorded"
+        },
+        "at": {
+          "$ref": "#/$defs/moment"
+        },
+        "files": {
+          "type": "object",
+          "description": "each path already modified or untracked then, with a digest of its content; null for a deleted file",
+          "additionalProperties": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      }
+    },
+    "row": {
+      "type": "object",
+      "required": [
+        "name",
+        "type",
+        "branch",
+        "startingRef",
+        "startCommit",
+        "dependsOn",
+        "model",
+        "agentId",
+        "handleKind",
+        "handleTerm",
+        "status",
+        "resultStatus",
+        "handoffPath",
+        "startedAt",
+        "finishedAt",
+        "lastUpdate",
+        "note",
+        "attempts",
+        "prNumber",
+        "verification",
+        "verifiedAttempt",
+        "integration",
+        "history",
+        "reserved",
+        "paths",
+        "whereabouts"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "type": "string",
+          "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$"
+        },
+        "type": {
+          "enum": [
+            "worker",
+            "subplanner",
+            "verifier"
+          ]
+        },
+        "branch": {
+          "type": "string",
+          "minLength": 1
+        },
+        "startingRef": {
+          "type": "string",
+          "minLength": 1
+        },
+        "startCommit": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "the commit the first dispatch started from: --start-commit, or what startingRef named in the root then"
+        },
+        "dependsOn": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "model": {
+          "type": "string",
+          "pattern": "\\S"
+        },
+        "agentId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "handleKind": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "the native name the last dispatch used, or lead"
+        },
+        "handleTerm": {
+          "enum": [
+            "owner",
+            "helper",
+            "lead",
+            null
+          ]
+        },
+        "status": {
+          "enum": [
+            "pending",
+            "running",
+            "handed-off",
+            "error",
+            "cancelled",
+            "pruned"
+          ]
+        },
+        "resultStatus": {
+          "enum": [
+            "success",
+            "partial",
+            "blocked",
+            "failed",
+            null
+          ]
+        },
+        "handoffPath": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "startedAt": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/$defs/moment"
+            }
+          ]
+        },
+        "finishedAt": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/$defs/moment"
+            }
+          ]
+        },
+        "lastUpdate": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/$defs/moment"
+            }
+          ]
+        },
+        "note": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "attempts": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "prNumber": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "verification": {
+          "enum": [
+            "live-ui-verified",
+            "unit-test-verified",
+            "type-check-only",
+            "verifier-blocked",
+            "verifier-failed",
+            "not-verified",
+            null
+          ]
+        },
+        "verifiedAttempt": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "integration": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/$defs/integration"
+            }
+          ]
+        },
+        "history": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/attempt"
+          }
+        },
+        "reserved": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "object",
+              "required": [
+                "at",
+                "title"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "at": {
+                  "$ref": "#/$defs/moment"
+                },
+                "title": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              }
+            }
+          ],
+          "description": "set by reserve before the lead calls the launch tool, cleared by dispatch or release; next does not offer a reserved task again"
+        },
+        "paths": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "object",
+              "required": [
+                "allowed",
+                "forbidden"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "allowed": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "forbidden": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          ],
+          "description": "pathsAllowed and pathsForbidden as the last dispatch read them, so the path guard still knows a running task removed from plan.json"
+        },
+        "whereabouts": {
+          "enum": [
+            "branch",
+            "in-place",
+            "unknown",
+            null
+          ],
+          "description": "where a file-changing task's passing work is: on the branch its handoff named, in place in a checkout it shared with the lead, or unknown; null until it reports success"
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "status": {
+                "const": "pending"
+              }
+            }
+          },
+          "then": {},
+          "else": {
+            "properties": {
+              "attempts": {
+                "minimum": 1
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "status": {
+                "const": "running"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "agentId": {
+                "type": "string"
+              },
+              "startedAt": {
+                "type": "string"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "attempt": {
+      "type": "object",
+      "description": "one dispatch of a task",
+      "required": [
+        "attempt",
+        "agentId",
+        "handleKind",
+        "term",
+        "model",
+        "startedAt",
+        "where",
+        "route",
+        "collect",
+        "onLeadModel",
+        "closed"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "attempt": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "agentId": {
+          "type": "string"
+        },
+        "handleKind": {
+          "type": "string"
+        },
+        "term": {
+          "enum": [
+            "owner",
+            "helper",
+            "lead"
+          ],
+          "description": "the pack's term for the agent this dispatch used"
+        },
+        "model": {
+          "type": "string",
+          "pattern": "\\S"
+        },
+        "startedAt": {
+          "$ref": "#/$defs/moment"
+        },
+        "finishedAt": {
+          "$ref": "#/$defs/moment"
+        },
+        "result": {
+          "enum": [
+            "finished",
+            "error",
+            "cancelled"
+          ]
+        },
+        "handoffPath": {
+          "type": "string"
+        },
+        "where": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "where the lead said the agent works, such as a worktree path or its own orb"
+        },
+        "route": {
+          "enum": [
+            "shared",
+            "push",
+            "transfer",
+            null
+          ],
+          "description": "how the starting work reaches the agent: it shares the lead's checkout, a pushed branch, or the harness's file transfer"
+        },
+        "collect": {
+          "enum": [
+            "report",
+            "wait",
+            "check",
+            null
+          ],
+          "description": "how the lead learns the result: the agent reports back, the lead waits on the call, or the lead must check"
+        },
+        "onLeadModel": {
+          "type": "boolean",
+          "description": "true when the agent ran on the lead's own model: a kind that cannot be given a model, or the lead itself"
+        },
+        "closed": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "object",
+              "required": [
+                "at",
+                "ownerAgreed"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "at": {
+                  "$ref": "#/$defs/moment"
+                },
+                "ownerAgreed": {
+                  "type": "boolean"
+                }
+              }
+            }
+          ],
+          "description": "set by close when the lead closed this attempt's agent with the harness's own tool"
+        }
+      }
+    },
+    "integration": {
+      "type": "object",
+      "description": "that the lead brought the task's latest attempt into the result, and the receipt it passed",
+      "required": [
+        "mode",
+        "commit",
+        "ref",
+        "tip",
+        "attempt",
+        "changed",
+        "at"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "mode": {
+          "enum": [
+            "commit",
+            "in-place"
+          ],
+          "description": "commit: merged on the integration branch; in-place: the work is in the shared checkout"
+        },
+        "commit": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "the integration commit that contains the task; null in place"
+        },
+        "ref": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "the task's ref the receipt read; null in place"
+        },
+        "tip": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "the commit ref named then; null in place"
+        },
+        "attempt": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "changed": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0,
+          "description": "how many paths the receipt counted as the task's; null when no receipt could be taken, which the attention log then says"
+        },
+        "at": {
+          "$ref": "#/$defs/moment"
+        }
+      }
+    },
+    "note": {
+      "type": "object",
+      "required": [
+        "at",
+        "message"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "at": {
+          "$ref": "#/$defs/moment"
+        },
+        "message": {
+          "type": "string"
+        }
+      }
+    }
+  }
+}

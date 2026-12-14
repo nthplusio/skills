@@ -1,0 +1,2001 @@
+"""Run with python3 -B -m unittest discover -s <this directory> -v."""
+
+from pathlib import Path
+import hashlib
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+
+SKILL = Path(__file__).resolve().parent.parent
+SCRIPT = SKILL / "scripts" / "run.py"
+RENDERER = SKILL.parent / "dashboard" / "scripts" / "render_dashboard.py"
+SONNET, OPUS = "anthropic/claude-sonnet-5-5", "anthropic/claude-opus-5-5"
+PASS = "## Status\nsuccess\n## Branch\n`feature/actual`\n## Verification\nunit-test-verified\n"
+
+
+def token(workspace):
+    """The token next prints for a workspace as it is now. The Guard tests check it against next itself."""
+    digest = hashlib.sha256()
+    for name in ("state.json", "plan.json"):
+        path = Path(workspace) / name
+        digest.update(path.read_bytes() if path.exists() else b"")
+        digest.update(b"\0")
+    return digest.hexdigest()[:10]
+
+
+def task(name, kind="worker", **extra):
+    base = {"name": name, "type": kind, "scopedGoal": f"Do {name}", "model": f"{SONNET}@high"}
+    if kind == "worker":
+        base["pathsAllowed"] = [f"packages/{name}/**"]
+    return {**base, **extra}
+
+
+WRITES = ("init", "sync", "dispatch", "complete", "integrate", "note", "reserve", "release", "takeover", "close")
+
+
+class Workspace(unittest.TestCase):
+    """A scratch repository root with its own settings, and a run workspace inside it."""
+
+    settings = {}
+    harness = None
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        self.workspace = self.root / ".orchestrate" / "demo"
+        self.workspace.mkdir(parents=True)
+        config = self.root / ".nthplusio-skills" / "config.json"
+        config.parent.mkdir()
+        config.write_text(json.dumps({"schema_version": 1, "sections": {"orchestrate": self.settings}}))
+        # A personal settings file on this machine must not change the result.
+        # Nor must the Git variables of a hook this suite runs under: they would point at another repository.
+        self.env = {**{k: v for k, v in os.environ.items() if not k.startswith("GIT_")},
+                    "NTHPLUSIO_SKILLS_CONFIG": str(self.root / "no-personal.json")}
+
+    def plan(self, *tasks, **top):
+        plan = {"goal": "Ship it", "rootSlug": "demo", "baseBranch": "main",
+                "repoUrl": "https://github.com/example/repo", "acceptanceCriteria": ["it works"],
+                "authority": {"pushBranches": False, "openPullRequest": False, "offLimits": [], "closeWorkers": False},
+                "tasks": list(tasks), **top}
+        # authority=None writes a plan with no authority at all.
+        (self.workspace / "plan.json").write_text(json.dumps({k: v for k, v in plan.items() if v is not None}))
+
+    def run_cli(self, command, *args, writer="lead", seen=True):
+        """seen=True passes the current token to a writing command, as a lead that just ran next would;
+        seen=False leaves it out, and a string passes that string."""
+        argv = [sys.executable, "-B", str(SCRIPT), command, str(self.workspace), *map(str, args)]
+        if command in WRITES:
+            argv += ["--writer", writer]
+            if seen is not False and command != "init":
+                argv += ["--seen", token(self.workspace) if seen is True else seen]
+        if command in ("init", "check", "sync"):
+            argv += ["--root", str(self.root)]
+        if command == "init" and self.harness:
+            argv += ["--harness", self.harness]
+        self.last = subprocess.run(argv, capture_output=True, text=True, env=self.env)
+        return self.last
+
+    def ok(self, command, *args, **kwargs):
+        done = self.run_cli(command, *args, **kwargs)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        return json.loads(done.stdout)
+
+    def refused(self, command, *args, **kwargs):
+        done = self.run_cli(command, *args, **kwargs)
+        self.assertEqual(done.returncode, 1, done.stdout)
+        self.assertTrue(done.stderr.startswith("error: "), done.stderr)
+        return done.stderr
+
+    def start(self, *tasks, **top):
+        self.plan(*tasks, **top)
+        return self.ok("init")
+
+    def dispatch(self, name, *args):
+        return self.ok("dispatch", "--task", name, "--handle-id", f"T-{name}", *args)
+
+    def finish(self, name, body=PASS, result="finished"):
+        handoff = self.root / "handoff.md"
+        handoff.write_text(body)
+        return self.ok("complete", "--task", name, "--result", result, "--handoff", handoff)
+
+    def row(self, name):
+        return next(r for r in self.state()["tasks"] if r["name"] == name)
+
+    def state(self):
+        return json.loads((self.workspace / "state.json").read_text())
+
+    def edit_state(self, change):
+        """Stand in for a hand edit or a file cut short: change state.json behind the script's back."""
+        state = self.state()
+        change(state)
+        (self.workspace / "state.json").write_text(json.dumps(state))
+
+    def integrate(self, name, *how):
+        return self.ok("integrate", "--task", name, *(how or ("--in-place",)))
+
+    def discover(self, harness, owner=(), helper=()):
+        """Save agent kinds the way harness-discovery does, in the repository's own state."""
+        saved = {"schema_version": 3, "harnesses": {harness: {"terms": {"owner": list(owner), "helper": list(helper)}}}}
+        (self.root / ".nthplusio-skills" / "discovery.json").write_text(json.dumps(saved))
+
+
+class PlanRules(Workspace):
+    def test_a_seat_that_names_no_model_stops_the_run(self):
+        for model in ("inherit", "Default", "", None):
+            with self.subTest(model=model):
+                self.plan(task("build", model=model))
+                self.assertIn("build: model", self.refused("init"))
+                self.assertFalse((self.workspace / "state.json").exists())
+
+    def test_a_second_level_lead_is_allowed_once(self):
+        self.plan(task("slice", "subplanner"))
+        self.assertEqual(self.ok("check")["warnings"], [])
+        self.assertIn("depth 2 of 2", self.refused("check", "--depth", 2))
+
+    def test_a_verifier_checks_work_not_another_check(self):
+        self.plan(task("build"), task("check", "verifier", verifies="build"),
+                  task("recheck", "verifier", verifies="check"))
+        self.assertIn("recheck: verifies names another verifier", self.refused("init"))
+
+    def test_a_dependency_loop_is_named(self):
+        self.plan(task("a", dependsOn=["b"]), task("b", dependsOn=["a"]))
+        self.assertIn("a -> b -> a", self.refused("init"))
+
+
+class Dispatch(Workspace):
+    settings = {"limits": {"concurrent": 2, "dispatches": 3}, "retry": {"rounds": 1}}
+
+    def test_only_the_recorded_writer_changes_the_run(self):
+        self.start(task("build"))
+        self.assertIn("only writer is lead", self.refused("note", "--message", "hello", writer="worker-7"))
+
+    def test_the_concurrency_limit_refuses_the_extra_launch(self):
+        self.start(task("a"), task("b"), task("c"))
+        self.assertEqual(self.ok("next")["launchable"], ["a", "b"])
+        self.dispatch("a")
+        self.dispatch("b")
+        self.assertIn("2 tasks are already running", self.refused("dispatch", "--task", "c", "--handle-id", "T-c"))
+        self.assertEqual(self.row("c")["status"], "pending")
+
+    def test_the_dispatch_budget_counts_retries(self):
+        self.start(task("a"), task("b"), task("c"))
+        self.dispatch("a")
+        self.finish("a", "## Status\nblocked\n")
+        self.dispatch("a")
+        self.finish("a")
+        self.dispatch("b")
+        self.finish("b")
+        self.assertIn("spent its 3 dispatches", self.refused("dispatch", "--task", "c", "--handle-id", "T-c"))
+
+    def test_workers_with_overlapping_paths_run_one_at_a_time(self):
+        self.start(task("ui"), task("ui-settings", pathsAllowed=["packages/ui/settings/**"]))
+        self.dispatch("ui")
+        found = self.ok("next")
+        self.assertEqual((found["launchable"], found["serialized"]), ([], {"ui-settings": "ui"}))
+        self.assertIn("also owns", self.refused("dispatch", "--task", "ui-settings", "--handle-id", "T-2"))
+
+    def test_a_task_stops_after_its_configured_rounds(self):
+        self.start(task("a"))
+        for _ in range(2):
+            self.dispatch("a")
+            advice = self.finish("a", "## Status\npartial\n")["advice"]
+        self.assertIn("Do not dispatch it again", advice[0])
+        self.assertEqual(self.ok("next")["exhausted"][0]["task"], "a")
+        self.assertIn("used its 2 attempts", self.refused("dispatch", "--task", "a", "--handle-id", "T-a"))
+
+    def test_a_passed_task_is_not_run_again(self):
+        self.start(task("a"))
+        self.dispatch("a")
+        self.finish("a")
+        self.assertIn("finished and passed", self.refused("dispatch", "--task", "a", "--handle-id", "T-a"))
+
+    def test_the_model_that_ran_is_recorded(self):
+        self.start(task("a"), task("b"))
+        self.dispatch("a", "--model", f"{OPUS}@high", "--handle-kind", "subagent")
+        self.assertEqual(self.row("a")["history"],
+                         [{"attempt": 1, "agentId": "T-a", "handleKind": "subagent", "term": "helper",
+                           "model": f"{OPUS}@high", "startedAt": self.row("a")["startedAt"], "where": None,
+                           "route": None, "collect": None, "onLeadModel": False, "closed": None}])
+        self.assertIn("names no model", self.refused("dispatch", "--task", "b", "--handle-id", "x", "--model", "inherit"))
+        self.assertEqual(self.row("b")["status"], "pending")
+
+
+class Verification(Workspace):
+    def tasks(self):
+        return (task("build", model=f"{SONNET}@medium"), task("check", "verifier", verifies="build"),
+                task("docs", dependsOn=["build"]))
+
+    def test_dependent_work_waits_for_the_verifier_not_the_self_report(self):
+        self.start(*self.tasks())
+        self.dispatch("build")
+        self.finish("build")
+        found = self.ok("next")
+        self.assertEqual((found["launchable"], found["waiting"], found["toIntegrate"]),
+                         (["check"], {"docs": ["build"]}, []))
+        self.assertIn("docs waits on build", self.refused("dispatch", "--task", "docs", "--handle-id", "T-d"))
+
+    def test_a_failed_check_sends_the_worker_back_at_higher_effort_then_checks_again(self):
+        self.start(*self.tasks())
+        self.dispatch("build")
+        self.finish("build")
+        self.dispatch("check")
+        advice = self.finish("check", "## Verification\nverifier-failed\n")["advice"]
+        self.assertIn(f"dispatch it again on {SONNET}@high", advice[0])
+        retry = self.ok("next")["retry"]
+        self.assertEqual([(r["task"], r["suggestedModel"]) for r in retry], [("build", f"{SONNET}@high")])
+
+        self.dispatch("build", "--model", f"{SONNET}@high")
+        self.finish("build")
+        # The earlier verdict was for attempt 1; attempt 2 has not been checked.
+        found = self.ok("next")
+        self.assertEqual(found["waiting"], {"docs": ["build"]})
+        self.assertEqual([(r["task"], r["suggestedModel"]) for r in found["retry"]], [("check", f"{SONNET}@high")])
+        self.dispatch("check")
+        self.finish("check", "## Verification\nlive-ui-verified\n")
+        found = self.ok("next")
+        self.assertEqual((found["launchable"], found["toIntegrate"]), (["docs"], ["build"]))
+
+    def test_after_the_effort_ceiling_a_retry_moves_to_the_step_up_seat(self):
+        self.start(task("a"))
+        self.dispatch("a")
+        self.finish("a", "## Status\nblocked\n")
+        self.assertEqual(self.ok("next")["retry"][0]["suggestedModel"], f"{OPUS}@high")
+        self.dispatch("a", "--model", f"{OPUS}@high")
+        self.finish("a", "## Status\nblocked\n")
+        self.assertIsNone(self.ok("next")["retry"][0]["suggestedModel"])
+
+    def test_a_reserved_retry_is_dispatched_on_the_suggested_seat(self):
+        self.start(task("a"))
+        self.dispatch("a")
+        self.finish("a", "## Status\nblocked\n")
+        self.ok("reserve", "--task", "a")
+        found = self.ok("next")
+        dispatch = re.findall(r"`([^`]+)`", found["doNow"][0])[1]
+        self.assertIn(f"--seen {found['token']}", dispatch)
+        self.assertIn(f"--model {OPUS}@high", dispatch)
+        done = subprocess.run(dispatch.replace("<its handle>", "T-a2").replace("<kind>", "thread"), shell=True,
+                              capture_output=True, text=True, env=self.env)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(self.row("a")["model"], f"{OPUS}@high")
+
+    def test_the_final_check_covers_the_whole_run_and_runs_again_after_its_fixes(self):
+        self.start(task("a"), task("b"), task("final", "verifier", dependsOn=["a", "b"]))
+        for name in ("a", "b"):
+            self.dispatch(name)
+            self.finish(name)
+            self.integrate(name)
+        self.assertEqual(self.ok("next")["launchable"], ["final"])
+        self.dispatch("final")
+        done = self.finish("final", "## Verification\nverifier-failed\n")
+        self.assertIn("add a fix task", done["advice"][0])
+        # A failed final check sends no single task back: both stay passed and integrated.
+        found = self.ok("next")
+        self.assertEqual((found["toIntegrate"], sorted(found["integrated"]), found["settled"], found["allPassed"]),
+                         ([], ["a", "b"], False, False))
+
+        self.plan(task("a"), task("b"), task("fix-a", pathsAllowed=["packages/a/**"]),
+                  task("final", "verifier", dependsOn=["a", "b", "fix-a"]))
+        self.ok("sync")
+        found = self.ok("next")
+        self.assertEqual((found["launchable"], found["waiting"]), (["fix-a"], {"final": ["fix-a"]}))
+        self.dispatch("fix-a")
+        self.finish("fix-a")
+        self.integrate("fix-a")
+        self.dispatch("final")
+        self.finish("final", "## Verification\nlive-ui-verified\n")
+        found = self.ok("next")
+        self.assertEqual((found["settled"], found["allPassed"]), (True, True))
+
+    def test_a_verifier_must_say_what_it_checks(self):
+        self.plan(task("a"), task("final", "verifier"))
+        self.assertIn("lists every task it waits on", self.refused("init"))
+
+    def test_a_verdict_without_its_heading_is_not_a_pass(self):
+        self.start(*self.tasks())
+        self.dispatch("build")
+        self.finish("build")
+        self.dispatch("check")
+        done = self.finish("check", "Verification: unit-test-verified\n")
+        self.assertIsNone(done["resultStatus"])
+        self.assertEqual(self.ok("next")["toIntegrate"], [])
+
+    def test_an_inline_status_is_not_a_success(self):
+        self.start(task("a"))
+        self.dispatch("a")
+        done = self.finish("a", "Status: success\n")
+        self.assertIsNone(done["resultStatus"])
+        self.assertIn("no ## Status line", done["advice"][0])
+
+
+class Records(Workspace):
+    def test_a_result_is_recorded_once_and_kept_as_sent(self):
+        self.start(task("a"))
+        self.dispatch("a")
+        self.finish("a")
+        self.assertEqual((self.workspace / "handoffs" / "a.1.md").read_text(), PASS)
+        self.assertTrue(self.finish("a")["unchanged"])
+        handoff = self.root / "other.md"
+        handoff.write_text("## Status\nblocked\n")
+        self.assertIn("not running", self.refused("complete", "--task", "a", "--result", "finished", "--handoff", handoff))
+        self.assertEqual(self.row("a")["resultStatus"], "success")
+
+    def test_sync_adds_new_tasks_drops_unstarted_ones_and_keeps_running_ones(self):
+        self.start(task("a"), task("b"), task("c"))
+        self.dispatch("a")
+        self.dispatch("c")
+        self.finish("c")
+        self.plan(task("d"))
+        found = self.ok("sync")
+        self.assertEqual((found["added"], sorted(found["pruned"]), found["stillRunning"]), (["d"], ["b", "c"], ["a"]))
+        self.assertEqual(self.row("a")["status"], "running")
+        self.assertEqual(self.row("c")["status"], "pruned")
+
+    def test_a_finished_run_reports_settled_and_passed(self):
+        self.start(task("a"), task("check", "verifier", verifies="a"))
+        self.assertFalse(self.ok("next")["settled"])
+        self.dispatch("a")
+        self.finish("a")
+        self.dispatch("check")
+        self.finish("check", "## Verification\nunit-test-verified\n")
+        found = self.ok("next")
+        self.assertEqual((found["settled"], found["allPassed"]), (True, True))
+
+    @unittest.skipUnless(RENDERER.exists(), "the dashboard skill is not installed beside this one")
+    def test_the_status_file_renders_with_the_dashboard_skill(self):
+        self.start(task("build"), task("check", "verifier", verifies="build"), task("docs", dependsOn=["build"]),
+                   summary="Demo run")
+        self.dispatch("build")
+        self.finish("build")
+        self.ok("status", "--link-prefix", "https://example.org/threads")
+        record = json.loads((self.workspace / "status.json").read_text())
+        states = {t["id"]: (t["owner"]["state"], t["work"]["state"]) for t in record["tasks"]}
+        self.assertEqual(states, {"build": ("complete", "awaiting_acceptance"), "check": ("waiting", "ready"),
+                                  "docs": ("waiting", "waiting")})
+        self.assertEqual(record["tasks"][0]["owner"]["href"], "https://example.org/threads/T-build")
+        page = self.root / "page.html"
+        done = subprocess.run([sys.executable, "-B", str(RENDERER), str(self.workspace / "status.json"), str(page)],
+                              capture_output=True, text=True)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertIn("Demo run", page.read_text())
+
+
+def agent(native, model=True, workspace="shared"):
+    return {"native": native, "tool": f"launch_{native}", "model": model, "effort": model, "workspace": workspace}
+
+
+class TrustedState(Workspace):
+    def duplicate(state):
+        state["tasks"].append(dict(state["tasks"][0]))
+
+    # One wrong field each, with the field the refusal must name.
+    spoiled = [
+        ("tasks[0].status", lambda s: s["tasks"][0].update(status="done")),
+        ("tasks[0].verification", lambda s: s["tasks"][0].update(verification="passed")),
+        ("tasks[0].resultStatus", lambda s: s["tasks"][0].update(resultStatus="ok")),
+        ("tasks[0].attempts", lambda s: s["tasks"][0].update(attempts=1)),
+        ("tasks[0].history", lambda s: s["tasks"][0].update(history=None)),
+        ("tasks[0].colour", lambda s: s["tasks"][0].update(colour="red")),
+        ("tasks[1].name", duplicate),
+        ("attention", lambda s: s.pop("attention")),
+        ("run.writer", lambda s: s["run"].pop("writer")),
+        ("run.startedAt", lambda s: s["run"].update(startedAt="yesterday")),
+        ("run.settings.limits.concurrent", lambda s: s["run"]["settings"]["limits"].update(concurrent="5")),
+        ("run.schemaVersion", lambda s: s["run"].update(schemaVersion=5)),
+        ("run.schemaVersion", lambda s: s["run"].update(schemaVersion="2")),
+        ("rootSlug", lambda s: s.clear()),
+    ]
+
+    def refused_in_one_line(self, command, *args):
+        said = self.refused(command, *args)
+        self.assertEqual(len(said.strip().splitlines()), 1, said)
+        self.assertNotIn("Traceback", said)
+        return said
+
+    def test_a_state_file_with_one_wrong_field_is_refused_by_name(self):
+        self.start(task("a"))
+        good = (self.workspace / "state.json").read_text()
+        self.ok("next")
+        for field, change in self.spoiled:
+            with self.subTest(field=field):
+                (self.workspace / "state.json").write_text(good)
+                self.edit_state(change)
+                self.assertIn(f"state.json {field} ", self.refused_in_one_line("next"))
+
+    def test_every_command_refuses_a_state_file_it_did_not_write(self):
+        self.start(task("a"))
+        self.edit_state(lambda s: s["tasks"][0].update(status="done"))
+        handoff = self.root / "handoff.md"
+        handoff.write_text(PASS)
+        for command in (("next",), ("check",), ("status",), ("sync",), ("note", "--message", "x"),
+                        ("dispatch", "--task", "a", "--handle-id", "T-a"), ("receipt", "--task", "a", "--in-place"),
+                        ("complete", "--task", "a", "--result", "finished", "--handoff", handoff),
+                        ("integrate", "--task", "a", "--in-place")):
+            with self.subTest(command=command[0]):
+                self.assertIn("tasks[0].status must be one of pending, running", self.refused_in_one_line(*command))
+
+    def test_a_file_cut_short_is_refused_without_a_traceback(self):
+        self.start(task("a"))
+        path = self.workspace / "state.json"
+        whole = path.read_text()
+        path.write_text(whole[:200])
+        self.assertIn("not valid JSON", self.refused_in_one_line("next"))
+        path.write_text("[]")
+        self.assertIn("state.json the file must be an object", self.refused_in_one_line("next"))
+        path.write_text(whole)
+        self.ok("next")
+
+    def test_attempts_must_match_the_dispatches_on_record(self):
+        self.start(task("a"))
+        self.dispatch("a")
+        self.ok("next")
+        self.edit_state(lambda s: s["tasks"][0].update(attempts=2))
+        self.assertIn("tasks[0].attempts is 2, but history holds 1", self.refused_in_one_line("next"))
+
+    def test_nothing_is_saved_that_would_be_refused_on_the_way_back(self):
+        self.plan(task("a"))
+        self.assertIn("run.harness must not be empty", self.refused_in_one_line("init", "--harness", ""))
+        self.assertFalse((self.workspace / "state.json").exists())
+
+    def test_the_schema_file_is_the_one_definition_the_script_checks_against(self):
+        """Change the shipped schema, not the script, and what the script accepts changes with it."""
+        self.start(task("a"))
+        self.edit_state(lambda s: s["tasks"][0].update(resultStatus="paused"))
+        self.assertIn("tasks[0].resultStatus", self.refused("next"))
+        copy = self.root / "skill"
+        for folder in ("scripts", "assets", "config"):
+            shutil.copytree(SKILL / folder, copy / folder, ignore=shutil.ignore_patterns("__pycache__"))
+        path = copy / "assets" / "state.schema.json"
+        rules = json.loads(path.read_text())
+        rules["$defs"]["row"]["properties"]["resultStatus"]["enum"].append("paused")
+        path.write_text(json.dumps(rules))
+        done = subprocess.run([sys.executable, "-B", str(copy / "scripts" / "run.py"), "next", str(self.workspace)],
+                              capture_output=True, text=True, env=self.env)
+        self.assertEqual(done.returncode, 0, done.stderr)
+
+    def test_the_state_schema_takes_authority_from_the_plan_schema(self):
+        rules = json.loads((SKILL / "assets" / "state.schema.json").read_text())
+        self.assertIn({"$ref": "plan.schema.json#/$defs/authority"}, rules["$defs"]["run"]["properties"]["authority"]["anyOf"])
+        self.start(task("a"))
+        self.edit_state(lambda s: s["run"]["authority"].update(pushBranches="yes"))
+        self.assertIn("run.authority.pushBranches must be true or false", self.refused("next"))
+
+
+class Upgrade(Workspace):
+    def as_version_1(self, state):
+        """What the script wrote before authority, integration, agent kinds and baselines existed."""
+        for key in ("root", "authority", "agents", "baseline", "planDigest", "closing"):
+            del state["run"][key]
+        state["run"]["schemaVersion"] = 1
+        for row in state["tasks"]:
+            for key in ("startCommit", "handleTerm", "integration", "reserved", "paths", "whereabouts"):
+                del row[key]
+            for entry in row["history"]:
+                for key in ("term", "where", "route", "collect", "onLeadModel", "closed"):
+                    del entry[key]
+                if entry["handleKind"] == "lead":
+                    row["handleKind"] = entry["handleKind"] = "thread"
+
+    def begin_at_version_1(self):
+        self.start(task("a"), task("b"), task("own", agent="lead"))
+        self.dispatch("a")
+        self.finish("a")
+        self.dispatch("b", "--handle-kind", "subagent")
+        self.ok("dispatch", "--task", "own", "--handle-id", "lead", "--handle-kind", "lead", "--model", f"{OPUS}@high")
+        self.edit_state(self.as_version_1)
+        self.plan(task("a"), task("b"), task("own"), authority=None)
+
+    def test_a_run_begun_at_version_1_still_answers_next(self):
+        self.begin_at_version_1()
+        found = self.ok("next")
+        self.assertEqual((found["toIntegrate"], [r["task"] for r in found["running"]], found["authority"]),
+                         (["a"], ["b", "own"], None))
+        self.assertIn("run sync", found["notices"][0])
+        self.assertEqual(self.state()["run"]["schemaVersion"], 1)  # reading does not rewrite the file
+
+    def test_sync_brings_it_to_the_new_shape_and_other_writers_wait_for_that(self):
+        self.begin_at_version_1()
+        self.assertIn("run sync --writer lead", self.refused("note", "--message", "x"))
+        self.assertIn('add "authority": {"pushBranches": true|false', self.refused("sync"))
+        self.assertEqual(self.state()["run"]["schemaVersion"], 1)
+        self.plan(task("a"), task("b"), task("own"))
+        self.assertEqual(self.ok("sync")["upgradedFrom"], 1)
+        state = self.state()
+        self.assertEqual((state["run"]["schemaVersion"], state["run"]["root"], state["run"]["authority"]["pushBranches"]),
+                         (4, str(self.root.resolve()), False))
+        self.assertEqual([(r["handleKind"], r["handleTerm"], [h["term"] for h in r["history"]]) for r in state["tasks"]],
+                         [("thread", "owner", ["owner"]), ("subagent", "helper", ["helper"]), ("lead", "lead", ["lead"])])
+        self.ok("note", "--message", "x")
+        self.assertFalse([n for n in self.ok("next")["notices"] if "schemaVersion" in n])
+        self.assertIsNone(self.ok("sync")["upgradedFrom"])
+
+
+class Authority(Workspace):
+    def test_a_plan_without_authority_does_not_start_a_run(self):
+        self.plan(task("a"), authority=None)
+        said = self.refused("init")
+        self.assertIn('plan.authority is required; add "authority": {"pushBranches": true|false, '
+                      '"openPullRequest": true|false, "offLimits": ["<system>", ...]}', said)
+        self.assertFalse((self.workspace / "state.json").exists())
+
+    def test_each_part_of_authority_is_required_and_typed(self):
+        full = {"pushBranches": True, "openPullRequest": False, "offLimits": ["production database"]}
+        self.plan(task("a"), authority=full)
+        self.ok("check")
+        for field, value in (("pushBranches", "yes"), ("openPullRequest", 1), ("offLimits", "none"),
+                             ("offLimits[0]", ""), ("mergeToMain", True)):
+            with self.subTest(field=field):
+                key = field.split("[")[0]
+                self.plan(task("a"), authority={**full, key: [value] if "[" in field else value})
+                self.assertIn(f"plan.authority.{field} ", self.refused("check"))
+        for key in full:
+            with self.subTest(missing=key):
+                self.plan(task("a"), authority={k: v for k, v in full.items() if k != key})
+                self.assertIn(f"plan.authority.{key} is required", self.refused("init"))
+
+    def test_sync_refuses_a_plan_that_lost_its_authority_and_records_a_change(self):
+        self.start(task("a"))
+        self.plan(task("a"), authority=None)
+        self.assertIn("plan.authority is required; add", self.refused("sync"))
+        wider = {"pushBranches": True, "openPullRequest": True, "offLimits": ["billing"]}
+        self.plan(task("a"), authority=wider)
+        self.assertIn("plan.json has changed since the last sync", self.refused("next"))  # the run holds what sync last read
+        self.ok("sync")
+        found = self.ok("next")
+        self.assertEqual(found["authority"], wider)
+        self.assertIn('authority changed from {"pushBranches": false', found["attention"][-1]["message"])
+
+
+class Resume(Workspace):
+    harness = "Amp"
+
+    def test_next_alone_says_who_leads_under_what_authority_and_what_was_noted(self):
+        self.start(task("a"), authority={"pushBranches": False, "openPullRequest": True, "offLimits": ["billing"]})
+        self.ok("note", "--message", "worker a was told to skip the migration")
+        found = self.ok("next")
+        self.assertEqual((found["writer"], found["harness"], found["root"]), ("lead", "Amp", str(self.root.resolve())))
+        self.assertEqual(found["authority"], {"pushBranches": False, "openPullRequest": True, "offLimits": ["billing"]})
+        self.assertEqual([n["message"] for n in found["attention"]], ["worker a was told to skip the migration"])
+        self.assertEqual([k["native"] for k in found["agents"]["kinds"]], ["thread", "subagent"])
+
+
+class Integration(Workspace):
+    def passed(self, *names):
+        for name in names:
+            self.dispatch(name)
+            self.finish(name)
+
+    def test_a_recorded_integration_takes_the_task_off_the_list(self):
+        self.start(task("a"), task("b"))
+        self.passed("a", "b")
+        self.assertEqual(self.ok("next")["toIntegrate"], ["a", "b"])
+        self.assertEqual(self.integrate("a")["toIntegrate"], ["b"])
+        found = self.ok("next")
+        self.assertEqual((found["toIntegrate"], found["integrated"]), (["b"], {"a": "in-place"}))
+        self.assertEqual(self.row("a")["integration"]["mode"], "in-place")
+
+    def test_only_a_passed_task_is_recorded_as_integrated(self):
+        self.start(task("a"), task("check", "verifier", verifies="a"), task("b"))
+        self.assertIn("a has not passed", self.refused("integrate", "--task", "a", "--in-place"))
+        self.dispatch("a")
+        self.finish("a")
+        # Its own handoff says success, but its verifier has not run.
+        self.assertIn("a has not passed", self.refused("integrate", "--task", "a", "--in-place"))
+        self.dispatch("check")
+        self.finish("check", "## Verification\nunit-test-verified\n")
+        self.integrate("a")
+        self.dispatch("b")
+        self.finish("b", "## Status\npartial\n")
+        self.assertIn("b has not passed", self.refused("integrate", "--task", "b", "--in-place"))
+        self.assertIsNone(self.row("b")["integration"])
+
+    def test_a_task_that_changes_no_files_has_nothing_to_integrate(self):
+        self.start(task("research", pathsAllowed=[]), task("a"), task("final", "verifier", dependsOn=["research", "a"]))
+        self.passed("research", "a")
+        found = self.ok("next")
+        self.assertEqual((found["toIntegrate"], found["needsIntegration"]), (["a"], {"final": ["a"]}))
+        self.assertIn("has no pathsAllowed, so it changes no files", self.refused("integrate", "--task", "research", "--in-place"))
+        self.integrate("a")
+        self.assertEqual(self.ok("next")["launchable"], ["final"])
+        self.assertIn("is a verifier", self.refused("integrate", "--task", "final", "--in-place"))
+
+    def test_the_final_check_waits_until_every_file_changing_task_is_integrated(self):
+        self.start(task("a"), task("b"), task("final", "verifier", dependsOn=["a", "b"]))
+        self.passed("a", "b")
+        self.integrate("a")
+        found = self.ok("next")
+        self.assertEqual((found["launchable"], found["waiting"], found["needsIntegration"], found["settled"]),
+                         ([], {"final": ["b"]}, {"final": ["b"]}, False))
+        self.assertIn("b passed but is not recorded as integrated",
+                      self.refused("dispatch", "--task", "final", "--handle-id", "T-final"))
+        self.assertEqual(self.row("final")["status"], "pending")
+        self.integrate("b")
+        self.assertEqual(self.ok("next")["launchable"], ["final"])
+        self.dispatch("final")
+
+    def test_a_verifier_of_one_task_does_not_wait_for_integration(self):
+        self.start(task("a"), task("check", "verifier", verifies="a", dependsOn=["b"]), task("b"))
+        self.passed("a", "b")
+        self.assertEqual(self.ok("next")["launchable"], ["check"])
+        self.dispatch("check")
+
+    def test_rework_clears_the_integration(self):
+        self.start(task("a"))
+        self.passed("a")
+        self.integrate("a")
+        # However a check of the integrated task comes to fail, a new attempt is new work to integrate.
+        self.edit_state(lambda s: s["tasks"][0].update(verification="verifier-failed"))
+        self.dispatch("a")
+        self.assertIsNone(self.row("a")["integration"])
+        self.finish("a")
+        found = self.ok("next")
+        self.assertEqual((found["toIntegrate"], found["integrated"]), (["a"], {}))
+
+    def test_an_integration_recorded_for_an_earlier_attempt_does_not_count(self):
+        self.start(task("a"), task("final", "verifier", dependsOn=["a"]))
+        self.passed("a")
+        self.integrate("a")
+        self.assertEqual(self.ok("next")["launchable"], ["final"])
+
+        def another_attempt(state):
+            row = state["tasks"][0]
+            row["attempts"] = 2
+            row["history"].append(dict(row["history"][0], attempt=2))
+        self.edit_state(another_attempt)
+        found = self.ok("next")
+        self.assertEqual((found["toIntegrate"], found["launchable"]), (["a"], []))
+
+    def test_outside_a_repository_the_missing_receipt_is_put_on_record(self):
+        self.start(task("a"))
+        self.passed("a")
+        self.assertIn("no receipt can be taken for a", self.refused("receipt", "--task", "a", "--in-place"))
+        done = self.integrate("a")
+        self.assertEqual((done["receipt"]["taken"], done["integration"]["changed"]), (False, None))
+        self.assertIn("a: recorded as integrated with no receipt", self.ok("next")["attention"][-1]["message"])
+
+
+class AgentKinds(Workspace):
+    harness = "claude-code"
+    pushing = {"pushBranches": True, "openPullRequest": False, "offLimits": []}
+
+    def test_without_saved_discovery_the_two_default_kinds_are_accepted_with_a_warning(self):
+        self.discover("Cursor", owner=[agent("background-agent")])  # saved, but for another harness
+        warnings = self.start(task("a"), task("b"), task("c"))["warnings"]
+        self.assertTrue(any("harness-discovery has not been run for claude-code" in w for w in warnings), warnings)
+        self.dispatch("a", "--handle-kind", "thread")
+        self.dispatch("b", "--handle-kind", "subagent")
+        self.assertEqual([(self.row(n)["handleKind"], self.row(n)["handleTerm"]) for n in "ab"],
+                         [("thread", "owner"), ("subagent", "helper")])
+        self.assertIn("--handle-kind background-agent is not an agent kind on record for claude-code; "
+                      "use one of thread, subagent, lead", self.refused("dispatch", "--task", "c", "--handle-id", "x",
+                                                                         "--handle-kind", "background-agent"))
+
+    def test_the_harness_is_matched_by_slug_and_its_native_names_replace_the_defaults(self):
+        self.discover("Claude Code", owner=[agent("background-agent")], helper=[agent("task")])
+        started = self.start(task("a"), task("b"), task("c"))
+        self.assertEqual((started["handleKinds"], [w for w in started["warnings"] if "harness-discovery" in w]),
+                         (["background-agent", "task", "lead"], []))
+        self.dispatch("a")  # the one owner-kind agent is the default
+        self.dispatch("b", "--handle-kind", "task")
+        self.assertEqual([(self.row(n)["handleKind"], self.row(n)["history"][0]["term"]) for n in "ab"],
+                         [("background-agent", "owner"), ("task", "helper")])
+        self.assertIn("--handle-kind thread is not an agent kind on record",
+                      self.refused("dispatch", "--task", "c", "--handle-id", "x", "--handle-kind", "thread"))
+        self.assertEqual(self.row("c")["status"], "pending")
+
+    def test_a_harness_is_also_found_by_an_alias_of_its_entry(self):
+        saved = {"schema_version": 3, "harnesses": {"Cursor": {"aliases": ["Grok Build"], "terms": {
+            "owner": [agent("background-agent")], "helper": [agent("task")]}}}}
+        (self.root / ".nthplusio-skills" / "discovery.json").write_text(json.dumps(saved))
+        for name in ("Grok Build", "grok-build", "Cursor"):
+            with self.subTest(harness=name):
+                self.setUp()
+                (self.root / ".nthplusio-skills" / "discovery.json").write_text(json.dumps(saved))
+                self.harness = name
+                started = self.start(task("a"))
+                self.assertEqual(started["handleKinds"], ["background-agent", "task", "lead"])
+        self.setUp()
+        (self.root / ".nthplusio-skills" / "discovery.json").write_text(json.dumps(saved))
+        self.harness = "Grok"
+        warnings = self.start(task("a"))["warnings"]
+        self.assertTrue(any("harness-discovery has not been run for Grok" in w for w in warnings), warnings)
+
+    def test_with_two_owner_kinds_the_dispatch_must_name_one(self):
+        self.discover("Claude Code", owner=[agent("background-agent"), agent("teammate")])
+        self.start(task("a"))
+        self.assertIn("pass --handle-kind", self.refused("dispatch", "--task", "a", "--handle-id", "x"))
+        self.dispatch("a", "--handle-kind", "teammate")
+
+    def test_an_agent_that_cannot_be_given_a_model_records_the_model_it_runs_on(self):
+        self.discover("Claude Code", owner=[agent("background-agent")], helper=[agent("task", model=False)])
+        self.start(task("a", agent="helper"), task("b"))
+        said = self.refused("dispatch", "--task", "a", "--handle-id", "x", "--handle-kind", "task")
+        self.assertIn(f"a task cannot be given a model on claude-code, so it does not run on a's seat {SONNET}@high; "
+                      "pass --model", said)
+        self.assertEqual(self.row("a")["status"], "pending")
+        self.dispatch("a", "--handle-kind", "task", "--model", f"{OPUS}@high")
+        self.assertEqual(self.row("a")["model"], f"{OPUS}@high")
+        self.dispatch("b", "--handle-kind", "background-agent")  # can be given the seat, so it needs no --model
+        self.assertEqual(self.row("b")["model"], f"{SONNET}@high")
+
+    def test_an_isolated_agent_needs_push_authority(self):
+        kinds = dict(owner=[agent("cloud", workspace="isolated"), agent("worktree", workspace="selectable"),
+                            agent("mystery", workspace="unknown")], helper=[agent("task", workspace="shared")])
+        self.discover("Claude Code", **kinds)
+        self.start(task("a"), task("b"), task("c"), task("d"))
+        said = self.refused("dispatch", "--task", "a", "--handle-id", "x", "--handle-kind", "cloud")
+        self.assertIn("cannot see unpushed commits, and this run's authority does not allow pushing branches", said)
+        self.assertEqual(self.row("a")["status"], "pending")
+        # Where the lead still has a choice to make, the recorder does not make it.
+        for name, kind in (("b", "worktree"), ("c", "mystery"), ("d", "task")):
+            self.dispatch(name, "--handle-kind", kind)
+        self.plan(task("a"), task("b"), task("c"), task("d"), authority=self.pushing)
+        self.ok("sync")
+        self.dispatch("a", "--handle-kind", "cloud")
+
+    def test_sync_picks_up_discovery_saved_after_the_run_began(self):
+        self.start(task("a"))
+        self.assertEqual(self.ok("next")["agents"]["source"], "default")
+        self.discover("Claude Code", owner=[agent("background-agent")])
+        self.ok("sync")
+        found = self.ok("next")["agents"]
+        self.assertEqual((found["source"], [k["native"] for k in found["kinds"]]), ("discovery", ["background-agent"]))
+        (self.root / ".nthplusio-skills" / "discovery.json").unlink()
+        self.assertTrue(any("keeps the kinds" in w for w in self.ok("sync")["warnings"]))
+        self.assertEqual(self.ok("next")["agents"]["source"], "discovery")
+
+    def test_a_saved_kind_the_run_cannot_use_is_refused_at_init(self):
+        self.plan(task("a"))
+        for wrong, said in (({"workspace": "elsewhere"}, "terms.owner[0].workspace must be one of shared, isolated"),
+                            ({"native": "lead"}, "terms.owner[0].native is lead"),
+                            ({"model": "yes"}, "terms.owner[0].model must be true or false or null")):
+            with self.subTest(wrong=wrong):
+                self.discover("Claude Code", owner=[{**agent("cloud"), **wrong}])
+                self.assertIn(said, self.refused("init"))
+                self.assertFalse((self.workspace / "state.json").exists())
+
+
+class LeadsOwnWork(Workspace):
+    def take(self, name, *args, handle="lead"):
+        return self.run_cli("dispatch", "--task", name, "--handle-id", handle, "--handle-kind", "lead", *args)
+
+    def test_the_lead_records_a_task_it_does_itself(self):
+        self.start(task("a", agent="lead"))
+        self.assertIn("the lead runs on its own model", self.refused("dispatch", "--task", "a", "--handle-id", "lead",
+                                                                    "--handle-kind", "lead"))
+        self.take("a", "--model", f"{OPUS}@high", handle="T-someone-else")
+        self.assertIn("--handle-id must be the run's writer, lead", self.last.stderr)
+        self.assertEqual(self.row("a")["status"], "pending")
+        self.assertEqual(self.take("a", "--model", f"{OPUS}@high").returncode, 0, self.last.stderr)
+        row = self.row("a")
+        self.assertEqual((row["status"], row["agentId"], row["handleKind"], row["handleTerm"], row["model"]),
+                         ("running", "lead", "lead", "lead", f"{OPUS}@high"))
+        self.finish("a")
+        self.assertEqual(self.ok("next")["toIntegrate"], ["a"])
+
+    def test_its_paths_are_guarded_against_running_workers(self):
+        self.start(task("ui", agent="lead"), task("ui-settings", pathsAllowed=["packages/ui/settings/**"]),
+                   task("api", agent="lead"))
+        self.dispatch("ui-settings")
+        self.take("ui", "--model", f"{OPUS}@high")
+        self.assertIn("which running task ui-settings also owns", self.last.stderr)
+        self.assertEqual(self.take("api", "--model", f"{OPUS}@high").returncode, 0, self.last.stderr)
+        self.finish("ui-settings")
+        self.assertEqual(self.take("ui", "--model", f"{OPUS}@high").returncode, 0, self.last.stderr)
+
+    def test_a_worker_is_held_back_from_paths_the_lead_is_working_in(self):
+        self.start(task("ui", agent="lead"), task("ui-settings", pathsAllowed=["packages/ui/settings/**"]))
+        self.assertEqual(self.take("ui", "--model", f"{OPUS}@high").returncode, 0, self.last.stderr)
+        self.assertEqual(self.ok("next")["serialized"], {"ui-settings": "ui"})
+        self.assertIn("also owns", self.refused("dispatch", "--task", "ui-settings", "--handle-id", "T-2"))
+
+    def test_the_lead_does_not_take_a_check_or_another_leads_slice(self):
+        self.start(task("a"), task("check", "verifier", verifies="a"), task("slice", "subplanner"))
+        self.dispatch("a")
+        self.finish("a")
+        for name in ("check", "slice"):
+            self.take(name, "--model", f"{OPUS}@high")
+            self.assertIn("--handle-kind lead records only a worker task", self.last.stderr)
+            self.assertEqual(self.row(name)["status"], "pending")
+
+
+class Repository(Workspace):
+    """The scratch root as a Git repository, with a commit before the run and a second one after it."""
+
+    def setUp(self):
+        super().setUp()
+        self.git("init", "-q", "-b", "main")
+        # Files Git ignores are nobody's change. The handoff the helper writes stands in for them.
+        (self.root / ".git" / "info" / "exclude").write_text("handoff.md\n")
+        self.write("README.md", "read me\n")
+        self.write("packages/a/keep.py")
+        self.first = self.commit("first")
+        self.write("packages/b/keep.py")
+        self.second = self.commit("second")
+
+    def git(self, *args):
+        done = subprocess.run(["git", "-C", str(self.root), "-c", "user.name=Test", "-c", "user.email=test@example.org",
+                               "-c", "commit.gpgsign=false", "--literal-pathspecs", *args],
+                              capture_output=True, text=True, env=self.env)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        return done.stdout.strip()
+
+    def write(self, path, text="content\n"):
+        full = self.root / path
+        full.parent.mkdir(parents=True, exist_ok=True)
+        full.write_text(text)
+
+    def commit(self, message, *paths):
+        """Commit the named paths, or everything outside the run's own folders."""
+        self.git("add", "--", *(paths or ["README.md", "packages"]))
+        self.git("commit", "-q", "-m", message)
+        return self.git("rev-parse", "HEAD")
+
+    def branch(self, name, start, *paths):
+        """A branch from `start` that adds each path in one commit; main is checked out again after."""
+        self.git("checkout", "-q", "-b", name, start)
+        for path in paths:
+            self.write(path)
+        self.git("add", "--", *paths)
+        self.git("commit", "-q", "-m", name)
+        tip = self.git("rev-parse", "HEAD")
+        self.git("checkout", "-q", "main")
+        return tip
+
+    def report(self):
+        return json.loads(self.last.stdout)
+
+    def passed(self, *names):
+        """Each task worked in this checkout, the shared tree, and passed."""
+        for name in names:
+            self.dispatch(name, "--route", "shared")
+            self.finish(name, "## Status\nsuccess\n")
+
+
+class BranchReceipt(Repository):
+    def passed(self, *names):
+        """Each task pushed the branch the run assigned it, and passed."""
+        for name in names:
+            self.dispatch(name)
+            self.finish(name, f"## Status\nsuccess\n## Branch\norch/demo/{name}\n")
+
+    changed = ["docs/a.md", "docs/guide/a.md", "packages/a/src/deep.py", "packages/a/tests/test_b.py",
+               "packages/a/top.py", "packages/ab/other.py", "test_root.py", "tests/test_a.py"]
+
+    def allowed_by(self, *globs):
+        self.plan(task("a", pathsAllowed=list(globs)))
+        self.ok("sync")
+        self.run_cli("receipt", "--task", "a", "--ref", "work")
+        found = self.report()
+        self.assertEqual(found["changed"], self.changed)
+        self.assertEqual(self.last.returncode, 1 if found["outside"] else 0)
+        return [path for path in found["changed"] if path not in found["outside"]]
+
+    def test_one_star_stays_in_a_directory_and_two_cross_them(self):
+        self.start(task("a"))
+        self.branch("work", "main", *self.changed)
+        self.assertEqual(self.allowed_by("packages/a/*"), ["packages/a/top.py"])
+        self.assertEqual(self.allowed_by("packages/a/**"),
+                         ["packages/a/src/deep.py", "packages/a/tests/test_b.py", "packages/a/top.py"])
+        self.assertEqual(self.allowed_by("packages/a/*/*.py"), ["packages/a/src/deep.py", "packages/a/tests/test_b.py"])
+        self.assertEqual(self.allowed_by("docs/*.md"), ["docs/a.md"])
+        self.assertEqual(self.allowed_by("docs/**/*.md"), ["docs/a.md", "docs/guide/a.md"])
+        self.assertEqual(self.allowed_by("**/test_*.py"), ["packages/a/tests/test_b.py", "test_root.py", "tests/test_a.py"])
+        self.assertEqual(self.allowed_by("*.py"), ["test_root.py"])
+        self.assertEqual(self.allowed_by("packages/a?/*"), ["packages/ab/other.py"])
+        self.assertEqual(self.allowed_by("packages/a?top.py"), [])  # one character, but never the slash
+        self.assertEqual(self.allowed_by("docs/a.md", "tests/**"), ["docs/a.md", "tests/test_a.py"])
+        self.assertEqual(self.allowed_by("**"), self.changed)
+
+    def test_a_dot_or_bracket_in_a_glob_stands_for_itself(self):
+        self.start(task("a", pathsAllowed=["app/[id]/page.tsx", "docs/a.md"]))
+        self.branch("work", "main", "app/[id]/page.tsx", "app/i/page.tsx", "docs/a.md", "docs/aXmd")
+        self.refused("receipt", "--task", "a", "--ref", "work")
+        self.assertEqual(self.report()["outside"], ["app/i/page.tsx", "docs/aXmd"])
+
+    def test_a_branch_inside_its_paths_passes_and_names_what_it_changed(self):
+        self.start(task("a"))
+        started = self.dispatch("a")
+        self.assertEqual((started["startCommit"], self.row("a")["startCommit"]), (self.second, self.second))
+        tip = self.branch("orch/demo/a", "main", "packages/a/new.py", "packages/a/src/deep.py")
+        found = self.ok("receipt", "--task", "a")  # the task's own branch is the default ref
+        self.assertEqual((found["ok"], found["tip"], found["descends"], found["changed"], found["outside"]),
+                         (True, tip, True, ["packages/a/new.py", "packages/a/src/deep.py"], []))
+
+    def test_a_change_outside_the_allowed_paths_fails_the_receipt(self):
+        self.start(task("a"))
+        self.dispatch("a")
+        self.branch("orch/demo/a", "main", "packages/a/new.py", "packages/b/sneaky.py")
+        said = self.refused("receipt", "--task", "a")
+        self.assertIn("1 changed path(s) outside its pathsAllowed (packages/b/sneaky.py)", said)
+        self.assertEqual((self.report()["ok"], self.report()["outside"]), (False, ["packages/b/sneaky.py"]))
+
+    def test_a_forbidden_path_fails_even_inside_the_allowed_ones(self):
+        self.start(task("a", pathsForbidden=["packages/a/generated/**"]))
+        self.dispatch("a")
+        self.branch("orch/demo/a", "main", "packages/a/new.py", "packages/a/generated/out.py")
+        said = self.refused("receipt", "--task", "a")
+        self.assertIn("1 changed path(s) in its pathsForbidden (packages/a/generated/out.py)", said)
+        self.assertEqual((self.report()["outside"], self.report()["forbidden"]), ([], ["packages/a/generated/out.py"]))
+
+    def test_a_branch_must_descend_from_the_commit_the_task_started_from(self):
+        self.start(task("a"), task("b"))
+        self.dispatch("a")  # starts from main, which is the second commit
+        self.branch("stale", self.first, "packages/a/new.py")
+        self.branch("fresh", self.second, "packages/a/new.py")
+        said = self.refused("receipt", "--task", "a", "--ref", "stale")
+        self.assertIn(f"stale does not descend from its starting commit {self.second[:12]}", said)
+        self.assertEqual((self.report()["descends"], self.report()["ok"]), (False, False))
+        self.assertTrue(self.ok("receipt", "--task", "a", "--ref", "fresh")["descends"])
+        # A task told to start elsewhere is held to that commit instead.
+        self.dispatch("b", "--start-commit", self.first)
+        self.branch("b-work", self.first, "packages/b/new.py")
+        self.assertEqual(self.ok("receipt", "--task", "b", "--ref", "b-work")["startCommit"], self.first)
+        self.assertIn("is not a commit in", self.refused("receipt", "--task", "b", "--ref", "never-fetched"))
+
+    def test_a_start_commit_must_exist(self):
+        self.start(task("a"))
+        self.assertIn("--start-commit 0123abc is not a commit", self.refused(
+            "dispatch", "--task", "a", "--handle-id", "x", "--start-commit", "0123abc"))
+        self.assertEqual(self.row("a")["status"], "pending")
+
+    def test_an_integration_is_not_recorded_when_the_receipt_fails(self):
+        self.start(task("a"))
+        self.passed("a")
+        self.branch("orch/demo/a", "main", "packages/a/new.py", "packages/b/sneaky.py")
+        said = self.refused("integrate", "--task", "a", "--commit", "orch/demo/a")
+        self.assertIn("the receipt for a failed", said)
+        self.assertEqual(self.report()["outside"], ["packages/b/sneaky.py"])
+        self.assertIsNone(self.row("a")["integration"])
+        self.assertEqual(self.ok("next")["toIntegrate"], ["a"])
+
+    def test_the_integration_commit_must_contain_the_tasks_work(self):
+        self.start(task("a"))
+        self.passed("a")
+        tip = self.branch("orch/demo/a", "main", "packages/a/new.py")
+        self.assertIn(f"does not contain orch/demo/a ({tip[:12]})", self.refused("integrate", "--task", "a", "--commit", "main"))
+        self.assertIn("--commit nowhere is not a commit", self.refused("integrate", "--task", "a", "--commit", "nowhere"))
+        self.assertIsNone(self.row("a")["integration"])
+        self.git("checkout", "-q", "-b", "orch/demo/integration", "main")
+        self.git("merge", "-q", "--no-ff", "-m", "merge a", "orch/demo/a")
+        merged = self.git("rev-parse", "HEAD")
+        self.git("checkout", "-q", "main")
+        done = self.integrate("a", "--commit", "orch/demo/integration")
+        self.assertEqual((done["integration"]["mode"], done["integration"]["commit"], done["integration"]["tip"],
+                          done["integration"]["changed"], done["toIntegrate"]), ("commit", merged, tip, 1, []))
+        self.assertEqual(self.ok("next")["integrated"], {"a": merged})
+
+
+class SharedTreeReceipt(Repository):
+    def begin(self):
+        """Two files already differ from HEAD before the run begins: they are the baseline, not anyone's work."""
+        self.write("README.md", "edited before the run\n")
+        self.write("notes.txt", "untracked before the run\n")
+        started = self.start(task("a", pathsForbidden=["packages/b/**", "secrets/**", "packages/a/generated/**"]),
+                             task("b"))
+        self.assertEqual(started["baseline"], self.second)
+        self.assertEqual(sorted(self.state()["run"]["baseline"]["files"]),
+                         [".nthplusio-skills/config.json", "README.md", "notes.txt"])
+        self.passed("a", "b")
+
+    def receipt(self, name):
+        self.run_cli("receipt", "--task", name, "--in-place")
+        return self.report()
+
+    def test_what_the_tree_held_before_the_run_is_nobodys_change(self):
+        self.begin()
+        found = self.ok("receipt", "--task", "a", "--in-place")
+        self.assertEqual((found["ok"], found["changed"], found["unowned"], found["baseline"]), (True, [], [], self.second))
+        self.write("README.md", "edited again during the run\n")
+        self.assertEqual(self.receipt("a")["unowned"], ["README.md"])
+        self.write("README.md", "edited before the run\n")
+        self.assertEqual(self.receipt("a")["unowned"], [])
+        (self.root / "notes.txt").unlink()  # removing what was there is a change too
+        self.assertEqual(self.receipt("a")["unowned"], ["notes.txt"])
+
+    def test_a_path_a_sibling_allows_is_the_siblings_and_a_path_no_task_allows_is_unowned(self):
+        self.begin()
+        self.write("packages/a/new.py")
+        self.write("packages/b/new.py")  # a forbids it, b allows it: in a shared tree it is b's
+        found = self.ok("receipt", "--task", "a", "--in-place")
+        self.assertEqual((found["changed"], found["forbidden"], found["unowned"]), (["packages/a/new.py"], [], []))
+        self.assertEqual(self.ok("receipt", "--task", "b", "--in-place")["changed"], ["packages/b/new.py"])
+        self.write("stray.txt")
+        self.write("secrets/key")  # a forbids it and nobody allows it
+        said = self.refused("receipt", "--task", "a", "--in-place")
+        self.assertIn("2 changed path(s) that no task in plan.json allows (secrets/key, stray.txt)", said)
+        found = self.report()
+        self.assertEqual((found["ok"], found["changed"], found["forbidden"], found["unowned"]),
+                         (False, ["packages/a/new.py"], ["secrets/key"], ["secrets/key", "stray.txt"]))
+        self.assertEqual(self.receipt("b")["forbidden"], [])  # b forbids nothing, so nothing is held against it
+
+    def test_a_forbidden_path_inside_the_tasks_own_paths_fails_its_receipt_alone(self):
+        self.begin()
+        self.write("packages/a/generated/out.py")  # a allows packages/a/** and forbids this part of it
+        said = self.refused("receipt", "--task", "a", "--in-place")
+        self.assertIn("1 changed path(s) in its pathsForbidden (packages/a/generated/out.py)", said)
+        self.assertEqual((self.report()["forbidden"], self.report()["unowned"]), (["packages/a/generated/out.py"], []))
+        self.assertTrue(self.ok("receipt", "--task", "b", "--in-place")["ok"])
+
+    def test_a_change_committed_since_the_baseline_still_counts(self):
+        self.begin()
+        self.write("packages/a/new.py")
+        self.write("stray.txt")
+        self.commit("during the run", "packages/a/new.py", "stray.txt")
+        found = self.receipt("a")
+        self.assertEqual((found["changed"], found["unowned"]), (["packages/a/new.py"], ["stray.txt"]))
+
+    def test_the_runs_own_records_are_not_a_change(self):
+        self.begin()
+        self.ok("note", "--message", "state.json and handoffs/ changed just now")
+        self.assertEqual(self.receipt("a")["unowned"], [])
+
+    def test_an_integration_in_place_needs_a_passing_receipt(self):
+        self.begin()
+        self.write("packages/a/new.py")
+        self.write("stray.txt")
+        self.assertIn("the receipt for a failed", self.refused("integrate", "--task", "a", "--in-place"))
+        self.assertIsNone(self.row("a")["integration"])
+        (self.root / "stray.txt").unlink()
+        done = self.integrate("a")
+        self.assertEqual((done["integration"]["mode"], done["integration"]["commit"], done["integration"]["changed"],
+                          done["receipt"]["ok"]), ("in-place", None, 1, True))
+        self.assertEqual(self.ok("next")["attention"], [])
+        self.assertIn("--ref names the task's branch", self.refused("integrate", "--task", "b", "--in-place", "--ref", "x"))
+
+
+def kind(native, model=True, workspace="shared", completion=None, **extra):
+    return {**agent(native, model, workspace), "completion": completion, "follow_up": True, "launch": "tool", **extra}
+
+
+AMP_LIKE = dict(owner=[kind("thread", workspace="selectable", completion="each")],
+                helper=[kind("subagent", model=False, completion="together")])
+
+
+class LeadModel(Workspace):
+    harness = "Amp"
+
+    def test_file_changing_work_on_the_leads_model_needs_the_plans_say_so(self):
+        self.discover("Amp", **AMP_LIKE)
+        self.start(task("a"), task("look", pathsAllowed=[]), task("slice", "subplanner"), task("b", agent="helper"))
+        said = self.refused("dispatch", "--task", "a", "--handle-id", "S-a", "--handle-kind", "subagent",
+                            "--model", f"{OPUS}@high")
+        self.assertIn("a changes files, and a subagent would run it on the lead's own model", said)
+        self.assertIn('launch a kind that can be given its seat', said)
+        self.assertIn('set "agent": "helper" on a in plan.json and run sync', said)
+        self.assertEqual(self.row("a")["status"], "pending")
+        self.assertIn("slice is a second-level lead", self.refused(
+            "dispatch", "--task", "slice", "--handle-id", "S-s", "--handle-kind", "subagent", "--model", f"{OPUS}@high"))
+        # Read-only work may run on the lead's model; it is counted, not refused.
+        self.dispatch("look", "--handle-kind", "subagent", "--model", f"{OPUS}@high")
+        # agent must match the seat: helper does not cover the lead doing it itself.
+        said = self.refused("dispatch", "--task", "b", "--handle-id", "lead", "--handle-kind", "lead", "--model", OPUS)
+        self.assertIn('set "agent": "lead" on b', said)
+        self.dispatch("b", "--handle-kind", "subagent", "--model", f"{OPUS}@high")
+        self.dispatch("a", "--handle-kind", "thread")  # an owner given the seat needs no say-so
+        self.plan(task("a"), task("look", pathsAllowed=[]), task("slice", "subplanner"), task("b", agent="helper"),
+                  task("c", agent="helper"))
+        self.ok("sync")
+        self.dispatch("c", "--handle-kind", "subagent", "--model", f"{OPUS}@high")
+        found = self.ok("next")["leadModel"]
+        self.assertEqual(found, {"tasks": ["look", "b", "c"], "dispatches": 3, "of": 4})
+
+    def test_check_init_and_sync_warn_for_each_file_changing_task_the_plan_puts_on_the_leads_model(self):
+        self.discover("Amp", **AMP_LIKE)
+        tasks = (task("a", agent="lead"), task("b", agent="helper"), task("c", agent="owner"),
+                 task("look", pathsAllowed=[], agent="lead"), task("final", "verifier", dependsOn=["a", "b", "c"]))
+        for command in ("check", "init", "sync"):
+            with self.subTest(command=command):
+                self.plan(*tasks)
+                warned = [w.split(":")[0] for w in self.ok(command)["warnings"] if "lead's own model" in w]
+                self.assertEqual(warned, ["a", "b"])
+
+    def test_an_owner_kind_that_cannot_be_given_a_model_is_allowed_by_agent_helper(self):
+        self.discover("Amp", owner=[kind("cli", model=False)], helper=[])
+        self.start(task("a"), task("b", agent="helper"))
+        self.assertIn('set "agent": "helper" on a', self.refused("dispatch", "--task", "a", "--handle-id", "x",
+                                                               "--model", OPUS))
+        self.dispatch("b", "--model", OPUS)
+        self.assertEqual(self.ok("next")["leadModel"]["tasks"], ["b"])
+
+    def test_a_helper_that_can_be_given_a_model_is_not_the_leads_model(self):
+        self.discover("Amp", owner=[kind("thread")], helper=[kind("task", model=True)])
+        warnings = self.start(task("b", agent="helper"))["warnings"]
+        self.assertFalse([w for w in warnings if "lead's own model" in w], warnings)
+        self.dispatch("b", "--handle-kind", "task")
+        self.assertEqual(self.ok("next")["leadModel"], {"tasks": [], "dispatches": 0, "of": 1})
+
+
+class Completion(Workspace):
+    harness = "Amp"
+
+    def test_next_says_how_each_running_task_will_report(self):
+        self.discover("Amp", owner=[kind("thread", completion="each"), kind("cron", completion="pull"),
+                                    kind("mystery")], helper=[kind("subagent", model=False, completion="together")])
+        reading = dict(pathsAllowed=[])
+        self.start(*(task(n, **reading) for n in ("a", "b", "c", "d", "e")))
+        found = self.ok("next")["agents"]["kinds"]
+        self.assertEqual([(k["native"], k["completion"], k["follow_up"], k["launch"]) for k in found],
+                         [("thread", "each", True, "tool"), ("cron", "pull", True, "tool"), ("mystery", None, True, "tool"),
+                          ("subagent", "together", True, "tool")])
+        self.dispatch("a", "--handle-kind", "subagent", "--model", OPUS)
+        self.assertEqual(self.ok("next")["notices"], [])  # one together agent waits on nobody
+        self.dispatch("b", "--handle-kind", "subagent", "--model", OPUS)
+        self.dispatch("c", "--handle-kind", "thread")
+        self.dispatch("d", "--handle-kind", "cron")
+        self.dispatch("e", "--handle-kind", "mystery")
+        notices = self.ok("next")["notices"]
+        self.assertEqual(len(notices), 3, notices)
+        self.assertIn("a, b run as subagents, whose results arrive together", notices[2])
+        self.assertTrue(notices[0].startswith("d runs as a cron, which reports nothing"), notices)
+        self.assertTrue(notices[1].startswith("e runs as a mystery, which has no completion on record"), notices)
+        self.assertEqual([r["completion"] for r in self.ok("next")["running"]], ["together", "together", "each", "pull", None])
+
+
+class StrictHandoff(Workspace):
+    def tasks(self):
+        return task("a"), task("check", "verifier", verifies="a")
+
+    def test_a_value_counts_only_when_the_whole_line_is_one_allowed_value(self):
+        template = "## Status\nsuccess | partial | blocked\n## Branch\n`<the branch you pushed>` or (no branch)\n"
+        quoted = "You asked for:\n\n## Status\nsuccess | partial | blocked\n\nMine:\n\n## Status\nblocked\n"
+        repeated = "## Status\nsuccess\n\n## Status\nblocked\n"
+        for body, said in ((template, "template line"), (quoted, "template line"),
+                           (repeated, "appears 2 times with different values"),
+                           ("## Status\nsuccess (tests fail, see notes)\n", "not one of success, partial, blocked"),
+                           ("## Status\n**success**\n## Branch\n`main` (pushed straight to main)\n", "not one branch name"),
+                           ("## Status\nsuccess\n## Verification\nunit-test-verified | not-verified\n", "template line")):
+            with self.subTest(body=body):
+                self.setUp()
+                self.start(task("a"))
+                self.dispatch("a")
+                done = self.finish("a", body)
+                self.assertIsNone(done["resultStatus"])
+                self.assertIn(said, done["advice"][0])
+                self.assertIn("Ask the agent to resend it", done["advice"][0])
+                self.assertEqual(self.ok("next")["toIntegrate"], [])
+        self.setUp()
+        self.start(task("a"))
+        self.dispatch("a")
+        self.assertEqual(self.finish("a", "## Status\n`success`\n## Branch\n**orch/demo/a**\n")["resultStatus"], "success")
+
+    def test_a_resent_handoff_is_recorded_beside_the_one_it_replaces(self):
+        self.start(task("a"))
+        self.dispatch("a")
+        self.finish("a", "## Status\nsuccess | blocked\n")
+        self.assertEqual(self.finish("a")["resultStatus"], "success")
+        self.assertEqual(self.row("a")["handoffPath"], "handoffs/a.1.2.md")
+        self.assertTrue((self.workspace / "handoffs" / "a.1.md").exists())
+        self.assertIn("not running", self.refused("complete", "--task", "a", "--result", "finished", "--handoff",
+                                                  self.workspace / "handoffs" / "a.1.md"))
+
+    def test_a_verifier_that_echoes_its_template_or_names_another_task_does_not_pass(self):
+        self.start(*self.tasks())
+        self.dispatch("a")
+        self.finish("a")
+        self.dispatch("check")
+        echo = "## Verification\nlive-ui-verified | unit-test-verified | verifier-failed\n"
+        self.assertIsNone(self.finish("check", echo)["resultStatus"])
+        wrong = "## Verification\nlive-ui-verified\n\n## Target\n`other` at `orch/demo/other`\n"
+        done = self.finish("check", wrong)
+        self.assertIsNone(done["resultStatus"])
+        self.assertIn("## Target names `other`, but this verifier checks a", done["advice"][0])
+        self.assertEqual(self.ok("next")["toIntegrate"], [])
+        right = "## Verification\nlive-ui-verified\n\n## Target\n`a` at `orch/demo/a`\n"
+        self.assertEqual(self.finish("check", right)["resultStatus"], "success")
+        self.assertEqual(self.ok("next")["toIntegrate"], ["a"])
+
+    def test_a_verifier_that_could_not_check_is_blocked_and_the_worker_is_not_sent_back(self):
+        for verdict in ("not-verified", "verifier-blocked"):
+            with self.subTest(verdict=verdict):
+                self.setUp()
+                self.start(*self.tasks())
+                self.dispatch("a")
+                self.finish("a")
+                self.dispatch("check")
+                done = self.finish("check", f"## Verification\n{verdict}\n")
+                self.assertEqual(done["resultStatus"], "blocked")
+                self.assertIn("could not run its checks", done["advice"][0])
+                self.assertIn("do not send a back", done["advice"][0])
+                found = self.ok("next")
+                self.assertEqual(([r["task"] for r in found["retry"]], found["toIntegrate"]), (["check"], []))
+                self.assertIn("a finished and passed", self.refused("dispatch", "--task", "a", "--handle-id", "T-a2"))
+                self.dispatch("check")
+
+
+class PlanEdits(Workspace):
+    def test_a_plan_edited_since_the_last_sync_is_noticed(self):
+        self.start(task("build"), task("check", "verifier", verifies="build"), task("docs"))
+        self.dispatch("build")
+        self.plan(task("build"), task("docs", dependsOn=["build"]), task("extra"))
+        handoff = self.root / "h.md"
+        handoff.write_text(PASS)
+        for command in (("next",), ("status",), ("dispatch", "--task", "docs", "--handle-id", "T-d"),
+                        ("reserve", "--task", "docs"), ("receipt", "--task", "build", "--in-place"),
+                        ("complete", "--task", "build", "--result", "finished", "--handoff", handoff),
+                        ("integrate", "--task", "build", "--in-place"), ("note", "--message", "editing the plan"),
+                        ("release", "--task", "docs")):
+            with self.subTest(command=command[0]):
+                self.assertIn("plan.json has changed since the last sync", self.refused(*command))
+        self.ok("check")
+        self.assertEqual(self.row("build")["status"], "running")
+        self.ok("sync", seen=False)  # next refuses an edited plan, so sync needs no token
+        self.ok("note", "--message", "edited the plan")
+        self.finish("build")
+        found = self.ok("next")
+        self.assertEqual((found["launchable"], found["toIntegrate"]), (["docs", "extra"], ["build"]))
+
+
+class Reservations(Workspace):
+    settings = {"limits": {"concurrent": 2}}
+
+    def test_a_task_is_on_record_before_its_launch(self):
+        self.start(task("a"), task("b"), task("c", pathsAllowed=["packages/a/sub/**"]), task("d"))
+        reserved = self.ok("reserve", "--task", "a")
+        self.assertEqual(reserved["title"], f"{self.state()['run']['runId']} a a1")
+        found = self.ok("next")
+        self.assertEqual((found["launchable"], [r["task"] for r in found["reserved"]], found["serialized"]),
+                         (["b"], ["a"], {"c": "a"}))
+        self.assertIn(f"titled `{reserved['title']}`", found["notices"][0])
+        self.assertIn("a was reserved at", self.refused("reserve", "--task", "a"))
+        self.ok("reserve", "--task", "b")
+        self.assertIn("2 tasks are already running or reserved", self.refused("reserve", "--task", "d"))
+        self.dispatch("a")
+        self.assertIsNone(self.row("a")["reserved"])
+        self.ok("release", "--task", "b")
+        self.assertEqual(self.ok("next")["launchable"], ["b"])
+        self.assertIn("is not reserved", self.refused("release", "--task", "b"))
+        said = self.refused("dispatch", "--task", "b", "--handle-id", "T-a")
+        self.assertIn("T-a is already recorded for running task a", said)
+        self.assertEqual(self.row("b")["status"], "pending")
+
+
+class FinalCheck(Workspace):
+    def test_check_warns_when_no_final_check_covers_every_file_changing_task(self):
+        self.plan(task("a"), task("b"), task("look", pathsAllowed=[]))
+        self.assertTrue(any(w.startswith("no final check: add a verifier with no verifies whose dependsOn lists a, b")
+                            for w in self.ok("check")["warnings"]))
+        self.plan(task("a"), task("b"), task("final", "verifier", dependsOn=["a"]))
+        self.assertIn("no final check covers b: add them to final's dependsOn", self.ok("check")["warnings"])
+        self.plan(task("a"), task("b"), task("final", "verifier", dependsOn=["a", "b"]))
+        self.assertFalse([w for w in self.ok("init")["warnings"] if "final check" in w])
+
+    def run_to_final(self):
+        self.start(task("a"), task("final", "verifier", dependsOn=["a"]))
+        self.dispatch("a")
+        self.finish("a")
+        self.integrate("a")
+        self.dispatch("final")
+
+    def test_a_passed_final_check_goes_stale_when_later_work_finishes(self):
+        self.run_to_final()
+        self.finish("final", "## Verification\nunit-test-verified\n")
+        self.assertTrue(self.ok("next")["allPassed"])
+        self.plan(task("a"), task("follow-up", pathsAllowed=["packages/a/**"]), task("final", "verifier", dependsOn=["a"]))
+        self.ok("sync")
+        self.dispatch("follow-up")
+        self.finish("follow-up")
+        found = self.ok("next")
+        self.assertEqual((found["allPassed"], found["settled"]), (False, False))
+        self.assertIn("follow-up finished after this check started", found["retry"][0]["reason"])
+
+    def test_a_failed_final_check_waits_for_a_fix_that_passed_after_it(self):
+        self.run_to_final()
+        self.finish("final", "## Verification\nverifier-failed\n")
+        found = self.ok("next")
+        self.assertEqual((found["launchable"], list(found["held"]), found["settled"]), ([], ["final"], False))
+        self.assertIn("no task it waits on has passed since", self.refused("dispatch", "--task", "final", "--handle-id", "T-f"))
+        self.plan(task("a"), task("fix", pathsAllowed=["packages/a/**"]), task("final", "verifier", dependsOn=["a", "fix"]))
+        self.ok("sync")
+        self.dispatch("fix")
+        self.finish("fix")
+        self.integrate("fix")
+        self.assertEqual(self.ok("next")["launchable"], ["final"])
+
+
+class Replanning(Workspace):
+    def test_a_pruned_task_put_back_runs_again_and_keeps_its_attempts(self):
+        self.start(task("a"), task("c"))
+        self.dispatch("c")
+        self.finish("c", "## Status\nblocked\n")
+        self.plan(task("a"))
+        self.assertEqual(self.ok("sync")["pruned"], ["c"])
+        self.plan(task("a"), task("c"))
+        self.assertEqual(self.ok("sync")["restored"], ["c"])
+        self.assertEqual(self.ok("next")["launchable"], ["a", "c"])
+        self.assertEqual(self.dispatch("c")["attempt"], 2)
+        self.dispatch("a")
+        self.finish("a")
+        self.assertFalse(self.ok("next")["allPassed"])
+        self.assertEqual(len(self.row("c")["history"]), 2)
+
+    def test_a_restored_task_that_used_its_attempts_stays_exhausted(self):
+        self.start(task("c", maxAttempts=1))
+        self.dispatch("c")
+        self.finish("c", "## Status\nblocked\n")
+        self.plan(task("c", maxAttempts=1), task("z"))
+        self.ok("sync")
+        self.plan(task("z"))
+        self.ok("sync")
+        self.plan(task("c", maxAttempts=1), task("z"))
+        self.ok("sync")
+        self.assertEqual(self.ok("next")["exhausted"][0]["task"], "c")
+        # Restored and pending, it leaves the plan once more: it is pruned again, not forgotten.
+        self.plan(task("z"))
+        self.assertEqual(self.ok("sync")["pruned"], ["c"])
+        self.plan(task("c", maxAttempts=1), task("z"))
+        self.ok("sync")
+        self.assertEqual(self.ok("next")["exhausted"][0]["task"], "c")
+        self.assertIn("used its 1 attempts", self.refused("dispatch", "--task", "c", "--handle-id", "x"))
+
+
+class Settings(Workspace):
+    settings = {"limits": {"dispatches": 3}}
+
+    def test_a_refresh_prints_the_old_and_new_limits_and_reads_the_runs_own_root(self):
+        self.start(task("a"))
+        config = self.root / ".nthplusio-skills" / "config.json"
+        config.write_text(json.dumps({"schema_version": 1, "sections": {"orchestrate": {"limits": {"dispatches": 7}}}}))
+        # From another directory and with no --root: the run's recorded root still applies.
+        done = subprocess.run([sys.executable, "-B", str(SCRIPT), "sync", str(self.workspace), "--writer", "lead",
+                               "--refresh-settings", "--seen", token(self.workspace)], capture_output=True, text=True, env=self.env, cwd=tempfile.gettempdir())
+        self.assertEqual(done.returncode, 0, done.stderr)
+        limits = json.loads(done.stdout)["limits"]
+        self.assertEqual((limits["before"]["dispatches"], limits["after"]["dispatches"]), (3, 7))
+        self.assertIn("limits changed from", self.ok("next")["attention"][-1]["message"])
+        self.assertEqual(self.ok("next")["dispatchesLeft"], 7)
+
+
+class Timing(Workspace):
+    settings = {"limits": {"hours": 1, "task_hours": 2}}
+
+    def test_overdue_work_is_listed_and_the_hours_budget_stops_launches(self):
+        self.start(task("a"), task("b"), task("c"))
+        self.dispatch("a")
+        self.dispatch("b")
+        self.assertEqual(self.ok("next")["overdue"], [])
+        self.edit_state(lambda s: s["tasks"][0].update(startedAt="2026-01-01T00:00:00+00:00"))
+        found = self.ok("next")
+        self.assertEqual(([o["task"] for o in found["overdue"]], found["launchable"]), (["a"], ["c"]))
+        self.edit_state(lambda s: s["run"].update(startedAt="2026-01-01T00:00:00+00:00"))
+        self.assertEqual(self.ok("next")["launchable"], [])
+        self.assertIn("used its 1-hour budget", self.refused("dispatch", "--task", "c", "--handle-id", "T-c"))
+
+    def test_no_time_limit_is_set_by_default(self):
+        defaults = json.loads((SKILL / "config" / "orchestrate.section.json").read_text())["properties"]["limits"]
+        self.assertEqual((defaults["properties"]["hours"]["default"], defaults["properties"]["task_hours"]["default"]), (0, 0))
+
+
+class Defaults(Workspace):
+    def test_with_no_time_settings_nothing_is_overdue_or_out_of_hours(self):
+        self.start(task("a"), task("b"))
+        self.dispatch("a")
+        self.edit_state(lambda s: (s["run"].update(startedAt="2026-01-01T00:00:00+00:00"),
+                                   s["tasks"][0].update(startedAt="2026-01-01T00:00:00+00:00")))
+        found = self.ok("next")
+        self.assertEqual((found["overdue"], found["launchable"], found["taskHours"]), ([], ["b"], None))
+        self.dispatch("b")
+
+
+class LaunchRecord(Workspace):
+    harness = "claude-code"
+
+    def test_where_the_agent_works_and_how_it_reports_are_kept_per_attempt(self):
+        self.start(task("a"), task("b"))
+        self.dispatch("a", "--where", "../wt-a", "--route", "shared", "--collect", "wait")
+        entry = self.row("a")["history"][0]
+        self.assertEqual((entry["where"], entry["route"], entry["collect"]), ("../wt-a", "shared", "wait"))
+        self.ok("complete", "--task", "a", "--result", "error")
+        self.assertEqual((self.row("a")["status"], self.row("a")["handoffPath"]), ("error", None))
+        self.dispatch("a", "--collect", "report")
+        self.assertEqual([h["collect"] for h in self.row("a")["history"]], ["wait", "report"])
+        self.assertIn("--handoff is required with --result finished",
+                      self.refused("complete", "--task", "a", "--result", "finished"))
+
+    def test_an_isolated_agent_takes_unpushed_work_by_file_transfer(self):
+        self.discover("Claude Code", owner=[agent("cloud", workspace="isolated")], helper=[agent("task")])
+        self.start(task("a"), task("b"))
+        said = self.refused("dispatch", "--task", "a", "--handle-id", "x", "--handle-kind", "cloud")
+        self.assertIn("record the launch with --route transfer", said)
+        self.assertIn("does not allow pushing branches", self.refused(
+            "dispatch", "--task", "a", "--handle-id", "x", "--handle-kind", "cloud", "--route", "push"))
+        self.assertEqual(self.row("a")["status"], "pending")
+        # Any kind: a pushed branch needs leave to push.
+        self.assertIn("--route push says the agent's starting work reached it on a pushed branch", self.refused(
+            "dispatch", "--task", "b", "--handle-id", "y", "--handle-kind", "task", "--route", "push"))
+        self.assertEqual(self.row("b")["status"], "pending")
+        self.dispatch("a", "--handle-kind", "cloud", "--route", "transfer", "--where", "its own cloud session")
+        self.assertEqual(self.row("a")["history"][0]["route"], "transfer")
+
+
+class PathGuard(Workspace):
+    def pair(self, first, second, kinds=None, **extra):
+        self.setUp()
+        self.start(task("one", pathsAllowed=first), task("two", pathsAllowed=second, **extra))
+        self.dispatch("one", *(kinds or ()))
+        return self.run_cli("dispatch", "--task", "two", "--handle-id", "T-two", *(kinds or ()))
+
+    def test_overlap_is_judged_segment_by_segment(self):
+        clash = [(["src/**"], ["./src/**"]), (["src/**"], ["/src/**"]), (["src/**"], ["SRC/**"]),
+                 (["packages/*/src/**"], ["packages/api/**"]), (["docs/a.md"], ["docs/*.md"]),
+                 (["**/*.md"], ["docs/guide.md"])]
+        apart = [(["**/*.md"], ["packages/api/**/*.ts"]), (["*.json"], ["packages/api/**"]),
+                 (["packages/api"], ["packages/api-client/**"]), (["docs/a.md"], ["docs/a.md.bak"]),
+                 (["src/**/*.test.ts"], ["src/**/*.css"])]
+        for first, second in clash:
+            with self.subTest(clash=(first, second)):
+                self.assertEqual(self.pair(first, second).returncode, 1)
+                self.assertIn("also owns", self.last.stderr)
+        for first, second in apart:
+            with self.subTest(apart=(first, second)):
+                self.assertEqual(self.pair(first, second).returncode, 0, self.last.stderr)
+
+    def test_a_forbidden_area_is_not_shared(self):
+        self.assertEqual(self.pair(["packages/**"], ["packages/ui/**"], pathsForbidden=["packages/ui/**"]).returncode,
+                         0, self.last.stderr)
+        self.setUp()
+        self.start(task("one", pathsAllowed=["packages/**"], pathsForbidden=["packages/ui/**"]),
+                   task("two", pathsAllowed=["packages/ui/**"]))
+        self.dispatch("one")
+        self.assertEqual(self.run_cli("dispatch", "--task", "two", "--handle-id", "T-two").returncode, 0)
+
+    def test_every_task_type_and_a_running_task_removed_from_the_plan_are_guarded(self):
+        self.start(task("a", pathsAllowed=["packages/ui/**"]), task("slice", "subplanner", pathsAllowed=["packages/ui/**"]))
+        self.dispatch("a")
+        self.assertIn("also owns", self.refused("dispatch", "--task", "slice", "--handle-id", "T-s"))
+        self.plan(task("slice", "subplanner", pathsAllowed=["packages/x/**"]), task("a2", pathsAllowed=["packages/ui/**"]))
+        self.assertEqual(self.ok("sync")["stillRunning"], ["a"])
+        self.assertEqual(self.ok("next")["serialized"], {"a2": "a"})
+        self.assertIn("running task a also owns", self.refused("dispatch", "--task", "a2", "--handle-id", "T-a2"))
+
+    def test_agents_in_separate_checkouts_get_a_warning_not_a_refusal(self):
+        self.discover("Claude Code", owner=[agent("cloud", workspace="isolated"), agent("bg", workspace="selectable")])
+        self.harness = "claude-code"
+        pushing = {"pushBranches": True, "openPullRequest": False, "offLimits": []}
+        self.start(task("one", pathsAllowed=["src/**"]), task("two", pathsAllowed=["src/**"]),
+                   task("three", pathsAllowed=["src/**"]), authority=pushing)
+        self.dispatch("one", "--handle-kind", "cloud")
+        # next cannot know where an offered task will work, so it offers one of two overlapping tasks at a time.
+        self.assertEqual((self.ok("next")["serialized"], self.ok("next")["overlaps"]), ({"three": "two"}, {"two": "one"}))
+        done = self.dispatch("two", "--handle-kind", "bg", "--route", "push")
+        self.assertIn("they work in separate checkouts", done["warnings"][0])
+        # A selectable kind with no route on record may be in the shared checkout: two is not, so three only warns.
+        self.assertEqual(self.dispatch("three", "--handle-kind", "bg")["warnings"][0][:22], "three may write src/**")
+
+
+class Whereabouts(Workspace):
+    def test_success_with_no_branch_outside_the_checkout_is_held_until_found(self):
+        self.start(task("a"), task("b"), task("look", pathsAllowed=[]))
+        self.dispatch("a")
+        done = self.finish("a", "## Status\nsuccess\n## Branch\n(no branch)\n")
+        self.assertEqual(done["whereabouts"], "unknown")
+        self.assertIn("nobody knows where its work is", done["advice"][0])
+        self.dispatch("b", "--route", "shared")
+        self.assertEqual(self.finish("b", "## Status\nsuccess\n")["whereabouts"], "in-place")
+        self.dispatch("look")
+        self.assertIsNone(self.finish("look", "## Status\nsuccess\n")["whereabouts"])
+        found = self.ok("next")
+        self.assertEqual((found["toIntegrate"], found["unlocated"]), (["b"], ["a"]))
+        self.integrate("a")  # the lead found it and brought it in
+        self.assertEqual(self.ok("next")["unlocated"], [])
+
+
+class Recovery(Workspace):
+    def test_a_lock_left_by_a_process_that_is_gone_is_cleared(self):
+        self.start(task("a"))
+        gone = subprocess.Popen([sys.executable, "-c", "pass"])
+        gone.wait()
+        (self.workspace / ".run.lock").write_text(str(gone.pid))
+        self.ok("note", "--message", "after a crash")
+        (self.workspace / ".run.lock").write_text(str(os.getpid()))
+        self.assertIn("another recorder command holds", self.refused("note", "--message", "x"))
+
+    def test_init_does_not_start_over_on_top_of_saved_handoffs(self):
+        self.start(task("a"))
+        self.dispatch("a")
+        self.finish("a")
+        (self.workspace / "state.json").unlink()
+        said = self.refused("init")
+        self.assertIn("handoffs already holds 1 handoff(s) (a.1.md)", said)
+        self.assertIn("restore state.json from state.json.bak", said)
+
+    def test_each_save_keeps_the_one_before(self):
+        self.start(task("a"))
+        self.dispatch("a")
+        before = self.state()
+        self.ok("note", "--message", "x")
+        backup = json.loads((self.workspace / "state.json.bak").read_text())
+        self.assertEqual((backup, self.state()["run"]["revision"]), (before, before["run"]["revision"] + 1))
+
+    def test_a_restarted_lead_takes_the_run_over_on_record(self):
+        self.start(task("a"))
+        self.assertIn("takeover --writer lead-2 --from lead", self.refused("note", "--message", "x", writer="lead-2"))
+        self.assertIn("--from must name the run's current writer, lead",
+                      self.refused("takeover", "--from", "someone", writer="lead-2"))
+        self.assertEqual(self.ok("takeover", "--from", "lead", writer="lead-2")["from"], "lead")
+        self.ok("note", "--message", "x", writer="lead-2")
+        self.assertIn("only writer is lead-2", self.refused("note", "--message", "x"))
+        self.assertIn("takeover: lead-2 took the run over from lead", self.ok("next")["attention"][0]["message"])
+
+
+class StatusIntegration(Workspace):
+    def test_the_status_file_says_whether_a_passed_task_is_integrated(self):
+        self.start(task("a"), task("b"))
+        for name in "ab":
+            self.dispatch(name)
+            self.finish(name)
+        self.integrate("a")
+        self.ok("status")
+        work = {t["id"]: t["work"] for t in json.loads((self.workspace / "status.json").read_text())["tasks"]}
+        self.assertEqual((work["a"]["state"], work["b"]["state"]), ("delivered", "awaiting_acceptance"))
+        self.assertIn("integrated", work["a"]["reason"])
+        self.assertEqual(work["b"]["summary"], "Passed; not yet brought into the result.")
+
+
+class VersionTwoRun(Workspace):
+    """A workspace the script wrote at schemaVersion 2, before this version: kept as evals/fixtures/v2-run."""
+    harness = "Amp"
+
+    def setUp(self):
+        super().setUp()
+        shutil.rmtree(self.workspace)
+        shutil.copytree(Path(__file__).parent / "fixtures" / "v2-run", self.workspace)
+        self.discover("Amp", **AMP_LIKE)
+
+    def test_it_is_read_and_sync_brings_it_to_the_new_shape(self):
+        self.assertEqual(self.state()["run"]["schemaVersion"], 2)
+        found = self.ok("next")
+        self.assertIn("written at schemaVersion 2. Run sync --writer T-lead", found["notices"][0])
+        self.assertEqual(([r["task"] for r in found["running"]], found["leadModel"]),
+                         (["b", "own"], {"tasks": ["b", "own"], "dispatches": 2, "of": 5}))
+        self.assertIn("run sync --writer T-lead once", self.refused("note", "--message", "x", writer="T-lead"))
+        self.assertEqual(self.ok("sync", writer="T-lead")["upgradedFrom"], 2)
+        state = self.state()
+        self.assertEqual((state["run"]["schemaVersion"], state["run"]["planDigest"] is not None), (4, True))
+        self.assertEqual([k["completion"] for k in state["run"]["agents"]["kinds"]], ["each", "together"])
+        rows = {r["name"]: r for r in state["tasks"]}
+        self.assertEqual((rows["b"]["paths"], rows["c"]["status"], rows["a"]["integration"]["mode"]),
+                         ({"allowed": ["packages/b/**"], "forbidden": []}, "pruned", "in-place"))
+        self.ok("note", "--message", "x", writer="T-lead")
+        self.assertFalse([n for n in self.ok("next")["notices"] if "schemaVersion" in n])
+
+
+CLOSES = {"pushBranches": False, "openPullRequest": False, "offLimits": [], "closeWorkers": True}
+
+
+class Closing(Workspace):
+    harness = "Amp"
+
+    def setUp(self):
+        super().setUp()
+        self.discover("Amp", **AMP_LIKE)
+
+    def to_close(self):
+        return sorted(item["agentId"] for item in self.ok("next")["toClose"])
+
+    def test_check_warns_when_authority_does_not_say_whether_the_lead_may_close(self):
+        self.plan(task("a"), authority={"pushBranches": False, "openPullRequest": False, "offLimits": []})
+        self.assertTrue(any(w.startswith("plan.authority.closeWorkers is not set") for w in self.ok("check")["warnings"]))
+        self.plan(task("a"), authority=CLOSES)
+        self.assertFalse([w for w in self.ok("check")["warnings"] if "closeWorkers" in w])
+
+    def test_only_an_owner_agent_nothing_more_is_needed_from_is_listed(self):
+        self.start(task("a"), task("check", "verifier", verifies="a"), task("r"),
+                   task("h", pathsAllowed=[]), task("look", pathsAllowed=[]), authority=CLOSES)
+        self.dispatch("a", "--handle-kind", "thread")
+        self.finish("a")
+        self.assertEqual(self.to_close(), [])
+        self.assertIn("its check has not passed yet", self.refused("close", "--handle-id", "T-a"))
+        self.dispatch("check", "--handle-kind", "thread")
+        self.finish("check", "## Verification\nunit-test-verified\n")
+        self.assertEqual(self.to_close(), ["T-check"])
+        self.assertIn("not recorded as integrated yet", self.refused("close", "--handle-id", "T-a"))
+        self.integrate("a")
+        self.assertEqual(self.to_close(), ["T-a", "T-check"])
+        # A retry may go back to the same agent; once a new agent takes it, the old one is free.
+        self.ok("dispatch", "--task", "r", "--handle-id", "T-r1", "--handle-kind", "thread")
+        self.assertIn("it is still running", self.refused("close", "--handle-id", "T-r1"))
+        self.finish("r", "## Status\nblocked\n")
+        self.assertIn("a retry is still possible", self.refused("close", "--handle-id", "T-r1"))
+        self.ok("dispatch", "--task", "r", "--handle-id", "T-r2", "--handle-kind", "thread")
+        self.assertEqual(self.to_close(), ["T-a", "T-check", "T-r1"])
+        # A helper ends by itself, and the lead is the lead.
+        self.dispatch("h", "--handle-kind", "subagent", "--model", OPUS)
+        self.finish("h")
+        self.ok("dispatch", "--task", "look", "--handle-id", "lead", "--handle-kind", "lead", "--model", OPUS)
+        self.finish("look")
+        self.assertEqual(self.to_close(), ["T-a", "T-check", "T-r1"])
+        self.assertIn("is a helper, which ends by itself", self.refused("close", "--handle-id", "T-h"))
+        self.assertIn("it is you, the lead", self.refused("close", "--handle-id", "lead"))
+        self.assertIn("not a handle any dispatch recorded", self.refused("close", "--handle-id", "T-zzz"))
+
+    def test_a_cancelled_or_pruned_task_frees_its_agent(self):
+        self.start(task("c"), task("p"), authority=CLOSES)
+        self.dispatch("c", "--handle-kind", "thread")
+        self.ok("complete", "--task", "c", "--result", "cancelled")
+        self.dispatch("p", "--handle-kind", "thread")
+        self.finish("p", "## Status\nblocked\n")
+        self.assertEqual(self.to_close(), ["T-c"])
+        self.plan(task("c"), authority=CLOSES)
+        self.ok("sync")
+        self.assertEqual(self.to_close(), ["T-c", "T-p"])
+
+    def test_closing_is_recorded_and_needs_the_owners_leave_unless_authority_gives_it(self):
+        self.start(task("a", pathsAllowed=[]), task("b"))
+        self.dispatch("a", "--handle-kind", "thread")
+        self.finish("a")
+        said = self.refused("close", "--handle-id", "T-a")
+        self.assertIn("does not let you close workers yourself; ask the owner through decision-needed", said)
+        self.assertTrue(any("--owner-agreed" in step and "Ask the owner first" in step for step in self.ok("next")["doNow"]))
+        done = self.ok("close", "--handle-id", "T-a", "--owner-agreed")
+        self.assertEqual((done["closed"]["ownerAgreed"], done["toClose"]), (True, []))
+        self.assertTrue(self.ok("close", "--handle-id", "T-a")["unchanged"])
+        self.assertIn("T-a is recorded as closed", self.refused("dispatch", "--task", "b", "--handle-id", "T-a",
+                                                                "--handle-kind", "thread"))
+        self.ok("status")
+        owners = {t["id"]: t["owner"] for t in json.loads((self.workspace / "status.json").read_text())["tasks"]}
+        self.assertEqual((owners["a"]["state"], owners["b"]["state"]), ("closed", "waiting"))
+        self.plan(task("a", pathsAllowed=[]), task("b"), authority=CLOSES)
+        self.ok("sync")
+        self.dispatch("b", "--handle-kind", "thread")
+        self.finish("b")
+        self.integrate("b")
+        self.assertFalse(self.ok("close", "--handle-id", "T-b")["closed"]["ownerAgreed"])
+
+    def test_how_to_close_and_what_to_keep_come_from_discovery(self):
+        saved = {"schema_version": 3, "harnesses": {"Amp": {
+            "terms": {"owner": [kind("thread")], "helper": []},
+            "owners": {"close": "archive the thread"}, "evidence": {"retain_before_close": "push its branch"}}}}
+        (self.root / ".nthplusio-skills" / "discovery.json").write_text(json.dumps(saved))
+        self.start(task("a"))
+        self.assertEqual(self.ok("next")["closing"], {"how": "archive the thread", "retain": "push its branch",
+                                                      "closeWorkers": False})
+
+
+class Reports(Workspace):
+    settings = {"retry": {"rounds": 0}}
+    harness = "Amp"
+
+    def setUp(self):
+        super().setUp()
+        self.discover("Amp", **AMP_LIKE)
+
+    def report(self):
+        done = self.ok("report")
+        self.assertEqual(done["report"], str(self.workspace / "report.md"))
+        return (self.workspace / "report.md").read_text()
+
+    def test_mid_run_the_report_says_where_the_run_stands(self):
+        self.start(task("build"), task("docs", dependsOn=["build"]), task("flaky", agent="helper"), task("a"),
+                   task("final", "verifier", dependsOn=["build", "docs", "flaky", "a"]), authority=CLOSES)
+        self.dispatch("build", "--handle-kind", "thread")
+        self.dispatch("flaky", "--handle-kind", "subagent", "--model", f"{OPUS}@high")
+        self.finish("flaky", "## Status\nblocked\n")
+        self.dispatch("a", "--handle-kind", "thread", "--route", "shared")
+        self.finish("a")
+        before = self.state()
+        text = self.report()
+        self.assertEqual(self.state(), before)  # reading the run changes nothing
+        for line in ("# Progress: ", "Goal: Ship it",
+                     "5 task(s): 1 passed, not integrated, 1 running, 2 waiting or ready, 1 in trouble.",
+                     f"- build: thread T-build on {SONNET}@high, attempt 1, running 0.0 h",
+                     "- docs waits on build", "- flaky: used its 1 attempt(s)", "- Dispatches: 3 of 20.",
+                     "- On the lead's model: 1 of 3 dispatch(es) (flaky).", "- Integrate: a.",
+                     "## What the recorder cannot know", "- What is pushed or published"):
+            self.assertIn(line, text)
+        self.assertLess(len(text.splitlines()), 45)
+
+    def test_settled_the_report_is_the_base_of_the_final_report(self):
+        self.start(task("a", maxAttempts=2), task("check", "verifier", verifies="a"), task("gone"),
+                   task("final", "verifier", dependsOn=["a"]), authority=CLOSES)
+        self.dispatch("a", "--handle-kind", "thread", "--route", "shared")
+        self.finish("a", "## Status\nblocked\n")
+        self.dispatch("a", "--handle-kind", "thread", "--route", "shared", "--model", f"{OPUS}@high")
+        self.finish("a", "## Status\nsuccess\n## Verification\ntype-check-only\nSee https://example.org/pull/42\n")
+        self.dispatch("check", "--handle-kind", "thread")
+        self.finish("check", "## Verification\nunit-test-verified\n")
+        self.integrate("a")
+        self.dispatch("final", "--handle-kind", "thread")
+        self.finish("final", "## Verification\nlive-ui-verified\n")
+        self.plan(task("a", maxAttempts=2), task("check", "verifier", verifies="a"),
+                  task("final", "verifier", dependsOn=["a"]), authority=CLOSES)
+        self.ok("sync")
+        self.ok("close", "--handle-id", "T-check")
+        text = self.report()
+        for line in ("# Final report: ",
+                     f"| a | worker | {SONNET}@high then {OPUS}@high | 2 | unit-test-verified (verifier check) | in place | #42 |",
+                     "- final: live-ui-verified, handoffs/final.1.md", "## Failed or removed",
+                     "- T-a (thread, a)", "- T-final (thread, final)",
+                     "Authority: push branches no; open a pull request no; off limits: none named; close finished "
+                     "workers yourself."):
+            self.assertIn(line, text)
+        self.assertNotIn("- T-check (thread", text)
+
+    def test_next_says_what_happened_since_the_last_report(self):
+        self.start(task("a"), task("b"), authority=CLOSES)
+        self.dispatch("a", "--handle-kind", "thread", "--route", "shared")
+        self.finish("a")
+        self.integrate("a")
+        found = self.ok("next")
+        self.assertEqual([item["event"] for item in found["sinceReport"]], ["a was integrated"])
+        self.assertIn("Since the last report (none written yet): a was integrated", found["notices"][-1])
+        self.edit_state(lambda s: s["tasks"][0]["integration"].update(at="2026-01-01T00:00:00+00:00"))
+        self.report()
+        self.assertEqual(self.ok("next")["sinceReport"], [])
+        self.dispatch("b", "--handle-kind", "thread")
+        self.finish("b", "## Status\nblocked\n")
+        self.assertEqual([item["event"] for item in self.ok("next")["sinceReport"]],
+                         ["b used up its 1 attempt(s)", "the run settled"])
+
+
+def words(rules):
+    return sum(len(rule.split()) for rule in rules)
+
+
+class StandingRules(Workspace):
+    def test_every_command_ends_its_output_with_the_standing_rules(self):
+        self.plan(task("a"), task("b"), task("c", pathsAllowed=[]), authority=CLOSES)
+        handoff = self.root / "h.md"
+        handoff.write_text(PASS)
+        commands = [("check",), ("init",), ("sync",), ("next",), ("reserve", "--task", "a"), ("release", "--task", "a"),
+                    ("dispatch", "--task", "a", "--handle-id", "T-a", "--route", "shared"),
+                    ("complete", "--task", "a", "--result", "finished", "--handoff", handoff),
+                    ("integrate", "--task", "a", "--in-place"), ("note", "--message", "x"), ("status",), ("report",),
+                    ("dispatch", "--task", "c", "--handle-id", "T-c"),
+                    ("complete", "--task", "c", "--result", "finished", "--handoff", handoff),
+                    ("close", "--handle-id", "T-c"), ("takeover", "--from", "lead")]
+        for command in commands:
+            with self.subTest(command=command[0]):
+                out = self.ok(*command, writer="lead-2" if command[0] == "takeover" else "lead")
+                self.assertEqual(list(out)[-1], "rules")
+        self.run_cli("receipt", "--task", "a", "--in-place")  # refused outside Git, with its report
+        self.assertEqual(list(json.loads(self.last.stdout))[-1], "rules")
+        rules = self.ok("next")["rules"]
+        self.assertLessEqual(words(rules), 130)
+        text = " ".join(rules)
+        for part in ("Only you, the lead lead-2, record", "reserve, launch, then dispatch", "unedited",
+                     "decision-needed", "close finished workers yourself", str(SKILL / "SKILL.md")):
+            self.assertIn(part, text)
+
+    def test_the_rules_follow_the_runs_authority_and_exist_before_init(self):
+        self.plan(task("a"), authority={"pushBranches": True, "openPullRequest": False, "offLimits": ["billing"]})
+        rules = " ".join(self.ok("check")["rules"])
+        self.assertIn("push branches yes; open a pull request no; off limits: billing; close finished workers only "
+                      "after the owner agrees", rules)
+        self.assertIn("Only you, the lead, record", rules)
+
+
+class DoNow(Workspace):
+    def test_next_spells_out_the_commands_in_order_and_they_work(self):
+        self.start(task("a"), task("b", dependsOn=["a"]), task("look", pathsAllowed=[]), authority=CLOSES)
+        self.dispatch("a", "--route", "shared")
+        self.finish("a", "## Status\nsuccess\n")
+        self.dispatch("look", "--handle-kind", "thread")
+        self.finish("look")
+        found = self.ok("next")
+        steps = found["doNow"]
+        for step in steps:  # every write a step prints carries the current token, and a step holds one write
+            writes = [c for c in re.findall(r"`([^`]+)`", step) if "--writer" in c]
+            self.assertLessEqual(len(writes), 1, step)
+            for command in writes:
+                self.assertIn(f"--seen {found['token']}", command)
+        # b depends on a, which has passed, so it may launch while a is being integrated.
+        self.assertEqual([" ".join(step.split()[:2]) for step in steps], ["Launch b:", "Integrate a:", "Close T-look",
+                                                                          "Then run"])
+        integrate = re.findall(r"`([^`]+)`", steps[1])
+        self.assertEqual(integrate[1].split()[3:], ["integrate", str(self.workspace.resolve()), "--writer", "lead",
+                                                    "--seen", token(self.workspace), "--task", "a", "--in-place"])
+        for command in integrate[1:]:
+            done = subprocess.run(command, shell=True, capture_output=True, text=True, env=self.env)
+            self.assertEqual(done.returncode, 0, done.stderr)
+        steps = self.ok("next")["doNow"]
+        # Integrated now, a's agent may be closed as well.
+        self.assertEqual([" ".join(step.split()[:2]) for step in steps[:3]], ["Launch b:", "Close T-a", "Close T-look"])
+        reserve = re.findall(r"`([^`]+)`", steps[0])[0]
+        done = subprocess.run(reserve, shell=True, capture_output=True, text=True, env=self.env)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        step = self.ok("next")["doNow"][0]
+        self.assertTrue(step.startswith("Find the agent titled `"))
+        dispatch = re.findall(r"`([^`]+)`", step)[1].replace("<its handle>", "T-b").replace("<kind>", "thread")
+        done = subprocess.run(dispatch, shell=True, capture_output=True, text=True, env=self.env)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(self.row("b")["status"], "running")
+
+
+class Guard(Workspace):
+    def test_next_prints_the_token_of_the_run_as_it_is_now(self):
+        self.start(task("a"))
+        self.assertEqual(self.ok("next")["token"], token(self.workspace))
+        self.plan(task("a"), task("b"))
+        self.ok("sync", seen=False)
+        self.assertEqual(self.ok("next")["token"], token(self.workspace))
+
+    def test_every_write_is_refused_without_the_token_next_printed(self):
+        self.start(task("a"), task("b"), authority=CLOSES)
+        self.dispatch("a")
+        handoff = self.root / "h.md"
+        handoff.write_text(PASS)
+        commands = (("sync",), ("reserve", "--task", "b"), ("release", "--task", "b"),
+                    ("dispatch", "--task", "b", "--handle-id", "T-b"),
+                    ("complete", "--task", "a", "--result", "finished", "--handoff", handoff),
+                    ("integrate", "--task", "a", "--in-place"), ("note", "--message", "hello"),
+                    ("close", "--handle-id", "T-a"), ("takeover", "--from", "lead"))
+        before = (self.workspace / "state.json").read_bytes()
+        for command in commands:
+            with self.subTest(command=command[0]):
+                writer = "lead-2" if command[0] == "takeover" else "lead"
+                said = self.refused(*command, seen=False, writer=writer)
+                self.assertIn("needs proof that you read the run as it is now", said)
+                self.assertIn(f"next {self.workspace.resolve()}", said)
+                self.assertIn("from before the run last changed", self.refused(*command, seen="0123456789", writer=writer))
+        self.assertEqual((self.workspace / "state.json").read_bytes(), before)
+
+    def test_a_token_holds_for_one_write_only(self):
+        self.start(task("a"), task("b"))
+        seen = self.ok("next")["token"]
+        self.ok("note", "--message", "first", seen=seen)
+        self.assertIn("from before the run last changed", self.refused("note", "--message", "second", seen=seen))
+        seen = self.ok("next")["token"]
+        self.ok("note", "--message", "second", seen=seen)
+
+    def test_an_edit_to_the_plan_makes_the_token_stale_and_sync_and_takeover_need_none(self):
+        self.start(task("a"))
+        seen = self.ok("next")["token"]
+        self.plan(task("a"), task("b"))
+        # The edit is named first, so the lead is told to sync rather than to run next, which refuses.
+        self.assertIn("plan.json has changed since the last sync", self.refused("note", "--message", "x", seen=seen))
+        self.assertIn("plan.json has changed since the last sync", self.refused("next"))
+        self.assertEqual(self.ok("takeover", "--from", "lead", writer="lead-2", seen=False)["writer"], "lead-2")
+        self.ok("sync", writer="lead-2", seen=False)
+        self.assertIn("needs proof", self.refused("sync", writer="lead-2", seen=False))
+        self.assertIn("needs proof", self.refused("takeover", "--from", "lead-2", writer="lead-3", seen=False))
+
+    def test_the_rules_say_to_run_next_before_each_write(self):
+        self.start(task("a"))
+        self.assertIn("Every write needs --seen with the token from a next run after the last change",
+                      " ".join(self.ok("next")["rules"]))
+
+
+class Leads(Workspace):
+    def second_run(self, slug, writer, settle=False):
+        other = self.root / ".orchestrate" / slug
+        other.mkdir()
+        plan = json.loads((self.workspace / "plan.json").read_text())
+        (other / "plan.json").write_text(json.dumps({**plan, "rootSlug": slug}))
+        argv = [sys.executable, "-B", str(SCRIPT)]
+        subprocess.run(argv + ["init", str(other), "--writer", writer, "--root", str(self.root)], env=self.env,
+                       capture_output=True, check=True)
+        if settle:
+            (other / "plan.json").write_text(json.dumps({**plan, "rootSlug": slug, "tasks": [task("x", pathsAllowed=[])]}))
+            subprocess.run(argv + ["sync", str(other), "--writer", writer], env=self.env, capture_output=True, check=True)
+            subprocess.run(argv + ["dispatch", str(other), "--writer", writer, "--task", "x", "--handle-id", "T-x",
+                                   "--seen", token(other)], env=self.env, capture_output=True, check=True)
+            handoff = self.root / "x.md"
+            handoff.write_text("## Status\nsuccess\n")
+            subprocess.run(argv + ["complete", str(other), "--writer", writer, "--task", "x", "--result", "finished",
+                                   "--handoff", str(handoff), "--seen", token(other)], env=self.env, capture_output=True,
+                           check=True)
+        return other
+
+    def leads(self, *args):
+        done = subprocess.run([sys.executable, "-B", str(SCRIPT), "leads", "--root", str(self.root), *args],
+                              capture_output=True, text=True, env=self.env)
+        self.assertEqual((done.returncode, done.stderr), (0, ""))
+        return done.stdout
+
+    def test_a_pointer_per_unsettled_run_this_handle_leads(self):
+        self.assertEqual(self.leads("--handle", "lead"), "")  # no .orchestrate/ yet... beyond an empty folder
+        shutil.rmtree(self.root / ".orchestrate")
+        self.assertEqual(self.leads(), "")
+        self.workspace.mkdir(parents=True)
+        self.start(task("a"))
+        self.second_run("theirs", "someone-else")
+        self.second_run("done", "lead", settle=True)
+        (self.root / ".orchestrate" / "broken").mkdir()
+        (self.root / ".orchestrate" / "broken" / "state.json").write_text("{not json")
+        snapshot = {p: p.read_bytes() for p in (self.root / ".orchestrate").rglob("*") if p.is_file()}
+        said = self.leads("--handle", "lead")
+        self.assertEqual(said.count("You lead orchestrated run"), 1)
+        self.assertIn(f"next {self.workspace.resolve()}`", said)
+        self.assertLessEqual(len(said.split()), 60)
+        self.assertEqual(self.leads("--handle", "lead", "--paths").strip(), str(self.workspace.resolve()))
+        self.assertEqual(self.leads().count("You lead orchestrated run"), 2)
+        self.assertEqual(self.leads("--handle", "nobody"), "")
+        self.assertEqual({p: p.read_bytes() for p in (self.root / ".orchestrate").rglob("*") if p.is_file()}, snapshot)
+
+
+class Hooks(Workspace):
+    """The hook files in assets/hooks call leads and pass its output on, as each harness reads it."""
+
+    def hook(self, path, payload, *args, env=None):
+        done = subprocess.run([sys.executable, "-B", str(SKILL / "assets" / "hooks" / path), *args],
+                              input=json.dumps(payload), capture_output=True, text=True, env=env or self.env)
+        self.assertEqual((done.returncode, done.stderr), (0, ""))
+        return done.stdout
+
+    def test_claude_code_adds_the_pointer_after_a_compaction(self):
+        self.start(task("a"))
+        said = self.hook("claude-code/orchestrate-resume.py", {"session_id": "lead", "cwd": str(self.root),
+                                                                "source": "compact"})
+        self.assertIn("You lead orchestrated run", said)
+        self.assertEqual(self.hook("claude-code/orchestrate-resume.py", {"session_id": "other", "cwd": str(self.root)}), "")
+
+    def test_cursor_passes_the_pointer_on_once_after_a_compaction(self):
+        self.start(task("a"))
+        event = {"conversation_id": "lead", "workspace_roots": [str(self.root)]}
+        self.assertEqual(json.loads(self.hook("cursor/orchestrate-resume.py", event, "post-tool-use")), {})
+        self.assertEqual(json.loads(self.hook("cursor/orchestrate-resume.py", event, "pre-compact")), {})
+        self.assertTrue((self.workspace / ".compacted-lead").exists())
+        said = json.loads(self.hook("cursor/orchestrate-resume.py", event, "post-tool-use"))
+        self.assertIn("You lead orchestrated run", said["additional_context"])
+        self.assertFalse((self.workspace / ".compacted-lead").exists())
+        self.assertEqual(json.loads(self.hook("cursor/orchestrate-resume.py", event, "post-tool-use")), {})
+
+    @unittest.skipUnless(shutil.which("bun"), "bun is not installed to load the Amp plugin")
+    def test_the_amp_plugin_appends_the_pointer_to_a_turn(self):
+        self.start(task("a"))
+        plugin = self.root / "plugin.ts"
+        source = (SKILL / "assets" / "hooks" / "amp" / "orchestrate-resume.ts").read_text()
+        plugin.write_text(source.replace("'skills/scoussens-skills/orchestrating-work/scripts/run.py'", repr(str(SCRIPT))))
+        driver = self.root / "driver.mjs"
+        driver.write_text(AMP_DRIVER)
+        for thread, expected in (("lead", True), ("T-someone-else", False)):
+            done = subprocess.run(["bun", str(driver), str(plugin), str(self.root), thread], capture_output=True,
+                                  text=True, env=self.env)
+            self.assertEqual(done.returncode, 0, done.stderr)
+            result = json.loads(done.stdout)
+            if expected:
+                self.assertEqual(result["message"]["display"], False)
+                self.assertIn("You lead orchestrated run", result["message"]["content"])
+            else:
+                self.assertIsNone(result)
+
+
+# Loads the plugin with a stand-in for Amp's plugin API: agent.start, ctx.$ and the workspace root.
+AMP_DRIVER = """
+const [plugin, root, thread] = process.argv.slice(2)
+const handlers = {}
+;(await import(plugin)).default({ on: (name, handler) => { handlers[name] = handler },
+  helpers: { filePathFromURI: (uri) => uri.replace('file://', '') } })
+const $ = (strings, ...values) => {
+  const argv = []
+  strings.forEach((part, i) => { argv.push(...part.split(/\\s+/).filter(Boolean)); if (i < values.length) argv.push(String(values[i])) })
+  const done = Bun.spawnSync(argv)
+  return Promise.resolve({ exitCode: done.exitCode, stdout: done.stdout.toString(), stderr: done.stderr.toString() })
+}
+const result = await handlers['agent.start']({ thread: { id: thread }, message: 'hello' },
+  { $, system: { workspaceRoot: 'file://' + root } })
+console.log(JSON.stringify(result ?? null))
+"""
+
+
+class VersionThreeRun(Workspace):
+    """A workspace the script wrote at schemaVersion 3, before closing existed: evals/fixtures/v3-run."""
+    harness = "Amp"
+
+    def setUp(self):
+        super().setUp()
+        shutil.rmtree(self.workspace)
+        shutil.copytree(Path(__file__).parent / "fixtures" / "v3-run", self.workspace)
+        self.discover("Amp", **AMP_LIKE)
+
+    def test_it_is_read_and_sync_brings_it_to_the_new_shape(self):
+        found = self.ok("next")
+        self.assertIn("written at schemaVersion 3", found["notices"][0])
+        self.assertEqual((found["closing"]["closeWorkers"], [i["agentId"] for i in found["toClose"]]),
+                         (False, ["T-a", "T-check"]))
+        self.assertTrue(any(w.startswith("plan.authority.closeWorkers is not set")
+                            for w in self.ok("sync", writer="T-lead")["warnings"]))
+        state = self.state()
+        self.assertEqual((state["run"]["schemaVersion"], state["run"]["closing"]), (4, {"how": None, "retain": None}))
+        self.assertIn("ask the owner", self.refused("close", "--handle-id", "T-a", writer="T-lead"))
+        self.ok("close", "--handle-id", "T-a", "--owner-agreed", writer="T-lead")
+
+
+if __name__ == "__main__":
+    unittest.main()

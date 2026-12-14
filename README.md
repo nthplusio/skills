@@ -50,6 +50,7 @@ npx skills add nthplusio/skills --skill speak-clearly
 | [`meeting-index`](skills/scoussens-skills/meeting-index/SKILL.md) | Indexes recorded meetings across a period into shared themes, a searchable ledger, decisions, owners, and risks. Reads Plaud or another recordings-and-notes source. Use only when explicitly asked to index meetings, recap recordings, or digest calls across a period or topic. Not for a single-meeting summary, one factual lookup, live note-taking, or minutes. |
 | [`modern-web-guidance`](skills/scoussens-skills/modern-web-guidance/SKILL.md) | Searches Google Chrome's Modern Web Guidance for current HTML, CSS, and client-side JavaScript patterns, Baseline browser support, and fallbacks through a pinned offline CLI. Use before writing or changing web UI or browser code — dialogs, popovers, tables, forms, validation, autofill, dark mode, anchor positioning, container queries, view transitions, scroll-driven animations, accessibility, Core Web Vitals (LCP, INP, CLS), image loading, passkeys, HTML sanitization, web components, dates and time zones, built-in AI, or WebAssembly — including that code inside React, Vue, or other frameworks, or when asked to modernize legacy web code. Not for backend, SQL, API routes, CI, Docker, build or lint configuration, tests, or renames. |
 | [`optimize-ci`](skills/scoussens-skills/optimize-ci/SKILL.md) | Evaluates, designs, and improves a repository's CI architecture for trustworthy feedback, runner cost, and maintainability while preserving merge and release contracts. Use when the user asks to audit or speed up CI, reduce CI cost, redesign a pipeline, or design CI for a repository without an existing pipeline. Supports GitHub Actions, GitLab CI, and other providers. Do not load for one failing build, one flaky test, or a narrow workflow syntax question. |
+| [`orchestrating-work`](skills/scoussens-skills/orchestrating-work/SKILL.md) | Runs a large goal as an orchestrated run — a lead agent plans the work, gives every delegated task a named model and effort, dispatches workers and verifiers with the harness's own agent tools, records each handoff in files, and checks the integrated result once. Use only when explicitly asked to orchestrate a goal, fan work out across agents or threads, or run a multi-agent build, or for /orchestrating-work. Not for work one agent can finish in one context window, a single delegated subtask, a PR review round, or a status record on its own. |
 | [`picking-skills`](skills/scoussens-skills/picking-skills/SKILL.md) | Opens a reusable searchable skill picker and copies an exact-source loading instruction. Use for submitted /skills messages, a &lt;skill&gt; placeholder anywhere in a message, or requests to browse and choose skills. |
 | [`pr-detail`](skills/scoussens-skills/pr-detail/SKILL.md) | Produces an HTML retrospective on one PR with its timeline, reviewer feedback and outcomes, and an evidence-based execution score. Use only for explicit requests about how a PR went, its review process, or why it took so long. Not for teaching the code, judging an open PR's merge readiness, or recapping a period of merged work. |
 | [`pr-digest`](skills/scoussens-skills/pr-digest/SKILL.md) | Builds a themed HTML recap of PRs merged to a branch over a period, optionally including ready-for-review PRs, or an open-PR inventory including drafts with no time window. Use only for explicit requests for what shipped this week, a merged-PR digest, or what's open or in the backlog. Not for one-PR explanations or reviews, commit messages, or review-queue assessments or mutations. |
@@ -165,13 +166,29 @@ are both supported.
 
 ## Coordinating work
 
-Fan-out of a large task across worker threads comes from Cursor's `orchestrate`
-plugin, which `pstack-sync` installs and adapts as its `orchestrate` set: a root
-planner decomposes a goal into tasks, isolated workers, subplanners and
-verifiers take them, and they report upward through handoff files. Tickets are
-optional inputs the root planner reads. The loop keeps its state in
-`.orchestrate/<slug>/` (`plan.json`, `state.json`, `handoffs/`), outside the
-`.nthplusio-skills/` folder described below.
+`orchestrating-work` runs a large goal across several agents. A lead agent
+plans the work, gives every delegated task a named model and effort from the
+`orchestrate` settings, launches workers and verifiers with the harness's own
+agent tools, and checks the integrated result once. Its recorder,
+`scripts/run.py`, keeps the run in `.orchestrate/<slug>/` (`plan.json`,
+`state.json`, `handoffs/`), refuses a task with no named model, and enforces
+the configured limits on concurrent workers, dispatches, retries and depth. It
+launches nothing itself. The skill loads only when invoked by name. Its design
+and the evidence behind it are in
+[docs/plans/orchestrator-skill-design.md](docs/plans/orchestrator-skill-design.md).
+
+It leans on other skills in the pack: `configuring-skills` for its settings,
+`harness-discovery` for how the harness launches and wakes agents,
+`tracking-projects` for the owner's record, `dashboard` for the status page,
+`decision-needed` for questions to the owner, `agent-handoff` for long briefs,
+`working-tickets` for tickets named in the goal, and `pr-review-round` for the
+pull request that comes out.
+
+Cursor's `orchestrate` plugin, which `pstack-sync` installs and adapts as its
+`orchestrate` set, stays available until one milestone has been run under both
+and the owner retires it. It has a root planner that never codes, a scripted
+loop that spawns and polls worker threads, and the same three files in
+`.orchestrate/<slug>/`. Do not run both on one workspace.
 
 The `dashboard` skill draws one page from a status file that follows its
 contract (`dashboard/references/status-contract.md`), so the same page serves

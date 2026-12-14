@@ -1,0 +1,39 @@
+# Integrating results
+
+Workers produce branches. You bring them together in one integration branch that only you write. A finished task is not part of the result until it is merged there, the affected checks pass, and `run.py integrate` has recorded it. The final check cannot launch before that.
+
+## Set up
+
+Create the integration branch from the observed commit of `baseBranch` before the first dispatch, such as `orch/<rootSlug>/integration`. Start every worker from an exact commit, the base or a commit of the integration branch that already holds what it depends on, and name that commit in its brief.
+
+## Where the code lives
+
+Decide this from what the harness facts say about workspaces, not from the harness's name.
+
+- **Workers share your disk.** Give each worker that writes code its own Git worktree and branch, and never let a worker check out or reset the checkout you integrate in. Let agents write in your checkout itself only when the kind cannot be given a worktree. Then give them paths that do not overlap and tell them to run no Git command that changes the tree or index. There is no branch to merge, so the result is recorded in place (below).
+- **Workers have their own environments.** They see only what is published. Push the starting commit when you have that authority. Without it, use the harness's file transfer: have the worker pull your changed files where the harness offers that, or send a Git bundle, and record the launch with `dispatch --route transfer`. Have the worker confirm the commit it started from in its handoff. Fetch its branch, or have its bundle sent back, before you integrate. Keep credentials out of bundles.
+
+## Merge one result at a time
+
+Take tasks from `toIntegrate` in dependency order.
+
+1. Fetch the task's branch.
+2. Run `run.py receipt <workspace> --task <name>`, with `--ref` when the work is not on the task's branch. It confirms the ref descends from the commit the task started from, and that every changed path is inside `pathsAllowed` and outside `pathsForbidden`. A failed receipt goes back to the worker with the list it prints.
+3. Merge into the integration branch, keeping the worker's commits. `integrate` refuses a commit that does not contain the task's branch, so do not squash.
+4. Run the checks that cover what changed. Checks that passed on a worker's branch say nothing about the merged result.
+5. Record it: run `next` for a current token, then `run.py integrate <workspace> --writer <you> --seen <token> --task <name> --commit <merge commit>`.
+6. Start dependent tasks from the new integration commit, and pass it to `dispatch` as `--start-commit`.
+
+Resolve a small textual conflict yourself and rerun the checks. When a conflict needs a decision about behavior, make it a task: name both branches, say what each side intended, and give it an owner and acceptance checks. Do not silently keep one side.
+
+## Work with no branch
+
+Work written in your checkout, or files you copied in from a worker's environment, has no branch. `run.py receipt <workspace> --task <name> --in-place` compares the working tree with what `init` recorded. It cannot tell which task changed a path, so it does not blame a task for a path another task allows, and it lists a changed path that no task allows as `unowned`. Give an `unowned` path to a task in `plan.json` and run `sync` when the change is wanted, or undo it. Then record the task with `integrate --in-place`.
+
+Before you copy a worker's files in, fetch them into a scratch directory and copy only the paths the task allows.
+
+A task that reported success with no branch, from an agent that did not work in your checkout, is listed under `unlocated` and kept out of `toIntegrate`: nobody knows where its work is. Ask the agent or look in its workspace, bring the work over, then record it with `integrate --commit` or `--in-place`.
+
+## Finish
+
+Run the final check on the integration branch (step 6 of the skill). Update the branch against the base under the repository's own policy and rerun what that touched. Opening the pull request, merging it and deleting worker branches are separate actions; do each only with the authority you settled in step 1, and confirm no agent still has work on a branch before you delete it. Close worker agents as `toClose` lists them (step 6 of the skill), after fetching what `closing.retain` names.

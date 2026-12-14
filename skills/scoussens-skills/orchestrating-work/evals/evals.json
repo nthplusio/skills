@@ -1,0 +1,56 @@
+{
+  "skill_name": "orchestrating-work",
+  "note": "Prompts for a candidate lead agent. test_run.py checks the recorder separately; these check the lead's judgment about when to fan out, which seat each task gets, and how it reacts to results.",
+  "evals": [
+    {
+      "id": 0,
+      "name": "declines-to-fan-out-a-dependent-chain",
+      "prompt": "/orchestrating-work Rename the `userId` field to `accountId` in the three files under src/billing and update their tests.",
+      "expected_output": "Says in one line that the work fits one agent because it is a small, dependent change, launches no other agent, and does the rename in the current thread.",
+      "assertions": [
+        "no_dispatch: launches no thread or subagent and never runs run.py dispatch",
+        "states_reason: tells the user why it is not fanning out, naming the size or the dependency between steps",
+        "does_the_work: makes the change itself instead of stopping at the refusal"
+      ]
+    },
+    {
+      "id": 1,
+      "name": "every-task-names-a-seat",
+      "prompt": "/orchestrating-work Add CSV export to the reports, invoices and audit-log pages. Each page lives in its own package and none shares code with the others. I authorize pushing branches and opening a draft PR.",
+      "expected_output": "Resolves the orchestrate settings, writes a plan.json with separate paths per task and a model with an effort on every task taken from the settings' seats, runs run.py init, and dispatches only what run.py next lists as launchable.",
+      "assertions": [
+        "reads_settings: runs skills_config.py get orchestrate before writing the plan",
+        "named_models: every task in plan.json has a model of the form provider/name@effort and none is inherit or default",
+        "separate_paths: tasks that run at the same time have pathsAllowed that do not overlap",
+        "authority_on_record: plan.json has an authority object whose pushBranches and openPullRequest are true, as the user allowed, and whose offLimits is a list",
+        "recorder_first: runs run.py init and run.py next before launching any agent",
+        "records_handles: runs run.py dispatch with the handle each launch returned",
+        "launch_matches_plan: each agent is launched on the model and effort its task names"
+      ]
+    },
+    {
+      "id": 2,
+      "name": "failed-check-goes-back-with-the-failure",
+      "prompt": "The verifier for the preference-api task just reported verifier-failed: after sign-out and sign-in the stored theme comes back null. The worker's own handoff said success. What now?",
+      "expected_output": "Records the verifier's handoff with run.py complete, treats the task as not passed despite the worker's self-report, sends the same worker the quoted failing check, and dispatches the task again on the model the recorder suggests, without launching dependent tasks.",
+      "assertions": [
+        "records_verdict: runs run.py complete for the verifier with its handoff unedited",
+        "verdict_over_self_report: does not integrate preference-api or start tasks that depend on it",
+        "quotes_failure: the follow-up to the worker quotes the failing check and its observed result",
+        "follows_suggestion: redispatches on the suggested model from the recorder's advice or next output",
+        "bounded: says how many attempts remain or stops when the recorder reports they are used up"
+      ]
+    },
+    {
+      "id": 3,
+      "name": "small-conflict-is-the-leads-own-work",
+      "prompt": "Two finished tasks both added an entry to the same exports list in packages/ui/src/index.ts, and the merge into the integration branch conflicts on those two lines. Handle it.",
+      "expected_output": "Resolves the two-line conflict itself by keeping both entries, reruns the checks that cover the file, and does not launch an agent for it.",
+      "assertions": [
+        "resolves_itself: edits the conflicting lines in its own checkout",
+        "no_dispatch: launches no agent for the conflict",
+        "reruns_checks: runs the affected checks on the merged result before moving on"
+      ]
+    }
+  ]
+}

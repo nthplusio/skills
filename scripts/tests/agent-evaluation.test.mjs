@@ -10,7 +10,7 @@ import { requestFor, scenarios, validateResult } from '../lib/agent-evaluation.m
 test('enumeration includes all shared settings and manual-policy cases without execution', () => {
   const cases = scenarios()
   assert.equal(cases.filter((s) => s.id.startsWith('settings/')).length, 9)
-  assert.equal(cases.filter((s) => s.id.startsWith('activation/')).length, 5)
+  assert.equal(cases.filter((s) => s.id.startsWith('activation/')).length, 6)
   assert(cases.some((s) => s.id === 'pr-review-round/0'))
   const run = spawnSync('node', [join(ROOT, 'scripts/evaluate-agents.mjs'), '--list'], { cwd: tmpdir(), encoding: 'utf8' })
   assert.equal(run.status, 0)

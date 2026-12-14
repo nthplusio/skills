@@ -1,0 +1,91 @@
+{
+  "section": "orchestrate",
+  "version": 1,
+  "properties": {
+    "seats": {
+      "type": "object",
+      "question": "Which model and effort should each seat use, written the way this harness selects a model, such as provider/name@effort?",
+      "properties": {
+        "lead": {
+          "type": "string",
+          "default": "anthropic/claude-opus-5-5@high"
+        },
+        "lead_hard": {
+          "type": "string",
+          "default": "anthropic/claude-fable-5-2@high"
+        },
+        "worker": {
+          "type": "string",
+          "default": "anthropic/claude-sonnet-5-5@high"
+        },
+        "worker_judgment": {
+          "type": "string",
+          "default": "anthropic/claude-opus-5-5@medium"
+        },
+        "worker_mechanical": {
+          "type": "string",
+          "default": "anthropic/claude-haiku-5-5@medium"
+        },
+        "verifier": {
+          "type": "string",
+          "default": "anthropic/claude-opus-5-5@medium"
+        },
+        "sublead": {
+          "type": "string",
+          "default": "anthropic/claude-opus-5-5@high"
+        },
+        "step_up": {
+          "type": "string",
+          "default": "anthropic/claude-opus-5-5@high"
+        }
+      }
+    },
+    "limits": {
+      "type": "object",
+      "question": "How many workers may run at once, how many dispatches may one run spend, how many levels of leads are allowed, is there a time budget in hours for the run, and after how many hours is one running task overdue (0 for no limit)?",
+      "properties": {
+        "concurrent": {
+          "type": "integer",
+          "default": 5
+        },
+        "dispatches": {
+          "type": "integer",
+          "default": 20
+        },
+        "depth": {
+          "type": "integer",
+          "default": 2
+        },
+        "hours": {
+          "type": "integer",
+          "default": 0
+        },
+        "task_hours": {
+          "type": "integer",
+          "default": 0
+        }
+      }
+    },
+    "retry": {
+      "type": "object",
+      "question": "After a failed check, how many more rounds may one task get, and up to which effort may a retry be raised before it moves to the step-up seat?",
+      "properties": {
+        "rounds": {
+          "type": "integer",
+          "default": 2
+        },
+        "effort_ceiling": {
+          "type": "string",
+          "enum": [
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max"
+          ],
+          "default": "high"
+        }
+      }
+    }
+  }
+}

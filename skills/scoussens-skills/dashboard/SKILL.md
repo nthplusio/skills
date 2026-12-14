@@ -33,6 +33,9 @@ else is optional and the contract says what the page shows in its place.
   what each worker reported. The planner maps those into
   `.orchestrate/<slug>/status.json` as the [producers table](#producers)
   shows and rewrites it from `state.json` after each loop pass.
+- An `orchestrating-work` run keeps the same three files, written by that
+  skill's recorder. Its lead runs `run.py status <workspace>`, which writes
+  `.orchestrate/<slug>/status.json` in this contract's shape.
 - A producer without a file, such as a task that spawned subagents or a thread
   that spawned child threads, writes the minimal record from the
   [producers table](#producers) and keeps it updated from what it can inspect:
@@ -136,13 +139,14 @@ the path or link with who can see it.
 
 ## Producers
 
-Three producers, and the smallest record each writes. Every row needs `id`,
+Four producers, and the smallest record each writes. Every row needs `id`,
 `title` and `owner` with `id`, `label` and `state`; the contract lists the
 optional fields and their defaults.
 
 | Producer | Rows | Minimal status file |
 | --- | --- | --- |
 | An orchestrate loop (`.orchestrate/<slug>/state.json` and `handoffs/`) | one per task in `state.json`; `owner` is the worker thread (`agentId`, its URL from the adapter, and `state` from the task's status), `work` comes from the task's handoff, and `blocked_by` from the plan's dependencies | `{"schema_version": 2, "run_id": "orchestrate-auth-rewrite", "title": "Auth rewrite", "presentation": {}, "updated_at": "2026-10-14T09:00:00Z", "tasks": [{"id": "session-store", "title": "Replace the session store", "owner": {"id": "T-42-7", "label": "Worker thread", "state": "complete", "href": "https://example.org/threads/T-42-7"}, "work": {"state": "delivered", "summary": "Signed-cookie store landed on orch/auth-rewrite/session-store.", "reason": "handoffs/session-store.md"}}, {"id": "verify-login", "title": "Verify the login flow", "owner": {"id": "T-42-9", "label": "Verifier thread", "state": "active", "activity": "Running the login matrix."}, "blocked_by": []}]}`. Fuller records add `goal`, `decisions` when a task is Andon-stopped, `evidence` from handoff links, and `history` from loop passes; `evals/dashboard-preview.json` shows every optional field. |
+| An `orchestrating-work` run (`.orchestrate/<slug>/state.json` and `handoffs/`) | one per task; `owner` is the worker's or verifier's agent handle, `work` comes from the recorded handoff and any verifier's verdict, and `blocked_by` from the tasks it still waits on | written by that skill's `run.py status <workspace>`; do not write it by hand |
 | A single task that spawned subagents | one per subagent | `{"schema_version": 2, "run_id": "task-migrate-auth", "title": "Migrate the auth module", "presentation": {}, "tasks": [{"id": "research", "title": "Compare the two session stores", "owner": {"id": "subagent-1", "label": "Research subagent", "state": "complete"}, "work": {"state": "delivered", "summary": "Recommended the signed-cookie store.", "reason": "Report returned."}}, {"id": "tests", "title": "Port the session tests", "owner": {"id": "subagent-2", "label": "Test subagent", "state": "active", "activity": "Rewriting the expiry cases."}}]}` |
 | A thread that spawned child threads | one per child thread | `{"schema_version": 2, "run_id": "thread-42", "title": "Child threads of T-42", "presentation": {}, "tasks": [{"id": "T-42-1", "title": "Index last week's meetings", "owner": {"id": "thread-42-1", "label": "Meeting index thread", "state": "active", "href": "https://example.org/threads/T-42-1"}}, {"id": "T-42-2", "title": "Draft the release brief", "owner": {"id": "thread-42-2", "label": "Release brief thread", "state": "waiting"}, "work": {"state": "waiting", "summary": "Waiting for the meeting index to finish.", "reason": "The brief cites the index."}}]}` |
 
