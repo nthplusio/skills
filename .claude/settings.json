@@ -17,6 +17,14 @@
           { "type": "command", "command": "python3 \"$CLAUDE_PROJECT_DIR\"/scripts/agent-guard.py || exit 2" }
         ]
       }
+    ],
+    "SessionStart": [
+      {
+        "matcher": "compact",
+        "hooks": [
+          { "type": "command", "command": "python3 -B \"$CLAUDE_PROJECT_DIR\"/skills/scoussens-skills/orchestrating-work/assets/hooks/claude-code/orchestrate-resume.py" }
+        ]
+      }
     ]
   }
 }

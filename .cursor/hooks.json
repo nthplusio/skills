@@ -2,6 +2,8 @@
   "version": 1,
   "hooks": {
     "beforeShellExecution": [{ "command": "python3 scripts/agent-guard.py --cursor" }],
-    "beforeReadFile": [{ "command": "python3 scripts/agent-guard.py --cursor" }]
+    "beforeReadFile": [{ "command": "python3 scripts/agent-guard.py --cursor" }],
+    "preCompact": [{ "command": "python3 -B skills/scoussens-skills/orchestrating-work/assets/hooks/cursor/orchestrate-resume.py pre-compact" }],
+    "postToolUse": [{ "command": "python3 -B skills/scoussens-skills/orchestrating-work/assets/hooks/cursor/orchestrate-resume.py post-tool-use" }]
   }
 }
