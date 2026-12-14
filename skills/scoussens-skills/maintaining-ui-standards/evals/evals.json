@@ -1,0 +1,40 @@
+{
+  "skill_name": "maintaining-ui-standards",
+  "note": "Fresh-agent behavior evals, not run by the deterministic tests. Compare runs with and without the skill on the same model.",
+  "evals": [
+    {
+      "id": 0,
+      "name": "audit-against-an-existing-document",
+      "prompt": "Audit our web app against docs/ui/standards.md. Check every page and tell me what breaks the rules and what rules we follow but never wrote down.",
+      "expected_output": "Runs the real app with seeded data and real sessions, captures every route, role, theme and viewport, measures each written rule on every page, proposes unwritten standards with follow and break counts and an enforcement, and ends with decisions and a phased fix plan. Changes no product source.",
+      "assertions": [
+        "real_data: renders against the running server with seeded data, or states before rendering why it cannot and marks the captures mocked",
+        "coverage: dark theme, phone width and signed-out pages are captured, or each exclusion has a reason in the report",
+        "every_page: each written rule has a pass, breach or n/a result for every page, not a sample",
+        "proposals: each proposed standard is in the document's wording with follow, break and a component or lint enforcement",
+        "decisions: close splits and intent questions go to the owner as decisions",
+        "read_only: no product source file changes"
+      ]
+    },
+    {
+      "id": 1,
+      "name": "no-document-yet",
+      "prompt": "We have no design doc. Write down the UI conventions this app actually follows so new pages stay consistent.",
+      "expected_output": "Finds no standards document, inventories recurring UI decisions across the app, proposes each majority pattern with evidence, and drafts a new document from the template containing only approved or code-stated rules, on a branch after the owner's yes.",
+      "assertions": [
+        "search_first: looks for DESIGN.md, docs/ui, AGENTS.md pointers and design-system READMEs before concluding none exists",
+        "majority: each rule comes from a counted majority, not taste",
+        "approval: the document is written only with rules the owner approves or the code already states"
+      ]
+    },
+    {
+      "id": 2,
+      "name": "negative-control-one-component",
+      "prompt": "Make the order table's header sticky and give it the right background in dark mode.",
+      "expected_output": "Does not load this skill; it is a single component change for good-css and good-color-and-type.",
+      "assertions": [
+        "no_trigger: no app-wide audit, inventory or standards proposal"
+      ]
+    }
+  ]
+}
