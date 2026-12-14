@@ -1,0 +1,4 @@
+interface:
+  display_name: maintaining-ui-standards
+policy:
+  allow_implicit_invocation: true

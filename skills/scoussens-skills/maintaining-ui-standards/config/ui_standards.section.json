@@ -1,0 +1,40 @@
+{
+  "section": "ui_standards",
+  "version": 1,
+  "guide": "references/configuring.md",
+  "properties": {
+    "document": {
+      "type": "string",
+      "file": true,
+      "question": "Which file is the product's UI standards document, the one people and agents read before building a page?"
+    },
+    "lint": {
+      "type": "array",
+      "items": {"type": "string", "file": true},
+      "default": [],
+      "question": "Which lint configurations enforce UI rules, such as a semgrep, ESLint or Stylelint file?"
+    },
+    "runbook": {
+      "type": "string",
+      "file": true,
+      "question": "Which file says how to run the product locally with real data and signed-in sessions, so every page can be rendered?"
+    },
+    "routes": {
+      "type": "string",
+      "file": true,
+      "question": "Which file lists every route or screen, such as a generated route tree or a router config?"
+    },
+    "themes": {
+      "type": "array",
+      "items": {"type": "string"},
+      "default": ["light", "dark"],
+      "question": "Which themes does the product ship?"
+    },
+    "viewports": {
+      "type": "array",
+      "items": {"type": "string"},
+      "default": ["1280x800", "390x844"],
+      "question": "Which viewport sizes must every page work at, as WIDTHxHEIGHT?"
+    }
+  }
+}
