@@ -1,7 +1,7 @@
 {
-  "schemaVersion": 1,
+  "schemaVersion": 2,
   "published": null,
-  "nextId": 37,
+  "nextId": 41,
   "entries": [
     {
       "id": "D1",
@@ -12,7 +12,6 @@
         "In decision-needed",
         "In the run recorder"
       ],
-      "card": "**D1. Where does the ledger of owner decisions live?** Asked when the run was framed. In decision-needed, any skill that asks the owner can use it; in the recorder, only orchestrated runs can. Recommendation: decision-needed.",
       "blocks": [],
       "status": "answered",
       "ruling": {
@@ -25,7 +24,14 @@
         "at": "2026-12-15T00:10:41.028+00:00",
         "where": "https://ampcode.com/threads/T-01a27550-22bf-77e6-8cf1-833637208b4f"
       },
-      "added": "2026-12-14T21:20:00+00:00"
+      "added": "2026-12-14T21:20:00+00:00",
+      "why": "",
+      "now": "",
+      "example": "",
+      "tradeoff": "",
+      "ifWait": "",
+      "steps": [],
+      "legacy": true
     },
     {
       "id": "D2",
@@ -36,7 +42,6 @@
         "Keep the standing count",
         "Print none open alone"
       ],
-      "card": "**D2. Does the summary line keep the standing count when nothing is open?** The ledger-script worker printed 'Decisions: none open.' whenever nothing was open or unshown, so standing choices dropped out of sight. Options: keep the count, or keep the short line. Holding up: nothing yet.",
       "blocks": [],
       "status": "answered",
       "ruling": {
@@ -49,7 +54,14 @@
         "at": "2026-12-15T00:10:41.028+00:00",
         "where": "https://ampcode.com/threads/T-01a27550-22bf-77e6-8cf1-833637208b4f"
       },
-      "added": "2026-12-14T23:00:00+00:00"
+      "added": "2026-12-14T23:00:00+00:00",
+      "why": "",
+      "now": "",
+      "example": "",
+      "tradeoff": "",
+      "ifWait": "",
+      "steps": [],
+      "legacy": true
     },
     {
       "id": "D3",
@@ -60,7 +72,6 @@
         "Track it",
         "Ignore it"
       ],
-      "card": "**D3. Is the default ledger tracked in Git?** The lead had ignored .nthplusio-skills/decisions.json so decision history outside a run was not committed. Options: track it with the work, or keep ignoring it. Holding up: nothing yet.",
       "blocks": [],
       "status": "answered",
       "ruling": {
@@ -73,7 +84,14 @@
         "at": "2026-12-15T00:10:41.028+00:00",
         "where": "https://ampcode.com/threads/T-01a27550-22bf-77e6-8cf1-833637208b4f"
       },
-      "added": "2026-12-14T23:00:00+00:00"
+      "added": "2026-12-14T23:00:00+00:00",
+      "why": "",
+      "now": "",
+      "example": "",
+      "tradeoff": "",
+      "ifWait": "",
+      "steps": [],
+      "legacy": true
     },
     {
       "id": "D4",
@@ -84,7 +102,6 @@
         "One file for every skill",
         "Each skill keeps its own"
       ],
-      "card": "**D4. One home for decisions, or one per skill?** decision-needed said a tracking-projects record's queue is the ledger and, separately, that a run's decisions.json is; only orchestrating-work said which wins when both exist. Holding up: nothing yet.",
       "blocks": [],
       "status": "answered",
       "ruling": {
@@ -97,7 +114,14 @@
         "at": "2026-12-15T00:10:41.028+00:00",
         "where": "https://ampcode.com/threads/T-01a27550-22bf-77e6-8cf1-833637208b4f"
       },
-      "added": "2026-12-14T23:00:00+00:00"
+      "added": "2026-12-14T23:00:00+00:00",
+      "why": "",
+      "now": "",
+      "example": "",
+      "tradeoff": "",
+      "ifWait": "",
+      "steps": [],
+      "legacy": true
     },
     {
       "id": "D5",
@@ -105,7 +129,6 @@
       "question": "Choices an agent makes without asking go in the same ledger as decided entries.",
       "recommendation": "",
       "options": [],
-      "card": "Decided by the lead: agent-made choices are recorded as decided entries beside the asks, because they were repeated in replies as often as the open asks.",
       "blocks": [],
       "status": "standing",
       "ruling": null,
@@ -114,7 +137,14 @@
         "at": "2026-12-15T00:10:41.420+00:00",
         "where": "https://ampcode.com/threads/T-01a27550-22bf-77e6-8cf1-833637208b4f"
       },
-      "added": "2026-12-14T21:25:00+00:00"
+      "added": "2026-12-14T21:25:00+00:00",
+      "why": "Decided by the lead: agent-made choices are recorded as decided entries beside the asks, because they were repeated in replies as often as the open asks.",
+      "now": "",
+      "example": "",
+      "tradeoff": "",
+      "ifWait": "",
+      "steps": [],
+      "legacy": false
     },
     {
       "id": "D6",
@@ -122,7 +152,6 @@
       "question": "Each skill that reads the ledger ships a byte-identical copy of decisions.py and its schema.",
       "recommendation": "",
       "options": [],
-      "card": "Decided by the lead: a skill installs alone and may not reach into another skill's folder, so orchestrating-work and tracking-projects carry copies, and a test in decision-needed fails when a copy differs.",
       "blocks": [],
       "status": "standing",
       "ruling": null,
@@ -131,7 +160,14 @@
         "at": "2026-12-15T00:10:41.420+00:00",
         "where": "https://ampcode.com/threads/T-01a27550-22bf-77e6-8cf1-833637208b4f"
       },
-      "added": "2026-12-14T21:25:00+00:00"
+      "added": "2026-12-14T21:25:00+00:00",
+      "why": "Decided by the lead: a skill installs alone and may not reach into another skill's folder, so orchestrating-work and tracking-projects carry copies, and a test in decision-needed fails when a copy differs.",
+      "now": "",
+      "example": "",
+      "tradeoff": "",
+      "ifWait": "",
+      "steps": [],
+      "legacy": false
     },
     {
       "id": "D7",
@@ -139,7 +175,6 @@
       "question": "One file for every skill means one ledger per repository, and a block names a run's task as <rootSlug>/<task>.",
       "recommendation": "",
       "options": [],
-      "card": "Decided by the lead, as its reading of ruling D4: the ledger is .nthplusio-skills/decisions.json for decision-needed, the run recorder and tracking-projects alike; since every plan has a final-check, a block holds a run's task only as <rootSlug>/<task>.",
       "blocks": [],
       "status": "standing",
       "ruling": null,
@@ -148,7 +183,14 @@
         "at": "2026-12-15T00:10:41.420+00:00",
         "where": "https://ampcode.com/threads/T-01a27550-22bf-77e6-8cf1-833637208b4f"
       },
-      "added": "2026-12-14T23:08:00+00:00"
+      "added": "2026-12-14T23:08:00+00:00",
+      "why": "Decided by the lead, as its reading of ruling D4: the ledger is .nthplusio-skills/decisions.json for decision-needed, the run recorder and tracking-projects alike; since every plan has a final-check, a block holds a run's task only as <rootSlug>/<task>.",
+      "now": "",
+      "example": "",
+      "tradeoff": "",
+      "ifWait": "",
+      "steps": [],
+      "legacy": false
     },
     {
       "id": "D8",
@@ -156,7 +198,6 @@
       "question": "The rendered decisions.md stays ignored by Git, with the ledger's backup and scratch files.",
       "recommendation": "",
       "options": [],
-      "card": "Decided by the lead: decisions.md is written from the tracked ledger by render, so committing it would add a second copy that can go stale.",
       "blocks": [],
       "status": "standing",
       "ruling": null,
@@ -165,7 +206,14 @@
         "at": "2026-12-15T00:10:41.420+00:00",
         "where": "https://ampcode.com/threads/T-01a27550-22bf-77e6-8cf1-833637208b4f"
       },
-      "added": "2026-12-14T23:08:00+00:00"
+      "added": "2026-12-14T23:08:00+00:00",
+      "why": "Decided by the lead: decisions.md is written from the tracked ledger by render, so committing it would add a second copy that can go stale.",
+      "now": "",
+      "example": "",
+      "tradeoff": "",
+      "ifWait": "",
+      "steps": [],
+      "legacy": false
     },
     {
       "id": "D9",
@@ -173,7 +221,6 @@
       "question": "A ledger the recorder cannot read holds every launch and refuses nothing else.",
       "recommendation": "",
       "options": [],
-      "card": "Decided by the worker on the recorder, and the lead agreed: next still answers and names the repair, so a lead is never locked out of its own run, and a broken ledger is never read as no decisions.",
       "blocks": [],
       "status": "standing",
       "ruling": null,
@@ -182,7 +229,14 @@
         "at": "2026-12-15T00:10:41.420+00:00",
         "where": "https://ampcode.com/threads/T-01a27550-22bf-77e6-8cf1-833637208b4f"
       },
-      "added": "2026-12-14T22:40:00+00:00"
+      "added": "2026-12-14T22:40:00+00:00",
+      "why": "Decided by the worker on the recorder, and the lead agreed: next still answers and names the repair, so a lead is never locked out of its own run, and a broken ledger is never read as no decisions.",
+      "now": "",
+      "example": "",
+      "tradeoff": "",
+      "ifWait": "",
+      "steps": [],
+      "legacy": false
     },
     {
       "id": "D10",
@@ -190,7 +244,6 @@
       "question": "answer refuses an ask whose current card is not recorded as shown; veto is unchanged.",
       "recommendation": "",
       "options": [],
-      "card": "Decided by the lead after the first final check found a ruling could be recorded on an edited card the owner never saw: show the card, record it with shown, then answer.",
       "blocks": [],
       "status": "standing",
       "ruling": null,
@@ -199,7 +252,14 @@
         "at": "2026-12-15T00:10:41.420+00:00",
         "where": "https://ampcode.com/threads/T-01a27550-22bf-77e6-8cf1-833637208b4f"
       },
-      "added": "2026-12-14T23:22:00+00:00"
+      "added": "2026-12-14T23:22:00+00:00",
+      "why": "Decided by the lead after the first final check found a ruling could be recorded on an edited card the owner never saw: show the card, record it with shown, then answer.",
+      "now": "",
+      "example": "",
+      "tradeoff": "",
+      "ifWait": "",
+      "steps": [],
+      "legacy": false
     },
     {
       "id": "D11",
@@ -207,7 +267,6 @@
       "question": "A ledger with a repeated id after a Git merge is refused and repaired by hand; there is no automatic merge.",
       "recommendation": "",
       "options": [],
-      "card": "Decided by the lead: tracking the ledger in Git lets two branches add the same id; every load refuses such a file and names the id, and decision-needed's ledger reference gives the repair.",
       "blocks": [],
       "status": "standing",
       "ruling": null,
@@ -216,7 +275,14 @@
         "at": "2026-12-15T00:10:41.420+00:00",
         "where": "https://ampcode.com/threads/T-01a27550-22bf-77e6-8cf1-833637208b4f"
       },
-      "added": "2026-12-14T23:08:00+00:00"
+      "added": "2026-12-14T23:08:00+00:00",
+      "why": "Decided by the lead: tracking the ledger in Git lets two branches add the same id; every load refuses such a file and names the id, and decision-needed's ledger reference gives the repair.",
+      "now": "",
+      "example": "",
+      "tradeoff": "",
+      "ifWait": "",
+      "steps": [],
+      "legacy": false
     },
     {
       "id": "D12",
@@ -224,7 +290,6 @@
       "question": "A tracking-projects record holds no decisions, and an older record is moved by the commands check prints, with no import command.",
       "recommendation": "",
       "options": [],
-      "card": "Decided by the worker on tracking-projects: record.py reads the ledger and the record keeps one paragraph naming it, because a record on a wiki or hosted page cannot hold a copy a script keeps in step; check fails on decisions still written in a record and prints each move with its own date.",
       "blocks": [],
       "status": "standing",
       "ruling": null,
@@ -233,7 +298,14 @@
         "at": "2026-12-15T00:10:41.420+00:00",
         "where": "https://ampcode.com/threads/T-01a27550-22bf-77e6-8cf1-833637208b4f"
       },
-      "added": "2026-12-14T23:36:00+00:00"
+      "added": "2026-12-14T23:36:00+00:00",
+      "why": "",
+      "now": "",
+      "example": "",
+      "tradeoff": "",
+      "ifWait": "",
+      "steps": [],
+      "legacy": true
     },
     {
       "id": "D13",
@@ -241,7 +313,6 @@
       "question": "In a new thread, list --not-shown-in WHERE returns the cards to show again, matching WHERE as a substring.",
       "recommendation": "",
       "options": [],
-      "card": "Decided by the worker on the ledger: a card shown only in another thread keeps shown set, so a flag finds it by the thread id or link in shown.where; --unshown still means never shown.",
       "blocks": [],
       "status": "standing",
       "ruling": null,
@@ -250,7 +321,14 @@
         "at": "2026-12-15T00:10:41.420+00:00",
         "where": "https://ampcode.com/threads/T-01a27550-22bf-77e6-8cf1-833637208b4f"
       },
-      "added": "2026-12-14T23:55:00+00:00"
+      "added": "2026-12-14T23:55:00+00:00",
+      "why": "Decided by the worker on the ledger: a card shown only in another thread keeps shown set, so a flag finds it by the thread id or link in shown.where; --unshown still means never shown.",
+      "now": "",
+      "example": "",
+      "tradeoff": "",
+      "ifWait": "",
+      "steps": [],
+      "legacy": false
     },
     {
       "id": "D14",
@@ -258,7 +336,6 @@
       "question": "The recorder's in-place receipts leave out the ledger, its backup and scratch files, and decisions.md.",
       "recommendation": "",
       "options": [],
-      "card": "Decided by the worker on the ledger: the lead writes these files in the checkout that tasks work in, so without this a decision recorded mid-run would count as a change no task owns.",
       "blocks": [],
       "status": "standing",
       "ruling": null,
@@ -267,7 +344,14 @@
         "at": "2026-12-15T00:10:41.420+00:00",
         "where": "https://ampcode.com/threads/T-01a27550-22bf-77e6-8cf1-833637208b4f"
       },
-      "added": "2026-12-14T23:55:00+00:00"
+      "added": "2026-12-14T23:55:00+00:00",
+      "why": "Decided by the worker on the ledger: the lead writes these files in the checkout that tasks work in, so without this a decision recorded mid-run would count as a change no task owns.",
+      "now": "",
+      "example": "",
+      "tradeoff": "",
+      "ifWait": "",
+      "steps": [],
+      "legacy": false
     },
     {
       "id": "D15",
@@ -275,7 +359,6 @@
       "question": "shown refuses without --where, the place the owner saw the cards.",
       "recommendation": "",
       "options": [],
-      "card": "Decided by the lead after the second final check: a showing recorded with no place came back as not shown in every thread, so shown needs a link to the reply, the thread's link or id, or the published page's address.",
       "blocks": [],
       "status": "standing",
       "ruling": null,
@@ -284,7 +367,14 @@
         "at": "2026-12-15T01:04:17.574+00:00",
         "where": "https://ampcode.com/threads/T-01a27550-22bf-77e6-8cf1-833637208b4f"
       },
-      "added": "2026-12-15T00:36:00+00:00"
+      "added": "2026-12-15T00:36:00+00:00",
+      "why": "",
+      "now": "",
+      "example": "",
+      "tradeoff": "",
+      "ifWait": "",
+      "steps": [],
+      "legacy": true
     },
     {
       "id": "D16",
@@ -292,7 +382,6 @@
       "question": "record.py check does not try to catch a decision told in plain prose outside the record's Decisions section.",
       "recommendation": "",
       "options": [],
-      "card": "Decided by the lead after the second final check: check fails on a decision written as a list item, numbered item, table row, quote or heading, and on anything but the ledger paragraph in the Decisions section; prose elsewhere is beyond a reliable check, so the skill's text forbids it. The worker's rule marks such a line by a question mark, a leading id like D4. or a leading decision word, so an ordinary list line that asks a question also fails.",
       "blocks": [],
       "status": "standing",
       "ruling": null,
@@ -301,7 +390,14 @@
         "at": "2026-12-15T01:04:17.574+00:00",
         "where": "https://ampcode.com/threads/T-01a27550-22bf-77e6-8cf1-833637208b4f"
       },
-      "added": "2026-12-15T00:36:00+00:00"
+      "added": "2026-12-15T00:36:00+00:00",
+      "why": "",
+      "now": "",
+      "example": "",
+      "tradeoff": "",
+      "ifWait": "",
+      "steps": [],
+      "legacy": true
     },
     {
       "id": "D17",
@@ -309,7 +405,6 @@
       "question": "A card names what it holds up in backticks, and record.py check fails unless those names are exactly the ask's blocks.",
       "recommendation": "",
       "options": [],
-      "card": "Decided by the worker on tracking-projects, and the lead brought decision-needed's card layout in line: names in backticks can be compared with blocks as sets, which free text cannot.",
       "blocks": [],
       "status": "standing",
       "ruling": null,
@@ -318,7 +413,14 @@
         "at": "2026-12-15T01:04:17.574+00:00",
         "where": "https://ampcode.com/threads/T-01a27550-22bf-77e6-8cf1-833637208b4f"
       },
-      "added": "2026-12-15T01:00:00+00:00"
+      "added": "2026-12-15T01:00:00+00:00",
+      "why": "Decided by the worker on tracking-projects, and the lead brought decision-needed's card layout in line: names in backticks can be compared with blocks as sets, which free text cannot.",
+      "now": "",
+      "example": "",
+      "tradeoff": "",
+      "ifWait": "",
+      "steps": [],
+      "legacy": false
     },
     {
       "id": "D18",
@@ -326,7 +428,6 @@
       "question": "record.py refuses a --ledger inside a Git repository that is not that repository's own ledger.",
       "recommendation": "",
       "options": [],
-      "card": "Decided by the lead after the second final check found tracking-projects still offered a second home: --ledger only names the repository's ledger from outside it, or a ledger for a project in no Git repository.",
       "blocks": [],
       "status": "standing",
       "ruling": null,
@@ -335,7 +436,14 @@
         "at": "2026-12-15T01:04:17.574+00:00",
         "where": "https://ampcode.com/threads/T-01a27550-22bf-77e6-8cf1-833637208b4f"
       },
-      "added": "2026-12-15T00:36:00+00:00"
+      "added": "2026-12-15T00:36:00+00:00",
+      "why": "Decided by the lead after the second final check found tracking-projects still offered a second home: --ledger only names the repository's ledger from outside it, or a ledger for a project in no Git repository.",
+      "now": "",
+      "example": "",
+      "tradeoff": "",
+      "ifWait": "",
+      "steps": [],
+      "legacy": false
     },
     {
       "id": "D19",
@@ -347,7 +455,6 @@
         "One more fix round and a fourth check",
         "Stop and leave everything uncommitted"
       ],
-      "card": "**D19. `record.py check` still passes some decisions written into a project record. Do I commit with that limit stated, or widen the check first?**\n**Recommendation:** (a) commit now and state the limit, so the check promises only what it catches.\n\n- **Why it's asked:** the third and last final check failed 1 of 16 acceptance checks. I had worded that check to say `check` fails on any decision written as a list item, heading, table row or quote. The verifier found forms that still pass.\n- **Now:** the other 15 checks are met and `npm run verify` exits 0. Nothing is committed.\n- **Example:** under Lane work, `- [ ] **Decision:** ship Friday?` fails `check`, and `- Ship Friday, says Dana` passes. (a) leaves that and tells the editor not to write it. (b) tries to catch it by its verbs, and would then also fail a line such as `- Dana says the build is green`. (c) changes nothing.\n- **Options:**\n  - (a) Commit now, with the limit stated in the plan and in the skill's text. No more code and no further check.\n  - (b) Run one more fix round and a fourth check, beyond the run's limit of three. More ordinary lines in a record will fail `check`.\n  - (c) Stop and leave everything uncommitted.\n- **Tradeoff:** a careless editor can still write a decision as an unmarked list line. The overview page reads decisions only from the ledger, so the owner's queue stays right either way.\n- **Holding up:** `the commit`, committing the ledger work in logical commits.\n\n- **Evidence:**\n  - Forms that pass under Lane work, from the third verifier's handoff: `- [x] Dana chose spaces over tabs (2026-12-14)`; `- Owner said yes to one active Book`; `- [ ] Waiting on the owner: ship Friday`; `- [ ] D12 - Ship Friday`; the headings `### Waiting on the owner` and `### Owner rulings`.\n  - What fails now and passed before: a card whose Holding up differs from the ask's blocks, a numbered item, table row or quote in the Decisions section, `#### Needs the owner`, and `- [ ] **Decision:** …`.\n  - Checks 12 and 16, which also failed or were new, are met. 15 of the 16 rules the verifier broke were caught by a test; the one that survived behaves the same as the real code.\n  - Smaller limits the verifier noted: a `~~~` code fence and text such as `x?.y` fail `check` wrongly; answered asks are not compared with their cards; `record.py` accepts another repository's ledger.\n",
       "blocks": [
         "the commit"
       ],
@@ -362,7 +469,14 @@
         "at": "2026-12-15T01:19:54.895+00:00",
         "where": "https://ampcode.com/threads/T-01a27550-22bf-77e6-8cf1-833637208b4f"
       },
-      "added": "2026-12-15T01:19:54.868+00:00"
+      "added": "2026-12-15T01:19:54.868+00:00",
+      "why": "",
+      "now": "",
+      "example": "",
+      "tradeoff": "",
+      "ifWait": "",
+      "steps": [],
+      "legacy": true
     },
     {
       "id": "D20",
@@ -370,7 +484,6 @@
       "question": "Acceptance check 15 now lists the forms record.py check fails on, in place of \"any decision written in the record\".",
       "recommendation": "",
       "options": [],
-      "card": "Decided by the lead after the owner's ruling on D19: no rule set catches a ruling told with none of the marked words, such as `- Friday it is`, so a fourth check of \"any decision\" would fail by its wording. The check now names a question mark, a leading id or label, a verb of ruling or saying without a ledger id, a heading that names an owner or ruling, and a cited id the ledger lacks; every form the third check found must fail. Stated limits: plain prose, a ruling with none of those words, and the wording of a line that cites an id.",
       "blocks": [],
       "status": "standing",
       "ruling": null,
@@ -379,7 +492,14 @@
         "at": "2026-12-15T03:16:58.224+00:00",
         "where": "https://ampcode.com/threads/T-01a27550-22bf-77e6-8cf1-833637208b4f"
       },
-      "added": "2026-12-15T03:16:58.164+00:00"
+      "added": "2026-12-15T03:16:58.164+00:00",
+      "why": "",
+      "now": "",
+      "example": "",
+      "tradeoff": "",
+      "ifWait": "",
+      "steps": [],
+      "legacy": true
     },
     {
       "id": "D21",
@@ -387,7 +507,6 @@
       "question": "The final check gets a fourth attempt, by maxAttempts 4 on that task alone; the run's retry setting stays at three.",
       "recommendation": "",
       "options": [],
-      "card": "Decided by the lead to carry out the owner's ruling on D19 (\"one more fix round and a fourth check\"): only the final verifier's limit is raised, in the run's plan, and no setting in the repository changes.",
       "blocks": [],
       "status": "standing",
       "ruling": null,
@@ -396,7 +515,14 @@
         "at": "2026-12-15T03:16:58.224+00:00",
         "where": "https://ampcode.com/threads/T-01a27550-22bf-77e6-8cf1-833637208b4f"
       },
-      "added": "2026-12-15T03:16:58.194+00:00"
+      "added": "2026-12-15T03:16:58.194+00:00",
+      "why": "Decided by the lead to carry out the owner's ruling on D19 (\"one more fix round and a fourth check\"): only the final verifier's limit is raised, in the run's plan, and no setting in the repository changes.",
+      "now": "",
+      "example": "",
+      "tradeoff": "",
+      "ifWait": "",
+      "steps": [],
+      "legacy": false
     },
     {
       "id": "D22",
@@ -404,7 +530,6 @@
       "question": "record.py check exempts three lines of the record's own format, and a heading that only says rule or rules is not read as naming a ruling.",
       "recommendation": "",
       "options": [],
-      "card": "Decided by the tracking worker and the lead in the fourth fix round: the record's own section headings, its title in the form `# <Project>: work done and remaining`, and the Lanes table's header row would otherwise fail the wider check, so those three lines are exempt and nothing an editor writes is. The lead narrowed the worker's heading rule so `#### Rules` passes. Ordinary lines such as `- Owner: Dana` and `- Pending CI` now fail, as D19's card said they would; the narrowest relief is dropping the Owner and Pending labels, which changes the acceptance check and so needs the owner.",
       "blocks": [],
       "status": "standing",
       "ruling": null,
@@ -413,7 +538,14 @@
         "at": "2026-12-15T03:35:58.406+00:00",
         "where": "https://ampcode.com/threads/T-01a27550-22bf-77e6-8cf1-833637208b4f"
       },
-      "added": "2026-12-15T03:35:58.380+00:00"
+      "added": "2026-12-15T03:35:58.380+00:00",
+      "why": "",
+      "now": "",
+      "example": "",
+      "tradeoff": "",
+      "ifWait": "",
+      "steps": [],
+      "legacy": true
     },
     {
       "id": "D23",
@@ -425,7 +557,6 @@
         "Run a fifth check limited to check 9, then commit",
         "Stop and leave everything uncommitted"
       ],
-      "card": "**D23. The fourth and last check failed only on missing tests, which I have since added. Do I commit on my own proof that they work, or get an independent fifth check first?**\n**Recommendation:** (a) commit now. The independent check confirmed the behavior, and what I added is tests whose effect is mechanical to show.\n\n- **Why it's asked:** you said to commit once the final check passes. The fourth check reported a failure, so that condition is not met, and your ruling on D19 allowed no check after the fourth.\n- **Now:** the verifier found 15 of 16 acceptance checks met, including check 15, the one that failed three times. Check 9 failed: four rules in `record.py` could be removed with every test still passing. I added three tests that cover the four, each removal now fails the suite, and `npm run verify` exits 0. Nothing is committed.\n- **Example:** remove the rule that strips wrapping, and `- (Pending) ship Friday` passes `check`. Before, no test noticed. Now `test_a_label_inside_wrapping_still_opens_the_line` fails. With (a) you rely on my run of that; with (b) a verifier that did not write the test repeats it.\n- **Options:**\n  - (a) Commit now in logical commits, with no push. The evidence for the last tests is mine alone.\n  - (b) Run a fifth check, limited to check 9 and the text I changed after the fourth, then commit if it passes. About 20 minutes and one of the 2 dispatches left.\n  - (c) Stop and leave everything uncommitted.\n- **Tradeoff:** (a) skips an independent look at about 30 lines of tests and 10 lines of text written after the check. The commits stay local and unpushed, so a later finding becomes a follow-up commit.\n- **Holding up:** `the commit`, committing the ledger work in logical commits.\n\n- **Evidence:**\n  - The fourth verifier's handoff, `.orchestrate/decision-ledger/handoffs/final-check.4.md`: \"Check 15: met\", \"Check 10: met\", \"Checks 1–8, 11–14 and 16: still met\", and on check 9, \"No code change is needed; the behaviour is already right.\" It broke 21 rules and 17 were caught by a test.\n  - The four removals and the test that now catches each, run by the lead in scratch copies under /tmp: wrapping not stripped, `test_a_label_inside_wrapping_still_opens_the_line`; a Lanes header with an extra column exempt, and the header exempt outside Lanes, `test_only_the_exact_lanes_header_under_lanes_is_exempt`, one assertion each; link targets not stripped, `test_a_question_mark_in_a_link_target_passes`. The unchanged copy passes.\n  - What changed after the fourth check, all in `skills/scoussens-skills/tracking-projects/`: three tests in `evals/test_record.py`; in `references/document.md` the label Decided, the exact Lanes header and two more stated limits; a sample id written as a code span in `assets/example-record.md`; a link to the rule in `SKILL.md`. `record.py` did not change. These answer the verifier's findings outside the checks.\n  - State now: suites of 86, 146 and 67 tests pass, the 2 browser tests pass, `npm run verify` exit 0 with 24 suites, index tree `eec818c`.\n  - Your words: \"Commit the ledger work in logical commits once the final check and verify pass\", and on D19, \"D19b, one more fix round and a fourth check\".\n  - Not proven either way: no behavior eval has run on the rewritten text of the three skills.\n",
       "blocks": [
         "the commit"
       ],
@@ -440,7 +571,14 @@
         "at": "2026-12-15T03:59:12.224+00:00",
         "where": "https://ampcode.com/threads/T-01a27550-22bf-77e6-8cf1-833637208b4f"
       },
-      "added": "2026-12-15T03:59:12.196+00:00"
+      "added": "2026-12-15T03:59:12.196+00:00",
+      "why": "",
+      "now": "",
+      "example": "",
+      "tradeoff": "",
+      "ifWait": "",
+      "steps": [],
+      "legacy": true
     },
     {
       "id": "D24",
@@ -452,7 +590,6 @@
         "Fix both, run a sixth check of the fixes, then commit",
         "Stop and leave everything uncommitted"
       ],
-      "card": "**D24. The fifth check failed on one rule with no test and found one gap in the script. Do I fix both and commit on my own proof, or have the fixes checked independently first?**\n**Recommendation:** (a) fix both and commit on my proof. Each check has found less than the one before, and a fresh hunt for untested rules may never come back empty.\n\n- **Why it's asked:** you ruled \"commit if it passes\", and the fifth check did not pass. I have changed no file of the work since it ran.\n- **Now:** all 21 rule removals from the fourth check are caught, the scripts are unchanged, and the five text findings are gone. Of 10 new removals, 9 are caught. `npm run verify` exits 0 on the files the check saw. Nothing is committed.\n- **Example:** `- Decided: ship Friday, see D1` fails `check` today. Delete Decided from the labels and it passes, and no test notices. Separately, `- Needs: owner sign-off` passes today, though acceptance check 15 names Needs as a label. Under (a) and (b) I add the test and make that line fail; under (b) the verifier then repeats both.\n- **Options:**\n  - (a) I make the fixes, rerun verify, and commit in logical commits with no push. This uses the run's last dispatch. The proof of the fixes is mine alone.\n  - (b) I make the fixes, a sixth check covers only them, and I commit if it passes. About 25 minutes. It needs the run's dispatch limit raised from 20 to 21, which choosing (b) approves.\n  - (c) Stop and leave everything uncommitted.\n- **Tradeoff:** (a) commits a one-word change to `record.py` and about 30 lines of tests and text that no independent check has seen. The commits stay local, so a later finding becomes a follow-up commit.\n- **Holding up:** `the commit`, committing the ledger work in logical commits.\n\n- **Evidence:**\n  - The fifth verifier's handoff, `.orchestrate/decision-ledger/handoffs/final-check.5.md`: \"Check 9: not met … Decided as an opening label, can be removed with all 67 tests still passing\"; \"The 21 removals from check 4 are all caught\"; \"The new tests also catch a different edit of the same four rules\"; \"The scripts are unchanged\"; \"The text: all five earlier findings are gone.\"\n  - Why no test notices: without a ledger id on the line, the verb rule catches \"decided\" anyway. The label rule alone decides only when the line cites an id the ledger holds.\n  - The fixes I would make, all under `skills/scoussens-skills/tracking-projects/`:\n    - a test that a line opening with Decided, Ruled, Approved or Vetoed and citing a held id fails with the label message;\n    - `Needs` matched as a whole word in `record.py`, so `- Needs: owner sign-off` fails, with a test;\n    - three sentences in `references/document.md`, which the verifier found differ from the script: Markdown link targets are skipped, the title is exempt from the label and heading rules only, and each table cell is read as an opening.\n  - Left as a stated limit: `- [ ] Asked Dana about Friday` passes, since \"Asked\" is neither a label nor a ruling verb.\n  - How the checks have gone: the third failed on 16 written forms that passed `check`; the fourth on four rules with no test; the fifth on one rule with no test and one colon form.\n  - Your words: \"D23b, run the fifth check limited to check 9, then commit if it passes\".\n  - Not proven either way: no behavior eval has run on the rewritten text of the three skills.\n",
       "blocks": [
         "the commit"
       ],
@@ -467,7 +604,14 @@
         "at": "2026-12-15T05:00:26.468+00:00",
         "where": "https://ampcode.com/threads/T-01a27550-22bf-77e6-8cf1-833637208b4f"
       },
-      "added": "2026-12-15T05:00:26.441+00:00"
+      "added": "2026-12-15T05:00:26.441+00:00",
+      "why": "",
+      "now": "",
+      "example": "",
+      "tradeoff": "",
+      "ifWait": "",
+      "steps": [],
+      "legacy": true
     },
     {
       "id": "D25",
@@ -475,7 +619,6 @@
       "question": "This run's dispatch limit is 21 and its final check has a sixth attempt; no setting in the repository changes.",
       "recommendation": "",
       "options": [],
-      "card": "Decided by the lead to carry out the owner's ruling on D24 (\"fix both and run a sixth check of the fixes\"): the limit was raised by one through a personal settings layer, applied with `sync --refresh-settings` and then removed, and the final verifier's `maxAttempts` is 6 in this run's plan alone.",
       "blocks": [],
       "status": "standing",
       "ruling": null,
@@ -484,7 +627,14 @@
         "at": "2026-12-15T05:06:22.753+00:00",
         "where": "https://ampcode.com/threads/T-01a27550-22bf-77e6-8cf1-833637208b4f"
       },
-      "added": "2026-12-15T05:06:22.694+00:00"
+      "added": "2026-12-15T05:06:22.694+00:00",
+      "why": "",
+      "now": "",
+      "example": "",
+      "tradeoff": "",
+      "ifWait": "",
+      "steps": [],
+      "legacy": true
     },
     {
       "id": "D26",
@@ -492,7 +642,6 @@
       "question": "Every label, ruling verb and heading name of record.py check has its own test case, and a line that opens with Needs fails whatever follows it.",
       "recommendation": "",
       "options": [],
-      "card": "Decided by the lead in the fix round after the fifth final check: the verifier named one label with no test, Decided, and the tests now list every label, verb and heading name instead, so removing any one of the 56 fails the suite. `- Needs: owner sign-off` now fails like `- Needs owner sign-off`. A line that opens with Asked stays outside the rule, as a ruling told with none of the marked words. `references/document.md` now says that link targets are skipped, that the title is exempt from the label and heading rules only, and that each table cell is read as an opening.",
       "blocks": [],
       "status": "standing",
       "ruling": null,
@@ -501,7 +650,14 @@
         "at": "2026-12-15T05:06:22.753+00:00",
         "where": "https://ampcode.com/threads/T-01a27550-22bf-77e6-8cf1-833637208b4f"
       },
-      "added": "2026-12-15T05:06:22.724+00:00"
+      "added": "2026-12-15T05:06:22.724+00:00",
+      "why": "",
+      "now": "",
+      "example": "",
+      "tradeoff": "",
+      "ifWait": "",
+      "steps": [],
+      "legacy": true
     },
     {
       "id": "D27",
@@ -509,7 +665,6 @@
       "question": "The sixth check runs again after its orb failed, on a seventh attempt and a 22nd dispatch, for this run only.",
       "recommendation": "",
       "options": [],
-      "card": "Decided by the lead: the verifier's orb lost its connection before the sixth check's first command, so it reported `verifier-blocked` and checked nothing. The owner's ruling on D24 asked for that check, so once the orb answered a connection test the lead ran it again instead of asking a second time. The limit was raised by one through a personal settings layer, applied with `sync --refresh-settings` and then removed; no setting in the repository changed.",
       "blocks": [],
       "status": "standing",
       "ruling": null,
@@ -518,7 +673,14 @@
         "at": "2026-12-15T05:22:41.404+00:00",
         "where": "https://ampcode.com/threads/T-01a27550-22bf-77e6-8cf1-833637208b4f"
       },
-      "added": "2026-12-15T05:22:41.377+00:00"
+      "added": "2026-12-15T05:22:41.377+00:00",
+      "why": "",
+      "now": "",
+      "example": "",
+      "tradeoff": "",
+      "ifWait": "",
+      "steps": [],
+      "legacy": true
     },
     {
       "id": "D28",
@@ -531,7 +693,6 @@
         "Add the two tests, run a seventh check that also hunts for new removals, then commit",
         "Stop and leave everything uncommitted"
       ],
-      "card": "**D28. The sixth check failed on two more rules with no test. Do I add the two tests and commit, or check again first, and if so does the next check hunt for new gaps or only repeat the ones found?**\n**Recommendation:** (b) add the two tests, then one independent check that repeats every removal made so far and hunts for no new ones, and commit if all are caught. You get the independent look you chose twice, and the check can finish.\n\n- **Why it's asked:** you ruled \"commit if the sixth check passes\", and it did not. Each check since the third has also been told to invent up to five new rule removals, and each time one or two had no test, so a check of that kind may never pass.\n- **Now:** the sixth check found `record.py` behaves as acceptance check 15 says, the scripts changed only by the one word I claimed, and the text matches the script. Of 103 rule removals it made, 101 are caught by a test. I have changed no file since it ran. Nothing is committed.\n- **Example:** `| 4, export | T-lane-4 | layout-export | Delivery | Dana approved the export |` under Lanes fails `check` today. Change the script to excuse a Delivery row in any section and it passes, and no test notices. With (a) I add that test and you rely on my run of it. With (b) the verifier repeats all 103 removals. With (c) it also looks for a 104th.\n- **Options:**\n  - (a) Add the two tests and commit in logical commits, with no push. The proof of the two tests is mine alone.\n  - (b) Add the two tests, run a seventh check that repeats the 103 removals and reads the two tests, and commit if every removal is caught. About 25 minutes.\n  - (c) Add the two tests, run a seventh check that also hunts for new removals, as the last three did, and commit if it passes. About 25 minutes, and it may fail again on something new.\n  - (d) Stop and leave everything uncommitted.\n- **Tradeoff:** (b) leaves a rule nobody has thought to remove unproven. Acceptance check 9 says \"each rule … has a test that fails when the rule is removed\"; under (b) that is shown for 103 removals and not proven beyond them.\n- **Holding up:** `the commit`, committing the ledger work in logical commits.\n\n- **Evidence:**\n  - The sixth verifier's handoff, `.orchestrate/decision-ledger/handoffs/final-check.7.md`: \"The scripts changed only as claimed\"; \"Check 15: met\"; \"The text: all four differences from check 5 are gone\"; \"Check 9: not met … Two removals of check-15 rules leave all 70 tests passing\".\n  - The two removals: a Delivery row excused in any section, where check 15 excuses it only under Done; and a Done row of Kind Ruling also read by the general rules, where the record fails either way and only the message changes.\n  - What it did catch: all 67 removals of a label, verb, heading word or ending; all 21 from the fourth check; all 10 from the fifth; 3 of 5 new ones.\n  - The two tests are written and proven in a scratch copy under /tmp, not in the checkout: with both added, the suite passes on the real script, and each removal fails its own test, `test_a_delivery_row_outside_done_that_states_a_ruling_fails` and `test_a_ruling_row_under_done_is_reported_once_with_its_move`. This run is the lead's own.\n  - One wording fix goes with them: `references/document.md` will list the labels Answered by research and Open to veto, which the script already fails on.\n  - How the checks have gone: the third failed on 16 written forms that passed `check`; the fourth on four rules with no test; the fifth on one rule with no test and one colon form; the sixth on two rules with no test and no fault in the script.\n  - Cost in the run's limits, which your choice approves, for this run only: (a) one more dispatch, 23 in all; (b) and (c) two more, 24 in all, and an eighth attempt of the final check.\n  - `npm run verify` exits 0 with 24 suites on the files the sixth check saw.\n  - Your words: \"D24b, fix both and run a sixth check of the fixes, then commit if it passes\", and \"Good, commit if the sixth check passes\".\n  - Not proven either way: no behavior eval has run on the rewritten text of the three skills.\n",
       "blocks": [
         "the commit"
       ],
@@ -546,7 +707,14 @@
         "at": "2026-12-15T05:36:06.752+00:00",
         "where": "https://ampcode.com/threads/T-01a27550-22bf-77e6-8cf1-833637208b4f"
       },
-      "added": "2026-12-15T05:36:06.725+00:00"
+      "added": "2026-12-15T05:36:06.725+00:00",
+      "why": "",
+      "now": "",
+      "example": "",
+      "tradeoff": "",
+      "ifWait": "",
+      "steps": [],
+      "legacy": true
     },
     {
       "id": "D29",
@@ -554,7 +722,6 @@
       "question": "This run's dispatch limit is 24 and its final check has an eighth attempt, for the seventh check the owner chose in D28; no setting in the repository changes.",
       "recommendation": "",
       "options": [],
-      "card": "Decided by the lead to carry out the owner's ruling on D28 (\"add the two tests and run a seventh check that only repeats the 103 removals\"): the limit was raised by two through a personal settings layer, applied with `sync --refresh-settings` and then removed, and the final verifier's `maxAttempts` is 8 in this run's plan alone. Acceptance check 9 now says what that check shows: a test catches each of the 103 removals the final checks made, and a rule nobody removed is not proven. `references/document.md` also lists the labels Answered by research and Open to veto, which the script already failed on.",
       "blocks": [],
       "status": "standing",
       "ruling": null,
@@ -563,7 +730,14 @@
         "at": "2026-12-15T05:49:40.368+00:00",
         "where": "https://ampcode.com/threads/T-01a27550-22bf-77e6-8cf1-833637208b4f"
       },
-      "added": "2026-12-15T05:49:40.341+00:00"
+      "added": "2026-12-15T05:49:40.341+00:00",
+      "why": "",
+      "now": "",
+      "example": "",
+      "tradeoff": "",
+      "ifWait": "",
+      "steps": [],
+      "legacy": true
     },
     {
       "id": "D30",
@@ -574,7 +748,6 @@
         "Commit and push now",
         "Wait for the seventh check"
       ],
-      "card": "**D30. Ship now without the seventh check, or wait for it?**\n**Recommendation:** none; the owner ruled before being asked.\n\n- **Why it's asked:** while the lead was adding the two tests for the seventh check chosen in D28, the owner sent a new instruction that replaces that ruling.\n- **Now:** the two tests are in, proven by the lead alone. The seventh check was reserved and never started.\n- **Options:**\n  - (a) Commit and push now; improve after shipping.\n  - (b) Wait for the seventh check.\n- **Holding up:** `the commit`, committing and pushing the ledger work.\n",
       "blocks": [
         "the commit"
       ],
@@ -589,7 +762,14 @@
         "at": "2026-12-15T05:50:35.756+00:00",
         "where": "https://ampcode.com/threads/T-01a27550-22bf-77e6-8cf1-833637208b4f"
       },
-      "added": "2026-12-15T05:50:35.728+00:00"
+      "added": "2026-12-15T05:50:35.728+00:00",
+      "why": "",
+      "now": "",
+      "example": "",
+      "tradeoff": "",
+      "ifWait": "",
+      "steps": [],
+      "legacy": true
     },
     {
       "id": "D31",
@@ -597,7 +777,6 @@
       "question": "With the orchestrate set dropped, remove everything only that set used, and keep sync.py's port, extension and plugin-publishing features.",
       "recommendation": "",
       "options": [],
-      "card": "Chosen by the agent: removed 39 files (the set's two files, the Amp runtime adapter with the orchestrate-bridge plugin source, the adapter interface, the native recorder, its Git helper, their reference and test), because nothing else in the pack installs or runs them. Kept the port, extension and plugin-publishing code in sync.py, which fixture tests still cover and which a later publish needs to retire the bridge plugin.",
       "blocks": [],
       "status": "standing",
       "ruling": null,
@@ -606,7 +785,14 @@
         "at": "2026-12-15T14:10:20.444+00:00",
         "where": "https://ampcode.com/threads/T-01a27550-22bf-77e6-8cf1-833637208b4f"
       },
-      "added": "2026-12-15T14:10:11.916+00:00"
+      "added": "2026-12-15T14:10:11.916+00:00",
+      "why": "",
+      "now": "",
+      "example": "",
+      "tradeoff": "",
+      "ifWait": "",
+      "steps": [],
+      "legacy": true
     },
     {
       "id": "D32",
@@ -614,7 +800,6 @@
       "question": "Point the poteto-mode pointer from its SKILL.md, because upstream no longer ships playbooks/orchestrate.md.",
       "recommendation": "",
       "options": [],
-      "card": "Chosen by the agent: the pstack set's extension pointed from playbooks/orchestrate.md, a file upstream pstack dropped, so the installed workflow reference had nothing linking to it. The entry point is now poteto-mode's SKILL.md, which adds a two-line pointer to every poteto-mode load.",
       "blocks": [],
       "status": "standing",
       "ruling": null,
@@ -623,7 +808,14 @@
         "at": "2026-12-15T14:10:20.472+00:00",
         "where": "https://ampcode.com/threads/T-01a27550-22bf-77e6-8cf1-833637208b4f"
       },
-      "added": "2026-12-15T14:10:11.943+00:00"
+      "added": "2026-12-15T14:10:11.943+00:00",
+      "why": "",
+      "now": "",
+      "example": "",
+      "tradeoff": "",
+      "ifWait": "",
+      "steps": [],
+      "legacy": true
     },
     {
       "id": "D33",
@@ -631,7 +823,6 @@
       "question": "Replace the 80-line orchestration workflow reference with a short router to orchestrating-work.",
       "recommendation": "",
       "options": [],
-      "card": "Chosen by the agent: the reference installed into poteto-mode now says that a multi-agent run belongs to orchestrating-work and that bounded fan-out stays with swarm, arena and interrogate. The old rules on naming, worktrees, integration and proof were written around the removed recorder and adapter; they were dropped without a rule-by-rule comparison against orchestrating-work.",
       "blocks": [],
       "status": "standing",
       "ruling": null,
@@ -640,7 +831,14 @@
         "at": "2026-12-15T14:10:20.499+00:00",
         "where": "https://ampcode.com/threads/T-01a27550-22bf-77e6-8cf1-833637208b4f"
       },
-      "added": "2026-12-15T14:10:11.970+00:00"
+      "added": "2026-12-15T14:10:11.970+00:00",
+      "why": "",
+      "now": "",
+      "example": "",
+      "tradeoff": "",
+      "ifWait": "",
+      "steps": [],
+      "legacy": true
     },
     {
       "id": "D34",
@@ -648,7 +846,6 @@
       "question": "Remove the dashboard contract's Amp publication receipt subsection along with the producer that read it.",
       "recommendation": "",
       "options": [],
-      "card": "Chosen by the agent: the only reader of the '## Publication receipt' handoff section was the removed adapter's dashboard producer, and orchestrating-work's run.py status writes no publication stages, so the subsection described nothing the pack still does.",
       "blocks": [],
       "status": "standing",
       "ruling": null,
@@ -657,7 +854,14 @@
         "at": "2026-12-15T14:10:20.526+00:00",
         "where": "https://ampcode.com/threads/T-01a27550-22bf-77e6-8cf1-833637208b4f"
       },
-      "added": "2026-12-15T14:10:11.997+00:00"
+      "added": "2026-12-15T14:10:11.997+00:00",
+      "why": "Chosen by the agent: the only reader of the '## Publication receipt' handoff section was the removed adapter's dashboard producer, and orchestrating-work's run.py status writes no publication stages, so the subsection described nothing the pack still does.",
+      "now": "",
+      "example": "",
+      "tradeoff": "",
+      "ifWait": "",
+      "steps": [],
+      "legacy": false
     },
     {
       "id": "D35",
@@ -665,7 +869,6 @@
       "question": "In the shipped Amp profile, drop the slack-signal row and the run-naming section, and rewrite the cursor-sdk and cursor-tools rows.",
       "recommendation": "",
       "options": [],
-      "card": "Chosen by the agent: slack-signal was the removed set's own need; the naming section and the two rows described the removed adapter and its scripted loop. cursor-sdk is now 'none' and cursor-tools names the shell tool and gh. The profile template lost its naming section for the same reason.",
       "blocks": [],
       "status": "standing",
       "ruling": null,
@@ -674,7 +877,14 @@
         "at": "2026-12-15T14:10:20.553+00:00",
         "where": "https://ampcode.com/threads/T-01a27550-22bf-77e6-8cf1-833637208b4f"
       },
-      "added": "2026-12-15T14:10:12.025+00:00"
+      "added": "2026-12-15T14:10:12.025+00:00",
+      "why": "",
+      "now": "",
+      "example": "",
+      "tradeoff": "",
+      "ifWait": "",
+      "steps": [],
+      "legacy": true
     },
     {
       "id": "D36",
@@ -682,7 +892,6 @@
       "question": "For the workspace refresh, run the pstack sync against cursor/plugins at 0a7e681 and drop the slack-signal row from the saved Amp profile.",
       "recommendation": "",
       "options": [],
-      "card": "Chosen by the agent: a copy of the pack skills alone would not have changed poteto-mode, so the refresh also ran a pstack sync. It used the local clone of cursor/plugins at 0a7e681, the commit the trial ran on, instead of fetching a newer upstream; no installed file differs from ea36ce9. The saved Amp profile lost its slack-signal row, a need only the retired set had. Both are in workspace skills commit 53441bf.",
       "blocks": [],
       "status": "standing",
       "ruling": null,
@@ -691,7 +900,106 @@
         "at": "2026-12-15T14:39:47.396+00:00",
         "where": "https://ampcode.com/threads/T-01a27550-22bf-77e6-8cf1-833637208b4f"
       },
-      "added": "2026-12-15T14:39:47.369+00:00"
+      "added": "2026-12-15T14:39:47.369+00:00",
+      "why": "",
+      "now": "",
+      "example": "",
+      "tradeoff": "",
+      "ifWait": "",
+      "steps": [],
+      "legacy": true
+    },
+    {
+      "id": "D37",
+      "kind": "decided",
+      "question": "A ledger written before cards had fields is rewritten on its first save, and each earlier card moves into that decision's notes file.",
+      "recommendation": "",
+      "why": "The agent chose it so no thread migrates by hand and nothing you were shown is lost; the file as it was stays beside the ledger as a backup.",
+      "now": "",
+      "example": "",
+      "options": [],
+      "steps": [],
+      "ifWait": "",
+      "tradeoff": "",
+      "blocks": [],
+      "legacy": false,
+      "status": "standing",
+      "ruling": null,
+      "withdrawn": null,
+      "shown": {
+        "at": "2026-12-15T15:55:48.829+00:00",
+        "where": "https://ampcode.com/threads/T-01a27550-22bf-77e6-8cf1-833637208b4f"
+      },
+      "added": "2026-12-15T15:54:50.936+00:00"
+    },
+    {
+      "id": "D38",
+      "kind": "decided",
+      "question": "A card's word caps are fixed in decisions.py and are not a setting: 30 for the question, 35 to 60 per field, 170 for the card, 210 with an example.",
+      "recommendation": "",
+      "why": "The agent chose fixed caps so every repository's cards read alike; a setting would let one run raise them until the page is unreadable again.",
+      "now": "",
+      "example": "",
+      "options": [],
+      "steps": [],
+      "ifWait": "",
+      "tradeoff": "",
+      "blocks": [],
+      "legacy": false,
+      "status": "standing",
+      "ruling": null,
+      "withdrawn": null,
+      "shown": {
+        "at": "2026-12-15T15:55:48.829+00:00",
+        "where": "https://ampcode.com/threads/T-01a27550-22bf-77e6-8cf1-833637208b4f"
+      },
+      "added": "2026-12-15T15:54:50.971+00:00"
+    },
+    {
+      "id": "D39",
+      "kind": "decided",
+      "question": "The decisions page and an orchestrated run's report give each ruling one line, cut at 160 characters; the ledger keeps your full words.",
+      "recommendation": "",
+      "why": "The agent and the worker on the report chose it because full rulings were most of the old page's length.",
+      "now": "",
+      "example": "",
+      "options": [],
+      "steps": [],
+      "ifWait": "",
+      "tradeoff": "",
+      "blocks": [],
+      "legacy": false,
+      "status": "standing",
+      "ruling": null,
+      "withdrawn": null,
+      "shown": {
+        "at": "2026-12-15T15:55:48.829+00:00",
+        "where": "https://ampcode.com/threads/T-01a27550-22bf-77e6-8cf1-833637208b4f"
+      },
+      "added": "2026-12-15T15:54:51.008+00:00"
+    },
+    {
+      "id": "D40",
+      "kind": "decided",
+      "question": "tracking-projects no longer has its own card template or card checks; its overview page draws each open decision from the ledger's fields and gives each ruling one line.",
+      "recommendation": "",
+      "why": "The worker on tracking-projects and the agent chose it so there is one card format; the full ruling stays in the ledger.",
+      "now": "",
+      "example": "",
+      "options": [],
+      "steps": [],
+      "ifWait": "",
+      "tradeoff": "",
+      "blocks": [],
+      "legacy": false,
+      "status": "standing",
+      "ruling": null,
+      "withdrawn": null,
+      "shown": {
+        "at": "2026-12-15T16:19:16.597+00:00",
+        "where": "https://ampcode.com/threads/T-01a27550-22bf-77e6-8cf1-833637208b4f"
+      },
+      "added": "2026-12-15T16:19:16.529+00:00"
     }
   ]
 }
