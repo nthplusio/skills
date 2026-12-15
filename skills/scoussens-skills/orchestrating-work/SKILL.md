@@ -9,7 +9,7 @@ description: >-
   multi-agent build, or for /orchestrating-work. Not for work one agent can
   finish in one context window, a single delegated subtask, a PR review round,
   or a status record on its own.
-compatibility: Python 3.9+ for scripts/run.py (standard library only). Git for integration. A harness that can launch other agents.
+compatibility: Python 3.9+ for scripts/run.py and scripts/decisions.py (standard library only). Git for integration. A harness that can launch other agents.
 disable-model-invocation: true
 metadata:
   needs: terms, owners.launch, owners.inspect, owners.message, owners.collect, owners.workspace_model, owners.close, helpers.invoke, monitoring.wake, models.select, evidence.transfer, evidence.retain_before_close, compaction.skills, compaction.restore, compaction.nearest_event
@@ -22,13 +22,13 @@ You are the lead: you own the goal, the plan and the final judgment, and you are
 ## Rules you must not break
 
 - **Every delegated task names a model and an effort** from the `orchestrate` settings. The recorder refuses `inherit`, `default` and an empty value.
-- **Workers rarely run on your model, the run's most expensive seat.** Give file-changing work to a kind of agent that can be given its seat's model. When it works in its own environment and you may not push, send it your work by the harness's file transfer rather than use a helper on your model. The recorder refuses file-changing work or a second-level lead on your model unless the task's `agent` field says so, and `next` counts such dispatches under `leadModel`.
+- **Workers rarely run on your model, the run's most expensive seat.** Give file-changing work to a kind of agent that can be given its seat's model. When it works in its own environment and you may not push, send it your work by the harness's file transfer rather than use a helper on your model. The recorder refuses file-changing work or a second-level lead on your model unless the task's `agent` field says so.
 - **You are the only writer.** Only you run the recorder's writing commands and edit `plan.json`. Record each launch at once: `reserve`, launch under the printed title, `dispatch` with the returned handle. Save each agent's final message to a file unedited and pass that file to `complete`.
-- **Run `next` before every write.** Each write after `init` takes `--seen <token>` from the latest `next`; any write or plan edit makes the token stale, and the recorder refuses a stale one. Copy commands from `doNow`.
-- **Keep working while workers run.** A kind's `completion` (`each`, `together` or `pull`) decides whether you wait on it. Record each result as it arrives and dispatch what became launchable.
+- **Run `next` before every write.** Each write after `init` takes `--seen <token>` from the latest `next`; a write, plan edit or ledger change makes it stale, and the recorder refuses a stale one. Copy commands from `doNow`.
+- **Keep working while workers run.** A kind's `completion` decides whether you wait on it. Record each result as it arrives and dispatch what became launchable.
 - **Check once, on the whole.** One independent check runs on the integrated result; a single task gets its own verifier only when a mistake there is costly or hard to see.
-- **Close a worker once its result is integrated.** When `authority.closeWorkers` is true, close it yourself; otherwise ask the owner first. `next` lists them under `toClose`; the recorder refuses any other.
-- **Ask the owner only through `decision-needed`.** Decide reversible, in-scope choices yourself and list them.
+- **Close a worker once its result is integrated.** When `authority.closeWorkers` is true, close it yourself; otherwise ask the owner first.
+- **Ask the owner only through `decision-needed`.** Decide reversible, in-scope choices yourself. Record each ask and each such choice in the repository's ledger ([references/decisions.md](references/decisions.md)); replies give its summary line, not the cards again.
 - **When you no longer hold this text, run `run.py next <workspace>` and follow `doNow`, your next steps as exact commands.** Every recorder command ends with `rules`, this run's standing rules.
 
 ## 0. Decide whether to orchestrate
@@ -45,8 +45,8 @@ Delegate by context, not by role: hand off a piece that needs little from the re
 2. Learn what this harness can do. Run `python3 -B <harness-discovery>/scripts/state.py due --harness <name>`; when its first line starts with `due`, load `harness-discovery` and re-evaluate before you plan. Then read `state.py resolve --harness <name>`. `terms` lists each kind of agent with whether you can choose its model, whether it shares your checkout and how you learn it finished; `compaction` says what a compaction keeps. `adapters` names this skill's reference for the harness, such as [references/amp.md](references/amp.md); read it. When a tool's own parameters differ from the saved facts, the tool is right. With nothing saved, inspect your tool list.
 3. Write down the goal in the owner's words, the run's acceptance checks and what is out of scope, and let the owner correct it.
 4. Settle authority once and write it into `plan.json` as `authority`: may workers push branches, may you open a pull request, may you close finished workers without asking (`closeWorkers`), and which systems are off limits. `init` refuses a plan without it. Without push authority, choose the transfer route from [references/integration.md](references/integration.md) before the first dispatch.
-5. Offer the resume hook. A compaction can drop this skill's text: Amp drops it whole, and Claude Code keeps a skill's first 5,000 tokens. `assets/hooks/` holds a hook for Amp, Claude Code and Cursor that calls `run.py leads` and, after a compaction, puts a pointer to your unfinished run in front of you. Install it, with the step in your harness's reference, only when the owner agrees.
-6. When the run will outlast this session or carry owner decisions, start a record with `tracking-projects`, with you as its editor.
+5. Offer the resume hook. A compaction can drop this skill's text. `assets/hooks/` holds a hook for Amp, Claude Code and Cursor that calls `run.py leads` and, after a compaction, puts a pointer to your unfinished run in front of you. Install it, with the step in your harness's reference, only when the owner agrees.
+6. When the run will outlast this session, start a record with `tracking-projects`, with you as its editor. Owner decisions stay in the repository's ledger, which the record reads too.
 
 **Done when** you hold the settings, the launch and wake mechanism, the acceptance checks, the authority and the owner's answer on the hook.
 
@@ -67,7 +67,7 @@ Then run `python3 -B <this skill>/scripts/run.py init <workspace> --writer <your
 
 ## 3. Dispatch
 
-Run `run.py next <workspace>`. It lists `launchable` tasks, tasks `waiting` on others or `serialized` behind a running agent in the same checkout, retries with a `suggestedModel`, and the dispatches and hours left. Run each step below as `doNow` prints it.
+Run `run.py next <workspace>`. It lists `launchable` tasks, tasks `waiting` on others or `serialized` behind a running agent in the same checkout, retries with a `suggestedModel`, and the dispatches and hours left. `awaitingDecision` lists this run's tasks an open question in the ledger blocks as `<rootSlug>/<task>`; `reserve` and `dispatch` refuse them until the owner answers. Run each step below as `doNow` prints it.
 
 For each launchable task:
 
@@ -110,7 +110,7 @@ A helper ends by itself and is never listed. An agent whose task used its attemp
 
 ## 7. Check the whole once
 
-Put one final verifier in the plan from the start: a `verifier` task with no `verifies`, whose `dependsOn` lists every task that changes code. `check`, `init` and `sync` warn when it is missing or misses a code task. It becomes launchable once they have passed and are integrated; point it at the integrated result and the run's acceptance checks.
+Put one final verifier in the plan from the start: a `verifier` task with no `verifies`, whose `dependsOn` lists every task that changes code. It becomes launchable once they have passed and are integrated; point it at the integrated result and the run's acceptance checks.
 
 If it fails, add a fix task for the owner of each failing piece of code, add those tasks to the final verifier's `dependsOn`, and run `sync`. `next` holds the verifier under `held` until a fix passes and is integrated. A pass goes stale when a task other than a verifier finishes after the check started, and `next` offers the check again. Stop after its configured rounds and report what still fails.
 
@@ -118,7 +118,7 @@ If it fails, add a fix task for the owner of each failing piece of code, add tho
 
 ## 8. Report
 
-`run.py report <workspace>` writes `<workspace>/report.md` from the run's files: mid-run, where every task stands; once settled, the base of your final report. Run it when the owner asks for progress and when the run settles. `next` lists what happened since the last report under `sinceReport`; whether the owner hears about it before they ask is your call. The report ends with what the recorder cannot know: what is pushed, what you decided without asking, and what the owner still has to decide. Add those yourself.
+`run.py report <workspace>` writes `<workspace>/report.md` from the run's files: mid-run, where every task stands; once settled, the base of your final report. Run it when the owner asks for progress and when the run settles. `next` lists what happened since the last report under `sinceReport`; whether the owner hears about it before they ask is your call. The report takes the decisions from the ledger and ends with what the recorder cannot know, such as what is pushed. Add that yourself.
 
 ## 9. Deliver
 

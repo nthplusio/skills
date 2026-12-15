@@ -100,7 +100,7 @@ A skill installs as one directory and may link only inside it, so each seam belo
 | `pr-review-round` | The run's pull request | A review round under the repository's review settings | None. Optional final step. |
 | `pstack-sync` | Nothing at run time | Nothing | Retire the `orchestrate` set, its adapter and its transforms after the side-by-side run. Point the Poteto entry text at the new skill. |
 
-One overlap needs a rule. A run can have three status stores: `state.json`, the tracking record and tickets. `state.json` holds lifecycle. The tracking record holds what the owner reads and decides, and is required only for runs that span sessions or carry decisions. Tickets are updated from `state.json` and never edited as a second task list.
+One overlap needs a rule. A run can have three status stores: `state.json`, the tracking record and tickets. `state.json` holds lifecycle. The tracking record holds what the owner reads, and is required only for runs that span sessions. What the owner decides is in the repository's decisions ledger, `.nthplusio-skills/decisions.json`, which the record's overview page and the run recorder both read ([decision ledger](decision-ledger.md)). Tickets are updated from `state.json` and never edited as a second task list.
 
 ## Decisions
 

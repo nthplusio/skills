@@ -1,0 +1,98 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "decision-needed decisions.json",
+  "description": "The ledger of one body of work's owner decisions. Only scripts/decisions.py writes it, and it checks the file against this schema every time it reads or saves one. Rules a schema cannot state live in that script: each id is unique, and nextId is above every id in use, so no id is ever reused.",
+  "type": "object",
+  "required": ["schemaVersion", "published", "nextId", "entries"],
+  "additionalProperties": false,
+  "properties": {
+    "$schema": {"type": "string"},
+    "schemaVersion": {"const": 1, "description": "the shape of this file; a script that does not know the number refuses the file"},
+    "published": {
+      "type": ["string", "null"],
+      "pattern": "\\S",
+      "errorMessage": "must be null, or a URL or path",
+      "description": "where the rendered ledger is published (a URL or path), or null when it is not"
+    },
+    "nextId": {"type": "integer", "minimum": 1, "description": "the number the next entry's id takes; it only grows"},
+    "entries": {"type": "array", "items": {"$ref": "#/$defs/entry"}}
+  },
+  "$defs": {
+    "text": {"type": "string", "pattern": "\\S", "errorMessage": "must be a non-empty string"},
+    "moment": {"type": "string", "format": "date-time"},
+    "entry": {
+      "type": "object",
+      "required": ["id", "kind", "question", "recommendation", "options", "card", "blocks", "status", "ruling", "withdrawn", "shown", "added"],
+      "additionalProperties": false,
+      "properties": {
+        "id": {"type": "string", "pattern": "^D[1-9][0-9]*$", "errorMessage": "must be D1, D2 and so on"},
+        "kind": {"enum": ["ask", "decided"], "description": "ask: the owner must answer. decided: the agent decided, and the owner may veto"},
+        "question": {"$ref": "#/$defs/text", "description": "the decision as one standalone sentence"},
+        "recommendation": {"type": "string", "description": "what the agent recommends, or for a decided entry what it chose; may be empty"},
+        "options": {"type": "array", "items": {"$ref": "#/$defs/text"}},
+        "card": {"$ref": "#/$defs/text", "description": "the full decision card, as Markdown"},
+        "blocks": {
+          "type": "array",
+          "items": {"$ref": "#/$defs/text"},
+          "description": "what waits on the answer, each stored exactly as given; empty means nothing waits. Only an ask holds anything"
+        },
+        "status": {"enum": ["open", "answered", "withdrawn", "standing", "vetoed"]},
+        "ruling": {
+          "type": ["object", "null"],
+          "description": "the owner's own words, when and where they said it; set when an ask is answered or a decided entry is vetoed",
+          "required": ["text", "at", "where"],
+          "additionalProperties": false,
+          "properties": {
+            "text": {"$ref": "#/$defs/text"},
+            "at": {"$ref": "#/$defs/moment"},
+            "where": {"type": ["string", "null"]}
+          }
+        },
+        "withdrawn": {
+          "type": ["object", "null"],
+          "description": "when and why the agent withdrew an ask; set only when status is withdrawn",
+          "required": ["at", "reason"],
+          "additionalProperties": false,
+          "properties": {
+            "at": {"$ref": "#/$defs/moment"},
+            "reason": {"$ref": "#/$defs/text"}
+          }
+        },
+        "shown": {
+          "type": ["object", "null"],
+          "description": "when and where the full card was last put in front of the owner; null when it has not been, or when an edit changed the decision since",
+          "required": ["at", "where"],
+          "additionalProperties": false,
+          "properties": {
+            "at": {"$ref": "#/$defs/moment"},
+            "where": {"type": ["string", "null"]}
+          }
+        },
+        "added": {"$ref": "#/$defs/moment"}
+      },
+      "allOf": [
+        {
+          "if": {"required": ["kind"], "properties": {"kind": {"const": "ask"}}},
+          "then": {"properties": {"status": {"enum": ["open", "answered", "withdrawn"], "errorMessage": "of an ask must be open, answered or withdrawn"}}}
+        },
+        {
+          "if": {"required": ["kind"], "properties": {"kind": {"const": "decided"}}},
+          "then": {"properties": {
+            "status": {"enum": ["standing", "vetoed"], "errorMessage": "of a decided entry must be standing or vetoed"},
+            "blocks": {"maxItems": 0, "errorMessage": "must be empty on a decided entry, which holds nothing up"}
+          }}
+        },
+        {
+          "if": {"required": ["status"], "properties": {"status": {"enum": ["answered", "vetoed"]}}},
+          "then": {"properties": {"ruling": {"type": "object", "errorMessage": "must hold the owner's ruling once the entry is answered or vetoed"}}},
+          "else": {"properties": {"ruling": {"type": "null", "errorMessage": "must be null until the owner rules"}}}
+        },
+        {
+          "if": {"required": ["status"], "properties": {"status": {"const": "withdrawn"}}},
+          "then": {"properties": {"withdrawn": {"type": "object", "errorMessage": "must say when and why the ask was withdrawn"}}},
+          "else": {"properties": {"withdrawn": {"type": "null", "errorMessage": "must be null unless the ask is withdrawn"}}}
+        }
+      ]
+    }
+  }
+}

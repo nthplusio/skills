@@ -37,6 +37,14 @@ KIND is an agent kind the run's harness has, as harness-discovery saved it in
 <root>/.nthplusio-skills/discovery.json, or `lead` for work the lead does
 itself. Git is called only to read: commits, changed paths and status.
 
+The repository's ledger of owner decisions, .nthplusio-skills/decisions.json
+at the root of the Git repository that holds the run's root, is the one every
+skill there writes with decision-needed's scripts/decisions.py; this skill
+ships a copy. This script only reads it, through that copy: a task of this run
+named in an open ask's `blocks` as <rootSlug>/<task> does not launch until the
+ask is answered or withdrawn, and the token covers the ledger too. A
+decisions.json left in the workspace is not read; next says to move it.
+
 Only the Python standard library is used.
 """
 
@@ -67,6 +75,7 @@ RESEND = "Ask the agent to resend its handoff in the handoff format; do not edit
 TERMS = ("owner", "helper")  # the pack's own names for an agent a lead can start
 # Accepted when harness-discovery saved no agents for the run's harness. Nothing is known about them.
 FALLBACK_KINDS = {"thread": "owner", "subagent": "helper"}
+LEDGER = "decisions.json"  # a workspace ledger from before the repository's; next says to move its entries
 AUTHORITY_HINT = ('add "authority": {"pushBranches": true|false, "openPullRequest": true|false, '
                   '"offLimits": ["<system>", ...]} to plan.json with what the owner allowed')
 
@@ -377,15 +386,26 @@ def run_files(top, workspace):
         return None
 
 
+def record_file(top, workspace, path):
+    """Whether path is the run's own record or the repository's decision ledger with its backup, scratch file
+    and rendered page, which the lead writes in the checkout while tasks work in it."""
+    own = run_files(top, workspace)
+    ledger = ledger_path(top)
+    names = set()
+    if ledger is not None:
+        rel = ledger.relative_to(Path(top).resolve()).as_posix()
+        names = {rel, rel + ".bak", rel + ".tmp", rel[:-len(".json")] + ".md"}
+    return bool(own and path.startswith(own)) or path in names
+
+
 def take_baseline(root, workspace):
     """What the working tree already held, so a later receipt counts only what changed since."""
     top = top_of(root)
     head = commit_of(top, "HEAD") if top else None
     if head is None:
         return None
-    own = run_files(top, workspace)
     return {"head": head, "at": now(),
-            "files": {path: digest(top, path) for path in sorted(dirty(top)) if not (own and path.startswith(own))}}
+            "files": {path: digest(top, path) for path in sorted(dirty(top)) if not record_file(top, workspace, path)}}
 
 
 def changed_since(top, baseline, workspace):
@@ -397,9 +417,9 @@ def changed_since(top, baseline, workspace):
             raise Refusal(f"the baseline commit {baseline['head'][:12]} is no longer in {top}; the changed paths "
                           "cannot be worked out, so check them by hand and tell the owner the receipt was not taken")
         committed = {path for path in found.split("\0") if path}
-    own, before = run_files(top, workspace), baseline["files"]
+    before = baseline["files"]
     return [path for path in sorted(dirty(top) | committed | set(before))
-            if not (own and path.startswith(own))
+            if not record_file(top, workspace, path)
             and (path not in before or digest(top, path) != before[path])]
 
 
@@ -722,6 +742,7 @@ LEAD_KIND = {"native": "lead", "term": "lead", "tool": None, "model": False, "ef
 
 
 CLI = "python3 -B " + shlex.quote(str(Path(__file__).resolve()))
+DECISIONS_CLI = "python3 -B " + shlex.quote(str(Path(__file__).resolve().parent / "decisions.py"))
 SKILL_TEXT = SKILL / "SKILL.md"
 
 
@@ -775,7 +796,51 @@ class Run:
         self.tasks = {t["name"]: t for t in (tasks if isinstance(tasks, list) else [])
                       if isinstance(t, dict) and isinstance(t.get("name"), str)}
         self.rows = {r["name"]: r for r in self.state["tasks"]}
-        self.token = run_token(self.workspace)
+        self.ledger_file = ledger_path(self.meta["root"])
+        self.token = run_token(self.workspace, self.ledger_file)
+        self.ledger, self.ledger_fault = read_ledger(self.ledger_file)
+        self.asks = sibling("decisions").open_asks(self.ledger) if self.ledger else []
+        slug = self.plan.get("rootSlug")
+        self.prefix = f"{slug}/" if isinstance(slug, str) else None  # a block names this run's task after it
+
+    def ledger_path(self):
+        """The repository's ledger, or None when the run's root is in no Git repository."""
+        return self.ledger_file
+
+    def decisions_cli(self, command, *rest):
+        where = ["--ledger", shell_word(self.ledger_file)] if self.ledger_file else []
+        return " ".join([DECISIONS_CLI, command, *rest, *where])
+
+    def holds(self, name):
+        """The open asks whose blocks name this run's task name, as <rootSlug>/<name>."""
+        return [ask for ask in self.asks if self.prefix and self.prefix + name in ask["blocks"]]
+
+    def decision_hold(self, row):
+        """The open asks that hold row back: each one whose blocks names it, while it has an attempt still to
+        make. A running task is not held, having no retry reason: the lead decides whether to stop it."""
+        if row["attempts"] >= self.limit(row) or (row["status"] != "pending" and self.retry_reason(row) is None):
+            return []
+        return self.holds(row["name"])
+
+    def decisions(self):
+        """What next says of the ledger: None without one."""
+        if self.ledger is None and self.ledger_fault is None:
+            return None
+        path = str(self.ledger_file)
+        if self.ledger_fault:
+            return {"ledger": path, "fault": self.ledger_fault, "summary": None, "counts": None, "details": path,
+                    "outsidePlan": {}, "holdingThisRun": []}
+        decisions = sibling("decisions")
+        outside = {}  # a block with this run's prefix that names no task in the plan: probably a mistake
+        for ask in self.asks:
+            for name in ask["blocks"]:
+                if self.prefix and name.startswith(self.prefix) and name[len(self.prefix):] not in self.tasks:
+                    outside.setdefault(name, []).append(ask["id"])
+        holding = [ask["id"] for ask in self.asks
+                   if self.prefix and any(self.prefix + name in ask["blocks"] for name in self.tasks)]
+        return {"ledger": path, "fault": None, "summary": decisions.summary_line(self.ledger, path),
+                "counts": decisions.counts(self.ledger), "details": self.ledger["published"] or path,
+                "outsidePlan": outside, "holdingThisRun": holding}
 
     def plan_edited(self):
         """Whether plan.json changed after init or the last sync."""
@@ -1012,7 +1077,11 @@ class Run:
         if self.hours_left() == 0:
             free = 0
         ready, waiting, retry, exhausted, needs_integration, held = [], {}, [], [], {}, {}
+        awaiting = {}
         for row in self.rows.values():
+            asks = [ask["id"] for ask in self.decision_hold(row)]
+            if asks:
+                awaiting[row["name"]] = asks
             if row["status"] in ("running", "pruned") or row["reserved"]:
                 continue
             reason = "not started" if row["status"] == "pending" else self.retry_reason(row)
@@ -1028,6 +1097,8 @@ class Run:
                     needs_integration[row["name"]] = self.unintegrated(row)
             elif self.final_hold(row):
                 held[row["name"]] = self.final_hold(row)
+            elif asks:
+                continue  # it starts once the owner has answered: awaitingDecision lists it
             elif row["status"] == "pending":
                 ready.append(row["name"])
             else:
@@ -1043,7 +1114,7 @@ class Run:
                 continue
             if clash:
                 overlaps[name] = clash[0][0]
-            if len(launchable) < free:
+            if len(launchable) < free and not self.ledger_fault:  # a ledger it cannot read may hold any task
                 launchable.append(name)
                 busy.append((name, mine, True))
         started = datetime.fromisoformat(self.meta["startedAt"])
@@ -1071,6 +1142,23 @@ class Run:
             if len(names) > 1:
                 notices.append(f"{', '.join(names)} run as {native}s, whose results arrive together: none reaches "
                                "you until the last of them has finished.")
+        for r in running:
+            asks = [ask["id"] for ask in self.holds(r["name"])]
+            if asks:
+                notices.append(f"{r['name']} is running, and open decision {', '.join(asks)} names it in blocks. The "
+                               "recorder lets it run and holds only its next launch; whether to stop it until the "
+                               "owner answers is your call.")
+        ledger = self.decisions()
+        for name, ids in (ledger or {}).get("outsidePlan", {}).items():
+            notices.append(f"Open decision {', '.join(ids)} blocks {name}, which starts with this run's "
+                           f"{self.prefix} but names no task in plan.json, so it holds nothing: probably a "
+                           f"mistake. Correct it with `{self.decisions_cli('edit', ids[0], '--block <rootSlug>/<task>')}`"
+                           f" (--block replaces the whole list).")
+        if os.path.lexists(self.workspace / LEDGER):
+            notices.append(f"{(self.workspace / LEDGER).resolve()} is not read: the recorder reads the repository's "
+                           f"ledger now, {self.ledger_file or 'which needs the run root in a Git repository'}. Move "
+                           f"each entry there by hand with `{self.decisions_cli('add')}`, writing each block of a "
+                           f"task as {self.prefix or '<rootSlug>/'}<task>, then delete the old file.")
         for r in reserved:
             notices.append(f"{r['name']} was reserved at {r['reserved']['at']} and has no handle on record, so its "
                            f"launch is unknown: look for an agent titled `{r['reserved']['title']}` with the harness's "
@@ -1091,7 +1179,7 @@ class Run:
                          for r in reserved],
             "free": free, "launchable": launchable, "serialized": serialized, "overlaps": overlaps,
             "ready": ready, "retry": retry, "waiting": waiting, "needsIntegration": needs_integration,
-            "held": held, "exhausted": exhausted,
+            "held": held, "exhausted": exhausted, "decisions": ledger, "awaitingDecision": awaiting,
             "dispatchesLeft": max(0, limits["dispatches"] - self.spent()),
             "leadModel": {"tasks": [r["name"] for r in self.rows.values() if any(e["onLeadModel"] for e in r["history"])],
                           "dispatches": sum(1 for entry in attempts if entry["onLeadModel"]), "of": len(attempts)},
@@ -1101,7 +1189,7 @@ class Run:
             "integrated": {r["name"]: r["integration"]["commit"] or "in-place" for r in live if self.integrated(r)},
             "toClose": self.to_close(),
             "closing": {**self.meta["closing"], "closeWorkers": self.may_close()},
-            "settled": not (running or reserved or ready or retry or waiting or held),
+            "settled": not (running or reserved or ready or retry or waiting or held or awaiting),
             "allPassed": bool(live) and all(self.passed(r) if r["type"] != "verifier"
                                            else r["resultStatus"] == "success" and not self.stale(r) for r in live),
             "attention": self.state["attention"], "notices": notices,
@@ -1156,8 +1244,18 @@ class Run:
             return " ".join([CLI, command, ws] + (["--writer", shell_word(writer), "--seen", self.token] if writes else [])
                             + list(rest))
         steps = []
+        ledger = out["decisions"]
+        if ledger and ledger["fault"]:
+            steps.append(f"Repair the decision ledger, which no task may start without: {ledger['fault']}. Once "
+                         f"`{self.decisions_cli('check')}` prints ok, run `{cli('next', writes=False)}` again.")
         for item in out["reserved"]:
             row = self.rows[item["task"]]
+            asks = out["awaitingDecision"].get(item["task"])
+            if asks:
+                steps.append(f"{item['task']} is reserved, and open decision {', '.join(asks)} now holds it. If you "
+                             f"launched an agent titled `{item['title']}`, stop it; then "
+                             f"`{cli('release', '--task', item['task'])}`.")
+                continue
             model = self.suggested_model(row) if row["status"] != "pending" and row["model"] else None
             seat = f" --model {shell_word(model)}" if model else ""  # a retry keeps the seat retry suggested
             steps.append(f"Find the agent titled `{item['title']}` with the harness's tools. Record it with "
@@ -1192,6 +1290,22 @@ class Run:
             steps.append(f"Close {item['agentId']} ({item['task']}): fetch what closing.retain names, close it with "
                          f"the harness's own tool as closing.how says, then "
                          f"`{cli('close', '--handle-id', shell_word(item['agentId']) + agreed)}`.{ask}")
+        unshown = [entry["id"] for entry in (self.ledger or {}).get("entries", [])
+                   if entry["status"] in ("open", "standing") and entry["shown"] is None]
+        if unshown:
+            steps.append(f"Show the owner the full card of {', '.join(unshown)}, which they have not seen, through "
+                         f"decision-needed; then record it with `{self.decisions_cli('shown', ' '.join(unshown))} "
+                         f"--where <a link to your reply, or this thread's link or id>`.")
+        if out["awaitingDecision"] and not (out["running"] or out["reserved"] or out["launchable"]):
+            holds = {}
+            for name, asks in out["awaitingDecision"].items():
+                for ident in asks:
+                    holds.setdefault(ident, []).append(name)
+            waits = "; ".join(f"{ident} holds {', '.join(names)}" for ident, names in holds.items())
+            steps.append(f"Nothing else can start until the owner answers: {waits}. Give the owner the summary line "
+                         f"({ledger['summary']}) and record each answer in their words with "
+                         f"`{self.decisions_cli('answer', '<id>', '--ruling <their words>')}`, or withdraw an ask "
+                         "that no longer matters.")
         once = (f" --seen {self.token} holds for one write only: after each write, run `{cli('next', writes=False)}` "
                 "again and take the next command, with its new token, from the doNow it prints.")
         if out["settled"]:
@@ -1259,15 +1373,23 @@ def writer_check(run, writer):
                       f"takeover --writer {writer} --from {run.meta['writer']}")
 
 
-def run_token(workspace):
-    """A short digest of state.json and plan.json as they are now. Any recorder write or plan edit changes
-    it, so a writing command that passes the token next printed proves it read the run as it stands."""
+def run_token(workspace, ledger=None):
+    """A short digest of state.json, plan.json and, when there is one, the repository's decision ledger, as they
+    are now. Any recorder write, plan edit or ledger change changes it, another skill's included, so a writing
+    command that passes the token next printed proves it read the run as it stands. Without a ledger it is the
+    digest of the first two alone, so tokens from before the ledger existed stay valid."""
     digest = hashlib.sha256()
     for name in ("state.json", "plan.json"):
         try:
             digest.update((Path(workspace) / name).read_bytes())
         except OSError:
             pass
+        digest.update(b"\0")
+    if ledger is not None and os.path.lexists(ledger):
+        try:
+            digest.update(ledger.read_bytes())
+        except OSError as err:
+            digest.update(f"unreadable: {err}".encode())
         digest.update(b"\0")
     return digest.hexdigest()[:10]
 
@@ -1280,7 +1402,8 @@ def seen_check(run, seen):
             "token that next prints. Every write changes the run, so run next again before each write")
     if seen is None:
         raise Refusal(f"this command changes the run, and it needs proof that you read the run as it is now: {step}")
-    raise Refusal(f"--seen {seen} is from before the run last changed (a recorder write or an edit to plan.json), so "
+    raise Refusal(f"--seen {seen} is from before the run last changed (a recorder write, an edit to plan.json or a "
+                  f"change to the decision ledger), so "
                   f"what you know of the run may be out of date: {step}")
 
 
@@ -1300,10 +1423,38 @@ def open_run(args, plan=True):
     return run
 
 
-def load_settings(root):
+def sibling(name):
+    """A script beside this one, imported without leaving a compiled copy inside the skill folder."""
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     sys.dont_write_bytecode = True  # a compiled copy inside the skill folder would ship as a binary file
-    import skills_config
+    return __import__(name)
+
+
+def ledger_path(root):
+    """The repository's ledger, the file decision-needed's decisions.py writes with no --ledger: the
+    default_path of the run's root. None when the root is unknown or in no Git repository."""
+    if not root:
+        return None
+    decisions = sibling("decisions")
+    try:
+        return decisions.default_path(root)
+    except decisions.Refusal:
+        return None
+
+
+def read_ledger(path):
+    """(the decision ledger, why it cannot be trusted). Both are None when there is none."""
+    if path is None or not os.path.lexists(path):
+        return None, None
+    decisions = sibling("decisions")
+    try:
+        return decisions.load(path), None
+    except decisions.Refusal as err:
+        return None, str(err)
+
+
+def load_settings(root):
+    skills_config = sibling("skills_config")
     try:
         found = skills_config.resolve(root, "orchestrate", DECLARATION)
     except ValueError as err:
@@ -1619,6 +1770,15 @@ def launch_gate(run, row, task, name, launched):
         raise Refusal(f"{name} finished and passed; add a new task for follow-up work")
     if row["attempts"] >= run.limit(row):
         raise Refusal(f"{name} has used its {run.limit(row)} attempts; replan around it or take the blocker to the owner")
+    if run.ledger_fault:
+        raise Refusal(f"no task starts while the decision ledger cannot be read, since it may hold this one: "
+                      f"{run.ledger_fault}; {stop}repair it until `{run.decisions_cli('check')}` prints ok, "
+                      "then run next")
+    asks = run.decision_hold(row)
+    if asks:
+        which = "; ".join(f"{ask['id']} ({' '.join(ask['question'].split())})" for ask in asks)
+        raise Refusal(f"{name} waits on decision {which}, which the owner has to answer first; {stop}see it with "
+                      f"`{run.decisions_cli('list', '--status open')}`, and once the owner has answered it, run next")
     held = run.unintegrated(row)
     unmet = [other for other in run.unmet(row) if other not in held]
     if unmet:
@@ -2045,10 +2205,10 @@ def report_text(run, out):
                  "passed, not integrated" if files and run.passed(r) else
                  "done" if run.passed(r) or verdict else "to retry" if r["name"] in retrying else
                  "awaiting its check" if r["status"] == "handed-off" and r["resultStatus"] == "success" else
-                 "waiting or ready")
+                 "held by a decision" if r["name"] in out["awaitingDecision"] else "waiting or ready")
         counts[group] = counts.get(group, 0) + 1
     order = ("integrated", "passed, not integrated", "done", "running", "awaiting its check", "to retry",
-             "waiting or ready", "in trouble", "removed")
+             "held by a decision", "waiting or ready", "in trouble", "removed")
     tally = ", ".join(f"{counts[group]} {group}" for group in order if counts.get(group))
     limits = run.settings["limits"]
     lead = out["leadModel"]
@@ -2123,11 +2283,55 @@ def report_text(run, out):
                   f"- Launch: {', '.join(out['launchable']) or 'nothing'}.",
                   f"- Integrate: {', '.join(out['toIntegrate']) or 'nothing'}.",
                   f"- Close: {', '.join(item['agentId'] for item in out['toClose']) or 'nothing'}."]
+    decided = decisions_section(run, out)
+    lines += decided
     lines += ["", "## What the recorder cannot know", "",
-              "- What is pushed or published: the files hold branch names, not what is on the remote.",
-              "- What you decided without asking the owner.",
-              "- What the owner still has to decide."]
+              "- What is pushed or published: the files hold branch names, not what is on the remote."]
+    if not decided:
+        lines += ["- What you decided without asking the owner.", "- What the owner still has to decide."]
     return "\n".join(lines) + "\n"
+
+
+def decisions_section(run, out):
+    """The report's Decisions section, as lines: none when the run has no ledger or an empty one."""
+    if run.ledger_fault:
+        return ["", "## Decisions", "", f"- The ledger cannot be read, so no task starts until it is repaired: "
+                                        f"{run.ledger_fault}"]
+    entries = run.ledger["entries"] if run.ledger else []
+    if not entries:
+        return []
+    lines = ["", "## Decisions", "", out["decisions"]["summary"]]
+
+    def shown(entry):
+        seen = entry["shown"]
+        if seen is None:
+            return "not yet shown to the owner"
+        return f"shown to the owner {seen['at']}" + (f" in {seen['where']}" if seen["where"] else "")
+
+    def question(entry):
+        return " ".join(entry["question"].split())
+
+    opened = [e for e in entries if e["kind"] == "ask" and e["status"] == "open"]
+    standing = [e for e in entries if e["kind"] == "decided" and e["status"] == "standing"]
+    ruled = [e for e in entries if e["ruling"] is not None]
+    def held(entry):
+        names = [name for name in run.tasks if any(ask["id"] == entry["id"] for ask in run.holds(name))]
+        return f" Holds this run's {', '.join(names)}." if names else ""
+
+    if opened:
+        lines += ["", "Open asks in the repository's ledger:", ""]
+        lines += [f"- {e['id']}: {question(e)} Blocks {', '.join(e['blocks']) or 'nothing'}; {shown(e)}.{held(e)}"
+                  for e in opened]
+    if standing:
+        lines += ["", "Decided without the owner, still standing:", ""]
+        lines += [f"- {e['id']}: {question(e)} ({shown(e)})" for e in standing]
+    if ruled:
+        lines += ["", "Rulings, in the owner's words:", ""]
+        for e in sorted(ruled, key=lambda e: datetime.fromisoformat(e["ruling"]["at"].replace("Z", "+00:00"))):
+            verb = "answered" if e["status"] == "answered" else "vetoed"
+            lines.append(f"- {e['id']}: {question(e)} The owner {verb} {e['ruling']['at']}:")
+            lines += [f"  > {line}" if line else "  >" for line in e["ruling"]["text"].splitlines()]
+    return lines
 
 
 def cmd_report(args):
@@ -2180,11 +2384,15 @@ def standing_rules(workspace):
     if not (isinstance(authority, dict) and isinstance(authority.get("offLimits"), list)):
         authority = None
     writer = meta.get("writer") if isinstance(meta.get("writer"), str) else None
+    ledger = ledger_path(meta.get("root") if isinstance(meta.get("root"), str) else None)
+    record = f"{DECISIONS_CLI} <command>" + (f" --ledger {shell_word(ledger)}" if ledger else "")
     return [f"Only you, the lead{f' {writer}' if writer else ''}, record in this run; agents report to you.",
             "Record each launch at once: reserve, launch, then dispatch with the handle the launch returned.",
             "Save each agent's final message to a file unedited and pass that file to complete.",
             "Every write needs --seen with the token from a next run after the last change: run next before each write.",
             "Ask the owner anything only through the decision-needed skill.",
+            f"Record each owner decision with `{record}`; give the owner its summary "
+            "line, not the cards again.",
             authority_line(authority),
             f"If you no longer hold the skill's text, read {SKILL_TEXT} before your next step."]
 
@@ -2247,6 +2455,10 @@ def status_record(run, link_prefix=None):
 
 def work_status(run, row):
     status = row["status"]
+    asks = run.decision_hold(row)
+    if asks:
+        return {"state": "needs_decision", "summary": "Waiting for the owner's decision.",
+                "reason": "; ".join(f"{ask['id']}: {' '.join(ask['question'].split())}" for ask in asks)}
     if status == "pending":
         unmet = run.unmet(row)
         if unmet:

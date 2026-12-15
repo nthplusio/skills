@@ -16,7 +16,7 @@
 
 ## Task fields
 
-- `name` (required): lower-case words joined by hyphens, unique in the plan.
+- `name` (required): lower-case words joined by hyphens, unique in the plan. An open question in the repository's decision ledger holds the task when one of its blocks is `<rootSlug>/<name>`, character for character.
 - `type` (required): `worker`, `verifier`, or `subplanner` for a second-level lead.
 - `scopedGoal` (required): the outcome this task owns, written to stand alone.
 - `model` (required): the seat's model and effort from the settings, such as `anthropic/claude-sonnet-5-5@high`. Write the value the way this harness selects a model.
