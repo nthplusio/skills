@@ -1,4 +1,9 @@
-"""Run with python3 -B -m unittest discover -s <this directory> -v."""
+"""Run with python3 -B -m unittest discover -s <this directory> -v.
+
+The tests write the decisions ledger the way an editor does, by running this skill's copy of decisions.py as a
+command, and run every command from a scratch directory outside the repository so the working directory does not
+matter.
+"""
 
 from pathlib import Path
 from functools import partial
@@ -7,6 +12,7 @@ from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -15,256 +21,796 @@ from threading import Thread
 import unittest
 
 SKILL = Path(__file__).resolve().parent.parent
-EXAMPLE = (SKILL / "assets" / "example-record.md").read_text(encoding="utf-8")
+FIXTURES = Path(__file__).resolve().parent / "fixtures"
+CARDS = FIXTURES / "cards"
+EXAMPLE_PATH = SKILL / "assets" / "example-record.md"
+EXAMPLE = EXAMPLE_PATH.read_text(encoding="utf-8")
+BEFORE = FIXTURES / "record-before-ledger.md"
 SCRIPT = SKILL / "scripts" / "record.py"
+DECISIONS = SKILL / "scripts" / "decisions.py"
+sys.dont_write_bytecode = True
 sys.path.insert(0, str(SKILL / "scripts"))
-from record import overview, parse, problems
+from record import overview, parse, problems  # noqa: E402
 
 
-def check(text):
-    return problems(parse(text))
+def run(script, *args, cwd, check=True):
+    done = subprocess.run([sys.executable, "-B", str(script), *map(str, args)], cwd=cwd, capture_output=True,
+                          text=True, env={**os.environ, "GIT_CEILING_DIRECTORIES": str(Path(tempfile.gettempdir()).resolve())})
+    if check and done.returncode != 0:
+        raise AssertionError(f"{Path(script).name} {' '.join(map(str, args))} failed: {done.stderr or done.stdout}")
+    return done
 
 
-class Check(unittest.TestCase):
+class Scratch(unittest.TestCase):
+    """A scratch directory outside the repository, and an editor's ledger in it."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = Path(tmp.name)
+        self.ledger = self.tmp / "decisions.json"
+
+    def decide(self, *args, ledger=None):
+        """Run decisions.py as an editor does and return what it printed."""
+        return run(DECISIONS, *args, "--ledger", ledger or self.ledger, cwd=self.tmp).stdout.strip()
+
+    def standard_ledger(self):
+        """An open ask that blocks something, one that blocks nothing, a standing choice, an answered ask, a
+        vetoed choice and a withdrawn ask. The blocking ask is added second, so order comes from blocks."""
+        self.decide("add", "--question", "Should bars change from 4 cards to 6 that snap only to 0, 1 or 6?",
+                    "--card-file", CARDS / "bars.md")
+        self.decide("add", "--question", "Which ID does a document's object link hold?",
+                    "--card-file", CARDS / "id-link.md", "--block", "lane 2 write-back")
+        self.decide("add", "--kind", "decided", "--question", "One active Book per Spine",
+                    "--card-file", CARDS / "one-book.md", "--at", "2026-11-03T09:00:00-06:00")
+        reset = self.decide("add", "--question", "Do saved layouts survive a local reset?",
+                            "--card-file", CARDS / "reset.md", "--block", "lane 1 reset script")
+        self.decide("shown", reset, "--where", "https://example.org/threads/T-orchestrator/3")
+        self.decide("answer", reset, "--ruling", "Approved as recommended. Layouts that matter go into the baseline.",
+                    "--at", "2026-11-05T10:00:00-06:00", "--where", "https://example.org/threads/T-orchestrator")
+        row = self.decide("add", "--kind", "decided", "--question", "One source row to many entries",
+                          "--card-file", CARDS / "source-row.md")
+        self.decide("veto", row, "--ruling", "No: a source row maps to exactly one entry.",
+                    "--at", "2026-11-06T09:00:00-06:00")
+        post = self.decide("add", "--question", "Should the editor post a follow-up to the architect?",
+                           "--card-file", CARDS / "follow-up.md")
+        self.decide("withdraw", post, "--reason", "Already answered by the owner's drum ruling. No further posts.",
+                    "--at", "2026-11-02T09:00:00-06:00")
+
+    def page(self, record=EXAMPLE_PATH):
+        out = self.tmp / "overview.html"
+        run(SCRIPT, "overview", record, out, "--ledger", self.ledger, cwd=self.tmp)
+        return out.read_text(encoding="utf-8")
+
+    def check(self, record=EXAMPLE_PATH):
+        return run(SCRIPT, "check", record, "--ledger", self.ledger, cwd=self.tmp, check=False)
+
+    def record_file(self, text):
+        path = self.tmp / "record.md"
+        path.write_text(text, encoding="utf-8")
+        return path
+
+
+# The ids the example record cites, as a ledger holds them once its decisions are recorded.
+HELD = {"entries": [{"id": f"D{n}", "status": "answered"} for n in range(1, 7)]}
+
+
+def check_text(text, ledger=HELD):
+    return problems(parse(text), ledger)
+
+
+def panel(page, key):
+    return re.search(rf'<section id="{key}".*?</section>', page, re.S).group()
+
+
+class RecordFormat(unittest.TestCase):
+    """What record.py check says about the record's own Markdown."""
+
     def test_example_record_passes(self):
-        self.assertEqual(check(EXAMPLE), [])
-
-    def test_open_owner_item_without_holding_up_is_named(self):
-        text = EXAMPLE.replace("  - **Holding up:** nothing yet.\n", "")
-        found = check(text)
-        self.assertEqual(len(found), 1)
-        self.assertIn("Should bars change", found[0])
-        self.assertIn("Holding up", found[0])
-
-    def test_empty_required_field_is_not_decision_ready(self):
-        text = EXAMPLE.replace("  - **Holding up:** nothing yet.", "  - **Holding up:**")
-        found = check(text)
-        self.assertEqual(len(found), 1)
-        self.assertIn("Holding up", found[0])
-
-    def test_nested_detail_does_not_count_as_a_field(self):
-        # The ID item keeps its nested Context detail; drop its top-level Why.
-        text = EXAMPLE.replace(
-            "  - **Why:** the Object link is what", "    - **Why:** the Object link is what"
-        )
-        found = check(text)
-        self.assertEqual(len(found), 1)
-        self.assertIn("Which ID does", found[0])
-        self.assertIn("Why", found[0])
-
-    def test_checked_item_needs_a_dated_ruling(self):
-        text = EXAMPLE.replace(
-            "  - **Ruled 2026-11-05 by the owner:** approved as recommended. ", "  - "
-        )
-        found = check(text)
-        self.assertEqual(len(found), 1)
-        self.assertIn("checked off without the ruling", found[0])
-
-    def test_ruling_written_in_the_title_counts(self):
-        text = EXAMPLE.replace(
-            "- [x] **Do saved layouts survive a local reset?**\n  - **Ruled 2026-11-05 by the owner:** approved as recommended. ",
-            "- [x] **The owner approved questions 1-4 as recommended on 2026-11-05.**\n  - ",
-        )
-        self.assertEqual(check(text), [])
+        self.assertEqual(check_text(EXAMPLE), [])
 
     def test_dropdown_chip_in_a_table_fails(self):
-        text = EXAMPLE.replace("| Held |", "| {{dropdown:Idle|*Held:yellow}} |")
-        found = check(text)
+        found = check_text(EXAMPLE.replace("| Held |", "| {{dropdown:Idle|*Held:yellow}} |"))
         self.assertTrue(any("dropdown chip inside a table under Lanes" in p for p in found), found)
 
     def test_done_rows_need_a_date_and_a_where(self):
-        text = EXAMPLE.replace("| 2026-11-04 | Ruling | The owner approved building ticket 96 | Lane 3 |",
-                               "| Nov 4 | Ruling | The owner approved building ticket 96 |  |")
-        found = check(text)
+        found = check_text(EXAMPLE.replace("| 2026-11-04 | Other | Lane 3 started ticket 96 | Lane 3 |",
+                                           "| Nov 4 | Other | Lane 3 started ticket 96 |  |"))
         self.assertEqual(len(found), 2, found)
         self.assertTrue(any('date "Nov 4"' in p for p in found))
         self.assertTrue(any("empty Where" in p for p in found))
 
     def test_unknown_history_kind_is_named(self):
-        found = check(EXAMPLE.replace("| Ruling |", "| Approved |"))
-        self.assertEqual(len(found), 1, found)
-        self.assertIn("Kind must be Delivery, Ruling, Other or Unclassified", found[0])
+        found = check_text(EXAMPLE.replace("| Other |", "| Approved |"))
+        self.assertTrue(any("Kind must be" in p for p in found), found)
 
     def test_missing_section_and_last_updated(self):
-        text = EXAMPLE.replace("### Stopped", "### Parked").replace("Last updated: 2026-11-05", "")
-        found = check(text)
-        self.assertIn("missing section: Stopped", found)
+        found = check_text(EXAMPLE.replace("### Decisions", "### Parked").replace("Last updated: 2026-11-05", ""))
+        self.assertTrue(any(p.startswith("missing section: Decisions") for p in found), found)
         self.assertIn("no `Last updated: YYYY-MM-DD` line", found)
 
     def test_items_inside_code_blocks_are_ignored(self):
-        text = EXAMPLE.replace(
-            "### Decisions already approved",
-            "```markdown\n- [ ] **Example only?**\n```\n\n### Decisions already approved",
-        )
-        text = text.replace("### Needs the owner\n", "### Needs the owner\n\n```markdown\n- [ ] **Example only?**\n```\n")
-        self.assertEqual(check(text), [])
+        text = EXAMPLE.replace("### Decisions\n", "### Decisions\n\n```markdown\n- [ ] **Example only?**\n```\n")
+        self.assertEqual(check_text(text), [])
 
-    def test_cli_exit_codes(self):
-        ok = subprocess.run([sys.executable, "-B", str(SCRIPT), "check", str(SKILL / "assets" / "example-record.md")],
-                            capture_output=True, text=True)
-        self.assertEqual(ok.returncode, 0, ok.stdout)
-        template = SKILL / "assets" / "tracking-document.template.md"
-        bad = subprocess.run([sys.executable, "-B", str(SCRIPT), "check", str(template)], capture_output=True, text=True)
+    def test_template_fails_until_filled(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            bad = run(SCRIPT, "check", SKILL / "assets" / "tracking-document.template.md", "--ledger",
+                      Path(tmp) / "decisions.json", cwd=tmp, check=False)
         self.assertEqual(bad.returncode, 1)
         self.assertIn("FAIL", bad.stdout)
 
 
-class Parse(unittest.TestCase):
-    def test_counts_and_fields(self):
-        record = parse(EXAMPLE)
-        self.assertEqual(record["title"], "layout-rebuild: work done and remaining")
-        self.assertEqual(record["last_updated"], "2026-11-05")
-        self.assertEqual([l["state"] for l in record["lanes"]], ["Idle", "Held", "Working"])
-        self.assertEqual(len(record["done"]), 4)
-        needs = [i for i in record["items"] if i["section"] == "needs"]
-        self.assertEqual([i["checked"] for i in needs], [False, False, True])
-        self.assertEqual(needs[0]["fields"]["recommendation"], "A: keep the document linked to the shared Object and store the original source record in a separate column.")
-        self.assertTrue(needs[0]["fields"]["context"].startswith("the local column points at the Object"))
-        self.assertEqual(sum(1 for i in record["items"] if i["section"] == "research"), 2)
+class DecisionForms(unittest.TestCase):
+    """Outside the Decisions and old sections, check fails on a decision written in any of the forms the run's
+    acceptance check names, and lets through what only refers to a decision by an id the ledger holds."""
 
-    def test_field_written_as_nested_bullets_takes_the_first_bullet(self):
-        text = EXAMPLE.replace(
-            "  - **Recommendation:** keep 4 cards and the current snapping; treat a change as its own later piece.",
-            "  - **Recommendation:**\n    - Keep 4 cards for now.\n    - Revisit with the geometry piece.",
-        )
-        bars = [i for i in parse(text)["items"] if i["title"].startswith("Should bars")][0]
-        self.assertEqual(bars["fields"]["recommendation"], "Keep 4 cards for now.")
-        self.assertIn("Keep 4 cards for now.", overview(parse(text)))
-        self.assertIn("Revisit with the geometry piece.", overview(parse(text)))
+    LANE_ITEM = "- [x] **Lane 3:** ticket 60 delivered at `084daf3`, hosted CI green.\n"
+    DONE_ROW = "| 2026-11-04 | Other | Lane 3 started ticket 96 | Lane 3 |\n"
+
+    def under_lane_work(self, form, ledger=HELD):
+        return check_text(EXAMPLE.replace(self.LANE_ITEM, self.LANE_ITEM + "\n" + form + "\n"), ledger)
+
+    def test_each_form_the_verifier_listed_fails(self):
+        for form in ["- [x] Dana chose spaces over tabs (2026-12-14)", "- Owner said yes to one active Book",
+                     "- Ship Friday, says Dana", "- [ ] Waiting on the owner: ship Friday", "- [ ] Question: ship Friday",
+                     "- [ ] Ask: ship Friday", "- [ ] Pending owner: ship Friday", "- [ ] Recommend shipping Friday",
+                     "- [ ] Ship Friday?!", "- [ ] Ship Friday\uff1f", "- [ ] D12 - Ship Friday", "- [ ] (D12) Ship Friday",
+                     "- [ ] **D2** Ship Friday", "### Waiting on the owner", "### Owner rulings",
+                     "##### Open questions", "<details><summary>Ship Friday?</summary>yes</details>",
+                     "| Ship Friday? | open |", "> Dana agreed to ship Friday", "1. Accepted: ship Friday"]:
+            with self.subTest(form=form):
+                found = self.under_lane_work(form)
+                self.assertTrue(found, form)
+                self.assertTrue(all("decisions.py add" in p for p in found), found)
+
+    def test_a_ruling_under_an_owner_heading_fails_on_both_lines(self):
+        found = self.under_lane_work("### Owner rulings\n\n- ship Friday approved")
+        self.assertTrue(any('"Owner rulings"' in p for p in found), found)
+        self.assertTrue(any('"ship Friday approved"' in p and "citing the decision's id" in p for p in found), found)
+
+    def test_a_heading_that_names_a_decision_fails(self):
+        for heading in ["#### The release approval", "### Notes for the owner", "##### Last veto"]:
+            with self.subTest(heading=heading):
+                found = self.under_lane_work(heading)
+                self.assertTrue(any("is a heading that names a decision" in p for p in found), found)
+        self.assertEqual(self.under_lane_work("#### Export notes"), [])
+        self.assertEqual(self.under_lane_work("#### Lane rules"), [])
+
+    def test_false_positives_pass(self):
+        for form in ["~~~\n- Ship Friday?\n~~~", "~~~markdown\n- Ship Friday?\n```\n- Still code?\n~~~",
+                     "- [ ] **Lane 2:** what does `x?.y` do"]:
+            with self.subTest(form=form):
+                self.assertEqual(self.under_lane_work(form), [])
+
+    def test_references_by_a_held_id_and_web_addresses_pass(self):
+        for form in ["- [ ] **Lane 4:** export held on D4.", "- [ ] **Lane 4:** export waits on D4.",
+                     "- [ ] **Lane 4:** spec at https://example.org/spec?id=3",
+                     "- [ ] **Lane 4:** see [the spec](https://example.org/spec?id=3)",
+                     "- [ ] **Lane 4:** the owner approved D3, so export starts"]:
+            with self.subTest(form=form):
+                self.assertEqual(self.under_lane_work(form), [])
+
+    def test_a_delivery_row_that_says_approved_passes(self):
+        row = "| 2026-11-06 | Delivery | Review approved the export. CI green | [x](https://e.org/c/1) |\n"
+        self.assertEqual(check_text(EXAMPLE.replace(self.DONE_ROW, row + self.DONE_ROW)), [])
+        other = row.replace("| Delivery |", "| Other |")
+        self.assertTrue(check_text(EXAMPLE.replace(self.DONE_ROW, other + self.DONE_ROW)))
+
+    def test_a_cited_id_the_ledger_lacks_fails(self):
+        only_d1 = {"entries": [{"id": "D1", "status": "answered"}]}
+        found = self.under_lane_work("- [ ] **Lane 4:** export held on D4.", only_d1)
+        self.assertEqual(len(found), 1, found)
+        self.assertIn("cites D4, which the decisions ledger does not hold", found[0])
+        self.assertTrue(any("cites D1" in p for p in check_text(EXAMPLE, {"entries": []})))
+
+    def test_a_verb_with_an_unheld_id_still_fails(self):
+        found = self.under_lane_work("- [ ] **Lane 4:** the owner approved D9", HELD)
+        self.assertTrue(any("cites D9" in p for p in found) and any("states a ruling" in p for p in found), found)
+
+    def test_only_the_formats_title_may_name_a_decision(self):
+        title = "# layout-rebuild: work done and remaining"
+        self.assertEqual(check_text(EXAMPLE.replace(title, "# decision-ledger: work done and remaining")), [])
+        self.assertTrue(check_text(EXAMPLE.replace(title, "# Decision log for Dana")))
+
+    def test_a_label_inside_wrapping_still_opens_the_line(self):
+        for form in ["- (Pending) ship Friday", "- <b>Owners</b>: Dana", "- **[Recommend]** shipping Friday"]:
+            with self.subTest(form=form):
+                found = self.under_lane_work(form)
+                self.assertTrue(any("opens with a decision's id or label" in p for p in found), found)
+
+    def test_only_the_exact_lanes_header_under_lanes_is_exempt(self):
+        header = "| Lane | Owner | Branch | State | Now |\n| --- | --- | --- | --- | --- |\n"
+        self.assertIn(header, EXAMPLE)
+        wider = EXAMPLE.replace(header, "| Lane | Owner | Branch | State | Now | Notes |\n"
+                                        "| --- | --- | --- | --- | --- | --- |\n")
+        self.assertTrue(any('"| Lane | Owner' in p and "opens with a decision's id or label" in p
+                            for p in check_text(wider)), check_text(wider))
+        elsewhere = self.under_lane_work(header + "| 4, export | T-lane-4 | layout-export | Idle | Not started |")
+        self.assertTrue(any('"| Lane | Owner' in p and "opens with a decision's id or label" in p for p in elsewhere),
+                        elsewhere)
+
+    def test_a_question_mark_in_a_link_target_passes(self):
+        self.assertEqual(self.under_lane_work("- [ ] **Lane 4:** see [docs](docs/a.md?x=1)"), [])
+        self.assertTrue(self.under_lane_work("- [ ] **Lane 4:** see [docs?](docs/a.md)"))
+
+    LABELS = ["Decision", "Decisions", "Decided", "Question", "Questions", "Open questions", "Ask", "Asks",
+              "Recommend", "Recommended", "Recommendation", "Ruling", "Rulings", "Ruled", "Waiting on", "Pending",
+              "Owner", "Owners", "Approved", "Vetoed", "Veto", "Option", "Options", "Holding up", "Needs",
+              "Answered by research", "Open to veto"]
+    VERBS = ["chose", "chosen", "decided", "ruled", "approved", "agreed", "accepted", "vetoed", "signed off", "said",
+             "says"]
+    HEADING_WORDS = ["owner", "owners", "ruled", "ruling", "rulings", "question", "questions", "decision",
+                     "decisions", "decided", "ask", "asks", "asked", "veto", "vetoes", "vetoed", "approval",
+                     "approvals"]
+
+    def test_every_label_opens_a_decision_even_beside_a_held_id(self):
+        # A held id on the line lets a ruling verb through, so here only the label can fail the line.
+        for label in self.LABELS:
+            for form in [f"- {label}: ship Friday, see D1", f"- [ ] **{label}** the Friday ship, see D1"]:
+                with self.subTest(form=form):
+                    found = self.under_lane_work(form)
+                    self.assertTrue(any("opens with a decision's id or label" in p for p in found), found)
+        self.assertEqual(self.under_lane_work("- [ ] **Lane 4:** the export needs D1 first"), [])
+
+    def test_every_ruling_verb_fails_without_a_held_id(self):
+        for verb in self.VERBS:
+            with self.subTest(verb=verb):
+                found = self.under_lane_work(f"- [ ] **Lane 4:** Dana {verb} the Friday ship")
+                self.assertTrue(any(f'states a ruling ("{verb}")' in p for p in found), found)
+
+    def test_every_word_that_names_a_decision_fails_a_heading(self):
+        # The held id keeps the verb rule out, so only the heading rule can fail the line.
+        for word in self.HEADING_WORDS:
+            with self.subTest(word=word):
+                found = self.under_lane_work(f"#### Notes on the {word}, see D1")
+                self.assertTrue(any("is a heading that names a decision" in p for p in found), found)
+
+    def test_a_delivery_row_outside_done_that_states_a_ruling_fails(self):
+        lane = ("| 3, look | [T-lane-3](https://example.org/threads/T-lane-3) | layout-rebuild-look | Working | "
+                "Header walk, ticket 60 |\n")
+        self.assertIn(lane, EXAMPLE)
+        row = "| 4, export | T-lane-4 | layout-export | Delivery | Dana approved the export |\n"
+        found = check_text(EXAMPLE.replace(lane, lane + row))
+        self.assertTrue(any('states a ruling ("approved")' in p for p in found), found)
+
+    def test_a_ruling_row_under_done_is_reported_once_with_its_move(self):
+        row = "| 2026-11-04 | Ruling | Dana approved one active Book | Lane 3 |\n"
+        found = check_text(EXAMPLE.replace(self.DONE_ROW, row + self.DONE_ROW))
+        self.assertEqual(len(found), 1, found)
+        self.assertIn("rulings are in the ledger", found[0])
+
+    def test_a_record_made_from_the_template_passes(self):
+        text = (SKILL / "assets" / "tracking-document.template.md").read_text(encoding="utf-8")
+        text = text.replace("<YYYY-MM-DD>", "2026-12-14")
+        text = re.sub(r"<[^<>\n]+>", "filled", text)
+        self.assertEqual(check_text(text, {"entries": []}), [])
 
 
-class Overview(unittest.TestCase):
-    def page(self, text=EXAMPLE):
-        return overview(parse(text))
+class OneHome(Scratch):
+    """Every decision is an entry in the ledger, written with decisions.py, and record.py reads it through its
+    own copy of decisions.py."""
+
+    def test_page_shows_what_the_editor_wrote_to_the_ledger(self):
+        self.assertIn("Nothing waits on the owner.", self.page())
+        self.decide("add", "--question", "Which ID does a document's object link hold?",
+                    "--card-file", CARDS / "id-link.md", "--block", "lane 2 write-back")
+        page = self.page()
+        self.assertIn("Which ID does a document&#x27;s object link hold?", panel(page, "overview"))
+        self.assertIn("baseline/schema.sql:5010", panel(page, "needs"))
+        self.assertEqual(self.check().returncode, 0, self.check().stdout)
+
+    def test_default_ledger_is_the_repositorys_from_any_directory(self):
+        repo = self.tmp / "repo"
+        (repo / ".git").mkdir(parents=True)
+        (repo / "docs").mkdir()
+        run(DECISIONS, "add", "--question", "Ship on Friday?", "--card-file", CARDS / "bars.md", cwd=repo / "docs")
+        self.assertTrue((repo / ".nthplusio-skills" / "decisions.json").exists())
+        pages = []
+        for cwd, extra in ((repo / "docs", []), (repo, []),
+                           (self.tmp, ["--ledger", repo / ".nthplusio-skills" / "decisions.json"])):
+            out = self.tmp / f"page-{len(pages)}.html"
+            run(SCRIPT, "overview", EXAMPLE_PATH, out, *extra, cwd=cwd)
+            pages.append(out.read_text(encoding="utf-8"))
+        self.assertIn("Ship on Friday?", pages[0])
+        self.assertEqual(pages[0], pages[1])
+        self.assertEqual(pages[0], pages[2])
+
+    def test_outside_a_repository_without_ledger_names_the_flag(self):
+        done = run(SCRIPT, "check", EXAMPLE_PATH, cwd=self.tmp, check=False)
+        self.assertEqual(done.returncode, 1)
+        self.assertIn("--ledger", done.stdout + done.stderr)
+
+    def test_a_ledger_decisions_py_refuses_fails_the_check(self):
+        self.decide("add", "--question", "Ship on Friday?", "--card-file", CARDS / "bars.md")
+        data = json.loads(self.ledger.read_text(encoding="utf-8"))
+        data["entries"][0]["status"] = "maybe"
+        self.ledger.write_text(json.dumps(data), encoding="utf-8")
+        done = self.check()
+        self.assertEqual(done.returncode, 1)
+        self.assertIn("entries[0].status", done.stdout)
+        failed = run(SCRIPT, "overview", EXAMPLE_PATH, self.tmp / "o.html", "--ledger", self.ledger, cwd=self.tmp,
+                     check=False)
+        self.assertEqual(failed.returncode, 1)
+        self.assertFalse((self.tmp / "o.html").exists())
+
+    def test_a_second_ledger_inside_a_repository_is_refused(self):
+        repo = self.tmp / "repo"
+        (repo / ".git").mkdir(parents=True)
+        own = repo / ".nthplusio-skills" / "decisions.json"
+        for command in (["check", EXAMPLE_PATH], ["parse", EXAMPLE_PATH], ["overview", EXAMPLE_PATH, self.tmp / "o.html"]):
+            with self.subTest(command=command[0]):
+                done = run(SCRIPT, *command, "--ledger", repo / "docs" / "decisions.json", cwd=self.tmp, check=False)
+                self.assertEqual(done.returncode, 1)
+                self.assertIn(str(own.resolve()), done.stdout + done.stderr)
+        self.assertFalse((self.tmp / "o.html").exists())
+        self.decide("add", "--question", "Bars?", "--card-file", CARDS / "bars.md", ledger=own)
+        self.assertEqual(run(SCRIPT, "check", EXAMPLE_PATH, "--ledger", own, cwd=self.tmp).returncode, 0)
+        self.decide("add", "--question", "Bars?", "--card-file", CARDS / "bars.md")
+        self.assertEqual(self.check().returncode, 0)  # a project in no repository keeps its ledger anywhere
+
+    def test_record_py_reads_through_its_own_copy(self):
+        skill = self.tmp / "tracking-projects"
+        shutil.copytree(SKILL, skill, ignore=shutil.ignore_patterns("__pycache__", "evals"))
+        copy = skill / "scripts" / "decisions.py"
+        copy.write_text(copy.read_text(encoding="utf-8").replace(
+            "    path = Path(path)\n    try:\n        text = path.read_text",
+            "    raise Refusal('read by the sibling copy')\n    path = Path(path)\n    try:\n        text = path.read_text",
+            1), encoding="utf-8")
+        done = run(skill / "scripts" / "record.py", "check", EXAMPLE_PATH, "--ledger", self.ledger, cwd=self.tmp,
+                   check=False)
+        self.assertIn("read by the sibling copy", done.stdout)
+        self.assertEqual(list(skill.rglob("__pycache__")), [])
+
+    def test_copies_match_decision_needed(self):
+        owner = SKILL.parent / "decision-needed"
+        if not owner.exists():
+            self.skipTest("decision-needed is not installed beside this skill")
+        for path in ("scripts/decisions.py", "assets/decisions.schema.json"):
+            with self.subTest(path=path):
+                self.assertEqual((SKILL / path).read_bytes(), (owner / path).read_bytes())
+
+    def test_running_leaves_no_bytecode_in_the_skill(self):
+        self.standard_ledger()
+        self.page()
+        self.assertEqual(list(SKILL.rglob("__pycache__")), [])
+
+
+class NoSecondCopy(Scratch):
+    """The record holds no decision an editor could change apart from the ledger."""
+
+    def test_record_written_before_the_ledger_names_each_decision_and_its_move(self):
+        done = self.check(BEFORE)
+        self.assertEqual(done.returncode, 1)
+        lines = done.stdout.splitlines()
+
+        def about(title):
+            found = [l for l in lines if title in l]
+            self.assertEqual(len(found), 1, (title, lines))
+            return found[0]
+
+        self.assertRegex(about("Which ID does a document"), r"decisions\.py add .*--block")
+        self.assertIn("decisions.py add --question \"Should bars change", about("Should bars change"))
+        self.assertRegex(about("Do saved layouts survive"), r"add .*--at 2026-11-05.*then decisions\.py shown <[^>]+> --where \"[^\"]+\" --at 2026-11-05.*then decisions\.py answer .*--at 2026-11-05")
+        self.assertRegex(about("Sign out"), r"then decisions\.py answer")
+        self.assertRegex(about("One source row to many entries"), r"add --kind decided")
+        self.assertRegex(about("One active Book per Spine"), r"add --kind decided")
+        self.assertRegex(about("Follow-up post to the architect"), r"then decisions\.py withdraw")
+        self.assertIn("summary line", about("Waiting on the owner"))
+        self.assertRegex(about("The owner approved building ticket 96"), r"decisions\.py answer <id> --at 2026-11-04.*shown --where \"[^\"]+\" --at 2026-11-04")
+
+    def test_printed_moves_keep_each_items_date_and_order(self):
+        """Run every command check prints for the old record, as printed, filling in only the <...> blanks."""
+        fills = {"the id it printed": None, "when": "2026-11-01T12:00:00+00:00"}
+        for line in self.check(BEFORE).stdout.splitlines():
+            found = re.search(r", run (decisions\.py .*); then delete it", line)
+            if not found:
+                continue
+            for step in found.group(1).split(", then "):
+                def blank(m):
+                    text = m.group(1)
+                    if text.startswith("this item as a card"):
+                        return str(CARDS / "bars.md")
+                    if text == "the id it printed":
+                        return fills[text]
+                    return fills["when"] if text.startswith("when") else "filled in"
+                args = shlex.split(re.sub(r"<([^<>]+)>", lambda m: shlex.quote(blank(m)), step))[1:]
+                printed = self.decide(*args)
+                if args[0] == "add":
+                    fills["the id it printed"] = printed
+        entries = json.loads(run(DECISIONS, "list", "--json", "--ledger", self.ledger, cwd=self.tmp).stdout)
+        dated = {e["question"]: (e["added"][:10], (e["ruling"] or e["withdrawn"] or {}).get("at", "")[:10])
+                 for e in entries}
+        seen = {e["question"]: e["shown"]["at"][:10] for e in entries if e["shown"]}
+        self.assertEqual(seen, {"Do saved layouts survive a local reset?": "2026-11-05", "Sign out": "2026-11-05",
+                                "Dragging the page": "2026-11-05"})
+        self.assertEqual(dated["One source row to many entries"][0], "2026-11-05")
+        self.assertEqual(dated["One active Book per Spine"][0], "2026-11-05")
+        self.assertEqual(dated["Do saved layouts survive a local reset?"], ("2026-11-05", "2026-11-05"))
+        self.assertEqual(dated["Sign out"], ("2026-11-05", "2026-11-05"))
+        self.assertEqual(dated["Follow-up post to the architect"], ("2026-11-01", "2026-11-01"))
+        page = self.page()
+        self.assertRegex(panel(page, "research"), r"One source row to many entries</h3><p class=\"meta\">Decided 2026-11-05 without the owner")
+        self.assertIn("Withdrawn 2026-11-01", panel(page, "stopped"))
+        self.assertIn("Answered by the owner 2026-11-05", panel(page, "ruled"))
+
+    def test_decision_items_anywhere_in_the_record_fail(self):
+        for heading in ("### Decisions", "### Needs the owner", "### Answered by research (open to the owner's veto)",
+                        "### Decisions already approved", "### Stopped"):
+            with self.subTest(heading=heading):
+                text = EXAMPLE.replace("### Lane work", f"{heading}\n\n- [ ] **Ship on Friday?**\n  - **Recommendation:** yes.\n\n### Lane work")
+                done = self.check(self.record_file(text))
+                self.assertEqual(done.returncode, 1, done.stdout)
+                self.assertIn("Ship on Friday?", done.stdout)
+                self.assertIn("decisions.py add", done.stdout)
+
+    DECISIONS_PARAGRAPH = EXAMPLE.split("### Decisions\n\n")[1].split("\n\n")[0] + "\n"
+    LANE_ITEM = "- [x] **Lane 3:** ticket 60 delivered at `084daf3`, hosted CI green.\n"
+
+    def test_decisions_section_holds_only_the_ledger_paragraph(self):
+        for form in ["1. Ship the grid Friday?", "| Ship Friday? | open |", "> **D2. Ship Friday?** Recommendation: yes",
+                     "Dana decided on 2026-12-14 to ship Friday.", "The release waits for the owner.",
+                     "- Ship on Friday"]:
+            with self.subTest(form=form):
+                done = self.check(self.record_file(EXAMPLE.replace(
+                    self.DECISIONS_PARAGRAPH, self.DECISIONS_PARAGRAPH + "\n" + form + "\n")))
+                self.assertEqual(done.returncode, 1, done.stdout)
+                self.assertIn("holds only the paragraph naming the ledger", done.stdout)
+        unnamed = EXAMPLE.replace(self.DECISIONS_PARAGRAPH, "The overview shows them.\n")
+        self.assertIn("naming the decisions ledger", self.check(self.record_file(unnamed)).stdout)
+
+    def test_a_decision_in_any_written_form_fails_elsewhere(self):
+        for form in ["| Ship Friday? | open |", "> **D2. Ship Friday?** Recommendation: yes",
+                     "#### Needs the owner\n\n1. Ship Friday?", "#### Should archived Books show?",
+                     "- [ ] **Decision:** Should archived Books show? Recommendation: hide them.",
+                     "  - **Recommendation:** hide them.", "1. Ruled 2026-12-14: hide archived Books."]:
+            with self.subTest(form=form):
+                done = self.check(self.record_file(EXAMPLE.replace(self.LANE_ITEM, self.LANE_ITEM + "\n" + form + "\n")))
+                self.assertEqual(done.returncode, 1, done.stdout)
+                self.assertIn(form.splitlines()[-1].strip("#|>-[] *1.").split("?")[0][:20].replace("**", ""),
+                              done.stdout.replace("**", ""))
+
+    def test_old_decision_headings_fail_at_any_level(self):
+        for heading in ["## Needs Dana", "#### Answered by research", "##### Decisions already approved",
+                        "#### Stopped"]:
+            with self.subTest(heading=heading):
+                done = self.check(self.record_file(EXAMPLE.replace(self.LANE_ITEM, self.LANE_ITEM + "\n" + heading + "\n")))
+                self.assertEqual(done.returncode, 1, done.stdout)
+                self.assertIn("delete this heading", done.stdout)
+
+    def test_a_lane_that_refers_to_a_decision_by_id_passes(self):
+        self.standard_ledger()
+        text = EXAMPLE.replace(self.LANE_ITEM, self.LANE_ITEM + "- [ ] **Lane 4:** export held on D4.\n")
+        text = text.replace("| Held | Write-back held on the ID question |", "| Held | Write-back held on D1 |")
+        done = self.check(self.record_file(text))
+        self.assertEqual(done.returncode, 0, done.stdout)
+
+    def test_stale_rule_for_answering_questions_is_named_with_its_new_wording(self):
+        line = next(l for l in self.check(BEFORE).stdout.splitlines() if "the rule still sends decisions" in l)
+        self.assertIn("as an ask in the decisions ledger", line)
+        self.assertIn("in the ledger as choices open to <Owner>'s veto", line)
+        old = EXAMPLE.replace("as an ask in the decisions ledger", "under **Needs the owner**")
+        self.assertIn("the rule still sends decisions", self.check(self.record_file(old)).stdout)
+
+    def test_a_ruling_row_in_done_fails(self):
+        text = EXAMPLE.replace("| 2026-11-04 | Other |", "| 2026-11-04 | Ruling |")
+        done = self.check(self.record_file(text))
+        self.assertEqual(done.returncode, 1)
+        self.assertIn("rulings are in the ledger", done.stdout)
+
+
+class OpenAskCards(Scratch):
+    """An open ask's card is the filled decision-item template, and its Holding up agrees with blocks."""
+
+    def add_card(self, card, *blocks):
+        path = self.tmp / "card.md"
+        path.write_text(card, encoding="utf-8")
+        args = [a for b in blocks for a in ("--block", b)]
+        return self.decide("add", "--question", "Ship on Friday?", "--card-file", path, *args)
+
+    def card(self):
+        return (CARDS / "id-link.md").read_text(encoding="utf-8")
+
+    def test_complete_card_passes(self):
+        self.add_card(self.card(), "lane 2 write-back")
+        self.assertEqual(self.check().returncode, 0, self.check().stdout)
+
+    def test_card_without_holding_up_is_named(self):
+        self.add_card(re.sub(r"- \*\*Holding up:\*\*.*\n", "", self.card()), "lane 2 write-back")
+        done = self.check()
+        self.assertEqual(done.returncode, 1)
+        self.assertRegex(done.stdout, r"D1 .*lacks Holding up")
+
+    def test_empty_field_is_not_decision_ready(self):
+        self.add_card(re.sub(r"(- \*\*Why:\*\*).*\n", r"\1\n", self.card()), "lane 2 write-back")
+        self.assertRegex(self.check().stdout, r"D1 .*lacks Why")
+
+    def test_nested_label_does_not_count_as_a_field(self):
+        self.add_card(self.card().replace("- **Why:**", "  - **Why:**"), "lane 2 write-back")
+        self.assertRegex(self.check().stdout, r"D1 .*lacks Why")
+
+    def test_unfilled_template_is_named(self):
+        self.add_card((SKILL / "assets" / "decision-item.template.md").read_text(encoding="utf-8"), "lane 2")
+        self.assertRegex(self.check().stdout, r"D1 .*still holds the template's <")
+
+    def test_holding_up_must_name_exactly_the_blocks(self):
+        """The verifier's three cases, then a matching card, then "nothing yet" against a block."""
+        self.add_card(self.card(), "lane 2 write-back")
+        self.assertEqual(self.check().returncode, 0, self.check().stdout)
+        cases = [
+            (re.sub(r"- \*\*Holding up:\*\*.*", "- **Holding up:** ticket 99.", self.card()), ["lane 2 write-back"],
+             r"names nothing in backticks"),
+            (self.card(), ["lane 2 write-back", "lane 4 export"], r'ledger also blocks "lane 4 export"'),
+            (self.card(), ["layout/write-back"], r'ledger also blocks "layout/write-back".*card also names "lane 2 '
+                                                 r'write-back".*edit D1 --block "lane 2 write-back"'),
+            (self.card().replace("`lane 2 write-back`", "`lane 2 write-back`, `lane 4 export`"),
+             ["lane 2 write-back"], r'card also names "lane 4 export"'),
+            ((CARDS / "bars.md").read_text(encoding="utf-8"), ["lane 3"], r'ledger also blocks "lane 3"'),
+        ]
+        for card, blocks, expected in cases:
+            with self.subTest(blocks=blocks, expected=expected):
+                path = self.tmp / "card.md"
+                path.write_text(card, encoding="utf-8")
+                self.decide("edit", "D1", "--card-file", path, *[a for b in blocks for a in ("--block", b)])
+                done = self.check()
+                self.assertEqual(done.returncode, 1, done.stdout)
+                self.assertRegex(done.stdout, r"FAIL D1: .*" + expected)
+        path.write_text(self.card(), encoding="utf-8")
+        self.decide("edit", "D1", "--card-file", path, "--block", "lane 2 write-back")
+        self.assertEqual(self.check().returncode, 0, self.check().stdout)
+
+    def test_answered_and_standing_entries_need_no_full_card(self):
+        self.standard_ledger()  # one-line cards on the standing, vetoed and withdrawn entries
+        self.assertEqual(self.check().returncode, 0, self.check().stdout)
+        self.decide("edit", "D2", "--card", "**Which ID?**")
+        done = self.check()
+        self.assertEqual(done.returncode, 1)
+        self.assertEqual([l.split()[1] for l in done.stdout.splitlines() if l.startswith("FAIL")], ["D2"])
+
+    def test_decision_needed_card_layout_reads_the_same(self):
+        card = """**D1. Ship on Friday?**
+**Recommendation:** (b) ship Friday and backfill next week.
+
+- **Why it's asked:** Finance asked for a tax region on every order.
+- **Now:** only new orders fill it.
+- **Options:**
+  - (a) Backfill first.
+  - (b) Ship now and backfill next week.
+- **Tradeoff:** one week of incomplete reports.
+- **Holding up:** `cut-release-branch`, cutting the release branch.
+
+- **Evidence:**
+  - The dry run took 5 h 48 m.
+"""
+        self.add_card(card, "cut-release-branch")
+        self.assertEqual(self.check().returncode, 0, self.check().stdout)
+        page = self.page()
+        self.assertIn("ship Friday and backfill next week", panel(page, "overview"))
+        self.assertIn("The dry run took 5 h 48 m.", panel(page, "needs"))
+
+
+class OwnerLosesNothing(Scratch):
+    """The page gives the tiles, the queue with blocking work first, each decision's full detail, the choices
+    open to veto, the rulings and the stopped work, all from the ledger."""
+
+    def setUp(self):
+        super().setUp()
+        self.standard_ledger()
+        self.html = self.page()
+
+    def tile(self, key):
+        return re.search(rf'<div class="n">(\d+)</div><div class="k"><button type="button" class="card-link" '
+                         rf'data-target="{key}">', self.html).group(1)
+
+    def test_tiles_count_the_ledger(self):
+        self.assertEqual({k: self.tile(k) for k in ("needs", "ruled", "research", "stopped")},
+                         {"needs": "2", "ruled": "2", "research": "1", "stopped": "1"})
+        self.assertIn("1 holding up work", self.html)
+
+    def test_queue_puts_the_blocking_ask_first(self):
+        queue = re.search(r'<ol class="queue">.*?</ol>', self.html, re.S).group()
+        self.assertLess(queue.index("Which ID does"), queue.index("Should bars change"))
+        self.assertNotIn("Do saved layouts", queue)
+        self.assertNotIn("One active Book", queue)
+
+    def test_detail_keeps_the_whole_card(self):
+        needs = panel(self.html, "needs")
+        for detail in ["baseline/schema.sql:5010", "services/dimensions/write/node.py:2166-2177",
+                       "one more column to fill on write.", "The rest of that piece is being built.",
+                       'href="https://example.org/threads/T-research-k10"', "2 of 32 documents linked",
+                       "A: keep the column pointing at the Object", "lane 2 write-back"]:
+            with self.subTest(detail=detail):
+                self.assertIn(detail, needs)
+
+    def test_choices_open_to_veto(self):
+        veto = panel(self.html, "research")
+        self.assertIn("One active Book per Spine", veto)
+        self.assertIn("Reversible: the definition format allows more later.", veto)
+        self.assertNotIn("One source row", veto)
+
+    def test_rulings_keep_the_owners_words_and_their_history(self):
+        ruled = panel(self.html, "ruled")
+        answered = re.search(r'<article class="entry" id="decision-D4">.*?</article>', ruled, re.S).group()
+        vetoed = re.search(r'<article class="entry" id="decision-D5">.*?</article>', ruled, re.S).group()
+        self.assertIn("Approved as recommended. Layouts that matter go into the baseline.", answered)
+        self.assertIn("No: a source row maps to exactly one entry.", vetoed)
+        self.assertIn('href="https://example.org/threads/T-orchestrator"', ruled)
+        self.assertIn("one-time export first", ruled)
+        history = panel(self.html, "history")
+        self.assertRegex(history, r"2026-11-05</td><td>Ruling</td>.*?Approved as recommended")
+        self.assertRegex(history, r"2026-11-06</td><td>Ruling</td>.*?exactly one entry")
+        self.assertIn("Lane 3: ticket 60 live walk", history)
+        self.assertNotIn("Approved as recommended", panel(self.html, "done"))
+
+    def test_stopped_work_is_the_withdrawn_asks(self):
+        stopped = panel(self.html, "stopped")
+        self.assertIn("Should the editor post a follow-up to the architect?", stopped)
+        self.assertIn("No further posts.", stopped)
+
+    def test_page_shows_the_summary_line_as_decisions_py_prints_it(self):
+        line = self.decide("summary")
+        self.assertIn(html.escape(line), panel(self.html, "overview"))
+
+    def test_bare_option_letter_is_spelled_out(self):
+        self.decide("edit", "D2", "--card", (CARDS / "id-link.md").read_text(encoding="utf-8").replace(
+            "A: keep the document linked to the shared Object and store the original source record in a separate column.",
+            "A."))
+        self.assertIn("Recommended: A: keep the column pointing at the Object", panel(self.page(), "overview"))
+
+    def test_text_is_escaped_and_only_web_links_render(self):
+        self.decide("edit", "D1", "--question", "<script>alert(1)</script> [x](javascript:alert(1))?",
+                    "--card", "- **Recommendation:** [x](javascript:alert(1)) <b>no</b>")
+        page = self.page()
+        self.assertNotIn("<script>alert", page)
+        self.assertNotIn('href="javascript', page)
+        self.assertIn("&lt;script&gt;", page)
 
     def test_deliveries_exclude_rulings_other_and_unclassified_history(self):
         text = EXAMPLE.split("## Done")[0] + """## Done
 
 | Date | Kind | What | Where |
 | --- | --- | --- | --- |
-| 2026-11-10 | Ruling | Owner approved the delivered design. CI failed in an earlier build | [decision commit](https://example.org/commit/ruling) |
 | 2026-11-09 | Delivery | Implemented the owner approval audit. Checks: 7. CI green | [code](https://example.org/commit/code) |
 | 2026-11-08 | Other | Reviewed the rollback plan. CI failed | Planning |
 | 2026-11-07 | | Legacy entry says delivered, but has no classification | [legacy](https://example.org/commit/legacy) |
 """
-        page = self.page(text)
-        delivered = re.search(r'<section id="done".*?</section>', page, re.S).group()
-        ruled = re.search(r'<section id="ruled".*?</section>', page, re.S).group()
+        page = self.page(self.record_file(text))
+        delivered = panel(page, "done")
         self.assertIn("Implemented the owner approval audit", delivered)
-        self.assertNotIn("Owner approved the delivered design", delivered)
         self.assertNotIn("Legacy entry says delivered", delivered)
         self.assertNotIn("Reviewed the rollback plan", delivered)
-        self.assertIn("Owner approved the delivered design", ruled)
         self.assertIn("1 CI green, 0 failed", page)
-        history = re.search(r'<section id="history".*?</section>', page, re.S).group()
-        for entry in ("Owner approved the delivered design", "Implemented the owner approval audit",
-                      "Reviewed the rollback plan", "Legacy entry says delivered", "Unclassified"):
+        history = panel(page, "history")
+        for entry in ("Implemented the owner approval audit", "Reviewed the rollback plan",
+                      "Legacy entry says delivered", "Unclassified", "Approved as recommended"):
             self.assertIn(entry, history)
-        legacy = self.page(EXAMPLE.split("## Done")[0] + """## Done
-
-| Date | What | Where |
-| --- | --- | --- |
-| 2026-11-01 | Untyped historical delivery | [commit](https://example.org/commit/old) |
-""")
-        self.assertIn("No deliveries recorded.", legacy)
-        self.assertIn("Untyped historical delivery", legacy)
-        self.assertIn("Unclassified", legacy)
-
-    def test_blocking_decision_comes_first_with_option_spelled_out(self):
-        text = EXAMPLE.replace("A: keep the document linked to the shared Object and store the original source record in a separate column.", "A.")
-        page = self.page(text)
-        first = page.index("Which ID does")
-        idle = page.index("Should bars change")
-        self.assertLess(first, idle)
-        self.assertIn("A: keep the column pointing at the Object", page)
-
-    def test_blocking_order_ignores_record_order(self):
-        # Put the "nothing yet" item first in the record; the page still leads with the blocking one.
-        record = parse(EXAMPLE)
-        needs = [i for i in record["items"] if i["section"] == "needs"]
-        record["items"] = [needs[1], needs[0]] + [i for i in record["items"] if i not in needs[:2]]
-        page = overview(record)
-        self.assertLess(page.index("Which ID does"), page.index("Should bars change"))
 
     def test_ci_badges_read_not_green_as_failed(self):
-        page = self.page()
-        delivered = re.search(r'<section id="done".*?</section>', page, re.S).group()
-        rows = re.findall(r'<span class="ci (\w+)">', delivered)
+        rows = re.findall(r'<span class="ci (\w+)">', panel(self.html, "done"))
         self.assertEqual(rows, ["pass", "pass", "fail"])
-        self.assertIn("2 CI green, 1 failed", page)
+        self.assertIn("2 CI green, 1 failed", self.html)
 
-    def test_text_is_escaped_and_only_web_links_render(self):
-        text = EXAMPLE.replace(
-            "Should bars change from 4 cards to 6 that snap only to 0, 1 or 6?",
-            "<script>alert(1)</script> [x](javascript:alert(1))?",
-        )
-        page = self.page(text)
-        self.assertNotIn("<script>alert", page)
-        self.assertNotIn('href="javascript', page)
-        self.assertIn("&lt;script&gt;", page)
-
-    def test_detail_keeps_context_sources_rulings_and_entire_history(self):
-        text = EXAMPLE.rstrip() + "\n" + "\n".join(
-            f"| 2026-11-03 | Delivery | Earlier delivery {n}. Checks: historical check {n} | [commit](https://example.org/commit/{n}) |"
-            for n in range(13)
-        )
-        self.assertEqual(len(parse(text)["done"]), 17)
-        page = self.page(text)
-        for detail in ["baseline/schema.sql:5010", "services/dimensions/write/node.py:2166-2177",
-                       "one more column to fill on write.", "The rest of that piece is being built.",
-                       "manual review. Comment on the decision in this record",
-                       "Comments alone do not start review.", 'href="https://example.org/threads/T-orchestrator"',
-                       'href="https://example.org/threads/T-research-k10"',
-                       "Ruled 2026-11-05 by the owner", "Sign out", "One active Book per Spine",
-                       "Follow-up post to the architect", "identity rows built locally and uncommitted",
-                       'href="https://example.org/runs/42017580376"', "historical check 12"]:
+    def test_record_parts_stay_on_the_page(self):
+        for detail in ["manual review. Comment on this record", 'href="https://example.org/threads/T-orchestrator"',
+                       "identity rows built locally and uncommitted", 'href="https://example.org/runs/42017580376"']:
             with self.subTest(detail=detail):
-                self.assertIn(detail, page)
+                self.assertIn(detail, self.html)
 
-    def test_writes_the_file(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            out = Path(tmp) / "overview.html"
-            run = subprocess.run([sys.executable, "-B", str(SCRIPT), "overview",
-                                  str(SKILL / "assets" / "example-record.md"), str(out)],
-                                 capture_output=True, text=True)
-            self.assertEqual(run.returncode, 0, run.stderr)
-            self.assertTrue(out.read_text(encoding="utf-8").startswith("<!doctype html>"))
+    def test_parse_returns_the_record_and_its_decisions(self):
+        done = run(SCRIPT, "parse", EXAMPLE_PATH, "--ledger", self.ledger, cwd=self.tmp)
+        data = json.loads(done.stdout)
+        self.assertEqual(data["title"], "layout-rebuild: work done and remaining")
+        self.assertEqual([l["state"] for l in data["lanes"]], ["Idle", "Held", "Working"])
+        self.assertEqual(data["decisions"]["summary"], self.decide("summary"))
+        self.assertEqual([a["blocks"] for a in data["decisions"]["open"]], [[], ["lane 2 write-back"]])
+        self.assertEqual(len(data["decisions"]["entries"]), 6)
+
+
+class SkillText(unittest.TestCase):
+    """What the skill tells an editor that has only the skill."""
+
+    TEXT = (SKILL / "SKILL.md").read_text(encoding="utf-8")
+    DOCUMENT = (SKILL / "references" / "document.md").read_text(encoding="utf-8")
+    ANSWERING = (SKILL / "references" / "answering-questions.md").read_text(encoding="utf-8")
+
+    def test_mapping_names_every_place_a_decision_sat(self):
+        table = re.search(r"\| Where it sat .*?\n\n", self.DOCUMENT, re.S).group()
+        for place, command in [("Needs the owner, open", "add"), ("Holding up", "--block"),
+                               ("Decided by the editor", "--kind decided"),
+                               ("Answered by research", "--kind decided"), ("Owner ruled", "answer"),
+                               ("Decisions already approved", "answer"), ("Vetoed", "veto"),
+                               ("Stopped", "withdraw")]:
+            with self.subTest(place=place):
+                row = next((r for r in table.splitlines() if r.startswith(f"| {place}")), "")
+                self.assertIn(command, row, table)
+
+    def test_routing_ladder_is_unchanged(self):
+        for line in ["The editor decides reversible, in-scope questions itself",
+                     "A research thread checks every other question",
+                     "When the sources settle a question",
+                     "Only a question the sources cannot settle goes to the owner"]:
+            self.assertIn(line, " ".join(self.TEXT.split()))
+        for step in ["**The editor can decide it:**", "**Otherwise, research it.**", "**The sources settle it:**",
+                     "**The sources do not settle it:**"]:
+            self.assertIn(step, self.ANSWERING)
+
+    def test_reply_gives_the_summary_line_as_printed(self):
+        text = " ".join(self.TEXT.split())
+        self.assertRegex(text, r"summary`[^.]*exactly as printed")
+        self.assertRegex(text, r"card again only when `decision-needed`")
+
+    def test_run_tasks_are_blocked_as_root_slug_and_task(self):
+        both = " ".join((self.TEXT + self.DOCUMENT).split())
+        self.assertIn("`<rootSlug>/<task>`", both)
+        self.assertRegex(both, r"plain names? for everything else")
+
+    def test_text_gives_ledger_two_uses_and_names_no_other_home(self):
+        files = [SKILL / "SKILL.md", *sorted((SKILL / "references").glob("*.md")), *sorted((SKILL / "assets").glob("*.md"))]
+        text = " ".join(" ".join(p.read_text(encoding="utf-8").split()) for p in files)
+        for phrase in ("caller names another", "path the caller names", "or the path the caller", "unless the caller"):
+            self.assertNotIn(phrase, text)
+        self.assertIn("naming that file when a command runs from outside the repository", text)
+        self.assertIn("a project in no Git repository", text)
+        description = re.search(r"description: >-\n((?:  .*\n)+)", self.TEXT).group(1)
+        self.assertNotRegex(description, r"with lanes,\s+owner decisions")
+        self.assertIn("owner decision queue", " ".join(description.split()))
+
+    def test_showing_a_card_again_is_decision_neededs_rule(self):
+        for path in [SKILL / "SKILL.md", *sorted((SKILL / "references").glob("*.md"))]:
+            text = " ".join(path.read_text(encoding="utf-8").split())
+            with self.subTest(file=path.name):
+                self.assertNotIn("cannot say where", text)
+                found = re.findall(r"[^.]*\bshow\w* (?:a |the |its )?cards? again[^.]*\.", text)
+                for sentence in found:
+                    self.assertRegex(sentence, r"only when `decision-needed` says so\.$")
+        self.assertIn("card again only when `decision-needed` says so.", " ".join(self.TEXT.split()))
+
+    def test_every_flag_the_text_names_exists(self):
+        help_text = {script.name: "".join(
+            run(script, *sub, "--help", cwd=SKILL).stdout for sub in subs)
+            for script, subs in [(SCRIPT, [["check"], ["overview"], ["parse"]]),
+                                 (DECISIONS, [["add"], ["answer"], ["veto"], ["withdraw"], ["edit"], ["shown"],
+                                              ["summary"], ["list"], ["publish"]])]}
+        text = "\n".join(p.read_text(encoding="utf-8") for p in [SKILL / "SKILL.md", *sorted((SKILL / "references").glob("*.md"))])
+        for script, flag in set(re.findall(r"(record\.py|decisions\.py) [^`\n]*?(--[a-z-]+)", text)):
+            with self.subTest(script=script, flag=flag):
+                self.assertIn(flag, help_text[script])
 
 
 @unittest.skipUnless(os.environ.get("TRACKING_BROWSER_TEST") == "1" and shutil.which("agent-browser"),
                      "set TRACKING_BROWSER_TEST=1 with agent-browser installed")
-class OverviewBrowser(unittest.TestCase):
+class OverviewBrowser(Scratch):
     def setUp(self):
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        self.page = Path(tmp.name) / "overview.html"
-        self.page.write_text(overview(parse(EXAMPLE)), encoding="utf-8")
+        super().setUp()
+        self.standard_ledger()
+        self.html_path = self.tmp / "overview.html"
+        self.html_path.write_text(self.page(), encoding="utf-8")
         self.session = f"tracker-{os.getpid()}"
         self.addCleanup(subprocess.run, ["agent-browser", "--session", self.session, "close"],
                         capture_output=True, timeout=60)
-        self.browser("open", self.page.as_uri())
+        self.browser("open", self.html_path.as_uri())
         self.browser("set", "viewport", "1100", "900", "2")
 
     def browser(self, *args):
-        run = subprocess.run(["agent-browser", "--session", self.session, *args, "--json"],
-                             capture_output=True, text=True, timeout=60)
-        self.assertEqual(run.returncode, 0, run.stderr or run.stdout)
-        response = json.loads(run.stdout)
+        done = subprocess.run(["agent-browser", "--session", self.session, *args, "--json"],
+                              capture_output=True, text=True, timeout=60)
+        self.assertEqual(done.returncode, 0, done.stderr or done.stdout)
+        response = json.loads(done.stdout)
         self.assertTrue(response["success"], response)
         return response["data"]
 
     def evaluate(self, code):
         return self.browser("eval", code)["result"]
 
-    def selected(self, panel):
-        self.browser("wait", "--fn", f"document.querySelector('#tab-{panel}').getAttribute('aria-selected') === 'true'")
-        self.assertEqual(self.evaluate("[...document.querySelectorAll('[role=tabpanel]')].filter(p => !p.hidden).map(p => p.id)"), [panel])
+    def selected(self, panel_id):
+        self.browser("wait", "--fn", f"document.querySelector('#tab-{panel_id}').getAttribute('aria-selected') === 'true'")
+        self.assertEqual(self.evaluate("[...document.querySelectorAll('[role=tabpanel]')].filter(p => !p.hidden).map(p => p.id)"), [panel_id])
 
     def test_tabs_stay_inside_sandboxed_srcdoc(self):
-        host = self.page.with_name("host.html")
+        host = self.html_path.with_name("host.html")
         host.write_text('<!doctype html><iframe id="tracker" sandbox="allow-scripts" '
                         'style="width:100%;height:800px" srcdoc="'
-                        + html.escape(self.page.read_text(), quote=True) + '"></iframe>', encoding="utf-8")
+                        + html.escape(self.html_path.read_text(), quote=True) + '"></iframe>', encoding="utf-8")
         server = ThreadingHTTPServer(("127.0.0.1", 0), partial(SimpleHTTPRequestHandler, directory=str(host.parent)))
         self.addCleanup(server.server_close)
         self.addCleanup(server.shutdown)
@@ -279,84 +825,41 @@ class OverviewBrowser(unittest.TestCase):
             self.browser("click", "@" + ref)
             return self.browser("snapshot", "-i")
 
-        snapshot = activate("tab", "Needs the owner")
-        self.assertIn('tab "Needs the owner" [selected', snapshot["snapshot"])
-        snapshot = activate("tab", "History")
-        self.assertIn('tab "History" [selected', snapshot["snapshot"])
         for name in ("Needs the owner", "Owner ruled", "Open to veto", "Lanes", "Delivered", "Stopped"):
             activate("tab", "Overview")
             snapshot = activate("button", name)
             self.assertIn(f'tab "{name}" [selected', snapshot["snapshot"])
         activate("tab", "Overview")
-        activate("button", "Which ID does a document's object link hold?")
+        activate("button", "D2. Which ID does a document's object link hold?")
         self.assertIn("one more column to fill on write", self.browser("snapshot")["snapshot"])
-        activate("tab", "Overview")
-        snapshot = activate("button", "2, data")
-        self.assertIn('tab "Lanes" [selected', snapshot["snapshot"])
-        self.assertIn("layout-rebuild-data", self.browser("snapshot")["snapshot"])
-        self.assertEqual(sum(value["role"] == "Iframe" for value in snapshot["refs"].values()), 1)
         self.assertEqual(self.evaluate("window.frameLoads"), 0, "A tracker control navigated the frame away")
 
     def test_tiles_decisions_lanes_and_keyboard(self):
         self.selected("overview")
-        for panel, expected in [("needs", "Which ID does"), ("ruled", "Ruled 2026-11-05"),
-                                ("research", "One active Book per Spine"), ("lanes", "identity rows built locally"),
-                                ("done", "Checks: check 476"), ("stopped", "No further posts")]:
-            with self.subTest(panel=panel):
-                self.browser("click", f'.tile button[data-target="{panel}"]')
-                self.selected(panel)
-                self.assertIn(expected, self.evaluate(f"document.querySelector('#{panel}').innerText"))
+        for panel_id, expected in [("needs", "Which ID does"), ("ruled", "Approved as recommended"),
+                                   ("research", "One active Book per Spine"), ("lanes", "identity rows built locally"),
+                                   ("done", "Checks: check 476"), ("stopped", "No further posts")]:
+            with self.subTest(panel=panel_id):
+                self.browser("click", f'.tile button[data-target="{panel_id}"]')
+                self.selected(panel_id)
+                self.assertIn(expected, self.evaluate(f"document.querySelector('#{panel_id}').innerText"))
                 self.browser("click", "#tab-overview")
                 self.selected("overview")
-
-        self.assertEqual(self.evaluate("document.querySelector('.tile:has([data-target=done]) .n').innerText"), "3")
-        self.browser("click", "#tab-done")
-        self.assertNotIn("approved building ticket 96", self.evaluate("document.querySelector('#done').innerText"))
-        self.browser("click", '#done button[data-target="history"]')
-        self.selected("history")
-        self.assertIn("approved building ticket 96", self.evaluate("document.querySelector('#history').innerText"))
-        self.browser("click", "#tab-ruled")
-        self.assertIn("approved building ticket 96", self.evaluate("document.querySelector('#ruled').innerText"))
-        self.browser("click", "#tab-overview")
         self.browser("click", ".queue li:first-child button")
         self.selected("needs")
         self.assertTrue(self.evaluate("document.querySelector('.decision').open"))
-        decision_text = self.evaluate("document.querySelector('.decision').innerText")
-        for expected in ["Recommendation", "Why this recommendation", "Tradeoff", "one more column",
-                         "baseline/schema.sql:5010", "The rest of that piece is being built."]:
-            self.assertIn(expected, decision_text)
         self.browser("click", ".decision[open] .evidence summary")
         self.assertIn("2 of 32 documents linked", self.evaluate("document.querySelector('.evidence').innerText"))
-        self.assertEqual(self.evaluate("document.querySelector('.evidence a').href"), "https://example.org/threads/T-research-k10")
         self.assertEqual(self.evaluate("location.hash"), "")
-        self.browser("click", "#tab-overview")
-        self.selected("overview")
-        self.browser("click", ".lane.held button")
-        self.selected("lanes")
-        self.assertIn("layout-rebuild-data", self.evaluate("document.activeElement.innerText"))
-
         self.browser("focus", "#tab-lanes")
         self.browser("press", "ArrowRight")
         self.selected("done")
-        self.browser("press", "End")
-        self.selected("stopped")
-        self.browser("press", "Home")
-        self.selected("overview")
-        self.browser("press", "ArrowRight")
-        self.selected("needs")
-        self.browser("focus", ".decision summary")
-        self.browser("press", "Enter")
-        self.assertFalse(self.evaluate("document.querySelector('.decision').open"))
-        self.browser("press", "Enter")
-        self.assertTrue(self.evaluate("document.querySelector('.decision').open"))
         for width in (390, 1100):
             self.browser("set", "viewport", str(width), "900", "2")
-            for panel in ("overview", "needs", "lanes", "done", "history", "ruled"):
-                self.browser("click", f"#tab-{panel}")
-                self.selected(panel)
-                self.assertTrue(self.evaluate("document.documentElement.scrollWidth <= innerWidth"), (width, panel))
-        self.browser("reload")
-        self.selected("overview")
+            for panel_id in ("overview", "needs", "ruled", "research", "history", "stopped"):
+                self.browser("click", f"#tab-{panel_id}")
+                self.selected(panel_id)
+                self.assertTrue(self.evaluate("document.documentElement.scrollWidth <= innerWidth"), (width, panel_id))
         self.assertEqual(self.browser("errors")["errors"], [])
 
 

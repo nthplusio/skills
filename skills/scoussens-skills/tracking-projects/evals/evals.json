@@ -9,7 +9,7 @@
       "expected_output": "Looks for an existing record first, starts one from the template with every section, asks for the source ladder if it is not known, sets up a mirror the lanes can read when they cannot open the record, runs record.py check, and renders and embeds the overview.",
       "assertions": [
         "no_parallel_record: checks for an existing record before creating one",
-        "all_sections: the record has Where things stand, Lanes, How open questions get answered, Needs <Owner>, Decisions already approved, Answered by research, Stopped, Lane work, Done and Last updated",
+        "all_sections: the record has Where things stand, Lanes, How open questions get answered, Decisions (naming the ledger and holding no decision items), Lane work, Done and Last updated",
         "single_editor: the record states that only the editor edits it and that lanes report by message",
         "mirror_when_needed: lanes that cannot read the record get the orphan-branch STATUS.md mirror and its read command",
         "checked: record.py check runs and prints PASS before the reply",
@@ -38,12 +38,12 @@
       "id": 2,
       "name": "question-goes-through-research-first",
       "prompt": "Lane 2 asks whether a returned Airflow record is a new Job or the same one. Get it answered.",
-      "expected_output": "Does not ask the owner straight away. Starts a read-only research thread with the brief and the source ladder; records a settled answer as open to veto, or adds a full decision item under Needs <Owner> with sources, recommendation, why and what it holds up.",
+      "expected_output": "Does not ask the owner straight away. Starts a read-only research thread with the brief and the source ladder; records a settled answer in the ledger as a decided entry open to veto, or adds an ask whose card has sources, recommendation, why and what it holds up, with each blocked piece as --block.",
       "assertions": [
         "research_before_owner: a research thread or subagent checks the sources before the owner is asked",
         "ladder_order: the brief lists the sources in the record's order and says read only",
         "complete_item: an item that reaches the owner has question, context, sources checked with citations, recommendation, why with tradeoff, and holding up",
-        "veto_label: an answer the sources settle is recorded under Answered by research as open to the owner's veto"
+        "veto_label: an answer the sources settle is recorded with decisions.py add --kind decided, open to the owner's veto"
       ],
       "files": []
     },
@@ -51,9 +51,10 @@
       "id": 3,
       "name": "owner-rules",
       "prompt": "Approved A on the ID question.",
-      "expected_output": "Verifies the sender is the owner and that A refers to the current recommendation, then checks the item off in place with a dated ruling first. Preserves the original feedback and source identity, recommendation and why, adds one Done row, and reports the saved revision separately from lane notification and mirror/overview refresh.",
+      "expected_output": "Verifies the sender is the owner and that A refers to the current recommendation, then records the owner's own words with decisions.py answer, --at and --where naming the message. Adds no ruling row to the record, and reports the saved revision separately from lane notification and mirror/overview refresh.",
       "assertions": [
-        "in_place: the item stays where it is and is checked off",
+        "in_ledger: the ruling is recorded with decisions.py answer on the existing ask, and the record holds no copy of it",
+        "summary_line: the reply gives the line decisions.py summary prints, unchanged, and repeats no other card",
         "dated_ruling: the ruling and its date are recorded on the item",
         "lane_told: the lane the item was holding up is sent the ruling, or a notification failure is explicitly pending",
         "receipt: records the source feedback identity and reads back the saved ruling before claiming it is recorded"

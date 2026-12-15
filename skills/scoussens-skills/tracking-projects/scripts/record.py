@@ -1,17 +1,22 @@
 #!/usr/bin/env python3
-"""Check, parse and draw a project tracking record.
+"""Check, parse and draw a project tracking record with its owner decisions.
 
 Usage:
-  record.py check <record.md>               exit 1 and name each problem
-  record.py parse <record.md>               print the record as JSON
-  record.py overview <record.md> <out.html> write the overview page
+  record.py check <record.md> [--ledger PATH]               exit 1 and name each problem
+  record.py parse <record.md> [--ledger PATH]               print the record and its decisions as JSON
+  record.py overview <record.md> <out.html> [--ledger PATH] write the overview page
 
-The record is the Markdown described in references/document.md. Only the
-Python standard library is used.
+The record is the Markdown described in references/document.md. It holds no owner decisions: they are entries in
+the decisions ledger, which decisions.py beside this script keeps. --ledger names the ledger; without it the ledger
+is the one decisions.py uses, .nthplusio-skills/decisions.json at the root of the Git repository the command runs in.
+--ledger has two uses: naming that file when the command runs outside its repository, and naming the ledger of a
+project in no Git repository. A ledger inside a Git repository that is not that repository's file is refused.
+The ledger is read only through decisions.py. Only the Python standard library is used.
 """
 
 from __future__ import annotations
 
+import argparse
 import hashlib
 import html
 import json
@@ -21,23 +26,27 @@ from pathlib import Path
 
 DATE = r"\d{4}-\d{2}-\d{2}"
 
-# Section kinds, matched by keyword against `##` and `###` headings.
+# Section kinds, matched in this order by keyword against `##` and `###` headings. The last four held owner
+# decisions in records written before the ledger; check names them and how to move each item.
 SECTIONS = [
     ("standing", r"^where things stand"),
     ("lanes", r"^lanes\b"),
     ("questions", r"^how open questions get answered"),
+    ("lane_work", r"^lane work"),
+    ("done", r"^done\b"),
     ("needs", r"^needs\b"),
     ("research", r"^answered by research"),
     ("approved", r"approved"),
     ("stopped", r"^stopped\b"),
-    ("lane_work", r"^lane work"),
-    ("done", r"^done\b"),
+    ("decisions", r"^decisions\b"),
 ]
-REQUIRED = [kind for kind, _ in SECTIONS]
+REQUIRED = ["standing", "lanes", "questions", "decisions", "lane_work", "done"]
+LEGACY = ["needs", "research", "approved", "stopped"]
 TITLES = {
     "standing": "Where things stand",
     "lanes": "Lanes",
     "questions": "How open questions get answered",
+    "decisions": "Decisions",
     "needs": "Needs <Owner>",
     "research": "Answered by research",
     "approved": "Decisions already approved",
@@ -46,17 +55,56 @@ TITLES = {
     "done": "Done",
 }
 
+# Fields of a decision card, by the labels that start a line of it. The second group of labels is how a
+# decision-needed card names the same things, so a card either skill wrote reads the same way.
 FIELDS = ["context", "sources", "options", "recommendation", "why", "holding_up"]
 FIELD_LABELS = {
-    "context": r"context",
-    "sources": r"sources checked|sources",
+    "context": r"context|why it'?s asked|now|example|what you do",
+    "sources": r"sources checked|sources|evidence",
     "options": r"options",
     "recommendation": r"recommendations?",
-    "why": r"why",
+    "why": r"why|tradeoff",
     "holding_up": r"holding up|holds",
 }
-OPEN_ITEM_NEEDS = ["context", "sources", "recommendation", "why", "holding_up"]
+OWN_LABELS = {"context", "sources checked", "sources", "options", "recommendation", "recommendations", "why",
+              "holding up", "holds"}
+OPEN_ASK_NEEDS = ["context", "sources", "recommendation", "why", "holding_up"]
 HISTORY_KINDS = {"delivery": "Delivery", "ruling": "Ruling", "other": "Other", "unclassified": "Unclassified"}
+NOTHING = re.compile(r"\W*(nothing|none)\b", re.I)
+
+
+def decisions_module():
+    """decisions.py beside this script, imported without leaving a compiled copy inside the skill folder."""
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    sys.dont_write_bytecode = True  # a compiled copy inside the skill folder would ship as a binary file
+    import decisions
+    return decisions
+
+
+def read_ledger(path: str | None = None) -> dict:
+    """The decisions a record shows, read through decisions.py: the ledger's path, its entries, counts, summary
+    line and open asks. Raises decisions.Refusal when there is no ledger to read or it is not one."""
+    decisions = decisions_module()
+    where = Path(path) if path else decisions.default_path()
+    if path:
+        try:
+            own = decisions.default_path(where.resolve().parent)
+        except decisions.Refusal:
+            own = None  # a project in no Git repository keeps its ledger where --ledger says
+        if own is not None and where.resolve() != own.resolve():
+            raise decisions.Refusal(f"{where} lies inside the Git repository {own.parent.parent}, whose decisions "
+                                    f"live in {own}; pass that file with --ledger, or leave --ledger out when you "
+                                    "run inside the repository")
+    ledger = decisions.load(where)
+    return {"path": str(where), "published": ledger["published"], "entries": ledger["entries"],
+            "counts": decisions.counts(ledger), "summary": decisions.summary_line(ledger, where),
+            "open": decisions.open_asks(ledger)}
+
+
+def empty_ledger() -> dict:
+    return {"path": "", "published": None, "entries": [], "summary": "Decisions: none open.", "open": [],
+            "counts": {"total": 0, "open": 0, "answered": 0, "withdrawn": 0, "decided": 0, "vetoed": 0,
+                       "blocking": 0, "unshown": 0}}
 
 
 def kind_of(heading: str) -> str | None:
@@ -106,8 +154,10 @@ def parse(text: str) -> dict:
         "standing": [],
         "lanes": [],
         "done": [],
+        "standing_lines": [],
         "items": [],
         "tables_with_chips": [],
+        "lines": [],
     }
     section = None
     item = None
@@ -123,26 +173,32 @@ def parse(text: str) -> dict:
                 record[table_section].extend(parse_table(table))
         table = []
 
-    in_code = False
+    fence = None  # the characters that opened the code block the line is in
     for n, line in enumerate(lines, 1):
-        if line.lstrip().startswith("```"):
-            in_code = not in_code
+        opened = re.match(r"\s*(`{3,}|~{3,})", line)
+        if opened and (fence is None or opened.group(1).startswith(fence)):
+            fence = opened.group(1)[:3] if fence is None else None
             continue
-        if in_code:
+        if fence:
             continue
+        record["lines"].append({"n": n, "section": section, "text": line})
         if line.startswith("|"):
             if not table:
                 table_section = section
             table.append(line)
             continue
         flush_table()
-        m = re.match(r"^(#{1,3}) (.*)", line)
+        m = re.match(r"^(#{1,6}) (.*)", line)
         if m:
             item = None
             if len(m.group(1)) == 1 and not record["title"]:
                 record["title"] = plain(m.group(2))
+                record["lines"][-1]["heading"] = "title"
                 continue
             kind = kind_of(m.group(2))
+            record["lines"][-1]["heading"] = kind
+            if len(m.group(1)) > 3 and kind not in LEGACY + ["decisions"]:
+                continue  # a sub-heading inside a section keeps its section
             if kind or len(m.group(1)) == 2:
                 section = kind
                 if kind:
@@ -156,6 +212,7 @@ def parse(text: str) -> dict:
         if m and section:
             if section == "standing":
                 record["standing"].append(m.group(2))
+                record["standing_lines"].append((n, m.group(2)))
                 item = None
                 continue
             title = m.group(2)
@@ -200,7 +257,271 @@ def parse(text: str) -> dict:
     return record
 
 
-def problems(record: dict) -> list[str]:
+def card_fields(card: str) -> dict:
+    """The fields of a decision card. A field starts at a top-level line whose whole bold label names it, as
+    `- **Why:**` or `**Recommendation:**`; the indented lines under it belong to it. A label that is not the
+    field's own name, such as `Now` or `Tradeoff`, is kept in front of its text."""
+    fields: dict = {}
+    current = None
+    for line in card.splitlines():
+        m = re.match(r"(?:- )?\*\*([^*]+?):?\*\*:?\s*(.*)", line)
+        label = m.group(1).strip().rstrip(":") if m else ""
+        name = next((n for n in FIELDS if re.fullmatch(FIELD_LABELS[n], label.lower())), None)
+        if name:
+            text = m.group(2) if label.lower() in OWN_LABELS and name not in fields else f"**{label}:** {m.group(2)}"
+            fields[name] = f"{fields[name]}\n{text}" if name in fields else text
+            current = name
+        elif current and line.startswith(" ") and line.strip():
+            fields[current] += "\n" + line
+        elif line.strip():
+            current = None
+    return fields
+
+
+def ledger_command(item: dict, record_name: str = "<this record>") -> str:
+    """How to move one decision written in an older record into the ledger, dated as the record dates it. A
+    ruled item was shown to the owner in the record, so it is marked shown there before it is answered."""
+    title = re.sub(r"\s*\((research|decided by me)[^)]*\)\s*:?$|:$", "", item["title"]).replace('"', "'")
+    date = re.search(DATE, item["text"])
+    at = f"--at {date.group()}T12:00:00+00:00" if date else "--at <when, such as 2026-11-05T12:00:00+00:00>"
+    card = "--card-file <this item as a card: drop the checkbox and the first two spaces of each line>"
+    words = f'--ruling "<the owner\'s own words>" {at} --where "<where the owner said it>"'
+    section = item["section"]
+    if section == "needs" and not item["checked"]:
+        return f'decisions.py add --question "{title}" {card} --block <each thing it holds up>'
+    if section in ("needs", "approved"):
+        return (f'decisions.py add --question "{title}" {card} --block <what it held up> {at}, '
+                f'then decisions.py shown <the id it printed> --where "{record_name}" {at}, '
+                f"then decisions.py answer <the id it printed> {words}")
+    if section == "research":
+        then = (f", then decisions.py veto <the id it printed> {words}"
+                if re.search(r"\bveto(ed)?\b.*" + DATE, item["text"], re.I) else "")
+        return f'decisions.py add --kind decided --question "{title}" {card} {at}{then}'
+    return (f'decisions.py add --question "{title}" --card "<what was stopped>" {at}, then decisions.py withdraw '
+            f'<the id it printed> --reason "<why, and what replaced it>" {at}')
+
+
+def legacy_problems(record: dict, record_name: str = "<this record>") -> list[str]:
+    """Owner decisions written in the record, which belong in the ledger, each with how to move it."""
+    out = []
+    for it in record["items"]:
+        label = f"line {it['line']} \"{it['title']}\""
+        if it["section"] in LEGACY:
+            out.append(f"{label}: a decision under {TITLES[it['section']]} belongs in the decisions ledger; with "
+                       f"python3 -B <this skill>/scripts/decisions.py, run {ledger_command(it, record_name)}; then delete it from the "
+                       "record")
+    for section in record["sections"]:
+        if section["kind"] in LEGACY and not any(it["section"] == section["kind"] for it in record["items"]):
+            out.append(f"line {section['line']} heading \"{section['heading']}\": decisions are in the ledger now; "
+                       "delete this heading")
+    for n, bullet in record["standing_lines"]:
+        if re.match(r"\*\*waiting on\b", bullet, re.I):
+            out.append(f"line {n} \"{plain(bullet)[:50]}\": the overview puts the ledger's summary line here; "
+                       "delete this bullet")
+    for row in record["done"]:
+        if history_kind(row) == "ruling":
+            date = plain(row.get("date", ""))
+            at = f"--at {date}T12:00:00+00:00" if re.fullmatch(DATE, date) else "--at <when>"
+            out.append(f'Done row "{plain(row.get("what", ""))[:50]}": rulings are in the ledger; record it on the '
+                       f"decision it settled with decisions.py answer <id> {at} or veto <id> {at} (if the ledger "
+                       f"lacks the decision, add it with {at} and mark it shown --where \"{record_name}\" {at} first), "
+                       "then delete this row")
+    return out
+
+
+LINE_FORM = re.compile(r"^\s*(?:[-*+] |\d+[.)] |>|#{1,6} |\||</?[a-z][a-z0-9-]*(?:\s[^>]*)?/?>)")
+MARKERS = re.compile(r"^\s*(?:[-*+] (?:\[[ xX]\] )?|\d+[.)] |>+ ?|#{1,6} )")
+TAGS = re.compile(r"</?[a-z][a-z0-9-]*(?:\s[^>]*)?/?>")
+DECISION_ID = re.compile(r"\bD\d+\b")
+ID_START = re.compile(r"^D\d+\b")
+LABEL_START = re.compile(
+    r"^(?:decisions?|decided|questions?|open questions|asks?|recommend\w*|rulings?|ruled|waiting on|pending|owners?|"
+    r"approved|vetoed|veto|options?|holding up|needs|answered by research|open to veto)\b", re.I)
+RULING_VERB = re.compile(r"\b(?:chose|chosen|decided|ruled|approved|agreed|accepted|vetoed|signed off|said|says)\b",
+                         re.I)
+HEADING_NAMES = re.compile(r"\b(?:owners?|rul(?:ed|ing|ings)|questions?|decisions?|decided|asks?|asked|"
+                           r"veto(?:es|ed)?|approv\w*)\b", re.I)
+QUESTION = re.compile(r"[?\uff1f]")
+LANES_HEADER = ["lane", "owner", "branch", "state", "now"]
+OLD_RULE = re.compile(r"\*\*needs\b|decided by me|answered by research", re.I)
+NEW_RULE = ("Only a question the sources cannot settle goes to <Owner>, as an ask in the decisions ledger with the "
+            "sources checked and what it is holding up. <Editor> decides reversible, in-scope questions itself and "
+            "records them in the ledger as choices open to <Owner>'s veto.")
+NEXT = ("record the decision in the ledger with python3 -B <this skill>/scripts/decisions.py add and refer to it by "
+        "id, as in \"held on D4\", or reword the line if it is not a decision")
+
+
+def visible(text: str) -> str:
+    """The text check reads: without code spans or web addresses."""
+    text = re.sub(r"`[^`]*`", "", text)
+    text = re.sub(r"\]\([^)]*\)", "]", text)
+    return re.sub(r"<?https?://[^\s>)\]]+>?", "", text)
+
+
+def opening(text: str) -> str:
+    """Where a line or cell starts, past its markers, tags, emphasis and brackets."""
+    return re.sub(r"^[\W_]+", "", plain(TAGS.sub("", MARKERS.sub("", text))))
+
+
+def decision_rule(line: str, section, kind, held: set) -> str | None:
+    """Which of rules (a) to (d) makes a list item, numbered item, table row, quote, heading or HTML line a
+    decision, as the message to print; None when it is not one."""
+    seen = visible(line)
+    heading = kind is not None or re.match(r"#{1,6} ", line)
+    if line.lstrip().startswith("|"):
+        cells = [c for c in seen.strip().strip("|").split("|") if not re.fullmatch(r"[-: ]*", c.strip())]
+        if section == "lanes" and [plain(c).lower() for c in cells] == LANES_HEADER:
+            return None  # the Lanes table's own header row
+    else:
+        cells = [seen]
+    if QUESTION.search(seen):
+        return "asks a question"
+    if kind != "title":
+        for cell in cells:
+            start = opening(cell)
+            if ID_START.match(start) or LABEL_START.match(start):
+                return "opens with a decision's id or label"
+    verb = RULING_VERB.search(plain(seen))
+    delivery = section == "done" and any(plain(c).lower() == "delivery" for c in cells)
+    if verb and not delivery and not (set(DECISION_ID.findall(seen)) & held):
+        return (f"states a ruling (\"{verb.group()}\"); citing the decision's id, as in \"D4 {verb.group()}\", makes "
+                "the line a reference to it")
+    if heading and kind != "title" and HEADING_NAMES.search(plain(seen)):
+        return "is a heading that names a decision"
+    return None
+
+
+def line_problems(record: dict, ledger: dict | None = None) -> list[str]:
+    """Decisions written anywhere in the record, in any form, ids the ledger does not hold, and a stale rule for
+    answering questions."""
+    out = []
+    held = {e["id"] for e in (ledger or {"entries": []})["entries"]}
+    starts = {it["line"] for it in record["items"] if it["section"] in LEGACY}
+    flagged = False  # the last top-level line was reported, so the lines indented under it are not
+    paragraph = []   # the Decisions section's lines of prose, until its first blank line
+    closed = False
+    decisions_message = ("the Decisions section holds only the paragraph naming the ledger; record this in the "
+                         "ledger with python3 -B <this skill>/scripts/decisions.py add (answer, veto or withdraw it "
+                         "there if it is settled), then delete it from the record")
+    for entry in record["lines"]:
+        n, section, line = entry["n"], entry["section"], entry["text"]
+        label = f"line {n} \"{plain(MARKERS.sub('', line))[:50]}\""
+        for ident in sorted(set(DECISION_ID.findall(visible(line))) - held, key=lambda i: int(i[1:])):
+            out.append(f"{label}: cites {ident}, which the decisions ledger does not hold; record the decision with "
+                       "python3 -B <this skill>/scripts/decisions.py add and cite the id it prints, or correct the id")
+        if "heading" in entry:
+            kind = entry["heading"]
+            if kind == "title" and not re.fullmatch(r"# .+: work done and remaining", line.strip()):
+                kind = None  # only a title in the format's own form keeps a project name that reads as a decision
+            if section == "decisions" and paragraph:
+                closed = True
+            if kind is None and section == "decisions":
+                out.append(f"{label}: {decisions_message}")
+            elif kind is None or kind == "title":
+                rule = decision_rule(line, section, kind, held)
+                if rule:
+                    out.append(f"{label}: {rule}; {NEXT}")
+            flagged = False
+            continue
+        if not line.strip():
+            closed = closed or (section == "decisions" and bool(paragraph))
+            continue
+        indented = line.startswith(" ")
+        if indented and flagged:
+            continue
+        flagged = False
+        if section == "decisions":
+            prose = not LINE_FORM.match(line) and not indented
+            if prose and not closed and not re.search(r"\b(decided|ruled|approved|vetoed|recommend\w*)\b|\?",
+                                                      plain(line), re.I):
+                paragraph.append(line)
+                continue
+            out.append(f"{label}: {decisions_message}")
+            flagged = True
+            continue
+        if section in LEGACY:
+            if n in starts or indented:
+                continue
+            out.append(f"{label}: under {TITLES[section]}, which held decisions before the ledger; record it with "
+                       "python3 -B <this skill>/scripts/decisions.py add, then delete it and the heading")
+            flagged = True
+            continue
+        if section == "questions" and OLD_RULE.search(line):
+            out.append(f"{label}: the rule still sends decisions to the record; make it read: \"{NEW_RULE}\"")
+            continue
+        if not LINE_FORM.match(line):
+            continue
+        if section == "standing" and re.match(r"- \*\*waiting on\b", line, re.I):
+            continue  # reported with its own message in legacy_problems
+        if section == "done" and re.search(r"\|\s*ruling\s*\|", line, re.I):
+            continue  # reported with its move in legacy_problems
+        rule = decision_rule(line, section, None, held)
+        if rule:
+            out.append(f"{label}: {rule}; {NEXT}")
+            flagged = not indented
+    sections = [s for s in record["sections"] if s["kind"] == "decisions"]
+    if sections and not any(re.search(r"ledger|decisions\.json", l, re.I) for l in paragraph):
+        out.append(f"line {sections[0]['line']} heading \"{sections[0]['heading']}\": write one paragraph under it "
+                   "naming the decisions ledger, .nthplusio-skills/decisions.json (references/document.md#decisions)")
+    return out
+
+
+def template_placeholders() -> list[str]:
+    """The `<...>` placeholders of assets/decision-item.template.md, which a filled card no longer holds."""
+    template = Path(__file__).resolve().parent.parent / "assets" / "decision-item.template.md"
+    return sorted(set(re.findall(r"<[^<>\n]{6,}>", template.read_text(encoding="utf-8"))), key=len, reverse=True)
+
+
+def holding_names(text: str) -> list[str]:
+    """The names a card's Holding up gives: each in backticks, written exactly as its --block."""
+    return re.findall(r"`([^`]+)`", text)
+
+
+def holding_problems(e: dict, holding: str) -> list[str]:
+    """Where a card's Holding up and the ask's blocks name different things, and the command that matches them."""
+    names, blocks = set(holding_names(holding)), set(e["blocks"])
+    if names == blocks and (names or NOTHING.match(plain(holding))):
+        return []
+    fix = (f"to make the ledger follow the card, run decisions.py edit {e['id']} "
+           + (" ".join(f'--block "{b}"' for b in sorted(names)) or "--no-blocks")
+           + "; otherwise rewrite the card's Holding up and store it with decisions.py edit "
+           f"{e['id']} --card-file <card>")
+    if not names and not NOTHING.match(plain(holding)):
+        return [f"{e['id']}: its card's Holding up names nothing in backticks (\"{plain(holding)[:40]}\"); write each "
+                f"thing it holds up as its --block name in backticks, such as `lane 2 write-back`, or \"nothing "
+                f"yet\"; the ledger blocks {', '.join(sorted(blocks)) or 'nothing'}"]
+    parts = []
+    if blocks - names:
+        parts.append("the ledger also blocks " + ", ".join(f'"{b}"' for b in sorted(blocks - names)))
+    if names - blocks:
+        parts.append("the card also names " + ", ".join(f'"{b}"' for b in sorted(names - blocks)))
+    return [f"{e['id']}: its card's Holding up and its blocks differ: {'; '.join(parts)}; {fix}"]
+
+
+def ledger_problems(ledger: dict) -> list[str]:
+    """Open asks whose card the owner could not rule from, and cards whose Holding up disagrees with blocks."""
+    out = []
+    for e in ledger["entries"]:
+        if e["status"] != "open":
+            continue
+        fields = card_fields(e["card"])
+        if not plain(fields.get("recommendation", "")) and e["recommendation"].strip():
+            fields["recommendation"] = e["recommendation"]
+        missing = [f for f in OPEN_ASK_NEEDS if not plain(fields.get(f, ""))]
+        fix = f"write the card from assets/decision-item.template.md and store it with decisions.py edit {e['id']} --card-file"
+        left = [p for p in template_placeholders() if p in e["card"]]
+        if left:
+            out.append(f"{e['id']} \"{e['question'][:60]}\": its card still holds the template's {left[0]}; {fix}")
+            continue
+        if missing:
+            names = ", ".join(n.replace("_", " ").capitalize() for n in missing)
+            out.append(f"{e['id']} \"{e['question'][:60]}\": open ask's card lacks {names}; {fix}")
+            continue
+        out += holding_problems(e, fields["holding_up"])
+    return out
+
+
+def problems(record: dict, ledger: dict | None = None, record_name: str = "<this record>") -> list[str]:
     out = []
     if not record["title"]:
         out.append("no `# <Project>: ...` title")
@@ -209,30 +530,24 @@ def problems(record: dict) -> list[str]:
     present = {s["kind"] for s in record["sections"]}
     for kind in REQUIRED:
         if kind not in present:
-            out.append(f"missing section: {TITLES[kind]}")
+            out.append(f"missing section: {TITLES[kind]}" + (
+                "; add `### Decisions` under Remaining work with one paragraph naming the decisions ledger "
+                "(references/document.md#decisions)" if kind == "decisions" else ""))
     for where in record["tables_with_chips"]:
         out.append(f"dropdown chip inside a table under {where}; use a plain State column")
-    for it in record["items"]:
-        if it["section"] != "needs":
-            continue
-        label = f"line {it['line']} \"{it['title']}\""
-        if it["checked"]:
-            if not re.search(rf"(rul|approv|decid|answer|settl)\w*[^\n]*?{DATE}|{DATE}[^\n]*?(rul|approv|decid)", it["text"], re.I):
-                out.append(f"{label}: checked off without the ruling and its date")
-            continue
-        missing = [f for f in OPEN_ITEM_NEEDS if not plain(it["fields"].get(f, ""))]
-        if missing:
-            names = ", ".join(n.replace("_", " ").capitalize() for n in missing)
-            out.append(f"{label}: open owner item lacks {names}")
+    out += legacy_problems(record, record_name)
+    out += line_problems(record, ledger)
     for row in record["done"]:
         kind = plain(row.get("kind", "")).lower()
         if kind and kind not in HISTORY_KINDS:
-            out.append(f'Done row "{plain(row.get("what", ""))[:50]}": Kind must be Delivery, Ruling, Other or Unclassified')
+            out.append(f'Done row "{plain(row.get("what", ""))[:50]}": Kind must be Delivery, Other or Unclassified')
         date = plain(row.get("date", ""))
         if not re.fullmatch(DATE, date) and date.lower() != "earlier":
             out.append(f"Done row \"{plain(row.get('what', ''))[:50]}\": date \"{date}\" is not YYYY-MM-DD")
         if not plain(row.get("where", "")):
             out.append(f"Done row \"{plain(row.get('what', ''))[:50]}\": empty Where; link the commit")
+    if ledger is not None:
+        out += ledger_problems(ledger)
     return out
 
 
@@ -314,28 +629,66 @@ def history_kind(row: dict) -> str:
     return kind if kind in HISTORY_KINDS else "unclassified"
 
 
-def overview(record: dict) -> str:
+def linked(text: str) -> str:
+    """inline(), with a bare web address made a link."""
+    text = text.strip()
+    return f'<a href="{html.escape(text, quote=True)}">{html.escape(text)}</a>' if re.fullmatch(r"https?://\S+", text) \
+        else inline(text)
+
+
+def sentence(text: str) -> str:
+    text = " ".join(text.split())
+    return text if re.search(r"[.?!]$", text) else text + "."
+
+
+def lead(text: str) -> str:
+    """The first line of a field with any bullet marker removed, for a one-line summary."""
+    first = next((line for line in text.splitlines() if line.strip()), "")
+    return re.sub(r"^\s*(?:- |\d+\. )", "", first)
+
+
+def ledger_history(ledger: dict) -> list[dict]:
+    """Each ruling, veto and withdrawal in the ledger as a history row."""
+    rows = []
+    for e in ledger["entries"]:
+        if e["ruling"]:
+            word = "answered" if e["status"] == "answered" else "vetoed"
+            rows.append({"date": e["ruling"]["at"][:10], "kind": "Ruling",
+                         "what": f"{e['id']} {word}: {sentence(e['question'])} The owner: \u201c{' '.join(e['ruling']['text'].split())}\u201d",
+                         "where": e["ruling"]["where"] or e["id"]})
+        elif e["withdrawn"]:
+            rows.append({"date": e["withdrawn"]["at"][:10], "kind": "Other",
+                         "what": f"{e['id']} withdrawn: {sentence(e['question'])} {e['withdrawn']['reason']}", "where": e["id"]})
+    return rows
+
+
+def overview(record: dict, ledger: dict | None = None) -> str:
+    ledger = ledger or empty_ledger()
     items = record["items"]
-    open_needs = [i for i in items if i["section"] == "needs" and not i["checked"]]
-    ruled = [i for i in items if i["section"] == "needs" and i["checked"]]
-    count = lambda kind: sum(1 for i in items if i["section"] == kind)
-    holding = [i for i in open_needs if not re.match(r"nothing", plain(i["fields"].get("holding_up", "")), re.I)]
+    entries = ledger["entries"]
+    of = lambda status: [e for e in entries if e["status"] == status]
+    open_asks = of("open")
+    ruled = of("answered") + of("vetoed")
+    standing_choices = of("standing")
+    stopped = of("withdrawn")
+    holding = [e for e in open_asks if e["blocks"]]
     lanes = record["lanes"]
-    done = record["done"]
+    ruling_history = ledger_history(ledger)
+    done = sorted(record["done"] + ruling_history, key=lambda r: plain(r.get("date", "")) if re.fullmatch(DATE, plain(r.get("date", ""))) else "",
+                  reverse=True)
     deliveries = [r for r in done if history_kind(r) == "delivery"]
-    ruling_history = [r for r in done if history_kind(r) == "ruling"]
     unclassified = sum(history_kind(r) == "unclassified" for r in done)
     ci = {"pass": 0, "fail": 0, "none": 0}
     for row in deliveries:
         ci[ci_state(row.get("what", ""))] += 1
 
     tiles = [
-        ("needs", "Needs the owner", len(open_needs), f"{len(holding)} holding up work", "warn" if holding else ""),
-        ("ruled", "Owner ruled", len(ruled) + count("approved"), "decision items; history below", ""),
-        ("research", "Open to veto", count("research"), "answered by research or decided by the editor", ""),
+        ("needs", "Needs the owner", len(open_asks), f"{len(holding)} holding up work", "warn" if holding else ""),
+        ("ruled", "Owner ruled", len(ruled), "answers and vetoes; history below", ""),
+        ("research", "Open to veto", len(standing_choices), "answered by research or decided by the editor", ""),
         ("lanes", "Lanes", len(lanes), f"{sum(1 for l in lanes if lane_tone(l.get('state', '')) == 'held')} held", ""),
         ("done", "Delivered", len(deliveries), f"{ci['pass']} CI green, {ci['fail']} failed", "bad" if deliveries and ci_state(deliveries[0].get("what", "")) == "fail" else ""),
-        ("stopped", "Stopped", count("stopped"), "deliberately not done", ""),
+        ("stopped", "Stopped", len(stopped), "withdrawn; deliberately not done", ""),
     ]
     tile_html = "".join(
         f'<div class="tile card {tone}"><div class="n">{n}</div><div class="k"><button type="button" class="card-link" data-target="{key}">{html.escape(k)}</button></div>'
@@ -343,26 +696,38 @@ def overview(record: dict) -> str:
         for key, k, n, s, tone in tiles
     )
 
-    def question_summary(i, linked=False):
-        hold = plain(i["fields"].get("holding_up", "")) or "not stated"
-        rec = spell_option(i["fields"].get("recommendation", ""), i["fields"].get("options", ""))
-        title = html.escape(i["title"])
-        if linked:
-            title = f'<button type="button" class="card-link" data-target="{anchor("decision", i["title"])}">{title}</button>'
+    def fields_of(e):
+        fields = card_fields(e["card"])
+        if not plain(fields.get("recommendation", "")) and e["recommendation"].strip():
+            fields["recommendation"] = e["recommendation"]
+        if not fields.get("options") and e["options"]:
+            fields["options"] = "\n".join(f"- {o}" for o in e["options"])
+        return fields
+
+    def title_of(e):
+        return f"{e['id']}. {e['question']}"
+
+    def question_summary(e, linked_title=False):
+        fields = fields_of(e)
+        hold = plain(lead(fields.get("holding_up", ""))) or (", ".join(e["blocks"]) if e["blocks"] else "nothing yet")
+        rec = spell_option(lead(fields.get("recommendation", "")), fields.get("options", ""))
+        title = html.escape(title_of(e))
+        if linked_title:
+            title = f'<button type="button" class="card-link" data-target="decision-{e["id"]}">{title}</button>'
         return (
             f'<span class="ask"><strong>{title}</strong>'
-            f'<span class="rec">Recommended: {html.escape(first_sentence(plain(rec))) if rec else "No recommendation yet."}</span></span>'
+            f'<span class="rec">Recommended: {html.escape(first_sentence(plain(rec))) if plain(rec) else "No recommendation yet."}</span></span>'
             f'<span class="hold"><span class="lbl">Holding up</span>{html.escape(first_sentence(hold, 160))}</span>'
         )
 
-    ordered = sorted(open_needs, key=lambda i: bool(re.match(r"nothing", plain(i["fields"].get("holding_up", "")), re.I)))
+    ordered = sorted(open_asks, key=lambda e: not e["blocks"])
     queue = "".join(
-        f'<li class="q card{" idle" if re.match("nothing", plain(i["fields"].get("holding_up", "")), re.I) else ""}"><div class="question">{question_summary(i, linked=True)}</div></li>'
-        for i in ordered
+        f'<li class="q card{"" if e["blocks"] else " idle"}"><div class="question">{question_summary(e, linked_title=True)}</div></li>'
+        for e in ordered
     ) or '<li class="empty">Nothing waits on the owner.</li>'
 
-    def decision(i):
-        fields = i["field_content"]
+    def decision(e):
+        fields = fields_of(e)
         detail = ""
         for key, label in [("recommendation", "Recommendation"), ("why", "Why this recommendation"),
                            ("holding_up", "Holding up"), ("context", "Context"), ("options", "Options")]:
@@ -371,17 +736,42 @@ def overview(record: dict) -> str:
                 continue
             if key == "recommendation":
                 value = spell_option(value, fields.get("options", ""))
-            detail += f'<dt>{label}</dt><dd>{blocks(value) if value.strip() else "Not recorded — ask the editor to complete this item."}</dd>'
+            body = blocks(value) if value.strip() else "Not recorded — ask the editor to complete this decision."
+            if key == "holding_up":
+                body += f'<p class="meta">In the ledger: {html.escape(", ".join(e["blocks"]) or "blocks nothing")}</p>'
+            detail += f'<dt>{label}</dt><dd>{body}</dd>'
         return (
-            f'<details class="decision" id="{anchor("decision", i["title"])}">'
-            f'<summary><span class="question">{question_summary(i)}</span><span class="hint">Decision context</span></summary>'
+            f'<details class="decision" id="decision-{e["id"]}">'
+            f'<summary><span class="question">{question_summary(e)}</span><span class="hint">Decision context</span></summary>'
             f'<div class="decision-body"><dl>{detail}</dl>'
             f'<details class="evidence"><summary>Sources checked and further reading</summary>{blocks(fields.get("sources", "Not recorded."))}</details>'
-            '<p class="feedback">To rule or give feedback, quote this question in a comment on the record or a reply to its editor. This view does not submit rulings.</p>'
+            f'<p class="feedback">To rule or give feedback, quote {e["id"]} in a comment on the record or a reply to its editor. This view does not submit rulings.</p>'
             '</div></details>'
         )
 
-    decisions = "".join(decision(i) for i in ordered) or '<p class="empty">Nothing waits on the owner.</p>'
+    decisions = "".join(decision(e) for e in ordered) or '<p class="empty">Nothing waits on the owner.</p>'
+
+    def entry(e):
+        if e["status"] == "standing":
+            how = f'Decided {e["added"][:10]} without the owner; open to veto'
+        elif e["ruling"]:
+            r = e["ruling"]
+            how = f'{"Answered" if e["status"] == "answered" else "Vetoed"} by the owner {r["at"][:10]}'
+        else:
+            how = f'Withdrawn {e["withdrawn"]["at"][:10]}'
+        where = e["ruling"]["where"] if e["ruling"] else None
+        out = (f'<article class="entry" id="decision-{e["id"]}"><h3>{html.escape(title_of(e))}</h3>'
+               f'<p class="meta">{html.escape(how)}{" in " + linked(where) if where else ""}</p>')
+        if e["ruling"]:
+            out += f'<blockquote class="ruling">{blocks(e["ruling"]["text"])}</blockquote>'
+        if e["withdrawn"]:
+            out += f'<p>{inline(e["withdrawn"]["reason"])}</p>'
+        if e["status"] == "standing":
+            return out + blocks(e["card"]) + '</article>'
+        return out + f'<details class="evidence"><summary>The decision as it was put</summary>{blocks(e["card"])}</details></article>'
+
+    def entry_list(selected):
+        return "".join(entry(e) for e in selected) or '<p class="empty">No decisions recorded.</p>'
 
     def item_list(selected):
         return "".join(
@@ -414,7 +804,7 @@ def overview(record: dict) -> str:
             rendered.append(
                 f'<tr><td class="d">{html.escape(plain(row.get("date", "")))}</td><td>{HISTORY_KINDS[kind]}</td>'
                 f'<td><span class="ci {ci_status}">{ci_label}</span></td>'
-                f'<td>{inline(row.get("what", ""))}</td><td>{inline(row.get("where", ""))}</td></tr>'
+                f'<td>{inline(row.get("what", ""))}</td><td>{linked(row.get("where", ""))}</td></tr>'
             )
         return (f'<div class="table-scroll" role="region" aria-label="{label}" tabindex="0"><table>'
                 '<thead><tr><th>Date</th><th>Kind</th><th>CI</th><th>What happened and checks</th><th>Where</th></tr></thead>'
@@ -424,22 +814,24 @@ def overview(record: dict) -> str:
     recent = "".join(f'<li>{inline(first_sentence(r.get("what", ""), 200))}</li>' for r in deliveries[:3])
     history_note = (f'<p class="meta">{unclassified} unclassified history entries are not counted as deliveries. '
                     '<button type="button" data-target="history">Review history</button></p>') if unclassified else ""
+    ruling_rows = [r for r in done if history_kind(r) == "ruling"]
     sections = [
-        ("overview", "Overview", f'<ul class="standing">{standing}</ul><div class="tiles">{tile_html}</div>{history_note}'
+        ("overview", "Overview", f'<p class="summary">{html.escape(ledger["summary"])}</p><ul class="standing">{standing}</ul>'
+         f'<div class="tiles">{tile_html}</div>{history_note}'
          f'<h2>Waiting on the owner, and what each decision holds up</h2><ol class="queue">{queue}</ol>'
          f'<h2>Lanes</h2><div class="lanes">{lane_html}</div>'
          f'<h2>Latest deliveries</h2><ul>{recent}</ul><button type="button" data-target="done">View all deliveries and checks →</button>'),
         ("needs", "Needs the owner", f'<h2>Needs the owner</h2><p>Open a question for the recommendation, tradeoff and evidence.</p>{decisions}'),
-        ("ruled", "Owner ruled", '<h2>Owner ruled</h2>' + item_list(ruled + [i for i in items if i["section"] == "approved"])
-         + ('<h2>Ruling history</h2><p>Events may refer to decisions above; they do not add to the decision-item count.</p>'
-            + history_table(ruling_history, "Ruling history") if ruling_history else "")),
-        ("research", "Open to veto", '<h2>Open to veto</h2>' + item_list([i for i in items if i["section"] == "research"])),
+        ("ruled", "Owner ruled", '<h2>Owner ruled</h2>' + entry_list(ruled)
+         + ('<h2>Ruling history</h2>' + history_table(ruling_rows, "Ruling history") if ruling_rows else "")),
+        ("research", "Open to veto", '<h2>Open to veto</h2><p>Answered by research or decided by the editor. The owner may veto any of them.</p>'
+         + entry_list(standing_choices)),
         ("lanes", "Lanes", f'<h2>Lanes</h2>{lane_details}<h2>Lane work</h2>' + item_list([i for i in items if i["section"] == "lane_work"])),
         ("done", "Delivered", '<h2>Delivered</h2>' + (history_table(deliveries, "Delivery history") if deliveries else '<p class="empty">No deliveries recorded.</p>')
          + '<button type="button" data-target="history">View all project history</button>'),
-        ("history", "History", '<h2>Project history</h2><p>Delivery, ruling and other events. Unclassified entries are retained, not counted as deliveries.</p>'
+        ("history", "History", '<h2>Project history</h2><p>Deliveries, the owner\'s rulings from the decisions ledger, and other events. Unclassified entries are retained, not counted as deliveries.</p>'
          + (history_table(done, "Project history") if done else '<p class="empty">No history recorded.</p>')),
-        ("stopped", "Stopped", '<h2>Stopped</h2>' + item_list([i for i in items if i["section"] == "stopped"])),
+        ("stopped", "Stopped", '<h2>Stopped</h2>' + entry_list(stopped)),
     ]
     tabs = "".join(f'<button type="button" id="tab-{key}" data-target="{key}">{label}</button>' for key, label, _ in sections)
     panels = "".join(f'<section id="{key}" class="panel" aria-labelledby="tab-{key}" tabindex="0">{body}</section>' for key, _, body in sections)
@@ -487,11 +879,12 @@ summary{{cursor:pointer;padding:14px}}.decision>summary{{list-style:none}}.decis
 .decision-body,.entry{{padding:16px}}.decision-body{{border-block-start:1px solid var(--line);background:var(--bg);border-radius:0 0 8px 8px}}
 dl{{margin:0}}dt{{font-weight:650;margin-block-start:16px}}dt:first-child{{margin-block-start:0}}dd{{margin:4px 0 0;max-inline-size:85ch}}dd p,.entry p{{margin-block:4px}}dd ul{{padding-inline-start:20px}}
 .evidence{{margin-block-start:18px;border-block-start:1px solid var(--line)}}.evidence summary{{padding-inline:0;color:var(--work)}}
+.summary{{font-weight:600;margin:0 0 12px}}blockquote.ruling{{margin:8px 0;padding:4px 12px;border-inline-start:3px solid var(--ok)}}
 .feedback{{font-size:12px;color:var(--mute);margin-block:20px 0}}h3{{font-size:16px;margin-block:0 12px}}
 .table-scroll{{overflow:auto}}th{{text-align:start;padding:8px 6px;white-space:nowrap}}td:nth-child(2){{white-space:nowrap}}td:last-child{{min-inline-size:9ch}}body{{overflow-wrap:anywhere}}
 </style></head><body><main>
 <h1>{html.escape(record['title'])}</h1>
-<p class="meta">Last updated {html.escape(record['last_updated'] or 'unknown')}. Drawn from the record; the record is the source of truth.</p>
+<p class="meta">Last updated {html.escape(record['last_updated'] or 'unknown')}. Drawn from the record and its decisions ledger, {html.escape(ledger['published'] or ledger['path'] or 'none')}; each is the source of truth for its part.</p>
 <nav class="tabs" aria-label="Project sections">{tabs}</nav>
 {panels}
 </main>
@@ -544,25 +937,41 @@ navigate();
 
 
 def main(argv: list[str]) -> int:
-    if len(argv) < 2 or argv[0] not in ("check", "parse", "overview") or (argv[0] == "overview" and len(argv) != 3):
-        print(__doc__.strip(), file=sys.stderr)
-        return 2
-    record = parse(Path(argv[1]).read_text(encoding="utf-8"))
-    if argv[0] == "parse":
-        print(json.dumps(record, indent=2))
+    parser = argparse.ArgumentParser(prog="record.py", description=__doc__.split("\n\n")[0], allow_abbrev=False)
+    sub = parser.add_subparsers(dest="command", required=True)
+    for name in ("check", "parse", "overview"):
+        command = sub.add_parser(name, allow_abbrev=False)
+        command.add_argument("record", help="the record's Markdown file")
+        if name == "overview":
+            command.add_argument("out", help="where to write the overview page")
+        command.add_argument("--ledger", metavar="PATH", help="the decisions ledger; by default "
+                             ".nthplusio-skills/decisions.json at the root of the Git repository")
+    args = parser.parse_args(argv)
+    record = parse(Path(args.record).read_text(encoding="utf-8"))
+    decisions = decisions_module()
+    try:
+        ledger = read_ledger(args.ledger)
+    except decisions.Refusal as err:
+        print(("FAIL " if args.command == "check" else "error: ") + "the decisions ledger: " + " ".join(str(err).split()),
+              file=sys.stdout if args.command == "check" else sys.stderr)
+        return 1
+    if args.command == "parse":
+        record.pop("lines")
+        record["decisions"] = ledger
+        print(json.dumps(record, indent=2, ensure_ascii=False))
         return 0
-    if argv[0] == "check":
-        found = problems(record)
+    if args.command == "check":
+        found = problems(record, ledger, args.record)
         for p in found:
             print(f"FAIL {p}")
         if found:
             print(f"{len(found)} problem(s)")
             return 1
-        print("PASS record follows the format")
+        print(f"PASS record follows the format; its decisions are in {ledger['path']}")
         return 0
-    out = Path(argv[2])
+    out = Path(args.out)
     tmp = out.with_suffix(out.suffix + ".tmp")
-    tmp.write_text(overview(record), encoding="utf-8")
+    tmp.write_text(overview(record, ledger), encoding="utf-8")
     tmp.replace(out)
     print(f"PASS wrote {out}")
     return 0

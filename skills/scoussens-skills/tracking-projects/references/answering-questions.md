@@ -22,21 +22,24 @@ owner says a person is no longer asked, record the rule with its date.
 
 1. **The editor can decide it:** the question is reversible and in scope,
    and choosing either way does not change what the owner asked for. Decide
-   it, act on it, and record it as `(decided by me, YYYY-MM-DD)` under
-   **Answered by research**, with why it is reversible.
+   it, act on it, and record it in the ledger with `decisions.py add --kind
+   decided` and a one-line card labelled `(decided by me)`, with why it is
+   reversible.
 2. **Otherwise, research it.** Start one research thread or subagent per
    question, with read-only access, using the brief below. Use a
    high-reasoning mode when the harness offers one.
-3. **The sources settle it:** record the answer under **Answered by
-   research**, labelled `(research, YYYY-MM-DD)`, with its citations. It is
-   open to the owner's veto. Send the answer to the lanes it affects.
-4. **The sources do not settle it:** add a decision item under
-   **Needs \<Owner>** with the research's recommendation, the sources checked,
-   and what it is holding up. A question goes to the owner even when research
+3. **The sources settle it:** record the answer with `decisions.py add --kind
+   decided` and a one-line card labelled `(research)`, with its citations. It
+   is open to the owner's veto. Send the answer to the lanes it affects.
+4. **The sources do not settle it:** add an ask to the ledger with
+   `decisions.py add --card-file`, its card filled from the decision-item
+   template with the research's recommendation, the sources checked, and what
+   it is holding up, each also passed as `--block`. A question goes to the owner even when research
    could not recommend anything; say so in Recommendation.
 
 Several questions can be researched at once. Track each research thread in
-**Lane work** or in the item's Sources line until it reports.
+**Lane work** until it reports. [`decisions.md`](decisions.md) gives every
+ledger command.
 
 ## Research brief
 
@@ -62,10 +65,10 @@ Include:
     options
 ```
 
-## Turning a research reply into a record entry
+## Turning a research reply into a ledger entry
 
 - Copy citations exactly. Do not upgrade "a judgment" to "settled".
-- Write the decision item for the owner, not for the researcher. Remove
+- Write the card for the owner, not for the researcher. Remove
   jargon, give the outcome first, and keep the detail in nested bullets.
 - When research changes an earlier recommendation, say so: "Changed after the
   full transcript: …".

@@ -1,14 +1,14 @@
 ---
 name: tracking-projects
 description: >-
-  Keeps a project's running record of work done and remaining, with lanes,
-  owner decisions, research answers, a Done table with checks and CI, and an
-  overview visual. Each decision gives the owner the question, context,
+  Keeps a project's running record of work done and remaining, with lanes, a
+  Done table with checks and CI, and an overview visual that shows the owner
+  decision queue from the repository's decisions ledger. Each decision gives the owner the question, context,
   sources, recommendation, why, and what it holds up. Use when asked to start
   or update a project tracking document, a status record that worker threads
   report to, or an owner decision queue, or when an orchestrating skill or
   agent needs one. Not for one-off status replies, standups, or ticket edits.
-compatibility: Python 3.9+ for scripts/record.py (standard library only). Git for the worker mirror.
+compatibility: Python 3.9+ for scripts/record.py and scripts/decisions.py (standard library only). Git for the worker mirror.
 ---
 
 # Tracking projects
@@ -42,11 +42,12 @@ its own work. This skill owns the record's format and how it is edited.
 | Feedback route and review mode | record comments reviewed manually on request, or a verified automatic review route |
 | Source ladder, in order | meetings, then the design reference, then the apps, then the database read only |
 | Whether workers can read the record | if not, the mirror in step 2 |
+| The decisions ledger | always the repository's `.nthplusio-skills/decisions.json`; `--ledger` only names it from outside the repository, or a ledger for a project in no repository |
 
 A caller that needs the record as data runs
 `python3 -B <this skill>/scripts/record.py parse <record.md>`. This prints
-JSON with the lanes, Done rows, and every item with its section, checked
-state and fields. Use it to decide what to work on next, or to feed another
+JSON with the lanes, Done rows and items, and under `decisions` the ledger's
+entries, counts, summary line and open asks with their `blocks`. Use it to decide what to work on next, or to feed another
 renderer such as the `dashboard` skill.
 
 ## Step 1: Find or start the record
@@ -63,8 +64,8 @@ filled-in record.
 Establish the host's feedback capabilities using the feedback workflow. Put the review mode, destination, named editor and action that starts review in the record's **Where things stand** section. Reuse that route on later updates.
 
 **Done when** the record exists at its host and
-`python3 -B <this skill>/scripts/record.py check <record.md>` prints
-`PASS`. A new record still holding template placeholders fails until they are
+`python3 -B <this skill>/scripts/record.py check <record.md> [--ledger PATH]`
+prints `PASS`. A new record still holding template placeholders fails until they are
 filled.
 
 ## Step 2: Give workers a mirror they can read
@@ -103,9 +104,10 @@ The owner edits the record too. On every edit:
 3. Change only the parts the milestone touches. Set `Last updated`.
 4. If a mirror is needed, make the same change there: pull with `--ff-only`, then edit,
    commit and push.
-5. Run `record.py check` and fix what it names. It catches open owner items
-   without all their fields, items checked off without the ruling's date,
-   dropdown chips in tables, and Done rows without a date or a linked commit.
+5. Run `record.py check` and fix what it names: decisions written in the
+   record ([what counts](references/document.md#decisions)), ids the ledger lacks, open asks whose card lacks a field or
+   whose Holding up disagrees with `blocks`, dropdown chips in tables, and Done
+   rows without a date or a linked commit.
 
 ## Step 4: Update at every milestone
 
@@ -114,8 +116,8 @@ The owner edits the record too. On every edit:
 | Delivery (push or merge) | Done row with Kind `Delivery`, checks and their counts; Lane work and Lanes updated; Where things stand rewritten |
 | CI result | Add it to the Done row: "CI green on the first run", or exactly what failed and whether a rerun passed |
 | New question | Route it first ([`references/answering-questions.md`](references/answering-questions.md)); add it to the record only where routing puts it |
-| Research reply | An entry under Answered by research (open to veto), or a decision item under Needs \<Owner> |
-| Owner feedback | Follow the feedback workflow: preserve the original response, identify who acts next, and record a ruling only when the owner has actually ruled |
+| Research reply | A ledger entry: a standing choice open to veto, or an open ask |
+| Owner feedback | Follow the feedback workflow; record a ruling with `answer` or `veto` only when the owner has actually ruled |
 | Lane state change | Lanes row and Lane work item |
 
 In each reply that follows an update, identify the saved record revision (or commit/content hash) and whether the mirror, when used, matches it.
@@ -125,14 +127,14 @@ In each reply that follows an update, identify the saved record revision (or com
 Render the overview after each update:
 
 ```bash
-python3 -B <this skill>/scripts/record.py overview <record.md> <overview.html>
+python3 -B <this skill>/scripts/record.py overview <record.md> <overview.html> [--ledger PATH]
 ```
 
 The page is self-contained HTML in light and dark. The Overview tab keeps the current summary, count tiles, blocking-first decision queue, lane board and latest deliveries. Each tile opens its matching tab: Needs the owner, Owner ruled, Open to veto, Lanes, Delivered or Stopped. A queue row opens that specific decision; a lane card opens that lane's details.
 
-Delivered and its CI totals include only history rows with Kind `Delivery`. Ruling events appear under Owner ruled without inflating its decision-item count. History retains all events, including unclassified legacy rows; classify those from evidence when migrating an older record, not from keywords or commit links.
+The ledger supplies everything about decisions, from the summary line to each ruling in the owner's words. Delivered and its CI totals include only history rows with Kind `Delivery`; History adds each ruling from the ledger to the record's Done rows.
 
-Decision details show the full recommendation, why and tradeoff, what is held up, context and alternatives, with expandable sources and further reading. The other tabs retain rulings, research answers, lane owners and branches, lane work, all delivery checks and CI links, and stopped-work reasons. Summaries may be shortened; details keep the full recorded content. The Markdown record remains the source of truth.
+Decision details show the full recommendation, why and tradeoff, what is held up, context and alternatives, with expandable sources and further reading. The other tabs retain rulings, research answers, lane owners and branches, lane work, all delivery checks and CI links, and stopped-work reasons. Summaries may be shortened; details keep the full recorded content. The record is the source of truth for lanes, work and history, and the ledger for decisions.
 
 Publish it where the owner reads the record, and update the same page on later renders; never create a second one. Embed the HTML when the host supports it. Otherwise link the HTML or keep the Markdown record alone. Host-specific publishing belongs in the integration reference, not in the record format.
 
@@ -155,14 +157,28 @@ Every question goes through the source ladder before the owner sees it. Follow
   veto.
 - Only a question the sources cannot settle goes to the owner.
 
-Each item that needs the owner uses
-[`assets/decision-item.template.md`](assets/decision-item.template.md). It
-shows the question, the context with detail that expands, the sources checked
+Record every result in the ledger with
+`python3 -B <this skill>/scripts/decisions.py`, never in the record;
+[`references/document.md`](references/document.md#decisions) maps each case to
+its command. Each ask stores the filled
+[`assets/decision-item.template.md`](assets/decision-item.template.md) with
+`add --card-file`. It shows the question, the context with detail that expands, the sources checked
 with citations, the options when there are real alternatives, the
 recommendation, why (the reason and the tradeoff it accepts), and what it is
-holding up, or "nothing yet".
+holding up, or "nothing yet". Name each thing it holds up in backticks and
+pass the same name as `--block`:
+`<rootSlug>/<task>` for a task of an orchestrated run, so its recorder holds
+the task, and plain names for everything else.
+
+In each reply to the owner, run `decisions.py summary` and give its line
+exactly as printed. Show a card again only when `decision-needed` says so.
 
 When the owner responds, use the feedback workflow to distinguish a question, an alternative ruling, approval and veto. Show the receipt or follow-up beside the decision, including who acts next. Keep feedback processing independent of the tool that delivered it.
+
+## Records written before the ledger
+
+`record.py check` names each decision an older record still holds and the
+`decisions.py` commands that move it. Run them, then delete the item.
 
 ## Write for a busy owner
 

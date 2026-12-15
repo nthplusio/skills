@@ -4,8 +4,9 @@ The record is one Markdown page. Start it from
 [`../assets/tracking-document.template.md`](../assets/tracking-document.template.md);
 [`../assets/example-record.md`](../assets/example-record.md) is a filled-in
 example. `scripts/record.py` finds sections by these heading words, so keep
-them: a heading may add words after them, such as
-`### Needs Dana` or `### Decisions already approved (21)`.
+them: a heading may add words after them, such as `### Lane work (3 active)`.
+The record holds no owner decisions; they are entries in the decisions ledger
+(see [Decisions](#decisions)).
 
 ## Header
 
@@ -20,8 +21,9 @@ them: a heading may add words after them, such as
 ## Where things stand
 
 Three to five bullets the owner can read in ten seconds: the outcome so far,
-the delivery head with its CI result, how many decisions wait on the owner and
-the one holding up the most work, and where the mirror lives. Rewrite these
+the delivery head with its CI result, and where the mirror lives. Leave out
+how many decisions wait on the owner: the overview puts the ledger's summary
+line above these bullets, and `record.py check` fails on a "Waiting on" bullet. Rewrite these
 bullets at each milestone; do not append to them.
 
 Include a **Feedback** bullet naming the manual or automatic review mode, a usable destination, the editor and what starts review. On a static host, this is the route to use instead of embedded form controls. Keep it current when the route changes.
@@ -43,53 +45,113 @@ only unsettled questions reach the owner, and what the editor decides itself.
 
 ## Remaining work
 
-### Needs \<Owner>
+### Decisions
 
-Every question only the owner can settle, in the decision-item format
-([`../assets/decision-item.template.md`](../assets/decision-item.template.md)).
-Put open items first, with the one holding up the most work at the top. When
-the owner rules, **check the item off in place**. Add a first sub-bullet
-`**Ruled YYYY-MM-DD by <Owner>:** <the ruling>`, and keep the
-recommendation beneath it so the reasoning stays. When a ruling differs from
-the recommendation, say what it replaces. Move ruled items to
-**Decisions already approved** only when the owner asks you to tidy up.
+One short paragraph naming the ledger and saying the overview shows it, and
+nothing else: `record.py check` fails on any other line here, prose included.
+It also fails on the old decision headings at any level. Everywhere outside
+code (backtick and `~~~` fences, code spans), a web address and a Markdown
+link's target, it fails on a decision id the ledger does not hold. In any other section it fails on a list item, numbered
+item, table row, quote, heading or HTML line that:
 
-The decision item has these fields:
+- holds `?` or `？` outside a code span, a web address or a Markdown link's
+  target;
+- opens, in the line or in any cell of a table row, with a decision id in any
+  wrapping, such as `D12 -`, `(D12)` or
+  `**D12**`, or with a decision's label: Decision, Decided, Question, Open
+  questions, Ask, Recommend, Ruling, Ruled, Waiting on, Pending, Owner,
+  Approved, Veto, Options, Holding up, Needs, Answered by research or Open to
+  veto;
+- holds a verb of ruling or saying: chose, chosen, decided, ruled, approved,
+  agreed, accepted, vetoed, signed off, said or says, unless the line cites an
+  id the ledger holds, which makes it a reference, or is a Done row of Kind
+  Delivery;
+- is a heading that names
+  an owner, a ruling, a question, a decision, an ask, a veto or an approval.
+
+Three lines of the format are read differently. The record's own section
+headings are not read as decisions. Its title, in the form
+`# <Project>: work done and remaining`, is exempt from the label and heading
+rules only, so a project may be named `decision-ledger`, while a title with `?`
+or a verb of ruling still fails. The header row of the table under Lanes is not
+read, only when its cells are exactly Lane, Owner, Branch, State, Now. Refer to a decision
+by its id instead, as in "held on D4". The check has limits, which are yours to
+keep: it does not read plain prose outside the Decisions section, so never
+tell a decision there; it misses a ruling told with none of these words, such
+as "- Friday it is"; it does not compare the wording of a line that cites an
+id with that decision in the ledger; and it does not read a Done row of Kind
+Delivery for a ruling. It also fails on any `D<n>` token outside code that is
+not a decision id, such as a part number D2: write that one in a code span.
+
+The ledger is the repository's `.nthplusio-skills/decisions.json`: one per
+repository, the same file `decision-needed` and a run's recorder use. `--ledger`
+has two uses only: naming that file when a command runs from outside the
+repository, and naming the ledger of a project in no Git repository.
+`record.py` refuses a ledger inside a repository that is not its own file. Write it only with
+`python3 -B <this skill>/scripts/decisions.py`, a copy of `decision-needed`'s
+script; [`decisions.md`](decisions.md) gives the commands an editor uses.
+Each place a decision sat in a record written before the ledger maps to one
+state:
+
+| Where it sat | In the ledger | Command |
+| --- | --- | --- |
+| Needs the owner, open | an ask, status `open` | `add --card-file <card> [--block NAME]...` |
+| Holding up | the ask's `blocks`, one name each | `add --block NAME`, or `edit ID --block NAME` / `--no-blocks` |
+| Decided by the editor (`decided by me`) | a decided entry, status `standing`, open to veto | `add --kind decided --card-file <card> --at <its date>` |
+| Answered by research, open to veto | a decided entry, status `standing` | `add --kind decided --card-file <card> --at <its date>` |
+| Owner ruled (an item checked off with its ruling) | an ask, status `answered`, the owner's words in `ruling` | `shown ID --where <where they saw it> --at <when>`, then `answer ID --ruling-file <words> --at <time> --where <message>` |
+| Decisions already approved | an ask, status `answered` | `add --at <its date>`, `shown ID --where <the record> --at <its date>`, then `answer ID` with the approval's words and date |
+| Vetoed (an answer the owner overturned) | a decided entry, status `vetoed` | `veto ID --ruling-file <words>`; `add` a new ask when the question is still open |
+| Stopped | an ask, status `withdrawn`, with the reason | `withdraw ID --reason <why, and what replaced it> --at <its date>` |
+| Ruling row in Done | the `ruling` of the entry it settled | `answer` or `veto` on that entry |
+
+A `--block` name is a plain name, such as `lane 2 write-back`, except for a task
+of an orchestrated run: name it `<rootSlug>/<task>`, the form the run's recorder
+reads to hold that task. Use plain names for everything else.
+
+`answer` refuses an ask whose current card is not recorded as shown, so mark
+each card `shown` where the owner saw it. A decision an older record already
+shows as ruled was seen in that record: `shown ID --where <the record>`. Pass
+`--at` to `add`, `shown`, `answer`, `veto` and `withdraw` with the date the
+record gives each moved item, so the overview dates
+it then and not on the day of the move; `record.py check` prints both.
+
+The ledger keeps what the overview needs: the question, the full card, the
+options and recommendation, what it blocks, its status, the owner's words with
+when and where, and when the card was shown. It has no field for which of
+"research" or "decided by me" settled a standing choice, so the card's first
+line says it, as in `**One active Book per Spine (decided by me):**`.
+
+#### The card
+
+An ask's card is the filled
+[`../assets/decision-item.template.md`](../assets/decision-item.template.md),
+stored with `add --card-file`. `add` prints the id, such as `D4`; put it in the
+card's title and store the card again with `edit D4 --card-file`. A standing
+choice's card is one line: what was chosen, by whom, why, and why it is
+reversible or what research settled it. `record.py check` reads each open
+ask's card for these fields:
 
 | Field | Holds | Required |
 | --- | --- | --- |
-| Title | The question in plain words, ending with `?` | yes |
+| Title | `Dn.` and the question in plain words, ending with `?` | yes |
 | Context | What happens today, what would change, and why a decision is needed, then supporting detail as nested bullets | yes |
 | Sources checked | Each source with a citation: `file:line`, meeting and timestamp or cue, or the query and its counts. Name the sources that had nothing. Link the research thread | yes |
 | Options | The real alternatives, lettered. Leave it out when there is only one sensible answer | when there are alternatives |
 | Recommendation | The answer and its effect, spelled out rather than only an option letter. "None yet" with the reason when research could not form one | yes |
 | Why | The reason the sources give, then `**Tradeoff:**` and what it accepts | yes |
-| Holding up | The ticket, lane or piece that waits on the ruling, or "nothing yet" | yes |
+| Holding up | Each thing that waits on the ruling as its `--block` name in backticks, such as `` `lane 2 write-back` ``, with plain words after it, or "nothing yet". `check` fails unless the backticked names are exactly the ask's `blocks` | yes |
+
+A card written in `decision-needed`'s layout reads the same: **Why it's asked**,
+**Now** and **Example** count as Context, **Tradeoff** as Why, and **Evidence**
+as Sources checked.
 
 Context is expandable: the first sentence is all a busy owner needs. Detail
-goes in nested bullets under it, which rich editors can fold. On a host that
-renders HTML, `<details>` works too.
-
-When feedback arrives, keep its identity, original words, receipt and follow-up in the decision's native discussion or nested Context bullets. For a host without stable item IDs, put a permanent decision label there too. These are content in the existing format, not a new submission API. SKILL.md routes feedback processing to its host-independent workflow.
-
-### Decisions already approved
-
-Rulings the owner approved in a batch, one line each: the rule as it now
-reads, the date, and `*Holds:*` what it unblocked.
-
-### Answered by research (open to \<Owner>'s veto)
-
-Answers the sources settled, and decisions the editor made itself. Label each
-one with how it was settled: `(research, YYYY-MM-DD)` with the citations and
-the research link, or `(decided by me, YYYY-MM-DD)` with why it is
-reversible. The owner can veto any of them. When the owner vetoes one, record
-the veto and its date in place and move the question to **Needs \<Owner>** if
-it is still open.
-
-### Stopped
-
-Work or messages deliberately not done, each with why and what replaced it, so
-nobody restarts them.
+goes in nested bullets under it, which the overview shows in full. When
+feedback arrives, keep its identity, original words and receipt with the
+ruling: `--where` names the source message, and `--ruling-file` keeps the
+words unedited. A question the owner asks back leaves the ask open; when the
+card changes to answer it, store it with `edit`, which marks it to be shown again.
 
 ### Lane work
 
@@ -102,13 +164,13 @@ A history table, newest first: `Date | Kind | What | Where`.
 
 - **Date:** `YYYY-MM-DD`, or `earlier` for rows carried over from before the
   record existed.
-- **Kind:** `Delivery` for work pushed or merged, `Ruling` for an owner's decision, `Other` for other recorded events, or `Unclassified` when the evidence does not establish the kind. Classify the event, not words in its description or the presence of a commit link. A docs delivery can implement a ruling; merely recording approval is still a ruling.
+- **Kind:** `Delivery` for work pushed or merged, `Other` for other recorded events, or `Unclassified` when the evidence does not establish the kind. Classify the event, not words in its description or the presence of a commit link. A docs delivery that implements a ruling is a delivery. Rulings are not rows here: the ledger holds them, and the overview's History adds them.
 - **What:** what landed, in one sentence. Then the checks that were run, with
   their counts, and the CI result with a link to the run. Say "CI green on
   the first run", or say exactly what failed and whether a rerun passed.
-- **Where:** the commit, linked to its page. A ruling that has no commit names
-  the lane or thread that carries it.
+- **Where:** the commit, linked to its page, or the lane or thread for an
+  event without one.
 
-Rulings get a `Ruling` row too, so the table is the project's history. Delivered counts and CI totals include only `Delivery` rows. Owner ruled counts decision items, not their history rows; its tab also shows ruling history. The History tab retains every row.
+Delivered counts and CI totals include only `Delivery` rows. The History tab shows every row with the ledger's rulings among them, newest first.
 
 When updating an older three-column table, add Kind and classify each row from its recorded evidence without changing its content or order. Leave uncertain rows `Unclassified`. Missing or blank Kind renders as Unclassified, remains visible in History, and does not count as delivered work; the overview flags these entries for review.

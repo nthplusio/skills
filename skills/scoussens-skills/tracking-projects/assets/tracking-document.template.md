@@ -16,7 +16,6 @@ Last updated: <YYYY-MM-DD>
 
 - **Outcome so far:** <What works now, in one sentence.>
 - **Delivery head:** <branch> at [`<short sha>`](<commit URL>). <CI result, with a link to the run.>
-- **Waiting on <Owner>:** <N decisions. The one holding up the most work is ….>
 - **Mirror:** `STATUS.md` on branch `<project>-status`, committed only by <Editor>. It has no pull request and is never merged.
 - **Feedback:** <Manual or verified automatic review. Where the owner responds, who reviews it, and the exact action that starts review.>
 
@@ -35,26 +34,13 @@ Last updated: <YYYY-MM-DD>
 3. <Third source, for example the existing applications>
 4. When necessary: <last source, for example the database, read only>
 
-Each open question first goes to a research thread with its sources, which returns a recommendation. Only a question the sources cannot settle goes to <Owner>, under **Needs <Owner>**, with the sources checked and what it is holding up. <Editor> decides reversible, in-scope questions itself and records them as **Decided by me**, open to <Owner>'s veto.
+Each open question first goes to a research thread with its sources, which returns a recommendation. Only a question the sources cannot settle goes to <Owner>, as an ask in the decisions ledger with the sources checked and what it is holding up. <Editor> decides reversible, in-scope questions itself and records them in the ledger as choices open to <Owner>'s veto.
 
 ## Remaining work
 
-### Needs <Owner>
+### Decisions
 
-<Decision items: use decision-item.template.md. Open items first, the one holding up the most work at the top.>
-
-### Decisions already approved
-
-- [x] **<Short name>:** <What was approved, as the rule now reads.> *Holds:* <what it unblocked>.
-
-### Answered by research (open to <Owner>'s veto)
-
-- [x] **<Short name> (research, <YYYY-MM-DD>):** <The answer.> Sources: <citations>. ([research](https://<link>))
-- [x] **<Short name> (decided by me, <YYYY-MM-DD>):** <The decision and why it is reversible.>
-
-### Stopped
-
-- **<What was stopped>:** <Why, and what replaced it.>
+<Owner>'s decisions are entries in this repository's decisions ledger, `.nthplusio-skills/decisions.json`, kept with `decisions.py`. The overview shows them. This record holds none of them.
 
 ### Lane work
 

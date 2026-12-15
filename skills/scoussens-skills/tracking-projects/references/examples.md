@@ -3,47 +3,65 @@
 These come from a real record, with names made generic. For a full record, see
 [`../assets/example-record.md`](../assets/example-record.md).
 
-## A decision item, open
+## A decision brought to the owner
+
+The card, in a scratch file such as `/tmp/D-book.md`, filled from the
+decision-item template:
 
 ```markdown
-- [ ] **Should a saved layout show the latest version of a Book, or the version it was saved with?**
-  - **Context:** Books are becoming their own saved definitions so they can be reused, and a layout needs a rule for which version it shows.
-    - Our definitions reader already returns the published head (`ops/definitions/get.ts:10-23`).
-    - The existing API's grid presets resolve to the current saved version.
-  - **Sources checked:** meetings 10-22 and 10-30 (no ruling on versions); the design reference (no versioning); `ops/definitions/get.ts:10-23`; the existing API's grid presets. No source rules on it. ([research](https://example.org/threads/T-research-l1))
-  - **Options:** A: always the latest *published* version, never a draft. B: pin the version the layout was saved with.
-  - **Recommendation:** A, the latest published version.
-  - **Why:** Books are separate so they can be reused, and pinning would force every layout to be republished after each Book edit. **Tradeoff:** rolling back a layout alone won't restore the exact Books it showed then.
-  - **Holding up:** lane 5's saving and loading piece.
+**Should a saved layout show the latest version of a Book, or the version it was saved with?**
+
+- **Context:** Books are becoming their own saved definitions so they can be reused, and a layout needs a rule for which version it shows.
+  - Our definitions reader already returns the published head (`ops/definitions/get.ts:10-23`).
+- **Sources checked:** meetings 10-22 and 10-30 (no ruling on versions); the design reference (no versioning); `ops/definitions/get.ts:10-23`. No source rules on it. ([research](https://example.org/threads/T-research-l1))
+- **Options:** A: always the latest *published* version, never a draft. B: pin the version the layout was saved with.
+- **Recommendation:** A, the latest published version.
+- **Why:** pinning would force every layout to be republished after each Book edit. **Tradeoff:** rolling back a layout alone won't restore the exact Books it showed then.
+- **Holding up:** `lane 5 saving and loading`, lane 5's saving and loading piece.
 ```
 
-## The same item, ruled
-
-Check it off in place, put the ruling first, and keep the reasoning beneath it.
-
-```markdown
-- [x] **Should a saved layout show the latest version of a Book, or the version it was saved with?**
-  - **Ruled 2026-11-05 by the owner:** A, as recommended. Lane 5 builds saving and loading on it.
-  - **Context:** …unchanged…
-  - **Recommendation:** A, the latest published version.
-  - **Why:** …unchanged…
+```bash
+D=<this skill>/scripts/decisions.py
+python3 -B $D add --question "Should a saved layout show the latest version of a Book, or the version it was saved with?" \
+  --card-file /tmp/D-book.md --recommendation "A, the latest published version" \
+  --option "A: always the latest published version" --option "B: pin the saved version" --block "lane 5 saving and loading"
+# prints D4; put "D4." in the card's title, then
+python3 -B $D edit D4 --card-file /tmp/D-book.md
 ```
 
-Then add a Done row: `| 2026-11-05 | Ruling | The owner ruled A on Book versions | Lane 5 |`.
+In an orchestrated run whose root slug is `layout-rebuild`, the block for its
+`save-load` task is `--block layout-rebuild/save-load`, and the card's Holding up
+names `` `layout-rebuild/save-load` `` the same way.
+
+Show the card once, then `shown D4 --where <link to that reply>`. Later replies
+give only the line `decisions.py summary` prints.
+
+## The owner rules
+
+```bash
+python3 -B $D answer D4 --ruling "A, as recommended. Lane 5 builds saving and loading on it." \
+  --at 2026-11-05T14:10:00-06:00 --where https://example.org/threads/T-orchestrator/12
+```
+
+The overview moves D4 to Owner ruled with the owner's words, keeps the card
+beneath them, and adds the ruling to History. The record gets no ruling row.
 
 ## A ruling that changes the recommendation
 
-```markdown
-    5. Does a book get its own definition? **Not yet**: keep it inside the spine until reuse is asked for.
-      - **The owner ruled 2026-11-05: yes.** Books will be reused, so a book gets its own definition with the same draft and publish path. This replaces the "not yet" recommendation.
+The owner's words carry it:
+`answer D5 --ruling "Yes: books will be reused, so a book gets its own definition. This replaces the 'not yet' recommendation."`
+
+## An answer open to veto
+
+```bash
+python3 -B $D add --kind decided --question "One source row to many entries" \
+  --card '**One source row to many entries (research):** no. In each map table a source row maps to exactly one entry. Sources: meeting 10-30, 06:34; `registration.py:1574-1603`. ([research](https://example.org/threads/T-research-7a))'
+python3 -B $D add --kind decided --question "One active Book per Spine" \
+  --card "**One active Book per Spine (decided by me):** a Spine shows one Book at a time for now. Reversible: the definition format allows more later."
 ```
 
-## An answer recorded as open to veto
-
-```markdown
-- [x] **One source row to many entries (research, 2026-11-05):** no. In each map table a source row maps to exactly one entry. Sources: meeting 10-30, 06:34 ("you cannot have the same source dimension pointing to multiple values"); `registration.py:1574-1603` already deletes other mappings for a source. ([research](https://example.org/threads/T-research-7a))
-- [x] **One active Book per Spine (decided by me, 2026-11-05):** a Spine shows one Book at a time for now. Reversible: the definition format allows more later.
-```
+When the owner vetoes one, `veto D7 --ruling "<their words>"`, and `add` a new
+ask when the question is still open.
 
 ## A worker's report to the editor
 
