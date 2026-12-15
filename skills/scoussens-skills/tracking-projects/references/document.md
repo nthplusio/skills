@@ -99,13 +99,17 @@ state:
 | Holding up | the ask's `blocks`, one name each | `add --block NAME`, or `edit ID --block NAME` / `--no-blocks` |
 | Decided by the editor (`decided by me`) | a decided entry, status `standing`, open to veto | `add --kind decided --question <the choice> --why <who chose and why> --at <its date>` |
 | Answered by research, open to veto | a decided entry, status `standing` | `add --kind decided --question <the answer> --why <what settled it> --at <its date>`, then `notes ID` for its sources |
-| Owner ruled (an item checked off with its ruling) | an ask, status `answered`, the owner's words in `ruling` | `shown ID --where <where they saw it> --at <when>`, then `answer ID --ruling-file <words> --at <time> --where <message>` |
-| Decisions already approved | an ask, status `answered` | `add --at <its date>`, `shown ID --where <the record> --at <its date>`, then `answer ID` with the approval's words and date |
-| Vetoed (an answer the owner overturned) | a decided entry, status `vetoed` | `veto ID --ruling-file <words>`; `add` a new ask when the question is still open |
-| Stopped | an ask, status `withdrawn`, with the reason | `withdraw ID --reason <why, and what replaced it> --at <its date>` |
-| Ruling row in Done | the `ruling` of the entry it settled | `answer` or `veto` on that entry |
+| Owner ruled (an item checked off with its ruling) | an ask, status `answered`, the owner's words in `ruling` | `import --question <what was decided> --ruling-file <words> --at <time> --where <message>` |
+| Decisions already approved | an ask, status `answered` | `import --question <what was decided>` with the approval's words and date |
+| Vetoed (an answer the owner overturned) | a decided entry, status `vetoed` | `import --kind decided --question <the choice> --ruling-file <words> --at <time>`; `add` a new ask when the question is still open |
+| Stopped | an ask, status `withdrawn`, with the reason | `import --question <what was asked> --withdrawn <why, and what replaced it> --at <its date>` |
+| Ruling row in Done | the `ruling` of the entry it settled | `answer` or `veto` on that entry, or `import` when the ledger lacks the decision |
 
-An older item's fields map to the flags of `add`: Context to `--why` and
+`import` records a decision that is already closed as one row: what was
+decided and how it closed. It takes none of a card's fields, since nobody rules
+on it again, and `--id D19` keeps a number the owner already knows it by.
+
+An older item that is still open maps its fields to the flags of `add`: Context to `--why` and
 `--now`, each of its Options to one `--option`, Recommendation to
 `--recommendation`, Why to `--tradeoff`, and Holding up to `--block`. Its
 Sources checked go in the entry's notes file: run `notes ID` and write them in
@@ -115,12 +119,9 @@ A `--block` name is a plain name, such as `lane 2 write-back`, except for a task
 of an orchestrated run: name it `<rootSlug>/<task>`, the form the run's recorder
 reads to hold that task. Use plain names for everything else.
 
-`answer` refuses an ask whose current card is not recorded as shown, so mark
-each card `shown` where the owner saw it. A decision an older record already
-shows as ruled was seen in that record: `shown ID --where <the record>`. Pass
-`--at` to `add`, `shown`, `answer`, `veto` and `withdraw` with the date the
-record gives each moved item, so the overview dates
-it then and not on the day of the move; `record.py check` prints both.
+Pass `--at` to `add` and `import` with the date the record gives each moved
+item, so the overview dates it then and not on the day of the move;
+`record.py check` prints both.
 
 The ledger keeps what the overview needs: the fields of each card, what it
 blocks, its status, the owner's words with when and where, and when the card

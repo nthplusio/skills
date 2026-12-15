@@ -272,10 +272,10 @@ NOTES_STEP = "decisions.py notes <the id it printed>"
 
 
 def ledger_command(item: dict, record_name: str = "<this record>") -> str:
-    """How to move one decision written in an older record into the ledger, dated as the record dates it. A
-    ruled item was shown to the owner in the record, so it is marked shown there before it is answered. The
-    ledger's fields hold what the owner reads in order to choose, so an item's Sources checked go in the entry's
-    notes file, which NOTES_STEP, when it is the last command, creates and prints."""
+    """How to move one decision written in an older record into the ledger, dated as the record dates it. An
+    item still open becomes an ask with the fields of its card. A closed one, ruled, vetoed or stopped, goes in
+    with `import` as what was decided and how it closed, since nobody rules on it again. An item's Sources checked
+    go in the entry's notes file, which NOTES_STEP, when it is the last command, creates and prints."""
     title = re.sub(r"\s*\((research|decided by me)[^)]*\)\s*:?$|:$", "", item["title"]).replace('"', "'")
     date = re.search(DATE, item["text"])
     at = f"--at {date.group()}T12:00:00+00:00" if date else "--at <when, such as 2026-11-05T12:00:00+00:00>"
@@ -289,16 +289,13 @@ def ledger_command(item: dict, record_name: str = "<this record>") -> str:
     if section == "needs" and not item["checked"]:
         return f'{ask} --block "<each thing its Holding up names, one --block each>"{notes}'
     if section in ("needs", "approved"):
-        return (f'{ask} --block "<what it held up>" {at}, '
-                f'then decisions.py shown <the id it printed> --where "{record_name}" {at}, '
-                f"then decisions.py answer <the id it printed> {words}{notes}")
+        return f'decisions.py import --question "{title}" {words}{notes}'
     if section == "research":
-        then = (f", then decisions.py veto <the id it printed> {words}"
-                if re.search(r"\bveto(ed)?\b.*" + DATE, item["text"], re.I) else "")
+        if re.search(r"\bveto(ed)?\b.*" + DATE, item["text"], re.I):
+            return f'decisions.py import --kind decided --question "{title}" {words}{notes}'
         return (f'decisions.py add --kind decided --question "{title}" --why "<who chose, research or the editor, '
-                f'and why, in a sentence>" {at}{then}{notes}')
-    return (f'{ask} {at}, then decisions.py withdraw <the id it printed> --reason "<why, and what replaced it>" '
-            f"{at}{notes}")
+                f'and why, in a sentence>" {at}{notes}')
+    return f'decisions.py import --question "{title}" --withdrawn "<why, and what replaced it>" {at}{notes}'
 
 
 def legacy_problems(record: dict, record_name: str = "<this record>") -> list[str]:
@@ -327,8 +324,8 @@ def legacy_problems(record: dict, record_name: str = "<this record>") -> list[st
             at = f"--at {date}T12:00:00+00:00" if re.fullmatch(DATE, date) else "--at <when>"
             out.append(f'Done row "{plain(row.get("what", ""))[:50]}": rulings are in the ledger; record it on the '
                        f"decision it settled with decisions.py answer <id> {at} or veto <id> {at} (if the ledger "
-                       f"lacks the decision, add it with {at} and mark it shown --where \"{record_name}\" {at} first), "
-                       "then delete this row")
+                       f"lacks the decision, record it closed with decisions.py import --question \"<what was "
+                       f"decided>\" --ruling \"<the owner's own words>\" {at}), then delete this row")
     return out
 
 

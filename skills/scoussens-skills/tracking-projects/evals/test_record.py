@@ -419,13 +419,16 @@ class NoSecondCopy(Scratch):
 
         self.assertRegex(about("Which ID does a document"), r"decisions\.py add .*--block")
         self.assertIn("decisions.py add --question \"Should bars change", about("Should bars change"))
-        self.assertRegex(about("Do saved layouts survive"), r"add .*--at 2026-11-05.*then decisions\.py shown <[^>]+> --where \"[^\"]+\" --at 2026-11-05.*then decisions\.py answer .*--at 2026-11-05")
-        self.assertRegex(about("Sign out"), r"then decisions\.py answer")
+        # a closed decision goes in as one row, with none of a card's fields
+        self.assertRegex(about("Do saved layouts survive"), r"run decisions\.py import --question \"Do saved layouts survive a local reset\?\" --ruling \"<[^<>]+>\" --at 2026-11-05T12:00:00\+00:00 --where ")
+        self.assertRegex(about("Sign out"), r"run decisions\.py import --question \"Sign out\" --ruling ")
+        for title in ("Do saved layouts survive", "Sign out", "Follow-up post to the architect"):
+            self.assertNotRegex(about(title), r"decisions\.py (add|shown|answer|withdraw)|--recommendation|--option")
         self.assertRegex(about("One source row to many entries"), r"add --kind decided")
         self.assertRegex(about("One active Book per Spine"), r"add --kind decided")
-        self.assertRegex(about("Follow-up post to the architect"), r"then decisions\.py withdraw")
+        self.assertRegex(about("Follow-up post to the architect"), r"run decisions\.py import --question \"Follow-up post to the architect\" --withdrawn \"<[^<>]+>\" --at ")
         self.assertIn("summary line", about("Waiting on the owner"))
-        self.assertRegex(about("The owner approved building ticket 96"), r"decisions\.py answer <id> --at 2026-11-04.*shown --where \"[^\"]+\" --at 2026-11-04")
+        self.assertRegex(about("The owner approved building ticket 96"), r"decisions\.py answer <id> --at 2026-11-04.*decisions\.py import --question .* --ruling .* --at 2026-11-04")
 
     def test_printed_moves_pass_fields_and_send_sources_to_the_notes_file(self):
         lines = self.check(BEFORE).stdout.splitlines()
@@ -444,7 +447,11 @@ class NoSecondCopy(Scratch):
         self.assertRegex(choice, r"add --kind decided --question \"One active Book per Spine\" --why \"<[^<>]+>\" --at 2026-11-05")
         self.assertNotIn("decisions.py notes", choice)  # the item names no sources
         self.assertIn("decisions.py notes", next(l for l in lines if "One source row to many entries" in l))
-        self.assertIn("--question \"<Sign out, as a question", next(l for l in lines if "Sign out" in l))
+        open_ask = BEFORE.read_text(encoding="utf-8").replace("Which ID does a document's object link hold?",
+                                                              "The ID a document's object link holds")
+        self.assertNotEqual(open_ask, BEFORE.read_text(encoding="utf-8"))
+        moved = self.check(self.record_file(open_ask)).stdout  # add refuses an ask that is not a question
+        self.assertIn("add --question \"<The ID a document's object link holds, as a question", moved)
 
     def test_printed_moves_keep_each_items_date_and_order(self):
         """Run every command check prints for the old record, as printed, filling in only the <...> blanks."""
@@ -463,19 +470,19 @@ class NoSecondCopy(Scratch):
                     return fills["when"] if text.startswith("when") else "filled in"
                 args = shlex.split(re.sub(r"\"?<([^<>]+)>\"?", lambda m: shlex.quote(blank(m)), step))[1:]
                 printed = self.decide(*args)
-                if args[0] == "add":
+                if args[0] in ("add", "import"):
                     fills["the id it printed"] = printed
         entries = json.loads(run(DECISIONS, "list", "--json", "--ledger", self.ledger, cwd=self.tmp).stdout)
         dated = {e["question"]: (e["added"][:10], (e["ruling"] or e["withdrawn"] or {}).get("at", "")[:10])
                  for e in entries}
-        seen = {e["question"]: e["shown"]["at"][:10] for e in entries if e["shown"]}
-        self.assertEqual(seen, {"Do saved layouts survive a local reset?": "2026-11-05", "Sign out?": "2026-11-05",
-                                "Dragging the page?": "2026-11-05"})
+        closed = {e["question"]: e["status"] for e in entries if e["status"] not in ("open", "standing")}
+        self.assertEqual(closed, {"Do saved layouts survive a local reset?": "answered", "Sign out": "answered",
+                                  "Dragging the page": "answered", "Follow-up post to the architect": "withdrawn"})
         self.assertEqual(dated["One source row to many entries"][0], "2026-11-05")
         self.assertEqual(dated["One active Book per Spine"][0], "2026-11-05")
         self.assertEqual(dated["Do saved layouts survive a local reset?"], ("2026-11-05", "2026-11-05"))
-        self.assertEqual(dated["Sign out?"], ("2026-11-05", "2026-11-05"))
-        self.assertEqual(dated["Follow-up post to the architect?"], ("2026-11-01", "2026-11-01"))
+        self.assertEqual(dated["Sign out"], ("2026-11-05", "2026-11-05"))
+        self.assertEqual(dated["Follow-up post to the architect"], ("2026-11-01", "2026-11-01"))
         for ident in ("D1", "D2", "D6"):  # the three items that name their sources
             self.assertTrue((self.tmp / "decisions" / f"{ident}.md").is_file(), ident)
         self.assertEqual(len(list((self.tmp / "decisions").iterdir())), 3)
