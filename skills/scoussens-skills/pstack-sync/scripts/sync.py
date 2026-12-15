@@ -519,8 +519,8 @@ def base_render(key, rel, data, target, renames, tf):
         if key.split("/", 1)[0] != extension["skill"] or rel not in extension.get("entrypoints", []):
             continue
         link = os.path.relpath(extension["reference"], os.path.dirname(rel) or ".")
-        pointer = (f"> For multi-agent orchestration, first read the [nthplusio workflow]({link}). "
-                   "It selects execution mode and durable progress tracking; the instructions below apply within that mode.\n\n")
+        pointer = (f"> Before a multi-agent run, read the [nthplusio workflow]({link}). "
+                   "It names the skill that owns the run's plan, state and handoffs.\n\n")
         offset = text.index("\n---", 3) + 4 if text.startswith("---\n") else 0
         text = text[:offset] + "\n\n" + pointer + text[offset:].lstrip("\n")
     return text

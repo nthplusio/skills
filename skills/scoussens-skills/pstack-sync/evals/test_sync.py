@@ -193,9 +193,6 @@ class DependencyTests(unittest.TestCase):
         shutil.copytree(SKILL / "dialects", self.skills / sync.SELF / "dialects")
         shutil.copytree(SKILL / "sets", self.skills / sync.SELF / "sets")
         shutil.copytree(SKILL / "references", self.skills / sync.SELF / "references")
-        (self.skills / sync.SELF / "scripts").mkdir()
-        shutil.copy(SKILL / "scripts" / "native.ts", self.skills / sync.SELF / "scripts" / "native.ts")
-        shutil.copy(SKILL / "scripts" / "git-work.ts", self.skills / sync.SELF / "scripts" / "git-work.ts")
         (self.skills / sync.SELF / "sets" / "pstack" / "transform.json").unlink()
         self.profile(PROFILE)
 
@@ -227,6 +224,14 @@ class DependencyTests(unittest.TestCase):
         data.update(changes)
         path.write_text(json.dumps(data))
         return data
+
+    def extend_alpha(self, files, entrypoints=()):
+        """Give the pstack set one extension on the alpha skill, with these installed paths and pack sources."""
+        config = self.skills / sync.SELF / "sets" / "pstack" / "set.json"
+        data = json.loads(config.read_text())
+        data["extensions"] = [{"skill": "alpha", "reference": "references/workflow.md",
+                               "entrypoints": list(entrypoints), "files": files}]
+        config.write_text(json.dumps(data))
 
     def test_installs_what_pstack_hands_off_to_transitively_and_nothing_else(self):
         self.upstream()
@@ -270,12 +275,7 @@ class DependencyTests(unittest.TestCase):
                       (self.skills / sync.AGENTS / "helper.md").read_text())
 
     def test_portable_extension_survives_resync_upstream_update_and_record(self):
-        config = self.skills / sync.SELF / "sets" / "pstack" / "set.json"
-        data = json.loads(config.read_text())
-        data["extensions"] = [{"skill": "alpha", "reference": "references/workflow.md",
-                               "entrypoints": ["SKILL.md"],
-                               "files": {"references/workflow.md": "references/orchestration.md"}}]
-        config.write_text(json.dumps(data))
+        self.extend_alpha({"references/workflow.md": "references/orchestration.md"}, entrypoints=["SKILL.md"])
         upstream = self.upstream()
         self.run_sync()
         installed = self.skills / "alpha" / "SKILL.md"
@@ -304,14 +304,14 @@ class DependencyTests(unittest.TestCase):
 
     def test_extension_drift_is_not_silently_overwritten(self):
         self.upstream()
-        self.run_sync("sync", "--set", "orchestrate")
-        installed = self.skills / "orchestrate/references/nthplusio-workflow.md"
+        self.extend_alpha({"references/workflow.md": "references/orchestration.md"})
+        self.run_sync()
+        installed = self.skills / "alpha/references/workflow.md"
         installed.write_text("local change\n")
-        report = self.run_sync("sync", "--set", "orchestrate")
-        self.assertIn("orchestrate/references/nthplusio-workflow.md", report["local_drift"])
+        report = self.run_sync()
+        self.assertIn("alpha/references/workflow.md", report["local_drift"])
         self.assertEqual(installed.read_text(), "local change\n")
-        self.assertIn("orchestrate/references/nthplusio-workflow.md",
-                      self.run_sync("sync", "--set", "orchestrate")["local_drift"])
+        self.assertIn("alpha/references/workflow.md", self.run_sync()["local_drift"])
 
     def test_new_extension_does_not_claim_different_unowned_files(self):
         self.upstream()
@@ -319,11 +319,7 @@ class DependencyTests(unittest.TestCase):
         installed = self.skills / "alpha/references/workflow.md"
         installed.parent.mkdir(parents=True)
         installed.write_text("unowned local content\n")
-        config = self.skills / sync.SELF / "sets/pstack/set.json"
-        data = json.loads(config.read_text())
-        data["extensions"] = [{"skill": "alpha", "reference": "references/workflow.md", "entrypoints": [],
-                               "files": {"references/workflow.md": "references/orchestration.md"}}]
-        config.write_text(json.dumps(data))
+        self.extend_alpha({"references/workflow.md": "references/orchestration.md"})
         for _ in range(2):
             report = self.run_sync()
             self.assertIn("alpha/references/workflow.md", report["local_drift"])
@@ -331,21 +327,22 @@ class DependencyTests(unittest.TestCase):
 
     def test_retiring_extensions_preserves_edited_bytes_and_ownership_across_repeated_sync(self):
         self.upstream()
-        self.run_sync("sync", "--set", "orchestrate")
-        edited = self.skills / "orchestrate/references/nthplusio-workflow.md"
-        unedited = self.skills / "orchestrate/references/native-execution.md"
+        self.extend_alpha({"references/workflow.md": "references/orchestration.md",
+                           "references/roles.md": "references/pstack-agents.md",
+                           "references/state.md": "references/state.md"})
+        self.run_sync()
+        edited = self.skills / "alpha/references/workflow.md"
+        unedited = self.skills / "alpha/references/roles.md"
+        self.assertTrue(unedited.is_file())
         edited.write_text("local extension edit\n")
-        config = self.skills / sync.SELF / "sets/orchestrate/set.json"
-        data = json.loads(config.read_text())
-        data["extensions"][0]["files"] = {"scripts/tools/native.ts": "scripts/native.ts"}
-        config.write_text(json.dumps(data))
+        self.extend_alpha({"references/state.md": "references/state.md"})
         for _ in range(2):
-            report = self.run_sync("sync", "--set", "orchestrate")
-            self.assertIn("orchestrate/references/nthplusio-workflow.md", report["local_drift"])
+            report = self.run_sync()
+            self.assertIn("alpha/references/workflow.md", report["local_drift"])
             self.assertEqual(edited.read_text(), "local extension edit\n")
             self.assertFalse(unedited.exists())
-            manifest = json.loads((self.shared() / "sets/orchestrate/manifest.json").read_text())
-            self.assertTrue(manifest["skills"]["orchestrate"]["files"]["references/nthplusio-workflow.md"]["extension"])
+            manifest = json.loads((self.durable() / "manifest.json").read_text())
+            self.assertTrue(manifest["skills"]["alpha"]["files"]["references/workflow.md"]["extension"])
 
     def test_handoffs_without_a_profile_mapping_are_unresolved(self):
         self.upstream()
@@ -776,74 +773,6 @@ class DependencyTests(unittest.TestCase):
         self.run_sync("record", "alpha/SKILL.md")
         self.assertTrue((self.skills / "alpha" / "scripts" / "runtime.sh").exists())
 
-    @unittest.skipUnless(shutil.which("bun"), "rendering installed TypeScript prompts requires bun")
-    def test_orchestrate_installs_and_delivers_shared_followups_only_to_pr_workers(self):
-        """Exercise the upstream prDiscipline expression through sync, then execute its installed output."""
-        prompts = r'''import { renderModelCatalog } from "../models.ts";
-export function buildWorkerPrompt(t, ctx) {
-  const prBase = ctx.plan.prBase ?? ctx.plan.baseBranch;
-  const prDiscipline = t.openPR
-    ? `- Keep \`.orchestrate/\` files out of the PR diff — that directory is run-local orchestrator bookkeeping, not the change you're shipping. Leave its state intact in your working tree afterward so the orchestrator's next reconcile loop can keep observing your task.
-- After your branch is pushed, open a draft pull request with base \`${prBase}\` and head set to your current branch using the ManagePullRequest tool. Title and body should summarize your handoff. Do NOT merge, rebase, or close the PR — the planner owns integration.`
-    : "- Do NOT merge, rebase, or open a PR. The planner owns integration.";
-  return `${t.brief}\n\n${prDiscipline}`;
-}
-'''
-        planner = "- Set `openPR: true` only for independent worker tasks you want shipped as their own draft PRs.\n"
-        upstream_root = "orchestrate/skills/orchestrate"
-        self.upstream({**UPSTREAM,
-                       f"{upstream_root}/scripts/core/prompts.ts": prompts,
-                       f"{upstream_root}/references/planner.md": planner})
-        seed = json.loads((SKILL / "sets" / "orchestrate" / "transform.json").read_text())["amp"]
-        files = seed["files"]
-        planner_transforms = files["orchestrate/references/planner.md"]["transforms"]
-        selected = {"accept": [], "global": [], "files": {
-            "orchestrate/scripts/core/prompts.ts": files["orchestrate/scripts/core/prompts.ts"],
-            "orchestrate/references/planner.md": {
-                "transforms": [entry for entry in planner_transforms if entry["find"] == planner],
-                "accepted": []}}}
-        (self.skills / sync.SELF / "sets" / "orchestrate" / "transform.json").write_text(
-            json.dumps({"test": selected}))
-        for port in ("agent-runtime", "models"):
-            shutil.copytree(SKILL / "adapters" / "amp" / port,
-                            self.skills / sync.SELF / "adapters" / "test" / port)
-        report = self.run_sync("sync", "--set", "orchestrate")
-        self.assertEqual(report["ports_pending"], {})
-        installed = self.skills / "orchestrate"
-        module = "scripts/core/github-followups.ts"
-        self.assertEqual((installed / module).read_text(),
-                         (SKILL / "adapters" / "amp" / "agent-runtime" / module).read_text())
-        installed_planner = (installed / "references" / "planner.md").read_text()
-        self.assertIn("scripts/core/github-followups.ts", installed_planner)
-        self.assertIn("Relay applicable factual refusal receipts", installed_planner)
-        self.assertIn("a thread ID alone is not authorization", installed_planner)
-        runner = r'''
-import { buildWorkerPrompt } from "./scripts/core/prompts.ts";
-import { GITHUB_FOLLOWUP_NOTE } from "./scripts/core/github-followups.ts";
-const brief = "Repository: example/repo; scope: personal project; comments: scope refused; ID: none.";
-const ctx = { plan: { baseBranch: "main", prBase: "integration" } };
-console.log(JSON.stringify({ note: GITHUB_FOLLOWUP_NOTE, brief,
-  prompts: [true, false, undefined].map(openPR => buildWorkerPrompt({ openPR, brief }, ctx)) }));
-'''
-        result = subprocess.run([shutil.which("bun"), "--eval", runner], cwd=installed,
-                                capture_output=True, text=True)
-        self.assertEqual(result.returncode, 0, result.stderr)
-        rendered = json.loads(result.stdout)
-        pr_prompt, *non_pr_prompts = rendered["prompts"]
-        self.assertTrue(rendered["note"].startswith("GitHub follow-ups (operator instruction):"))
-        self.assertEqual(pr_prompt.count(rendered["note"]), 1)
-        self.assertIn("gh pr create --draft --base integration", pr_prompt)
-        self.assertNotIn("ManagePullRequest", pr_prompt)
-        self.assertNotIn("${GITHUB_FOLLOWUP_NOTE}", pr_prompt)
-        self.assertIn(rendered["brief"], pr_prompt)
-        for prompt in non_pr_prompts:
-            self.assertNotIn(rendered["note"], prompt)
-            self.assertIn("Do NOT merge, rebase, or open a PR", prompt)
-            self.assertIn(rendered["brief"], prompt)
-        (installed / module).unlink()
-        self.run_sync("sync", "--set", "orchestrate")
-        self.assertTrue((installed / module).is_file())
-
     def test_dialect_and_set_needs_merge(self):
         self.upstream()
         self.run_sync()
@@ -896,12 +825,12 @@ class PublishTests(unittest.TestCase):
             "agents_dir": "kit-agents", "collision_prefix": "kit-", "extra_needs": []}))
         (me / "harness" / "test.md").write_text(PROFILE + "| `loop` | keep | the test harness loops as written | seed |\n")
         self.plugin_source = me / "adapters" / "test" / "plugin"
-        for name in ("orchestrate-bridge", "status-panel"):
+        for name in ("relay-bridge", "status-panel"):
             plugin = self.plugin_source / name
             plugin.mkdir(parents=True)
             (plugin / "index.ts").write_text(f"export default '{name}';\n")
-        (self.plugin_source / "orchestrate-bridge" / "old.txt").write_text("remove on refresh\n")
-        executable = self.plugin_source / "orchestrate-bridge" / "run.sh"
+        (self.plugin_source / "relay-bridge" / "old.txt").write_text("remove on refresh\n")
+        executable = self.plugin_source / "relay-bridge" / "run.sh"
         executable.write_text("#!/bin/sh\necho bridge\n")
         executable.chmod(0o755)
         other = me / "adapters" / "other" / "plugin" / "other-harness"
@@ -915,7 +844,7 @@ class PublishTests(unittest.TestCase):
         (skills / "one" / "node_modules" / "dep" / "index.js").write_text("module.exports = 1;\n")
         (skills / "one" / "scratch.txt").write_text("untracked\n")
         (skills / "one" / "debug.log").write_text("ignored\n")
-        plugin = self.plugin_source / "orchestrate-bridge"
+        plugin = self.plugin_source / "relay-bridge"
         (plugin / "node_modules").mkdir()
         (plugin / "node_modules" / "scratch.js").write_text("ignored dependency\n")
         (plugin / "scratch.txt").write_text("untracked\n")
@@ -999,10 +928,10 @@ class PublishTests(unittest.TestCase):
         self.assertIn("Set pstack: cursor/plugins@", message)
         self.assertIsNone(report["pushed"])
         self.assertEqual(report["plugins"], {
-            "clone": None, "carried": ["orchestrate-bridge", "status-panel"], "status": "not published",
+            "clone": None, "carried": ["relay-bridge", "status-panel"], "status": "not published",
             "added": [], "updated": [], "removed": [], "unchanged_count": 0,
             "committed": None, "pushed": None, "verify": None, "refused": None})
-        self.assertFalse((self.ws / "orchestrate-bridge").exists())
+        self.assertFalse((self.ws / "relay-bridge").exists())
         _, again, _ = self.publish()
         self.assertEqual((again["committed"], again["staged_files"], again["skills"]["unchanged_count"]), (None, 0, 3))
         self.assertEqual(again["profile_rows_appended"], {})
@@ -1116,26 +1045,26 @@ class PublishTests(unittest.TestCase):
     def test_publish_plugins_copies_tracks_manifest_commits_and_is_idempotent(self):
         before = self.destination_state()
         _, preview, _ = self.publish("--plugins-repo", str(self.plugins_ws), "--dry-run")
-        self.assertEqual(preview["plugins"]["added"], ["orchestrate-bridge", "status-panel"])
+        self.assertEqual(preview["plugins"]["added"], ["relay-bridge", "status-panel"])
         self.assertIsNone(preview["plugins"]["committed"])
         self.assertEqual(self.destination_state(), before)
         _, report, _ = self.publish("--plugins-repo", str(self.plugins_ws))
         plugins = report["plugins"]
         self.assertEqual(plugins["clone"], str(self.plugins_ws))
-        self.assertEqual(plugins["carried"], ["orchestrate-bridge", "status-panel"])
-        self.assertEqual(plugins["added"], ["orchestrate-bridge", "status-panel"])
+        self.assertEqual(plugins["carried"], ["relay-bridge", "status-panel"])
+        self.assertEqual(plugins["added"], ["relay-bridge", "status-panel"])
         self.assertEqual((plugins["updated"], plugins["removed"], plugins["unchanged_count"]), ([], [], 0))
         self.assertEqual(plugins["status"], "published")
-        self.assertEqual((self.plugins_ws / "orchestrate-bridge" / "index.ts").read_text(),
-                         "export default 'orchestrate-bridge';\n")
-        self.assertTrue(os.access(self.plugins_ws / "orchestrate-bridge" / "run.sh", os.X_OK))
-        self.assertEqual(sorted(p.name for p in (self.plugins_ws / "orchestrate-bridge").iterdir()),
+        self.assertEqual((self.plugins_ws / "relay-bridge" / "index.ts").read_text(),
+                         "export default 'relay-bridge';\n")
+        self.assertTrue(os.access(self.plugins_ws / "relay-bridge" / "run.sh", os.X_OK))
+        self.assertEqual(sorted(p.name for p in (self.plugins_ws / "relay-bridge").iterdir()),
                          ["index.ts", "old.txt", "run.sh"])
         self.assertEqual((self.plugins_ws / "unrelated" / "index.ts").read_text(), "export default 'keep';\n")
         manifest_path = self.plugins_ws / ".nthplusio-skills" / "pack-manifest.json"
         manifest = json.loads(manifest_path.read_text())
         pack_head = self.git("rev-parse", "HEAD", repo=self.pack).strip()
-        self.assertEqual(manifest["plugins"], ["orchestrate-bridge", "status-panel"])
+        self.assertEqual(manifest["plugins"], ["relay-bridge", "status-panel"])
         self.assertEqual(manifest["pack_commit"], pack_head)
         self.assertEqual(manifest["pack_remote"], "https://github.com/nthplusio/skills.git")
         self.assertNotIn("skills", manifest)
@@ -1151,31 +1080,31 @@ class PublishTests(unittest.TestCase):
         self.assertIsNone(again["plugins"]["committed"])
         self.assertEqual(json.loads(manifest_path.read_text()), manifest)
         self.assertEqual(self.destination_state(), before)
-        executable = self.plugin_source / "orchestrate-bridge" / "run.sh"
+        executable = self.plugin_source / "relay-bridge" / "run.sh"
         executable.chmod(0o644)
         self.git("add", str(executable), repo=self.pack)
         self.git("commit", "-qm", "remove executable bit", repo=self.pack)
         _, changed, _ = self.publish("--plugins-repo", str(self.plugins_ws))
-        self.assertEqual(changed["plugins"]["updated"], ["orchestrate-bridge"])
+        self.assertEqual(changed["plugins"]["updated"], ["relay-bridge"])
         self.assertEqual(changed["plugins"]["unchanged_count"], 1)
-        self.assertFalse(os.access(self.plugins_ws / "orchestrate-bridge" / "run.sh", os.X_OK))
+        self.assertFalse(os.access(self.plugins_ws / "relay-bridge" / "run.sh", os.X_OK))
 
     def test_publish_plugins_replaces_files_and_removes_only_manifest_names(self):
         self.publish("--plugins-repo", str(self.plugins_ws))
-        (self.plugin_source / "orchestrate-bridge" / "old.txt").unlink()
-        (self.plugin_source / "orchestrate-bridge" / "index.ts").write_text("export default 'new';\n")
+        (self.plugin_source / "relay-bridge" / "old.txt").unlink()
+        (self.plugin_source / "relay-bridge" / "index.ts").write_text("export default 'new';\n")
         shutil.rmtree(self.plugin_source / "status-panel")
         commit_all(self.pack, "refresh plugins")
         _, report, _ = self.publish("--plugins-repo", str(self.plugins_ws))
         plugins = report["plugins"]
         self.assertEqual((plugins["added"], plugins["updated"], plugins["removed"]),
-                         ([], ["orchestrate-bridge"], ["status-panel"]))
-        self.assertEqual((self.plugins_ws / "orchestrate-bridge" / "index.ts").read_text(), "export default 'new';\n")
-        self.assertFalse((self.plugins_ws / "orchestrate-bridge" / "old.txt").exists())
+                         ([], ["relay-bridge"], ["status-panel"]))
+        self.assertEqual((self.plugins_ws / "relay-bridge" / "index.ts").read_text(), "export default 'new';\n")
+        self.assertFalse((self.plugins_ws / "relay-bridge" / "old.txt").exists())
         self.assertFalse((self.plugins_ws / "status-panel").exists())
         self.assertEqual((self.plugins_ws / "unrelated" / "index.ts").read_text(), "export default 'keep';\n")
         manifest = json.loads((self.plugins_ws / ".nthplusio-skills" / "pack-manifest.json").read_text())
-        self.assertEqual(manifest["plugins"], ["orchestrate-bridge"])
+        self.assertEqual(manifest["plugins"], ["relay-bridge"])
         self.assertEqual(manifest["pack_commit"], self.git("rev-parse", "HEAD", repo=self.pack).strip())
 
     def test_publish_plugins_can_retire_the_last_carried_plugins(self):
@@ -1183,13 +1112,13 @@ class PublishTests(unittest.TestCase):
         shutil.rmtree(self.plugin_source)
         commit_all(self.pack, "retire plugins")
         _, report, _ = self.publish("--plugins-repo", str(self.plugins_ws))
-        self.assertEqual(report["plugins"]["removed"], ["orchestrate-bridge", "status-panel"])
+        self.assertEqual(report["plugins"]["removed"], ["relay-bridge", "status-panel"])
         self.assertEqual(report["plugins"]["carried"], [])
         self.assertEqual(sorted(p.name for p in self.plugins_ws.iterdir()), [".git", ".nthplusio-skills", "unrelated"])
         self.assertEqual(json.loads((self.plugins_ws / ".nthplusio-skills" / "pack-manifest.json").read_text())["plugins"], [])
 
     def test_publish_plugins_refuses_tracked_node_modules_before_changing_either_clone(self):
-        path = self.plugin_source / "orchestrate-bridge" / "node_modules" / "scratch.js"
+        path = self.plugin_source / "relay-bridge" / "node_modules" / "scratch.js"
         self.git("add", "-f", str(path), repo=self.pack)
         self.git("commit", "-qm", "track dependency", repo=self.pack)
         before = self.destination_state()
@@ -1197,8 +1126,8 @@ class PublishTests(unittest.TestCase):
             with self.subTest(flags=flags):
                 code, report, err = self.publish("--plugins-repo", str(self.plugins_ws), *flags, ok=False)
                 self.assertEqual(code, 2, err)
-                self.assertEqual(report["plugins"]["refused"]["node_modules"], ["orchestrate-bridge/node_modules/scratch.js"])
-                self.assertIn("orchestrate-bridge/node_modules/scratch.js", err)
+                self.assertEqual(report["plugins"]["refused"]["node_modules"], ["relay-bridge/node_modules/scratch.js"])
+                self.assertIn("relay-bridge/node_modules/scratch.js", err)
                 self.assertEqual(self.destination_state(), before)
 
     def test_publish_plugins_enforces_the_exact_file_size_boundary(self):
@@ -1248,7 +1177,7 @@ class PublishTests(unittest.TestCase):
             self.assertIn("unsafe plugin name", err)
             self.assertEqual(self.destination_state(), before)
         manifest.write_text(json.dumps({"plugins": []}))
-        (self.plugins_ws / "orchestrate-bridge").symlink_to(self.plugins_ws / "unrelated", target_is_directory=True)
+        (self.plugins_ws / "relay-bridge").symlink_to(self.plugins_ws / "unrelated", target_is_directory=True)
         commit_all(self.plugins_ws, "aliased plugin")
         before = self.destination_state()
         for flags in ((), ("--dry-run",)):
@@ -1269,7 +1198,7 @@ class PublishTests(unittest.TestCase):
 
     def test_plugin_dry_run_uses_destination_heads_and_cleans_worktrees_on_success_and_refusal(self):
         self.publish("--plugins-repo", str(self.plugins_ws))
-        (self.plugins_ws / "orchestrate-bridge" / "index.ts").write_text("uncommitted plugin\n")
+        (self.plugins_ws / "relay-bridge" / "index.ts").write_text("uncommitted plugin\n")
         (self.plugins_ws / ".nthplusio-skills" / "pack-manifest.json").write_text("invalid dirty manifest\n")
         (self.ws / "one" / "SKILL.md").write_text("uncommitted skill\n")
         self.git("add", "one/SKILL.md")
@@ -1329,7 +1258,7 @@ class PublishTests(unittest.TestCase):
         # With an upstream set, that upstream wins over the remote default.
         self.git("checkout", "-q", "-b", "feature", repo=self.plugins_ws)
         self.git("push", "-q", "-u", "origin", "feature:topic", repo=self.plugins_ws)
-        (self.plugin_source / "orchestrate-bridge" / "README.md").write_text("changed again\n")
+        (self.plugin_source / "relay-bridge" / "README.md").write_text("changed again\n")
         commit_all(self.pack, "plugin change")
         _, report, _ = self.publish("--plugins-repo", str(self.plugins_ws), "--push")
         self.assertEqual(report["plugins"]["pushed"], "topic")
@@ -1344,21 +1273,21 @@ class PublishTests(unittest.TestCase):
         fake.write_text(f'#!/bin/sh\nif [ "$1 $2" = "plugins list" ]; then\n'
                         f'  echo list >> "{calls}"\n  cat "{headers}"\nelse\n  echo "Skill: $3"\nfi\n')
         fake.chmod(0o755)
-        headers.write_text("✓ orchestrate-bridge (Workspace Plugins) active\n"
+        headers.write_text("✓ relay-bridge (Workspace Plugins) active\n"
                            "  tools: status-panel active\n"
                            "○ status-panel (Workspace Plugins) disabled\n")
         _, report, _ = self.publish("--plugins-repo", str(self.plugins_ws), "--verify",
                                     env={"PATH": f"{bin_dir}:{os.environ['PATH']}"})
         self.assertEqual(report["plugins"]["verify"]["plugins"],
-                         {"orchestrate-bridge": {"status": "active"}, "status-panel": {"status": "disabled"}})
+                         {"relay-bridge": {"status": "active"}, "status-panel": {"status": "disabled"}})
         self.assertEqual(calls.read_text(), "list\n")
-        headers.write_text("✓ orchestrate-bridge-extra (Workspace Plugins) active\n"
-                           "  ✓ orchestrate-bridge (Workspace Plugins) active\n"
+        headers.write_text("✓ relay-bridge-extra (Workspace Plugins) active\n"
+                           "  ✓ relay-bridge (Workspace Plugins) active\n"
                            "✓ status-panel (User Plugins) active\n")
         _, report, _ = self.publish("--plugins-repo", str(self.plugins_ws), "--verify",
                                     env={"PATH": f"{bin_dir}:{os.environ['PATH']}"})
         self.assertEqual(report["plugins"]["verify"]["plugins"],
-                         {"orchestrate-bridge": {"status": "missing"}, "status-panel": {"status": "missing"}})
+                         {"relay-bridge": {"status": "missing"}, "status-panel": {"status": "missing"}})
         self.assertEqual(calls.read_text(), "list\nlist\n")
         without = self.tmp / "without-amp"
         without.mkdir()
@@ -1412,14 +1341,6 @@ class ShippedStateTests(unittest.TestCase):
     def test_the_cursor_sdk_import_specifier_is_a_marker(self):
         text = 'import type { Run, SDKAgent } from "@cursor/sdk";\n"@cursor/sdk": "^1.0.12"\n'
         self.assertEqual(sync.needs_in(text, NEEDS).get("cursor-sdk"), ["@cursor/sdk"])
-
-    def test_orchestrate_port_interfaces_name_what_installed_files_import(self):
-        ports = {p["name"]: p["interface"] for p in json.loads((SKILL / "sets" / "orchestrate" / "set.json").read_text())["ports"]}
-        for name in ("AgentManager", "RespawnSource", "appendAgentFooter", "registerTaskCommands",
-                     "registerInspectCommands", "registerForensicsCommands", "Run", "SDKAgent", "RunResult",
-                     "GITHUB_FOLLOWUP_NOTE"):
-            self.assertIn(f"`{name}`", ports["agent-runtime"])
-        self.assertIn("`renderModelCatalog`", ports["models"])
 
     def test_every_discovery_field_exists_in_the_discovery_template(self):
         template = json.loads((DISCOVERY_SKILL / "assets" / "discovery.template.json").read_text())

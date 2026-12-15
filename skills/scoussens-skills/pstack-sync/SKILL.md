@@ -28,9 +28,9 @@ For state migration, seed conflicts, name collisions, or changes to set
 configuration or extensions, read [references/state.md](references/state.md).
 For profile, port, and dependency rules, read
 [references/adapting.md](references/adapting.md) at the profile/adaptation step.
-When changing orchestration policy, read
-[references/orchestration.md](references/orchestration.md); for native lifecycle
-recording, read [references/native-execution.md](references/native-execution.md).
+When changing what synced skills say about multi-agent runs, read
+[references/orchestration.md](references/orchestration.md), the extension the
+`pstack` set installs into `poteto-mode`.
 
 ## Steps
 
@@ -71,4 +71,4 @@ It carries the destination, dry-run and contribution gates; none is implied by s
 - **Changing what a pstack skill says upstream.** Adaptations change only how a
   skill runs in this harness. Upstream content fixes can be contributed to
   `cursor/plugins`. nthplusio workflow additions live in declared portable
-  extensions, not whole-file upstream replacements or Amp-only ports.
+  extensions, not whole-file upstream replacements or single-harness ports.

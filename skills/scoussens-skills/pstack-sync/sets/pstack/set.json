@@ -12,7 +12,7 @@
     {
       "skill": "poteto-mode",
       "reference": "references/nthplusio-workflow.md",
-      "entrypoints": ["playbooks/orchestrate.md"],
+      "entrypoints": ["SKILL.md"],
       "files": {
         "references/nthplusio-workflow.md": "references/orchestration.md"
       }
