@@ -7,7 +7,7 @@ Read this only when using Amp. Apply the host-independent feedback workflow; the
 - Use `artifact` to find the existing document, read its current revision and comments, and update it with `base_revision`. Keep the document's URL. The owner may have edited it since the last read.
 - Publish the generated overview as a `visual` artifact in `visuals`; update the same artifact on later renders. Embed its URL under `Last updated` in the record with `![Overview](<artifact URL>)`. The embed displays the latest published revision.
 - A host date chip such as `{{date:2026-11-05}}` is supported for `Last updated`. Keep chips out of tables.
-- For additional decision visuals, use the available view-creation skill and embed the result in Context.
+- For additional decision visuals, use the available view-creation skill and link the result from the ask's `--now` or `--example`.
 
 ## Feedback and messages
 

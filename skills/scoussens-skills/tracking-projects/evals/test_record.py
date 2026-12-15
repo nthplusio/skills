@@ -22,7 +22,6 @@ import unittest
 
 SKILL = Path(__file__).resolve().parent.parent
 FIXTURES = Path(__file__).resolve().parent / "fixtures"
-CARDS = FIXTURES / "cards"
 EXAMPLE_PATH = SKILL / "assets" / "example-record.md"
 EXAMPLE = EXAMPLE_PATH.read_text(encoding="utf-8")
 BEFORE = FIXTURES / "record-before-ledger.md"
@@ -31,6 +30,18 @@ DECISIONS = SKILL / "scripts" / "decisions.py"
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(SKILL / "scripts"))
 from record import overview, parse, problems  # noqa: E402
+
+# The fields decisions.py asks of every ask, for a test that reads none of them.
+ASK = ["--recommendation", "Yes, as planned.", "--why", "A lane asked before starting its next piece.",
+       "--now", "Nothing has changed yet.", "--option", "Yes, as planned.", "--option", "No, wait a week."]
+# The ask the tests read most closely, as an editor passes it to decisions.py add.
+ID_LINK = ["--question", "Which ID does a document's object link hold?",
+           "--recommendation", "Keep the document linked to the shared Object and store the source record in a separate column.",
+           "--why", "Lane 2 found the local column points at the Object, but the current system writes the source record's ID.",
+           "--now", "2 of 32 documents are linked, and both hold source-record IDs.",
+           "--option", "Keep the column pointing at the Object, and add a separate reference to the source record.",
+           "--option", "Change the column to hold the source-record ID, and update its key and every reader.",
+           "--tradeoff", "One more column to fill on write."]
 
 
 def run(script, *args, cwd, check=True):
@@ -58,22 +69,30 @@ class Scratch(unittest.TestCase):
         """An open ask that blocks something, one that blocks nothing, a standing choice, an answered ask, a
         vetoed choice and a withdrawn ask. The blocking ask is added second, so order comes from blocks."""
         self.decide("add", "--question", "Should bars change from 4 cards to 6 that snap only to 0, 1 or 6?",
-                    "--card-file", CARDS / "bars.md")
-        self.decide("add", "--question", "Which ID does a document's object link hold?",
-                    "--card-file", CARDS / "id-link.md", "--block", "lane 2 write-back")
+                    "--recommendation", "Keep 4 cards and the current snapping; treat a change as its own later piece.",
+                    "--why", "The design reference uses 6 and the meetings give 4, 6 and 7 at different times.",
+                    "--now", "Bars are authored at 4 cards and snap to 0, 1 or 4 and up.",
+                    "--option", "Keep 4 cards and the current snapping.", "--option", "Change to 6 cards.",
+                    "--tradeoff", "The reference and the app keep differing until the owner rules.")
+        self.decide("add", *ID_LINK, "--block", "lane 2 write-back")
         self.decide("add", "--kind", "decided", "--question", "One active Book per Spine",
-                    "--card-file", CARDS / "one-book.md", "--at", "2026-11-03T09:00:00-06:00")
+                    "--why", "Decided by the editor: a Spine shows one Book at a time for now. Reversible: the "
+                    "definition format allows more later.", "--at", "2026-11-03T09:00:00-06:00")
         reset = self.decide("add", "--question", "Do saved layouts survive a local reset?",
-                            "--card-file", CARDS / "reset.md", "--block", "lane 1 reset script")
+                            "--recommendation", "No; promote the ones that matter into the baseline.",
+                            "--why", "Lane 1 asked while writing the reset script.",
+                            "--now", "A local reset rebuilds the database from the stored baseline.",
+                            "--option", "No: a reset clears them.", "--option", "Yes: the reset script restores them.",
+                            "--tradeoff", "Existing saved collections need a one-time export first.",
+                            "--block", "lane 1 reset script")
         self.decide("shown", reset, "--where", "https://example.org/threads/T-orchestrator/3")
         self.decide("answer", reset, "--ruling", "Approved as recommended. Layouts that matter go into the baseline.",
                     "--at", "2026-11-05T10:00:00-06:00", "--where", "https://example.org/threads/T-orchestrator")
         row = self.decide("add", "--kind", "decided", "--question", "One source row to many entries",
-                          "--card-file", CARDS / "source-row.md")
+                          "--why", "Research: yes, a source row may map to several entries (meeting 10-30, 06:34).")
         self.decide("veto", row, "--ruling", "No: a source row maps to exactly one entry.",
                     "--at", "2026-11-06T09:00:00-06:00")
-        post = self.decide("add", "--question", "Should the editor post a follow-up to the architect?",
-                           "--card-file", CARDS / "follow-up.md")
+        post = self.decide("add", "--question", "Should the editor post a follow-up to the architect?", *ASK)
         self.decide("withdraw", post, "--reason", "Already answered by the owner's drum ruling. No further posts.",
                     "--at", "2026-11-02T09:00:00-06:00")
 
@@ -101,6 +120,16 @@ def check_text(text, ledger=HELD):
 
 def panel(page, key):
     return re.search(rf'<section id="{key}".*?</section>', page, re.S).group()
+
+
+def card_on_page(page, ident):
+    """One open ask as the Needs the owner tab draws it."""
+    return re.search(rf'<details class="decision" id="decision-{ident}">.*?</details>', page, re.S).group()
+
+
+def seen(fragment):
+    """The text a reader sees in a piece of the page."""
+    return " ".join(html.unescape(re.sub(r"<[^>]+>", " ", fragment)).split())
 
 
 class RecordFormat(unittest.TestCase):
@@ -293,18 +322,17 @@ class OneHome(Scratch):
 
     def test_page_shows_what_the_editor_wrote_to_the_ledger(self):
         self.assertIn("Nothing waits on the owner.", self.page())
-        self.decide("add", "--question", "Which ID does a document's object link hold?",
-                    "--card-file", CARDS / "id-link.md", "--block", "lane 2 write-back")
+        self.decide("add", *ID_LINK, "--block", "lane 2 write-back")
         page = self.page()
         self.assertIn("Which ID does a document&#x27;s object link hold?", panel(page, "overview"))
-        self.assertIn("baseline/schema.sql:5010", panel(page, "needs"))
+        self.assertIn("2 of 32 documents are linked", panel(page, "needs"))
         self.assertEqual(self.check().returncode, 0, self.check().stdout)
 
     def test_default_ledger_is_the_repositorys_from_any_directory(self):
         repo = self.tmp / "repo"
         (repo / ".git").mkdir(parents=True)
         (repo / "docs").mkdir()
-        run(DECISIONS, "add", "--question", "Ship on Friday?", "--card-file", CARDS / "bars.md", cwd=repo / "docs")
+        run(DECISIONS, "add", "--question", "Ship on Friday?", *ASK, cwd=repo / "docs")
         self.assertTrue((repo / ".nthplusio-skills" / "decisions.json").exists())
         pages = []
         for cwd, extra in ((repo / "docs", []), (repo, []),
@@ -322,7 +350,7 @@ class OneHome(Scratch):
         self.assertIn("--ledger", done.stdout + done.stderr)
 
     def test_a_ledger_decisions_py_refuses_fails_the_check(self):
-        self.decide("add", "--question", "Ship on Friday?", "--card-file", CARDS / "bars.md")
+        self.decide("add", "--question", "Ship on Friday?", *ASK)
         data = json.loads(self.ledger.read_text(encoding="utf-8"))
         data["entries"][0]["status"] = "maybe"
         self.ledger.write_text(json.dumps(data), encoding="utf-8")
@@ -344,9 +372,9 @@ class OneHome(Scratch):
                 self.assertEqual(done.returncode, 1)
                 self.assertIn(str(own.resolve()), done.stdout + done.stderr)
         self.assertFalse((self.tmp / "o.html").exists())
-        self.decide("add", "--question", "Bars?", "--card-file", CARDS / "bars.md", ledger=own)
+        self.decide("add", "--question", "Bars?", *ASK, ledger=own)
         self.assertEqual(run(SCRIPT, "check", EXAMPLE_PATH, "--ledger", own, cwd=self.tmp).returncode, 0)
-        self.decide("add", "--question", "Bars?", "--card-file", CARDS / "bars.md")
+        self.decide("add", "--question", "Bars?", *ASK)
         self.assertEqual(self.check().returncode, 0)  # a project in no repository keeps its ledger anywhere
 
     def test_record_py_reads_through_its_own_copy(self):
@@ -399,22 +427,41 @@ class NoSecondCopy(Scratch):
         self.assertIn("summary line", about("Waiting on the owner"))
         self.assertRegex(about("The owner approved building ticket 96"), r"decisions\.py answer <id> --at 2026-11-04.*shown --where \"[^\"]+\" --at 2026-11-04")
 
+    def test_printed_moves_pass_fields_and_send_sources_to_the_notes_file(self):
+        lines = self.check(BEFORE).stdout.splitlines()
+        self.assertFalse([l for l in lines if "--card" in l], lines)
+        ask = next(l for l in lines if "Which ID does a document" in l)
+        flags = re.findall(r"(--[a-z-]+) \"<([^<>]+)>\"", ask)
+        self.assertEqual([flag for flag, _ in flags],
+                         ["--recommendation", "--why", "--now", "--option", "--option", "--tradeoff", "--block"])
+        said = dict(flags)
+        for flag, field in [("--recommendation", "Recommendation"), ("--why", "Context"), ("--now", "Context"),
+                            ("--option", "Option"), ("--tradeoff", "Why"), ("--block", "Holding up")]:
+            with self.subTest(flag=flag):
+                self.assertIn(field, said[flag])
+        self.assertRegex(ask, r"then decisions\.py notes <the id it printed>; put its Sources checked in the notes file")
+        choice = next(l for l in lines if "One active Book per Spine" in l)
+        self.assertRegex(choice, r"add --kind decided --question \"One active Book per Spine\" --why \"<[^<>]+>\" --at 2026-11-05")
+        self.assertNotIn("decisions.py notes", choice)  # the item names no sources
+        self.assertIn("decisions.py notes", next(l for l in lines if "One source row to many entries" in l))
+        self.assertIn("--question \"<Sign out, as a question", next(l for l in lines if "Sign out" in l))
+
     def test_printed_moves_keep_each_items_date_and_order(self):
         """Run every command check prints for the old record, as printed, filling in only the <...> blanks."""
         fills = {"the id it printed": None, "when": "2026-11-01T12:00:00+00:00"}
         for line in self.check(BEFORE).stdout.splitlines():
-            found = re.search(r", run (decisions\.py .*); then delete it", line)
+            found = re.search(r", run (decisions\.py .*?); (?:put its Sources|then delete it)", line)
             if not found:
                 continue
             for step in found.group(1).split(", then "):
                 def blank(m):
                     text = m.group(1)
-                    if text.startswith("this item as a card"):
-                        return str(CARDS / "bars.md")
                     if text == "the id it printed":
                         return fills[text]
+                    if "as a question ending with a question mark" in text:
+                        return text.split(",")[0] + "?"
                     return fills["when"] if text.startswith("when") else "filled in"
-                args = shlex.split(re.sub(r"<([^<>]+)>", lambda m: shlex.quote(blank(m)), step))[1:]
+                args = shlex.split(re.sub(r"\"?<([^<>]+)>\"?", lambda m: shlex.quote(blank(m)), step))[1:]
                 printed = self.decide(*args)
                 if args[0] == "add":
                     fills["the id it printed"] = printed
@@ -422,17 +469,20 @@ class NoSecondCopy(Scratch):
         dated = {e["question"]: (e["added"][:10], (e["ruling"] or e["withdrawn"] or {}).get("at", "")[:10])
                  for e in entries}
         seen = {e["question"]: e["shown"]["at"][:10] for e in entries if e["shown"]}
-        self.assertEqual(seen, {"Do saved layouts survive a local reset?": "2026-11-05", "Sign out": "2026-11-05",
-                                "Dragging the page": "2026-11-05"})
+        self.assertEqual(seen, {"Do saved layouts survive a local reset?": "2026-11-05", "Sign out?": "2026-11-05",
+                                "Dragging the page?": "2026-11-05"})
         self.assertEqual(dated["One source row to many entries"][0], "2026-11-05")
         self.assertEqual(dated["One active Book per Spine"][0], "2026-11-05")
         self.assertEqual(dated["Do saved layouts survive a local reset?"], ("2026-11-05", "2026-11-05"))
-        self.assertEqual(dated["Sign out"], ("2026-11-05", "2026-11-05"))
-        self.assertEqual(dated["Follow-up post to the architect"], ("2026-11-01", "2026-11-01"))
+        self.assertEqual(dated["Sign out?"], ("2026-11-05", "2026-11-05"))
+        self.assertEqual(dated["Follow-up post to the architect?"], ("2026-11-01", "2026-11-01"))
+        for ident in ("D1", "D2", "D6"):  # the three items that name their sources
+            self.assertTrue((self.tmp / "decisions" / f"{ident}.md").is_file(), ident)
+        self.assertEqual(len(list((self.tmp / "decisions").iterdir())), 3)
         page = self.page()
-        self.assertRegex(panel(page, "research"), r"One source row to many entries</h3><p class=\"meta\">Decided 2026-11-05 without the owner")
-        self.assertIn("Withdrawn 2026-11-01", panel(page, "stopped"))
-        self.assertIn("Answered by the owner 2026-11-05", panel(page, "ruled"))
+        self.assertRegex(panel(page, "research"), r"One source row to many entries\..*?Decided 2026-11-05")
+        self.assertRegex(panel(page, "stopped"), r"2026-11-01</td>.*?Withdrawn: filled in")
+        self.assertRegex(panel(page, "ruled"), r"2026-11-05</td>.*?Answered: ")
 
     def test_decision_items_anywhere_in_the_record_fail(self):
         for heading in ("### Decisions", "### Needs the owner", "### Answered by research (open to the owner's veto)",
@@ -499,94 +549,118 @@ class NoSecondCopy(Scratch):
         self.assertIn("rulings are in the ledger", done.stdout)
 
 
-class OpenAskCards(Scratch):
-    """An open ask's card is the filled decision-item template, and its Holding up agrees with blocks."""
+class OpenAskFields(Scratch):
+    """The page draws an open ask from the ledger's fields, as decisions.py card prints it, and names the notes
+    file without printing it. check names an open ask recorded before cards had fields."""
 
-    def add_card(self, card, *blocks):
-        path = self.tmp / "card.md"
-        path.write_text(card, encoding="utf-8")
-        args = [a for b in blocks for a in ("--block", b)]
-        return self.decide("add", "--question", "Ship on Friday?", "--card-file", path, *args)
+    def in_a_repository(self):
+        repo = self.tmp / "repo"
+        (repo / ".git").mkdir(parents=True)
+        self.ledger = repo / ".nthplusio-skills" / "decisions.json"
 
-    def card(self):
-        return (CARDS / "id-link.md").read_text(encoding="utf-8")
+    def labels(self, ident):
+        """The labels of an ask's card, in order, as the page draws them and as decisions.py card prints them."""
+        drawn = [html.unescape(label) for label in re.findall(r"<dt>(.*?)</dt>", card_on_page(self.page(), ident))]
+        printed = re.findall(r"\*\*([^*:]+):\*\*", self.decide("card", ident))
+        return drawn, printed
 
-    def test_complete_card_passes(self):
-        self.add_card(self.card(), "lane 2 write-back")
-        self.assertEqual(self.check().returncode, 0, self.check().stdout)
+    def test_open_ask_is_drawn_from_its_fields_with_lettered_options(self):
+        self.in_a_repository()
+        self.decide("add", *ID_LINK, "--example", "Document 14 keeps its Object link under (a) and loses it under (b).",
+                    "--block", "lane 2 write-back")
+        drawn, printed = self.labels("D1")
+        self.assertEqual(drawn, ["Recommendation", "Why it's asked", "Now", "Example", "Options", "Tradeoff",
+                                 "Holding up"])
+        self.assertEqual(drawn, printed)
+        card = seen(card_on_page(self.page(), "D1"))
+        for text in ["Recommendation Keep the document linked to the shared Object",
+                     "Why it's asked Lane 2 found the local column points at the Object",
+                     "Now 2 of 32 documents are linked", "Example Document 14 keeps its Object link",
+                     "Options (a) Keep the column pointing at the Object, and add a separate reference to the "
+                     "source record. (b) Change the column to hold the source-record ID",
+                     "Tradeoff One more column to fill on write.", "Holding up lane 2 write-back"]:
+            with self.subTest(text=text):
+                self.assertIn(text, card)
 
-    def test_card_without_holding_up_is_named(self):
-        self.add_card(re.sub(r"- \*\*Holding up:\*\*.*\n", "", self.card()), "lane 2 write-back")
+    def test_notes_file_is_named_and_never_printed(self):
+        self.in_a_repository()
+        self.decide("add", *ID_LINK, "--block", "lane 2 write-back")
+        self.assertNotIn("decisions/D1.md", self.page())
+        notes = Path(self.decide("notes", "D1"))
+        notes.write_text(notes.read_text(encoding="utf-8") + "\nThe schema is at baseline/schema.sql:5010.\n",
+                         encoding="utf-8")
+        page = self.page()
+        self.assertIn("Detail .nthplusio-skills/decisions/D1.md", seen(card_on_page(page, "D1")))
+        self.assertIn("`.nthplusio-skills/decisions/D1.md`", self.decide("card", "D1"))
+        for text in ("baseline/schema.sql:5010", "Ruled out", "What each answer sets in motion"):
+            with self.subTest(text=text):
+                self.assertNotIn(text, page)
+
+    def test_an_action_only_the_owner_can_take_is_drawn_as_numbered_steps(self):
+        self.decide("add", "--question", "Will you rotate the deploy key?",
+                    "--recommendation", "Rotate it today; it takes five minutes.",
+                    "--why", "The key expires on Friday and only the owner can create one.",
+                    "--now", "Deploys work until Friday.", "--step", "Open the host's settings and create a key.",
+                    "--step", "Paste it into the DEPLOY_KEY secret.", "--if-wait", "Deploys stop on Friday.")
+        drawn, printed = self.labels("D1")
+        self.assertEqual(drawn, ["Recommendation", "Why it's asked", "Now", "What you do", "If you wait", "Holding up"])
+        self.assertEqual(drawn, printed)
+        card = card_on_page(self.page(), "D1")
+        self.assertRegex(card, r"<ol><li>Open the host&#x27;s settings and create a key\.</li><li>Paste it")
+        self.assertIn("If you wait Deploys stop on Friday. Holding up nothing yet", seen(card))
+
+    def test_a_ruling_is_one_line(self):
+        self.decide("add", *ID_LINK)
+        self.decide("shown", "D1", "--where", "thread 3")
+        words = "Keep the Object link.\n\nAlso:\n- " + "\n- ".join(f"reader {n} moves to the new column" for n in range(1, 12))
+        self.decide("answer", "D1", "--ruling", words, "--at", "2026-11-05T10:00:00-06:00")
+        ruled = panel(self.page(), "ruled")
+        rows = re.findall(r"<tr id=.*?</tr>", ruled, re.S)
+        self.assertEqual(len(rows), 1, rows)
+        self.assertNotIn("\n", rows[0])
+        row = seen(rows[0])
+        self.assertRegex(row, r"^2026-11-05 D1 Which ID does a document's object link hold\? Answered: \u201cKeep the "
+                              r"Object link\. Also: - reader 1 moves to the new column .*\u2026\u201d$")
+        self.assertLessEqual(len(row.split("\u201c")[1]), 161)
+        self.assertNotIn("reader 11", self.page())
+
+    V1 = {"schemaVersion": 1, "published": None, "nextId": 4, "entries": [
+        {"id": "D1", "kind": "ask", "question": "Ship on Friday?", "recommendation": "Ship Friday and backfill next week.",
+         "options": ["(a) Backfill first.", "(b) Ship now and backfill next week."],
+         "card": "**D1. Ship on Friday?**\n\n- **Evidence:** the dry run took 5 h 48 m.\n", "blocks": ["cut-release-branch"],
+         "status": "open", "ruling": None, "withdrawn": None, "shown": None, "added": "2026-12-01T09:00:00+00:00"},
+        {"id": "D2", "kind": "ask", "question": "Keep the old importer?", "recommendation": "No.", "options": [],
+         "card": "**D2. Keep the old importer?**\n\n- **Evidence:** nothing calls it.\n", "blocks": [],
+         "status": "answered", "ruling": {"text": "No, remove it.", "at": "2026-12-02T09:00:00+00:00", "where": None},
+         "withdrawn": None, "shown": {"at": "2026-12-01T10:00:00+00:00", "where": "thread 3"},
+         "added": "2026-12-01T09:00:00+00:00"},
+        {"id": "D3", "kind": "decided", "question": "One active Book per Spine", "recommendation": "", "options": [],
+         "card": "**One active Book per Spine (decided by me):** " + "a Spine shows one Book at a time for now. " * 6,
+         "blocks": [], "status": "standing", "ruling": None, "withdrawn": None, "shown": None,
+         "added": "2026-12-01T09:00:00+00:00"}]}
+
+    def test_check_names_an_open_ask_recorded_before_cards_had_fields(self):
+        self.ledger.write_text(json.dumps(self.V1), encoding="utf-8")
         done = self.check()
-        self.assertEqual(done.returncode, 1)
-        self.assertRegex(done.stdout, r"D1 .*lacks Holding up")
-
-    def test_empty_field_is_not_decision_ready(self):
-        self.add_card(re.sub(r"(- \*\*Why:\*\*).*\n", r"\1\n", self.card()), "lane 2 write-back")
-        self.assertRegex(self.check().stdout, r"D1 .*lacks Why")
-
-    def test_nested_label_does_not_count_as_a_field(self):
-        self.add_card(self.card().replace("- **Why:**", "  - **Why:**"), "lane 2 write-back")
-        self.assertRegex(self.check().stdout, r"D1 .*lacks Why")
-
-    def test_unfilled_template_is_named(self):
-        self.add_card((SKILL / "assets" / "decision-item.template.md").read_text(encoding="utf-8"), "lane 2")
-        self.assertRegex(self.check().stdout, r"D1 .*still holds the template's <")
-
-    def test_holding_up_must_name_exactly_the_blocks(self):
-        """The verifier's three cases, then a matching card, then "nothing yet" against a block."""
-        self.add_card(self.card(), "lane 2 write-back")
-        self.assertEqual(self.check().returncode, 0, self.check().stdout)
-        cases = [
-            (re.sub(r"- \*\*Holding up:\*\*.*", "- **Holding up:** ticket 99.", self.card()), ["lane 2 write-back"],
-             r"names nothing in backticks"),
-            (self.card(), ["lane 2 write-back", "lane 4 export"], r'ledger also blocks "lane 4 export"'),
-            (self.card(), ["layout/write-back"], r'ledger also blocks "layout/write-back".*card also names "lane 2 '
-                                                 r'write-back".*edit D1 --block "lane 2 write-back"'),
-            (self.card().replace("`lane 2 write-back`", "`lane 2 write-back`, `lane 4 export`"),
-             ["lane 2 write-back"], r'card also names "lane 4 export"'),
-            ((CARDS / "bars.md").read_text(encoding="utf-8"), ["lane 3"], r'ledger also blocks "lane 3"'),
-        ]
-        for card, blocks, expected in cases:
-            with self.subTest(blocks=blocks, expected=expected):
-                path = self.tmp / "card.md"
-                path.write_text(card, encoding="utf-8")
-                self.decide("edit", "D1", "--card-file", path, *[a for b in blocks for a in ("--block", b)])
-                done = self.check()
-                self.assertEqual(done.returncode, 1, done.stdout)
-                self.assertRegex(done.stdout, r"FAIL D1: .*" + expected)
-        path.write_text(self.card(), encoding="utf-8")
-        self.decide("edit", "D1", "--card-file", path, "--block", "lane 2 write-back")
-        self.assertEqual(self.check().returncode, 0, self.check().stdout)
-
-    def test_answered_and_standing_entries_need_no_full_card(self):
-        self.standard_ledger()  # one-line cards on the standing, vetoed and withdrawn entries
-        self.assertEqual(self.check().returncode, 0, self.check().stdout)
-        self.decide("edit", "D2", "--card", "**Which ID?**")
-        done = self.check()
-        self.assertEqual(done.returncode, 1)
-        self.assertEqual([l.split()[1] for l in done.stdout.splitlines() if l.startswith("FAIL")], ["D2"])
-
-    def test_decision_needed_card_layout_reads_the_same(self):
-        card = """**D1. Ship on Friday?**
-**Recommendation:** (b) ship Friday and backfill next week.
-
-- **Why it's asked:** Finance asked for a tax region on every order.
-- **Now:** only new orders fill it.
-- **Options:**
-  - (a) Backfill first.
-  - (b) Ship now and backfill next week.
-- **Tradeoff:** one week of incomplete reports.
-- **Holding up:** `cut-release-branch`, cutting the release branch.
-
-- **Evidence:**
-  - The dry run took 5 h 48 m.
-"""
-        self.add_card(card, "cut-release-branch")
+        self.assertEqual(done.returncode, 1, done.stdout)
+        failed = [l for l in done.stdout.splitlines() if l.startswith("FAIL")]
+        self.assertEqual(len(failed), 1, failed)  # the answered ask and the standing choice are not named
+        self.assertRegex(failed[0], r'^FAIL D1 "Ship on Friday\?": .*recorded before cards had fields.*'
+                                    r"decisions\.py edit D1 --recommendation, --why, --now")
+        card = seen(card_on_page(self.page(), "D1"))
+        for text in ["D1. Ship on Friday?", "Recommendation Ship Friday and backfill next week.",
+                     "Options (a) Backfill first. (b) Ship now and backfill next week.",
+                     "Holding up cut-release-branch", "This card was recorded before cards had fields."]:
+            with self.subTest(text=text):
+                self.assertIn(text, card)
+        self.assertNotIn("dry run", self.page())
+        self.decide("edit", "D1", "--why", "Finance asked for a tax region on every order.",
+                    "--now", "Only new orders fill it.", "--tradeoff", "One week of incomplete reports.")
         self.assertEqual(self.check().returncode, 0, self.check().stdout)
         page = self.page()
-        self.assertIn("ship Friday and backfill next week", panel(page, "overview"))
-        self.assertIn("The dry run took 5 h 48 m.", panel(page, "needs"))
+        self.assertNotIn("recorded before cards had fields", page)
+        self.assertIn(f"Detail {self.tmp / 'decisions' / 'D1.md'}", seen(card_on_page(page, "D1")))
+        self.assertNotIn("dry run", page)  # the earlier card is in the notes file, which the page only names
 
 
 class OwnerLosesNothing(Scratch):
@@ -613,53 +687,51 @@ class OwnerLosesNothing(Scratch):
         self.assertNotIn("Do saved layouts", queue)
         self.assertNotIn("One active Book", queue)
 
-    def test_detail_keeps_the_whole_card(self):
-        needs = panel(self.html, "needs")
-        for detail in ["baseline/schema.sql:5010", "services/dimensions/write/node.py:2166-2177",
-                       "one more column to fill on write.", "The rest of that piece is being built.",
-                       'href="https://example.org/threads/T-research-k10"', "2 of 32 documents linked",
-                       "A: keep the column pointing at the Object", "lane 2 write-back"]:
+    def test_detail_shows_every_field_of_the_ask(self):
+        needs = seen(panel(self.html, "needs"))
+        for detail in [value for flag, value in zip(ID_LINK[::2], ID_LINK[1::2]) if flag != "--option"] + [
+                "(a) Keep the column pointing at the Object", "(b) Change the column to hold the source-record ID",
+                "Holding up lane 2 write-back", "Holding up nothing yet"]:
             with self.subTest(detail=detail):
                 self.assertIn(detail, needs)
 
-    def test_choices_open_to_veto(self):
+    def test_choices_open_to_veto_are_one_line_each(self):
         veto = panel(self.html, "research")
-        self.assertIn("One active Book per Spine", veto)
-        self.assertIn("Reversible: the definition format allows more later.", veto)
+        self.assertEqual(len(re.findall(r"<li\b", veto)), 1, veto)
+        self.assertIn("D3. One active Book per Spine. Decided by the editor: a Spine shows one Book at a time for now. "
+                      "Reversible: the definition format allows more later.", seen(veto))
         self.assertNotIn("One source row", veto)
 
     def test_rulings_keep_the_owners_words_and_their_history(self):
         ruled = panel(self.html, "ruled")
-        answered = re.search(r'<article class="entry" id="decision-D4">.*?</article>', ruled, re.S).group()
-        vetoed = re.search(r'<article class="entry" id="decision-D5">.*?</article>', ruled, re.S).group()
-        self.assertIn("Approved as recommended. Layouts that matter go into the baseline.", answered)
-        self.assertIn("No: a source row maps to exactly one entry.", vetoed)
-        self.assertIn('href="https://example.org/threads/T-orchestrator"', ruled)
-        self.assertIn("one-time export first", ruled)
+        rows = [seen(row) for row in re.findall(r"<tr id=.*?</tr>", ruled, re.S)]
+        self.assertEqual(rows, [
+            "2026-11-06 D5 One source row to many entries Vetoed: \u201cNo: a source row maps to exactly one entry.\u201d",
+            "2026-11-05 D4 Do saved layouts survive a local reset? Answered: \u201cApproved as recommended. Layouts "
+            "that matter go into the baseline.\u201d"])
         history = panel(self.html, "history")
         self.assertRegex(history, r"2026-11-05</td><td>Ruling</td>.*?Approved as recommended")
         self.assertRegex(history, r"2026-11-06</td><td>Ruling</td>.*?exactly one entry")
+        self.assertIn('href="https://example.org/threads/T-orchestrator"', history)
         self.assertIn("Lane 3: ticket 60 live walk", history)
         self.assertNotIn("Approved as recommended", panel(self.html, "done"))
 
     def test_stopped_work_is_the_withdrawn_asks(self):
-        stopped = panel(self.html, "stopped")
-        self.assertIn("Should the editor post a follow-up to the architect?", stopped)
-        self.assertIn("No further posts.", stopped)
+        rows = [seen(row) for row in re.findall(r"<tr id=.*?</tr>", panel(self.html, "stopped"), re.S)]
+        self.assertEqual(rows, ["2026-11-02 D6 Should the editor post a follow-up to the architect? Withdrawn: "
+                                "Already answered by the owner's drum ruling. No further posts."])
 
     def test_page_shows_the_summary_line_as_decisions_py_prints_it(self):
         line = self.decide("summary")
         self.assertIn(html.escape(line), panel(self.html, "overview"))
 
     def test_bare_option_letter_is_spelled_out(self):
-        self.decide("edit", "D2", "--card", (CARDS / "id-link.md").read_text(encoding="utf-8").replace(
-            "A: keep the document linked to the shared Object and store the original source record in a separate column.",
-            "A."))
-        self.assertIn("Recommended: A: keep the column pointing at the Object", panel(self.page(), "overview"))
+        self.decide("edit", "D2", "--recommendation", "(a)")
+        self.assertIn("Recommended: (a) Keep the column pointing at the Object", panel(self.page(), "overview"))
 
     def test_text_is_escaped_and_only_web_links_render(self):
         self.decide("edit", "D1", "--question", "<script>alert(1)</script> [x](javascript:alert(1))?",
-                    "--card", "- **Recommendation:** [x](javascript:alert(1)) <b>no</b>")
+                    "--recommendation", "[x](javascript:alert(1)) <b>no</b>")
         page = self.page()
         self.assertNotIn("<script>alert", page)
         self.assertNotIn('href="javascript', page)
@@ -704,6 +776,10 @@ class OwnerLosesNothing(Scratch):
         self.assertEqual(data["decisions"]["summary"], self.decide("summary"))
         self.assertEqual([a["blocks"] for a in data["decisions"]["open"]], [[], ["lane 2 write-back"]])
         self.assertEqual(len(data["decisions"]["entries"]), 6)
+        self.assertEqual(data["decisions"]["notes"], {})
+        notes = self.decide("notes", "D2")
+        data = json.loads(run(SCRIPT, "parse", EXAMPLE_PATH, "--ledger", self.ledger, cwd=self.tmp).stdout)
+        self.assertEqual(data["decisions"]["notes"], {"D2": notes})
 
 
 class SkillText(unittest.TestCase):
@@ -770,7 +846,7 @@ class SkillText(unittest.TestCase):
             run(script, *sub, "--help", cwd=SKILL).stdout for sub in subs)
             for script, subs in [(SCRIPT, [["check"], ["overview"], ["parse"]]),
                                  (DECISIONS, [["add"], ["answer"], ["veto"], ["withdraw"], ["edit"], ["shown"],
-                                              ["summary"], ["list"], ["publish"]])]}
+                                              ["summary"], ["list"], ["publish"], ["card"], ["notes"]])]}
         text = "\n".join(p.read_text(encoding="utf-8") for p in [SKILL / "SKILL.md", *sorted((SKILL / "references").glob("*.md"))])
         for script, flag in set(re.findall(r"(record\.py|decisions\.py) [^`\n]*?(--[a-z-]+)", text)):
             with self.subTest(script=script, flag=flag):
@@ -831,7 +907,7 @@ class OverviewBrowser(Scratch):
             self.assertIn(f'tab "{name}" [selected', snapshot["snapshot"])
         activate("tab", "Overview")
         activate("button", "D2. Which ID does a document's object link hold?")
-        self.assertIn("one more column to fill on write", self.browser("snapshot")["snapshot"])
+        self.assertIn("One more column to fill on write", self.browser("snapshot")["snapshot"])
         self.assertEqual(self.evaluate("window.frameLoads"), 0, "A tracker control navigated the frame away")
 
     def test_tiles_decisions_lanes_and_keyboard(self):
@@ -848,8 +924,7 @@ class OverviewBrowser(Scratch):
         self.browser("click", ".queue li:first-child button")
         self.selected("needs")
         self.assertTrue(self.evaluate("document.querySelector('.decision').open"))
-        self.browser("click", ".decision[open] .evidence summary")
-        self.assertIn("2 of 32 documents linked", self.evaluate("document.querySelector('.evidence').innerText"))
+        self.assertIn("2 of 32 documents are linked", self.evaluate("document.querySelector('.decision[open] dl').innerText"))
         self.assertEqual(self.evaluate("location.hash"), "")
         self.browser("focus", "#tab-lanes")
         self.browser("press", "ArrowRight")

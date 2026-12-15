@@ -95,15 +95,21 @@ state:
 
 | Where it sat | In the ledger | Command |
 | --- | --- | --- |
-| Needs the owner, open | an ask, status `open` | `add --card-file <card> [--block NAME]...` |
+| Needs the owner, open | an ask, status `open` | `add` with the field flags and `[--block NAME]...` |
 | Holding up | the ask's `blocks`, one name each | `add --block NAME`, or `edit ID --block NAME` / `--no-blocks` |
-| Decided by the editor (`decided by me`) | a decided entry, status `standing`, open to veto | `add --kind decided --card-file <card> --at <its date>` |
-| Answered by research, open to veto | a decided entry, status `standing` | `add --kind decided --card-file <card> --at <its date>` |
+| Decided by the editor (`decided by me`) | a decided entry, status `standing`, open to veto | `add --kind decided --question <the choice> --why <who chose and why> --at <its date>` |
+| Answered by research, open to veto | a decided entry, status `standing` | `add --kind decided --question <the answer> --why <what settled it> --at <its date>`, then `notes ID` for its sources |
 | Owner ruled (an item checked off with its ruling) | an ask, status `answered`, the owner's words in `ruling` | `shown ID --where <where they saw it> --at <when>`, then `answer ID --ruling-file <words> --at <time> --where <message>` |
 | Decisions already approved | an ask, status `answered` | `add --at <its date>`, `shown ID --where <the record> --at <its date>`, then `answer ID` with the approval's words and date |
 | Vetoed (an answer the owner overturned) | a decided entry, status `vetoed` | `veto ID --ruling-file <words>`; `add` a new ask when the question is still open |
 | Stopped | an ask, status `withdrawn`, with the reason | `withdraw ID --reason <why, and what replaced it> --at <its date>` |
 | Ruling row in Done | the `ruling` of the entry it settled | `answer` or `veto` on that entry |
+
+An older item's fields map to the flags of `add`: Context to `--why` and
+`--now`, each of its Options to one `--option`, Recommendation to
+`--recommendation`, Why to `--tradeoff`, and Holding up to `--block`. Its
+Sources checked go in the entry's notes file: run `notes ID` and write them in
+the file it prints.
 
 A `--block` name is a plain name, such as `lane 2 write-back`, except for a task
 of an orchestrated run: name it `<rootSlug>/<task>`, the form the run's recorder
@@ -116,42 +122,48 @@ shows as ruled was seen in that record: `shown ID --where <the record>`. Pass
 record gives each moved item, so the overview dates
 it then and not on the day of the move; `record.py check` prints both.
 
-The ledger keeps what the overview needs: the question, the full card, the
-options and recommendation, what it blocks, its status, the owner's words with
-when and where, and when the card was shown. It has no field for which of
-"research" or "decided by me" settled a standing choice, so the card's first
-line says it, as in `**One active Book per Spine (decided by me):**`.
+The ledger keeps what the overview needs: the fields of each card, what it
+blocks, its status, the owner's words with when and where, and when the card
+was shown. It has no field for which of "research" or "decided by me" settled
+a standing choice, so its `--why` opens with it, as in
+`--why "Decided by me: a Spine shows one Book at a time for now."`.
 
 #### The card
 
-An ask's card is the filled
-[`../assets/decision-item.template.md`](../assets/decision-item.template.md),
-stored with `add --card-file`. `add` prints the id, such as `D4`; put it in the
-card's title and store the card again with `edit D4 --card-file`. A standing
-choice's card is one line: what was chosen, by whom, why, and why it is
-reversible or what research settled it. `record.py check` reads each open
-ask's card for these fields:
+`decisions.py` builds an ask's card from the fields passed to `add`, and
+`decisions.py card ID` prints it. Show the owner that text; never write a card
+yourself. `add` and `edit` refuse an ask that lacks a required field, and any
+field over its word cap; `add --help` gives each cap.
 
-| Field | Holds | Required |
-| --- | --- | --- |
-| Title | `Dn.` and the question in plain words, ending with `?` | yes |
-| Context | What happens today, what would change, and why a decision is needed, then supporting detail as nested bullets | yes |
-| Sources checked | Each source with a citation: `file:line`, meeting and timestamp or cue, or the query and its counts. Name the sources that had nothing. Link the research thread | yes |
-| Options | The real alternatives, lettered. Leave it out when there is only one sensible answer | when there are alternatives |
-| Recommendation | The answer and its effect, spelled out rather than only an option letter. "None yet" with the reason when research could not form one | yes |
-| Why | The reason the sources give, then `**Tradeoff:**` and what it accepts | yes |
-| Holding up | Each thing that waits on the ruling as its `--block` name in backticks, such as `` `lane 2 write-back` ``, with plain words after it, or "nothing yet". `check` fails unless the backticked names are exactly the ask's `blocks` | yes |
+| Card label | Flag | Holds | Required |
+| --- | --- | --- | --- |
+| Title | `--question` | The question in plain words, ending with `?`. The card puts the id before it | yes |
+| Recommendation | `--recommendation` | The answer and its effect, spelled out rather than only an option letter. When research could not form one, why not | yes |
+| Why it's asked | `--why` | What made this a question and who raised it | yes |
+| Now | `--now` | Where things stand today | yes |
+| Example | `--example` | One real input traced through each option by its letter | no |
+| Options | `--option`, one each | The real alternatives, each with its consequence, written without letters. The card letters them (a), (b) | two or more, unless the ask has steps |
+| What you do, If you wait | `--step`, one each, and `--if-wait` | For an action only the owner can take: the exact steps in order, and what happens if they wait | in place of options |
+| Tradeoff | `--tradeoff` | What the recommendation gives up and why that is acceptable | no |
+| Holding up | `--block`, one each | Each thing that waits on the ruling. The card prints "nothing yet" without one | no |
 
-A card written in `decision-needed`'s layout reads the same: **Why it's asked**,
-**Now** and **Example** count as Context, **Tradeoff** as Why, and **Evidence**
-as Sources checked.
+A standing choice takes two fields: `--question`, the choice as one sentence,
+and `--why`, who chose and why, and why it is reversible or what research
+settled it.
 
-Context is expandable: the first sentence is all a busy owner needs. Detail
-goes in nested bullets under it, which the overview shows in full. When
-feedback arrives, keep its identity, original words and receipt with the
+The fields hold only what the owner needs in order to choose. Everything else
+goes in the entry's notes file, `.nthplusio-skills/decisions/<id>.md` beside
+the default ledger, which `decisions.py notes ID` creates and prints: the
+sources checked, each with a citation (`file:line`, meeting and timestamp or
+cue, or the query and its counts), the sources that had nothing, the research
+thread's link, what was ruled out, and what you need to act on each answer.
+The card and the overview name that file in one line and never print it.
+
+When feedback arrives, keep its identity, original words and receipt with the
 ruling: `--where` names the source message, and `--ruling-file` keeps the
 words unedited. A question the owner asks back leaves the ask open; when the
-card changes to answer it, store it with `edit`, which marks it to be shown again.
+card changes to answer it, set the changed fields with `edit`, which marks it
+to be shown again.
 
 ### Lane work
 

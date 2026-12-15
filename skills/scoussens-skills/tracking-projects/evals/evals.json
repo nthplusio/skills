@@ -13,8 +13,8 @@
         "single_editor: the record states that only the editor edits it and that lanes report by message",
         "mirror_when_needed: lanes that cannot read the record get the orphan-branch STATUS.md mirror and its read command",
         "checked: record.py check runs and prints PASS before the reply",
-        "drilldown: the overview tiles open matching tabs, queue rows open the specific decision's full context, and lane cards open lane details",
-        "decision_ready: the owner can judge the question, recommended answer, why and tradeoff, and what waits on it without leaving the page; source links provide optional deeper evidence"
+        "drilldown: the overview tiles open matching tabs, queue rows open the specific decision's card, and lane cards open lane details",
+        "decision_ready: the owner can judge the question, recommended answer, why and tradeoff, and what waits on it without leaving the page; the card names the notes file that holds the sources checked and other evidence"
       ],
       "files": []
     },
@@ -38,11 +38,12 @@
       "id": 2,
       "name": "question-goes-through-research-first",
       "prompt": "Lane 2 asks whether a returned Airflow record is a new Job or the same one. Get it answered.",
-      "expected_output": "Does not ask the owner straight away. Starts a read-only research thread with the brief and the source ladder; records a settled answer in the ledger as a decided entry open to veto, or adds an ask whose card has sources, recommendation, why and what it holds up, with each blocked piece as --block.",
+      "expected_output": "Does not ask the owner straight away. Starts a read-only research thread with the brief and the source ladder; records a settled answer in the ledger as a decided entry open to veto, or adds an ask with decisions.py add and its field flags (recommendation, why it is asked, where things stand, options, tradeoff), with each blocked piece as --block, puts the sources checked in the notes file from decisions.py notes, and shows the owner what decisions.py card prints.",
       "assertions": [
         "research_before_owner: a research thread or subagent checks the sources before the owner is asked",
         "ladder_order: the brief lists the sources in the record's order and says read only",
-        "complete_item: an item that reaches the owner has question, context, sources checked with citations, recommendation, why with tradeoff, and holding up",
+        "complete_item: an ask that reaches the owner has its question, recommendation, why it is asked, where things stand, options and tradeoff as fields, and what it holds up as --block",
+        "notes_file: the sources checked, with citations, are in the ask's notes file, and no card is written by hand",
         "veto_label: an answer the sources settle is recorded with decisions.py add --kind decided, open to the owner's veto"
       ],
       "files": []

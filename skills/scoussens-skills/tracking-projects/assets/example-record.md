@@ -34,7 +34,7 @@ The owner's rule, 2026-11-04: answers come from these sources, in this order:
 3. The existing web and API apps
 4. When necessary: the development database, read only
 
-Each open question first goes to a research thread with its sources, which returns a recommendation. Only a question the sources cannot settle goes to the owner, as an ask in the decisions ledger with the sources checked and what it is holding up. The orchestrator decides reversible, in-scope questions itself and records them in the ledger as choices open to the owner's veto.
+Each open question first goes to a research thread with its sources, which returns a recommendation. Only a question the sources cannot settle goes to the owner, as an ask in the decisions ledger with what it is holding up and the sources checked in its notes file. The orchestrator decides reversible, in-scope questions itself and records them in the ledger as choices open to the owner's veto.
 
 ## Remaining work
 

@@ -34,7 +34,7 @@ Last updated: <YYYY-MM-DD>
 3. <Third source, for example the existing applications>
 4. When necessary: <last source, for example the database, read only>
 
-Each open question first goes to a research thread with its sources, which returns a recommendation. Only a question the sources cannot settle goes to <Owner>, as an ask in the decisions ledger with the sources checked and what it is holding up. <Editor> decides reversible, in-scope questions itself and records them in the ledger as choices open to <Owner>'s veto.
+Each open question first goes to a research thread with its sources, which returns a recommendation. Only a question the sources cannot settle goes to <Owner>, as an ask in the decisions ledger with what it is holding up and the sources checked in its notes file. <Editor> decides reversible, in-scope questions itself and records them in the ledger as choices open to <Owner>'s veto.
 
 ## Remaining work
 

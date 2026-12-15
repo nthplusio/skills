@@ -3,8 +3,8 @@ name: tracking-projects
 description: >-
   Keeps a project's running record of work done and remaining, with lanes, a
   Done table with checks and CI, and an overview visual that shows the owner
-  decision queue from the repository's decisions ledger. Each decision gives the owner the question, context,
-  sources, recommendation, why, and what it holds up. Use when asked to start
+  decision queue from the repository's decisions ledger. Each decision gives the owner the question,
+  recommendation, why it is asked, options, and what it holds up. Use when asked to start
   or update a project tracking document, a status record that worker threads
   report to, or an owner decision queue, or when an orchestrating skill or
   agent needs one. Not for one-off status replies, standups, or ticket edits.
@@ -47,7 +47,7 @@ its own work. This skill owns the record's format and how it is edited.
 A caller that needs the record as data runs
 `python3 -B <this skill>/scripts/record.py parse <record.md>`. This prints
 JSON with the lanes, Done rows and items, and under `decisions` the ledger's
-entries, counts, summary line and open asks with their `blocks`. Use it to decide what to work on next, or to feed another
+entries, counts, summary line, open asks with their `blocks`, and the path of each notes file that exists. Use it to decide what to work on next, or to feed another
 renderer such as the `dashboard` skill.
 
 ## Step 1: Find or start the record
@@ -105,8 +105,8 @@ The owner edits the record too. On every edit:
 4. If a mirror is needed, make the same change there: pull with `--ff-only`, then edit,
    commit and push.
 5. Run `record.py check` and fix what it names: decisions written in the
-   record ([what counts](references/document.md#decisions)), ids the ledger lacks, open asks whose card lacks a field or
-   whose Holding up disagrees with `blocks`, dropdown chips in tables, and Done
+   record ([what counts](references/document.md#decisions)), ids the ledger lacks, open asks recorded before cards
+   had fields, dropdown chips in tables, and Done
    rows without a date or a linked commit.
 
 ## Step 4: Update at every milestone
@@ -134,15 +134,15 @@ The page is self-contained HTML in light and dark. The Overview tab keeps the cu
 
 The ledger supplies everything about decisions, from the summary line to each ruling in the owner's words. Delivered and its CI totals include only history rows with Kind `Delivery`; History adds each ruling from the ledger to the record's Done rows.
 
-Decision details show the full recommendation, why and tradeoff, what is held up, context and alternatives, with expandable sources and further reading. The other tabs retain rulings, research answers, lane owners and branches, lane work, all delivery checks and CI links, and stopped-work reasons. Summaries may be shortened; details keep the full recorded content. The record is the source of truth for lanes, work and history, and the ledger for decisions.
+An open decision shows its card, drawn from the ledger's fields: the recommendation, why it is asked, where things stand, the options or the owner's steps, the tradeoff and what is held up. A choice open to veto is one line. A ruling or a stopped ask is one row, with the owner's words or the reason cut to one line. The page names a decision's notes file and never prints it. The other tabs retain lane owners and branches, lane work, and all delivery checks and CI links. The record is the source of truth for lanes, work and history, and the ledger for decisions.
 
 Publish it where the owner reads the record, and update the same page on later renders; never create a second one. Embed the HTML when the host supports it. Otherwise link the HTML or keep the Markdown record alone. Host-specific publishing belongs in the integration reference, not in the record format.
 
 When a decision is easier to judge as a picture, such as two layouts, a data
-flow, or before and after, draw that picture too and embed it in the item's
-Context using the host's supported visual format.
+flow, or before and after, draw that picture too, publish it in the host's
+supported visual format, and link it from the ask's `--now` or `--example`.
 
-**Done when** the overview reflects the record's current revision, every tile opens the matching details, and opening an owner decision provides enough context to rule without following an external link. Inspect the rendered page and exercise a tile, a specific decision, its sources and a lane card before publishing renderer changes. The bundled renderer is read-only and uses the record's feedback route. A connected host may offer feedback controls only after the feedback workflow's capability checks pass; receiving an approval is not the same as recording a ruling.
+**Done when** the overview reflects the record's current revision, every tile opens the matching details, and opening an owner decision provides enough context to rule without following an external link. Inspect the rendered page and exercise a tile, a specific decision and a lane card before publishing renderer changes. The bundled renderer is read-only and uses the record's feedback route. A connected host may offer feedback controls only after the feedback workflow's capability checks pass; receiving an approval is not the same as recording a ruling.
 
 ## Step 6: Bring decisions to the owner
 
@@ -160,17 +160,19 @@ Every question goes through the source ladder before the owner sees it. Follow
 Record every result in the ledger with
 `python3 -B <this skill>/scripts/decisions.py`, never in the record;
 [`references/document.md`](references/document.md#decisions) maps each case to
-its command. Each ask stores the filled
-[`assets/decision-item.template.md`](assets/decision-item.template.md) with
-`add --card-file`. It shows the question, the context with detail that expands, the sources checked
-with citations, the options when there are real alternatives, the
-recommendation, why (the reason and the tradeoff it accepts), and what it is
-holding up, or "nothing yet". Name each thing it holds up in backticks and
-pass the same name as `--block`:
+its command. Add an ask with `add` and its field flags: `--question`,
+`--recommendation`, `--why` (what made it a question and who raised it),
+`--now` (where things stand today), one `--option` for each real alternative,
+and `--tradeoff`. The fields hold only what the owner needs in order to
+choose, and the script refuses a field over its word cap. Sources checked,
+evidence and anything you need to act on the ruling go in the notes file that
+`decisions.py notes <id>` creates and prints. Pass each thing the ask holds up
+as `--block`:
 `<rootSlug>/<task>` for a task of an orchestrated run, so its recorder holds
 the task, and plain names for everything else.
 
-In each reply to the owner, run `decisions.py summary` and give its line
+Show the owner the text `decisions.py card <id>` prints, and never write a
+card yourself. In each reply to the owner, run `decisions.py summary` and give its line
 exactly as printed. Show a card again only when `decision-needed` says so.
 
 When the owner responds, use the feedback workflow to distinguish a question, an alternative ruling, approval and veto. Show the receipt or follow-up beside the decision, including who acts next. Keep feedback processing independent of the tool that delivered it.
@@ -178,7 +180,9 @@ When the owner responds, use the feedback workflow to distinguish a question, an
 ## Records written before the ledger
 
 `record.py check` names each decision an older record still holds and the
-`decisions.py` commands that move it. Run them, then delete the item.
+`decisions.py` commands that move it. Run them, then delete the item. It also
+names each open ask a ledger recorded before cards had fields; give each its
+fields with `decisions.py edit <id>` and show the owner the new card.
 
 ## Write for a busy owner
 
@@ -186,7 +190,7 @@ When the owner responds, use the feedback workflow to distinguish a question, an
   need from me?", and the recommendation comes before its reasons.
 - Use plain words. Define project terms the first time or replace them; cut
   internal codes when a name will do.
-- Make each decision self-contained: state what happens today, what would change, the recommended answer, and why its tradeoff is acceptable. Spell out the recommendation rather than giving only an option letter. Put supporting detail in nested bullets; links supply further evidence, not the explanation needed to decide.
+- Make each decision self-contained: state what happens today, what would change, the recommended answer, and why its tradeoff is acceptable. Spell out the recommendation rather than giving only an option letter. Put supporting detail in the notes file; the card alone must be enough to decide from.
 - Cite exactly: `file:line`, the meeting and its timestamp, or the query and
   its counts. Never cite "the meeting" or "the code".
 - Use plain-text state words in tables. **Never put dropdown chips in

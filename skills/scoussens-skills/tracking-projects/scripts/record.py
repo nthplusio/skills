@@ -55,8 +55,8 @@ TITLES = {
     "done": "Done",
 }
 
-# Fields of a decision card, by the labels that start a line of it. The second group of labels is how a
-# decision-needed card names the same things, so a card either skill wrote reads the same way.
+# Fields of a decision written in a record from before the ledger, by the labels that start a line of it. The
+# second group of labels is how decision-needed named the same things then.
 FIELDS = ["context", "sources", "options", "recommendation", "why", "holding_up"]
 FIELD_LABELS = {
     "context": r"context|why it'?s asked|now|example|what you do",
@@ -66,11 +66,8 @@ FIELD_LABELS = {
     "why": r"why|tradeoff",
     "holding_up": r"holding up|holds",
 }
-OWN_LABELS = {"context", "sources checked", "sources", "options", "recommendation", "recommendations", "why",
-              "holding up", "holds"}
-OPEN_ASK_NEEDS = ["context", "sources", "recommendation", "why", "holding_up"]
 HISTORY_KINDS = {"delivery": "Delivery", "ruling": "Ruling", "other": "Other", "unclassified": "Unclassified"}
-NOTHING = re.compile(r"\W*(nothing|none)\b", re.I)
+RULING_WIDTH = 160  # how many characters of the owner's words, or of a withdrawal's reason, a ruling's one line keeps
 
 
 def decisions_module():
@@ -83,7 +80,8 @@ def decisions_module():
 
 def read_ledger(path: str | None = None) -> dict:
     """The decisions a record shows, read through decisions.py: the ledger's path, its entries, counts, summary
-    line and open asks. Raises decisions.Refusal when there is no ledger to read or it is not one."""
+    line and open asks, and under `notes` the path of each entry's notes file that exists, never its content.
+    Raises decisions.Refusal when there is no ledger to read or it is not one."""
     decisions = decisions_module()
     where = Path(path) if path else decisions.default_path()
     if path:
@@ -96,13 +94,18 @@ def read_ledger(path: str | None = None) -> dict:
                                     f"live in {own}; pass that file with --ledger, or leave --ledger out when you "
                                     "run inside the repository")
     ledger = decisions.load(where)
+    notes = {}
+    for e in ledger["entries"]:
+        file = decisions.notes_path(where, e["id"])
+        if file.is_file():  # from the repository's root, as decisions.py card names it
+            notes[e["id"]] = decisions.shown_from_root(file, where)
     return {"path": str(where), "published": ledger["published"], "entries": ledger["entries"],
             "counts": decisions.counts(ledger), "summary": decisions.summary_line(ledger, where),
-            "open": decisions.open_asks(ledger)}
+            "open": decisions.open_asks(ledger), "notes": notes}
 
 
 def empty_ledger() -> dict:
-    return {"path": "", "published": None, "entries": [], "summary": "Decisions: none open.", "open": [],
+    return {"path": "", "published": None, "entries": [], "summary": "Decisions: none open.", "open": [], "notes": {},
             "counts": {"total": 0, "open": 0, "answered": 0, "withdrawn": 0, "decided": 0, "vetoed": 0,
                        "blocking": 0, "unshown": 0}}
 
@@ -257,48 +260,45 @@ def parse(text: str) -> dict:
     return record
 
 
-def card_fields(card: str) -> dict:
-    """The fields of a decision card. A field starts at a top-level line whose whole bold label names it, as
-    `- **Why:**` or `**Recommendation:**`; the indented lines under it belong to it. A label that is not the
-    field's own name, such as `Now` or `Tradeoff`, is kept in front of its text."""
-    fields: dict = {}
-    current = None
-    for line in card.splitlines():
-        m = re.match(r"(?:- )?\*\*([^*]+?):?\*\*:?\s*(.*)", line)
-        label = m.group(1).strip().rstrip(":") if m else ""
-        name = next((n for n in FIELDS if re.fullmatch(FIELD_LABELS[n], label.lower())), None)
-        if name:
-            text = m.group(2) if label.lower() in OWN_LABELS and name not in fields else f"**{label}:** {m.group(2)}"
-            fields[name] = f"{fields[name]}\n{text}" if name in fields else text
-            current = name
-        elif current and line.startswith(" ") and line.strip():
-            fields[current] += "\n" + line
-        elif line.strip():
-            current = None
-    return fields
+# The flags of `decisions.py add` that an ask takes from a decision written in an older record: its Context becomes
+# --why and --now, each of its Options one --option, its Recommendation --recommendation and its Why --tradeoff.
+ASK_FLAGS = ('--recommendation "<its Recommendation, spelled out>" '
+             '--why "<its Context: what made this a question and who raised it>" '
+             '--now "<its Context: where things stand today>" '
+             '--option "<its first Option, without its letter>" '
+             '--option "<its next Option; one --option each>" '
+             '--tradeoff "<its Why: what the recommendation gives up>"')
+NOTES_STEP = "decisions.py notes <the id it printed>"
 
 
 def ledger_command(item: dict, record_name: str = "<this record>") -> str:
     """How to move one decision written in an older record into the ledger, dated as the record dates it. A
-    ruled item was shown to the owner in the record, so it is marked shown there before it is answered."""
+    ruled item was shown to the owner in the record, so it is marked shown there before it is answered. The
+    ledger's fields hold what the owner reads in order to choose, so an item's Sources checked go in the entry's
+    notes file, which NOTES_STEP, when it is the last command, creates and prints."""
     title = re.sub(r"\s*\((research|decided by me)[^)]*\)\s*:?$|:$", "", item["title"]).replace('"', "'")
     date = re.search(DATE, item["text"])
     at = f"--at {date.group()}T12:00:00+00:00" if date else "--at <when, such as 2026-11-05T12:00:00+00:00>"
-    card = "--card-file <this item as a card: drop the checkbox and the first two spaces of each line>"
     words = f'--ruling "<the owner\'s own words>" {at} --where "<where the owner said it>"'
     section = item["section"]
+    # decisions.py refuses an ask whose question does not end with a question mark
+    asked = title if title.endswith(("?", "\uff1f")) else f"<{title}, as a question ending with a question mark>"
+    ask = f'decisions.py add --question "{asked}" {ASK_FLAGS}'
+    notes = (f", then {NOTES_STEP}"
+             if "sources" in item["fields"] or re.search(r"\bsources:", item["text"], re.I) else "")
     if section == "needs" and not item["checked"]:
-        return f'decisions.py add --question "{title}" {card} --block <each thing it holds up>'
+        return f'{ask} --block "<each thing its Holding up names, one --block each>"{notes}'
     if section in ("needs", "approved"):
-        return (f'decisions.py add --question "{title}" {card} --block <what it held up> {at}, '
+        return (f'{ask} --block "<what it held up>" {at}, '
                 f'then decisions.py shown <the id it printed> --where "{record_name}" {at}, '
-                f"then decisions.py answer <the id it printed> {words}")
+                f"then decisions.py answer <the id it printed> {words}{notes}")
     if section == "research":
         then = (f", then decisions.py veto <the id it printed> {words}"
                 if re.search(r"\bveto(ed)?\b.*" + DATE, item["text"], re.I) else "")
-        return f'decisions.py add --kind decided --question "{title}" {card} {at}{then}'
-    return (f'decisions.py add --question "{title}" --card "<what was stopped>" {at}, then decisions.py withdraw '
-            f'<the id it printed> --reason "<why, and what replaced it>" {at}')
+        return (f'decisions.py add --kind decided --question "{title}" --why "<who chose, research or the editor, '
+                f'and why, in a sentence>" {at}{then}{notes}')
+    return (f'{ask} {at}, then decisions.py withdraw <the id it printed> --reason "<why, and what replaced it>" '
+            f"{at}{notes}")
 
 
 def legacy_problems(record: dict, record_name: str = "<this record>") -> list[str]:
@@ -307,8 +307,11 @@ def legacy_problems(record: dict, record_name: str = "<this record>") -> list[st
     for it in record["items"]:
         label = f"line {it['line']} \"{it['title']}\""
         if it["section"] in LEGACY:
+            command = ledger_command(it, record_name)
+            after = ("put its Sources checked in the notes file the last command prints, then"
+                     if command.endswith(NOTES_STEP) else "then")
             out.append(f"{label}: a decision under {TITLES[it['section']]} belongs in the decisions ledger; with "
-                       f"python3 -B <this skill>/scripts/decisions.py, run {ledger_command(it, record_name)}; then delete it from the "
+                       f"python3 -B <this skill>/scripts/decisions.py, run {command}; {after} delete it from the "
                        "record")
     for section in record["sections"]:
         if section["kind"] in LEGACY and not any(it["section"] == section["kind"] for it in record["items"]):
@@ -344,9 +347,9 @@ HEADING_NAMES = re.compile(r"\b(?:owners?|rul(?:ed|ing|ings)|questions?|decision
 QUESTION = re.compile(r"[?\uff1f]")
 LANES_HEADER = ["lane", "owner", "branch", "state", "now"]
 OLD_RULE = re.compile(r"\*\*needs\b|decided by me|answered by research", re.I)
-NEW_RULE = ("Only a question the sources cannot settle goes to <Owner>, as an ask in the decisions ledger with the "
-            "sources checked and what it is holding up. <Editor> decides reversible, in-scope questions itself and "
-            "records them in the ledger as choices open to <Owner>'s veto.")
+NEW_RULE = ("Only a question the sources cannot settle goes to <Owner>, as an ask in the decisions ledger with what "
+            "it is holding up and the sources checked in its notes file. <Editor> decides reversible, in-scope "
+            "questions itself and records them in the ledger as choices open to <Owner>'s veto.")
 NEXT = ("record the decision in the ledger with python3 -B <this skill>/scripts/decisions.py add and refer to it by "
         "id, as in \"held on D4\", or reword the line if it is not a decision")
 
@@ -466,59 +469,14 @@ def line_problems(record: dict, ledger: dict | None = None) -> list[str]:
     return out
 
 
-def template_placeholders() -> list[str]:
-    """The `<...>` placeholders of assets/decision-item.template.md, which a filled card no longer holds."""
-    template = Path(__file__).resolve().parent.parent / "assets" / "decision-item.template.md"
-    return sorted(set(re.findall(r"<[^<>\n]{6,}>", template.read_text(encoding="utf-8"))), key=len, reverse=True)
-
-
-def holding_names(text: str) -> list[str]:
-    """The names a card's Holding up gives: each in backticks, written exactly as its --block."""
-    return re.findall(r"`([^`]+)`", text)
-
-
-def holding_problems(e: dict, holding: str) -> list[str]:
-    """Where a card's Holding up and the ask's blocks name different things, and the command that matches them."""
-    names, blocks = set(holding_names(holding)), set(e["blocks"])
-    if names == blocks and (names or NOTHING.match(plain(holding))):
-        return []
-    fix = (f"to make the ledger follow the card, run decisions.py edit {e['id']} "
-           + (" ".join(f'--block "{b}"' for b in sorted(names)) or "--no-blocks")
-           + "; otherwise rewrite the card's Holding up and store it with decisions.py edit "
-           f"{e['id']} --card-file <card>")
-    if not names and not NOTHING.match(plain(holding)):
-        return [f"{e['id']}: its card's Holding up names nothing in backticks (\"{plain(holding)[:40]}\"); write each "
-                f"thing it holds up as its --block name in backticks, such as `lane 2 write-back`, or \"nothing "
-                f"yet\"; the ledger blocks {', '.join(sorted(blocks)) or 'nothing'}"]
-    parts = []
-    if blocks - names:
-        parts.append("the ledger also blocks " + ", ".join(f'"{b}"' for b in sorted(blocks - names)))
-    if names - blocks:
-        parts.append("the card also names " + ", ".join(f'"{b}"' for b in sorted(names - blocks)))
-    return [f"{e['id']}: its card's Holding up and its blocks differ: {'; '.join(parts)}; {fix}"]
-
-
 def ledger_problems(ledger: dict) -> list[str]:
-    """Open asks whose card the owner could not rule from, and cards whose Holding up disagrees with blocks."""
-    out = []
-    for e in ledger["entries"]:
-        if e["status"] != "open":
-            continue
-        fields = card_fields(e["card"])
-        if not plain(fields.get("recommendation", "")) and e["recommendation"].strip():
-            fields["recommendation"] = e["recommendation"]
-        missing = [f for f in OPEN_ASK_NEEDS if not plain(fields.get(f, ""))]
-        fix = f"write the card from assets/decision-item.template.md and store it with decisions.py edit {e['id']} --card-file"
-        left = [p for p in template_placeholders() if p in e["card"]]
-        if left:
-            out.append(f"{e['id']} \"{e['question'][:60]}\": its card still holds the template's {left[0]}; {fix}")
-            continue
-        if missing:
-            names = ", ".join(n.replace("_", " ").capitalize() for n in missing)
-            out.append(f"{e['id']} \"{e['question'][:60]}\": open ask's card lacks {names}; {fix}")
-            continue
-        out += holding_problems(e, fields["holding_up"])
-    return out
+    """Open asks recorded before cards had fields, which the owner cannot rule from. decisions.py refuses an
+    incomplete or over-long ask when it is written, so a card with fields needs no check here."""
+    return [f"{e['id']} \"{e['question'][:60]}\": open ask was recorded before cards had fields, so its card lacks "
+            f"them; give it its fields with decisions.py edit {e['id']} --recommendation, --why, --now and one "
+            "--option for each alternative (or one --step for each step only the owner can take), then show the "
+            f"owner what decisions.py card {e['id']} prints"
+            for e in ledger["entries"] if e["status"] == "open" and e["legacy"]]
 
 
 def problems(record: dict, ledger: dict | None = None, record_name: str = "<this record>") -> list[str]:
@@ -586,13 +544,11 @@ def first_sentence(text: str, limit: int = 220) -> str:
     return s if len(s) <= limit else s[: limit - 1].rstrip() + "…"
 
 
-def spell_option(rec: str, options: str) -> str:
-    """Expand a bare option letter, such as "A.", into that option's text."""
-    m = re.fullmatch(r"\s*\**([A-Z])\**\.?\s*", rec)
-    if not m:
-        return rec
-    found = re.search(rf"(?:^|\s){m.group(1)}: (.+?)(?=\s[A-Z]: |$)", options)
-    return f"{m.group(1)}: {found.group(1)}" if found else rec
+def spell_option(rec: str, options: list[str]) -> str:
+    """Expand a bare option letter, such as "(b)" or "B.", into that option as the card letters it."""
+    m = re.fullmatch(r"\s*\**\(?([A-Za-z])\)?\**\.?\s*", rec)
+    index = ord(m.group(1).lower()) - ord("a") if m else -1
+    return f"({m.group(1).lower()}) {options[index]}" if 0 <= index < len(options) else rec
 
 
 def blocks(text: str) -> str:
@@ -641,10 +597,10 @@ def sentence(text: str) -> str:
     return text if re.search(r"[.?!]$", text) else text + "."
 
 
-def lead(text: str) -> str:
-    """The first line of a field with any bullet marker removed, for a one-line summary."""
-    first = next((line for line in text.splitlines() if line.strip()), "")
-    return re.sub(r"^\s*(?:- |\d+\. )", "", first)
+def one_line(text: str, width: int | None = None) -> str:
+    """Text on one line, cut to width characters when it is longer."""
+    text = " ".join(text.split())
+    return text if width is None or len(text) <= width else text[: width - 1].rstrip() + "…"
 
 
 def ledger_history(ledger: dict) -> list[dict]:
@@ -654,11 +610,12 @@ def ledger_history(ledger: dict) -> list[dict]:
         if e["ruling"]:
             word = "answered" if e["status"] == "answered" else "vetoed"
             rows.append({"date": e["ruling"]["at"][:10], "kind": "Ruling",
-                         "what": f"{e['id']} {word}: {sentence(e['question'])} The owner: \u201c{' '.join(e['ruling']['text'].split())}\u201d",
+                         "what": f"{e['id']} {word}: {sentence(e['question'])} The owner: \u201c{one_line(e['ruling']['text'], RULING_WIDTH)}\u201d",
                          "where": e["ruling"]["where"] or e["id"]})
         elif e["withdrawn"]:
             rows.append({"date": e["withdrawn"]["at"][:10], "kind": "Other",
-                         "what": f"{e['id']} withdrawn: {sentence(e['question'])} {e['withdrawn']['reason']}", "where": e["id"]})
+                         "what": f"{e['id']} withdrawn: {sentence(e['question'])} {one_line(e['withdrawn']['reason'], RULING_WIDTH)}",
+                         "where": e["id"]})
     return rows
 
 
@@ -684,7 +641,7 @@ def overview(record: dict, ledger: dict | None = None) -> str:
 
     tiles = [
         ("needs", "Needs the owner", len(open_asks), f"{len(holding)} holding up work", "warn" if holding else ""),
-        ("ruled", "Owner ruled", len(ruled), "answers and vetoes; history below", ""),
+        ("ruled", "Owner ruled", len(ruled), "answers and vetoes, one row each", ""),
         ("research", "Open to veto", len(standing_choices), "answered by research or decided by the editor", ""),
         ("lanes", "Lanes", len(lanes), f"{sum(1 for l in lanes if lane_tone(l.get('state', '')) == 'held')} held", ""),
         ("done", "Delivered", len(deliveries), f"{ci['pass']} CI green, {ci['fail']} failed", "bad" if deliveries and ci_state(deliveries[0].get("what", "")) == "fail" else ""),
@@ -696,28 +653,28 @@ def overview(record: dict, ledger: dict | None = None) -> str:
         for key, k, n, s, tone in tiles
     )
 
-    def fields_of(e):
-        fields = card_fields(e["card"])
-        if not plain(fields.get("recommendation", "")) and e["recommendation"].strip():
-            fields["recommendation"] = e["recommendation"]
-        if not fields.get("options") and e["options"]:
-            fields["options"] = "\n".join(f"- {o}" for o in e["options"])
-        return fields
+    notes = ledger.get("notes", {})
 
     def title_of(e):
-        return f"{e['id']}. {e['question']}"
+        return f"{e['id']}. {one_line(e['question'])}"
+
+    def notes_label(e):
+        return "Card as first shown" if e["legacy"] else "Detail"
+
+    def notes_file(e):
+        """Where an entry's notes file is, when it has one. The page names the file and never prints it."""
+        return f'<code>{html.escape(notes[e["id"]])}</code>' if e["id"] in notes else ""
 
     def question_summary(e, linked_title=False):
-        fields = fields_of(e)
-        hold = plain(lead(fields.get("holding_up", ""))) or (", ".join(e["blocks"]) if e["blocks"] else "nothing yet")
-        rec = spell_option(lead(fields.get("recommendation", "")), fields.get("options", ""))
+        hold = ", ".join(one_line(b) for b in e["blocks"]) or "nothing yet"
+        rec = spell_option(one_line(e["recommendation"]), e["options"])
         title = html.escape(title_of(e))
         if linked_title:
             title = f'<button type="button" class="card-link" data-target="decision-{e["id"]}">{title}</button>'
         return (
             f'<span class="ask"><strong>{title}</strong>'
             f'<span class="rec">Recommended: {html.escape(first_sentence(plain(rec))) if plain(rec) else "No recommendation yet."}</span></span>'
-            f'<span class="hold"><span class="lbl">Holding up</span>{html.escape(first_sentence(hold, 160))}</span>'
+            f'<span class="hold"><span class="lbl">Holding up</span>{html.escape(one_line(hold, 160))}</span>'
         )
 
     ordered = sorted(open_asks, key=lambda e: not e["blocks"])
@@ -727,51 +684,63 @@ def overview(record: dict, ledger: dict | None = None) -> str:
     ) or '<li class="empty">Nothing waits on the owner.</li>'
 
     def decision(e):
-        fields = fields_of(e)
-        detail = ""
-        for key, label in [("recommendation", "Recommendation"), ("why", "Why this recommendation"),
-                           ("holding_up", "Holding up"), ("context", "Context"), ("options", "Options")]:
-            value = fields.get(key, "")
-            if key == "options" and not value:
-                continue
-            if key == "recommendation":
-                value = spell_option(value, fields.get("options", ""))
-            body = blocks(value) if value.strip() else "Not recorded — ask the editor to complete this decision."
-            if key == "holding_up":
-                body += f'<p class="meta">In the ledger: {html.escape(", ".join(e["blocks"]) or "blocks nothing")}</p>'
-            detail += f'<dt>{label}</dt><dd>{body}</dd>'
+        """One open ask from its fields, in the order and under the labels decisions.card_lines gives them. An
+        ask recorded before cards had fields has only its question, recommendation and options."""
+        rows = []
+        if e["recommendation"].strip():
+            rows.append(("Recommendation", inline(spell_option(one_line(e["recommendation"]), e["options"]))))
+        rows += [(label, inline(one_line(e[name]))) for label, name in
+                 (("Why it's asked", "why"), ("Now", "now"), ("Example", "example")) if e[name].strip()]
+        if e["options"]:
+            rows.append(("Options", '<ul class="options">' + "".join(
+                f"<li>({chr(ord('a') + n)}) {inline(one_line(o))}</li>" for n, o in enumerate(e["options"])) + "</ul>"))
+        if e["steps"]:
+            rows.append(("What you do", "<ol>" + "".join(f"<li>{inline(one_line(step))}</li>" for step in e["steps"]) + "</ol>"))
+        rows += [(label, inline(one_line(e[name]))) for label, name in
+                 (("If you wait", "ifWait"), ("Tradeoff", "tradeoff")) if e[name].strip()]
+        rows.append(("Holding up", ", ".join(f"<code>{html.escape(one_line(b))}</code>" for b in e["blocks"]) or "nothing yet"))
+        if notes_file(e):
+            rows.append((notes_label(e), notes_file(e)))
+        legacy = ('<p class="meta">This card was recorded before cards had fields. Ask the editor to give it its '
+                  'fields.</p>') if e["legacy"] else ""
         return (
             f'<details class="decision" id="decision-{e["id"]}">'
-            f'<summary><span class="question">{question_summary(e)}</span><span class="hint">Decision context</span></summary>'
-            f'<div class="decision-body"><dl>{detail}</dl>'
-            f'<details class="evidence"><summary>Sources checked and further reading</summary>{blocks(fields.get("sources", "Not recorded."))}</details>'
+            f'<summary><span class="question">{question_summary(e)}</span><span class="hint">Decision card</span></summary>'
+            f'<div class="decision-body"><dl>{"".join(f"<dt>{label}</dt><dd>{body}</dd>" for label, body in rows)}</dl>{legacy}'
             f'<p class="feedback">To rule or give feedback, quote {e["id"]} in a comment on the record or a reply to its editor. This view does not submit rulings.</p>'
             '</div></details>'
         )
 
     decisions = "".join(decision(e) for e in ordered) or '<p class="empty">Nothing waits on the owner.</p>'
 
-    def entry(e):
-        if e["status"] == "standing":
-            how = f'Decided {e["added"][:10]} without the owner; open to veto'
-        elif e["ruling"]:
-            r = e["ruling"]
-            how = f'{"Answered" if e["status"] == "answered" else "Vetoed"} by the owner {r["at"][:10]}'
-        else:
-            how = f'Withdrawn {e["withdrawn"]["at"][:10]}'
-        where = e["ruling"]["where"] if e["ruling"] else None
-        out = (f'<article class="entry" id="decision-{e["id"]}"><h3>{html.escape(title_of(e))}</h3>'
-               f'<p class="meta">{html.escape(how)}{" in " + linked(where) if where else ""}</p>')
-        if e["ruling"]:
-            out += f'<blockquote class="ruling">{blocks(e["ruling"]["text"])}</blockquote>'
-        if e["withdrawn"]:
-            out += f'<p>{inline(e["withdrawn"]["reason"])}</p>'
-        if e["status"] == "standing":
-            return out + blocks(e["card"]) + '</article>'
-        return out + f'<details class="evidence"><summary>The decision as it was put</summary>{blocks(e["card"])}</details></article>'
+    def choice(e):
+        """A choice made without the owner, as one line: the choice and why."""
+        why = f" {inline(one_line(e['why']))}" if e["why"].strip() else ""
+        more = f". {notes_label(e)}: {notes_file(e)}" if notes_file(e) else ""
+        return (f'<li id="decision-{e["id"]}"><strong>{e["id"]}.</strong> {inline(sentence(e["question"]))}{why} '
+                f'<span class="note">Decided {e["added"][:10]}{more}</span></li>')
 
-    def entry_list(selected):
-        return "".join(entry(e) for e in selected) or '<p class="empty">No decisions recorded.</p>'
+    choices = (f'<ul class="choices">{"".join(choice(e) for e in standing_choices)}</ul>' if standing_choices
+               else '<p class="empty">No decisions recorded.</p>')
+
+    def closed_table(selected, label):
+        """One row per ruling or withdrawal, newest first: the question, the owner's words or the reason on one
+        line, and the date."""
+        rows = []
+        for e in sorted(selected, key=lambda e: (e["ruling"] or e["withdrawn"])["at"][:10], reverse=True):
+            if e["ruling"]:
+                said = (f'{"Answered" if e["status"] == "answered" else "Vetoed"}: '
+                        f'\u201c{inline(one_line(e["ruling"]["text"], RULING_WIDTH))}\u201d')
+            else:
+                said = f'Withdrawn: {inline(one_line(e["withdrawn"]["reason"], RULING_WIDTH))}'
+            more = f' <span class="note">{notes_label(e)}: {notes_file(e)}</span>' if notes_file(e) else ""
+            rows.append(f'<tr id="decision-{e["id"]}"><td class="d">{(e["ruling"] or e["withdrawn"])["at"][:10]}</td>'
+                        f'<td>{e["id"]}</td><td>{inline(one_line(e["question"], 140))}{more}</td><td>{said}</td></tr>')
+        if not rows:
+            return '<p class="empty">No decisions recorded.</p>'
+        return (f'<div class="table-scroll" role="region" aria-label="{label}" tabindex="0"><table>'
+                '<thead><tr><th>Date</th><th></th><th>Decision</th><th>Ruling</th></tr></thead>'
+                f'<tbody>{"".join(rows)}</tbody></table></div>')
 
     def item_list(selected):
         return "".join(
@@ -814,24 +783,22 @@ def overview(record: dict, ledger: dict | None = None) -> str:
     recent = "".join(f'<li>{inline(first_sentence(r.get("what", ""), 200))}</li>' for r in deliveries[:3])
     history_note = (f'<p class="meta">{unclassified} unclassified history entries are not counted as deliveries. '
                     '<button type="button" data-target="history">Review history</button></p>') if unclassified else ""
-    ruling_rows = [r for r in done if history_kind(r) == "ruling"]
     sections = [
         ("overview", "Overview", f'<p class="summary">{html.escape(ledger["summary"])}</p><ul class="standing">{standing}</ul>'
          f'<div class="tiles">{tile_html}</div>{history_note}'
          f'<h2>Waiting on the owner, and what each decision holds up</h2><ol class="queue">{queue}</ol>'
          f'<h2>Lanes</h2><div class="lanes">{lane_html}</div>'
          f'<h2>Latest deliveries</h2><ul>{recent}</ul><button type="button" data-target="done">View all deliveries and checks →</button>'),
-        ("needs", "Needs the owner", f'<h2>Needs the owner</h2><p>Open a question for the recommendation, tradeoff and evidence.</p>{decisions}'),
-        ("ruled", "Owner ruled", '<h2>Owner ruled</h2>' + entry_list(ruled)
-         + ('<h2>Ruling history</h2>' + history_table(ruling_rows, "Ruling history") if ruling_rows else "")),
+        ("needs", "Needs the owner", f'<h2>Needs the owner</h2><p>Open a question for its card: the recommendation, why it is asked, the options and the tradeoff.</p>{decisions}'),
+        ("ruled", "Owner ruled", '<h2>Owner ruled</h2>' + closed_table(ruled, "Owner rulings")),
         ("research", "Open to veto", '<h2>Open to veto</h2><p>Answered by research or decided by the editor. The owner may veto any of them.</p>'
-         + entry_list(standing_choices)),
+         + choices),
         ("lanes", "Lanes", f'<h2>Lanes</h2>{lane_details}<h2>Lane work</h2>' + item_list([i for i in items if i["section"] == "lane_work"])),
         ("done", "Delivered", '<h2>Delivered</h2>' + (history_table(deliveries, "Delivery history") if deliveries else '<p class="empty">No deliveries recorded.</p>')
          + '<button type="button" data-target="history">View all project history</button>'),
         ("history", "History", '<h2>Project history</h2><p>Deliveries, the owner\'s rulings from the decisions ledger, and other events. Unclassified entries are retained, not counted as deliveries.</p>'
          + (history_table(done, "Project history") if done else '<p class="empty">No history recorded.</p>')),
-        ("stopped", "Stopped", '<h2>Stopped</h2>' + entry_list(stopped)),
+        ("stopped", "Stopped", '<h2>Stopped</h2>' + closed_table(stopped, "Stopped decisions")),
     ]
     tabs = "".join(f'<button type="button" id="tab-{key}" data-target="{key}">{label}</button>' for key, label, _ in sections)
     panels = "".join(f'<section id="{key}" class="panel" aria-labelledby="tab-{key}" tabindex="0">{body}</section>' for key, _, body in sections)
@@ -878,8 +845,8 @@ summary{{cursor:pointer;padding:14px}}.decision>summary{{list-style:none}}.decis
 .hint{{display:block;color:var(--work);font-size:12px;margin-block-start:10px}}.hint::before{{content:"＋ "}}.decision[open] .hint::before{{content:"− "}}
 .decision-body,.entry{{padding:16px}}.decision-body{{border-block-start:1px solid var(--line);background:var(--bg);border-radius:0 0 8px 8px}}
 dl{{margin:0}}dt{{font-weight:650;margin-block-start:16px}}dt:first-child{{margin-block-start:0}}dd{{margin:4px 0 0;max-inline-size:85ch}}dd p,.entry p{{margin-block:4px}}dd ul{{padding-inline-start:20px}}
-.evidence{{margin-block-start:18px;border-block-start:1px solid var(--line)}}.evidence summary{{padding-inline:0;color:var(--work)}}
-.summary{{font-weight:600;margin:0 0 12px}}blockquote.ruling{{margin:8px 0;padding:4px 12px;border-inline-start:3px solid var(--ok)}}
+dd ul.options{{list-style:none;padding-inline-start:0;margin:0}}dd ol{{margin:0;padding-inline-start:20px}}.choices{{padding-inline-start:18px}}.choices li{{margin-block:6px}}
+.summary{{font-weight:600;margin:0 0 12px}}.note{{color:var(--mute);font-size:12px}}
 .feedback{{font-size:12px;color:var(--mute);margin-block:20px 0}}h3{{font-size:16px;margin-block:0 12px}}
 .table-scroll{{overflow:auto}}th{{text-align:start;padding:8px 6px;white-space:nowrap}}td:nth-child(2){{white-space:nowrap}}td:last-child{{min-inline-size:9ch}}body{{overflow-wrap:anywhere}}
 </style></head><body><main>
