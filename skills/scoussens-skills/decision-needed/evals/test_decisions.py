@@ -1,0 +1,994 @@
+"""Run with python3 -B -m unittest discover -s <this directory> -v.
+
+Every test runs scripts/decisions.py as a command, the way an agent does, in a clean environment: an empty PATH
+directory, a fixed locale, a Git ceiling at the scratch directory and a working directory that holds nothing. The
+expected values come from the rules in the skill's design, not from the script's own output.
+"""
+
+import ast
+import copy
+import importlib.util
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+
+
+SKILL = Path(__file__).resolve().parent.parent
+SCRIPT = SKILL / "scripts" / "decisions.py"
+SCHEMA = SKILL / "assets" / "decisions.schema.json"
+FIXTURE = SKILL / "evals" / "fixtures" / "ledger-all-statuses.json"
+MOMENT = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(\+|-)\d{2}:\d{2}$")
+
+
+class Result:
+    def __init__(self, done):
+        self.code = done.returncode
+        self.out = done.stdout.decode("utf-8")
+        self.err = done.stderr.decode("utf-8")
+
+
+class CliTest(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name).resolve()
+        self.work = self.root / "work"
+        self.bin = self.root / "bin"
+        self.work.mkdir()
+        self.bin.mkdir()
+        self.ledger = self.root / "led" / "decisions.json"
+
+    def env(self):
+        # An empty PATH, so the result cannot depend on a program that happens to be installed, and a ceiling
+        # so the search for a repository never leaves the scratch directory.
+        return {"PATH": str(self.bin), "HOME": str(self.root), "LC_ALL": "C", "PYTHONDONTWRITEBYTECODE": "1",
+                "GIT_CEILING_DIRECTORIES": str(self.root)}
+
+    def run_cli(self, *args, ledger=True, cwd=None, stdin=None):
+        command = [sys.executable, "-B", str(SCRIPT), *args]
+        if ledger:
+            command += ["--ledger", str(self.ledger)]
+        done = subprocess.run(command, cwd=str(cwd or self.work), env=self.env(), input=stdin,
+                              stdin=None if stdin is not None else subprocess.DEVNULL,
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        return Result(done)
+
+    def ok(self, *args, **kwargs):
+        result = self.run_cli(*args, **kwargs)
+        self.assertEqual((result.code, result.err), (0, ""), f"{args}")
+        return result
+
+    def refused(self, result, *needles):
+        """One `error: ` line on stderr, nothing on stdout, exit 1, no traceback, and each needle named."""
+        self.assertEqual(result.code, 1, result.err)
+        self.assertEqual(result.out, "")
+        self.assertTrue(result.err.startswith("error: "), result.err)
+        self.assertEqual(result.err.count("\n"), 1, result.err)
+        self.assertNotIn("Traceback", result.err)
+        for needle in needles:
+            self.assertIn(needle, result.err)
+
+    def add(self, question="Question?", kind="ask", blocks=(), options=(), card="the card", recommendation=None):
+        args = ["add", "--kind", kind, "--question", question, "--card", card]
+        for name in blocks:
+            args += ["--block", name]
+        for option in options:
+            args += ["--option", option]
+        if recommendation is not None:
+            args += ["--recommendation", recommendation]
+        return self.ok(*args).out.strip()
+
+    def data(self):
+        return json.loads(self.ledger.read_text(encoding="utf-8"))
+
+    def entry(self, ident):
+        return next(e for e in self.data()["entries"] if e["id"] == ident)
+
+    def use_fixture(self):
+        self.ledger.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(FIXTURE, self.ledger)
+
+    def write_ledger(self, data):
+        self.ledger.parent.mkdir(parents=True, exist_ok=True)
+        self.ledger.write_text(json.dumps(data, indent=2), encoding="utf-8")
+
+    def summary(self):
+        result = self.ok("summary")
+        self.assertEqual(result.out.count("\n"), 1)
+        return result.out.rstrip("\n")
+
+    def fresh(self, name):
+        self.ledger = self.root / name / "decisions.json"
+
+
+class SummaryLine(CliTest):
+    def test_counts_open_blocking_decided_and_unshown_and_names_the_path(self):
+        self.add("A?", blocks=["final-check"])  # D1
+        self.add("B?")  # D2
+        self.add("C?", blocks=["lint", "docs"])  # D3
+        self.add("E", kind="decided")  # D4
+        self.add("F", kind="decided")  # D5
+        self.ok("shown", "D1", "D4", "--where", "reply 1")
+        # 3 open; D1 and D3 block; 2 standing choices; D2, D3 and D5 were never shown.
+        self.assertEqual(self.summary(), "Decisions: 3 open, 2 blocking (D1 blocks final-check, D3 blocks lint, "
+                                         f"D3 blocks docs); 2 decided without you, 3 not yet shown. Details: {self.ledger}")
+
+    def test_a_published_url_replaces_the_path_until_it_is_cleared(self):
+        self.add("A?", blocks=["x"])
+        self.ok("publish", "https://example.test/decisions")
+        line = self.summary()
+        self.assertTrue(line.endswith("Details: https://example.test/decisions"), line)
+        self.assertNotIn(str(self.ledger), line)
+        self.ok("publish", "--clear")
+        self.assertTrue(self.summary().endswith(f"Details: {self.ledger}"))
+
+    def test_only_open_asks_and_standing_choices_count(self):
+        self.add("A?", blocks=["a"])  # D1, answered
+        self.add("B?")  # D2, stays open
+        self.add("C?", blocks=["c"])  # D3, withdrawn
+        self.add("D", kind="decided")  # D4, vetoed
+        self.add("E", kind="decided")  # D5, stays standing
+        self.ok("shown", "D1", "--where", "reply 1")
+        self.ok("answer", "D1", "--ruling", "yes")
+        self.ok("withdraw", "D3", "--reason", "not needed")
+        self.ok("veto", "D4", "--ruling", "no")
+        # An answered, withdrawn or vetoed entry is neither open, nor blocking, nor standing, nor waiting to be shown.
+        self.assertEqual(self.summary(), "Decisions: 1 open, 0 blocking; 1 decided without you, 2 not yet shown. "
+                                         f"Details: {self.ledger}")
+
+    def test_names_three_blocked_things_then_counts_the_rest(self):
+        self.add("A?", blocks=["a", "b", "c", "d", "e"])
+        self.assertEqual(self.summary(), "Decisions: 1 open, 1 blocking (D1 blocks a, D1 blocks b, D1 blocks c, and 2 more); "
+                                         f"0 decided without you, 1 not yet shown. Details: {self.ledger}")
+
+    def test_exactly_three_names_are_not_followed_by_a_count(self):
+        self.add("A?", blocks=["a", "b"])
+        self.add("B?", blocks=["c"])
+        self.assertIn("(D1 blocks a, D1 blocks b, D2 blocks c);", self.summary())
+
+    def test_says_none_open_alone_only_with_nothing_open_standing_or_unshown(self):
+        self.assertEqual(self.summary(), "Decisions: none open.")
+        self.assertFalse(self.ledger.exists())
+        self.add("A?")
+        self.add("B", kind="decided")
+        self.ok("shown", "--all", "--where", "reply 1")
+        self.assertIn("1 open", self.summary())
+        self.ok("answer", "D1", "--ruling", "yes")
+        # The owner's ruling: the standing count stays in the line, even with nothing open and everything shown.
+        self.assertEqual(self.summary(), "Decisions: none open; 1 decided without you, 0 not yet shown. "
+                                         f"Details: {self.ledger}")
+        self.ok("publish", "https://example.test/d")
+        self.assertTrue(self.summary().endswith("Details: https://example.test/d"))
+        self.ok("veto", "D2", "--ruling", "no")
+        self.assertEqual(self.summary(), "Decisions: none open.")
+
+    def test_nothing_open_but_a_choice_not_yet_shown_still_reports_it(self):
+        self.add("B", kind="decided")
+        self.assertEqual(self.summary(), "Decisions: none open; 1 decided without you, 1 not yet shown. "
+                                         f"Details: {self.ledger}")
+
+    def test_stays_one_short_line_whatever_the_blocked_names_hold(self):
+        long_name = "x" * 100
+        messy = "first line\nsecond line\r\n\tthird"
+        self.add("A?", blocks=[long_name, messy, "c", "d"])
+        result = self.ok("summary")
+        self.assertEqual(result.out.count("\n"), 1)
+        self.assertNotIn("\r", result.out)
+        self.assertNotIn(long_name, result.out)
+        self.assertLess(len(result.out), 400)
+        self.assertEqual(self.entry("D1")["blocks"], [long_name, messy, "c", "d"])  # stored exactly as given
+
+    def test_fixture_with_every_status(self):
+        self.use_fixture()
+        # D1 and D2 are open and D1 blocks two things; D5 stands; D2 and D5 were never shown.
+        self.assertEqual(self.summary(), "Decisions: 2 open, 1 blocking (D1 blocks final-check, D1 blocks open-pr); "
+                                         f"1 decided without you, 2 not yet shown. Details: {self.ledger}")
+
+
+class Lifecycle(CliTest):
+    def test_an_ask_is_answered_once(self):
+        self.add("A?", blocks=["x"])
+        self.ok("shown", "D1", "--where", "reply 1")
+        self.ok("answer", "D1", "--ruling", "Yes, keep both.", "--at", "2026-12-14T09:30:00-06:00", "--where", "message 12")
+        self.assertEqual(self.entry("D1")["status"], "answered")
+        self.assertEqual(self.entry("D1")["ruling"], {"text": "Yes, keep both.", "at": "2026-12-14T09:30:00-06:00",
+                                                      "where": "message 12"})
+        before = self.ledger.read_bytes()
+        self.refused(self.run_cli("answer", "D1", "--ruling", "No, drop one."), "D1", "answered")
+        self.assertEqual(self.ledger.read_bytes(), before)
+
+    def test_a_withdrawn_ask_cannot_be_answered(self):
+        self.add("A?")
+        self.ok("withdraw", "D1", "--reason", "no longer needed")
+        before = self.ledger.read_bytes()
+        self.refused(self.run_cli("answer", "D1", "--ruling", "yes"), "D1", "withdrawn")
+        self.assertEqual(self.ledger.read_bytes(), before)
+        self.assertEqual(self.entry("D1")["withdrawn"]["reason"], "no longer needed")
+
+    def test_a_veto_on_an_ask_is_refused_and_an_answer_on_a_choice_is_refused(self):
+        self.add("A?")
+        self.add("B", kind="decided")
+        before = self.ledger.read_bytes()
+        self.refused(self.run_cli("veto", "D1", "--ruling", "no"), "D1", "answer")
+        self.refused(self.run_cli("answer", "D2", "--ruling", "yes"), "D2", "veto")
+        self.assertEqual(self.ledger.read_bytes(), before)
+
+    def test_a_choice_is_vetoed_once(self):
+        self.add("B", kind="decided")
+        self.ok("veto", "D1", "--ruling", "Run them.")
+        self.assertEqual((self.entry("D1")["status"], self.entry("D1")["ruling"]["text"]), ("vetoed", "Run them."))
+        self.refused(self.run_cli("veto", "D1", "--ruling", "again"), "D1", "vetoed")
+
+    def test_only_an_open_ask_is_withdrawn(self):
+        self.add("A?")
+        self.add("B?")
+        self.add("C", kind="decided")
+        self.ok("shown", "D2", "--where", "reply 1")
+        self.ok("answer", "D2", "--ruling", "yes")
+        self.ok("withdraw", "D1", "--reason", "moot")
+        self.refused(self.run_cli("withdraw", "D1", "--reason", "again"), "D1", "withdrawn")
+        self.refused(self.run_cli("withdraw", "D2", "--reason", "late"), "D2", "answered")
+        self.refused(self.run_cli("withdraw", "D3", "--reason", "x"), "D3")
+        self.refused(self.run_cli("withdraw", "D1"), "--reason")
+
+    def test_the_ruling_is_stored_exactly_as_given_from_a_flag_a_file_and_standard_input(self):
+        words = "  Keep them.\n\nBut \"rename\" `qty`;  $HOME \\n é 日本 \t \n\n"
+        crlf = "line one\r\nline two  \r\n\r\n"
+        self.add("A?")
+        self.add("B?")
+        self.add("C?")
+        self.ok("shown", "--all", "--where", "reply 1")
+        self.ok("answer", "D1", "--ruling", words)
+        path = self.root / "ruling.txt"
+        path.write_bytes(crlf.encode("utf-8"))
+        self.ok("answer", "D2", "--ruling-file", str(path))
+        self.ok("answer", "D3", "--ruling-file", "-", stdin=words.encode("utf-8"))
+        self.assertEqual(self.entry("D1")["ruling"]["text"], words)
+        self.assertEqual(self.entry("D2")["ruling"]["text"], crlf)
+        self.assertEqual(self.entry("D3")["ruling"]["text"], words)
+
+    def test_a_card_is_stored_exactly_as_given_from_a_file(self):
+        card = "# Heading\n\n- bullet with `code` and \"quotes\"\n\n```\nfence\n```\n\n日本\n\n"
+        path = self.root / "card.md"
+        path.write_bytes(card.encode("utf-8"))
+        self.ok("add", "--question", "A?", "--card-file", str(path))
+        self.assertEqual(self.entry("D1")["card"], card)
+        self.ok("add", "--question", "B?", "--card-file", "-", stdin=card.encode("utf-8"))
+        self.assertEqual(self.entry("D2")["card"], card)
+
+    def test_a_ruling_needs_the_owners_words_and_one_source(self):
+        self.add("A?")
+        self.ok("shown", "D1", "--where", "reply 1")
+        before = self.ledger.read_bytes()
+        self.refused(self.run_cli("answer", "D1"), "D1", "--ruling")
+        self.refused(self.run_cli("answer", "D1", "--ruling", " \n "), "--ruling")
+        path = self.root / "r.txt"
+        path.write_text("x", encoding="utf-8")
+        self.refused(self.run_cli("answer", "D1", "--ruling", "x", "--ruling-file", str(path)), "not both")
+        self.refused(self.run_cli("answer", "D1", "--ruling-file", str(self.root / "missing.txt")), "missing.txt")
+        self.assertEqual(self.ledger.read_bytes(), before)
+
+    def test_a_time_with_an_offset_is_normalised_and_one_without_is_refused(self):
+        self.add("A?")
+        self.add("B?")
+        self.ok("shown", "--all", "--where", "reply 1")
+        self.ok("answer", "D1", "--ruling", "x", "--at", "2026-12-14T15:30:00Z")
+        self.assertEqual(self.entry("D1")["ruling"]["at"], "2026-12-14T15:30:00+00:00")
+        for bad in ("2026-12-14T15:30:00", "2026-12-14", "yesterday", "2026-13-14T15:30:00Z"):
+            with self.subTest(at=bad):
+                self.refused(self.run_cli("answer", "D2", "--ruling", "x", "--at", bad), "--at")
+        self.assertEqual(self.entry("D2")["status"], "open")
+
+    def test_add_and_withdraw_record_when_it_happened_with_at(self):
+        self.ok("add", "--question", "A?", "--card", "c", "--at", "2026-11-05T10:00:00-06:00")
+        self.ok("add", "--kind", "decided", "--question", "B", "--card", "c", "--at", "2026-10-01T09:00:00Z")
+        self.ok("withdraw", "D1", "--reason", "stopped", "--at", "2026-10-20T08:00:00+01:00")
+        self.assertEqual(self.entry("D1")["added"], "2026-11-05T10:00:00-06:00")
+        self.assertEqual(self.entry("D2")["added"], "2026-10-01T09:00:00+00:00")
+        self.assertEqual(self.entry("D1")["withdrawn"]["at"], "2026-10-20T08:00:00+01:00")
+        self.add("C?")
+        before = self.ledger.read_bytes()
+        for bad in ("2026-11-05T10:00:00", "2026-11-05", "yesterday", "2026-13-05T10:00:00Z"):
+            with self.subTest(at=bad):
+                self.refused(self.run_cli("add", "--question", "D?", "--card", "c", "--at", bad), "--at")
+                self.refused(self.run_cli("withdraw", "D3", "--reason", "x", "--at", bad), "--at")
+        self.assertEqual(self.ledger.read_bytes(), before)
+        self.assertRegex(self.entry("D3")["added"], MOMENT)  # the default is now, with its offset
+
+    def test_recorded_times_carry_an_offset(self):
+        self.add("A?")
+        self.ok("shown", "D1", "--where", "reply 3")
+        self.ok("answer", "D1", "--ruling", "yes")
+        self.assertRegex(self.entry("D1")["added"], MOMENT)
+        self.assertRegex(self.entry("D1")["shown"]["at"], MOMENT)
+        self.assertRegex(self.entry("D1")["ruling"]["at"], MOMENT)
+        self.assertEqual(self.entry("D1")["shown"]["where"], "reply 3")
+
+    def test_ids_are_given_in_order_and_never_reused_after_a_withdrawal(self):
+        self.assertEqual([self.add("A?"), self.add("B?"), self.add("C?")], ["D1", "D2", "D3"])
+        self.ok("withdraw", "D3", "--reason", "moot")  # the latest id, the one a length-based scheme would reuse
+        self.assertEqual(self.add("E?"), "D4")
+        self.ok("withdraw", "D1", "--reason", "moot")
+        self.assertEqual(self.add("F?"), "D5")
+        self.assertEqual(self.data()["nextId"], 6)
+
+    def test_an_id_is_found_in_any_case_and_an_unknown_one_lists_the_ids(self):
+        self.add("A?")
+        self.add("B?")
+        self.ok("shown", "D2", "--where", "reply 1")
+        self.ok("answer", "d2", "--ruling", "yes")
+        self.refused(self.run_cli("answer", "D9", "--ruling", "yes"), "D9", "D1, D2")
+        self.refused(self.run_cli("answer", "D\n9", "--ruling", "yes"), "D 9")  # still one line
+
+    def test_decided_entries_hold_nothing_up(self):
+        self.refused(self.run_cli("add", "--kind", "decided", "--question", "A", "--card", "c", "--block", "x"), "--block")
+        self.assertFalse(self.ledger.exists())
+
+    def test_add_needs_a_card_and_a_question(self):
+        self.refused(self.run_cli("add", "--question", "A?"), "--card")
+        self.refused(self.run_cli("add", "--question", "A?", "--card", "c", "--card-file", "-"), "not both")
+        self.refused(self.run_cli("add", "--card", "c"), "--question")
+        self.refused(self.run_cli("add", "--question", "   ", "--card", "c"), "entries[0].question")
+        self.refused(self.run_cli("add", "--question", "A?", "--card", " "), "entries[0].card")
+        self.assertFalse(self.ledger.exists())
+
+    def test_blocks_are_stored_exactly_as_given_and_in_order(self):
+        names = ["Final Check", "lint", " padded ", "日本-task", "a/b:c", "lint"]
+        self.add("A?", blocks=names)
+        self.assertEqual(self.entry("D1")["blocks"], names)
+
+    def test_options_and_recommendation_are_stored(self):
+        self.add("A?", options=["one", "two words"], recommendation="Take one.")
+        self.assertEqual((self.entry("D1")["options"], self.entry("D1")["recommendation"]), (["one", "two words"], "Take one."))
+        self.add("B?")
+        self.assertEqual((self.entry("D2")["options"], self.entry("D2")["recommendation"], self.entry("D2")["blocks"]), ([], "", []))
+
+    def test_shown_marks_the_cards_it_names(self):
+        self.add("A?")
+        self.add("B?")
+        self.assertIsNone(self.entry("D1")["shown"])
+        self.ok("shown", "D2", "--where", "reply 7")
+        self.assertIsNone(self.entry("D1")["shown"])
+        self.assertEqual(self.entry("D2")["shown"]["where"], "reply 7")
+        self.refused(self.run_cli("shown", "D9", "--where", "reply 1"), "D9")
+        self.refused(self.run_cli("shown"), "--all")
+        self.refused(self.run_cli("shown", "D1", "--all"), "--all")
+
+    def test_shown_all_marks_only_what_still_waits(self):
+        self.add("A?")  # open, unshown
+        self.add("B?")  # answered, after being shown
+        self.add("C", kind="decided")  # standing, unshown
+        self.add("D", kind="decided")  # vetoed, unshown
+        self.ok("shown", "D2", "--where", "reply 1")
+        self.ok("answer", "D2", "--ruling", "yes")
+        self.ok("veto", "D4", "--ruling", "no")
+        self.assertEqual(self.ok("shown", "--all", "--where", "reply 1").out, "marked shown: D1, D3\n")
+        self.assertEqual(self.entry("D2")["shown"]["where"], "reply 1")
+        self.assertIsNone(self.entry("D4")["shown"])
+        self.assertEqual(self.ok("shown", "--all", "--where", "reply 1").out, "marked shown: nothing was waiting\n")
+
+
+class Edit(CliTest):
+    def setUp(self):
+        super().setUp()
+        self.add("Q?", options=["a", "b"], recommendation="rec", card="card text", blocks=["x"])
+        self.ok("shown", "D1", "--where", "reply 1")
+
+    def test_a_change_to_the_question_options_recommendation_or_card_clears_shown(self):
+        changes = {"question": ["--question", "Another?"], "recommendation": ["--recommendation", "other"],
+                   "options": ["--option", "c"], "no options": ["--no-options"], "card": ["--card", "other card"]}
+        for name, flags in changes.items():
+            with self.subTest(change=name):
+                self.fresh(name.replace(" ", "-"))
+                self.add("Q?", options=["a", "b"], recommendation="rec", card="card text", blocks=["x"])
+                self.ok("shown", "D1", "--where", "reply 1")
+                self.assertIsNotNone(self.entry("D1")["shown"])
+                self.ok("edit", "D1", *flags)
+                self.assertIsNone(self.entry("D1")["shown"])
+                self.assertIn("1 not yet shown", self.summary())
+
+    def test_a_card_read_from_a_file_clears_shown_and_is_stored_exactly(self):
+        path = self.root / "card.md"
+        path.write_bytes(b"new card\n\n- item\n")
+        self.ok("edit", "D1", "--card-file", str(path))
+        self.assertEqual(self.entry("D1")["card"], "new card\n\n- item\n")
+        self.assertIsNone(self.entry("D1")["shown"])
+
+    def test_a_change_to_blocks_keeps_shown_and_stores_them_exactly(self):
+        shown = self.entry("D1")["shown"]
+        self.ok("edit", "D1", "--block", "Final Check", "--block", "lint")
+        self.assertEqual(self.entry("D1")["blocks"], ["Final Check", "lint"])
+        self.assertEqual(self.entry("D1")["shown"], shown)
+        self.ok("edit", "D1", "--no-blocks")
+        self.assertEqual(self.entry("D1")["blocks"], [])
+        self.assertEqual(self.entry("D1")["shown"], shown)
+
+    def test_a_value_that_does_not_change_keeps_shown(self):
+        shown = self.entry("D1")["shown"]
+        self.ok("edit", "D1", "--question", "Q?", "--recommendation", "rec", "--option", "a", "--option", "b",
+                "--card", "card text")
+        self.assertEqual(self.entry("D1")["shown"], shown)
+
+    def test_edit_replaces_options_wholesale(self):
+        self.ok("edit", "D1", "--option", "c")
+        self.assertEqual(self.entry("D1")["options"], ["c"])
+
+    def test_edit_refuses_what_it_cannot_do(self):
+        self.add("B", kind="decided")
+        self.add("C?")
+        self.ok("shown", "D3", "--where", "reply 1")
+        self.ok("answer", "D3", "--ruling", "yes")
+        before = self.ledger.read_bytes()
+        self.refused(self.run_cli("edit", "D1"), "D1", "--question")
+        self.refused(self.run_cli("edit", "D3", "--question", "Z?"), "D3", "answered")
+        self.refused(self.run_cli("edit", "D2", "--block", "x"), "D2")
+        self.refused(self.run_cli("edit", "D1", "--option", "a", "--no-options"), "not both")
+        self.refused(self.run_cli("edit", "D1", "--question", "  "), "entries[0].question")
+        self.assertEqual(self.ledger.read_bytes(), before)
+
+
+class Faults(CliTest):
+    """A ledger that does not fit the schema is refused, with the path of the fault, by every command."""
+
+    def fixture_data(self):
+        return json.loads(FIXTURE.read_text(encoding="utf-8"))
+
+    def test_the_fixture_with_every_status_fits(self):
+        self.use_fixture()
+        self.assertEqual(self.ok("check").out, f"ok: {self.ledger} holds 6 entries, 2 open\n")
+
+    def test_each_fault_is_named_by_its_path(self):
+        def edit(mutate):
+            data = self.fixture_data()
+            mutate(data)
+            return data
+
+        cases = {
+            "entries[0].status": lambda d: d["entries"][0].update(status="bogus"),
+            "entries[1].card": lambda d: d["entries"][1].pop("card"),
+            "entries[2].ruling": lambda d: d["entries"][2].update(ruling=None),
+            "entries[4].blocks": lambda d: d["entries"][4].update(blocks=["x"]),
+            "entries[0].id": lambda d: d["entries"][0].update(id="D01"),
+            "entries[1].id repeats": lambda d: d["entries"][1].update(id="D1"),
+            "nextId is 6": lambda d: d.update(nextId=6),
+            "entries[0].extra": lambda d: d["entries"][0].update(extra=1),
+            "entries[0].shown.at": lambda d: d["entries"][0]["shown"].update(at="yesterday"),
+            "entries[0].options[0]": lambda d: d["entries"][0].update(options=[" "]),
+            "entries[0].blocks[1]": lambda d: d["entries"][0].update(blocks=["a", ""]),
+            "entries[3].withdrawn": lambda d: d["entries"][3].update(withdrawn=None),
+            "entries[0].ruling": lambda d: d["entries"][0].update(ruling={"text": "x", "at": "2026-12-14T00:00:00Z", "where": None}),
+            "entries[5].ruling.text": lambda d: d["entries"][5]["ruling"].update(text=""),
+            "entries[0].kind": lambda d: d["entries"][0].update(kind="question"),
+            "entries[1].status": lambda d: d["entries"][1].update(status="standing"),
+            "entries[4].status": lambda d: d["entries"][4].update(status="open"),
+            "published": lambda d: d.update(published=5),
+            "entries": lambda d: d.update(entries={}),
+            "nextId": lambda d: d.update(nextId=True),
+            "schemaVersion": lambda d: d.pop("schemaVersion"),
+        }
+        for fault, mutate in cases.items():
+            with self.subTest(fault=fault):
+                self.fresh("fault-" + re.sub(r"\W+", "-", fault))
+                self.write_ledger(edit(mutate))
+                before = self.ledger.read_bytes()
+                for command in (["summary"], ["check"], ["list"], ["render"], ["shown", "--all"],
+                                ["add", "--question", "Q?", "--card", "c"]):
+                    result = self.run_cli(*command)
+                    self.refused(result, str(self.ledger), fault.split(" ")[0])
+                self.assertEqual(self.ledger.read_bytes(), before)
+                self.assertEqual(sorted(p.name for p in self.ledger.parent.iterdir()), ["decisions.json"])
+
+    def test_a_refusal_names_how_many_more_faults_there_are(self):
+        data = self.fixture_data()
+        data["entries"][0]["status"] = "bogus"
+        data["entries"][1].pop("card")
+        self.write_ledger(data)
+        self.refused(self.run_cli("check"), "entries[0].status", "and 1 more")
+
+    def test_an_unknown_schema_version_is_refused(self):
+        for version in (2, 0, "1", 1.5, None, True):
+            with self.subTest(version=version):
+                self.fresh(f"version-{type(version).__name__}-{version}")
+                data = self.fixture_data()
+                data["schemaVersion"] = version
+                self.write_ledger(data)
+                self.refused(self.run_cli("summary"), str(self.ledger), "schemaVersion")
+
+    def test_text_that_is_not_a_ledger_is_refused_without_a_traceback(self):
+        self.ledger.parent.mkdir()
+        for name, content in {"not json": b"{not json", "empty": b"", "a list": b"[]", "null": b"null",
+                              "not utf-8": b"\xff\xfe{}"}.items():
+            with self.subTest(content=name):
+                self.ledger.write_bytes(content)
+                self.refused(self.run_cli("summary"), str(self.ledger))
+                self.assertEqual(self.ledger.read_bytes(), content)
+
+    def test_a_refusal_points_at_the_backup_when_there_is_one(self):
+        self.add("A?")
+        self.add("B?")  # the second save leaves decisions.json.bak
+        self.ledger.write_text("{broken", encoding="utf-8")
+        self.refused(self.run_cli("summary"), "decisions.json.bak")
+
+    def test_a_directory_in_place_of_the_ledger_is_refused(self):
+        self.ledger.mkdir(parents=True)
+        self.refused(self.run_cli("summary"), str(self.ledger))
+        self.refused(self.run_cli("add", "--question", "A?", "--card", "c"), str(self.ledger))
+
+    def test_a_schema_with_an_unknown_keyword_is_refused_not_ignored(self):
+        self.use_fixture()
+        scratch = self.root / "copy"
+        (scratch / "scripts").mkdir(parents=True)
+        (scratch / "assets").mkdir()
+        shutil.copyfile(SCRIPT, scratch / "scripts" / "decisions.py")
+        schema = json.loads(SCHEMA.read_text(encoding="utf-8"))
+        schema["properties"]["nextId"]["multipleOf"] = 2
+        (scratch / "assets" / "decisions.schema.json").write_text(json.dumps(schema), encoding="utf-8")
+        done = subprocess.run([sys.executable, "-B", str(scratch / "scripts" / "decisions.py"), "summary", "--ledger", str(self.ledger)],
+                              cwd=str(self.work), env=self.env(), stdout=subprocess.PIPE, stderr=subprocess.PIPE, stdin=subprocess.DEVNULL)
+        self.refused(Result(done), "multipleOf")
+        shutil.rmtree(scratch / "assets")
+        done = subprocess.run([sys.executable, "-B", str(scratch / "scripts" / "decisions.py"), "summary", "--ledger", str(self.ledger)],
+                              cwd=str(self.work), env=self.env(), stdout=subprocess.PIPE, stderr=subprocess.PIPE, stdin=subprocess.DEVNULL)
+        self.refused(Result(done), "decisions.schema.json")
+
+
+class Files(CliTest):
+    def test_a_ledger_that_does_not_exist_holds_no_decisions(self):
+        self.assertEqual(self.ok("list").out, "")
+        self.assertEqual(self.ok("list", "--json").out.strip(), "[]")
+        self.assertEqual(self.ok("check").out, f"ok: no ledger at {self.ledger}, so no decisions\n")
+        self.assertFalse(self.ledger.parent.exists())
+
+    def test_the_first_save_creates_the_directory_and_leaves_no_scratch_file(self):
+        self.add("A?")
+        self.assertEqual(sorted(p.name for p in self.ledger.parent.iterdir()), ["decisions.json"])
+        self.assertEqual(self.data()["schemaVersion"], 1)
+        self.assertTrue(self.ledger.read_bytes().endswith(b"\n"))
+
+    def test_each_save_keeps_the_file_before_it_as_a_backup(self):
+        self.add("A?")
+        first = self.ledger.read_bytes()
+        self.add("B?")
+        second = self.ledger.read_bytes()
+        self.assertEqual(Path(str(self.ledger) + ".bak").read_bytes(), first)
+        self.ok("shown", "D1", "--where", "reply 1")
+        self.assertEqual(Path(str(self.ledger) + ".bak").read_bytes(), second)
+        self.assertEqual(sorted(p.name for p in self.ledger.parent.iterdir()), ["decisions.json", "decisions.json.bak"])
+
+    def test_reading_never_writes(self):
+        self.use_fixture()
+        before = self.ledger.read_bytes()
+        for command in (["summary"], ["check"], ["list"], ["list", "--json"], ["render", "--out", str(self.root / "o.md")]):
+            self.ok(*command)
+        self.assertEqual(self.ledger.read_bytes(), before)
+        self.assertEqual(sorted(p.name for p in self.ledger.parent.iterdir()), ["decisions.json"])
+
+    def test_text_that_is_not_utf8_is_refused_and_nothing_is_saved(self):
+        done = subprocess.run([sys.executable, "-B", str(SCRIPT), "add", "--question", "A?", "--card", b"bad \xff byte",
+                               "--ledger", str(self.ledger)], cwd=str(self.work), env=self.env(),
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, stdin=subprocess.DEVNULL)
+        self.refused(Result(done), "UTF-8")
+        self.assertFalse(self.ledger.exists())
+
+    def test_an_unwritable_output_is_refused_and_leaves_no_scratch_file(self):
+        self.use_fixture()
+        target = self.root / "out"
+        target.mkdir()
+        self.refused(self.run_cli("render", "--out", str(target)), str(target))
+        self.assertEqual(sorted(p.name for p in self.root.iterdir() if p.name.startswith("out")), ["out"])
+
+    def test_list_filters_and_prints_the_whole_entry_as_json(self):
+        self.use_fixture()
+        ids = lambda *flags: [line.split()[0] for line in self.ok("list", *flags).out.splitlines()]
+        self.assertEqual(ids(), ["D1", "D2", "D3", "D4", "D5", "D6"])
+        self.assertEqual(ids("--status", "open"), ["D1", "D2"])
+        self.assertEqual(ids("--status", "answered", "--status", "vetoed"), ["D3", "D6"])
+        self.assertEqual(ids("--unshown"), ["D2", "D5"])
+        shown = json.loads(self.ok("list", "--json", "--unshown").out)
+        self.assertEqual([e["id"] for e in shown], ["D2", "D5"])
+        self.assertEqual(shown[1]["card"], self.data()["entries"][4]["card"])
+        self.refused(self.run_cli("list", "--status", "closed"), "closed")
+
+    def test_the_command_line_refuses_in_one_line_too(self):
+        self.refused(self.run_cli("nonsense", ledger=False), "nonsense")
+        self.refused(self.run_cli("summary", "--bogus"), "--bogus")
+        self.refused(self.run_cli("publish"), "URL")
+        self.refused(self.run_cli("publish", "https://x.test", "--clear"), "not both")
+        self.assertEqual(self.run_cli("--help", ledger=False).code, 0)
+
+
+class Where(CliTest):
+    def make_repository(self, *, as_file=False):
+        repository = self.root / "repo"
+        nested = repository / "src" / "deep"
+        nested.mkdir(parents=True)
+        if as_file:  # a linked worktree has a .git file, not a directory
+            (repository / ".git").write_text("gitdir: /elsewhere\n", encoding="utf-8")
+        else:
+            (repository / ".git").mkdir()
+        return repository, nested
+
+    def test_the_default_ledger_is_at_the_root_of_the_repository_whatever_the_working_directory(self):
+        for as_file in (False, True):
+            with self.subTest(git_file=as_file):
+                shutil.rmtree(self.root / "repo", ignore_errors=True)
+                repository, nested = self.make_repository(as_file=as_file)
+                for cwd in (repository, nested):
+                    self.ok("add", "--question", f"From {cwd.name}?", "--card", "c", ledger=False, cwd=cwd)
+                expected = repository / ".nthplusio-skills" / "decisions.json"
+                self.assertEqual([e["question"] for e in json.loads(expected.read_text())["entries"]],
+                                 ["From repo?", "From deep?"])
+                self.assertFalse((nested / ".nthplusio-skills").exists())
+                self.assertEqual(self.ok("summary", ledger=False, cwd=nested).out,
+                                 self.ok("summary", ledger=False, cwd=repository).out)
+                self.assertTrue(self.ok("summary", ledger=False, cwd=nested).out.startswith("Decisions: 2 open"))
+
+    def test_outside_a_repository_the_default_is_refused_and_a_path_still_works(self):
+        for command in (["summary"], ["add", "--question", "A?", "--card", "c"], ["check"]):
+            self.refused(self.run_cli(*command, ledger=False), "Git repository", "--ledger")
+        self.assertEqual(self.ok("summary", cwd=self.work).out, "Decisions: none open.\n")
+
+    def test_the_search_for_a_repository_stops_below_the_ceiling(self):
+        (self.root / ".git").mkdir()  # a repository above the working directory, behind GIT_CEILING_DIRECTORIES
+        self.refused(self.run_cli("summary", ledger=False), "Git repository")
+
+    def test_a_relative_ledger_path_is_relative_to_the_working_directory(self):
+        self.ok("add", "--question", "A?", "--card", "c", "--ledger", "here/decisions.json", ledger=False)
+        self.assertTrue((self.work / "here" / "decisions.json").exists())
+        other = self.root / "other"
+        other.mkdir()
+        self.assertTrue(self.ok("summary", "--ledger", str(self.work / "here" / "decisions.json"), ledger=False, cwd=other)
+                        .out.startswith("Decisions: 1 open"))
+
+    def test_the_same_ledger_gives_the_same_line_from_any_directory(self):
+        self.use_fixture()
+        lines = {self.ok("summary", cwd=cwd).out for cwd in (self.work, self.root, self.ledger.parent)}
+        self.assertEqual(len(lines), 1)
+
+
+class Render(CliTest):
+    def render(self):
+        path = Path(self.ok("render").out.strip())
+        self.assertEqual(path, self.ledger.with_name("decisions.md"))
+        return path.read_text(encoding="utf-8")
+
+    def test_orders_open_blocking_then_open_then_standing_then_the_history(self):
+        self.use_fixture()
+        text = self.render()
+        order = [text.index(marker) for marker in (
+            "## Open asks that block something", "### D1:", "## Other open asks", "### D2:",
+            "## Choices made without you, still standing", "### D5:", "## History of rulings")]
+        self.assertEqual(order, sorted(order))
+        self.assertEqual(len(set(order)), 7)
+
+    def test_the_history_runs_in_the_order_the_rulings_were_made(self):
+        self.use_fixture()
+        text = self.render()
+        # D4 was withdrawn at 15:30Z, D6 vetoed at 17:00Z, and D3 answered at 16:00 in UTC-6, which is 22:00Z.
+        history = text[text.index("## History of rulings"):]
+        self.assertEqual(sorted(range(3), key=lambda i: history.index(f"### D{(4, 6, 3)[i]}:")), [0, 1, 2])
+
+    def test_every_entry_shows_its_card_and_what_the_owner_ruled(self):
+        self.use_fixture()
+        text = self.render()
+        for entry in self.data()["entries"]:
+            self.assertIn(entry["card"], text, entry["id"])
+            self.assertIn(entry["question"], text, entry["id"])
+        self.assertIn("> Keep them.\n> But rename `qty` to `quantity`.", text)
+        self.assertIn("> No, run them.", text)
+        self.assertIn("The task no longer needs a database.", text)
+        self.assertIn("Blocks: final-check, open-pr", text)
+        self.assertIn("2 open (1 blocking), 1 decided without you, 2 not yet shown.", text)
+
+    def test_leaves_out_a_section_with_nothing_in_it_and_says_so_for_an_empty_ledger(self):
+        self.add("A", kind="decided")
+        text = self.render()
+        self.assertIn("## Choices made without you, still standing", text)
+        for title in ("Open asks that block something", "Other open asks", "History of rulings"):
+            self.assertNotIn(title, text)
+        self.fresh("empty")
+        self.assertIn("No decisions recorded.", self.render())
+
+    def test_names_the_published_page_and_is_the_same_each_time(self):
+        self.use_fixture()
+        self.ok("publish", "https://example.test/decisions")
+        first = self.render()
+        self.assertIn("Published at https://example.test/decisions.", first)
+        self.assertEqual(self.render(), first)
+
+    def test_a_multi_line_question_stays_on_its_heading_line(self):
+        self.add("First line\nsecond line?")
+        heading = next(line for line in self.render().splitlines() if line.startswith("### D1"))
+        self.assertEqual(heading, "### D1: First line second line?")
+
+    def test_out_writes_where_asked_and_not_beside_the_ledger(self):
+        self.use_fixture()
+        out = self.root / "elsewhere" / "ledger.md"
+        self.assertEqual(self.ok("render", "--out", str(out)).out.strip(), str(out))
+        self.assertTrue(out.exists())
+        self.assertFalse(self.ledger.with_name("decisions.md").exists())
+
+
+class Importing(unittest.TestCase):
+    """Another script imports decisions.py; the functions it needs are plain."""
+
+    @classmethod
+    def setUpClass(cls):
+        sys.dont_write_bytecode = True
+        spec = importlib.util.spec_from_file_location("decisions_under_test", SCRIPT)
+        cls.module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(cls.module)
+
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+
+    def test_importing_prints_nothing_and_writes_nothing(self):
+        done = subprocess.run([sys.executable, "-B", "-I", "-c",
+                               "import importlib.util, sys\n"
+                               "spec = importlib.util.spec_from_file_location('d', sys.argv[1])\n"
+                               "spec.loader.exec_module(importlib.util.module_from_spec(spec))",
+                               str(SCRIPT)], cwd=str(self.root), env={"PATH": str(self.root)},
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, stdin=subprocess.DEVNULL)
+        self.assertEqual((done.returncode, done.stdout, done.stderr), (0, b"", b""))
+        self.assertEqual(list(self.root.iterdir()), [])
+        self.assertFalse((SCRIPT.parent / "__pycache__").exists())
+
+    def test_uses_only_the_standard_library_and_syntax_python_3_9_reads(self):
+        tree = ast.parse(SCRIPT.read_text(encoding="utf-8"), feature_version=(3, 9))
+        fallback = {"__future__", "argparse", "datetime", "functools", "json", "os", "pathlib", "re", "shutil", "sys"}
+        known = getattr(sys, "stdlib_module_names", fallback)
+        used = {alias.name.split(".")[0] for node in ast.walk(tree) if isinstance(node, ast.Import) for alias in node.names}
+        used |= {node.module.split(".")[0] for node in ast.walk(tree) if isinstance(node, ast.ImportFrom)}
+        self.assertTrue(used)
+        self.assertEqual(used - set(known), set())
+
+    def test_load_returns_the_ledger_and_treats_a_missing_file_as_no_decisions(self):
+        ledger = self.module.load(FIXTURE)
+        self.assertEqual([e["id"] for e in ledger["entries"]], ["D1", "D2", "D3", "D4", "D5", "D6"])
+        missing = self.module.load(self.root / "nothing" / "decisions.json")
+        self.assertEqual(missing["entries"], [])
+        self.assertEqual(self.module.summary_line(missing, "x"), "Decisions: none open.")
+        self.assertFalse((self.root / "nothing").exists())
+
+    def test_load_refuses_a_ledger_that_does_not_fit_with_the_path_of_the_fault(self):
+        data = json.loads(FIXTURE.read_text(encoding="utf-8"))
+        data["entries"][2]["status"] = "bogus"
+        path = self.root / "decisions.json"
+        path.write_text(json.dumps(data), encoding="utf-8")
+        with self.assertRaises(self.module.Refusal) as caught:
+            self.module.load(path)
+        self.assertIn("entries[2].status", str(caught.exception))
+        self.assertIn(str(path), str(caught.exception))
+
+    def test_counts_open_asks_and_the_summary_line(self):
+        ledger = self.module.load(FIXTURE)
+        counts = self.module.counts(ledger)
+        self.assertEqual({key: counts[key] for key in ("open", "blocking", "decided", "unshown")},
+                         {"open": 2, "blocking": 1, "decided": 1, "unshown": 2})
+        self.assertEqual(self.module.open_asks(ledger), [
+            {"id": "D1", "question": "Which branch does the final pull request target?", "blocks": ["final-check", "open-pr"]},
+            {"id": "D2", "question": "Should the report name the owner?", "blocks": []}])
+        self.assertEqual(self.module.summary_line(ledger, "/some/decisions.json"),
+                         "Decisions: 2 open, 1 blocking (D1 blocks final-check, D1 blocks open-pr); "
+                         "1 decided without you, 2 not yet shown. Details: /some/decisions.json")
+
+    def test_open_asks_hands_out_copies(self):
+        ledger = self.module.load(FIXTURE)
+        self.module.open_asks(ledger)[0]["blocks"].append("changed")
+        self.assertEqual(ledger["entries"][0]["blocks"], ["final-check", "open-pr"])
+
+    def test_a_task_name_in_blocks_is_matched_exactly_as_stored(self):
+        ledger = self.module.empty()
+        ledger["entries"].append(copy.deepcopy(self.module.load(FIXTURE)["entries"][0]))
+        ledger["entries"][0]["blocks"] = [" Final Check "]
+        ledger["nextId"] = 2
+        self.assertEqual(self.module.open_asks(ledger)[0]["blocks"], [" Final Check "])
+
+    def test_default_path_finds_the_repository_root(self):
+        (self.root / "r" / ".git").mkdir(parents=True)
+        (self.root / "r" / "a" / "b").mkdir(parents=True)
+        self.assertEqual(self.module.default_path(self.root / "r" / "a" / "b"),
+                         (self.root / "r").resolve() / ".nthplusio-skills" / "decisions.json")
+
+
+class AfterAMerge(CliTest):
+    """A merge of two branches that each added decisions is repaired in the file: the .bak is local and holds only
+    this side's last save, so a hint that names it would lose both branches' entries."""
+
+    def merged(self, change):
+        self.add("A?")
+        self.add("B?")  # the second save leaves decisions.json.bak, holding D1 alone
+        self.assertTrue(Path(str(self.ledger) + ".bak").exists())
+        data = self.data()
+        change(data)
+        self.write_ledger(data)
+
+    def assert_merge_repair(self, result):
+        self.refused(result, "After a merge", "references/ledger.md", "both sides", "nextId")
+        self.assertNotIn(".bak", result.err)
+
+    def test_a_repeated_id_is_sent_to_the_merge_repair_not_the_backup(self):
+        def twice(data):
+            data["entries"].append({**data["entries"][1], "question": "C?"})  # the other branch's D2
+        self.merged(twice)
+        for command in (["summary"], ["check"], ["list"]):
+            self.assert_merge_repair(self.run_cli(*command))
+
+    def test_a_next_id_not_above_every_id_is_sent_to_the_merge_repair(self):
+        self.merged(lambda data: data.update(nextId=2))
+        self.assert_merge_repair(self.run_cli("check"))
+
+    def test_git_conflict_markers_are_sent_to_the_merge_repair(self):
+        self.add("A?")
+        self.add("B?")
+        text = self.ledger.read_text(encoding="utf-8")
+        self.ledger.write_text(text.replace('  "nextId": 3,', '<<<<<<< HEAD\n  "nextId": 3,\n=======\n  "nextId": 4,\n'
+                                            '>>>>>>> other\n'), encoding="utf-8")
+        result = self.run_cli("check")
+        self.assert_merge_repair(result)
+        self.assertIn("conflict marker", result.err)
+
+    def test_a_fault_a_merge_does_not_make_still_points_at_the_backup(self):
+        self.merged(lambda data: data["entries"][0].update(status="bogus"))
+        self.refused(self.run_cli("check"), "decisions.json.bak")
+
+
+class ShowAndAnswer(CliTest):
+    def test_shown_needs_the_place_the_owner_saw_the_cards(self):
+        self.add("A?")
+        before = self.ledger.read_bytes()
+        for where in ([], ["--where", "  "]):
+            with self.subTest(where=where):
+                self.refused(self.run_cli("shown", "D1", *where), "--where", "thread")
+                self.refused(self.run_cli("shown", "--all", *where), "--where")
+        self.assertEqual(self.ledger.read_bytes(), before)
+
+    def test_shown_records_when_the_owner_saw_the_card_with_at(self):
+        self.add("A?")
+        self.add("B?")
+        self.ok("shown", "D1", "--where", "old record", "--at", "2026-11-05T10:00:00-06:00")
+        self.assertEqual(self.entry("D1")["shown"], {"at": "2026-11-05T10:00:00-06:00", "where": "old record"})
+        before = self.ledger.read_bytes()
+        for bad in ("2026-11-05T10:00:00", "yesterday", "2026-13-05T10:00:00Z"):
+            with self.subTest(at=bad):
+                self.refused(self.run_cli("shown", "D2", "--where", "x", "--at", bad), "--at")
+        self.assertEqual(self.ledger.read_bytes(), before)
+        self.ok("shown", "D2", "--where", "reply 2")
+        self.assertRegex(self.entry("D2")["shown"]["at"], MOMENT)
+
+    def test_cards_shown_on_the_published_page_stay_shown_in_every_thread_until_it_changes(self):
+        page = "https://example.test/decisions"
+        for question in ("A?", "B?", "C?"):
+            self.add(question)
+        self.ok("publish", page)
+        self.ok("shown", "D1", "D2", "--where", page)  # shown on the page, the owner's document
+        self.ok("shown", "D3", "--where", "https://example.test/threads/T-old#3")
+        ids = lambda: [line.split()[0] for line in self.ok("list", "--not-shown-in", "T-new").out.splitlines()]
+        self.assertEqual(ids(), ["D3"])
+        self.ok("publish", "https://example.test/moved")
+        self.assertEqual(ids(), ["D1", "D2", "D3"])
+        self.ok("publish", page)
+        self.assertEqual(ids(), ["D3"])
+        self.ok("publish", "--clear")
+        self.assertEqual(ids(), ["D1", "D2", "D3"])
+
+    def test_answer_refuses_an_ask_whose_current_card_the_owner_has_not_seen(self):
+        self.add("A?")
+        before = self.ledger.read_bytes()
+        self.refused(self.run_cli("answer", "D1", "--ruling", "yes"), "D1", "not recorded as shown", "shown D1")
+        self.assertEqual(self.ledger.read_bytes(), before)
+        self.ok("shown", "D1", "--where", "reply 1")
+        self.ok("edit", "D1", "--question", "A, reworded?")  # the owner has not seen the changed card
+        self.refused(self.run_cli("answer", "D1", "--ruling", "yes"), "D1", "shown")
+        self.ok("shown", "D1", "--where", "reply 2")
+        self.ok("answer", "D1", "--ruling", "yes")
+        self.add("B", kind="decided")  # a veto needs no showing
+        self.ok("veto", "D2", "--ruling", "no")
+
+    def test_in_a_new_thread_not_shown_in_returns_the_cards_shown_only_in_another(self):
+        self.add("A?")  # shown in the old thread
+        self.add("B?")  # never shown
+        self.add("C?")  # shown in the new thread already
+        self.add("D", kind="decided")  # shown in the old thread
+        self.add("E?")  # answered: closed, never returned
+        self.ok("shown", "D1", "D4", "D5", "--where", "https://example.test/threads/T-old#12")
+        self.ok("shown", "D3", "--where", "https://example.test/threads/T-new#3")
+        self.ok("answer", "D5", "--ruling", "yes")
+        ids = lambda *flags: [line.split()[0] for line in self.ok("list", *flags).out.splitlines()]
+        self.assertEqual(ids("--unshown"), ["D2"])  # the old thread's showing still counts here
+        self.assertEqual(ids("--not-shown-in", "T-new"), ["D1", "D2", "D4"])
+        cards = json.loads(self.ok("list", "--not-shown-in", "T-new", "--json").out)
+        self.assertEqual([e["id"] for e in cards], ["D1", "D2", "D4"])
+        self.ok("shown", "D1", "D2", "D4", "--where", "https://example.test/threads/T-new#4")
+        self.assertEqual(ids("--not-shown-in", "T-new"), [])
+
+    def test_with_no_arguments_it_prints_every_command_as_help_says(self):
+        help_text = self.ok("--help", ledger=False).out
+        self.assertIn("no arguments", help_text)
+        result = self.ok(ledger=False)
+        for command in ("add", "shown", "answer", "veto", "withdraw", "edit", "publish", "render", "list", "check",
+                        "summary"):
+            self.assertIn(f"decisions.py {command} ", result.out)
+        self.assertIn("--not-shown-in", result.out)
+
+
+class Text(unittest.TestCase):
+    """What the skill's text tells an agent, checked by its commands and rules rather than whole sentences."""
+
+    def text(self, name):
+        return (SKILL / name).read_text(encoding="utf-8")
+
+    def test_later_replies_give_the_summary_line_and_no_card_is_repeated_as_a_reminder(self):
+        body = self.text("SKILL.md")
+        later = [line for line in body.splitlines() if re.search(r"later repl", line, re.I) and "`summary`" in line]
+        self.assertTrue(later, "SKILL.md must tell the agent to run `summary` in later replies")
+        self.assertTrue(any(re.search(r"no card", line, re.I) for line in later), later)
+        self.assertIsNone(re.search(r"reminder is an ask", body, re.I))
+        self.assertIsNone(re.search(r"repeat the (full )?card", body, re.I))
+        self.assertIn("shows it once", body)  # the description
+
+    def test_the_text_names_one_ledger_per_repository_and_no_other_home(self):
+        for name in ("SKILL.md", "references/ledger.md"):
+            with self.subTest(file=name):
+                body = self.text(name)
+                self.assertIn(".nthplusio-skills/decisions.json", body)
+                self.assertIn("<rootSlug>/<task>", body)
+                self.assertIsNone(re.search(r"queue is the ledger", body))
+                self.assertIsNone(re.search(r"workspace>?/decisions\.json|decisions\.json` in (a|the) run's workspace",
+                                            body))
+                self.assertIsNone(re.search(r"run's ledger", body))
+        self.assertIn("**Without files**", self.text("SKILL.md"))
+
+    def test_the_example_lines_carry_every_count_the_script_prints(self):
+        body = self.text("SKILL.md")
+        example = re.search(r"\*\*Without files\*\*.*", body).group(0)
+        for part in ("open", "blocking", "decided without you", "not yet shown", "none open; 1 decided without you"):
+            self.assertIn(part, example)
+
+    def test_the_reference_says_how_to_repair_a_merge_and_that_the_ledger_is_committed(self):
+        body = self.text("references/ledger.md")
+        self.assertIn("## After a merge", body)
+        self.assertIn("nextId", body)
+        self.assertRegex(body, r"[Cc]ommit the ledger")
+        self.assertRegex(body, r"`answer`[^\n]*not recorded as shown")
+
+    @unittest.skipUnless((SKILL.parents[2] / ".git").exists() and (SKILL.parents[2] / ".gitignore").exists(),
+                         "outside the pack's repository")
+    def test_the_repository_tracks_the_ledger_and_ignores_its_side_files(self):
+        root = SKILL.parents[2]
+        paths = [".nthplusio-skills/decisions.json", ".nthplusio-skills/decisions.json.bak",
+                 ".nthplusio-skills/decisions.json.tmp", ".nthplusio-skills/decisions.md"]
+        git = shutil.which("git")
+        if git is None:
+            self.skipTest("git is not installed")
+        done = subprocess.run([git, "-C", str(root), "check-ignore", "--no-index", *paths], capture_output=True,
+                              text=True)
+        self.assertEqual(done.stdout.split(), paths[1:])
+
+
+class SharedCopies(unittest.TestCase):
+    """The skills CLI installs each skill folder alone, so a skill that uses decisions.py carries a copy of it
+    and of the schema; this skill owns both and tests the copies."""
+
+    def test_every_copy_matches_this_skill(self):
+        owned = {"scripts/decisions.py": (SKILL / "scripts/decisions.py").read_bytes(),
+                 "assets/decisions.schema.json": (SKILL / "assets/decisions.schema.json").read_bytes()}
+        for skill in sorted(SKILL.parent.iterdir()):
+            for path, content in owned.items():
+                copy_path = skill / path
+                if skill != SKILL and copy_path.exists():
+                    with self.subTest(copy=f"{skill.name}/{path}"):
+                        self.assertEqual(copy_path.read_bytes(), content,
+                                         f"copy decision-needed/{path} to {skill.name}/{path}")
+
+
+if __name__ == "__main__":
+    unittest.main()

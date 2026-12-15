@@ -1,0 +1,91 @@
+{
+  "schemaVersion": 1,
+  "published": null,
+  "nextId": 7,
+  "entries": [
+    {
+      "id": "D1",
+      "kind": "ask",
+      "question": "Which branch does the final pull request target?",
+      "recommendation": "Target main.",
+      "options": ["main", "release"],
+      "card": "**Which branch does the final pull request target?**\n\nI recommend main.\n\n**Options**\n\n- main: ships with the next release.\n- release: ships this week.",
+      "blocks": ["final-check", "open-pr"],
+      "status": "open",
+      "ruling": null,
+      "withdrawn": null,
+      "shown": {"at": "2026-12-14T15:00:00.000+00:00", "where": "reply 12"},
+      "added": "2026-12-14T14:00:00.000+00:00"
+    },
+    {
+      "id": "D2",
+      "kind": "ask",
+      "question": "Should the report name the owner?",
+      "recommendation": "",
+      "options": [],
+      "card": "**Should the report name the owner?**\n\nNothing waits on this.",
+      "blocks": [],
+      "status": "open",
+      "ruling": null,
+      "withdrawn": null,
+      "shown": null,
+      "added": "2026-12-14T14:10:00.000+00:00"
+    },
+    {
+      "id": "D3",
+      "kind": "ask",
+      "question": "Keep the old column names?",
+      "recommendation": "Keep them.",
+      "options": ["keep", "rename"],
+      "card": "**Keep the old column names?**\n\nI recommend keeping them.",
+      "blocks": ["migrate"],
+      "status": "answered",
+      "ruling": {"text": "Keep them.\nBut rename `qty` to `quantity`.", "at": "2026-12-14T16:00:00-06:00", "where": "thread message 40"},
+      "withdrawn": null,
+      "shown": {"at": "2026-12-14T14:30:00.000+00:00", "where": "reply 9"},
+      "added": "2026-12-14T14:20:00.000+00:00"
+    },
+    {
+      "id": "D4",
+      "kind": "ask",
+      "question": "Use the staging database?",
+      "recommendation": "Yes.",
+      "options": [],
+      "card": "**Use the staging database?**",
+      "blocks": ["seed-data"],
+      "status": "withdrawn",
+      "ruling": null,
+      "withdrawn": {"at": "2026-12-14T15:30:00.000+00:00", "reason": "The task no longer needs a database."},
+      "shown": null,
+      "added": "2026-12-14T14:40:00.000+00:00"
+    },
+    {
+      "id": "D5",
+      "kind": "decided",
+      "question": "Name the file decisions.json.",
+      "recommendation": "decisions.json",
+      "options": [],
+      "card": "**Name the file decisions.json.**\n\nChosen because the recorder already uses state.json.",
+      "blocks": [],
+      "status": "standing",
+      "ruling": null,
+      "withdrawn": null,
+      "shown": null,
+      "added": "2026-12-14T14:50:00.000+00:00"
+    },
+    {
+      "id": "D6",
+      "kind": "decided",
+      "question": "Skip the browser tests.",
+      "recommendation": "Skip them.",
+      "options": [],
+      "card": "**Skip the browser tests.**\n\nNo browser is installed.",
+      "blocks": [],
+      "status": "vetoed",
+      "ruling": {"text": "No, run them.", "at": "2026-12-14T17:00:00Z", "where": null},
+      "withdrawn": null,
+      "shown": {"at": "2026-12-14T14:55:00.000+00:00", "where": "reply 10"},
+      "added": "2026-12-14T14:52:00.000+00:00"
+    }
+  ]
+}

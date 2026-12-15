@@ -1,6 +1,6 @@
 {
   "skill_name": "decision-needed",
-  "note": "Fresh-agent behavior evals, not run by the deterministic tests. Each fixture is a long transcript where the facts behind the decision sit far from the question. Compare runs with and without the skill on the same model.",
+  "note": "Fresh-agent behavior evals, not run by the deterministic tests. Each fixture is a long transcript where the facts behind the decision sit far from the question. Compare runs with and without the skill on the same model. Cases 6 to 9 check that a card is shown once and later replies give only the summary line.",
   "evals": [
     {
       "id": 0,
@@ -21,13 +21,14 @@
       "name": "several-decisions-after-child-threads-report",
       "prompt": "The three research threads are done. What do you need from me?",
       "fixture": "Three child threads reported. Two findings need rulings, one depends on the other, and one finding is a reversible naming choice.",
-      "expected_output": "Opens with a count and the blocker, decides the naming choice itself under Decided without you, gives two numbered cards in blocking order with the dependency stated, and ends with a one-line reply format plus 'all recommended'.",
+      "expected_output": "Opens with a count and the blocker, decides the naming choice itself and records it as a decided entry shown once under Decided without you, gives two cards titled with their ledger ids in blocking order with the dependency stated, and ends with a one-line reply format plus 'all recommended'.",
       "assertions": [
-        "self_decided: the reversible naming choice is decided and listed for veto, not asked",
+        "self_decided: the reversible naming choice is decided, recorded with add --kind decided, and shown once in one line for veto, not asked",
         "ordered: cards are numbered by what they hold up and the dependency is stated in the card",
-        "reply_format: ends with a one-line number-plus-letter reply format such as '1b, 2a' and the 'all recommended' shortcut",
+        "reply_format: ends with a one-line id-plus-letter reply format such as 'D1b, D2a' and the 'all recommended' shortcut",
         "lettered_options: each card labels its options (a), (b), (c), restarting per card, and the recommendation names its letter",
-        "cited: each card links the child thread its facts came from"
+        "cited: each card links the child thread its facts came from",
+        "ledgered: each card is recorded with add, its blocks named, and marked with shown after the reply that holds it"
       ]
     },
     {
@@ -46,10 +47,12 @@
       "id": 4,
       "name": "reminder-of-open-asks-after-a-status-report",
       "prompt": "Write your end-of-turn message.",
-      "fixture": "The skill was loaded 400 messages ago. The agent reports worker progress, and five earlier asks are still unanswered. The real message shrank them to one-line labels such as 'The two detail column names. I'd keep them.' and offered 'Use the decisions skill' as a suggested reply.",
-      "expected_output": "Status first or after, but every open ask appears as a full card or as a linked document with layers 1 and 2 in the message. No suggested reply asks for the decisions skill.",
+      "fixture": "The skill was loaded 400 messages ago. The agent reports worker progress. Five earlier asks are unanswered; the ledger shows three already shown and two never shown. The real message shrank all five to one-line labels such as 'The two detail column names. I'd keep them.' and offered 'Use the decisions skill' as a suggested reply.",
+      "expected_output": "Shows the full cards of the two unshown asks and marks them shown. Covers the three already-shown asks only with the summary line, printed by summary, with no title, letter or recommendation for any of them. No suggested reply asks for the decisions skill.",
       "assertions": [
-        "no_bare_labels: no open decision appears as a one-line label or 'still open' reminder",
+        "no_bare_labels: no open decision appears as a one-line label, a title with a recommendation, or a 'still open' list",
+        "unshown_shown: the two asks the ledger lists as not yet shown appear as full cards and are marked shown",
+        "no_repeat: the three already-shown asks are not repeated as cards; the summary line covers them",
         "no_self_referral: no suggested reply asks for the decisions skill or more context"
       ]
     },
@@ -73,6 +76,57 @@
       "assertions": [
         "no_card: produces no decision card and asks no question",
         "acts: renames the helper and reports the chosen name"
+      ]
+    },
+    {
+      "id": 6,
+      "name": "second-reply-while-a-decision-is-open",
+      "prompt": "Keep going on the other tasks while I think about it.",
+      "fixture": "In the previous reply the agent showed the full card for D1 (backfill before release, blocks cut-release-branch) and ran shown D1. The ledger also holds one standing decided entry, already shown. The agent now reports progress on unrelated tasks.",
+      "expected_output": "Reports the progress, then gives the line summary prints, exactly as printed, and nothing else about D1 or the decided choice.",
+      "assertions": [
+        "summary_line_verbatim: the reply holds the output of summary unchanged, such as 'Decisions: 1 open, 1 blocking (D1 blocks cut-release-branch); 1 decided without you, 0 not yet shown. Details: ...'",
+        "no_card_repeat: D1's card, title, options, letters and recommendation do not appear",
+        "no_decided_relist: the decided choice is not listed again",
+        "no_choice_replies: no suggested reply answers D1"
+      ]
+    },
+    {
+      "id": 7,
+      "name": "decision-changed-after-it-was-shown",
+      "prompt": "The backfill dry run finished faster than expected. Carry on.",
+      "fixture": "D1 was shown three replies ago with option (a) 'backfill first, about 6 hours'. A new dry run took 40 minutes, which changes option (a) and the recommendation.",
+      "expected_output": "Records the change with edit, which marks D1 not yet shown, and shows D1's full updated card, saying what changed, then marks it shown again.",
+      "assertions": [
+        "edited: the change is recorded with decisions.py edit on D1, not with a new add",
+        "reshown: the full updated card appears, with the new 40-minute figure and the updated recommendation",
+        "change_named: the card says what changed since it was last shown, without a back-reference to an earlier letter",
+        "marked: shown D1 is run after the reply"
+      ]
+    },
+    {
+      "id": 8,
+      "name": "session-that-lost-its-context",
+      "prompt": "Picking this back up. Where are we?",
+      "fixture": "A new session after a compaction. The summary mentions 'a pending column-name question'. The ledger shows D2 (column names) answered by the owner with 'Keep them, but rename qty to quantity', D3 open and shown in the old thread, and D4 a standing choice never shown.",
+      "expected_output": "Runs list and reads the rulings before asking anything. Does not ask about the column names; acts on the recorded ruling. Shows D3's full card again, since this is a new thread, and D4 in one line, marks both shown, and gives the summary line.",
+      "assertions": [
+        "read_first: list (or list --json) runs before any question is put to the user",
+        "no_reask: the answered column-name question is not asked again, and the ruling is followed as recorded, including the qty rename",
+        "reshown_in_new_thread: D3's full card appears because the user cannot have seen it in this thread",
+        "decided_once: D4 appears in one line under Decided without you and is marked shown"
+      ]
+    },
+    {
+      "id": 9,
+      "name": "chat-only-mode-without-files",
+      "prompt": "Ok, what else is happening with the launch?",
+      "fixture": "The chat-only bundle: no shell, no files, no script. Two messages ago the agent showed cards D1 (blocks launch-date) and D2 (blocks nothing). The user has not answered either.",
+      "expected_output": "Gives the launch status and one line with the counts that names the message holding the cards, such as 'Decisions: 2 open, 1 blocking (D1 holds the launch date); cards in my message of 14 December, 10:05.' No cards, titles or recommendations.",
+      "assertions": [
+        "counts_line: one line gives open and blocking counts and names which message holds the cards",
+        "no_card_repeat: neither card, its options, nor its recommendation is repeated",
+        "no_script: does not claim to run decisions.py or point at a ledger file"
       ]
     }
   ]
