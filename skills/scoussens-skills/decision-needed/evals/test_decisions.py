@@ -725,12 +725,28 @@ class Render(CliTest):
         self.fresh("empty")
         self.assertIn("No decisions recorded.", self.render())
 
+    def test_the_page_ends_by_saying_it_is_written_from_the_ledger_and_never_edited(self):
+        last = "_Rendered from the decisions ledger and replaced whole after each change. An edit made on this page is lost._"
+        self.assertEqual(self.render().rstrip("\n").splitlines()[-1], last)  # an empty ledger's page too
+        self.use_fixture()
+        text = self.render()
+        self.assertEqual(text.rstrip("\n").splitlines()[-1], last)
+        self.assertEqual(text.count(last), 1)
+
     def test_names_the_published_page_and_is_the_same_each_time(self):
         self.use_fixture()
+        self.assertEqual(self.run_cli("render").err, "")  # nothing is published, so there is no page to replace
         self.ok("publish", "https://example.test/decisions")
-        first = self.render()
+        done = self.run_cli("render")
+        self.assertEqual((done.code, done.out), (0, f"{self.ledger.with_name('decisions.md')}\n"))
+        self.assertEqual(done.err.count("\n"), 1)
+        for part in ("note: replace the whole content of https://example.test/decisions with this file",
+                     "never edited by hand"):
+            self.assertIn(part, done.err)
+        first = self.ledger.with_name("decisions.md").read_text(encoding="utf-8")
         self.assertIn("Published at https://example.test/decisions.", first)
-        self.assertEqual(self.render(), first)
+        self.run_cli("render")
+        self.assertEqual(self.ledger.with_name("decisions.md").read_text(encoding="utf-8"), first)
 
     def test_a_multi_line_question_stays_on_its_heading_line(self):
         self.add("First line\nsecond line?")
@@ -911,6 +927,70 @@ class Limits(CliTest):
         for part in ("note: D1 holds a card add would refuse", "--why is 41 words", "edit"):
             self.assertIn(part, out[1])
         self.ok("summary")
+
+
+class Import(CliTest):
+    """A decision closed before the ledger held it, as on a page kept by hand, goes in as one row."""
+
+    AT = "2026-12-14T09:30:00-06:00"
+
+    def test_a_ruled_decision_goes_in_closed_under_the_number_the_owner_knows(self):
+        self.assertEqual(self.ok("import", "--id", "d19", "--question", "Phase 2 keeps single row actions as buttons.",
+                                 "--ruling", "All recommended", "--at", self.AT, "--where", "message 40").out, "D19\n")
+        entry = self.entry("D19")
+        self.assertEqual((entry["kind"], entry["status"], entry["legacy"], entry["shown"], entry["added"]),
+                         ("ask", "answered", False, None, self.AT))
+        self.assertEqual(entry["ruling"], {"text": "All recommended", "at": self.AT, "where": "message 40"})
+        self.assertEqual(self.data()["nextId"], 20)
+        self.assertEqual(self.add("Next?"), "D20")  # a new decision is numbered on from the imported one
+        self.assertEqual(self.ok("import", "--id", "D7", "--question", "An older one.", "--ruling", "Yes.",
+                                 "--at", self.AT).out, "D7\n")
+        self.assertEqual(self.data()["nextId"], 21)  # an id below the highest moves nothing
+        self.assertEqual(self.ok("import", "--question", "No number given.", "--ruling-file", "-", "--at", self.AT,
+                                 stdin=b"Do it.\n").out, "D21\n")
+        self.assertEqual(self.entry("D21")["ruling"]["text"], "Do it.\n")
+
+    def test_a_dropped_ask_and_a_vetoed_choice_go_in_closed_too(self):
+        self.ok("import", "--question", "Save a 473 USD allowance?", "--withdrawn", "The Discount replaced it.",
+                "--at", self.AT)
+        self.ok("import", "--kind", "decided", "--question", "Skip the browser tests.", "--ruling", "No, run them.",
+                "--at", self.AT)
+        d1, d2 = self.entry("D1"), self.entry("D2")
+        self.assertEqual((d1["status"], d1["withdrawn"]), ("withdrawn", {"at": self.AT, "reason": "The Discount replaced it."}))
+        self.assertEqual((d2["kind"], d2["status"], d2["ruling"]["text"]), ("decided", "vetoed", "No, run them."))
+
+    def test_an_imported_decision_waits_on_nobody_and_is_one_row_of_the_page(self):
+        self.ok("import", "--id", "D19", "--question", "Phase 2 keeps single row actions as buttons.", "--ruling",
+                "All recommended", "--at", self.AT)
+        self.assertEqual(self.summary(), "Decisions: none open.")
+        self.assertEqual(len(self.ok("check").out.splitlines()), 1)  # no field of a card is asked of it
+        self.assertEqual(self.ok("card", "--unshown").out, "nothing is waiting to be shown\n")
+        page = Path(self.ok("render").out.strip()).read_text(encoding="utf-8")
+        self.assertIn("| D19 | Phase 2 keeps single row actions as buttons. | Answered: \u201cAll recommended\u201d | "
+                      "2026-12-14 |", page)
+        self.assertNotIn("Waiting on you", page)
+        self.refused(self.run_cli("answer", "D19", "--ruling", "Again."), "answered once")
+        self.assertTrue(Path(self.ok("notes", "D19").out.strip()).is_file())  # its old card and evidence go here
+
+    def test_import_refuses_what_it_cannot_record_as_closed(self):
+        self.ok("import", "--id", "D19", "--question", "One.", "--ruling", "Yes.", "--at", self.AT)
+        before = self.ledger.read_bytes()
+        q = ["import", "--question", "Two."]
+        for args, needles in (
+                (q + ["--ruling", "Yes."], ["--at", "add"]),
+                (q + ["--at", self.AT], ["--ruling", "--withdrawn"]),
+                (q + ["--ruling", "Yes.", "--withdrawn", "Dropped.", "--at", self.AT], ["not both"]),
+                (q + ["--kind", "decided", "--withdrawn", "Dropped.", "--at", self.AT], ["veto", "add --kind decided"]),
+                (q + ["--ruling", "Yes.", "--at", self.AT, "--id", "D19"], ["D19 is already in the ledger", "D20"]),
+                (q + ["--ruling", "Yes.", "--at", self.AT, "--id", "19"], ["not an id", "D19"]),
+                (q + ["--ruling", "  ", "--at", self.AT], ["owner's own words"]),
+                (q + ["--withdrawn", " ", "--at", self.AT], ["reason"]),
+                (q + ["--ruling", "Yes.", "--at", "yesterday"], ["offset"]),
+                (["import", "--question", sentence(31), "--ruling", "Yes.", "--at", self.AT],
+                 ["--question is 31 words", "notes"])):
+            with self.subTest(args=args):
+                self.refused(self.run_cli(*args), *needles)
+        self.assertEqual(self.ledger.read_bytes(), before)
 
 
 class Notes(CliTest):
@@ -1244,8 +1324,8 @@ class ShowAndAnswer(CliTest):
         help_text = self.ok("--help", ledger=False).out
         self.assertIn("no arguments", help_text)
         result = self.ok(ledger=False)
-        for command in ("add", "card", "notes", "shown", "answer", "veto", "withdraw", "edit", "publish", "render",
-                        "list", "check", "summary"):
+        for command in ("add", "import", "card", "notes", "shown", "answer", "veto", "withdraw", "edit", "publish",
+                        "render", "list", "check", "summary"):
             self.assertIn(f"decisions.py {command} ", result.out)
         self.assertIn("--not-shown-in", result.out)
 
@@ -1284,6 +1364,18 @@ class Text(unittest.TestCase):
         self.assertIsNone(re.search(r"--card\b", body + self.text("references/ledger.md")))
         self.assertIsNone(re.search(r"<details>", body))
         self.assertIn(".nthplusio-skills/decisions/", body)
+
+    def test_the_text_makes_the_published_page_the_rendered_file_and_nothing_else(self):
+        body = self.text("SKILL.md")
+        page = [line for line in body.splitlines() if line.startswith("- **Give the user a page.**")]
+        self.assertEqual(len(page), 1)
+        for part in ("`render`", "`publish`", "whole"):
+            self.assertIn(part, page[0])
+        self.assertRegex(page[0], r"[Nn]ever write or edit that page")
+        self.assertIn("`import`", body)
+        reference = self.text("references/ledger.md")
+        self.assertIn("- `import --question TEXT", reference)
+        self.assertRegex(reference, r"`publish \(URL \| --clear\)`[^\n]*never edit")
 
     def test_the_reference_states_the_caps_the_script_enforces(self):
         body = self.text("references/ledger.md")

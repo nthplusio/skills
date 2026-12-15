@@ -5,6 +5,8 @@ Usage:
   decisions.py add --question TEXT --recommendation TEXT --why TEXT --now TEXT (--option TEXT... | --step TEXT...
                    [--if-wait TEXT]) [--example TEXT] [--tradeoff TEXT] [--block NAME]... [--at TIME] [--ledger PATH]
   decisions.py add --kind decided --question TEXT --why TEXT [--at TIME] [--ledger PATH]
+  decisions.py import --question TEXT (--ruling TEXT | --ruling-file FILE | --withdrawn REASON) --at TIME
+                   [--kind ask|decided] [--id ID] [--where TEXT] [--ledger PATH]
   decisions.py card (ID... | --unshown) [--ledger PATH]
   decisions.py notes ID [--ledger PATH]
   decisions.py shown (ID... | --all) --where TEXT [--at TIME] [--ledger PATH]
@@ -51,12 +53,16 @@ not kept, since that page is the owner's document in every thread. `answer` refu
 card is not recorded as shown: the owner would be ruling on a card they did not see.
 
 `render` writes the owner's page: each open ask's card, one line per standing choice, and one table row per
-ruling. A ledger written before cards had fields (schemaVersion 1) is still read. Its entries are marked `legacy`,
+ruling. The page published for the owner is that file and nothing else: it is replaced whole after each change and
+never edited, and its last line says so; with an address published, `render` names it in one `note:` line on
+stderr. `import` records a decision closed before the ledger held it, such as one
+on a page kept by hand, as one row: what was decided and the owner's words, with --id when the owner already
+knows it by a number. A ledger written before cards had fields (schemaVersion 1) is still read. Its entries are marked `legacy`,
 and the first save rewrites the file in today's shape and moves each earlier card, as the owner saw it, into that
 entry's notes file. `check` names the open legacy asks; give each its fields with `edit`.
 
 Another script imports the functions load, counts, summary_line, open_asks, default_path, card_lines, notes_path,
-shown_from_root, one_line and Refusal. Importing this file does nothing else. A refusal prints one line starting `error: ` on stderr, says
+shown_from_root, one_line, render and Refusal. Importing this file does nothing else. A refusal prints one line starting `error: ` on stderr, says
 what to do next and exits 1. Only the Python standard library is used.
 """
 
@@ -95,6 +101,9 @@ CAPS = {"question": 30, "recommendation": 35, "why": 40, "now": 40, "example": 6
 ITEM_CAPS = {"options": (4, 30), "steps": (5, 40)}  # how many, and the most words in each
 CARD_CAP, CARD_CAP_WITH_EXAMPLE = 170, 210
 EARLIER_CARD = "## Card as first shown"  # the heading a notes file keeps a version 1 card under
+# The last line of the rendered page. The page is never edited: it is written again from the ledger.
+PAGE_NOTE = ("_Rendered from the decisions ledger and replaced whole after each change. An edit made on this page "
+             "is lost._")
 LETTERED = re.compile(r"^\(([a-z])\)\s*(?=\S)")
 
 
@@ -594,7 +603,7 @@ def render(ledger, path=None):
     c = counts(ledger)
     out = ["# Decisions", ""]
     if not entries:
-        return "\n".join(out + ["No decisions recorded.", ""])
+        return "\n".join(out + ["No decisions recorded.", "", PAGE_NOTE, ""])
     out += [f"{c['open']} open ({c['blocking']} blocking), {c['decided']} decided without you, "
             f"{c['unshown']} not yet shown.", ""]
     if ledger["published"]:
@@ -633,7 +642,7 @@ def render(ledger, path=None):
             link = f" ({detail(entry)})" if detail(entry) else ""
             out.append(f"| {entry['id']} | {cell(entry['question'], 140)}{link} | {ruling} | {when[:10]} |")
         out.append("")
-    return "\n".join(out)
+    return "\n".join(out + [PAGE_NOTE, ""])
 
 
 # --------------------------------------------------------------------------
@@ -713,6 +722,58 @@ def cmd_add(args):
         raise Refusal(f"nothing was added: {found[0]}{more}")
     ledger["entries"].append(entry)
     ledger["nextId"] += 1
+    save(path, ledger)
+    print(entry["id"])
+
+
+def cmd_import(args):
+    """A decision that was closed before the ledger held it, as one entry: what was decided, and the owner's
+    words or the reason it was dropped. It asks for none of the fields of a card, since nobody rules on it again."""
+    path = ledger_path(args)
+    ledger = load(path)
+    ruled = args.ruling is not None or args.ruling_file is not None
+    if ruled == (args.withdrawn is not None):
+        raise Refusal("import needs how the decision was closed: the owner's own words with --ruling TEXT or "
+                      "--ruling-file FILE, or --withdrawn REASON for an ask that was dropped unanswered, not both "
+                      "and not neither")
+    if args.at is None:
+        raise Refusal("import needs --at, when the owner ruled or the ask was dropped, with its offset, such as "
+                      "2026-12-14T09:30:00-06:00; a decision still open or standing is recorded with add")
+    if args.kind == "decided" and not ruled:
+        raise Refusal("a choice made without asking is closed only by the owner's veto: pass their words with "
+                      "--ruling, or record a choice that still stands with add --kind decided")
+    if not args.question.strip():
+        raise Refusal("import needs --question: what was decided, as one sentence")
+    if words(args.question) > CAPS["question"]:
+        raise Refusal(f"--question is {words(args.question)} words and a row of the page gives it "
+                      f"{CAPS['question']}; say what was decided in one sentence and put the rest in the entry's "
+                      "notes file (decisions.py notes <id>)")
+    number = ledger["nextId"]
+    if args.id is not None:
+        match = re.fullmatch(r"[Dd]([1-9][0-9]*)", args.id.strip())
+        if not match:
+            raise Refusal(f"--id {args.id} is not an id; write the number the owner knows the decision by as D19, "
+                          f"or leave --id out for the next free id, D{number}")
+        number = int(match.group(1))
+        if any(entry["id"] == f"D{number}" for entry in ledger["entries"]):
+            raise Refusal(f"D{number} is already in the ledger, and an id is used once; leave --id out for the "
+                          f"next free id, D{ledger['nextId']}")
+    at = moment_from(args)
+    entry = {"id": f"D{number}", "kind": args.kind, "question": args.question, "recommendation": "", "why": "",
+             "now": "", "example": "", "options": [], "steps": [], "ifWait": "", "tradeoff": "", "blocks": [],
+             "legacy": False, "status": "withdrawn", "ruling": None, "withdrawn": None, "shown": None, "added": at}
+    if ruled:
+        text = text_from(args, "ruling", "ruling")
+        if text is None or not text.strip():
+            raise Refusal("import needs the owner's own words: pass them with --ruling TEXT or --ruling-file FILE")
+        entry.update(status="answered" if args.kind == "ask" else "vetoed",
+                     ruling={"text": text, "at": at, "where": args.where})
+    else:
+        if not args.withdrawn.strip():
+            raise Refusal("--withdrawn needs the reason the ask was dropped, and what replaced it")
+        entry["withdrawn"] = {"at": at, "reason": args.withdrawn}
+    ledger["entries"].append(entry)
+    ledger["nextId"] = max(ledger["nextId"], number + 1)
     save(path, ledger)
     print(entry["id"])
 
@@ -886,9 +947,14 @@ def cmd_publish(args):
 
 def cmd_render(args):
     path = ledger_path(args)
+    ledger = load(path)
     out = Path(args.out) if args.out else path.with_name(RENDERED_NAME)
-    write_atomically(out, render(load(path), path).encode("utf-8"), keep_previous=False)
+    write_atomically(out, render(ledger, path).encode("utf-8"), keep_previous=False)
     print(out)
+    if ledger["published"]:  # said where the file is written, since that is when the page falls behind
+        print(f"note: replace the whole content of {one_line(ledger['published'])} with this file, or with "
+              "tracking-projects' overview when that is the page published there; that page is never edited by "
+              "hand", file=sys.stderr)
 
 
 def cmd_list(args):
@@ -993,6 +1059,19 @@ def build_parser():
                    help="what waits on the answer, stored exactly as given; a task of an orchestrated run is "
                         "<rootSlug>/<task>; repeat for each")
     card_flags(p)
+    p = command("import", cmd_import)
+    p.add_argument("--kind", choices=("ask", "decided"), default="ask", help="ask for a question the owner answered "
+                   "or that was dropped; decided for a choice of the agent's that the owner vetoed")
+    p.add_argument("--question", required=True, help=f"what was decided, as one sentence; at most "
+                   f"{CAPS['question']} words")
+    p.add_argument("--ruling", help="the owner's own words, stored exactly as given")
+    p.add_argument("--ruling-file", help="read the owner's words from this file (- for standard input)")
+    p.add_argument("--withdrawn", metavar="REASON", help="for an ask dropped unanswered: why, and what replaced it")
+    p.add_argument("--at", help="required: when the owner ruled or the ask was dropped, with its offset, such as "
+                   "2026-12-14T09:30:00-06:00")
+    p.add_argument("--where", help="where the owner said it, such as a message or a link")
+    p.add_argument("--id", help="the number the owner already knows the decision by, such as D19, when it is not "
+                   "in the ledger; by default the next free id")
     p = command("card", cmd_card)
     p.add_argument("ids", nargs="*", metavar="ID")
     p.add_argument("--unshown", action="store_true", help="every open ask and standing choice not yet shown")

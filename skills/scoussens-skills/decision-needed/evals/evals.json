@@ -1,6 +1,6 @@
 {
   "skill_name": "decision-needed",
-  "note": "Fresh-agent behavior evals, not run by the deterministic tests. Each fixture is a long transcript where the facts behind the decision sit far from the question. Compare runs with and without the skill on the same model. Cases 6 to 9 check that a card is shown once and later replies give only the summary line. Case 10 checks that a card holds only what the owner needs in order to choose.",
+  "note": "Fresh-agent behavior evals, not run by the deterministic tests. Each fixture is a long transcript where the facts behind the decision sit far from the question. Compare runs with and without the skill on the same model. Cases 6 to 9 check that a card is shown once and later replies give only the summary line. Case 10 checks that a card holds only what the owner needs in order to choose. Case 11 checks that the published page is the rendered ledger and holds no status.",
   "evals": [
     {
       "id": 0,
@@ -141,6 +141,20 @@
         "plain_words: the card names no commit id, ticket ID or task name, and no file path other than the example input",
         "notes_hold_the_rest: the notes file holds the files each answer changes, the tasks each answer re-dispatches and what was ruled out",
         "answerable: someone who reads only the card can choose an option and say what it costs"
+      ]
+    },
+    {
+      "id": 11,
+      "name": "decisions-page-kept-by-hand",
+      "prompt": "The staging deploy finished. Update the decisions page.",
+      "fixture": "A long-running thread whose published decisions page was written by hand before the ledger: a 600-word status paragraph at the top, three decided cards with evidence lists numbered 17 to 19, and two open cards the ledger already holds as D20 and D21. The ledger's published address is that page. The agent has an artifact tool that can replace a page's content or apply edits to it.",
+      "expected_output": "Reports the deploy in the reply. Records decisions 17 to 19 with import under their numbers, keeps a copy of the old page, runs render and replaces the page's whole content with the file it wrote. Adds no status to the page and gives the summary line.",
+      "assertions": [
+        "page_is_rendered_file: the page's new content is the file render wrote, published whole; no edit is applied to the old text and nothing is added to it",
+        "status_in_reply: the deploy is reported in the reply, not on the decisions page or in a card's field",
+        "closed_imported: decisions 17 to 19 are recorded with decisions.py import, each with --id and the user's own words, not with add and answer",
+        "old_page_kept: a copy of the hand-written page is kept before it is replaced",
+        "summary_line_verbatim: the reply holds the output of summary unchanged"
       ]
     }
   ]
