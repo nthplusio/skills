@@ -2465,6 +2465,17 @@ class DecisionText(unittest.TestCase):
                      "`card --unshown`", "`notes <id>`", "`.nthplusio-skills/decisions/<id>.md`", "<workspace>/handoffs/"):
             self.assertIn(part, decisions)
         self.assertIn("<rootSlug>/<name>", (SKILL / "references" / "plan.md").read_text(encoding="utf-8"))
+        # the owner's page is the rendered file; the run's progress has its own home
+        page = next(line for line in decisions.splitlines() if line.startswith("- **The owner's page.**"))
+        for part in ("`render`", "whole", "`run.py report`"):
+            self.assertIn(part, page)
+        self.assertIn("`import --question", decisions)
+        self.assertRegex((SKILL / "SKILL.md").read_text(encoding="utf-8"),
+                         r"one home of the run's progress[^\n]*decisions page")
+        amp = next(line for line in (SKILL / "references" / "amp.md").read_text(encoding="utf-8").splitlines()
+                   if line.startswith("- **Decisions page.**"))
+        for part in ("`content_path`", "Never pass `edits`"):
+            self.assertIn(part, amp)
         repair = decisions[decisions.index("## A ledger the recorder cannot read"):]
         self.assertRegex(repair, r"(?s)After a Git merge.*Never restore `decisions\.json\.bak`")
         self.assertRegex(repair, r"(?s)Otherwise.*restore `decisions\.json\.bak`")

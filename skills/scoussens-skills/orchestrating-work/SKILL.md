@@ -118,7 +118,7 @@ If it fails, add a fix task for the owner of each failing piece of code, add tho
 
 ## 8. Report
 
-`run.py report <workspace>` writes `<workspace>/report.md` from the run's files: mid-run, where every task stands; once settled, the base of your final report. Run it when the owner asks for progress and when the run settles. `next` lists what happened since the last report under `sinceReport`; whether the owner hears about it before they ask is your call. The report takes the decisions from the ledger and ends with what the recorder cannot know, such as what is pushed. Add that yourself.
+`run.py report <workspace>` writes `<workspace>/report.md` from the run's files: mid-run, where every task stands; once settled, the base of your final report. Run it when the owner asks for progress and when the run settles. `next` lists what happened since the last report under `sinceReport`; whether the owner hears about it before they ask is your call. The report takes the decisions from the ledger and ends with what the recorder cannot know, such as what is pushed. Add that yourself. The report is the one home of the run's progress: keep no running account of it on the decisions page or in a decision's card.
 
 ## 9. Deliver
 
