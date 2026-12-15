@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "published": null,
-  "nextId": 36,
+  "nextId": 37,
   "entries": [
     {
       "id": "D1",
@@ -675,6 +675,23 @@
         "where": "https://ampcode.com/threads/T-01a27550-22bf-77e6-8cf1-833637208b4f"
       },
       "added": "2026-12-15T14:10:12.025+00:00"
+    },
+    {
+      "id": "D36",
+      "kind": "decided",
+      "question": "For the workspace refresh, run the pstack sync against cursor/plugins at 0a7e681 and drop the slack-signal row from the saved Amp profile.",
+      "recommendation": "",
+      "options": [],
+      "card": "Chosen by the agent: a copy of the pack skills alone would not have changed poteto-mode, so the refresh also ran a pstack sync. It used the local clone of cursor/plugins at 0a7e681, the commit the trial ran on, instead of fetching a newer upstream; no installed file differs from ea36ce9. The saved Amp profile lost its slack-signal row, a need only the retired set had. Both are in workspace skills commit 53441bf.",
+      "blocks": [],
+      "status": "standing",
+      "ruling": null,
+      "withdrawn": null,
+      "shown": {
+        "at": "2026-12-15T14:39:47.396+00:00",
+        "where": "https://ampcode.com/threads/T-01a27550-22bf-77e6-8cf1-833637208b4f"
+      },
+      "added": "2026-12-15T14:39:47.369+00:00"
     }
   ]
 }
