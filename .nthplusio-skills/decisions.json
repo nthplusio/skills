@@ -1,7 +1,7 @@
 {
   "schemaVersion": 2,
   "published": null,
-  "nextId": 41,
+  "nextId": 43,
   "entries": [
     {
       "id": "D1",
@@ -1000,6 +1000,52 @@
         "where": "https://ampcode.com/threads/T-01a27550-22bf-77e6-8cf1-833637208b4f"
       },
       "added": "2026-12-15T16:19:16.529+00:00"
+    },
+    {
+      "id": "D41",
+      "kind": "decided",
+      "question": "decisions.py gains import, which records a decision closed before the ledger held it as one row, and tracking-projects prints it for closed items in an older record.",
+      "recommendation": "",
+      "why": "The agent chose it so a page kept by hand can be replaced without inventing a recommendation and options for decisions nobody rules on again.",
+      "now": "",
+      "example": "",
+      "options": [],
+      "steps": [],
+      "ifWait": "",
+      "tradeoff": "",
+      "blocks": [],
+      "legacy": false,
+      "status": "standing",
+      "ruling": null,
+      "withdrawn": null,
+      "shown": {
+        "at": "2026-12-15T21:06:31.965+00:00",
+        "where": "https://ampcode.com/threads/T-01a27550-22bf-77e6-8cf1-833637208b4f"
+      },
+      "added": "2026-12-15T21:06:31.857+00:00"
+    },
+    {
+      "id": "D42",
+      "kind": "decided",
+      "question": "The rendered page says it is never edited by hand, and render names the published page to replace; no script checks what is at that address.",
+      "recommendation": "",
+      "why": "The agent chose a reminder at the moment the file is written, because the script cannot read an artifact or a web page.",
+      "now": "",
+      "example": "",
+      "options": [],
+      "steps": [],
+      "ifWait": "",
+      "tradeoff": "",
+      "blocks": [],
+      "legacy": false,
+      "status": "standing",
+      "ruling": null,
+      "withdrawn": null,
+      "shown": {
+        "at": "2026-12-15T21:06:31.965+00:00",
+        "where": "https://ampcode.com/threads/T-01a27550-22bf-77e6-8cf1-833637208b4f"
+      },
+      "added": "2026-12-15T21:06:31.893+00:00"
     }
   ]
 }
