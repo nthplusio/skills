@@ -184,15 +184,18 @@ It leans on other skills in the pack: `configuring-skills` for its settings,
 `working-tickets` for tickets named in the goal, and `pr-review-round` for the
 pull request that comes out.
 
-Cursor's `orchestrate` plugin, which `pstack-sync` installs and adapts as its
-`orchestrate` set, stays available until one milestone has been run under both
-and the owner retires it. It has a root planner that never codes, a scripted
-loop that spawns and polls worker threads, and the same three files in
-`.orchestrate/<slug>/`. Do not run both on one workspace.
+`pstack-sync` used to install and adapt Cursor's `orchestrate` plugin as its
+`orchestrate` set, with an Amp runtime adapter and an `orchestrate-bridge`
+plugin. That set is retired, and `orchestrating-work` is the pack's one
+coordinator. If you installed the set, delete the `orchestrate` skill folder
+and `.nthplusio-skills/pstack-sync/sets/orchestrate/` from your skills
+directory, and remove the `orchestrate-bridge` plugin. The workflow reference
+that the `pstack` set installs into `poteto-mode` now sends multi-agent runs to
+`orchestrating-work`.
 
 The `dashboard` skill draws one page from a status file that follows its
 contract (`dashboard/references/status-contract.md`), so the same page serves
-an orchestrate loop, a task with subagents, or a thread with child threads.
+an orchestrated run, a task with subagents, or a thread with child threads.
 `harness-discovery` records what the running harness can do, keyed by harness
 name, for `pstack-sync`, `dashboard` and any skill that publishes HTML. Name
 `/harness-discovery` to refresh facts; `pstack-sync` loads discovery itself.

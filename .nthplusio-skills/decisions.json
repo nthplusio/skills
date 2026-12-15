@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "published": null,
-  "nextId": 31,
+  "nextId": 36,
   "entries": [
     {
       "id": "D1",
@@ -590,6 +590,91 @@
         "where": "https://ampcode.com/threads/T-01a27550-22bf-77e6-8cf1-833637208b4f"
       },
       "added": "2026-12-15T05:50:35.728+00:00"
+    },
+    {
+      "id": "D31",
+      "kind": "decided",
+      "question": "With the orchestrate set dropped, remove everything only that set used, and keep sync.py's port, extension and plugin-publishing features.",
+      "recommendation": "",
+      "options": [],
+      "card": "Chosen by the agent: removed 39 files (the set's two files, the Amp runtime adapter with the orchestrate-bridge plugin source, the adapter interface, the native recorder, its Git helper, their reference and test), because nothing else in the pack installs or runs them. Kept the port, extension and plugin-publishing code in sync.py, which fixture tests still cover and which a later publish needs to retire the bridge plugin.",
+      "blocks": [],
+      "status": "standing",
+      "ruling": null,
+      "withdrawn": null,
+      "shown": {
+        "at": "2026-12-15T14:10:20.444+00:00",
+        "where": "https://ampcode.com/threads/T-01a27550-22bf-77e6-8cf1-833637208b4f"
+      },
+      "added": "2026-12-15T14:10:11.916+00:00"
+    },
+    {
+      "id": "D32",
+      "kind": "decided",
+      "question": "Point the poteto-mode pointer from its SKILL.md, because upstream no longer ships playbooks/orchestrate.md.",
+      "recommendation": "",
+      "options": [],
+      "card": "Chosen by the agent: the pstack set's extension pointed from playbooks/orchestrate.md, a file upstream pstack dropped, so the installed workflow reference had nothing linking to it. The entry point is now poteto-mode's SKILL.md, which adds a two-line pointer to every poteto-mode load.",
+      "blocks": [],
+      "status": "standing",
+      "ruling": null,
+      "withdrawn": null,
+      "shown": {
+        "at": "2026-12-15T14:10:20.472+00:00",
+        "where": "https://ampcode.com/threads/T-01a27550-22bf-77e6-8cf1-833637208b4f"
+      },
+      "added": "2026-12-15T14:10:11.943+00:00"
+    },
+    {
+      "id": "D33",
+      "kind": "decided",
+      "question": "Replace the 80-line orchestration workflow reference with a short router to orchestrating-work.",
+      "recommendation": "",
+      "options": [],
+      "card": "Chosen by the agent: the reference installed into poteto-mode now says that a multi-agent run belongs to orchestrating-work and that bounded fan-out stays with swarm, arena and interrogate. The old rules on naming, worktrees, integration and proof were written around the removed recorder and adapter; they were dropped without a rule-by-rule comparison against orchestrating-work.",
+      "blocks": [],
+      "status": "standing",
+      "ruling": null,
+      "withdrawn": null,
+      "shown": {
+        "at": "2026-12-15T14:10:20.499+00:00",
+        "where": "https://ampcode.com/threads/T-01a27550-22bf-77e6-8cf1-833637208b4f"
+      },
+      "added": "2026-12-15T14:10:11.970+00:00"
+    },
+    {
+      "id": "D34",
+      "kind": "decided",
+      "question": "Remove the dashboard contract's Amp publication receipt subsection along with the producer that read it.",
+      "recommendation": "",
+      "options": [],
+      "card": "Chosen by the agent: the only reader of the '## Publication receipt' handoff section was the removed adapter's dashboard producer, and orchestrating-work's run.py status writes no publication stages, so the subsection described nothing the pack still does.",
+      "blocks": [],
+      "status": "standing",
+      "ruling": null,
+      "withdrawn": null,
+      "shown": {
+        "at": "2026-12-15T14:10:20.526+00:00",
+        "where": "https://ampcode.com/threads/T-01a27550-22bf-77e6-8cf1-833637208b4f"
+      },
+      "added": "2026-12-15T14:10:11.997+00:00"
+    },
+    {
+      "id": "D35",
+      "kind": "decided",
+      "question": "In the shipped Amp profile, drop the slack-signal row and the run-naming section, and rewrite the cursor-sdk and cursor-tools rows.",
+      "recommendation": "",
+      "options": [],
+      "card": "Chosen by the agent: slack-signal was the removed set's own need; the naming section and the two rows described the removed adapter and its scripted loop. cursor-sdk is now 'none' and cursor-tools names the shell tool and gh. The profile template lost its naming section for the same reason.",
+      "blocks": [],
+      "status": "standing",
+      "ruling": null,
+      "withdrawn": null,
+      "shown": {
+        "at": "2026-12-15T14:10:20.553+00:00",
+        "where": "https://ampcode.com/threads/T-01a27550-22bf-77e6-8cf1-833637208b4f"
+      },
+      "added": "2026-12-15T14:10:12.025+00:00"
     }
   ]
 }

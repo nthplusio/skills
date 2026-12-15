@@ -12,7 +12,7 @@ The pack coordinates large work through Cursor's `orchestrate` plugin, adapted f
 - **Its model selection is broken on Amp.** The root planner defaults to the retired mode `high`. `inherit` means the CLI default on one spawn path and mode `high` on the other. The catalog has no Fable or Sonnet entry. The root planner never sees the catalog, and native execution ignores `tasks[].model`. Detail is in the audit in the thread that produced this plan and in the research artifact linked under Sources.
 - **Its philosophy was written for an older generation of models and for Cursor's cloud agents.** Anthropic's guidance from October to December 2026 argues against several of its rules, and our own runs agree: in `orchestrate-run-feedback-program.md`, a planner that used worktree subagents finished faster than the scripted loop on comparable scope, and the loop needed a manual nudge after its planner went idle.
 
-History sets one constraint. This pack shipped its own `orchestration-run` and `orchestration-setup` and retired them, because two coordinators with two state shapes doubled every dashboard and gate change (`orchestrate-sync-program.md`). The new skill replaces the synced set after a side-by-side run. It does not sit beside it.
+History sets one constraint. This pack shipped its own `orchestration-run` and `orchestration-setup` and retired them, because two coordinators with two state shapes doubled every dashboard and gate change (`orchestrate-sync-program.md`). The new skill replaces the synced set. It does not sit beside it.
 
 ## Philosophy: keep, change, drop
 
@@ -98,7 +98,7 @@ A skill installs as one directory and may link only inside it, so each seam belo
 | `decision-needed` | Each question for the owner | A self-contained decision card | None. |
 | `working-tickets` | Ticket IDs named in the goal | Ticket policy and updates; an epic's children map to tasks | None. Tickets stay a projection of `state.json`. |
 | `pr-review-round` | The run's pull request | A review round under the repository's review settings | None. Optional final step. |
-| `pstack-sync` | Nothing at run time | Nothing | Retire the `orchestrate` set, its adapter and its transforms after the side-by-side run. Point the Poteto entry text at the new skill. |
+| `pstack-sync` | Nothing at run time | Nothing | Done on 2026-12-15: the `orchestrate` set, its Amp adapter and its transforms are removed, and the workflow reference the `pstack` set installs into `poteto-mode` names the new skill. |
 
 One overlap needs a rule. A run can have three status stores: `state.json`, the tracking record and tickets. `state.json` holds lifecycle. The tracking record holds what the owner reads, and is required only for runs that span sessions. What the owner decides is in the repository's decisions ledger, `.nthplusio-skills/decisions.json`, which the record's overview page and the run recorder both read ([decision ledger](decision-ledger.md)). Tickets are updated from `state.json` and never edited as a second task list.
 
@@ -112,10 +112,10 @@ Ruled by the owner on 2026-12-14, in the thread that produced this plan:
 Made in the draft and accepted with the same answer:
 
 - The lead seat defaults to Opus 5.5 at `high`, with Fable 5.2 for ambiguous goals. It is a setting; Anthropic measured no gain from Fable in the orchestrator seat on fan-out work.
-- The skill is named `orchestrating-work`, following the pack's gerund names. The synced set holds `orchestrate` until it is retired.
+- The skill is named `orchestrating-work`, following the pack's gerund names. The synced set held `orchestrate` until it was retired.
 - The skill is written portably from `harness-discovery` facts and verified on Amp first, with Claude Code second.
 - The skill loads only on explicit invocation, as the Cursor skill does.
-- The synced set is retired only after a side-by-side run and the owner's yes.
+- The synced set was to be retired only after a side-by-side run and the owner's yes. The owner retired it on 2026-12-15 without that run.
 
 Made while building, by the agent, open to the owner's veto:
 
@@ -134,13 +134,13 @@ Made while building, by the agent, open to the owner's veto:
 - [x] The dashboard renders from the run's `status.json` with no contract change. Evidence: `test_the_status_file_renders_with_the_dashboard_skill` runs the real renderer.
 - [ ] A lead agent that loads the skill declines to fan out a goal that fails the gate, gives every task a seat from the settings, and runs one independent check on the integrated result. These are the lead's judgment, not the recorder's; `evals/evals.json` holds the four prompts and no agent has run them yet.
 - [ ] One real run on Amp completes under the skill.
-- [ ] After the side-by-side run and the owner's yes, the synced `orchestrate` set is removed in its own pull request.
+- [x] The synced `orchestrate` set is removed. The owner chose this on 2026-12-15 before any side-by-side run, so the two were never compared on one milestone.
 
 ## How to verify
 
 - `npm run verify` passes, with the skill's own tests under `evals/` covering the settings declaration and the recorder.
 - A gate case: give it a three-file change and confirm it declines to fan out.
-- A side-by-side run on one real milestone of three to five tasks, first under the synced set and then under the new skill. Compare wall time, threads spawned, operator interventions, and the final check's result. The sync program used the same method.
+- Planned and not run: a side-by-side run on one real milestone of three to five tasks, first under the synced set and then under the new skill, comparing wall time, threads spawned, operator interventions, and the final check's result. The synced set was retired on 2026-12-15 before it took place.
 
 ## Sources
 
