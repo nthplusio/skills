@@ -2005,6 +2005,11 @@ class VersionThreeRun(Workspace):
 
 
 DECISIONS = SKILL / "scripts" / "decisions.py"
+# The fields decisions.py asks of every ask, besides its question.
+FIELDS = ("--recommendation", "Target main, so the work ships with the next release.",
+          "--why", "The plan names no branch, and the lead found two in use.", "--now", "Nothing is merged yet.",
+          "--option", "Target main: it ships with the next release.",
+          "--option", "Target a release branch: it ships when that branch does.")
 
 
 class Decisions(Workspace):
@@ -2037,7 +2042,7 @@ class Decisions(Workspace):
         """An ask that holds each of this run's tasks named, plus each raw block given exactly."""
         names = [f"demo/{name}" for name in tasks] + list(blocks)
         flags = [part for name in names for part in ("--block", name)]
-        return self.decide("add", "--question", question, "--card", f"**{question}**\n\nI recommend main.", *flags)
+        return self.decide("add", "--question", question, *FIELDS, *flags)
 
     def answer(self, ident, words):
         """The owner saw the card, then ruled."""
@@ -2073,7 +2078,7 @@ class Decisions(Workspace):
         self.start(task("a"), task("b"))
         inside = self.root / "packages" / "deep"
         inside.mkdir(parents=True)
-        self.decide("add", "--question", "Which branch?", "--card", "c", "--block", "demo/b", cwd=inside, ledger=False)
+        self.decide("add", "--question", "Which branch?", *FIELDS, "--block", "demo/b", cwd=inside, ledger=False)
         self.assertTrue(self.ledger.exists())
         found = self.ok("next")
         self.assertEqual(found["decisions"]["ledger"], str(self.ledger))
@@ -2101,7 +2106,7 @@ class Decisions(Workspace):
         self.start(task("a"), task("b"))
         self.ask(blocks=["other/a"], question="Another run's ask?")  # D1
         self.ask("b")  # D2
-        self.decide("add", "--kind", "decided", "--question", "Picked a name.", "--card", "Chosen.")  # D3
+        self.decide("add", "--kind", "decided", "--question", "Picked a name.", "--why", "Chosen.")  # D3
         found = self.ok("next")
         ledger = found["decisions"]
         self.assertEqual(ledger["summary"], self.decide("summary"))  # the whole ledger's line, unchanged
@@ -2148,7 +2153,7 @@ class Decisions(Workspace):
         self.start(task("a"), task("b"), task("c"))
         self.assertEqual(self.ask("b", blocks=["the push to a remote"]), "D1")
         self.ask(question="Name the owner in the report?")
-        self.decide("add", "--kind", "decided", "--question", "Name the file decisions.json.", "--card", "Chosen.")
+        self.decide("add", "--kind", "decided", "--question", "Name the file decisions.json.", "--why", "Chosen.")
         self.ask("c", question="Keep the old names?")
         self.answer("D4", "Keep them.")
         self.ask("b", question="Which remote?")
@@ -2229,19 +2234,24 @@ class Decisions(Workspace):
         self.start(task("a"), task("b"))
         self.ask("a")
         self.ask("b", question="Ship the docs?")
-        self.decide("add", "--kind", "decided", "--question", "Skip the browser tests.", "--card", "No browser.")
+        self.decide("add", "--kind", "decided", "--question", "Skip the browser tests.", "--why", "No browser.")
         found = self.ok("next")
         self.assertFalse(found["settled"])  # held tasks still have to run
         steps = found["doNow"]
         self.assertFalse(any(step.startswith("The run is settled") for step in steps))
         show = next(step for step in steps if step.startswith("Show the owner"))
         self.assertIn("D1, D2, D3", show)
+        card, shown = re.findall(r"`([^`]+)`", show)
+        self.assertIn(f"{DECISIONS} card --unshown", card)
+        printed = self.shell(card).stdout  # the text the lead puts in front of the owner
+        for part in ("**D1. Which branch?**", "**D2. Ship the docs?**", "**Recommendation:** Target main",
+                     "(b) Target a release branch", "`demo/a`", "**D3.** Skip the browser tests. No browser."):
+            self.assertIn(part, printed)
         wait = next(step for step in steps if step.startswith("Nothing else can start"))
         for part in ("D1 holds a", "D2 holds b", self.decide("summary"), "answer"):
             self.assertIn(part, wait)
         self.assertFalse(any("Wait for the running agents" in step for step in steps))
-        command = re.findall(r"`([^`]+)`", show)[0].replace("<a link to your reply, or this thread's link or id>", "'reply 3'")
-        self.shell(command)
+        self.shell(shown.replace("<a link to your reply, or this thread's link or id>", "'reply 3'"))
         self.assertEqual(self.decide("list", "--unshown"), "")
         steps = self.ok("next")["doNow"]
         self.assertFalse(any(step.startswith("Show the owner") for step in steps))
@@ -2268,7 +2278,7 @@ class Decisions(Workspace):
                    lambda: self.decide("shown", "D1", "--where", "reply 2"),
                    lambda: self.decide("answer", "D1", "--ruling", "origin"),
                    # another skill, writing the repository's ledger from its root with no --ledger
-                   lambda: self.decide("add", "--question", "Another skill's?", "--card", "c", cwd=self.root,
+                   lambda: self.decide("add", "--question", "Another skill's?", *FIELDS, cwd=self.root,
                                        ledger=False))
         for change in changes:
             seen = self.ok("next")["token"]
@@ -2280,17 +2290,14 @@ class Decisions(Workspace):
 
     def test_a_ledger_that_cannot_be_read_holds_every_launch_until_repaired(self):
         self.start(task("a"))
-        self.ledger.parent.mkdir(exist_ok=True)
-        entry = {"id": "D1", "kind": "ask", "question": "Q?", "recommendation": "", "options": [], "card": "c",
-                 "blocks": [], "status": "open", "ruling": None, "withdrawn": None, "shown": None,
-                 "added": "2026-12-14T00:00:00+00:00"}
-        broken = {"not JSON": "{", "a schema fault": json.dumps(
-            {"schemaVersion": 1, "published": None, "nextId": 2, "entries": [{"id": "D1"}]}),
-            # two branches that each added D2, merged
-            "a repeated id": json.dumps({"schemaVersion": 1, "published": None, "nextId": 3,
-                                         "entries": [entry, {**entry, "id": "D2"}, {**entry, "id": "D2"}]}),
-            "a nextId not above every id": json.dumps({"schemaVersion": 1, "published": None, "nextId": 2,
-                                                       "entries": [entry, {**entry, "id": "D2"}]})}
+        self.ask()
+        whole = json.loads(self.ledger.read_text())  # as decisions.py writes it, holding D1
+        entry = whole["entries"][0]
+        broken = {"not JSON": "{", "a schema fault": json.dumps({**whole, "entries": [{"id": "D1"}]}),
+                  # two branches that each added D2, merged
+                  "a repeated id": json.dumps({**whole, "nextId": 3,
+                                               "entries": [entry, {**entry, "id": "D2"}, {**entry, "id": "D2"}]}),
+                  "a nextId not above every id": json.dumps({**whole, "entries": [entry, {**entry, "id": "D2"}]})}
         for what, text in broken.items():
             with self.subTest(ledger=what):
                 self.ledger.write_text(text)
@@ -2331,7 +2338,7 @@ class Decisions(Workspace):
     def test_the_report_gives_the_decisions_in_place_of_what_it_could_not_know(self):
         self.start(task("a"), task("b"))
         self.ask("b", blocks=["the push"])
-        self.decide("add", "--kind", "decided", "--question", "Name the file decisions.json.", "--card", "Chosen.")
+        self.decide("add", "--kind", "decided", "--question", "Name the file decisions.json.", "--why", "Chosen.")
         self.decide("shown", "D2", "--where", "reply 4")
         self.ask("a", question="Keep the old names?")
         self.answer("D3", "Keep them.")
@@ -2350,19 +2357,71 @@ class Decisions(Workspace):
         self.assertNotIn("What the owner still has to decide", text)
         self.assertIn("- What is pushed or published", text)
 
-    def test_the_report_keeps_each_ruling_in_the_owners_words(self):
+    def test_the_report_gives_each_ruling_one_line(self):
         self.start(task("a"))
         self.ask("a", question="Keep the old names?")
         ruling = self.root / "ruling.md"
-        ruling.write_text("Keep them.\nBut rename `qty` to `quantity`.")
+        ruling.write_text("Keep them.\n\nBut rename `qty` to `quantity`.\n")
         self.decide("shown", "D1", "--where", "reply 1")
-        self.decide("answer", "D1", "--ruling-file", ruling)
-        self.decide("add", "--kind", "decided", "--question", "Skip the browser tests.", "--card", "No browser.")
-        self.decide("veto", "D2", "--ruling", "No, run them.")
+        self.decide("answer", "D1", "--ruling-file", ruling, "--at", "2026-12-15T09:30:00-06:00")
+        self.decide("add", "--kind", "decided", "--question", "Skip the browser tests.", "--why", "No browser.")
+        self.decide("veto", "D2", "--ruling", "No, run them.", "--at", "2026-12-15T10:00:00-06:00")
+        self.ask(question="Which remote?")
+        long = "Push to origin, " + "and tell me first, " * 12 + "every time."
+        self.decide("shown", "D3", "--where", "reply 2")
+        self.decide("answer", "D3", "--ruling", long, "--at", "2026-12-15T11:00:00-06:00")
         text = self.report()
-        self.assertIn("  > Keep them.\n  > But rename `qty` to `quantity`.", text)
-        self.assertIn("  > No, run them.", text)
+        section = text[text.index("## Decisions"):text.index("## What the recorder cannot know")]
+        rulings = [line for line in section.splitlines() if "2026-12-15: " in line]
+        self.assertEqual(rulings[:2], ['- D1: Keep the old names? Answered 2026-12-15: "Keep them. But rename `qty` to `quantity`."',
+                                       '- D2: Skip the browser tests. Vetoed 2026-12-15: "No, run them."'])
+        self.assertEqual(len(rulings), 3)  # one line each, and no line of the section belongs to no entry
+        self.assertEqual(len([line for line in section.splitlines() if line.startswith((" ", ">"))]), 0)
+        said = rulings[2].split(': "', 1)[1]
+        self.assertTrue(rulings[2].startswith("- D3: Which remote? Answered 2026-12-15: "), rulings[2])
+        self.assertTrue(said.startswith("Push to origin, and tell me first, ") and said.endswith('\u2026"'), said)
+        self.assertLessEqual(len(said), 161)  # about 160 characters of the owner's words, then the closing quote
+        self.assertNotIn("every time.", section)
         self.assertNotIn("still standing", text)  # D2 was vetoed
+        # The ledger still holds every word the owner said.
+        self.assertEqual(json.loads(self.decide("list", "--json"))[2]["ruling"]["text"], long)
+
+    def test_the_report_ends_an_open_ask_with_its_notes_file(self):
+        self.start(task("a"), task("b"))
+        self.ask("a")
+        self.ask("b", question="Ship the docs?")
+        notes = self.decide("notes", "D1")  # the path decisions.py prints for the file it made
+        self.assertEqual(notes, str(self.ledger.parent / "decisions" / "D1.md"))
+        lines = {line.split(":")[0]: line for line in self.report().splitlines() if line.startswith("- D")}
+        self.assertTrue(lines["- D1"].endswith(f"Holds this run's a. Notes: {notes}"), lines["- D1"])
+        self.assertTrue(lines["- D2"].endswith("Holds this run's b."), lines["- D2"])  # no notes file, none named
+
+    def test_a_ledger_from_before_cards_had_fields_is_still_read(self):
+        self.start(task("a"), task("b"))
+        self.ledger.parent.mkdir(exist_ok=True)
+        entry = {"id": "D1", "kind": "ask", "question": "Which branch?", "recommendation": "main", "options": [],
+                 "card": "**Which branch?**\n\nI recommend main.", "blocks": ["demo/b"], "status": "open",
+                 "ruling": None, "withdrawn": None, "shown": None, "added": "2026-12-14T00:00:00+00:00"}
+        old = json.dumps({"schemaVersion": 1, "published": None, "nextId": 3, "entries": [
+            entry, {**entry, "id": "D2", "kind": "decided", "question": "Picked a name.", "recommendation": "",
+                    "card": "Chosen.", "blocks": [], "status": "standing"}]})
+        self.ledger.write_text(old)
+        found = self.ok("next")
+        self.assertEqual((found["decisions"]["fault"], found["awaitingDecision"], found["launchable"]),
+                         (None, {"b": ["D1"]}, ["a"]))
+        self.assertEqual(found["decisions"]["summary"], self.decide("summary"))
+        self.assertIn("D1", self.refused("reserve", "--task", "b"))
+        text = self.report()
+        self.assertIn("- D1: Which branch? Blocks demo/b; not yet shown to the owner. Holds this run's b.", text)
+        self.assertIn("- D2: Picked a name. (not yet shown to the owner)", text)
+        self.assertEqual(self.ledger.read_text(), old)  # the recorder only reads: the file is as it was
+        # The lead's next save rewrites the file, and the report names where the earlier card went.
+        self.decide("shown", "D1", "D2", "--where", "reply 1")
+        notes = self.ledger.parent / "decisions" / "D1.md"
+        self.assertIn("I recommend main.", notes.read_text())
+        line = next(line for line in self.report().splitlines() if line.startswith("- D1:"))
+        self.assertTrue(line.endswith(f" Notes: {notes}"), line)
+        self.assertEqual(self.ok("next")["awaitingDecision"], {"b": ["D1"]})
 
     def test_the_status_file_shows_a_held_task_as_needing_a_decision(self):
         self.start(task("a"), task("b", dependsOn=["a"]))
@@ -2398,10 +2457,12 @@ class DecisionText(unittest.TestCase):
             with self.subTest(file=name):
                 body = (SKILL / name).read_text(encoding="utf-8")
                 self.assertIn("repository's", body)
+                self.assertNotIn("--card", body)  # decisions.py refuses the flag: a card is built from fields
                 self.assertIsNone(re.search(r"run's (decision )?ledger", body))
                 self.assertIsNone(re.search(r"ledger is `<workspace>/decisions\.json`", body))
         decisions = (SKILL / "references" / "decisions.md").read_text(encoding="utf-8")
-        for part in (".nthplusio-skills/decisions.json", "--block <rootSlug>/<task>", "not read", "by hand"):
+        for part in (".nthplusio-skills/decisions.json", "--block <rootSlug>/<task>", "not read", "by hand",
+                     "`card --unshown`", "`notes <id>`", "`.nthplusio-skills/decisions/<id>.md`", "<workspace>/handoffs/"):
             self.assertIn(part, decisions)
         self.assertIn("<rootSlug>/<name>", (SKILL / "references" / "plan.md").read_text(encoding="utf-8"))
         repair = decisions[decisions.index("## A ledger the recorder cannot read"):]
@@ -2412,20 +2473,43 @@ class DecisionText(unittest.TestCase):
 class LedgerInTheCheckout(Repository):
     """The lead writes the repository's ledger in the checkout a task works in; that is no change of the task's."""
 
+    def decide(self, *commands):
+        """Run each decisions.py command as the lead does, from the repository's root; what they printed."""
+        said = ""
+        for args in commands:
+            done = subprocess.run([sys.executable, "-B", str(DECISIONS), *args], capture_output=True, text=True,
+                                  env=self.env, cwd=self.root)
+            self.assertEqual(done.returncode, 0, done.stderr)
+            said += done.stdout
+        return said
+
     def test_an_in_place_receipt_leaves_out_the_ledger_and_its_files(self):
         self.start(task("a"))
         self.dispatch("a", "--route", "shared")
         self.write("packages/a/new.py")
-        for args in (("add", "--question", "Q?", "--card", "c"), ("add", "--question", "R?", "--card", "c"),
-                     ("render",)):
-            done = subprocess.run([sys.executable, "-B", str(DECISIONS), *args], capture_output=True, text=True,
-                                  env=self.env, cwd=self.root)
-            self.assertEqual(done.returncode, 0, done.stderr)
+        self.decide(("add", "--question", "Q?", *FIELDS), ("add", "--question", "R?", *FIELDS), ("render",))
         names = sorted(p.name for p in (self.root / ".nthplusio-skills").iterdir())
         self.assertTrue({"decisions.json", "decisions.json.bak", "decisions.md"} <= set(names), names)
         self.finish("a", "## Status\nsuccess\n")
         found = self.ok("receipt", "--task", "a", "--in-place")
         self.assertEqual((found["ok"], found["changed"], found["unowned"]), (True, ["packages/a/new.py"], []))
+
+    def test_an_in_place_receipt_leaves_out_the_notes_the_lead_writes_on_a_decision(self):
+        self.start(task("a"))
+        self.dispatch("a", "--route", "shared")
+        self.write("packages/a/new.py")
+        notes = Path(self.decide(("add", "--question", "Q?", *FIELDS), ("notes", "D1")).splitlines()[-1])
+        self.assertEqual(notes, self.root.resolve() / ".nthplusio-skills" / "decisions" / "D1.md")
+        with notes.open("a") as file:  # the lead fills the file in
+            file.write("Option (a) dispatches demo/a again.\n")
+        self.finish("a", "## Status\nsuccess\n")
+        found = self.ok("receipt", "--task", "a", "--in-place")
+        self.assertEqual((found["ok"], found["changed"], found["unowned"]), (True, ["packages/a/new.py"], []))
+        # Only the notes directory is the ledger's: a file a task leaves beside it is still that task's change.
+        self.write(".nthplusio-skills/decisions-old/D1.md")
+        self.run_cli("receipt", "--task", "a", "--in-place")
+        found = self.report()
+        self.assertEqual((found["ok"], found["unowned"]), (False, [".nthplusio-skills/decisions-old/D1.md"]))
 
 
 if __name__ == "__main__":

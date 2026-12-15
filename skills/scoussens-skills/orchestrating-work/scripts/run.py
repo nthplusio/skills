@@ -387,15 +387,17 @@ def run_files(top, workspace):
 
 
 def record_file(top, workspace, path):
-    """Whether path is the run's own record or the repository's decision ledger with its backup, scratch file
-    and rendered page, which the lead writes in the checkout while tasks work in it."""
+    """Whether path is the run's own record or the repository's decision ledger with its backup, scratch file,
+    rendered page and notes files (the directory named as the ledger without .json), which the lead writes in
+    the checkout while tasks work in it."""
     own = run_files(top, workspace)
     ledger = ledger_path(top)
-    names = set()
+    names, notes = set(), None
     if ledger is not None:
         rel = ledger.relative_to(Path(top).resolve()).as_posix()
         names = {rel, rel + ".bak", rel + ".tmp", rel[:-len(".json")] + ".md"}
-    return bool(own and path.startswith(own)) or path in names
+        notes = rel[:-len(".json")] + "/"
+    return bool(own and path.startswith(own)) or path in names or bool(notes and path.startswith(notes))
 
 
 def take_baseline(root, workspace):
@@ -1157,8 +1159,9 @@ class Run:
         if os.path.lexists(self.workspace / LEDGER):
             notices.append(f"{(self.workspace / LEDGER).resolve()} is not read: the recorder reads the repository's "
                            f"ledger now, {self.ledger_file or 'which needs the run root in a Git repository'}. Move "
-                           f"each entry there by hand with `{self.decisions_cli('add')}`, writing each block of a "
-                           f"task as {self.prefix or '<rootSlug>/'}<task>, then delete the old file.")
+                           f"each entry there by hand with `{self.decisions_cli('add')}` and its field flags "
+                           f"(--question, --recommendation, --why, --now, and --option or --step), writing each "
+                           f"block of a task as {self.prefix or '<rootSlug>/'}<task>, then delete the old file.")
         for r in reserved:
             notices.append(f"{r['name']} was reserved at {r['reserved']['at']} and has no handle on record, so its "
                            f"launch is unknown: look for an agent titled `{r['reserved']['title']}` with the harness's "
@@ -1293,8 +1296,9 @@ class Run:
         unshown = [entry["id"] for entry in (self.ledger or {}).get("entries", [])
                    if entry["status"] in ("open", "standing") and entry["shown"] is None]
         if unshown:
-            steps.append(f"Show the owner the full card of {', '.join(unshown)}, which they have not seen, through "
-                         f"decision-needed; then record it with `{self.decisions_cli('shown', ' '.join(unshown))} "
+            steps.append(f"Show the owner {', '.join(unshown)}, which they have not seen: print the cards with "
+                         f"`{self.decisions_cli('card', '--unshown')}` and put that output in your reply as printed; "
+                         f"then record it with `{self.decisions_cli('shown', ' '.join(unshown))} "
                          f"--where <a link to your reply, or this thread's link or id>`.")
         if out["awaitingDecision"] and not (out["running"] or out["reserved"] or out["launchable"]):
             holds = {}
@@ -2292,8 +2296,13 @@ def report_text(run, out):
     return "\n".join(lines) + "\n"
 
 
+RULING_WIDTH = 160  # the most characters of a ruling the report prints; the ledger holds the owner's full words
+
+
 def decisions_section(run, out):
-    """The report's Decisions section, as lines: none when the run has no ledger or an empty one."""
+    """The report's Decisions section, as lines, one per entry: none when the run has no ledger or an empty one.
+    A ruling is flattened to one line and cut at RULING_WIDTH, and an open ask that has a notes file ends with
+    that file's path."""
     if run.ledger_fault:
         return ["", "## Decisions", "", f"- The ledger cannot be read, so no task starts until it is repaired: "
                                         f"{run.ledger_fault}"]
@@ -2308,8 +2317,14 @@ def decisions_section(run, out):
             return "not yet shown to the owner"
         return f"shown to the owner {seen['at']}" + (f" in {seen['where']}" if seen["where"] else "")
 
+    one_line = sibling("decisions").one_line  # the same cut the ledger's rendered page makes
+
     def question(entry):
-        return " ".join(entry["question"].split())
+        return one_line(entry["question"])
+
+    def notes(entry):
+        path = sibling("decisions").notes_path(run.ledger_file, entry["id"])
+        return f" Notes: {path}" if path.is_file() else ""
 
     opened = [e for e in entries if e["kind"] == "ask" and e["status"] == "open"]
     standing = [e for e in entries if e["kind"] == "decided" and e["status"] == "standing"]
@@ -2321,16 +2336,15 @@ def decisions_section(run, out):
     if opened:
         lines += ["", "Open asks in the repository's ledger:", ""]
         lines += [f"- {e['id']}: {question(e)} Blocks {', '.join(e['blocks']) or 'nothing'}; {shown(e)}.{held(e)}"
-                  for e in opened]
+                  f"{notes(e)}" for e in opened]
     if standing:
         lines += ["", "Decided without the owner, still standing:", ""]
         lines += [f"- {e['id']}: {question(e)} ({shown(e)})" for e in standing]
     if ruled:
-        lines += ["", "Rulings, in the owner's words:", ""]
+        lines += ["", "Rulings, each cut to one line (the ledger holds the owner's full words):", ""]
         for e in sorted(ruled, key=lambda e: datetime.fromisoformat(e["ruling"]["at"].replace("Z", "+00:00"))):
-            verb = "answered" if e["status"] == "answered" else "vetoed"
-            lines.append(f"- {e['id']}: {question(e)} The owner {verb} {e['ruling']['at']}:")
-            lines += [f"  > {line}" if line else "  >" for line in e["ruling"]["text"].splitlines()]
+            verb = "Answered" if e["status"] == "answered" else "Vetoed"
+            lines.append(f"- {e['id']}: {question(e)} {verb} {e['ruling']['at'][:10]}: \"{one_line(e['ruling']['text'], RULING_WIDTH)}\"")
     return lines
 
 
@@ -2391,8 +2405,8 @@ def standing_rules(workspace):
             "Save each agent's final message to a file unedited and pass that file to complete.",
             "Every write needs --seen with the token from a next run after the last change: run next before each write.",
             "Ask the owner anything only through the decision-needed skill.",
-            f"Record each owner decision with `{record}`; give the owner its summary "
-            "line, not the cards again.",
+            f"Record owner decisions with `{record}`: add, show the owner what card prints once; afterwards give "
+            "the summary line.",
             authority_line(authority),
             f"If you no longer hold the skill's text, read {SKILL_TEXT} before your next step."]
 
