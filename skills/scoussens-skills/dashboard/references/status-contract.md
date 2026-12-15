@@ -1,7 +1,7 @@
 # Status contract
 
 One JSON file is the renderer's whole input. Any producer that writes this
-shape gets the same page: an orchestrate loop, a single task that spawned
+shape gets the same page: an `orchestrating-work` run, a single task that spawned
 subagents, a thread that spawned child threads. The renderer turns the file
 into one self-contained HTML page without fetching data or calling harness
 tools.
@@ -170,34 +170,6 @@ is not `not_requested`, and the **current** stage is the first requested
 stage that is not `verified`. A row whose requested stages are all verified
 reads "<target> ✓, Reached this run's target". A cancelled or deferred row
 reads "Stopped after <last verified stage>" or "Stopped before starting".
-
-### Amp orchestration publication receipt
-
-The Amp producer reads this optional handoff section. Its first nonempty
-line must be a JSON object (no Markdown code fence):
-
-```text
-## Publication receipt
-{"repo":"https://github.com/example/project","remote_ref":"refs/heads/orch/task","observed_commit_sha":"0123456789abcdef0123456789abcdef01234567"}
-```
-
-`repo` is an HTTPS repository URL with a nonempty path and no credentials,
-query or fragment. `remote_ref` is a fully qualified `refs/heads/` or
-`refs/tags/` ref; its suffix starts with a letter, number or underscore and
-uses only letters, numbers, underscores, dots, slashes and hyphens. Empty
-components, `..`, dot-prefixed components, and components ending in `.` or
-`.lock` are invalid. `observed_commit_sha` is the exact nonzero 40- or
-64-hex commit ID observed at that remote ref, not a short SHA or branch name.
-The producer must observe the remote ref after publication and ensure it
-matches the intended code before writing the receipt. The dashboard parses
-the receipt; it does not query Git or independently authenticate the claim.
-
-Without a valid receipt, code publication stays pending, even with a Branch
-line, PR number or successful handoff. A requested PR without a recorded PR
-number also remains pending. Verifiers do not request code publication.
-Publication proves neither merge nor deployment nor business acceptance.
-Unit tests and type checks are limited evidence for their stated scope,
-not user acceptance; the Amp producer leaves business acceptance not requested.
 
 ## Evidence
 

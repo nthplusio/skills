@@ -496,7 +496,7 @@ class DashboardTests(unittest.TestCase):
         self.assertEqual(result.stdout.strip(), CONTRACT_VERSION)
 
     def test_minimal_status_renders(self):
-        """A producer that is not an orchestrate loop writes only the required fields and still gets a page."""
+        """A producer that is not an orchestrated run writes only the required fields and still gets a page."""
         minimal = {
             "schema_version": 2, "run_id": "thread-42", "title": "Child threads of T-42", "presentation": {},
             "tasks": [
