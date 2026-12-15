@@ -23,6 +23,11 @@ SKILL = Path(__file__).resolve().parent.parent
 SCRIPT = SKILL / "scripts" / "decisions.py"
 SCHEMA = SKILL / "assets" / "decisions.schema.json"
 FIXTURE = SKILL / "evals" / "fixtures" / "ledger-all-statuses.json"
+VERSION_1 = SKILL / "evals" / "fixtures" / "ledger-version-1.json"  # the shape that held a free-form card
+# The fields every ask needs, for a test that is about something else.
+ASK = ("--recommendation", "Take the first.", "--why", "The owner asked.", "--now", "Nothing has started.",
+       "--option", "first", "--option", "second")
+WHY = ("--why", "Chosen by the lead.")
 MOMENT = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(\+|-)\d{2}:\d{2}$")
 
 
@@ -74,14 +79,19 @@ class CliTest(unittest.TestCase):
         for needle in needles:
             self.assertIn(needle, result.err)
 
-    def add(self, question="Question?", kind="ask", blocks=(), options=(), card="the card", recommendation=None):
-        args = ["add", "--kind", kind, "--question", question, "--card", card]
+    def add(self, question="Question?", kind="ask", blocks=(), options=("first", "second"),
+            recommendation="Take the first.", why="The owner asked.", now="Nothing has started.", **more):
+        """One entry with the least a card needs; more holds further flags by field name, such as tradeoff."""
+        args = ["add", "--kind", kind, "--question", question, "--why", why]
+        if kind == "ask":
+            args += ["--recommendation", recommendation, "--now", now]
+            for option in options:
+                args += ["--option", option]
         for name in blocks:
             args += ["--block", name]
-        for option in options:
-            args += ["--option", option]
-        if recommendation is not None:
-            args += ["--recommendation", recommendation]
+        for name, value in more.items():
+            for item in ([value] if isinstance(value, str) else value):
+                args += ["--" + name.replace("_", "-"), item]
         return self.ok(*args).out.strip()
 
     def data(self):
@@ -253,15 +263,6 @@ class Lifecycle(CliTest):
         self.assertEqual(self.entry("D2")["ruling"]["text"], crlf)
         self.assertEqual(self.entry("D3")["ruling"]["text"], words)
 
-    def test_a_card_is_stored_exactly_as_given_from_a_file(self):
-        card = "# Heading\n\n- bullet with `code` and \"quotes\"\n\n```\nfence\n```\n\n日本\n\n"
-        path = self.root / "card.md"
-        path.write_bytes(card.encode("utf-8"))
-        self.ok("add", "--question", "A?", "--card-file", str(path))
-        self.assertEqual(self.entry("D1")["card"], card)
-        self.ok("add", "--question", "B?", "--card-file", "-", stdin=card.encode("utf-8"))
-        self.assertEqual(self.entry("D2")["card"], card)
-
     def test_a_ruling_needs_the_owners_words_and_one_source(self):
         self.add("A?")
         self.ok("shown", "D1", "--where", "reply 1")
@@ -286,8 +287,8 @@ class Lifecycle(CliTest):
         self.assertEqual(self.entry("D2")["status"], "open")
 
     def test_add_and_withdraw_record_when_it_happened_with_at(self):
-        self.ok("add", "--question", "A?", "--card", "c", "--at", "2026-11-05T10:00:00-06:00")
-        self.ok("add", "--kind", "decided", "--question", "B", "--card", "c", "--at", "2026-10-01T09:00:00Z")
+        self.ok("add", "--question", "A?", *ASK, "--at", "2026-11-05T10:00:00-06:00")
+        self.ok("add", "--kind", "decided", "--question", "B", *WHY, "--at", "2026-10-01T09:00:00Z")
         self.ok("withdraw", "D1", "--reason", "stopped", "--at", "2026-10-20T08:00:00+01:00")
         self.assertEqual(self.entry("D1")["added"], "2026-11-05T10:00:00-06:00")
         self.assertEqual(self.entry("D2")["added"], "2026-10-01T09:00:00+00:00")
@@ -296,7 +297,7 @@ class Lifecycle(CliTest):
         before = self.ledger.read_bytes()
         for bad in ("2026-11-05T10:00:00", "2026-11-05", "yesterday", "2026-13-05T10:00:00Z"):
             with self.subTest(at=bad):
-                self.refused(self.run_cli("add", "--question", "D?", "--card", "c", "--at", bad), "--at")
+                self.refused(self.run_cli("add", "--question", "D?", *ASK, "--at", bad), "--at")
                 self.refused(self.run_cli("withdraw", "D3", "--reason", "x", "--at", bad), "--at")
         self.assertEqual(self.ledger.read_bytes(), before)
         self.assertRegex(self.entry("D3")["added"], MOMENT)  # the default is now, with its offset
@@ -327,15 +328,12 @@ class Lifecycle(CliTest):
         self.refused(self.run_cli("answer", "D\n9", "--ruling", "yes"), "D 9")  # still one line
 
     def test_decided_entries_hold_nothing_up(self):
-        self.refused(self.run_cli("add", "--kind", "decided", "--question", "A", "--card", "c", "--block", "x"), "--block")
+        self.refused(self.run_cli("add", "--kind", "decided", "--question", "A", *WHY, "--block", "x"), "--block")
         self.assertFalse(self.ledger.exists())
 
-    def test_add_needs_a_card_and_a_question(self):
-        self.refused(self.run_cli("add", "--question", "A?"), "--card")
-        self.refused(self.run_cli("add", "--question", "A?", "--card", "c", "--card-file", "-"), "not both")
-        self.refused(self.run_cli("add", "--card", "c"), "--question")
-        self.refused(self.run_cli("add", "--question", "   ", "--card", "c"), "entries[0].question")
-        self.refused(self.run_cli("add", "--question", "A?", "--card", " "), "entries[0].card")
+    def test_add_needs_a_question(self):
+        self.refused(self.run_cli("add", *ASK), "--question")
+        self.refused(self.run_cli("add", "--question", "   ", *WHY, "--kind", "decided"), "entries[0].question")
         self.assertFalse(self.ledger.exists())
 
     def test_blocks_are_stored_exactly_as_given_and_in_order(self):
@@ -346,7 +344,7 @@ class Lifecycle(CliTest):
     def test_options_and_recommendation_are_stored(self):
         self.add("A?", options=["one", "two words"], recommendation="Take one.")
         self.assertEqual((self.entry("D1")["options"], self.entry("D1")["recommendation"]), (["one", "two words"], "Take one."))
-        self.add("B?")
+        self.add("B", kind="decided")
         self.assertEqual((self.entry("D2")["options"], self.entry("D2")["recommendation"], self.entry("D2")["blocks"]), ([], "", []))
 
     def test_shown_marks_the_cards_it_names(self):
@@ -377,28 +375,23 @@ class Lifecycle(CliTest):
 class Edit(CliTest):
     def setUp(self):
         super().setUp()
-        self.add("Q?", options=["a", "b"], recommendation="rec", card="card text", blocks=["x"])
+        self.add("Q?", options=["a", "b"], recommendation="rec", blocks=["x"])
         self.ok("shown", "D1", "--where", "reply 1")
 
-    def test_a_change_to_the_question_options_recommendation_or_card_clears_shown(self):
+    def test_a_change_to_any_field_of_the_card_clears_shown(self):
         changes = {"question": ["--question", "Another?"], "recommendation": ["--recommendation", "other"],
-                   "options": ["--option", "c"], "no options": ["--no-options"], "card": ["--card", "other card"]}
+                   "options": ["--option", "c", "--option", "d"], "why": ["--why", "another reason"],
+                   "now": ["--now", "moved on"], "example": ["--example", "one input"],
+                   "tradeoff": ["--tradeoff", "a cost"], "steps": ["--no-options", "--step", "Sign in."]}
         for name, flags in changes.items():
             with self.subTest(change=name):
                 self.fresh(name.replace(" ", "-"))
-                self.add("Q?", options=["a", "b"], recommendation="rec", card="card text", blocks=["x"])
+                self.add("Q?", options=["a", "b"], recommendation="rec", blocks=["x"])
                 self.ok("shown", "D1", "--where", "reply 1")
                 self.assertIsNotNone(self.entry("D1")["shown"])
                 self.ok("edit", "D1", *flags)
                 self.assertIsNone(self.entry("D1")["shown"])
                 self.assertIn("1 not yet shown", self.summary())
-
-    def test_a_card_read_from_a_file_clears_shown_and_is_stored_exactly(self):
-        path = self.root / "card.md"
-        path.write_bytes(b"new card\n\n- item\n")
-        self.ok("edit", "D1", "--card-file", str(path))
-        self.assertEqual(self.entry("D1")["card"], "new card\n\n- item\n")
-        self.assertIsNone(self.entry("D1")["shown"])
 
     def test_a_change_to_blocks_keeps_shown_and_stores_them_exactly(self):
         shown = self.entry("D1")["shown"]
@@ -412,12 +405,12 @@ class Edit(CliTest):
     def test_a_value_that_does_not_change_keeps_shown(self):
         shown = self.entry("D1")["shown"]
         self.ok("edit", "D1", "--question", "Q?", "--recommendation", "rec", "--option", "a", "--option", "b",
-                "--card", "card text")
+                "--why", "The owner asked.")
         self.assertEqual(self.entry("D1")["shown"], shown)
 
     def test_edit_replaces_options_wholesale(self):
-        self.ok("edit", "D1", "--option", "c")
-        self.assertEqual(self.entry("D1")["options"], ["c"])
+        self.ok("edit", "D1", "--option", "c", "--option", "d")
+        self.assertEqual(self.entry("D1")["options"], ["c", "d"])
 
     def test_edit_refuses_what_it_cannot_do(self):
         self.add("B", kind="decided")
@@ -429,7 +422,7 @@ class Edit(CliTest):
         self.refused(self.run_cli("edit", "D3", "--question", "Z?"), "D3", "answered")
         self.refused(self.run_cli("edit", "D2", "--block", "x"), "D2")
         self.refused(self.run_cli("edit", "D1", "--option", "a", "--no-options"), "not both")
-        self.refused(self.run_cli("edit", "D1", "--question", "  "), "entries[0].question")
+        self.refused(self.run_cli("edit", "D1", "--question", "  "), "nothing was changed", "--question")
         self.assertEqual(self.ledger.read_bytes(), before)
 
 
@@ -451,7 +444,11 @@ class Faults(CliTest):
 
         cases = {
             "entries[0].status": lambda d: d["entries"][0].update(status="bogus"),
-            "entries[1].card": lambda d: d["entries"][1].pop("card"),
+            "entries[1].why": lambda d: d["entries"][1].pop("why"),
+            "entries[0].now": lambda d: d["entries"][0].update(now=" "),
+            "entries[4].why": lambda d: d["entries"][4].update(why=""),
+            "entries[4].options": lambda d: d["entries"][4].update(options=["x"]),
+            "entries[0].legacy": lambda d: d["entries"][0].update(legacy="no"),
             "entries[2].ruling": lambda d: d["entries"][2].update(ruling=None),
             "entries[4].blocks": lambda d: d["entries"][4].update(blocks=["x"]),
             "entries[0].id": lambda d: d["entries"][0].update(id="D01"),
@@ -478,7 +475,7 @@ class Faults(CliTest):
                 self.write_ledger(edit(mutate))
                 before = self.ledger.read_bytes()
                 for command in (["summary"], ["check"], ["list"], ["render"], ["shown", "--all"],
-                                ["add", "--question", "Q?", "--card", "c"]):
+                                ["add", "--question", "Q?", *ASK]):
                     result = self.run_cli(*command)
                     self.refused(result, str(self.ledger), fault.split(" ")[0])
                 self.assertEqual(self.ledger.read_bytes(), before)
@@ -487,12 +484,12 @@ class Faults(CliTest):
     def test_a_refusal_names_how_many_more_faults_there_are(self):
         data = self.fixture_data()
         data["entries"][0]["status"] = "bogus"
-        data["entries"][1].pop("card")
+        data["entries"][1].pop("why")
         self.write_ledger(data)
         self.refused(self.run_cli("check"), "entries[0].status", "and 1 more")
 
     def test_an_unknown_schema_version_is_refused(self):
-        for version in (2, 0, "1", 1.5, None, True):
+        for version in (3, 0, "1", "2", 1.5, None, True):
             with self.subTest(version=version):
                 self.fresh(f"version-{type(version).__name__}-{version}")
                 data = self.fixture_data()
@@ -518,7 +515,7 @@ class Faults(CliTest):
     def test_a_directory_in_place_of_the_ledger_is_refused(self):
         self.ledger.mkdir(parents=True)
         self.refused(self.run_cli("summary"), str(self.ledger))
-        self.refused(self.run_cli("add", "--question", "A?", "--card", "c"), str(self.ledger))
+        self.refused(self.run_cli("add", "--question", "A?", *ASK), str(self.ledger))
 
     def test_a_schema_with_an_unknown_keyword_is_refused_not_ignored(self):
         self.use_fixture()
@@ -548,7 +545,7 @@ class Files(CliTest):
     def test_the_first_save_creates_the_directory_and_leaves_no_scratch_file(self):
         self.add("A?")
         self.assertEqual(sorted(p.name for p in self.ledger.parent.iterdir()), ["decisions.json"])
-        self.assertEqual(self.data()["schemaVersion"], 1)
+        self.assertEqual(self.data()["schemaVersion"], 2)
         self.assertTrue(self.ledger.read_bytes().endswith(b"\n"))
 
     def test_each_save_keeps_the_file_before_it_as_a_backup(self):
@@ -570,7 +567,7 @@ class Files(CliTest):
         self.assertEqual(sorted(p.name for p in self.ledger.parent.iterdir()), ["decisions.json"])
 
     def test_text_that_is_not_utf8_is_refused_and_nothing_is_saved(self):
-        done = subprocess.run([sys.executable, "-B", str(SCRIPT), "add", "--question", "A?", "--card", b"bad \xff byte",
+        done = subprocess.run([sys.executable, "-B", str(SCRIPT), "add", "--question", "A?", *ASK, "--tradeoff", b"bad \xff byte",
                                "--ledger", str(self.ledger)], cwd=str(self.work), env=self.env(),
                               stdout=subprocess.PIPE, stderr=subprocess.PIPE, stdin=subprocess.DEVNULL)
         self.refused(Result(done), "UTF-8")
@@ -592,7 +589,7 @@ class Files(CliTest):
         self.assertEqual(ids("--unshown"), ["D2", "D5"])
         shown = json.loads(self.ok("list", "--json", "--unshown").out)
         self.assertEqual([e["id"] for e in shown], ["D2", "D5"])
-        self.assertEqual(shown[1]["card"], self.data()["entries"][4]["card"])
+        self.assertEqual(shown[1], self.data()["entries"][4])
         self.refused(self.run_cli("list", "--status", "closed"), "closed")
 
     def test_the_command_line_refuses_in_one_line_too(self):
@@ -620,7 +617,7 @@ class Where(CliTest):
                 shutil.rmtree(self.root / "repo", ignore_errors=True)
                 repository, nested = self.make_repository(as_file=as_file)
                 for cwd in (repository, nested):
-                    self.ok("add", "--question", f"From {cwd.name}?", "--card", "c", ledger=False, cwd=cwd)
+                    self.ok("add", "--question", f"From {cwd.name}?", *ASK, ledger=False, cwd=cwd)
                 expected = repository / ".nthplusio-skills" / "decisions.json"
                 self.assertEqual([e["question"] for e in json.loads(expected.read_text())["entries"]],
                                  ["From repo?", "From deep?"])
@@ -630,7 +627,7 @@ class Where(CliTest):
                 self.assertTrue(self.ok("summary", ledger=False, cwd=nested).out.startswith("Decisions: 2 open"))
 
     def test_outside_a_repository_the_default_is_refused_and_a_path_still_works(self):
-        for command in (["summary"], ["add", "--question", "A?", "--card", "c"], ["check"]):
+        for command in (["summary"], ["add", "--question", "A?", *ASK], ["check"]):
             self.refused(self.run_cli(*command, ledger=False), "Git repository", "--ledger")
         self.assertEqual(self.ok("summary", cwd=self.work).out, "Decisions: none open.\n")
 
@@ -639,7 +636,7 @@ class Where(CliTest):
         self.refused(self.run_cli("summary", ledger=False), "Git repository")
 
     def test_a_relative_ledger_path_is_relative_to_the_working_directory(self):
-        self.ok("add", "--question", "A?", "--card", "c", "--ledger", "here/decisions.json", ledger=False)
+        self.ok("add", "--question", "A?", *ASK, "--ledger", "here/decisions.json", ledger=False)
         self.assertTrue((self.work / "here" / "decisions.json").exists())
         other = self.root / "other"
         other.mkdir()
@@ -658,39 +655,72 @@ class Render(CliTest):
         self.assertEqual(path, self.ledger.with_name("decisions.md"))
         return path.read_text(encoding="utf-8")
 
-    def test_orders_open_blocking_then_open_then_standing_then_the_history(self):
+    def rows(self, text):
+        return [line for line in text.splitlines() if re.match(r"\| D\d+ \|", line)]
+
+    def test_orders_open_blocking_then_open_then_standing_then_the_rulings(self):
         self.use_fixture()
+        self.ok("edit", "D1", "--no-blocks")
+        self.ok("edit", "D2", "--block", "report")  # the later ask now blocks, so it comes first
         text = self.render()
         order = [text.index(marker) for marker in (
-            "## Open asks that block something", "### D1:", "## Other open asks", "### D2:",
-            "## Choices made without you, still standing", "### D5:", "## History of rulings")]
+            "## Waiting on you", "### D2.", "### D1.", "## Decided without you", "- **D5.**", "## Rulings")]
         self.assertEqual(order, sorted(order))
-        self.assertEqual(len(set(order)), 7)
+        self.assertEqual(len(set(order)), 6)
 
-    def test_the_history_runs_in_the_order_the_rulings_were_made(self):
+    def test_the_rulings_run_newest_first(self):
         self.use_fixture()
-        text = self.render()
         # D4 was withdrawn at 15:30Z, D6 vetoed at 17:00Z, and D3 answered at 16:00 in UTC-6, which is 22:00Z.
-        history = text[text.index("## History of rulings"):]
-        self.assertEqual(sorted(range(3), key=lambda i: history.index(f"### D{(4, 6, 3)[i]}:")), [0, 1, 2])
+        self.assertEqual([row.split(" | ")[0] for row in self.rows(self.render())], ["| D3", "| D6", "| D4"])
 
-    def test_every_entry_shows_its_card_and_what_the_owner_ruled(self):
+    def test_an_open_ask_shows_its_card_and_a_closed_entry_is_one_row(self):
         self.use_fixture()
         text = self.render()
-        for entry in self.data()["entries"]:
-            self.assertIn(entry["card"], text, entry["id"])
-            self.assertIn(entry["question"], text, entry["id"])
-        self.assertIn("> Keep them.\n> But rename `qty` to `quantity`.", text)
-        self.assertIn("> No, run them.", text)
-        self.assertIn("The task no longer needs a database.", text)
-        self.assertIn("Blocks: final-check, open-pr", text)
+        self.assertIn("### D1. Which branch does the final pull request target?\n\n**Recommendation:** Target main.", text)
+        for line in self.ok("card", "D1").out.splitlines()[1:]:  # the page's card is the reply's, under a heading
+            self.assertIn(line, text)
+        self.assertIn("- **Holding up:** `final-check`, `open-pr`", text)
+        self.assertIn("- **D5.** Name the file decisions.json. Chosen by the lead, because the skill's other files "
+                      "use plain names.", text)
+        d3, d6, d4 = self.rows(text)
+        self.assertEqual(d3, "| D3 | Keep the old column names? | Answered: \u201cKeep them. But rename `qty` to "
+                             "`quantity`.\u201d | 2026-12-14 |")
+        self.assertEqual(d6, "| D6 | Skip the browser tests. | Vetoed: \u201cNo, run them.\u201d | 2026-12-14 |")
+        self.assertEqual(d4, "| D4 | Use the staging database? | Withdrawn: The task no longer needs a database. | "
+                             "2026-12-14 |")
+        for closed in ("D3", "D4", "D6"):  # what a closed entry's card said is not printed again
+            self.assertNotIn(self.entry(closed)["why"], text)
         self.assertIn("2 open (1 blocking), 1 decided without you, 2 not yet shown.", text)
+
+    def test_a_long_ruling_stays_one_short_row(self):
+        self.add("A?")
+        self.ok("shown", "D1", "--where", "reply 1")
+        self.ok("answer", "D1", "--ruling", "first | second\n" + "word " * 200)
+        row, = self.rows(self.render())
+        self.assertLess(len(row), 260)
+        self.assertIn("first \\| second word", row)
+        self.assertIn("\u2026", row)
+
+    def test_a_notes_file_is_linked_and_never_printed(self):
+        self.add("A?")
+        self.add("B?")
+        notes = Path(self.ok("notes", "D1").out.strip())
+        notes.write_text(notes.read_text(encoding="utf-8") + "\nEVIDENCE-ONLY-HERE\n", encoding="utf-8")
+        text = self.render()
+        self.assertIn("- **Detail:** [D1 notes](decisions/D1.md)", text)
+        self.assertNotIn("D2 notes", text)
+        self.assertNotIn("EVIDENCE-ONLY-HERE", text)
+        self.assertNotIn("EVIDENCE-ONLY-HERE", self.ok("card", "D1").out)
+        self.ok("shown", "D1", "--where", "reply 1")
+        self.ok("answer", "D1", "--ruling", "the first")
+        row, = self.rows(self.render())
+        self.assertIn("A? ([D1 notes](decisions/D1.md))", row)
 
     def test_leaves_out_a_section_with_nothing_in_it_and_says_so_for_an_empty_ledger(self):
         self.add("A", kind="decided")
         text = self.render()
-        self.assertIn("## Choices made without you, still standing", text)
-        for title in ("Open asks that block something", "Other open asks", "History of rulings"):
+        self.assertIn("## Decided without you", text)
+        for title in ("Waiting on you", "## Rulings"):
             self.assertNotIn(title, text)
         self.fresh("empty")
         self.assertIn("No decisions recorded.", self.render())
@@ -705,7 +735,7 @@ class Render(CliTest):
     def test_a_multi_line_question_stays_on_its_heading_line(self):
         self.add("First line\nsecond line?")
         heading = next(line for line in self.render().splitlines() if line.startswith("### D1"))
-        self.assertEqual(heading, "### D1: First line second line?")
+        self.assertEqual(heading, "### D1. First line second line?")
 
     def test_out_writes_where_asked_and_not_beside_the_ledger(self):
         self.use_fixture()
@@ -713,6 +743,305 @@ class Render(CliTest):
         self.assertEqual(self.ok("render", "--out", str(out)).out.strip(), str(out))
         self.assertTrue(out.exists())
         self.assertFalse(self.ledger.with_name("decisions.md").exists())
+
+
+class Card(CliTest):
+    """The card an agent shows its owner is built from the entry's fields, the same way every time."""
+
+    def test_an_ask_reads_question_recommendation_then_what_the_owner_needs(self):
+        self.ok("add", "--question", "Backfill before Friday, or ship with new orders only?",
+                "--recommendation", "Ship Friday and backfill next week.", "--why", "Finance asked for a tax region.",
+                "--now", "Only new orders fill the column.", "--example", "Order 88231 waits a week with (b).",
+                "--option", "Backfill first. The release moves to Monday.",
+                "--option", "Ship now and backfill next week.", "--tradeoff", "A week of incomplete reports.",
+                "--block", "cut-release-branch", "--block", "build-41/final-check")
+        self.assertEqual(self.ok("card", "D1").out, "\n".join([
+            "**D1. Backfill before Friday, or ship with new orders only?**",
+            "",
+            "**Recommendation:** Ship Friday and backfill next week.",
+            "",
+            "- **Why it's asked:** Finance asked for a tax region.",
+            "- **Now:** Only new orders fill the column.",
+            "- **Example:** Order 88231 waits a week with (b).",
+            "- **Options:**",
+            "  - (a) Backfill first. The release moves to Monday.",
+            "  - (b) Ship now and backfill next week.",
+            "- **Tradeoff:** A week of incomplete reports.",
+            "- **Holding up:** `cut-release-branch`, `build-41/final-check`",
+        ]) + "\n")
+
+    def test_an_action_only_the_owner_can_take_lists_its_steps(self):
+        self.ok("add", "--question", "Will you sign in to staging?", "--recommendation", "Sign in today.",
+                "--why", "The account needs your code.", "--now", "The test has not run.",
+                "--step", "Open the console.", "--step", "Say so here.", "--if-wait", "The cutover waits.")
+        card = self.ok("card", "D1").out
+        self.assertIn("- **What you do:**\n  1. Open the console.\n  2. Say so here.\n- **If you wait:** The cutover "
+                      "waits.\n- **Holding up:** nothing yet\n", card)
+        self.assertNotIn("Options", card)
+        self.assertEqual(self.entry("D1")["options"], [])
+
+    def test_a_choice_made_without_asking_is_one_line(self):
+        self.add("Workers push branches.", kind="decided", why="Chosen by the lead: one pull request per run.")
+        self.assertEqual(self.ok("card", "D1").out,
+                         "- **D1.** Workers push branches. Chosen by the lead: one pull request per run.\n")
+
+    def test_unshown_prints_the_asks_then_the_choices_still_to_show(self):
+        self.add("A?")
+        self.add("B", kind="decided")
+        self.add("C?")
+        self.ok("shown", "D3", "--where", "reply 1")
+        out = self.ok("card", "--unshown").out
+        order = [out.index(marker) for marker in ("**D1. A?**", "**Decided without you**", "- **D2.** B")]
+        self.assertEqual(order, sorted(order))
+        self.assertNotIn("D3", out)
+        self.ok("shown", "--all", "--where", "reply 2")
+        self.assertEqual(self.ok("card", "--unshown").out, "nothing is waiting to be shown\n")
+
+    def test_card_needs_ids_or_unshown_and_writes_nothing(self):
+        self.add("A?")
+        before = self.ledger.read_bytes()
+        self.refused(self.run_cli("card"), "--unshown")
+        self.refused(self.run_cli("card", "D1", "--unshown"), "not both")
+        self.refused(self.run_cli("card", "D9"), "D9", "D1")
+        self.ok("card", "D1")
+        self.assertEqual(self.ledger.read_bytes(), before)
+        self.assertEqual(sorted(p.name for p in self.ledger.parent.iterdir()), ["decisions.json"])
+
+
+def sentence(count, end="."):
+    return " ".join(["word"] * (count - 1) + ["end" + end])
+
+
+class Limits(CliTest):
+    """A card holds what the owner needs in order to choose; the script refuses more and names the notes file."""
+
+    CAPS = {"question": 30, "recommendation": 35, "why": 40, "now": 40, "example": 60, "tradeoff": 40, "if-wait": 40}
+
+    def flags(self, **changed):
+        fields = {"question": "A?", "recommendation": "Take the first.", "why": "The owner asked.", "now": "Not begun."}
+        fields.update(changed)
+        out = []
+        for name, value in fields.items():
+            out += ["--" + name, value]
+        return out + (["--step", "Sign in."] if "if-wait" in changed else ["--option", "first", "--option", "second"])
+
+    def test_each_field_takes_its_cap_and_not_a_word_more(self):
+        for name, cap in self.CAPS.items():
+            with self.subTest(field=name):
+                self.fresh("cap-" + name)
+                end = "?" if name == "question" else "."
+                self.refused(self.run_cli("add", *self.flags(**{name: sentence(cap + 1, end)})),
+                             f"--{name} is {cap + 1} words", f"gives it {cap}", "decisions.py notes")
+                self.assertFalse(self.ledger.exists())
+                self.assertEqual(self.ok("add", *self.flags(**{name: sentence(cap, end)})).out, "D1\n")
+
+    def test_options_and_steps_are_few_and_short(self):
+        base = ["add", "--question", "A?", "--recommendation", "r", "--why", "w", "--now", "n"]
+        five = [flag for index in range(5) for flag in ("--option", f"choice {index}")]
+        self.refused(self.run_cli(*base, *five), "5 --option", "holds 4")
+        self.refused(self.run_cli(*base, "--option", "short", "--option", sentence(31)), "--option 2 is 31 words", "30")
+        self.refused(self.run_cli(*base, "--step", sentence(41)), "--step 1 is 41 words", "40")
+        six = [flag for index in range(6) for flag in ("--step", f"step {index}")]
+        self.refused(self.run_cli(*base, *six), "6 --step", "holds 5")
+        self.assertFalse(self.ledger.exists())
+        self.ok(*base, *five[:8])
+        self.ok(*base, "--option", "short", "--option", sentence(30))
+
+    def test_the_whole_card_has_a_cap_and_an_example_raises_it(self):
+        # The question is 1 word; with 35 + 40 + 40 + 40 and two options of 7, the card is 170 words.
+        fields = self.flags(recommendation=sentence(35), why=sentence(40), now=sentence(40), tradeoff=sentence(40))[:-4]
+        at_cap = ["--option", sentence(7), "--option", sentence(7)]
+        over = ["--option", sentence(7), "--option", sentence(8)]
+        self.refused(self.run_cli("add", *fields, *over), "the card is 171 words", "holds 170", "decisions.py notes")
+        self.ok("add", *fields, *at_cap)
+        self.ok("add", *fields, *at_cap, "--example", sentence(40))  # 210 with an example
+        self.refused(self.run_cli("add", *fields, *over, "--example", sentence(40)), "211 words", "holds 210")
+
+    def test_an_ask_needs_what_the_owner_rules_from(self):
+        whole = dict(zip(("question", "recommendation", "why", "now"), ("A?", "r", "w", "n")))
+        for missing in ("recommendation", "why", "now"):
+            with self.subTest(missing=missing):
+                flags = [flag for name, value in whole.items() if name != missing for flag in ("--" + name, value)]
+                self.refused(self.run_cli("add", *flags, "--option", "a", "--option", "b"), f"an ask needs --{missing}")
+        base = [flag for name, value in whole.items() for flag in ("--" + name, value)]
+        self.refused(self.run_cli("add", *base), "at least two --option", "--step")
+        self.refused(self.run_cli("add", *base, "--option", "only one"), "at least two --option")
+        self.refused(self.run_cli("add", *base, "--option", "a", "--option", "b", "--step", "s"), "not both")
+        self.refused(self.run_cli("add", *base, "--option", "a", "--option", "b", "--if-wait", "x"), "--if-wait")
+        self.refused(self.run_cli("add", *base, "--option", "(a) first", "--option", "(b) second"), "without its letter")
+        self.refused(self.run_cli("add", *base[2:], "--question", "A statement.", "--option", "a", "--option", "b"),
+                     "question mark")
+        self.assertFalse(self.ledger.exists())
+
+    def test_a_choice_made_without_asking_takes_the_choice_and_why(self):
+        self.refused(self.run_cli("add", "--kind", "decided", "--question", "A."), "--why")
+        for flag in ("--recommendation", "--now", "--example", "--tradeoff", "--option", "--step"):
+            with self.subTest(flag=flag):
+                self.refused(self.run_cli("add", "--kind", "decided", "--question", "A.", *WHY, flag, "x"), flag,
+                             "as an ask")
+        self.refused(self.run_cli("add", "--kind", "decided", "--question", "A.", "--why", sentence(41)), "41 words")
+        self.assertFalse(self.ledger.exists())
+
+    def test_a_card_passed_whole_is_refused_and_sent_to_the_fields_and_the_notes_file(self):
+        self.refused(self.run_cli("add", "--question", "A?", "--card", "everything at once"), "no longer takes a card",
+                     "--why", "decisions.py notes")
+        self.refused(self.run_cli("add", "--question", "A?", "--card-file", "-", stdin=b"x"), "no longer takes a card")
+        self.add("A?")
+        self.refused(self.run_cli("edit", "D1", "--card", "everything at once"), "no longer takes a card")
+
+    def test_an_edit_past_a_cap_changes_nothing(self):
+        self.add("A?")
+        self.ok("shown", "D1", "--where", "reply 1")
+        before = self.ledger.read_bytes()
+        self.refused(self.run_cli("edit", "D1", "--why", sentence(41)), "nothing was changed", "--why is 41 words")
+        self.refused(self.run_cli("edit", "D1", "--option", "only one"), "at least two --option")
+        self.assertEqual(self.ledger.read_bytes(), before)
+
+
+    def test_check_names_a_card_edited_by_hand_past_what_add_accepts(self):
+        self.add("A?")
+        self.add("Workers push branches", kind="decided", why="Chosen by the lead.")
+        self.assertEqual(len(self.ok("check").out.splitlines()), 1)
+        self.assertIn("- **D2.** Workers push branches. Chosen by the lead.", self.ok("card", "D2").out)
+        data = self.data()
+        data["entries"][0]["why"] = sentence(41)
+        self.write_ledger(data)
+        out = self.ok("check").out.splitlines()  # the ledger still loads: only add and edit judge a card
+        self.assertEqual(len(out), 2)
+        for part in ("note: D1 holds a card add would refuse", "--why is 41 words", "edit"):
+            self.assertIn(part, out[1])
+        self.ok("summary")
+
+
+class Notes(CliTest):
+    def test_notes_makes_the_file_once_beside_the_ledger_and_never_replaces_it(self):
+        self.add("Which base branch?")
+        target = self.ledger.parent / "decisions" / "D1.md"
+        self.assertEqual(self.ok("notes", "d1").out, f"{target}\n")
+        text = target.read_text(encoding="utf-8")
+        self.assertTrue(text.startswith("# D1 notes: Which base branch?\n"))
+        for heading in ("## Evidence", "## Ruled out", "## What each answer sets in motion"):
+            self.assertIn(heading, text)
+        target.write_text("mine\n", encoding="utf-8")
+        self.assertEqual(self.ok("notes", "D1").out, f"{target}\n")
+        self.assertEqual(target.read_text(encoding="utf-8"), "mine\n")
+        self.refused(self.run_cli("notes", "D7"), "D7")
+        self.assertIn(f"- **Detail:** `{target}`", self.ok("card", "D1").out)
+
+    def test_notes_leaves_the_ledger_as_it_is(self):
+        self.add("A?")
+        self.ok("shown", "D1", "--where", "reply 1")
+        before = self.ledger.read_bytes()
+        self.ok("notes", "D1")
+        self.assertEqual(self.ledger.read_bytes(), before)  # writing notes does not ask for the card to be shown again
+
+
+class EarlierShape(CliTest):
+    """A ledger from before cards had fields (schemaVersion 1) is read, and the first save rewrites it."""
+
+    def use_version_1(self, change=None):
+        data = json.loads(VERSION_1.read_text(encoding="utf-8"))
+        if change:
+            change(data)
+        self.write_ledger(data)
+        return data
+
+    def test_reading_changes_nothing_and_every_read_command_works(self):
+        self.use_version_1()
+        before = self.ledger.read_bytes()
+        self.assertEqual(self.summary(), "Decisions: 2 open, 1 blocking (D1 blocks final-check, D1 blocks open-pr); "
+                                         f"1 decided without you, 2 not yet shown. Details: {self.ledger}")
+        self.assertEqual(len(self.ok("list").out.splitlines()), 6)
+        self.assertIn("### D1. Which branch does the final pull request target?", Path(
+            self.ok("render", "--out", str(self.root / "page.md")).out.strip()).read_text(encoding="utf-8"))
+        self.assertEqual(self.ledger.read_bytes(), before)
+        self.assertEqual(sorted(p.name for p in self.ledger.parent.iterdir()), ["decisions.json"])
+
+    def test_check_names_the_open_asks_that_still_lack_fields(self):
+        self.use_version_1()
+        out = self.ok("check").out.splitlines()
+        self.assertEqual(len(out), 2)
+        self.assertTrue(out[0].startswith("ok: "))
+        self.assertIn("D1, D2 were recorded before cards had fields", out[1])
+        self.assertIn("edit", out[1])
+
+    def test_the_first_save_rewrites_the_file_and_keeps_every_card_in_its_notes_file(self):
+        old = self.use_version_1()
+        before = self.ledger.read_bytes()
+        result = self.run_cli("shown", "D2", "--where", "reply 20")
+        self.assertEqual((result.code, result.out), (0, "marked shown: D2\n"))
+        self.assertEqual(result.err.count("\n"), 1)
+        self.assertTrue(result.err.startswith("note: "), result.err)
+        self.assertIn("6 earlier card(s)", result.err)
+        data = self.data()
+        self.assertEqual(data["schemaVersion"], 2)
+        self.assertTrue(all("card" not in entry and entry["legacy"] for entry in data["entries"]))
+        for entry in old["entries"]:
+            notes = (self.ledger.parent / "decisions" / f"{entry['id']}.md").read_text(encoding="utf-8")
+            self.assertIn(entry["card"].rstrip(), notes)
+        self.assertEqual(self.ledger.with_name("decisions.json.bak").read_bytes(), before)
+        self.assertEqual([(e["id"], e["status"], e["ruling"], e["blocks"]) for e in data["entries"]],
+                         [(e["id"], e["status"], e["ruling"], e["blocks"]) for e in old["entries"]])
+        again = self.run_cli("shown", "D5", "--where", "reply 21")
+        self.assertEqual((again.code, again.err), (0, ""))  # the file is in today's shape, so nothing more is said
+
+    def test_a_short_card_of_a_choice_becomes_its_why_and_a_notes_file_that_exists_gains_the_card(self):
+        def change(data):
+            data["entries"][4]["recommendation"] = ""
+        old = self.use_version_1(change)
+        kept = self.ledger.parent / "decisions" / "D1.md"
+        kept.parent.mkdir()
+        kept.write_text("already here\n", encoding="utf-8")
+        self.assertEqual(self.run_cli("publish", "https://example.test/d").code, 0)
+        d5 = self.entry("D5")
+        # the card opened with its question as a bold title, which the card built today prints already
+        self.assertEqual((d5["legacy"], d5["why"]), (False, "Chosen because the recorder already uses state.json."))
+        self.assertIn("**Name the file decisions.json.**", old["entries"][4]["card"])
+        self.assertFalse((self.ledger.parent / "decisions" / "D5.md").exists())
+        notes = kept.read_text(encoding="utf-8")
+        self.assertTrue(notes.startswith("already here\n"), notes)
+        self.assertIn(old["entries"][0]["card"].rstrip(), notes)
+        self.assertIn(f"- **D5.** Name the file decisions.json. {d5['why']}", self.ok("card", "D5").out)
+
+    def test_an_earlier_ask_is_answered_as_it_stands_and_an_edit_to_its_card_passes_every_field(self):
+        self.use_version_1()
+        self.assertEqual(self.run_cli("edit", "D1", "--block", "open-pr").code, 0)  # what it blocks is not its card
+        self.assertTrue(self.entry("D1")["legacy"])
+        self.assertIsNotNone(self.entry("D1")["shown"])
+        shown = self.run_cli("card", "D1")
+        self.assertIn("**D1. Which branch does the final pull request target?**", shown.out)
+        self.assertIn("- **Card as first shown:** `", shown.out)
+        self.assertEqual(shown.code, 0)
+        self.assertEqual(shown.err.count("\n"), 1)  # the card of an earlier ask lacks what the owner chooses from
+        for part in ("note: D1 was recorded before cards had fields", "incomplete", "edit"):
+            self.assertIn(part, shown.err)
+        before = self.ledger.read_bytes()
+        self.refused(self.run_cli("edit", "D1", "--tradeoff", "A cost."), "recorded before cards had fields", "--why")
+        self.assertEqual(self.ledger.read_bytes(), before)
+        self.ok("edit", "D1", "--why", "Two branches are active.", "--now", "No pull request is open.")
+        d1 = self.entry("D1")
+        self.assertEqual((d1["legacy"], d1["shown"], d1["options"]), (False, None, ["main", "release"]))
+        self.assertIn("- **Why it's asked:** Two branches are active.", self.ok("card", "D1").out)  # and no note
+        self.assertNotIn("D1", self.ok("check").out.splitlines()[1])
+        self.ok("shown", "D2", "--where", "reply 30")
+        self.ok("answer", "D2", "--ruling", "Name them.")  # an earlier ask the owner saw is ruled on as it stands
+        self.assertEqual(self.entry("D2")["status"], "answered")
+
+    def test_notes_asked_for_before_the_first_save_still_end_with_the_earlier_card(self):
+        """`notes` writes its file without saving the ledger. The first save after it must still move the card,
+        since that save replaces the only other copy, decisions.json.bak, on the save after."""
+        old = self.use_version_1()
+        target = Path(self.ok("notes", "D1").out.strip())
+        self.assertNotIn(old["entries"][0]["card"].rstrip(), target.read_text(encoding="utf-8"))
+        self.assertEqual(self.data()["schemaVersion"], 1)
+        target.write_text(target.read_text(encoding="utf-8") + "The dry run took 5 h 48 m.\n", encoding="utf-8")
+        self.assertEqual(self.run_cli("shown", "D2", "--where", "reply 20").code, 0)
+        self.assertEqual(self.run_cli("shown", "D5", "--where", "reply 21").code, 0)  # replaces decisions.json.bak
+        notes = target.read_text(encoding="utf-8")
+        for part in ("# D1 notes: Which branch does the final pull request target?", "## Evidence",
+                     "The dry run took 5 h 48 m.", "## Card as first shown", old["entries"][0]["card"].rstrip()):
+            self.assertIn(part, notes)
+        self.assertEqual(notes.count(old["entries"][0]["card"].rstrip()), 1)
 
 
 class Importing(unittest.TestCase):
@@ -812,8 +1141,9 @@ class AfterAMerge(CliTest):
         self.write_ledger(data)
 
     def assert_merge_repair(self, result):
-        self.refused(result, "After a merge", "references/ledger.md", "both sides", "nextId")
+        self.refused(result, "After a merge", "references/ledger.md", "both sides", "nextId", "notes file")
         self.assertNotIn(".bak", result.err)
+        self.assertNotIn("in its card", result.err)  # a card is built from the entry, so it holds no id to change
 
     def test_a_repeated_id_is_sent_to_the_merge_repair_not_the_backup(self):
         def twice(data):
@@ -914,8 +1244,8 @@ class ShowAndAnswer(CliTest):
         help_text = self.ok("--help", ledger=False).out
         self.assertIn("no arguments", help_text)
         result = self.ok(ledger=False)
-        for command in ("add", "shown", "answer", "veto", "withdraw", "edit", "publish", "render", "list", "check",
-                        "summary"):
+        for command in ("add", "card", "notes", "shown", "answer", "veto", "withdraw", "edit", "publish", "render",
+                        "list", "check", "summary"):
             self.assertIn(f"decisions.py {command} ", result.out)
         self.assertIn("--not-shown-in", result.out)
 
@@ -947,6 +1277,27 @@ class Text(unittest.TestCase):
                 self.assertIsNone(re.search(r"run's ledger", body))
         self.assertIn("**Without files**", self.text("SKILL.md"))
 
+    def test_the_text_sends_detail_to_the_notes_file_and_the_card_to_the_script(self):
+        body = self.text("SKILL.md")
+        for command in ("`card`", "`notes`", "`render`"):
+            self.assertIn(command, body)
+        self.assertIsNone(re.search(r"--card\b", body + self.text("references/ledger.md")))
+        self.assertIsNone(re.search(r"<details>", body))
+        self.assertIn(".nthplusio-skills/decisions/", body)
+
+    def test_the_reference_states_the_caps_the_script_enforces(self):
+        body = self.text("references/ledger.md")
+        spec = importlib.util.spec_from_file_location("decisions_for_caps", SCRIPT)
+        module = importlib.util.module_from_spec(spec)
+        sys.dont_write_bytecode = True
+        spec.loader.exec_module(module)
+        for name, cap in module.CAPS.items():
+            self.assertIn(f"- `{module.FLAGS[name]}`: {cap}\n", body, name)
+        for name, (most, cap) in module.ITEM_CAPS.items():
+            self.assertIn(f"- `{module.FLAGS[name]}`: {cap} each, at most {most}\n", body, name)
+        self.assertIn(f"{module.CARD_CAP} words", body)
+        self.assertIn(f"{module.CARD_CAP_WITH_EXAMPLE} with an example", body)
+
     def test_the_example_lines_carry_every_count_the_script_prints(self):
         body = self.text("SKILL.md")
         example = re.search(r"\*\*Without files\*\*.*", body).group(0)
@@ -964,14 +1315,15 @@ class Text(unittest.TestCase):
                          "outside the pack's repository")
     def test_the_repository_tracks_the_ledger_and_ignores_its_side_files(self):
         root = SKILL.parents[2]
-        paths = [".nthplusio-skills/decisions.json", ".nthplusio-skills/decisions.json.bak",
-                 ".nthplusio-skills/decisions.json.tmp", ".nthplusio-skills/decisions.md"]
+        paths = [".nthplusio-skills/decisions.json", ".nthplusio-skills/decisions/D1.md",
+                 ".nthplusio-skills/decisions.json.bak", ".nthplusio-skills/decisions.json.tmp",
+                 ".nthplusio-skills/decisions.md"]
         git = shutil.which("git")
         if git is None:
             self.skipTest("git is not installed")
         done = subprocess.run([git, "-C", str(root), "check-ignore", "--no-index", *paths], capture_output=True,
                               text=True)
-        self.assertEqual(done.stdout.split(), paths[1:])
+        self.assertEqual(done.stdout.split(), paths[2:])  # the ledger and the notes files are tracked
 
 
 class SharedCopies(unittest.TestCase):

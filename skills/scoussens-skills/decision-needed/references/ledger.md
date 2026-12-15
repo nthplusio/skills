@@ -5,6 +5,8 @@
 - [Where the ledger is](#where-the-ledger-is)
 - [After a merge](#after-a-merge)
 - [Commands](#commands)
+- [Word caps](#word-caps)
+- [A ledger from before cards had fields](#a-ledger-from-before-cards-had-fields)
 - [The summary line](#the-summary-line)
 - [Refusals and what to do](#refusals-and-what-to-do)
 
@@ -14,13 +16,15 @@ A repository has one ledger: `.nthplusio-skills/decisions.json` at the root of i
 
 Every command takes `--ledger PATH`, for a ledger outside a Git repository, where there is no default and every command refuses until you pass it. A ledger that does not exist yet holds no decisions; the first save creates it and its directory. Each save keeps the previous file as `decisions.json.bak` beside it.
 
-Commit the ledger with the work it belongs to: the repository tracks `decisions.json` in Git, and ignores `decisions.json.bak`, `decisions.json.tmp` and the rendered `decisions.md`, which `render` writes from it.
+Each decision can have a notes file, `decisions/<id>.md` beside the ledger, so `.nthplusio-skills/decisions/D4.md` for the default ledger. The directory takes the ledger file's name without `.json`, so a ledger passed as `--ledger release.json` keeps its notes in `release/`. It holds what the card leaves out. The script creates it and the card names it; what goes in it is yours to write.
+
+Commit the ledger with the work it belongs to: the repository tracks `decisions.json` and the notes files in Git, and ignores `decisions.json.bak`, `decisions.json.tmp` and the rendered `decisions.md`, which `render` writes from it.
 
 ## After a merge
 
 Two branches can each add `D7`. Every command refuses a ledger with a repeated id, or with a `nextId` that is not above every id, and names the id, as in `entries[7].id repeats D7`; a file that still holds Git's conflict markers is refused too. Do not restore `decisions.json.bak`: it is not tracked and holds only this side's last save, so it loses both branches' new entries. Repair the file itself:
 
-1. Delete any conflict-marker lines (`<<<<<<<`, `=======`, `>>>>>>>`) and keep the entries of both sides. Give each entry from the branch merged in that repeats an id the next free number, starting above the highest id in the file, and change any `D7` in its card or title to match.
+1. Delete any conflict-marker lines (`<<<<<<<`, `=======`, `>>>>>>>`) and keep the entries of both sides. Give each entry from the branch merged in that repeats an id the next free number, starting above the highest id in the file, and rename its notes file, when it has one, to the new id. Two branches that each wrote `decisions/D7.md` conflict there too: keep both files, one under each id.
 2. Set `nextId` one above the highest id.
 3. Run `check` until it prints ok, then tell the owner which ids changed.
 
@@ -28,21 +32,49 @@ Two branches can each add `D7`. Every command refuses a ledger with a repeated i
 
 A flag value that starts with `-` needs the `--flag=VALUE` form. Ids are `D1`, `D2` and so on, never reused. Each command exits 0 on success and 1 on a refusal.
 
-- `add --question TEXT (--card TEXT | --card-file FILE) [--kind ask|decided] [--recommendation TEXT] [--option TEXT]... [--block NAME]... [--at TIME]` records a decision and prints its id, such as `D4`, and nothing else. `--kind` defaults to `ask`; use `decided` for a choice you made without asking. Pass a card longer than one line with `--card-file` (`-` reads standard input). Repeat `--option` for each option and `--block` for each piece of work that waits on the answer; a `decided` entry takes no `--block`. Write a task of an orchestrated run as `<rootSlug>/<task>`, such as `decision-ledger/final-check`, since every run in the repository has a `final-check`. The id is known only after `add`, so put it in the card's title then and store that card with `edit ID --card-file`; before the card is shown, this changes nothing else.
+- `add --question TEXT [--kind ask|decided] [--recommendation TEXT] [--why TEXT] [--now TEXT] [--example TEXT] [--option TEXT]... [--step TEXT]... [--if-wait TEXT] [--tradeoff TEXT] [--block NAME]... [--at TIME]` records a decision and prints its id, such as `D4`, and nothing else. `--kind` defaults to `ask`.
+  - An ask needs a `--question` ending in a question mark, `--recommendation`, `--why`, `--now`, and either two or more `--option` or one or more `--step`, never both. `--if-wait` goes with `--step`. Write each option without a letter; the card letters them in the order passed.
+  - A `decided` entry, a choice you made without asking, takes `--question`, holding the choice as one sentence, and `--why`, and no other field and no `--block`.
+  - Repeat `--block` for each piece of work that waits on the answer. Write a task of an orchestrated run as `<rootSlug>/<task>`, such as `decision-ledger/final-check`, since every run in the repository has a `final-check`.
+  - An entry that breaks one of these rules or a [word cap](#word-caps) is refused, and the message names the flag.
+- `card (ID... | --unshown)` prints the card of each entry, built from its fields, in the order of the ids; put that text in the reply unchanged. `--unshown` prints every open ask and standing choice not yet shown. Asks come first, then choices made without asking, one line each under **Decided without you**. A card whose entry has a notes file ends with a **Detail** line naming it.
+- `notes ID` creates the entry's notes file with the headings Evidence, Ruled out, and What each answer sets in motion, and prints its path. A file that exists is left as it is. It does not change the ledger, so the card stays shown.
 - `shown (ID... | --all) --where TEXT [--at TIME]` marks cards as put in front of the owner, now or at `--at`. `--where` is required and names the place: a link to the reply, the thread's link or id, or the published page's address. `--all` marks every open ask and standing choice not yet shown.
 - `answer ID (--ruling TEXT | --ruling-file FILE) [--at TIME] [--where TEXT]` records the owner's ruling on an open ask, in their words. It refuses an ask whose current card is not recorded as shown, since the owner would be ruling on a card they did not see: show the card, record it with `shown`, then answer. `veto` has no such check. `--at` must carry an offset, such as `2026-12-14T09:30:00-06:00`; the default is now.
 - `veto ID (--ruling TEXT | --ruling-file FILE) [--at TIME] [--where TEXT]` records the owner's veto of a choice you made, in their words.
 - `withdraw ID --reason TEXT [--at TIME]` closes an open ask that no longer matters.
 
 `--at` on `add`, `shown`, `answer`, `veto` and `withdraw` records when it happened, such as when you move an older record's decisions into the ledger. It must carry an offset, such as `2026-12-14T09:30:00-06:00` or `2026-12-14T15:30:00Z`, and defaults to now.
-- `edit ID [--question TEXT] [--recommendation TEXT] [--option TEXT]... [--no-options] [--card TEXT | --card-file FILE] [--block NAME]... [--no-blocks]` changes an open ask or a standing choice. `--option` and `--block` replace the whole list; `--no-options` and `--no-blocks` empty it. A change to the question, recommendation, options or card marks the card not yet shown, and the command says so; a change to `--block` does not. The card is what the owner sees again, so pass the rewritten card with `--card-file` alongside any change to the question, recommendation or options.
+- `edit ID [--question TEXT] [--recommendation TEXT] [--why TEXT] [--now TEXT] [--example TEXT] [--option TEXT]... [--no-options] [--step TEXT]... [--no-steps] [--if-wait TEXT] [--tradeoff TEXT] [--block NAME]... [--no-blocks]` changes an open ask or a standing choice. `--option`, `--step` and `--block` replace the whole list; `--no-options`, `--no-steps` and `--no-blocks` empty it. Pass an empty value, as in `--example=`, to clear a text field. The changed entry must pass the same rules as `add`. A change to any field but `--block` marks the card not yet shown, and the command says so: print it with `card` and show it again.
 - `publish (URL | --clear)` records where the owner can open the rendered ledger, so the summary line links it.
-- `render [--out FILE]` writes `decisions.md` beside the ledger, or to `--out`, and prints its path. It lists open asks that block something first, then other open asks, standing choices, and the history of rulings, each with its full card.
-- `list [--status STATUS]... [--unshown] [--not-shown-in WHERE] [--json]` prints one line per entry, and nothing when the ledger is empty. `--status` takes `open`, `answered`, `withdrawn`, `standing` or `vetoed`. `--unshown` keeps the open asks and standing choices whose card is not yet shown. `--not-shown-in` keeps the open asks and standing choices whose last `shown --where` does not contain WHERE, such as this thread's id, so in a new thread it returns the cards shown only in an earlier one. A card last shown on the page that is still the ledger's `published` address is not returned, whatever thread asks: that page is the owner's document. Once `publish` records another address or `--clear` removes it, the card is returned again. `--json` prints whole entries, cards and rulings included, with each `shown.where`.
-- `check` confirms the ledger fits its schema and counts its entries.
+- `render [--out FILE]` writes `decisions.md` beside the ledger, or to `--out`, and prints its path. Under "Waiting on you" it gives each open ask's card, those that block something first; under "Decided without you", one line per standing choice; under "Rulings", one table row per answered, vetoed or withdrawn entry, newest first, with the ruling cut at 160 characters. A notes file is linked and never printed. `list --json` gives a ruling in full.
+- `list [--status STATUS]... [--unshown] [--not-shown-in WHERE] [--json]` prints one line per entry, and nothing when the ledger is empty. `--status` takes `open`, `answered`, `withdrawn`, `standing` or `vetoed`. `--unshown` keeps the open asks and standing choices whose card is not yet shown. `--not-shown-in` keeps the open asks and standing choices whose last `shown --where` does not contain WHERE, such as this thread's id, so in a new thread it returns the cards shown only in an earlier one. A card last shown on the page that is still the ledger's `published` address is not returned, whatever thread asks: that page is the owner's document. Once `publish` records another address or `--clear` removes it, the card is returned again. `--json` prints whole entries, every field and ruling included, with each `shown.where`.
+- `check` confirms the ledger fits its schema and counts its entries. A second line names any open ask recorded before cards had fields.
 - `summary` prints the summary line.
 
 `decisions.py` with no arguments prints every command; `decisions.py <command> --help` gives one command's flags.
+
+## Word caps
+
+A card is read in a minute, so `add` and `edit` refuse a field with more words than its cap:
+
+- `--question`: 30
+- `--recommendation`: 35
+- `--why`: 40
+- `--now`: 40
+- `--example`: 60
+- `--tradeoff`: 40
+- `--if-wait`: 40
+- `--option`: 30 each, at most 4
+- `--step`: 40 each, at most 5
+
+All the fields of an ask together hold at most 170 words, or 210 with an example. On a refusal, cut the named field to what the choice turns on and move the rest to the notes file.
+
+## A ledger from before cards had fields
+
+An earlier version stored each card as free text (`schemaVersion` 1). Every command still reads such a file. The first command that saves rewrites it as version 2, moves each earlier card into that entry's notes file under "Card as first shown", and prints one `note:` line on standard error; `decisions.json.bak` holds the file as it was. Commit the rewritten ledger and the new notes files together.
+
+The earlier entries keep their question, options, status and rulings, and an ask the owner already saw is answered as it stands. An open ask among them has no `--why` or `--now`, so its card is incomplete: `check` names each one. Give it its fields with one `edit` that passes every field an ask needs, then print the new card and show it.
 
 ## The summary line
 
@@ -60,11 +92,13 @@ A flag value that starts with `-` needs the `--flag=VALUE` form. Ids are `D1`, `
 A refusal is one line on standard error starting `error: `, and nothing is saved.
 
 - `answer` on an ask whose card is not recorded as shown, as after an `edit` to its question: show the card, run `shown ID --where …`, then answer.
-- `answer` on an answered ask: the owner changed their mind. `add` a new ask, or record a new standing choice, with the new ruling quoted in its card.
+- `answer` on an answered ask: the owner changed their mind. `add` a new ask, or record a new standing choice whose `--why` says the owner changed the ruling, and quote the new ruling in its notes file.
 - `answer` on a `decided` entry, or `veto` on an ask: use the other command.
 - `edit` on an answered, withdrawn or vetoed entry: `add` a new entry instead.
 - `answer D1 needs the owner's own words`: pass the ruling; blank text counts as missing.
 - A ledger that does not fit the schema, or is not valid JSON: the message names the field at fault and, when one exists, the `.bak` copy from before the last save. Restore that copy rather than editing the file by hand.
 - A repeated id, a `nextId` not above every id, or Git's conflict markers: a merge did this, and the message says how to repair the file itself, as [After a merge](#after-a-merge) does. It never names the `.bak`, which would lose both branches' entries.
 - `shown needs --where`: pass the place the owner saw the cards.
+- `--why is 52 words and a card gives it 40`, or another message naming a flag: cut that field, or pass the missing one, and run the command again. See [Word caps](#word-caps).
+- `add no longer takes a card`: pass the fields; the script builds the card.
 - `... is not inside a Git repository`: pass `--ledger` with a `decisions.json` path, such as one in your working directory.

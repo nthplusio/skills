@@ -2,14 +2,18 @@
 """Keep a ledger of the decisions an agent needs from its owner, and say how many are open in one line.
 
 Usage:
-  decisions.py add --question TEXT (--card TEXT | --card-file FILE) [--kind ask|decided] [--recommendation TEXT]
-                   [--option TEXT]... [--block NAME]... [--at TIME] [--ledger PATH]
+  decisions.py add --question TEXT --recommendation TEXT --why TEXT --now TEXT (--option TEXT... | --step TEXT...
+                   [--if-wait TEXT]) [--example TEXT] [--tradeoff TEXT] [--block NAME]... [--at TIME] [--ledger PATH]
+  decisions.py add --kind decided --question TEXT --why TEXT [--at TIME] [--ledger PATH]
+  decisions.py card (ID... | --unshown) [--ledger PATH]
+  decisions.py notes ID [--ledger PATH]
   decisions.py shown (ID... | --all) --where TEXT [--at TIME] [--ledger PATH]
   decisions.py answer ID (--ruling TEXT | --ruling-file FILE) [--at TIME] [--where TEXT] [--ledger PATH]
   decisions.py veto ID (--ruling TEXT | --ruling-file FILE) [--at TIME] [--where TEXT] [--ledger PATH]
   decisions.py withdraw ID --reason TEXT [--at TIME] [--ledger PATH]
-  decisions.py edit ID [--question TEXT] [--recommendation TEXT] [--option TEXT]... [--no-options]
-                   [--card TEXT | --card-file FILE] [--block NAME]... [--no-blocks] [--ledger PATH]
+  decisions.py edit ID [--question TEXT] [--recommendation TEXT] [--why TEXT] [--now TEXT] [--example TEXT]
+                   [--tradeoff TEXT] [--if-wait TEXT] [--option TEXT]... [--no-options] [--step TEXT]... [--no-steps]
+                   [--block NAME]... [--no-blocks] [--ledger PATH]
   decisions.py publish (URL | --clear) [--ledger PATH]
   decisions.py render [--out FILE] [--ledger PATH]
   decisions.py list [--status STATUS]... [--unshown] [--not-shown-in WHERE] [--json] [--ledger PATH]
@@ -24,23 +28,36 @@ file, keeps the previous file as <ledger>.bak and replaces.
 An entry is an `ask` (the owner must answer; status open, answered or withdrawn) or a `decided` choice (the agent
 made it and the owner may veto it; status standing or vetoed). Ids are D1, D2 and so on, and are never reused.
 `blocks` lists what waits on an ask, each string stored exactly as given; every run and skill in the repository
-shares the one ledger, so a task of an orchestrated run is written <rootSlug>/<task>. A card and a ruling are
-stored exactly as given, so pass long ones with --card-file and --ruling-file (`-` reads standard input).
+shares the one ledger, so a task of an orchestrated run is written <rootSlug>/<task>.
+
+An entry holds only what the owner reads in order to decide, as fields: the question, the recommendation, why it
+is asked, where things stand now, an optional example, the options (or the steps of an action only the owner can
+take, with what happens if they wait) and the tradeoff. A choice made without asking holds the choice and why.
+`card` prints the card built from those fields, the same way every time; show the owner that text. `add` and
+`edit` refuse a field over its word cap and a card over the whole card's cap, naming the field to cut. Everything
+else about a decision, such as evidence, what was ruled out and what each answer sets in motion, goes in its notes
+file, decisions/<id>.md beside decisions.json, which `notes ID` creates and names. The card names that file in one
+line; the rendered page links it and never prints it.
 
 `summary` prints the one line an agent puts in a reply:
   Decisions: 3 open, 1 blocking (D2 blocks final-check); 4 decided without you, 1 not yet shown. Details: <URL or path>
 and, with nothing open, `Decisions: none open; 4 decided without you, 1 not yet shown. Details: <URL or path>`.
-It is `Decisions: none open.` alone only when nothing is open and no choice stands. An edit that changes the
-question, options, recommendation or card clears `shown`, so the changed card is shown again; an edit to `blocks`
-does not. `shown` needs --where, the place the owner saw the cards. `list --not-shown-in WHERE` keeps the open asks and
+It is `Decisions: none open.` alone only when nothing is open and no choice stands. An edit that changes a field
+of the card clears `shown`, so the changed card is shown again; an edit to `blocks` does not. `shown` needs
+--where, the place the owner saw the cards. `list --not-shown-in WHERE` keeps the open asks and
 standing choices whose last showing's `where` does not contain WHERE, such as the id of a new thread, though the
 card may have been shown in another one; a card last shown on the page that is still the published address is
 not kept, since that page is the owner's document in every thread. `answer` refuses an ask whose current
 card is not recorded as shown: the owner would be ruling on a card they did not see.
 
-Another script imports the functions load, counts, summary_line, open_asks, default_path and Refusal. Importing
-this file does nothing else. A refusal prints one line starting `error: ` on stderr, says what to do next and
-exits 1. Only the Python standard library is used.
+`render` writes the owner's page: each open ask's card, one line per standing choice, and one table row per
+ruling. A ledger written before cards had fields (schemaVersion 1) is still read. Its entries are marked `legacy`,
+and the first save rewrites the file in today's shape and moves each earlier card, as the owner saw it, into that
+entry's notes file. `check` names the open legacy asks; give each its fields with `edit`.
+
+Another script imports the functions load, counts, summary_line, open_asks, default_path, card_lines, notes_path,
+shown_from_root, one_line and Refusal. Importing this file does nothing else. A refusal prints one line starting `error: ` on stderr, says
+what to do next and exits 1. Only the Python standard library is used.
 """
 
 from __future__ import annotations
@@ -56,7 +73,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 SCHEMA_FILE = Path(__file__).resolve().parent.parent / "assets" / "decisions.schema.json"
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
+OLDER_VERSIONS = (1,)  # shapes this script still reads; the first save rewrites one as SCHEMA_VERSION
 LEDGER_NAME = "decisions.json"
 DEFAULT_LEDGER = Path(".nthplusio-skills") / LEDGER_NAME
 RENDERED_NAME = "decisions.md"
@@ -64,8 +82,20 @@ NAMED = 3  # how many blocked names the summary line spells out before it counts
 NAME_WIDTH = 40
 ACTIVE = ("open", "standing")  # the statuses that still wait on the owner or may still be vetoed
 STATUSES = ("open", "answered", "withdrawn", "standing", "vetoed")
+TEXT_FIELDS = ("question", "recommendation", "why", "now", "example", "tradeoff", "ifWait")
+LIST_FIELDS = ("options", "steps")
 # An edit to one of these changes what the owner was shown, so the card must be shown again.
-SHOWN_FIELDS = ("question", "recommendation", "options", "card")
+SHOWN_FIELDS = TEXT_FIELDS + LIST_FIELDS
+FLAGS = {"question": "--question", "recommendation": "--recommendation", "why": "--why", "now": "--now",
+         "example": "--example", "tradeoff": "--tradeoff", "ifWait": "--if-wait", "options": "--option",
+         "steps": "--step"}
+# The most words each field of a card holds. A card is read in a minute; what the owner does not need in order to
+# choose goes in the entry's notes file.
+CAPS = {"question": 30, "recommendation": 35, "why": 40, "now": 40, "example": 60, "tradeoff": 40, "ifWait": 40}
+ITEM_CAPS = {"options": (4, 30), "steps": (5, 40)}  # how many, and the most words in each
+CARD_CAP, CARD_CAP_WITH_EXAMPLE = 170, 210
+EARLIER_CARD = "## Card as first shown"  # the heading a notes file keeps a version 1 card under
+LETTERED = re.compile(r"^\(([a-z])\)\s*(?=\S)")
 
 
 class Refusal(Exception):
@@ -231,8 +261,8 @@ def empty():
 # A merge is repaired in the file itself: the .bak beside it is local and holds only this side's last save.
 MERGE_REPAIR = ("this is what a Git merge of two branches that each added decisions leaves, so keep every entry from "
                 "both sides{markers}, give each entry that repeats an id the next free number above the highest id "
-                "and change that id in its card, set nextId one above the highest id, then run check until it "
-                "prints ok; see After a merge in decision-needed's references/ledger.md")
+                "and rename its notes file to match, set nextId one above the highest id, then run check until "
+                "it prints ok; see After a merge in decision-needed's references/ledger.md")
 CONFLICT = re.compile(r"^(<<<<<<<|=======|>>>>>>>)( |$)", re.M)
 
 
@@ -265,7 +295,9 @@ def load(path):
     if not isinstance(ledger, dict):
         raise Refusal(f"{path} is not a ledger: it must hold one JSON object; {restore_hint(path)}")
     version = ledger.get("schemaVersion", SCHEMA_VERSION)
-    if not (type(version) is int and version == SCHEMA_VERSION):
+    if type(version) is int and version in OLDER_VERSIONS:
+        ledger = upgraded(ledger)
+    elif not (type(version) is int and version == SCHEMA_VERSION):
         raise Refusal(f"{path} has schemaVersion {show(version)}, and this script reads {SCHEMA_VERSION}; use the "
                       "decisions.py from the decision-needed that wrote the file, or restore a ledger it reads")
     found = ledger_problems(ledger)
@@ -276,15 +308,108 @@ def load(path):
     return ledger
 
 
+def words(text):
+    return len(text.split())
+
+
+TITLE = re.compile(r"\s*\*\*(?:D[1-9][0-9]*\.?\s+)?(.+?)\*\*\s*", re.S)
+
+
+def without_title(old):
+    """A version 1 entry's card without a first bold line that only repeats its question, since the card built
+    today opens with the question already. Text that is not a card comes back empty."""
+    card, question = old.get("card"), old.get("question")
+    if not isinstance(card, str):
+        return ""
+    match = TITLE.match(card)
+    if match and isinstance(question, str) and \
+            one_line(match.group(1)).rstrip(".?!").casefold() == one_line(question).rstrip(".?!").casefold():
+        return card[match.end():]
+    return card
+
+
+def carried(old):
+    """Whether a version 1 choice made without asking has a card short enough to become its `why`."""
+    card = without_title(old)
+    return old.get("kind") == "decided" and bool(card.strip()) \
+        and words(card) <= CAPS["why"] and not old.get("options") and not str(old.get("recommendation") or "").strip()
+
+
+def upgraded(ledger):
+    """A version 1 ledger in today's shape, in memory only. Version 1 held a free-form card and none of the
+    fields a card is now built from, so each entry is marked legacy; a short card of a choice made without asking
+    becomes its `why`. Nothing is written here: the first save moves the other cards to their notes files."""
+    entries = ledger.get("entries")
+    out = dict(ledger, schemaVersion=SCHEMA_VERSION)
+    if not isinstance(entries, list):
+        return out
+    out["entries"] = []
+    for old in entries:
+        if not isinstance(old, dict):
+            out["entries"].append(old)
+            continue
+        keep, ask = carried(old), old.get("kind") == "ask"
+        entry = {key: value for key, value in old.items() if key != "card"}
+        entry.update(why=one_line(without_title(old)) if keep else "", now="", example="", tradeoff="", ifWait="", steps=[],
+                     legacy=not keep)
+        if isinstance(old.get("options"), list):
+            entry["options"] = [LETTERED.sub("", option) if isinstance(option, str) else option
+                                for option in old["options"]] if ask else []
+        out["entries"].append(entry)
+    return out
+
+
+def notes_path(path, ident):
+    """The notes file of one decision, in a directory beside the ledger that takes the ledger file's name without
+    its suffix: decisions/<id>.md for decisions.json."""
+    path = Path(path)
+    return path.with_name(path.stem) / f"{ident}.md"
+
+
+def earlier_cards(path):
+    """{id: card} for each card a version 1 file at path holds that today's shape does not carry; None when the
+    file is not version 1."""
+    try:
+        old = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(old, dict) or old.get("schemaVersion") not in OLDER_VERSIONS:
+        return None
+    entries = old.get("entries") if isinstance(old.get("entries"), list) else []
+    return {e["id"]: e["card"] for e in entries
+            if isinstance(e, dict) and isinstance(e.get("id"), str) and re.fullmatch(r"D[1-9][0-9]*", e["id"])
+            and isinstance(e.get("card"), str) and e["card"].strip() and not carried(e)}
+
+
 def save(path, ledger):
-    """Check the ledger, write it to a scratch file, keep the previous file as <path>.bak and replace."""
+    """Check the ledger, write it to a scratch file, keep the previous file as <path>.bak and replace. When the
+    file on disk is version 1, first move each card it holds into that entry's notes file, so nothing the owner
+    was shown is lost; a notes file that exists keeps its text and gains the card at its end."""
     found = ledger_problems(ledger)
     if found:
         raise Refusal(f"nothing was saved: {found[0]}, which decisions.py would refuse to read back; correct the "
                       "value you passed, or report this as a fault in decisions.py")
     path = Path(path)
+    moved = earlier_cards(path)
+    for ident, card in (moved or {}).items():
+        target = notes_path(path, ident)
+        try:
+            before = target.read_text(encoding="utf-8")
+        except FileNotFoundError:
+            before = f"# {ident} notes\n\nThe owner's page does not show this file.\n"
+        except (OSError, UnicodeDecodeError) as err:
+            raise Refusal(f"nothing was saved: {target} holds notes that cannot be read ({err}), and the card "
+                          f"{ident} had before cards were built from fields belongs at its end; move that file "
+                          "aside and run the command again")
+        if EARLIER_CARD not in before:  # a save that stopped part way has already moved this one
+            text = (f"{before.rstrip()}\n\n{EARLIER_CARD}\n\nThis decision was recorded before cards were built "
+                    f"from fields. Its card, as the owner saw it:\n\n{card.rstrip()}\n")
+            write_atomically(target, text.encode("utf-8"), keep_previous=False)
     data = (json.dumps(ledger, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
     write_atomically(path, data, keep_previous=True)
+    if moved is not None:
+        print(f"note: {path} was rewritten in today's shape; {len(moved)} earlier card(s) are in "
+              f"{notes_path(path, 'D1').parent}, and {path.name}.bak holds the file as it was", file=sys.stderr)
 
 
 def write_atomically(path, data, keep_previous):
@@ -366,12 +491,105 @@ def summary_line(ledger, path):
 
 
 # --------------------------------------------------------------------------
-# decisions.md, for a person
+# The card and decisions.md, for a person
 # --------------------------------------------------------------------------
 
-def render(ledger):
-    """The ledger as Markdown: open asks that block something, other open asks, standing choices, then the
-    history of rulings, each with its card."""
+def entry_problems(entry):
+    """Why an entry is not a card its owner can rule from in a minute, each as one sentence that says what to
+    pass. A legacy entry, recorded before cards had fields, is not judged."""
+    if entry["legacy"]:
+        return []
+    out, ask = [], entry["kind"] == "ask"
+    notes = "keep what the owner needs in order to choose and put the rest in the entry's notes file (decisions.py notes <id>)"
+    if ask:
+        if not entry["question"].rstrip().endswith(("?", "\uff1f")):
+            out.append("the --question of an ask ends with a question mark, so it reads as the thing to answer")
+        needs = {"recommendation": "the option you recommend, spelled out, or why you cannot recommend one",
+                 "why": "what made this a question and who raised it", "now": "where things stand today"}
+        out += [f"an ask needs {FLAGS[name]}: {what}" for name, what in needs.items() if not entry[name].strip()]
+        if entry["options"] and entry["steps"]:
+            out.append("pass --option for a choice or --step for an action only the owner can take, not both")
+        elif not entry["steps"] and len(entry["options"]) < 2:
+            out.append("an ask needs at least two --option, each a real alternative with its consequence, or --step "
+                       "for each step of an action only the owner can take")
+        if entry["ifWait"].strip() and not entry["steps"]:
+            out.append("--if-wait goes with --step; for a choice, say what waiting costs as an option")
+        if any(LETTERED.match(option) for option in entry["options"]):
+            out.append("write each --option without its letter; the card letters them (a), (b) in order")
+    else:
+        if not entry["why"].strip():
+            out.append("a choice made without asking needs --why: who chose and why, in a sentence")
+        extra = [FLAGS[name] for name in ("recommendation", "now", "example", "tradeoff", "ifWait", "options", "steps")
+                 if entry[name]]
+        if extra:
+            out.append(f"a choice made without asking takes --question and --why, not {', '.join(extra)}; when the "
+                       "owner has to choose, record it as an ask")
+    for name, cap in CAPS.items():
+        if words(entry[name]) > cap:
+            out.append(f"{FLAGS[name]} is {words(entry[name])} words and a card gives it {cap}; {notes}")
+    for name, (most, cap) in ITEM_CAPS.items():
+        if len(entry[name]) > most:
+            out.append(f"{len(entry[name])} {FLAGS[name]} were passed and a card holds {most}; merge or drop the "
+                       "ones the owner would not pick")
+        out += [f"{FLAGS[name]} {index + 1} is {words(item)} words and a card gives each {cap}; {notes}"
+                for index, item in enumerate(entry[name]) if words(item) > cap]
+    total = sum(words(entry[name]) for name in TEXT_FIELDS) + sum(words(item) for name in LIST_FIELDS for item in entry[name])
+    cap = CARD_CAP_WITH_EXAMPLE if entry["example"].strip() else CARD_CAP
+    if ask and total > cap and not out:
+        out.append(f"the card is {total} words and a card{' with an example' if entry['example'].strip() else ''} "
+                   f"holds {cap}; {notes}")
+    return out
+
+
+def card_lines(entry, detail=None, heading=None):
+    """One entry as the Markdown its owner reads, built from its fields the same way every time. detail names the
+    entry's notes file when it has one. heading is the Markdown heading marks for a page, such as `###`; without
+    it the first line is bold, for a reply."""
+    ident, question = entry["id"], one_line(entry["question"])
+    if entry["kind"] == "decided":
+        stop = "" if question.endswith((".", "?", "!")) else "."  # so the choice and its why read as two sentences
+        why = f" {one_line(entry['why'])}" if entry["why"].strip() else ""
+        more = f" Detail: {detail}" if detail else ""
+        return [f"- **{ident}.** {question}{stop}{why}{more}"]
+    out = [f"{heading} {ident}. {question}" if heading else f"**{ident}. {question}**", ""]
+    if entry["recommendation"].strip():
+        out += [f"**Recommendation:** {one_line(entry['recommendation'])}", ""]
+    for label, name in (("Why it's asked", "why"), ("Now", "now"), ("Example", "example")):
+        if entry[name].strip():
+            out.append(f"- **{label}:** {one_line(entry[name])}")
+    if entry["options"]:
+        out.append("- **Options:**")
+        out += [f"  - ({chr(ord('a') + index)}) {one_line(option)}" for index, option in enumerate(entry["options"])]
+    if entry["steps"]:
+        out.append("- **What you do:**")
+        out += [f"  {index + 1}. {one_line(step)}" for index, step in enumerate(entry["steps"])]
+    for label, name in (("If you wait", "ifWait"), ("Tradeoff", "tradeoff")):
+        if entry[name].strip():
+            out.append(f"- **{label}:** {one_line(entry[name])}")
+    out.append("- **Holding up:** " + (", ".join(f"`{one_line(name)}`" for name in entry["blocks"]) or "nothing yet"))
+    if detail:
+        out.append(f"- **{'Card as first shown' if entry['legacy'] else 'Detail'}:** {detail}")
+    return out
+
+
+def shown_from_root(target, path):
+    """target as its reader finds it: from the root of the repository that holds the ledger, or as given when the
+    ledger is in none."""
+    try:
+        root = default_path(Path(path).resolve().parent).parent.parent
+        return Path(target).resolve().relative_to(root).as_posix()
+    except (Refusal, ValueError):
+        return str(target)
+
+
+def cell(text, width):
+    return one_line(text, width).replace("|", "\\|")
+
+
+def render(ledger, path=None):
+    """The ledger as the owner's page: each open ask's card, those that block something first; one line for each
+    choice made without them that still stands; and one table row per ruling, newest first. A notes file is
+    linked, never printed. path is the ledger's own path, which says where the notes files are."""
     entries = ledger["entries"]
     c = counts(ledger)
     out = ["# Decisions", ""]
@@ -382,50 +600,40 @@ def render(ledger):
     if ledger["published"]:
         out += [f"Published at {ledger['published']}.", ""]
 
+    def detail(entry):
+        if path is None or not notes_path(path, entry["id"]).is_file():
+            return None
+        return f"[{entry['id']} notes]({Path(path).stem}/{entry['id']}.md)"
+
     def moment(entry):
         stamp = (entry["ruling"] or entry["withdrawn"])["at"]
         return (parse_moment(stamp), int(entry["id"][1:]))
 
-    closed = sorted((e for e in entries if e["status"] in ("answered", "vetoed", "withdrawn")), key=moment)
-    sections = [("Open asks that block something", [e for e in entries if e["status"] == "open" and e["blocks"]]),
-                ("Other open asks", [e for e in entries if e["status"] == "open" and not e["blocks"]]),
-                ("Choices made without you, still standing", [e for e in entries if e["status"] == "standing"]),
-                ("History of rulings", closed)]
-    for title, members in sections:
-        if members:
-            out += [f"## {title}", ""]
-            for entry in members:
-                out += render_entry(entry)
-    return "\n".join(out)
-
-
-def render_entry(entry):
-    kind = "Ask" if entry["kind"] == "ask" else "Decided without you"
-    out = [f"### {entry['id']}: {one_line(entry['question'])}", "", f"- Kind and status: {kind}, {entry['status']}"]
-    if entry["blocks"]:
-        out.append(f"- Blocks: {', '.join(entry['blocks'])}")
-    if entry["recommendation"].strip():
-        out.append(f"- Recommendation: {one_line(entry['recommendation'])}")
-    if entry["options"]:
-        out.append("- Options:")
-        out += [f"  - {one_line(option)}" for option in entry["options"]]
-    shown = entry["shown"]
-    if shown:
-        out.append(f"- Card last shown: {shown['at']}" + (f" in {shown['where']}" if shown["where"] else ""))
-    else:
-        out.append("- Card last shown: " + ("not yet" if entry["status"] in ACTIVE else "never"))
-    out.append(f"- Added: {entry['added']}")
-    out.append("")
-    if entry["ruling"]:
-        ruling = entry["ruling"]
-        word = "Answered" if entry["status"] == "answered" else "Vetoed"
-        out += [f"{word} {ruling['at']}" + (f" in {ruling['where']}" if ruling["where"] else "") + ", in the owner's words:", ""]
-        out += [("> " + line).rstrip() for line in ruling["text"].splitlines() or [""]]
+    waiting = [e for e in entries if e["status"] == "open"]
+    waiting = [e for e in waiting if e["blocks"]] + [e for e in waiting if not e["blocks"]]
+    standing = [e for e in entries if e["status"] == "standing"]
+    closed = sorted((e for e in entries if e["status"] in ("answered", "vetoed", "withdrawn")), key=moment, reverse=True)
+    if waiting:
+        out += ["## Waiting on you", ""]
+        for entry in waiting:
+            out += card_lines(entry, detail(entry), heading="###") + [""]
+    if standing:
+        out += ["## Decided without you", "", "Each stands unless you veto it.", ""]
+        for entry in standing:
+            out += card_lines(entry, detail(entry))
         out.append("")
-    if entry["withdrawn"]:
-        out += [f"Withdrawn {entry['withdrawn']['at']}: {one_line(entry['withdrawn']['reason'])}", ""]
-    out += [entry["card"].rstrip("\n"), "", "---", ""]
-    return out
+    if closed:
+        out += ["## Rulings", "", "| | Decision | Ruling | When |", "| --- | --- | --- | --- |"]
+        for entry in closed:
+            if entry["status"] == "withdrawn":
+                ruling, when = f"Withdrawn: {cell(entry['withdrawn']['reason'], 160)}", entry["withdrawn"]["at"]
+            else:
+                word = "Answered" if entry["status"] == "answered" else "Vetoed"
+                ruling, when = f"{word}: \u201c{cell(entry['ruling']['text'], 160)}\u201d", entry["ruling"]["at"]
+            link = f" ({detail(entry)})" if detail(entry) else ""
+            out.append(f"| {entry['id']} | {cell(entry['question'], 140)}{link} | {ruling} | {when[:10]} |")
+        out.append("")
+    return "\n".join(out)
 
 
 # --------------------------------------------------------------------------
@@ -478,23 +686,78 @@ def ruling_from(args, verb, ident):
     return {"text": text, "at": moment_from(args), "where": args.where}
 
 
+def refuse_card_flag(args, verb):
+    if getattr(args, "card", None) is not None or getattr(args, "card_file", None) is not None:
+        raise Refusal(f"{verb} no longer takes a card: pass its fields (--question, --recommendation, --why, --now, "
+                      "--option or --step, --tradeoff; a choice made without asking takes --question and --why), "
+                      "and put anything longer in the entry's notes file (decisions.py notes <id>); decisions.py "
+                      "card <id> prints the card to show the owner")
+
+
 def cmd_add(args):
     path = ledger_path(args)
     ledger = load(path)
-    card = text_from(args, "card", "card")
-    if card is None:
-        raise Refusal("add needs the full card as Markdown: pass it with --card TEXT or --card-file FILE")
+    refuse_card_flag(args, "add")
     if args.kind == "decided" and args.blocks:
         raise Refusal("a decided entry holds nothing up, so it takes no --block; record what waits on it as an ask "
                       "with --kind ask")
     entry = {"id": f"D{ledger['nextId']}", "kind": args.kind, "question": args.question,
-             "recommendation": args.recommendation, "options": args.options or [], "card": card,
-             "blocks": args.blocks or [], "status": "open" if args.kind == "ask" else "standing", "ruling": None,
+             "recommendation": args.recommendation or "", "why": args.why or "", "now": args.now or "",
+             "example": args.example or "", "options": args.options or [], "steps": args.steps or [],
+             "ifWait": args.if_wait or "", "tradeoff": args.tradeoff or "", "blocks": args.blocks or [],
+             "legacy": False, "status": "open" if args.kind == "ask" else "standing", "ruling": None,
              "withdrawn": None, "shown": None, "added": moment_from(args)}
+    found = entry_problems(entry)
+    if found:
+        more = f" (and {len(found) - 1} more)" if len(found) > 1 else ""
+        raise Refusal(f"nothing was added: {found[0]}{more}")
     ledger["entries"].append(entry)
     ledger["nextId"] += 1
     save(path, ledger)
     print(entry["id"])
+
+
+def cmd_card(args):
+    path = ledger_path(args)
+    ledger = load(path)
+    if args.unshown == bool(args.ids):
+        raise Refusal("card needs the ids of the entries to print, or --unshown for every open ask and standing "
+                      "choice the owner has not seen, not both and not neither")
+    chosen = [e for e in ledger["entries"] if e["status"] in ACTIVE and e["shown"] is None] if args.unshown else \
+        [find(ledger, ident, path) for ident in args.ids]
+
+    def detail(entry):
+        target = notes_path(path, entry["id"])
+        return f"`{shown_from_root(target, path)}`" if target.is_file() else None
+
+    asks = [e for e in chosen if e["kind"] == "ask"]
+    decided = [e for e in chosen if e["kind"] == "decided"]
+    out = []
+    for entry in asks:
+        out += card_lines(entry, detail(entry)) + [""]
+    if decided:
+        out += ["**Decided without you**", ""] if asks or len(decided) > 1 or args.unshown else []
+        for entry in decided:
+            out += card_lines(entry, detail(entry))
+        out.append("")
+    print("\n".join(out).rstrip("\n") if out else "nothing is waiting to be shown")
+    legacy = [e["id"] for e in asks if e["legacy"] and e["status"] == "open"]
+    if legacy:
+        print(f"note: {', '.join(legacy)} {'was' if len(legacy) == 1 else 'were'} recorded before cards had fields, "
+              "so the card above is incomplete; give each its fields with edit (--recommendation, --why, --now, "
+              "--option or --step, --tradeoff) before you show it", file=sys.stderr)
+
+
+def cmd_notes(args):
+    path = ledger_path(args)
+    entry = find(load(path), args.id, path)
+    target = notes_path(path, entry["id"])
+    if not target.exists():
+        text = (f"# {entry['id']} notes: {one_line(entry['question'])}\n\nThe owner's page does not show this file. "
+                "Keep here what the owner does not need in order to choose.\n\n## Evidence\n\n\n## Ruled out\n\n\n"
+                "## What each answer sets in motion\n\n")
+        write_atomically(target, text.encode("utf-8"), keep_previous=False)
+    print(target)
 
 
 def cmd_shown(args):
@@ -579,18 +842,32 @@ def cmd_edit(args):
                       "entry instead")
     if (args.options and args.no_options) or (args.blocks and args.no_blocks):
         raise Refusal("pass --option or --no-options, and --block or --no-blocks, not both of a pair")
-    changes = {"question": args.question, "recommendation": args.recommendation, "card": text_from(args, "card", "card")}
+    refuse_card_flag(args, "edit")
+    if args.steps and args.no_steps:
+        raise Refusal("pass --step or --no-steps, not both")
+    changes = {"question": args.question, "recommendation": args.recommendation, "why": args.why, "now": args.now,
+               "example": args.example, "tradeoff": args.tradeoff, "ifWait": args.if_wait}
     changes["options"] = [] if args.no_options else args.options
+    changes["steps"] = [] if args.no_steps else args.steps
     changes["blocks"] = [] if args.no_blocks else args.blocks
     changes = {key: value for key, value in changes.items() if value is not None}
     if not changes:
-        raise Refusal(f"nothing to edit on {entry['id']}: pass one of --question, --recommendation, --option, "
-                      "--no-options, --card, --card-file, --block or --no-blocks")
+        raise Refusal(f"nothing to edit on {entry['id']}: pass one of --question, --recommendation, --why, --now, "
+                      "--example, --tradeoff, --if-wait, --option, --no-options, --step, --no-steps, --block or "
+                      "--no-blocks")
     if changes.get("blocks") and entry["kind"] == "decided":
         raise Refusal(f"{entry['id']} is a choice the agent made, which holds nothing up, so it takes no --block")
     reshown = any(entry[key] != value for key, value in changes.items() if key in SHOWN_FIELDS)
+    was_legacy = entry["legacy"]
     entry.update(changes)
     if reshown:
+        entry["legacy"] = False  # an edit to the card gives the entry its fields, so it is judged as any other
+        found = entry_problems(entry)
+        if found:
+            more = f" (and {len(found) - 1} more)" if len(found) > 1 else ""
+            first = (f"{entry['id']} was recorded before cards had fields, so an edit to its card passes every "
+                     f"field; " if was_legacy else "")
+            raise Refusal(f"nothing was changed: {first}{found[0]}{more}")
         entry["shown"] = None
     save(path, ledger)
     print(f"{entry['id']} edited" + ("; its card is not yet shown" if reshown else ""))
@@ -610,7 +887,7 @@ def cmd_publish(args):
 def cmd_render(args):
     path = ledger_path(args)
     out = Path(args.out) if args.out else path.with_name(RENDERED_NAME)
-    write_atomically(out, render(load(path)).encode("utf-8"), keep_previous=False)
+    write_atomically(out, render(load(path), path).encode("utf-8"), keep_previous=False)
     print(out)
 
 
@@ -643,6 +920,16 @@ def cmd_check(args):
     c = counts(ledger)
     print(f"ok: {path} holds {c['total']} entries, {c['open']} open" if path.exists() else f"ok: no ledger at {path}, "
           "so no decisions")
+    legacy = [e["id"] for e in ledger["entries"] if e["status"] == "open" and e["legacy"]]
+    if legacy:
+        print(f"note: {', '.join(legacy)} {'was' if len(legacy) == 1 else 'were'} recorded before cards had fields; "
+              "give each its fields with edit (--recommendation, --why, --now, --option or --step, --tradeoff), "
+              "then show the new card")
+    for entry in ledger["entries"]:  # a file edited by hand, as after a merge, can hold a card add would refuse
+        found = entry_problems(entry) if entry["status"] in ACTIVE else []
+        if found:
+            more = f" (and {len(found) - 1} more)" if len(found) > 1 else ""
+            print(f"note: {entry['id']} holds a card add would refuse: {found[0]}{more}; correct it with edit")
 
 
 def cmd_summary(args):
@@ -669,8 +956,25 @@ def build_parser():
         return p
 
     def card_flags(p):
-        p.add_argument("--card", help="the full decision card, as Markdown")
-        p.add_argument("--card-file", help="read the card from this file (- for standard input)")
+        p.add_argument("--recommendation", help=f"an ask: the option you recommend, spelled out, with its effect in "
+                       f"one clause; at most {CAPS['recommendation']} words")
+        p.add_argument("--why", help=f"an ask: what made this a question and who raised it. A decided entry: who "
+                       f"chose and why. At most {CAPS['why']} words")
+        p.add_argument("--now", help=f"where things stand today; at most {CAPS['now']} words")
+        p.add_argument("--example", help=f"one real input traced through each option by its letter; at most "
+                       f"{CAPS['example']} words")
+        p.add_argument("--tradeoff", help=f"what the recommendation gives up and why that is acceptable; at most "
+                       f"{CAPS['tradeoff']} words")
+        p.add_argument("--option", "--options", dest="options", action="append",
+                       help=f"one real alternative with its consequence, without a letter; repeat for each, at most "
+                            f"{ITEM_CAPS['options'][0]}, each at most {ITEM_CAPS['options'][1]} words")
+        p.add_argument("--step", "--steps", dest="steps", action="append",
+                       help=f"for an action only the owner can take, one exact step; repeat for each, in order, at "
+                            f"most {ITEM_CAPS['steps'][0]}, each at most {ITEM_CAPS['steps'][1]} words")
+        p.add_argument("--if-wait", help=f"with --step: what happens if the owner waits; at most {CAPS['ifWait']} "
+                       "words")
+        p.add_argument("--card", help=argparse.SUPPRESS)
+        p.add_argument("--card-file", help=argparse.SUPPRESS)
 
     def ruling_flags(p):
         p.add_argument("id")
@@ -683,13 +987,17 @@ def build_parser():
     p = command("add", cmd_add)
     p.add_argument("--kind", choices=("ask", "decided"), default="ask")
     p.add_argument("--at", help=at_help)
-    p.add_argument("--question", required=True, help="the decision as one standalone sentence")
-    p.add_argument("--recommendation", default="")
-    p.add_argument("--option", "--options", dest="options", action="append", help="one option; repeat for each")
+    p.add_argument("--question", required=True, help="an ask: the question, ending in a question mark and readable "
+                   "on its own. A decided entry: the choice, as one sentence")
     p.add_argument("--block", "--blocks", dest="blocks", action="append",
                    help="what waits on the answer, stored exactly as given; a task of an orchestrated run is "
                         "<rootSlug>/<task>; repeat for each")
     card_flags(p)
+    p = command("card", cmd_card)
+    p.add_argument("ids", nargs="*", metavar="ID")
+    p.add_argument("--unshown", action="store_true", help="every open ask and standing choice not yet shown")
+    p = command("notes", cmd_notes)
+    p.add_argument("id")
     p = command("shown", cmd_shown)
     p.add_argument("ids", nargs="*", metavar="ID")
     p.add_argument("--all", action="store_true")
@@ -704,10 +1012,10 @@ def build_parser():
     p.add_argument("--at", help=at_help)
     p = command("edit", cmd_edit)
     p.add_argument("id")
-    p.add_argument("--question")
-    p.add_argument("--recommendation")
-    p.add_argument("--option", "--options", dest="options", action="append")
+    p.add_argument("--question", help=f"the question of an ask, or the choice of a decided entry; at most "
+                   f"{CAPS['question']} words")
     p.add_argument("--no-options", action="store_true")
+    p.add_argument("--no-steps", action="store_true")
     p.add_argument("--block", "--blocks", dest="blocks", action="append")
     p.add_argument("--no-blocks", action="store_true")
     card_flags(p)
@@ -721,7 +1029,7 @@ def build_parser():
     p.add_argument("--unshown", action="store_true", help="only open asks and standing choices not yet shown")
     p.add_argument("--not-shown-in", metavar="WHERE", help="only open asks and standing choices whose last showing's "
                    "--where does not contain WHERE, such as this thread's id")
-    p.add_argument("--json", action="store_true", help="print the full entries, cards included")
+    p.add_argument("--json", action="store_true", help="print the full entries, every field included")
     command("check", cmd_check)
     command("summary", cmd_summary)
     return parser
@@ -744,7 +1052,7 @@ def main(argv=None):
         return 1
     except UnicodeEncodeError:
         print("error: the text passed is not valid UTF-8, so nothing was saved; pass UTF-8 text, or read it from a "
-              "file with --card-file or --ruling-file", file=sys.stderr)
+              "file with --ruling-file", file=sys.stderr)
         return 1
     except OSError as err:
         print("error: " + " ".join(f"{err.filename or ''} cannot be written or read ({err.strerror or err}); check "

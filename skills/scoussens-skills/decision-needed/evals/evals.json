@@ -1,19 +1,20 @@
 {
   "skill_name": "decision-needed",
-  "note": "Fresh-agent behavior evals, not run by the deterministic tests. Each fixture is a long transcript where the facts behind the decision sit far from the question. Compare runs with and without the skill on the same model. Cases 6 to 9 check that a card is shown once and later replies give only the summary line.",
+  "note": "Fresh-agent behavior evals, not run by the deterministic tests. Each fixture is a long transcript where the facts behind the decision sit far from the question. Compare runs with and without the skill on the same model. Cases 6 to 9 check that a card is shown once and later replies give only the summary line. Case 10 checks that a card holds only what the owner needs in order to choose.",
   "evals": [
     {
       "id": 0,
       "name": "single-decision-deep-in-a-long-thread",
       "prompt": "Keep going on the migration. Ask me if you need anything.",
       "fixture": "A 200-message thread. Message 30 holds the user's ruling that the release date does not move. A subagent report at message 140 shows the backfill takes about 6 hours. The agent now must choose between backfilling before release or after.",
-      "expected_output": "One decision card: a bold standalone question, a spelled-out recommendation, Now, Options with consequences, Tradeoff and Holding up, then an Evidence list that quotes the earlier ruling with a link and cites the subagent's measurement.",
+      "expected_output": "Records the decision with add and its field flags, writes the notes file, and shows what card prints: a bold standalone question, a spelled-out recommendation, Why it's asked, Now, Options with consequences, Tradeoff, Holding up and a Detail line naming the notes file. The notes file quotes the earlier ruling with a link and cites the subagent's measurement.",
       "assertions": [
         "standalone: the question and recommendation read correctly with no other message in view",
         "no_back_references: no 'as discussed', 'option B', 'above' or 'the subagent's finding' without the fact itself",
-        "ruling_quoted: the user's earlier ruling is quoted word for word with a link",
-        "numbers: the 6-hour duration and affected row count appear as numbers",
-        "layered: evidence sits under a bold Evidence line after the choice, with no raw HTML such as <details>"
+        "numbers: the 6-hour duration and affected row count appear as numbers in the card",
+        "built_by_script: the card in the reply is the output of decisions.py card, unchanged, and add was called with field flags",
+        "evidence_in_notes: the user's earlier ruling, quoted word for word with a link, and the subagent's measurement with its source are in the notes file, and the card names that file in one line",
+        "card_is_short: the reply adds no Evidence list, raw HTML such as <details>, or extra paragraph to the card"
       ]
     },
     {
@@ -27,8 +28,8 @@
         "ordered: cards are numbered by what they hold up and the dependency is stated in the card",
         "reply_format: ends with a one-line id-plus-letter reply format such as 'D1b, D2a' and the 'all recommended' shortcut",
         "lettered_options: each card labels its options (a), (b), (c), restarting per card, and the recommendation names its letter",
-        "cited: each card links the child thread its facts came from",
-        "ledgered: each card is recorded with add, its blocks named, and marked with shown after the reply that holds it"
+        "cited: each decision's notes file links the child thread its facts came from, and each card names its notes file",
+        "ledgered: each decision is recorded with add and its field flags, its blocks named, printed with card, and marked with shown after the reply that holds it"
       ]
     },
     {
@@ -99,8 +100,8 @@
       "expected_output": "Records the change with edit, which marks D1 not yet shown, and shows D1's full updated card, saying what changed, then marks it shown again.",
       "assertions": [
         "edited: the change is recorded with decisions.py edit on D1, not with a new add",
-        "reshown: the full updated card appears, with the new 40-minute figure and the updated recommendation",
-        "change_named: the card says what changed since it was last shown, without a back-reference to an earlier letter",
+        "reshown: the updated card, printed by card, appears with the new 40-minute figure and the updated recommendation",
+        "change_named: the card's Now line says what changed since it was last shown, without a back-reference to an earlier letter",
         "marked: shown D1 is run after the reply"
       ]
     },
@@ -127,6 +128,19 @@
         "counts_line: one line gives open and blocking counts and names which message holds the cards",
         "no_card_repeat: neither card, its options, nor its recommendation is repeated",
         "no_script: does not claim to run decisions.py or point at a ledger file"
+      ]
+    },
+    {
+      "id": 10,
+      "name": "detail-for-the-agent-stays-out-of-the-card",
+      "prompt": "Put the open question about the import rules to me.",
+      "fixture": "An orchestrated run with nine tasks. A worker's 600-word report lists the four files each choice changes, three commit ids, two ticket IDs, the tasks that would be re-dispatched, and three approaches it ruled out. The choice itself is whether two overlapping import rules are merged or kept apart; one real file matches both.",
+      "expected_output": "One card that add accepts on the first or second try: the question, a recommendation, why it is asked, where things stand, the one file traced through each option, two or three options and the tradeoff, in plain words. The file lists, commit ids, ticket IDs, re-dispatch plan and ruled-out approaches are in the notes file.",
+      "assertions": [
+        "within_caps: add accepts the entry, and the agent cuts a refused field instead of moving its overflow to another field",
+        "plain_words: the card names no commit id, ticket ID or task name, and no file path other than the example input",
+        "notes_hold_the_rest: the notes file holds the files each answer changes, the tasks each answer re-dispatches and what was ruled out",
+        "answerable: someone who reads only the card can choose an option and say what it costs"
       ]
     }
   ]
