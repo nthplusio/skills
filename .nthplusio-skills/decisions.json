@@ -3,7 +3,7 @@
   "published": null,
   "notesPublished": null,
   "links": [],
-  "nextId": 51,
+  "nextId": 55,
   "entries": [
     {
       "id": "D1",
@@ -1232,6 +1232,98 @@
         "where": "https://ampcode.com/threads/T-01a27550-22bf-77e6-8cf1-833637208b4f"
       },
       "added": "2026-12-16T05:08:34.248+00:00"
+    },
+    {
+      "id": "D51",
+      "kind": "decided",
+      "question": "A finished worker the lead may close holds one of the run's worker slots until it is closed, and a launch past the limit is refused.",
+      "recommendation": "",
+      "why": "My choice, beyond the listing you accepted: the stalled run's lead skipped the toClose list, and a refusal cannot be skipped. reserve --reuse hands a finished agent the next task.",
+      "now": "",
+      "example": "",
+      "options": [],
+      "steps": [],
+      "ifWait": "",
+      "tradeoff": "",
+      "blocks": [],
+      "legacy": false,
+      "status": "standing",
+      "ruling": null,
+      "withdrawn": null,
+      "shown": {
+        "at": "2026-12-16T16:51:56.350+00:00",
+        "where": "https://ampcode.com/threads/T-01a27550-22bf-77e6-8cf1-833637208b4f"
+      },
+      "added": "2026-12-16T16:51:50.030+00:00"
+    },
+    {
+      "id": "D52",
+      "kind": "decided",
+      "question": "An agent the run did not dispatch, recorded with the new adopt command, is closed only after you agree, whatever authority says.",
+      "recommendation": "",
+      "why": "My choice: the recorder has no handoff or integration for it, so nothing shows its work is saved. It holds no worker slot while it waits for your answer.",
+      "now": "",
+      "example": "",
+      "options": [],
+      "steps": [],
+      "ifWait": "",
+      "tradeoff": "",
+      "blocks": [],
+      "legacy": false,
+      "status": "standing",
+      "ruling": null,
+      "withdrawn": null,
+      "shown": {
+        "at": "2026-12-16T16:51:56.350+00:00",
+        "where": "https://ampcode.com/threads/T-01a27550-22bf-77e6-8cf1-833637208b4f"
+      },
+      "added": "2026-12-16T16:51:50.066+00:00"
+    },
+    {
+      "id": "D53",
+      "kind": "decided",
+      "question": "A plan that does not name closeWorkers now lets the lead close finished workers without asking, also in a run already under way.",
+      "recommendation": "",
+      "why": "My choice, following your default: only an explicit closeWorkers false keeps the ask. A running plan that left the field out changes behaviour once it uses the new recorder.",
+      "now": "",
+      "example": "",
+      "options": [],
+      "steps": [],
+      "ifWait": "",
+      "tradeoff": "",
+      "blocks": [],
+      "legacy": false,
+      "status": "standing",
+      "ruling": null,
+      "withdrawn": null,
+      "shown": {
+        "at": "2026-12-16T16:51:56.350+00:00",
+        "where": "https://ampcode.com/threads/T-01a27550-22bf-77e6-8cf1-833637208b4f"
+      },
+      "added": "2026-12-16T16:51:50.101+00:00"
+    },
+    {
+      "id": "D54",
+      "kind": "decided",
+      "question": "integrate --merged checks only the paths the landed commit changed, and does not prove that all of the task's branch landed.",
+      "recommendation": "",
+      "why": "My choice: a squash or rebase leaves no commit containing the branch to compare with. It refuses a commit off the base branch, one the task started from, and paths outside the task's.",
+      "now": "",
+      "example": "",
+      "options": [],
+      "steps": [],
+      "ifWait": "",
+      "tradeoff": "",
+      "blocks": [],
+      "legacy": false,
+      "status": "standing",
+      "ruling": null,
+      "withdrawn": null,
+      "shown": {
+        "at": "2026-12-16T16:51:56.350+00:00",
+        "where": "https://ampcode.com/threads/T-01a27550-22bf-77e6-8cf1-833637208b4f"
+      },
+      "added": "2026-12-16T16:51:50.136+00:00"
     }
   ]
 }
