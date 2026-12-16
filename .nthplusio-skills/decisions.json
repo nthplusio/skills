@@ -1,7 +1,9 @@
 {
-  "schemaVersion": 2,
+  "schemaVersion": 3,
   "published": null,
-  "nextId": 43,
+  "notesPublished": null,
+  "links": [],
+  "nextId": 51,
   "entries": [
     {
       "id": "D1",
@@ -1046,6 +1048,190 @@
         "where": "https://ampcode.com/threads/T-01a27550-22bf-77e6-8cf1-833637208b4f"
       },
       "added": "2026-12-15T21:06:31.893+00:00"
+    },
+    {
+      "id": "D43",
+      "kind": "decided",
+      "question": "The ledger file is now version 3 and holds, for the whole page, an address of published notes and up to five named links.",
+      "recommendation": "",
+      "why": "Chosen by the agent. An archive link and a notes address belong to the page, not to one decision. A version 2 file still loads and is rewritten on its first save.",
+      "now": "",
+      "example": "",
+      "options": [],
+      "steps": [],
+      "ifWait": "",
+      "tradeoff": "",
+      "blocks": [],
+      "legacy": false,
+      "status": "standing",
+      "ruling": null,
+      "withdrawn": null,
+      "shown": {
+        "at": "2026-12-16T00:11:45.572+00:00",
+        "where": "https://ampcode.com/threads/T-01a27550-22bf-77e6-8cf1-833637208b4f"
+      },
+      "added": "2026-12-16T00:11:38.644+00:00"
+    },
+    {
+      "id": "D44",
+      "kind": "decided",
+      "question": "A card and the page give a notes file's path as text until publish-notes records an address, and link the notes after that.",
+      "recommendation": "",
+      "why": "Chosen by the agent. A relative link to a notes file opened nothing on a published page, so the page no longer offers one.",
+      "now": "",
+      "example": "",
+      "options": [],
+      "steps": [],
+      "ifWait": "",
+      "tradeoff": "",
+      "blocks": [],
+      "legacy": false,
+      "status": "standing",
+      "ruling": null,
+      "withdrawn": null,
+      "shown": {
+        "at": "2026-12-16T00:11:45.572+00:00",
+        "where": "https://ampcode.com/threads/T-01a27550-22bf-77e6-8cf1-833637208b4f"
+      },
+      "added": "2026-12-16T00:11:38.680+00:00"
+    },
+    {
+      "id": "D45",
+      "kind": "decided",
+      "question": "render --notes writes every notes file as one page, each under its decision's id and question.",
+      "recommendation": "",
+      "why": "Chosen by the agent. A host that publishes single documents cannot serve a directory of files; a host that can uses an address holding {id} instead.",
+      "now": "",
+      "example": "",
+      "options": [],
+      "steps": [],
+      "ifWait": "",
+      "tradeoff": "",
+      "blocks": [],
+      "legacy": false,
+      "status": "standing",
+      "ruling": null,
+      "withdrawn": null,
+      "shown": {
+        "at": "2026-12-16T00:11:45.572+00:00",
+        "where": "https://ampcode.com/threads/T-01a27550-22bf-77e6-8cf1-833637208b4f"
+      },
+      "added": "2026-12-16T00:11:38.717+00:00"
+    },
+    {
+      "id": "D46",
+      "kind": "decided",
+      "question": "The run report and the project overview follow the page, and the overview links only web addresses.",
+      "recommendation": "",
+      "why": "Chosen by the agent. The overview is HTML opened anywhere, where a path or another scheme opens nothing or is unsafe to link.",
+      "now": "",
+      "example": "",
+      "options": [],
+      "steps": [],
+      "ifWait": "",
+      "tradeoff": "",
+      "blocks": [],
+      "legacy": false,
+      "status": "standing",
+      "ruling": null,
+      "withdrawn": null,
+      "shown": {
+        "at": "2026-12-16T00:11:45.572+00:00",
+        "where": "https://ampcode.com/threads/T-01a27550-22bf-77e6-8cf1-833637208b4f"
+      },
+      "added": "2026-12-16T00:11:38.753+00:00"
+    },
+    {
+      "id": "D47",
+      "kind": "decided",
+      "question": "The lead inspects each running worker thread every 30 minutes by default, set by limits.check_minutes, with 0 turning it off.",
+      "recommendation": "",
+      "why": "Chosen by the agent. Half an hour bounds how long a stalled worker goes unseen while the lead has turns. Helpers are left out because a harness gives no way to read their state.",
+      "now": "",
+      "example": "",
+      "options": [],
+      "steps": [],
+      "ifWait": "",
+      "tradeoff": "",
+      "blocks": [],
+      "legacy": false,
+      "status": "standing",
+      "ruling": null,
+      "withdrawn": null,
+      "shown": {
+        "at": "2026-12-16T05:08:34.312+00:00",
+        "where": "https://ampcode.com/threads/T-01a27550-22bf-77e6-8cf1-833637208b4f"
+      },
+      "added": "2026-12-16T05:08:34.143+00:00"
+    },
+    {
+      "id": "D48",
+      "kind": "decided",
+      "question": "dispatch refuses a launch with no brief file, except the lead's own work, and keeps each brief in the run's workspace.",
+      "recommendation": "",
+      "why": "Chosen by the agent. A task told only to carry on was recorded as started. The kept file lets the lead send the brief again to a worker that lost its task.",
+      "now": "",
+      "example": "",
+      "options": [],
+      "steps": [],
+      "ifWait": "",
+      "tradeoff": "",
+      "blocks": [],
+      "legacy": false,
+      "status": "standing",
+      "ruling": null,
+      "withdrawn": null,
+      "shown": {
+        "at": "2026-12-16T05:08:34.312+00:00",
+        "where": "https://ampcode.com/threads/T-01a27550-22bf-77e6-8cf1-833637208b4f"
+      },
+      "added": "2026-12-16T05:08:34.178+00:00"
+    },
+    {
+      "id": "D49",
+      "kind": "decided",
+      "question": "The run's state file moves to version 5, so a run started on the older skill needs one sync before its next write.",
+      "recommendation": "",
+      "why": "Chosen by the agent. The file gains what the lead saw of each agent, each attempt's brief and the commit a handoff named. Reading an older run still works.",
+      "now": "",
+      "example": "",
+      "options": [],
+      "steps": [],
+      "ifWait": "",
+      "tradeoff": "",
+      "blocks": [],
+      "legacy": false,
+      "status": "standing",
+      "ruling": null,
+      "withdrawn": null,
+      "shown": {
+        "at": "2026-12-16T05:08:34.312+00:00",
+        "where": "https://ampcode.com/threads/T-01a27550-22bf-77e6-8cf1-833637208b4f"
+      },
+      "added": "2026-12-16T05:08:34.212+00:00"
+    },
+    {
+      "id": "D50",
+      "kind": "decided",
+      "question": "The standing rules every recorder command prints may now hold 150 words, up from 130.",
+      "recommendation": "",
+      "why": "Chosen by the agent. The new rule that running only means dispatched needs 18 words, and no existing rule could be cut to make room.",
+      "now": "",
+      "example": "",
+      "options": [],
+      "steps": [],
+      "ifWait": "",
+      "tradeoff": "",
+      "blocks": [],
+      "legacy": false,
+      "status": "standing",
+      "ruling": null,
+      "withdrawn": null,
+      "shown": {
+        "at": "2026-12-16T05:08:34.312+00:00",
+        "where": "https://ampcode.com/threads/T-01a27550-22bf-77e6-8cf1-833637208b4f"
+      },
+      "added": "2026-12-16T05:08:34.248+00:00"
     }
   ]
 }
