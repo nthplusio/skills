@@ -48,7 +48,7 @@ def task(name, kind="worker", **extra):
 
 
 WRITES = ("init", "sync", "dispatch", "complete", "integrate", "note", "reserve", "release", "takeover", "close",
-          "inspect")
+          "inspect", "adopt")
 # What every brief of a task holds for the recorder to take it: the handoff headings it reads, then the task and the lead.
 BRIEF = "## Status\n## Branch\n## Verification\n## Target\nYou are a worker in this run. Your task is {task}. The lead is {writer}.\n"
 
@@ -198,7 +198,9 @@ class Dispatch(Workspace):
         self.finish("a")
         self.dispatch("b")
         self.finish("b")
-        self.assertIn("spent its 3 dispatches", self.refused("dispatch", "--task", "c", "--handle-id", "T-c"))
+        said = self.refused("dispatch", "--task", "c", "--handle-id", "T-c")
+        self.assertIn("used all 3 of its launches", said)
+        self.assertIn("not the number of workers at once, which stays 2", said)
 
     def test_workers_with_overlapping_paths_run_one_at_a_time(self):
         self.start(task("ui"), task("ui-settings", pathsAllowed=["packages/ui/settings/**"]))
@@ -415,7 +417,7 @@ class TrustedState(Workspace):
         ("run.writer", lambda s: s["run"].pop("writer")),
         ("run.startedAt", lambda s: s["run"].update(startedAt="yesterday")),
         ("run.settings.limits.concurrent", lambda s: s["run"]["settings"]["limits"].update(concurrent="5")),
-        ("run.schemaVersion", lambda s: s["run"].update(schemaVersion=6)),
+        ("run.schemaVersion", lambda s: s["run"].update(schemaVersion=7)),
         ("run.schemaVersion", lambda s: s["run"].update(schemaVersion="2")),
         ("rootSlug", lambda s: s.clear()),
     ]
@@ -536,7 +538,7 @@ class Upgrade(Workspace):
         self.assertEqual(self.ok("sync")["upgradedFrom"], 1)
         state = self.state()
         self.assertEqual((state["run"]["schemaVersion"], state["run"]["root"], state["run"]["authority"]["pushBranches"]),
-                         (5, str(self.root.resolve()), False))
+                         (6, str(self.root.resolve()), False))
         self.assertEqual([(r["handleKind"], r["handleTerm"], [h["term"] for h in r["history"]]) for r in state["tasks"]],
                          [("thread", "owner", ["owner"]), ("subagent", "helper", ["helper"]), ("lead", "lead", ["lead"])])
         self.ok("note", "--message", "x")
@@ -1379,7 +1381,7 @@ class Settings(Workspace):
         limits = json.loads(done.stdout)["limits"]
         self.assertEqual((limits["before"]["dispatches"], limits["after"]["dispatches"]), (3, 7))
         self.assertIn("limits changed from", self.ok("next")["attention"][-1]["message"])
-        self.assertEqual(self.ok("next")["dispatchesLeft"], 7)
+        self.assertEqual(self.ok("next")["launches"], {"total": 7, "used": 0, "left": 7})
 
 
 class Timing(Workspace):
@@ -1611,7 +1613,7 @@ class VersionTwoRun(Workspace):
         self.assertIn("run sync --writer T-lead once", self.refused("note", "--message", "x", writer="T-lead"))
         self.assertEqual(self.ok("sync", writer="T-lead")["upgradedFrom"], 2)
         state = self.state()
-        self.assertEqual((state["run"]["schemaVersion"], state["run"]["planDigest"] is not None), (5, True))
+        self.assertEqual((state["run"]["schemaVersion"], state["run"]["planDigest"] is not None), (6, True))
         self.assertEqual([k["completion"] for k in state["run"]["agents"]["kinds"]], ["each", "together"])
         rows = {r["name"]: r for r in state["tasks"]}
         self.assertEqual((rows["b"]["paths"], rows["c"]["status"], rows["a"]["integration"]["mode"]),
@@ -1633,11 +1635,17 @@ class Closing(Workspace):
     def to_close(self):
         return sorted(item["agentId"] for item in self.ok("next")["toClose"])
 
-    def test_check_warns_when_authority_does_not_say_whether_the_lead_may_close(self):
-        self.plan(task("a"), authority={"pushBranches": False, "openPullRequest": False, "offLimits": []})
-        self.assertTrue(any(w.startswith("plan.authority.closeWorkers is not set") for w in self.ok("check")["warnings"]))
-        self.plan(task("a"), authority=CLOSES)
+    def test_the_lead_closes_on_its_own_when_authority_does_not_say_to_ask(self):
+        self.plan(task("a", pathsAllowed=[]), authority={"pushBranches": False, "openPullRequest": False, "offLimits": []})
         self.assertFalse([w for w in self.ok("check")["warnings"] if "closeWorkers" in w])
+        self.ok("init")
+        self.dispatch("a", "--handle-kind", "thread")
+        self.finish("a")
+        found = self.ok("next")
+        self.assertEqual((found["closing"]["closeWorkers"], [(i["agentId"], i["askOwner"]) for i in found["toClose"]]),
+                         (True, [("T-a", False)]))
+        self.assertIn("close finished workers yourself", " ".join(found["rules"]))
+        self.assertFalse(self.ok("close", "--handle-id", "T-a")["closed"]["ownerAgreed"])
 
     def test_only_an_owner_agent_nothing_more_is_needed_from_is_listed(self):
         self.start(task("a"), task("check", "verifier", verifies="a"), task("r"),
@@ -1685,8 +1693,12 @@ class Closing(Workspace):
         self.dispatch("a", "--handle-kind", "thread")
         self.finish("a")
         said = self.refused("close", "--handle-id", "T-a")
-        self.assertIn("does not let you close workers yourself; ask the owner through decision-needed", said)
-        self.assertTrue(any("--owner-agreed" in step and "Ask the owner first" in step for step in self.ok("next")["doNow"]))
+        self.assertIn("this run's authority says to ask before you close a worker. Ask the owner through "
+                      "decision-needed", said)
+        ask, close = self.ok("next")["doNow"][:2]  # asking comes first, once, and the close waits for the answer
+        self.assertTrue(ask.startswith("Ask the owner, in one decision-needed card, whether you may close T-a: "
+                                       "authority says to ask"), ask)
+        self.assertTrue(close.startswith("Once the owner has agreed, close T-a (a)") and "--owner-agreed" in close, close)
         done = self.ok("close", "--handle-id", "T-a", "--owner-agreed")
         self.assertEqual((done["closed"]["ownerAgreed"], done["toClose"]), (True, []))
         self.assertTrue(self.ok("close", "--handle-id", "T-a")["unchanged"])
@@ -1702,6 +1714,52 @@ class Closing(Workspace):
         self.integrate("b")
         self.assertFalse(self.ok("close", "--handle-id", "T-b")["closed"]["ownerAgreed"])
 
+    def test_an_agent_the_run_did_not_dispatch_is_adopted_and_closed_only_with_the_owners_leave(self):
+        self.start(task("a", pathsAllowed=[]), authority=CLOSES)
+        self.assertIn("record an agent this run did not dispatch with adopt first", self.refused("close", "--handle-id", "T-old"))
+        self.assertIn("--note is empty", self.refused("adopt", "--handle-id", "T-old", "--note", " "))
+        self.assertIn("is you, the lead", self.refused("adopt", "--handle-id", "lead", "--note", "x"))
+        self.assertIn("it ends by itself", self.refused("adopt", "--handle-id", "S-1", "--handle-kind", "subagent",
+                                                        "--note", "x"))
+        note = ("--note", "UI audit from before the run;  its report is in docs/audit.md")
+        done = self.ok("adopt", "--handle-id", "T-old", *note)
+        self.assertEqual((done["adopted"]["handleKind"], done["adopted"]["note"], done["adopted"]["closed"]),
+                         ("thread", "UI audit from before the run; its report is in docs/audit.md", None))
+        self.assertTrue(self.ok("adopt", "--handle-id", "T-old", *note)["unchanged"])
+        found = self.ok("next")
+        # Authority covers the workers the run dispatched. This one holds no slot, and the owner is asked.
+        self.assertEqual(([(i["agentId"], i["task"], i["askOwner"]) for i in found["toClose"]],
+                          found["workers"]["finishedStillOpen"]), ([("T-old", None, True)], 0))
+        self.assertTrue(found["doNow"][0].startswith("Ask the owner, in one decision-needed card, whether you may "
+                                                     "close T-old: the run did not dispatch an adopted agent"))
+        self.assertIn("this run did not dispatch it", self.refused("close", "--handle-id", "T-old"))
+        self.dispatch("a", "--handle-kind", "thread")
+        self.finish("a")
+        self.assertIn("T-a already ran a in this run", self.refused("adopt", "--handle-id", "T-a", "--note", "x"))
+        self.ok("report")
+        self.assertIn("- T-old (thread, adopted: UI audit from before the run; its report is in docs/audit.md)",
+                      (self.workspace / "report.md").read_text())
+        done = self.ok("close", "--handle-id", "T-old", "--owner-agreed")
+        self.assertEqual((done["closed"]["ownerAgreed"], [i["agentId"] for i in done["toClose"]]), (True, ["T-a"]))
+        self.assertTrue(self.state()["adopted"][0]["closed"]["ownerAgreed"])
+        self.ok("report")
+        self.assertNotIn("T-old", (self.workspace / "report.md").read_text())
+
+    def test_an_adopted_agent_given_a_task_waits_for_that_task_like_any_worker(self):
+        self.start(task("a", pathsAllowed=[]), task("b", pathsAllowed=[]), authority=CLOSES)
+        self.ok("adopt", "--handle-id", "T-old", "--note", "Started before the run; it knows the billing code.")
+        self.ok("dispatch", "--task", "a", "--handle-id", "T-old", "--handle-kind", "thread")
+        self.assertEqual(self.to_close(), [])
+        self.assertIn("a: it is still running", self.refused("close", "--handle-id", "T-old", "--owner-agreed"))
+        self.finish("a")
+        # The run gave it work, so it is one of the run's workers now: closed on the lead's own authority.
+        found = self.ok("next")
+        self.assertEqual([(i["agentId"], i["task"], i["askOwner"]) for i in found["toClose"]], [("T-old", "a", False)])
+        self.ok("close", "--handle-id", "T-old")
+        self.assertIn("T-old is recorded as closed", self.refused("dispatch", "--task", "b", "--handle-id", "T-old",
+                                                                  "--handle-kind", "thread"))
+        self.assertIsNotNone(self.state()["adopted"][0]["closed"])
+
     def test_how_to_close_and_what_to_keep_come_from_discovery(self):
         saved = {"schema_version": 3, "harnesses": {"Amp": {
             "terms": {"owner": [kind("thread")], "helper": []},
@@ -1710,6 +1768,77 @@ class Closing(Workspace):
         self.start(task("a"))
         self.assertEqual(self.ok("next")["closing"], {"how": "archive the thread", "retain": "push its branch",
                                                       "closeWorkers": False})
+
+
+class Slots(Workspace):
+    """A finished worker the lead may close holds a worker slot until it is closed."""
+    settings = {"limits": {"concurrent": 2}}
+    harness = "Amp"
+
+    def setUp(self):
+        super().setUp()
+        self.discover("Amp", **AMP_LIKE)
+
+    def one_finished_one_running(self, **top):
+        self.start(*(task(name, pathsAllowed=[]) for name in "abcd"), **top)
+        self.dispatch("a", "--handle-kind", "thread")
+        self.dispatch("b", "--handle-kind", "thread")
+        self.finish("a")
+
+    def test_a_finished_worker_left_open_holds_a_slot_until_it_is_closed(self):
+        self.one_finished_one_running(authority=CLOSES)
+        found = self.ok("next")
+        self.assertEqual((found["workers"], found["free"], found["launchable"]),
+                         ({"atOnce": 2, "running": 1, "reserved": 0, "finishedStillOpen": 1}, 0, []))
+        self.assertIn("(T-a) and hold 1 of the run's 2 worker slots", " ".join(found["notices"]))
+        self.assertEqual(" ".join(found["doNow"][0].split()[:2]), "Close T-a")
+        self.assertIn("T-a finished and is still open, which holds a slot", self.refused("reserve", "--task", "c"))
+        said = self.refused("dispatch", "--task", "c", "--handle-id", "T-c", "--handle-kind", "thread")
+        self.assertIn("stop the agent you launched and close each agent next lists under toClose", said)
+        self.assertEqual(self.row("c")["status"], "pending")
+        self.ok("close", "--handle-id", "T-a")
+        found = self.ok("next")
+        self.assertEqual((found["workers"]["finishedStillOpen"], found["launchable"]), (0, ["c"]))
+        self.ok("reserve", "--task", "c")
+
+    def test_a_task_given_to_the_finished_agent_takes_the_slot_it_holds(self):
+        self.one_finished_one_running(authority=CLOSES)
+        self.refused("reserve", "--task", "c")
+        self.ok("reserve", "--task", "c", "--reuse", "T-a")
+        # Launched on a new agent after all: T-a is still open, so that makes three.
+        self.assertIn("T-a finished and is still open", self.refused("dispatch", "--task", "c", "--handle-id", "T-new",
+                                                                     "--handle-kind", "thread"))
+        self.ok("dispatch", "--task", "c", "--handle-id", "T-a", "--handle-kind", "thread")
+        found = self.ok("next")
+        self.assertEqual((found["workers"], found["toClose"]),
+                         ({"atOnce": 2, "running": 2, "reserved": 0, "finishedStillOpen": 0}, []))
+
+    def test_an_agent_the_owner_must_agree_to_close_holds_no_slot(self):
+        self.one_finished_one_running()  # this plan's authority says closeWorkers false
+        found = self.ok("next")
+        self.assertEqual((found["workers"]["finishedStillOpen"], found["launchable"],
+                          [(i["agentId"], i["askOwner"]) for i in found["toClose"]]), (0, ["c"], [("T-a", True)]))
+        self.ok("reserve", "--task", "c")
+
+
+class LaunchBudget(Workspace):
+    settings = {"limits": {"dispatches": 5}}
+
+    def test_next_says_the_budget_is_a_total_once_a_fifth_or_less_is_left(self):
+        self.start(*(task(name, pathsAllowed=[]) for name in "abcdef"))
+        for name in "abc":
+            self.dispatch(name)
+            self.finish(name)
+        found = self.ok("next")
+        self.assertEqual(found["launches"], {"total": 5, "used": 3, "left": 2})
+        self.assertFalse([n for n in found["notices"] if "launches are left" in n])
+        self.dispatch("d")
+        found = self.ok("next")
+        said = [n for n in found["notices"] if "launches are left" in n]
+        self.assertEqual(len(said), 1, found["notices"])
+        self.assertTrue(said[0].startswith("1 of the run's 5 launches are left. limits.dispatches is the total over "
+                                           "the whole run"), said[0])
+        self.assertIn("It is not the number of workers at once, which is 5.", said[0])
 
 
 class Reports(Workspace):
@@ -1740,7 +1869,8 @@ class Reports(Workspace):
                      "5 task(s): 1 passed, not integrated, 1 running, 2 waiting or ready, 1 in trouble.",
                      f"- build: thread T-build on {SONNET}@high, attempt 1, dispatched 0.0 h ago; its agent has not been inspected since "
                      "dispatch",
-                     "- docs waits on build", "- flaky: used its 1 attempt(s)", "- Dispatches: 3 of 20.",
+                     "- docs waits on build", "- flaky: used its 1 attempt(s)",
+                     "- Launches: 3 of 20 over the whole run, retries included.", "- Workers at once: at most 5.",
                      "- On the lead's model: 1 of 3 dispatch(es) (flaky).", "- Integrate: a.",
                      "## What the recorder cannot know", "- What is pushed or published"):
             self.assertIn(line, text)
@@ -1807,7 +1937,8 @@ class StandingRules(Workspace):
                     ("integrate", "--task", "a", "--in-place"), ("note", "--message", "x"), ("status",), ("report",),
                     ("dispatch", "--task", "c", "--handle-id", "T-c"),
                     ("complete", "--task", "c", "--result", "finished", "--handoff", handoff),
-                    ("close", "--handle-id", "T-c"), ("takeover", "--from", "lead")]
+                    ("close", "--handle-id", "T-c"), ("adopt", "--handle-id", "T-old", "--note", "x"),
+                    ("takeover", "--from", "lead")]
         for command in commands:
             with self.subTest(command=command[0]):
                 out = self.ok(*command, writer="lead-2" if command[0] == "takeover" else "lead")
@@ -1822,10 +1953,13 @@ class StandingRules(Workspace):
             self.assertIn(part, text)
 
     def test_the_rules_follow_the_runs_authority_and_exist_before_init(self):
-        self.plan(task("a"), authority={"pushBranches": True, "openPullRequest": False, "offLimits": ["billing"]})
+        asks = {"pushBranches": True, "openPullRequest": False, "offLimits": ["billing"], "closeWorkers": False}
+        self.plan(task("a"), authority=asks)
         rules = " ".join(self.ok("check")["rules"])
         self.assertIn("push branches yes; open a pull request no; off limits: billing; close finished workers only "
                       "after the owner agrees", rules)
+        self.plan(task("a"), authority={key: value for key, value in asks.items() if key != "closeWorkers"})
+        self.assertIn("off limits: billing; close finished workers yourself", " ".join(self.ok("check")["rules"]))
         self.assertIn("Only you, the lead, record", rules)
 
 
@@ -1843,10 +1977,11 @@ class DoNow(Workspace):
             self.assertLessEqual(len(writes), 1, step)
             for command in writes:
                 self.assertIn(f"--seen {found['token']}", command)
-        # b depends on a, which has passed, so it may launch while a is being integrated.
-        self.assertEqual([" ".join(step.split()[:2]) for step in steps], ["Launch b:", "Integrate a:", "Close T-look",
+        # Closing a finished agent comes before any launch. b depends on a, which has passed, so it may launch
+        # while a is being integrated.
+        self.assertEqual([" ".join(step.split()[:2]) for step in steps], ["Close T-look", "Launch b:", "Integrate a:",
                                                                           "Then run"])
-        integrate = re.findall(r"`([^`]+)`", steps[1])
+        integrate = re.findall(r"`([^`]+)`", steps[2])
         self.assertEqual(integrate[1].split()[3:], ["integrate", str(self.workspace.resolve()), "--writer", "lead",
                                                     "--seen", token(self.workspace), "--task", "a", "--in-place"])
         for command in integrate[1:]:
@@ -1854,8 +1989,8 @@ class DoNow(Workspace):
             self.assertEqual(done.returncode, 0, done.stderr)
         steps = self.ok("next")["doNow"]
         # Integrated now, a's agent may be closed as well.
-        self.assertEqual([" ".join(step.split()[:2]) for step in steps[:3]], ["Launch b:", "Close T-a", "Close T-look"])
-        reserve = re.findall(r"`([^`]+)`", steps[0])[0]
+        self.assertEqual([" ".join(step.split()[:2]) for step in steps[:3]], ["Close T-a", "Close T-look", "Launch b:"])
+        reserve = re.findall(r"`([^`]+)`", steps[2])[0]
         done = subprocess.run(reserve, shell=True, capture_output=True, text=True, env=self.env)
         self.assertEqual(done.returncode, 0, done.stderr)
         step = self.ok("next")["doNow"][0]
@@ -2047,14 +2182,13 @@ class VersionThreeRun(Workspace):
     def test_it_is_read_and_sync_brings_it_to_the_new_shape(self):
         found = self.ok("next")
         self.assertIn("written at schemaVersion 3", found["notices"][0])
+        # Its plan's authority does not name closeWorkers, so the lead closes finished workers on its own.
         self.assertEqual((found["closing"]["closeWorkers"], [i["agentId"] for i in found["toClose"]]),
-                         (False, ["T-a", "T-check"]))
-        self.assertTrue(any(w.startswith("plan.authority.closeWorkers is not set")
-                            for w in self.ok("sync", writer="T-lead")["warnings"]))
+                         (True, ["T-a", "T-check"]))
+        self.assertFalse([w for w in self.ok("sync", writer="T-lead")["warnings"] if "closeWorkers" in w])
         state = self.state()
-        self.assertEqual((state["run"]["schemaVersion"], state["run"]["closing"]), (5, {"how": None, "retain": None}))
-        self.assertIn("ask the owner", self.refused("close", "--handle-id", "T-a", writer="T-lead"))
-        self.ok("close", "--handle-id", "T-a", "--owner-agreed", writer="T-lead")
+        self.assertEqual((state["run"]["schemaVersion"], state["run"]["closing"]), (6, {"how": None, "retain": None}))
+        self.assertFalse(self.ok("close", "--handle-id", "T-a", writer="T-lead")["closed"]["ownerAgreed"])
 
 
 DECISIONS = SKILL / "scripts" / "decisions.py"
@@ -2635,6 +2769,18 @@ class LeadText(Workspace):
             self.assertIn(part, line)
         self.assertIn("sends nothing, so inspect each thread under `toInspect`", amp)
 
+    def test_the_skill_names_the_commands_that_keep_the_number_of_open_workers_down(self):
+        skill = (SKILL / "SKILL.md").read_text(encoding="utf-8")
+        for part in ("**Close each worker as soon as `next` lists it under `toClose`.**", '`"closeWorkers": false`',
+                     "`askOwner` true", "run.py adopt <workspace>", "`--reuse <handle>`",
+                     "the total number of launches in the whole run",
+                     "It is not the number of workers at once"):
+            self.assertIn(part, skill)
+        usage = SCRIPT.read_text(encoding="utf-8").split('"""')[1]
+        for part in ("run.py adopt <workspace>", "[--reuse HANDLE]"):
+            self.assertIn(part, usage)
+        self.assertIn("record it with `run.py adopt`", (SKILL / "references" / "amp.md").read_text(encoding="utf-8"))
+
 
 class Inspecting(Workspace):
     """Running means the lead dispatched the task. What its agent is doing is known only from inspect."""
@@ -2869,6 +3015,7 @@ class VersionFourRun(Workspace):
 
         def as_version_4(state):
             state["run"]["schemaVersion"] = 4
+            del state["adopted"]
             del state["run"]["inspecting"]
             del state["run"]["settings"]["limits"]["check_minutes"]
             for row in state["tasks"]:
@@ -2882,12 +3029,36 @@ class VersionFourRun(Workspace):
         self.assertIn("run sync --writer lead once", self.refused("inspect", "--task", "a", "--state", "working"))
         self.ok("sync")
         state = self.state()
-        self.assertEqual((state["run"]["schemaVersion"], state["run"]["inspecting"]), (5, None))
+        self.assertEqual((state["run"]["schemaVersion"], state["run"]["inspecting"]), (6, None))
         row = state["tasks"][0]
         self.assertEqual((row["inspected"], row["headCommit"], row["history"][0]["briefPath"]), (None, None, None))
         self.ok("inspect", "--task", "a", "--state", "idle")
         step = self.ok("next")["doNow"][0]
         self.assertIn("Send it the task again with what is left", step)  # no brief was kept for this attempt
+
+
+class VersionFiveRun(Workspace):
+    """A run written before adopt, whose plan never said whether the lead may close workers."""
+
+    def test_it_is_read_and_sync_brings_it_to_the_new_shape(self):
+        self.start(task("a", pathsAllowed=[]), task("b"),
+                   authority={"pushBranches": False, "openPullRequest": False, "offLimits": []})
+        self.dispatch("a")
+        self.finish("a")
+
+        def as_version_5(state):
+            state["run"]["schemaVersion"] = 5
+            del state["adopted"]
+        self.edit_state(as_version_5)
+        found = self.ok("next")
+        self.assertIn("written at schemaVersion 5. Run sync --writer lead", found["notices"][0])
+        self.assertEqual((found["adopted"], [i["agentId"] for i in found["toClose"]], found["closing"]["closeWorkers"]),
+                         ([], ["T-a"], True))
+        self.assertIn("run sync --writer lead once", self.refused("adopt", "--handle-id", "T-old", "--note", "x"))
+        self.ok("sync")
+        self.assertEqual((self.state()["run"]["schemaVersion"], self.state()["adopted"]), (6, []))
+        self.ok("adopt", "--handle-id", "T-old", "--note", "From before the run; nothing unsaved.")
+        self.assertFalse(self.ok("close", "--handle-id", "T-a")["closed"]["ownerAgreed"])
 
 
 if __name__ == "__main__":

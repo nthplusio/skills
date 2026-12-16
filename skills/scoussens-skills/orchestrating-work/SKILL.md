@@ -28,7 +28,7 @@ You are the lead: you own the goal, the plan and the final judgment, and you are
 - **Keep working while workers run.** A kind's `completion` decides whether you wait on it. Record each result as it arrives and dispatch what became launchable.
 - **Running means dispatched, not working.** The recorder knows that you launched a task, not what its agent is doing now. Before you tell the owner a task is running or building, read its agent's state with the harness's own tool and record it with `run.py inspect`. An agent that is idle with no handoff has stalled, whatever it said it would do next.
 - **Check once, on the whole.** One independent check runs on the integrated result; a single task gets its own verifier only when a mistake there is costly or hard to see.
-- **Close a worker once its result is integrated.** When `authority.closeWorkers` is true, close it yourself; otherwise ask the owner first.
+- **Close each worker as soon as `next` lists it under `toClose`.** A finished worker left open holds one of the run's worker slots, so nothing launches in its place. Close it yourself unless `authority.closeWorkers` is false; then ask the owner first.
 - **Ask the owner only through `decision-needed`.** Decide reversible, in-scope choices yourself. Record each ask and each such choice in the repository's ledger ([references/decisions.md](references/decisions.md)); replies give its summary line, not the cards again.
 - **When you no longer hold this text, run `run.py next <workspace>` and follow `doNow`, your next steps as exact commands.** Every recorder command ends with `rules`, this run's standing rules.
 
@@ -42,10 +42,10 @@ Delegate by context, not by role: hand off a piece that needs little from the re
 
 ## 1. Frame the run
 
-1. Resolve the settings: `python3 -B <this skill>/scripts/skills_config.py get orchestrate --declaration <this skill>/config/orchestrate.section.json --root <repository>`. It gives `seats` (a model and effort each), `limits` (concurrency, dispatches, depth, hours, `task_hours` after which a task is overdue, and `check_minutes` after which you inspect a running agent) and `retry`. To change them, use `configuring-skills`.
+1. Resolve the settings: `python3 -B <this skill>/scripts/skills_config.py get orchestrate --declaration <this skill>/config/orchestrate.section.json --root <repository>`. It gives `seats` (a model and effort each), `limits` and `retry`. In `limits`, `concurrent` is how many workers may be open at once, and `dispatches` is the total number of launches in the whole run, where every retry and every new task given to an agent you already use counts one. The rest are `depth`, `hours`, `task_hours` after which a task is overdue, and `check_minutes` after which you inspect a running agent. To change them, use `configuring-skills`.
 2. Learn what this harness can do. Run `python3 -B <harness-discovery>/scripts/state.py due --harness <name>`; when its first line starts with `due`, load `harness-discovery` and re-evaluate before you plan. Then read `state.py resolve --harness <name>`. `terms` lists each kind of agent with whether you can choose its model, whether it shares your checkout and how you learn it finished; `compaction` says what a compaction keeps. `adapters` names this skill's reference for the harness, such as [references/amp.md](references/amp.md); read it. When a tool's own parameters differ from the saved facts, the tool is right. With nothing saved, inspect your tool list.
 3. Write down the goal in the owner's words, the run's acceptance checks and what is out of scope, and let the owner correct it.
-4. Settle authority once and write it into `plan.json` as `authority`: may workers push branches, may you open a pull request, may you close finished workers without asking (`closeWorkers`), and which systems are off limits. `init` refuses a plan without it. Without push authority, choose the transfer route from [references/integration.md](references/integration.md) before the first dispatch.
+4. Settle authority once and write it into `plan.json` as `authority`: may workers push branches, may you open a pull request, and which systems are off limits. You close finished workers yourself; write `"closeWorkers": false` only when the owner wants to be asked first. `init` refuses a plan without it. Without push authority, choose the transfer route from [references/integration.md](references/integration.md) before the first dispatch.
 5. Offer the resume hook. A compaction can drop this skill's text. `assets/hooks/` holds a hook for Amp, Claude Code and Cursor that calls `run.py leads` and, after a compaction, puts a pointer to your unfinished run in front of you. Install it, with the step in your harness's reference, only when the owner agrees.
 6. When the run will outlast this session, start a record with `tracking-projects`, with you as its editor. Owner decisions stay in the repository's ledger, which the record reads too.
 
@@ -68,12 +68,12 @@ Then run `python3 -B <this skill>/scripts/run.py init <workspace> --writer <your
 
 ## 3. Dispatch
 
-Run `run.py next <workspace>`. It lists `launchable` tasks, tasks `waiting` on others or `serialized` behind a running agent in the same checkout, retries with a `suggestedModel`, and the dispatches and hours left. `awaitingDecision` lists this run's tasks an open question in the ledger blocks as `<rootSlug>/<task>`; `reserve` and `dispatch` refuse them until the owner answers. Run each step below as `doNow` prints it.
+Run `run.py next <workspace>`. It lists `launchable` tasks, tasks `waiting` on others or `serialized` behind a running agent in the same checkout, retries with a `suggestedModel`, `workers` (how many are open now against `atOnce`) and `launches` (used and left of the run's total). `awaitingDecision` lists this run's tasks an open question in the ledger blocks as `<rootSlug>/<task>`; `reserve` and `dispatch` refuse them until the owner answers. Run each step below as `doNow` prints it.
 
 For each launchable task:
 
 1. Write its brief from [references/briefs.md](references/briefs.md) and save it to a file. Include the handoff format and the working rules from that file word for word; the recorder reads the handoff's headings. Every task gets a brief of its own, also one you give to an agent you already use: "carry on" starts nothing.
-2. `run.py reserve <workspace> --writer <you> --seen <token> --task <name>`. It prints the `title` to launch under.
+2. `run.py reserve <workspace> --writer <you> --seen <token> --task <name>`. It prints the `title` to launch under. Add `--reuse <handle>` when the task goes to a finished agent that is still open.
 3. Launch it on the task's model and effort under that title, then run `next` again for a new token. If nothing was launched, `run.py release` the task.
 4. `run.py dispatch <workspace> --writer <you> --seen <token> --task <name> --handle-id <handle> --handle-kind <kind> --brief <the brief's file>`, where `<kind>` is the harness's name for the agent as `next` lists it under `agents`. Add `--model` with the model it really runs on when that is not the plan's seat, `--start-commit` when it started from another commit than `startingRef` names, and `--route shared|push|transfer` for how your work reached it; `--route transfer` lets an isolated agent run without push authority. `--where` and `--collect report|wait|check` record where it works and how you learn its result. The recorder keeps the brief under `<workspace>/briefs/` and refuses one that does not name the task, name you, or give the handoff format. If `dispatch` refuses, stop the agent you launched and follow the message.
 5. Record a worker task you do yourself the same way before you start it, with `--handle-kind lead --handle-id <your writer handle> --model <your model>` and no brief.
@@ -107,7 +107,11 @@ When the work is in your own checkout with no branch, pass `--in-place` to `rece
 
 ## 6. Close finished workers
 
-`next` lists `toClose`: owner-kind agents whose task will not be offered again and whose work, when it changes files, is integrated. `closing.how` says how this harness closes an agent, and `closing.retain` what to fetch first. For each one, fetch what `closing.retain` names, close the agent with the harness's own tool, then run `run.py close <workspace> --writer <you> --seen <token> --handle-id <handle>`. When `closing.closeWorkers` is false, ask the owner first and add `--owner-agreed` once they agree.
+`next` lists `toClose`: owner-kind agents whose task will not be offered again and whose work, when it changes files, is integrated. Close each one when it is listed, before you launch anything else: `doNow` puts these steps first, and a finished agent you may close holds one of the `limits.concurrent` slots until you do. `closing.how` says how this harness closes an agent, and `closing.retain` what to fetch first. For each one, fetch what `closing.retain` names, close the agent with the harness's own tool, then run `run.py close <workspace> --writer <you> --seen <token> --handle-id <handle>`. To give a finished agent another task instead, reserve that task with `--reuse <its handle>`.
+
+An agent listed with `askOwner` true is closed only after the owner agrees. Ask once, for all of them, through `decision-needed`, then add `--owner-agreed`. That is every worker when `authority.closeWorkers` is false, and always an adopted agent.
+
+The recorder lists only agents a dispatch recorded. An open agent that belongs to this work and has no task in the run, such as one started before the run, stays open unless you record it: check that its work is saved, then run `run.py adopt <workspace> --writer <you> --seen <token> --handle-id <handle> --note "<what it did and where its work is>"`. `next` then lists it under `toClose`.
 
 A helper ends by itself and is never listed. An agent whose task used its attempts stays open until a replan removes the task.
 
@@ -139,4 +143,4 @@ After a restart or a compaction, run `run.py next <workspace>` and follow `doNow
 ## Gotchas
 
 - A handoff's own verification label is the worker's claim. A task with a verifier counts as passed only when that verifier passed the task's latest attempt; rework makes the earlier verdict stale and `next` asks for the check again.
-- Do not raise a limit to get past a refusal. The dispatch and hours budgets are the owner's guard on spend; ask before changing one, then run `sync --refresh-settings`.
+- Do not raise a limit to get past a refusal. The launch and hours budgets are the owner's guard on spend; ask before changing one, then run `sync --refresh-settings`. When you ask about `limits.dispatches`, call it the total number of launches in the run, retries included. It is not the number of workers at once, and an owner who hears "worker limit" will take it for that.

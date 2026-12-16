@@ -6,7 +6,7 @@ Usage:
   run.py check <workspace> [--root DIR] [--depth N]
   run.py sync <workspace> --writer ID [--refresh-settings] [--root DIR]
   run.py next <workspace>
-  run.py reserve <workspace> --writer ID --task NAME
+  run.py reserve <workspace> --writer ID --task NAME [--reuse HANDLE]
   run.py release <workspace> --writer ID --task NAME
   run.py dispatch <workspace> --writer ID --task NAME --handle-id ID [--handle-kind KIND] [--model M] [--branch B]
                   [--start-commit SHA] [--where TEXT] [--route shared|push|transfer] [--collect report|wait|check]
@@ -18,6 +18,7 @@ Usage:
   run.py note <workspace> --writer ID --message TEXT
   run.py status <workspace> [--out FILE] [--link-prefix URL]
   run.py takeover <workspace> --writer NEW --from OLD
+  run.py adopt <workspace> --writer ID --handle-id ID --note TEXT [--handle-kind KIND]
   run.py close <workspace> --writer ID --handle-id ID [--owner-agreed]
   run.py report <workspace>
   run.py leads --root DIR [--handle ID] [--paths]
@@ -69,7 +70,7 @@ from pathlib import Path
 SKILL = Path(__file__).resolve().parent.parent
 DECLARATION = SKILL / "config" / "orchestrate.section.json"
 ASSETS = SKILL / "assets"
-SCHEMA_VERSION = 5
+SCHEMA_VERSION = 6
 EFFORTS = ["low", "medium", "high", "xhigh", "max"]
 PASSED = ("live-ui-verified", "unit-test-verified", "type-check-only")
 VERDICTS = PASSED + ("verifier-blocked", "verifier-failed", "not-verified")
@@ -258,7 +259,7 @@ def upgrade(state):
     version = meta["schemaVersion"]
     if same(version, SCHEMA_VERSION):
         return None
-    if not any(same(version, old) for old in (1, 2, 3, 4)):
+    if not any(same(version, old) for old in range(1, SCHEMA_VERSION)):
         raise Refusal(f"state.json run.schemaVersion is {json.dumps(version)}, and this script reads 1 to "
                       f"{SCHEMA_VERSION}; use the version of the skill that wrote this run")
     rows = state.get("tasks")
@@ -309,6 +310,7 @@ def upgrade(state):
             entry.setdefault("briefPath", None)  # version 4 to 5: the brief each attempt was sent
     meta.setdefault("closing", {"how": None, "retain": None})
     meta.setdefault("inspecting", None)
+    state.setdefault("adopted", [])  # version 5 to 6: agents the run did not dispatch, recorded for closing
     return version
 
 
@@ -658,10 +660,6 @@ def check_plan(plan, settings, depth, kinds=None):
         return errors, warnings
     for key in sorted(plan.keys() - rules["properties"].keys()):
         warnings.append(f"plan.{key} is not a field this skill reads")
-    authority = plan.get("authority")
-    if isinstance(authority, dict) and "closeWorkers" not in authority:
-        warnings.append('plan.authority.closeWorkers is not set, so you ask the owner before closing any worker; add '
-                        '"closeWorkers": true to authority when the owner lets you close finished workers yourself')
     if not plan.get("acceptanceCriteria"):
         warnings.append("plan.acceptanceCriteria is empty; the final check has nothing to check against")
     if any(path[:1] == ("tasks",) for path, _ in shape):
@@ -820,6 +818,7 @@ class Run:
         self.tasks = {t["name"]: t for t in (tasks if isinstance(tasks, list) else [])
                       if isinstance(t, dict) and isinstance(t.get("name"), str)}
         self.rows = {r["name"]: r for r in self.state["tasks"]}
+        self.adopted = self.state["adopted"]
         self.ledger_file = ledger_path(self.meta["root"])
         self.token = run_token(self.workspace, self.ledger_file)
         self.ledger, self.ledger_fault = read_ledger(self.ledger_file)
@@ -1023,14 +1022,20 @@ class Run:
         return out
 
     def closed_handles(self):
-        return {entry["agentId"] for r in self.rows.values() for entry in r["history"] if entry["closed"]}
+        return {entry["agentId"] for r in self.rows.values() for entry in r["history"] if entry["closed"]} | \
+               {entry["agentId"] for entry in self.adopted if entry["closed"]}
 
     def close_check(self, handle):
         """(what is on record for handle, why its agent may not be closed yet or None). The record is
-        None when no dispatch used the handle."""
+        None when no dispatch used the handle and adopt did not record it. An adopted agent no dispatch
+        used has no task here to wait for, and its record holds the note adopt was given."""
         uses = [(r, entry) for r in self.rows.values() for entry in r["history"] if entry["agentId"] == handle]
         if not uses:
-            return None, None
+            mine = next((entry for entry in self.adopted if entry["agentId"] == handle), None)
+            if mine is None:
+                return None, None
+            return {"task": None, "agentId": handle, "handleKind": mine["handleKind"], "attempt": None,
+                    "adopted": mine["note"]}, None
         row, entry = max(uses, key=lambda use: use[1]["startedAt"])
         record = {"task": row["name"], "agentId": handle, "handleKind": entry["handleKind"], "attempt": entry["attempt"]}
         kind = self.kind_of(entry["handleKind"]) or {}
@@ -1071,7 +1076,8 @@ class Run:
     def to_close(self):
         """Each owner-kind agent that may be closed now, once per handle."""
         closed, out = self.closed_handles(), []
-        handles = dict.fromkeys(entry["agentId"] for r in self.rows.values() for entry in r["history"])
+        handles = dict.fromkeys([entry["agentId"] for r in self.rows.values() for entry in r["history"]]
+                                + [entry["agentId"] for entry in self.adopted])
         for handle in handles:
             if handle in closed:
                 continue
@@ -1079,6 +1085,18 @@ class Run:
             if why is None:
                 out.append(record)
         return out
+
+    def asks_first(self, record):
+        """Whether closing this agent takes the owner's leave: authority says to ask, or the run never
+        dispatched it, so nothing here shows that its work is saved."""
+        return not self.may_close() or record.get("adopted") is not None
+
+    def holding(self, reuse=None):
+        """The finished agents the lead may close on its own and has not. Each holds one of the run's
+        worker slots, so the number of open workers stays within limits.concurrent. reuse names one the
+        next task goes to, which then takes the slot its agent already holds."""
+        return [item["agentId"] for item in self.to_close()
+                if not self.asks_first(item) and item["agentId"] != reuse]
 
     def located(self, row):
         return row["whereabouts"] != "unknown"
@@ -1096,8 +1114,9 @@ class Run:
     def overview(self):
         limits = self.settings["limits"]
         running, reserved = self.running(), self.reserved()
-        free = max(0, min(limits["concurrent"] - len(running) - len(reserved),
-                          limits["dispatches"] - self.spent() - len(reserved)))
+        to_close, holding, spent = self.to_close(), self.holding(), self.spent()
+        free = max(0, min(limits["concurrent"] - len(running) - len(reserved) - len(holding),
+                          limits["dispatches"] - spent - len(reserved)))
         if self.hours_left() == 0:
             free = 0
         ready, waiting, retry, exhausted, needs_integration, held = [], {}, [], [], {}, {}
@@ -1204,6 +1223,17 @@ class Run:
         to_inspect = [{**look(r), "minutes": unseen(r), "lastInspected": (r["inspected"] or {}).get("at")}
                       for r in running if check_minutes and r["handleTerm"] == "owner"
                       and not (r["inspected"] and r["inspected"]["state"] in STALLED) and unseen(r) >= check_minutes]
+        settled = not (running or reserved or ready or retry or waiting or held or awaiting)
+        left = max(0, limits["dispatches"] - spent)
+        if holding:
+            notices.append(f"{len(holding)} finished agent(s) are still open ({', '.join(holding)}) and hold "
+                           f"{len(holding)} of the run's {limits['concurrent']} worker slots: close each one, as "
+                           "doNow says, before you launch more.")
+        if not settled and left * 5 <= limits["dispatches"]:
+            notices.append(f"{left} of the run's {limits['dispatches']} launches are left. limits.dispatches is the "
+                           "total over the whole run: every retry and every new task given to an agent you already "
+                           f"use spends one. It is not the number of workers at once, which is {limits['concurrent']}. "
+                           "If the plan needs more launches, ask the owner in those words.")
         out = {
             "runId": self.meta["runId"], "writer": self.meta["writer"], "harness": self.meta["harness"],
             "root": self.meta["root"], "depth": self.meta["depth"],
@@ -1218,19 +1248,22 @@ class Run:
                         for r in running if task_hours and hours_since(r["startedAt"]) > task_hours],
             "reserved": [{"task": r["name"], "title": r["reserved"]["title"], "since": r["reserved"]["at"]}
                          for r in reserved],
+            "workers": {"atOnce": limits["concurrent"], "running": len(running), "reserved": len(reserved),
+                        "finishedStillOpen": len(holding)},
+            "launches": {"total": limits["dispatches"], "used": spent, "left": left},
             "free": free, "launchable": launchable, "serialized": serialized, "overlaps": overlaps,
             "ready": ready, "retry": retry, "waiting": waiting, "needsIntegration": needs_integration,
             "held": held, "exhausted": exhausted, "decisions": ledger, "awaitingDecision": awaiting,
-            "dispatchesLeft": max(0, limits["dispatches"] - self.spent()),
             "leadModel": {"tasks": [r["name"] for r in self.rows.values() if any(e["onLeadModel"] for e in r["history"])],
                           "dispatches": sum(1 for entry in attempts if entry["onLeadModel"]), "of": len(attempts)},
             "toIntegrate": self.to_integrate(),
             "unlocated": [r["name"] for r in live if changes_files(self.tasks.get(r["name"], {})) and self.passed(r)
                           and not self.integrated(r) and not self.located(r)],
             "integrated": {r["name"]: r["integration"]["commit"] or "in-place" for r in live if self.integrated(r)},
-            "toClose": self.to_close(),
+            "toClose": [{**item, "askOwner": self.asks_first(item)} for item in to_close],
+            "adopted": self.adopted,
             "closing": {**self.meta["closing"], "closeWorkers": self.may_close()},
-            "settled": not (running or reserved or ready or retry or waiting or held or awaiting),
+            "settled": settled,
             "allPassed": bool(live) and all(self.passed(r) if r["type"] != "verifier"
                                            else r["resultStatus"] == "success" and not self.stale(r) for r in live),
             "attention": self.state["attention"], "notices": notices,
@@ -1245,8 +1278,10 @@ class Run:
         return out
 
     def may_close(self):
-        """Whether authority lets the lead close a finished worker without asking the owner."""
-        return bool((self.meta["authority"] or {}).get("closeWorkers"))
+        """Whether the lead closes a finished worker without asking the owner: yes, unless authority
+        says closeWorkers false. A run with no authority on record asks."""
+        authority = self.meta["authority"]
+        return authority is not None and authority.get("closeWorkers") is not False
 
     def report_path(self):
         return self.workspace / "report.md"
@@ -1332,6 +1367,22 @@ class Run:
                          f"work for {item['minutes']} minutes. Read its state with the harness's own tool{how}, then "
                          f"record what you saw with `{cli('inspect', '--task', item['task'], '--state <working|idle|blocked|unreachable>')}`. "
                          "Until then, do not tell the owner it is running.")
+        asked = [item for item in out["toClose"] if item["askOwner"]]
+        if asked:
+            why = [reason for reason, some in (
+                ("authority says to ask before you close a worker", any(not item.get("adopted") for item in asked)),
+                ("the run did not dispatch an adopted agent, so nothing here shows its work is saved",
+                 any(item.get("adopted") for item in asked))) if some]
+            steps.append(f"Ask the owner, in one decision-needed card, whether you may close "
+                         f"{', '.join(item['agentId'] for item in asked)}: {'; '.join(why)}. Say what each one did "
+                         "and where its work is. If that ask is already open, wait for the answer.")
+        for item in out["toClose"]:
+            what = item["task"] or f"adopted: {item['adopted']}"
+            agreed = " --owner-agreed" if item["askOwner"] else ""
+            first = "Once the owner has agreed, close" if item["askOwner"] else "Close"
+            steps.append(f"{first} {item['agentId']} ({what}): fetch what closing.retain names, close it with "
+                         f"the harness's own tool as closing.how says, then "
+                         f"`{cli('close', '--handle-id', shell_word(item['agentId']) + agreed)}`.")
         seats = {item["task"]: item["suggestedModel"] for item in out["retry"]}
         for name in out["launchable"]:
             seat = f" --model {shell_word(seats[name])}" if seats.get(name) else ""
@@ -1360,12 +1411,6 @@ class Run:
         for name in out["unlocated"]:
             steps.append(f"Find where {name}'s work is: it reported success with no branch outside your checkout. "
                          "Bring it over, then integrate it.")
-        for item in out["toClose"]:
-            ask = "" if self.may_close() else " Ask the owner first: authority does not let you close workers yourself."
-            agreed = "" if self.may_close() else " --owner-agreed"
-            steps.append(f"Close {item['agentId']} ({item['task']}): fetch what closing.retain names, close it with "
-                         f"the harness's own tool as closing.how says, then "
-                         f"`{cli('close', '--handle-id', shell_word(item['agentId']) + agreed)}`.{ask}")
         unshown = [entry["id"] for entry in (self.ledger or {}).get("entries", [])
                    if entry["status"] in ("open", "standing") and entry["shown"] is None]
         if unshown:
@@ -1736,7 +1781,7 @@ def cmd_init(args):
                      "root": str(root), "authority": plan["authority"], "agents": agents, "baseline": baseline,
                      "planDigest": plan_digest(plan), "closing": read_closing(root, args.harness),
                      "inspecting": read_inspecting(root, args.harness)},
-             "tasks": [new_row(t, plan) for t in plan["tasks"]], "attention": []}
+             "tasks": [new_row(t, plan) for t in plan["tasks"]], "adopted": [], "attention": []}
     (workspace / "handoffs").mkdir(exist_ok=True)
     write_state(workspace, state)
     return {"ok": True, "runId": state["run"]["runId"], "tasks": len(state["tasks"]), "warnings": warnings,
@@ -1844,8 +1889,9 @@ def cmd_next(args):
     return {"token": run.token, **run.overview()}
 
 
-def launch_gate(run, row, task, name, launched):
-    """Refuse a launch the run cannot take now. launched says the agent already exists."""
+def launch_gate(run, row, task, name, launched, reuse=None):
+    """Refuse a launch the run cannot take now. launched says the agent already exists; reuse names
+    the open agent the task goes to, whose slot it takes."""
     stop = "stop the agent you launched and " if launched else ""
     limits = run.settings["limits"]
     if task is None:
@@ -1877,12 +1923,20 @@ def launch_gate(run, row, task, name, launched):
     if hold:
         raise Refusal(f"{name} {hold}; {stop}run next first")
     others = len(run.reserved(skip=name))
-    if len(run.running()) + others >= limits["concurrent"]:
+    busy, holding = len(run.running()) + others, run.holding(reuse)
+    if busy >= limits["concurrent"]:
         raise Refusal(f"{limits['concurrent']} tasks are already running or reserved, the configured limit; "
                       f"{stop}run next first")
+    if busy + len(holding) >= limits["concurrent"]:
+        raise Refusal(f"the run may have {limits['concurrent']} workers open at once: {busy} task(s) are running or "
+                      f"reserved, and {', '.join(holding)} finished and is still open, which holds a slot; {stop}"
+                      f"close each agent next lists under toClose and record it with close, or, to give {name} to one "
+                      "of them, reserve it with --reuse <that handle>")
     if run.spent() + others >= limits["dispatches"]:
-        raise Refusal(f"the run has spent its {limits['dispatches']} dispatches; ask the owner before raising "
-                      "limits.dispatches and running sync --refresh-settings")
+        raise Refusal(f"the run has used all {limits['dispatches']} of its launches. limits.dispatches is the total "
+                      "over the whole run, retries and new tasks on a reused agent included, not the number of "
+                      f"workers at once, which stays {limits['concurrent']}; {stop}ask the owner in those words "
+                      "whether to raise the total, then run sync --refresh-settings")
     if run.hours_left() == 0:
         raise Refusal(f"the run has used its {limits['hours']}-hour budget; {stop}ask the owner before raising "
                       "limits.hours and running sync --refresh-settings")
@@ -1895,7 +1949,7 @@ def cmd_reserve(args):
         if row["reserved"]:
             raise Refusal(f"{args.task} was reserved at {row['reserved']['at']} as `{row['reserved']['title']}`; "
                           "record its launch with dispatch, or release it when nothing was launched")
-        launch_gate(run, row, task, args.task, launched=False)
+        launch_gate(run, row, task, args.task, launched=False, reuse=args.reuse)
         mine = task_paths(task)
         for other, theirs, shares in run.busy(skip=args.task):
             glob = path_clash(mine, theirs)
@@ -1926,7 +1980,7 @@ def cmd_dispatch(args):
     with Lock(args.workspace):
         run = open_run(args)
         row, task = run.row(args.task), run.tasks.get(args.task)
-        launch_gate(run, row, task, args.task, launched=True)
+        launch_gate(run, row, task, args.task, launched=True, reuse=args.handle_id)
         kind = agent_kind(run, args.handle_kind)
         if args.handle_id in run.closed_handles():
             raise Refusal(f"{args.handle_id} is recorded as closed, so it cannot work on {args.task}; stop the agent "
@@ -2287,24 +2341,53 @@ def cmd_close(args):
         record, why = run.close_check(args.handle_id)
         if record is None:
             raise Refusal(f"{args.handle_id} is not a handle any dispatch recorded; pass the handle next lists under "
-                          "toClose")
+                          "toClose, or record an agent this run did not dispatch with adopt first")
         if args.handle_id in run.closed_handles():
             return {"ok": True, "agentId": args.handle_id, "unchanged": True}
         if why:
             raise Refusal(f"{args.handle_id} is not safe to close yet: {why}. If you already closed it, say so in a "
                           "note; the recorder lists it under toClose once nothing more is needed from it")
-        if not run.may_close() and not args.owner_agreed:
-            raise Refusal(f"this run's authority does not let you close workers yourself; ask the owner through "
+        if run.asks_first(record) and not args.owner_agreed:
+            why = "this run did not dispatch it, so nothing here shows that its work is saved" \
+                if record.get("adopted") is not None else "this run's authority says to ask before you close a worker"
+            raise Refusal(f"{args.handle_id} is closed only after the owner agrees: {why}. Ask the owner through "
                           f"decision-needed, then repeat this command with --owner-agreed. Leave {args.handle_id} "
                           "open until then")
         closed = {"at": now(), "ownerAgreed": bool(args.owner_agreed)}
-        for row in run.rows.values():
-            for entry in row["history"]:
-                if entry["agentId"] == args.handle_id:
-                    entry["closed"] = dict(closed)
+        for entry in [entry for row in run.rows.values() for entry in row["history"]] + run.adopted:
+            if entry["agentId"] == args.handle_id:
+                entry["closed"] = dict(closed)
         run.save()
         return {"ok": True, "agentId": args.handle_id, "task": record["task"], "closed": closed,
                 "toClose": run.to_close()}
+
+
+def cmd_adopt(args):
+    """Record an owner-kind agent that belongs to this work and that no dispatch recorded, so the run
+    can list it for closing."""
+    with Lock(args.workspace):
+        run = open_run(args, plan=False)
+        note = " ".join(args.note.split())
+        if not note:
+            raise Refusal("--note is empty; say what the agent did and where its work is, in a sentence the owner "
+                          "can check")
+        if args.handle_id == run.meta["writer"]:
+            raise Refusal(f"{args.handle_id} is you, the lead; adopt records another agent")
+        used = next((r["name"] for r in run.rows.values() for entry in r["history"]
+                     if entry["agentId"] == args.handle_id), None)
+        if used:
+            raise Refusal(f"{args.handle_id} already ran {used} in this run, so next lists it under toClose by itself "
+                          "once nothing more is needed from it")
+        if any(entry["agentId"] == args.handle_id for entry in run.adopted):
+            return {"ok": True, "agentId": args.handle_id, "unchanged": True}
+        kind = agent_kind(run, args.handle_kind)
+        if kind["term"] != "owner":
+            raise Refusal(f"a {kind['native']} is not an agent you close: " + (
+                "it is your own work" if kind["term"] == "lead" else "it ends by itself when it returns its result"))
+        entry = {"agentId": args.handle_id, "handleKind": kind["native"], "note": note, "at": now(), "closed": None}
+        run.adopted.append(entry)
+        run.save()
+        return {"ok": True, "adopted": entry, "toClose": run.to_close()}
 
 
 def unowned_paths(run):
@@ -2328,7 +2411,7 @@ def authority_line(authority):
     if authority is None:
         return "No authority on record: ask the owner before you push, open a pull request or close an agent."
     limits = ", ".join(authority["offLimits"]) or "none named"
-    close = "yourself" if authority.get("closeWorkers") else "only after the owner agrees"
+    close = "only after the owner agrees" if authority.get("closeWorkers") is False else "yourself"
     return (f"Authority: push branches {yes(authority.get('pushBranches'))}; open a pull request "
             f"{yes(authority.get('openPullRequest'))}; off limits: {limits}; close finished workers {close}.")
 
@@ -2414,6 +2497,8 @@ def report_text(run, out):
                 text = f"- {entry['agentId']} ({entry['handleKind']}, {r['name']})"
                 if kind.get("term") == "owner" and not entry["closed"] and text not in still:
                     still.append(text)
+        still += [f"- {entry['agentId']} ({entry['handleKind']}, adopted: {entry['note']})"
+                  for entry in run.adopted if not entry["closed"]]
         lines += ["", "## Agents still open", ""] + (still or ["- None."])
         lines += ["", "## Authority on record", "", authority_line(run.meta["authority"])]
     else:
@@ -2444,11 +2529,16 @@ def report_text(run, out):
         if unowned:
             needs.append(f"- {len(unowned)} changed path(s) no task may change: {', '.join(unowned[:5])}"
                          f"{', ...' if len(unowned) > 5 else ''}")
+        if out["toClose"]:
+            needs.append(f"- {len(out['toClose'])} finished agent(s) still open: "
+                         f"{', '.join(item['agentId'] for item in out['toClose'])}")
         lines += ["## Needs you or the owner", ""] + (needs or ["- Nothing."])
-    spent = limits["dispatches"] - out["dispatchesLeft"]
+    spent = out["launches"]["used"]
     hours = f" of {limits['hours']}" if limits["hours"] else " (no budget set)"
     on_lead = f" ({', '.join(lead['tasks'])})" if lead["tasks"] else ""
-    lines += ["", "## Totals", "", f"- Dispatches: {spent} of {limits['dispatches']}.",
+    lines += ["", "## Totals", "",
+              f"- Launches: {spent} of {limits['dispatches']} over the whole run, retries included.",
+              f"- Workers at once: at most {limits['concurrent']}.",
               f"- Hours: {out['elapsedHours']}{hours}.",
               f"- On the lead's model: {lead['dispatches']} of {lead['of']} dispatch(es){on_lead}."]
     if not out["settled"]:
@@ -2728,6 +2818,10 @@ def main(argv=None):
     for name, func in (("reserve", cmd_reserve), ("release", cmd_release)):
         p = command(name, func, writes=True)
         p.add_argument("--task", required=True)
+        if name == "reserve":
+            p.add_argument("--reuse", metavar="HANDLE",
+                           help="the finished agent, still open, that you will give this task to; it takes the slot "
+                                "that agent holds")
     p = command("dispatch", cmd_dispatch, writes=True)
     p.add_argument("--task", required=True)
     p.add_argument("--handle-id", required=True, help="the handle the launch tool returned, or the writer with --handle-kind lead")
@@ -2771,9 +2865,14 @@ def main(argv=None):
     p = command("status", cmd_status)
     p.add_argument("--out")
     p.add_argument("--link-prefix", help="URL that a thread handle is appended to, such as https://ampcode.com/threads")
+    p = command("adopt", cmd_adopt, writes=True)
+    p.add_argument("--handle-id", required=True, help="an open agent that belongs to this work and that no dispatch recorded")
+    p.add_argument("--handle-kind", help="the harness's name for the agent; defaults to its one owner-kind agent")
+    p.add_argument("--note", required=True, help="what the agent did and where its work is, in one sentence")
     p = command("close", cmd_close, writes=True)
     p.add_argument("--handle-id", required=True, help="the agent you closed with the harness's own tool, as next lists it")
-    p.add_argument("--owner-agreed", action="store_true", help="the owner agreed to closing it, when authority says to ask")
+    p.add_argument("--owner-agreed", action="store_true",
+                   help="the owner agreed to closing it: needed when authority says to ask, and for an adopted agent")
     command("report", cmd_report)
     p = sub.add_parser("leads", help="for harness hooks: a pointer to each unsettled run this handle leads")
     p.add_argument("--root", default=".", help="the repository that holds .orchestrate/")

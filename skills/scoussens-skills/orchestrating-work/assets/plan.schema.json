@@ -36,7 +36,7 @@
     },
     "authority": {
       "type": "object",
-      "description": "what the owner allows, written as \"authority\": {\"pushBranches\": true|false, \"openPullRequest\": true|false, \"offLimits\": [\"<system>\", ...]}; add \"closeWorkers\": true when the owner lets the lead close finished workers without asking",
+      "description": "what the owner allows, written as \"authority\": {\"pushBranches\": true|false, \"openPullRequest\": true|false, \"offLimits\": [\"<system>\", ...]}; add \"closeWorkers\": false when the owner wants to be asked before the lead closes a finished worker",
       "required": ["pushBranches", "openPullRequest", "offLimits"],
       "additionalProperties": false,
       "properties": {
@@ -44,7 +44,7 @@
         "openPullRequest": {"type": "boolean", "description": "true when the lead may open a pull request, false when it may not"},
         "closeWorkers": {
           "type": "boolean",
-          "description": "true when the lead may close a worker's agent on its own once nothing more is needed from it; false, or absent, when it asks the owner first"
+          "description": "false when the lead asks the owner before it closes a worker's agent; true, or absent, when it closes each one on its own once nothing more is needed from it"
         },
         "offLimits": {
           "type": "array",

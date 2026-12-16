@@ -7,6 +7,7 @@
     "rootSlug",
     "run",
     "tasks",
+    "adopted",
     "attention"
   ],
   "additionalProperties": false,
@@ -22,6 +23,13 @@
       "type": "array",
       "items": {
         "$ref": "#/$defs/row"
+      }
+    },
+    "adopted": {
+      "type": "array",
+      "description": "agents that belong to this work and that no dispatch recorded, such as one started before the run; adopt records each so that next can list it for closing",
+      "items": {
+        "$ref": "#/$defs/adopted"
       }
     },
     "attention": {
@@ -60,7 +68,7 @@
       "additionalProperties": false,
       "properties": {
         "schemaVersion": {
-          "const": 5
+          "const": 6
         },
         "runId": {
           "type": "string",
@@ -913,6 +921,60 @@
         },
         "message": {
           "type": "string"
+        }
+      }
+    },
+    "adopted": {
+      "type": "object",
+      "required": [
+        "agentId",
+        "handleKind",
+        "note",
+        "at",
+        "closed"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "agentId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "handleKind": {
+          "type": "string",
+          "minLength": 1,
+          "description": "the harness's name for the agent, an owner kind"
+        },
+        "note": {
+          "type": "string",
+          "minLength": 1,
+          "description": "what the agent did and where its work is, as the lead wrote it"
+        },
+        "at": {
+          "$ref": "#/$defs/moment"
+        },
+        "closed": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "object",
+              "required": [
+                "at",
+                "ownerAgreed"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "at": {
+                  "$ref": "#/$defs/moment"
+                },
+                "ownerAgreed": {
+                  "type": "boolean"
+                }
+              }
+            }
+          ],
+          "description": "set by close when the lead closed the agent with the harness's own tool; always with the owner's agreement"
         }
       }
     }

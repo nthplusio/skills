@@ -10,7 +10,7 @@
 - `baseBranch` (required): where tasks start when they set no `startingRef`.
 - `prBase`: the branch the final pull request targets, when it differs from `baseBranch`.
 - `repoUrl` (required): the repository every task works in.
-- `authority` (required): what the owner allowed, as `{"pushBranches": true|false, "openPullRequest": true|false, "closeWorkers": true|false, "offLimits": ["<system>", ...]}`. `closeWorkers` is optional; absent or `false` means you ask the owner before closing any worker, and `init` and `sync` warn until it is set. When `pushBranches` is false, the recorder refuses an agent that cannot see unpushed work unless you record that the harness's file transfer reached it (`dispatch --route transfer`).
+- `authority` (required): what the owner allowed, as `{"pushBranches": true|false, "openPullRequest": true|false, "closeWorkers": true|false, "offLimits": ["<system>", ...]}`. `closeWorkers` is optional: you close each finished worker yourself unless it is `false`, which means you ask the owner first. When `pushBranches` is false, the recorder refuses an agent that cannot see unpushed work unless you record that the harness's file transfer reached it (`dispatch --route transfer`).
 - `acceptanceCriteria`: the checks the whole run must pass, as a list. The final verifier checks these.
 - `selfAgentId`: your own handle, for a person reading the plan. The recorder knows the lead by the `--writer` that `init` recorded.
 
@@ -68,7 +68,7 @@ Ask these in order.
   "rootSlug": "dark-mode",
   "baseBranch": "main",
   "repoUrl": "https://github.com/example-org/example-repo",
-  "authority": {"pushBranches": true, "openPullRequest": true, "closeWorkers": true, "offLimits": ["the production database"]},
+  "authority": {"pushBranches": true, "openPullRequest": true, "offLimits": ["the production database"]},
   "acceptanceCriteria": [
     "Settings > Appearance has a toggle that switches the theme at once",
     "The choice survives a reload and a sign-out"
