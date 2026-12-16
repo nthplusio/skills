@@ -17,7 +17,9 @@ Usage:
                    [--tradeoff TEXT] [--if-wait TEXT] [--option TEXT]... [--no-options] [--step TEXT]... [--no-steps]
                    [--block NAME]... [--no-blocks] [--ledger PATH]
   decisions.py publish (URL | --clear) [--ledger PATH]
-  decisions.py render [--out FILE] [--ledger PATH]
+  decisions.py publish-notes (URL | --clear) [--ledger PATH]
+  decisions.py link LABEL (URL | --remove) [--ledger PATH]
+  decisions.py render [--notes] [--out FILE] [--ledger PATH]
   decisions.py list [--status STATUS]... [--unshown] [--not-shown-in WHERE] [--json] [--ledger PATH]
   decisions.py check [--ledger PATH]
   decisions.py summary [--ledger PATH]
@@ -55,14 +57,19 @@ card is not recorded as shown: the owner would be ruling on a card they did not 
 `render` writes the owner's page: each open ask's card, one line per standing choice, and one table row per
 ruling. The page published for the owner is that file and nothing else: it is replaced whole after each change and
 never edited, and its last line says so; with an address published, `render` names it in one `note:` line on
-stderr. `import` records a decision closed before the ledger held it, such as one
+stderr. The page names a decision's notes by a link only when the ledger says where notes are published
+(`publish-notes`): an address holding {id} is one file per decision, and any other is the one page `render --notes`
+writes from every notes file. Without it the page gives the file's path as text, since a link to a file opens
+nothing on a published page. `link` puts a named link, such as an archive of older decisions, at the top of the
+page. `import` records a decision closed before the ledger held it, such as one
 on a page kept by hand, as one row: what was decided and the owner's words, with --id when the owner already
-knows it by a number. A ledger written before cards had fields (schemaVersion 1) is still read. Its entries are marked `legacy`,
+knows it by a number. A ledger of schemaVersion 2, from before links and a notes address, is read and rewritten on the first save.
+A ledger written before cards had fields (schemaVersion 1) is still read. Its entries are marked `legacy`,
 and the first save rewrites the file in today's shape and moves each earlier card, as the owner saw it, into that
 entry's notes file. `check` names the open legacy asks; give each its fields with `edit`.
 
 Another script imports the functions load, counts, summary_line, open_asks, default_path, card_lines, notes_path,
-shown_from_root, one_line, render and Refusal. Importing this file does nothing else. A refusal prints one line starting `error: ` on stderr, says
+shown_from_root, notes_shown, linked, one_line, render and Refusal. Importing this file does nothing else. A refusal prints one line starting `error: ` on stderr, says
 what to do next and exits 1. Only the Python standard library is used.
 """
 
@@ -79,11 +86,15 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 SCHEMA_FILE = Path(__file__).resolve().parent.parent / "assets" / "decisions.schema.json"
-SCHEMA_VERSION = 2
-OLDER_VERSIONS = (1,)  # shapes this script still reads; the first save rewrites one as SCHEMA_VERSION
+SCHEMA_VERSION = 3
+OLDER_VERSIONS = (1, 2)  # shapes this script still reads; the first save rewrites one as SCHEMA_VERSION
+FIELD_ORDER = ("$schema", "schemaVersion", "published", "notesPublished", "links", "nextId", "entries")
 LEDGER_NAME = "decisions.json"
 DEFAULT_LEDGER = Path(".nthplusio-skills") / LEDGER_NAME
 RENDERED_NAME = "decisions.md"
+NOTES_PAGE_NAME = "decisions-notes.md"  # every notes file as one page, for a host that publishes pages, not files
+EACH = "{id}"  # in the address of published notes, the place a decision's id takes
+LINKS_MOST, LINK_WORDS = 5, 8  # how many named links the page carries, and the most words in a label
 NAMED = 3  # how many blocked names the summary line spells out before it counts the rest
 NAME_WIDTH = 40
 ACTIVE = ("open", "standing")  # the statuses that still wait on the owner or may still be vetoed
@@ -104,6 +115,9 @@ EARLIER_CARD = "## Card as first shown"  # the heading a notes file keeps a vers
 # The last line of the rendered page. The page is never edited: it is written again from the ledger.
 PAGE_NOTE = ("_Rendered from the decisions ledger and replaced whole after each change. An edit made on this page "
              "is lost._")
+NOTES_PAGE_NOTE = ("_Rendered from the notes file of each decision and replaced whole after each change. An edit made "
+                   "on this page is lost._")
+TEMPLATE_LINE = "The owner's page does not show this file."  # opens a notes file; the notes page leaves it out
 LETTERED = re.compile(r"^\(([a-z])\)\s*(?=\S)")
 
 
@@ -264,7 +278,8 @@ def looks_merged(ledger):
 # --------------------------------------------------------------------------
 
 def empty():
-    return {"schemaVersion": SCHEMA_VERSION, "published": None, "nextId": 1, "entries": []}
+    return {"schemaVersion": SCHEMA_VERSION, "published": None, "notesPublished": None, "links": [], "nextId": 1,
+            "entries": []}
 
 
 # A merge is repaired in the file itself: the .bak beside it is local and holds only this side's last save.
@@ -345,12 +360,15 @@ def carried(old):
 
 
 def upgraded(ledger):
-    """A version 1 ledger in today's shape, in memory only. Version 1 held a free-form card and none of the
-    fields a card is now built from, so each entry is marked legacy; a short card of a choice made without asking
-    becomes its `why`. Nothing is written here: the first save moves the other cards to their notes files."""
+    """An older ledger in today's shape, in memory only. Version 2 lacked only the page's links and the address
+    of published notes. Version 1 also held a free-form card and none of the fields a card is now built from, so
+    each entry is marked legacy; a short card of a choice made without asking becomes its `why`. Nothing is
+    written here: the first save moves the other cards to their notes files."""
     entries = ledger.get("entries")
     out = dict(ledger, schemaVersion=SCHEMA_VERSION)
-    if not isinstance(entries, list):
+    out.setdefault("notesPublished", None)
+    out.setdefault("links", [])
+    if ledger.get("schemaVersion") != 1 or not isinstance(entries, list):
         return out
     out["entries"] = []
     for old in entries:
@@ -376,8 +394,8 @@ def notes_path(path, ident):
 
 
 def earlier_cards(path):
-    """{id: card} for each card a version 1 file at path holds that today's shape does not carry; None when the
-    file is not version 1."""
+    """{id: card} for each card an older file at path holds that today's shape does not carry, which only a
+    version 1 file has; None when the file is already in today's shape."""
     try:
         old = json.loads(Path(path).read_text(encoding="utf-8"))
     except (OSError, ValueError):
@@ -414,11 +432,13 @@ def save(path, ledger):
             text = (f"{before.rstrip()}\n\n{EARLIER_CARD}\n\nThis decision was recorded before cards were built "
                     f"from fields. Its card, as the owner saw it:\n\n{card.rstrip()}\n")
             write_atomically(target, text.encode("utf-8"), keep_previous=False)
+    ledger = {**{key: ledger[key] for key in FIELD_ORDER if key in ledger}, **ledger}  # one order in every file
     data = (json.dumps(ledger, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
     write_atomically(path, data, keep_previous=True)
     if moved is not None:
-        print(f"note: {path} was rewritten in today's shape; {len(moved)} earlier card(s) are in "
-              f"{notes_path(path, 'D1').parent}, and {path.name}.bak holds the file as it was", file=sys.stderr)
+        cards = f"{len(moved)} earlier card(s) are in {notes_path(path, 'D1').parent}, and " if moved else ""
+        print(f"note: {path} was rewritten in today's shape; {cards}{path.name}.bak holds the file as it was",
+              file=sys.stderr)
 
 
 def write_atomically(path, data, keep_previous):
@@ -581,6 +601,26 @@ def card_lines(entry, detail=None, heading=None):
     return out
 
 
+def linked(label, address):
+    """A Markdown link whose label and address cannot end it early."""
+    label = label.replace("[", "(").replace("]", ")")
+    return f"[{label}]({address.replace('(', '%28').replace(')', '%29')})"
+
+
+def notes_shown(ledger, path, entry):
+    """How a card or the page names an entry's notes file: None when it has none; a link when the ledger says
+    where notes are published; otherwise the file's path as text, since a link to a file opens nothing on a
+    published page. path is the ledger's own path."""
+    if path is None:
+        return None
+    target = notes_path(path, entry["id"])
+    if not target.is_file():
+        return None
+    if ledger["notesPublished"]:
+        return linked(f"{entry['id']} notes", ledger["notesPublished"].replace(EACH, entry["id"]))
+    return f"`{shown_from_root(target, path)}`"
+
+
 def shown_from_root(target, path):
     """target as its reader finds it: from the root of the repository that holds the ledger, or as given when the
     ledger is in none."""
@@ -598,21 +638,25 @@ def cell(text, width):
 def render(ledger, path=None):
     """The ledger as the owner's page: each open ask's card, those that block something first; one line for each
     choice made without them that still stands; and one table row per ruling, newest first. A notes file is
-    linked, never printed. path is the ledger's own path, which says where the notes files are."""
+    named as notes_shown names it, never printed. path is the ledger's own path, which says where the notes
+    files are."""
     entries = ledger["entries"]
     c = counts(ledger)
     out = ["# Decisions", ""]
     if not entries:
-        return "\n".join(out + ["No decisions recorded.", "", PAGE_NOTE, ""])
+        also = ["See also: " + ", ".join(linked(one_line(link["label"]), link["url"]) for link in ledger["links"])
+                + ".", ""] if ledger["links"] else []
+        return "\n".join(out + ["No decisions recorded.", ""] + also + [PAGE_NOTE, ""])
     out += [f"{c['open']} open ({c['blocking']} blocking), {c['decided']} decided without you, "
             f"{c['unshown']} not yet shown.", ""]
     if ledger["published"]:
         out += [f"Published at {ledger['published']}.", ""]
+    if ledger["links"]:
+        out += ["See also: " + ", ".join(linked(one_line(link["label"]), link["url"]) for link in ledger["links"])
+                + ".", ""]
 
     def detail(entry):
-        if path is None or not notes_path(path, entry["id"]).is_file():
-            return None
-        return f"[{entry['id']} notes]({Path(path).stem}/{entry['id']}.md)"
+        return notes_shown(ledger, path, entry)
 
     def moment(entry):
         stamp = (entry["ruling"] or entry["withdrawn"])["at"]
@@ -640,9 +684,42 @@ def render(ledger, path=None):
                 word = "Answered" if entry["status"] == "answered" else "Vetoed"
                 ruling, when = f"{word}: \u201c{cell(entry['ruling']['text'], 160)}\u201d", entry["ruling"]["at"]
             link = f" ({detail(entry)})" if detail(entry) else ""
-            out.append(f"| {entry['id']} | {cell(entry['question'], 140)}{link} | {ruling} | {when[:10]} |")
+            # the decision is given whole: add and import already hold it to its word cap
+            out.append(f"| {entry['id']} | {cell(entry['question'], None)}{link} | {ruling} | {when[:10]} |")
         out.append("")
     return "\n".join(out + [PAGE_NOTE, ""])
+
+
+def notes_page(ledger, path):
+    """Every notes file as one page, in the order of the ids, for a host that publishes a page and cannot serve
+    the files. Each file's headings go one level down, under a heading with the decision's id and question."""
+    out = ["# Decision notes", "",
+           "What each decision rests on: its evidence, what was ruled out and what each answer sets in motion."
+           + (f" The decisions are at {ledger['published']}." if ledger["published"] else ""), ""]
+    held = 0
+    for entry in ledger["entries"]:
+        target = notes_path(path, entry["id"])
+        try:
+            text = target.read_text(encoding="utf-8")
+        except FileNotFoundError:
+            continue
+        except (OSError, UnicodeDecodeError) as err:
+            raise Refusal(f"{target} holds notes that cannot be read ({getattr(err, 'strerror', None) or err}); "
+                          "save it as UTF-8 text, or move it aside, and run render --notes again")
+        held += 1
+        body, fenced = [], False
+        for line in text.splitlines():
+            if line.lstrip().startswith(("```", "~~~")):
+                fenced = not fenced
+            elif not fenced and (re.match(rf"# {entry['id']} notes\b", line) or line.startswith(TEMPLATE_LINE)):
+                continue  # the file's own title, which the heading above replaces, and the line every file opens with
+            elif not fenced and re.match(r"#{1,5} ", line):
+                line = "#" + line
+            body.append(line.rstrip())
+        out += [f"## {entry['id']}. {one_line(entry['question'])}", "", "\n".join(body).strip("\n"), ""]
+    if not held:
+        out += ["No decision has notes.", ""]
+    return re.sub(r"\n{3,}", "\n\n", "\n".join(out + [NOTES_PAGE_NOTE, ""]))
 
 
 # --------------------------------------------------------------------------
@@ -788,8 +865,7 @@ def cmd_card(args):
         [find(ledger, ident, path) for ident in args.ids]
 
     def detail(entry):
-        target = notes_path(path, entry["id"])
-        return f"`{shown_from_root(target, path)}`" if target.is_file() else None
+        return notes_shown(ledger, path, entry)
 
     asks = [e for e in chosen if e["kind"] == "ask"]
     decided = [e for e in chosen if e["kind"] == "decided"]
@@ -945,16 +1021,82 @@ def cmd_publish(args):
     print("published: " + (ledger["published"] or "none"))
 
 
+def address_from(text, what):
+    """An address as given, without the spaces around it; a Refusal when it is empty or holds a space."""
+    text = text.strip()
+    if not text or re.search(r"\s", text):
+        raise Refusal(f"{what} is one address with no spaces in it, such as https://example.test/page")
+    return text
+
+
+def cmd_publish_notes(args):
+    path = ledger_path(args)
+    ledger = load(path)
+    if args.clear == (args.url is not None):
+        raise Refusal("publish-notes needs the address where the owner can open the notes, or --clear to forget "
+                      f"it, not both and not neither; an address holding {EACH} is one file per decision, and any "
+                      "other is the one page render --notes writes")
+    ledger["notesPublished"] = None if args.clear else address_from(args.url, "the address of the notes")
+    save(path, ledger)
+    print("notes published: " + (ledger["notesPublished"] or "none"))
+
+
+def cmd_link(args):
+    path = ledger_path(args)
+    ledger = load(path)
+    label = one_line(args.label)
+    if args.remove == (args.url is not None):
+        raise Refusal("link needs the address its label opens, or --remove to take the link off the page, not both "
+                      "and not neither")
+    at = next((n for n, link in enumerate(ledger["links"]) if link["label"].casefold() == label.casefold()), None)
+    if args.remove:
+        if at is None:
+            have = ", ".join(link["label"] for link in ledger["links"]) or "none"
+            raise Refusal(f"{path} holds no link labelled {label}; its links are: {have}")
+        del ledger["links"][at]
+    else:
+        if not label or words(label) > LINK_WORDS:
+            raise Refusal(f"a link's label is one to {LINK_WORDS} words that name what it opens, such as "
+                          "\"Decisions 1 to 59, archive\"; the page holds decisions, so anything longer belongs in a "
+                          "reply or a notes file")
+        link = {"label": label, "url": address_from(args.url, "a link's address")}
+        if at is not None:
+            ledger["links"][at] = link
+        elif len(ledger["links"]) >= LINKS_MOST:
+            raise Refusal(f"the page carries at most {LINKS_MOST} links, and it has them; take one off with "
+                          "link LABEL --remove first")
+        else:
+            ledger["links"].append(link)
+    save(path, ledger)
+    print("links: " + (", ".join(link["label"] for link in ledger["links"]) or "none"))
+
+
 def cmd_render(args):
     path = ledger_path(args)
     ledger = load(path)
+    address = ledger["notesPublished"]
+    if args.notes:
+        out = Path(args.out) if args.out else path.with_name(NOTES_PAGE_NAME)
+        write_atomically(out, notes_page(ledger, path).encode("utf-8"), keep_previous=False)
+        print(out)
+        if address and EACH not in address:
+            print(f"note: replace the whole content of {one_line(address)} with this file; that page is never "
+                  "edited by hand", file=sys.stderr)
+        elif not address:
+            print("note: publish this file where the owner can open it and record its address with publish-notes "
+                  "<URL>, so the decisions page links each decision's notes", file=sys.stderr)
+        return
     out = Path(args.out) if args.out else path.with_name(RENDERED_NAME)
     write_atomically(out, render(ledger, path).encode("utf-8"), keep_previous=False)
     print(out)
     if ledger["published"]:  # said where the file is written, since that is when the page falls behind
+        noted = sum(1 for entry in ledger["entries"] if notes_path(path, entry["id"]).is_file())
+        unlinked = (f"; {noted} decision(s) have notes the page names by path only, which the owner cannot open: "
+                    "publish them (render --notes writes them as one page) and record the address with "
+                    "publish-notes" if noted and not address else "")
         print(f"note: replace the whole content of {one_line(ledger['published'])} with this file, or with "
               "tracking-projects' overview when that is the page published there; that page is never edited by "
-              "hand", file=sys.stderr)
+              f"hand{unlinked}", file=sys.stderr)
 
 
 def cmd_list(args):
@@ -1101,8 +1243,18 @@ def build_parser():
     p = command("publish", cmd_publish)
     p.add_argument("url", nargs="?")
     p.add_argument("--clear", action="store_true")
+    p = command("publish-notes", cmd_publish_notes)
+    p.add_argument("url", nargs="?", help=f"where the owner can open the notes: with {EACH} in it, one file per "
+                   f"decision; otherwise the one page render --notes writes")
+    p.add_argument("--clear", action="store_true")
+    p = command("link", cmd_link)
+    p.add_argument("label", help=f"what the link opens, in at most {LINK_WORDS} words, such as an archive's name")
+    p.add_argument("url", nargs="?")
+    p.add_argument("--remove", action="store_true", help="take the link with this label off the page")
     p = command("render", cmd_render)
-    p.add_argument("--out", help=f"write here instead of {RENDERED_NAME} beside the ledger")
+    p.add_argument("--notes", action="store_true", help=f"write every notes file as one page, {NOTES_PAGE_NAME}, "
+                   "in place of the decisions page")
+    p.add_argument("--out", help=f"write here instead of {RENDERED_NAME}, or {NOTES_PAGE_NAME}, beside the ledger")
     p = command("list", cmd_list)
     p.add_argument("--status", action="append", choices=STATUSES)
     p.add_argument("--unshown", action="store_true", help="only open asks and standing choices not yet shown")

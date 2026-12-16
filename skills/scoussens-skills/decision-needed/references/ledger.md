@@ -6,7 +6,7 @@
 - [After a merge](#after-a-merge)
 - [Commands](#commands)
 - [Word caps](#word-caps)
-- [A ledger from before cards had fields](#a-ledger-from-before-cards-had-fields)
+- [A ledger from an earlier version](#a-ledger-from-an-earlier-version)
 - [The summary line](#the-summary-line)
 - [Refusals and what to do](#refusals-and-what-to-do)
 
@@ -18,7 +18,7 @@ Every command takes `--ledger PATH`, for a ledger outside a Git repository, wher
 
 Each decision can have a notes file, `decisions/<id>.md` beside the ledger, so `.nthplusio-skills/decisions/D4.md` for the default ledger. The directory takes the ledger file's name without `.json`, so a ledger passed as `--ledger release.json` keeps its notes in `release/`. It holds what the card leaves out. The script creates it and the card names it; what goes in it is yours to write.
 
-Commit the ledger with the work it belongs to: the repository tracks `decisions.json` and the notes files in Git, and ignores `decisions.json.bak`, `decisions.json.tmp` and the rendered `decisions.md`, which `render` writes from it.
+Commit the ledger with the work it belongs to: the repository tracks `decisions.json` and the notes files in Git, and ignores `decisions.json.bak`, `decisions.json.tmp` and the two rendered pages, `decisions.md` and `decisions-notes.md`, which `render` writes from them.
 
 ## After a merge
 
@@ -53,7 +53,10 @@ A flag value that starts with `-` needs the `--flag=VALUE` form. Ids are `D1`, `
 `--at` on `add`, `shown`, `answer`, `veto` and `withdraw` records when it happened, such as when you move an older record's decisions into the ledger. It must carry an offset, such as `2026-12-14T09:30:00-06:00` or `2026-12-14T15:30:00Z`, and defaults to now.
 - `edit ID [--question TEXT] [--recommendation TEXT] [--why TEXT] [--now TEXT] [--example TEXT] [--option TEXT]... [--no-options] [--step TEXT]... [--no-steps] [--if-wait TEXT] [--tradeoff TEXT] [--block NAME]... [--no-blocks]` changes an open ask or a standing choice. `--option`, `--step` and `--block` replace the whole list; `--no-options`, `--no-steps` and `--no-blocks` empty it. Pass an empty value, as in `--example=`, to clear a text field. The changed entry must pass the same rules as `add`. A change to any field but `--block` marks the card not yet shown, and the command says so: print it with `card` and show it again.
 - `publish (URL | --clear)` records where the owner can open the rendered ledger, so the summary line links it. That page holds the file `render` writes and nothing else: replace its whole content after each change, and never edit it by hand or add status to it.
-- `render [--out FILE]` writes `decisions.md` beside the ledger, or to `--out`, and prints its path. Under "Waiting on you" it gives each open ask's card, those that block something first; under "Decided without you", one line per standing choice; under "Rulings", one table row per answered, vetoed or withdrawn entry, newest first, with the ruling cut at 160 characters. A notes file is linked and never printed. `list --json` gives a ruling in full. The page's last line says it is rendered and that an edit made on it is lost. When an address is published, `render` also prints one `note:` line on standard error naming the page to replace.
+- `publish-notes (URL | --clear)` records where the owner can open the notes, so the page and each card link them. Until then both give a notes file's path as text, since a link to a file opens nothing on a published page. Pass the address of the one page `render --notes` writes, or an address holding `{id}` where a host serves each file, such as `https://example.test/repo/decisions/{id}.md`; the decision's id takes that place.
+- `link LABEL (URL | --remove)` adds a named link to the page's "See also" line, under the counts, for a page the owner needs beside this one, such as the archive of a decisions page kept by hand. A label names the page in at most 8 words; the same label again replaces its address, and `--remove` drops it. The page carries at most 5.
+- `render [--notes] [--out FILE]` writes `decisions.md` beside the ledger, or to `--out`, and prints its path. Under "Waiting on you" it gives each open ask's card, those that block something first; under "Decided without you", one line per standing choice; under "Rulings", one table row per answered, vetoed or withdrawn entry, newest first, with the decision whole and the ruling cut at 160 characters. A notes file is never printed: the page links it once `publish-notes` recorded an address, and otherwise gives its path. `list --json` gives a ruling in full. The page's last line says it is rendered and that an edit made on it is lost. When an address is published, `render` also prints one `note:` line on standard error naming the page to replace, and saying when decisions have notes the owner cannot open.
+  - `render --notes` writes `decisions-notes.md` instead: every notes file as one page, each under a heading with its decision's id and question, for a host that publishes pages and not files. Publish it and record its address with `publish-notes`; after a notes file changes, render and replace that page again.
 - `list [--status STATUS]... [--unshown] [--not-shown-in WHERE] [--json]` prints one line per entry, and nothing when the ledger is empty. `--status` takes `open`, `answered`, `withdrawn`, `standing` or `vetoed`. `--unshown` keeps the open asks and standing choices whose card is not yet shown. `--not-shown-in` keeps the open asks and standing choices whose last `shown --where` does not contain WHERE, such as this thread's id, so in a new thread it returns the cards shown only in an earlier one. A card last shown on the page that is still the ledger's `published` address is not returned, whatever thread asks: that page is the owner's document. Once `publish` records another address or `--clear` removes it, the card is returned again. `--json` prints whole entries, every field and ruling included, with each `shown.where`.
 - `check` confirms the ledger fits its schema and counts its entries. A second line names any open ask recorded before cards had fields.
 - `summary` prints the summary line.
@@ -76,9 +79,11 @@ A card is read in a minute, so `add` and `edit` refuse a field with more words t
 
 All the fields of an ask together hold at most 170 words, or 210 with an example. On a refusal, cut the named field to what the choice turns on and move the rest to the notes file.
 
-## A ledger from before cards had fields
+## A ledger from an earlier version
 
-An earlier version stored each card as free text (`schemaVersion` 1). Every command still reads such a file. The first command that saves rewrites it as version 2, moves each earlier card into that entry's notes file under "Card as first shown", and prints one `note:` line on standard error; `decisions.json.bak` holds the file as it was. Commit the rewritten ledger and the new notes files together.
+Today's file is `schemaVersion` 3. Version 2 lacked the page's links and the address of published notes: every command still reads it, and the first command that saves rewrites it as version 3, changes no entry, and prints one `note:` line on standard error.
+
+Version 1 stored each card as free text. Every command still reads such a file. The first command that saves rewrites it as version 3, moves each earlier card into that entry's notes file under "Card as first shown", and prints one `note:` line on standard error; `decisions.json.bak` holds the file as it was. Commit the rewritten ledger and the new notes files together.
 
 The earlier entries keep their question, options, status and rulings, and an ask the owner already saw is answered as it stands. An open ask among them has no `--why` or `--now`, so its card is incomplete: `check` names each one. Give it its fields with one `edit` that passes every field an ask needs, then print the new card and show it.
 
@@ -106,6 +111,7 @@ A refusal is one line on standard error starting `error: `, and nothing is saved
 - A repeated id, a `nextId` not above every id, or Git's conflict markers: a merge did this, and the message says how to repair the file itself, as [After a merge](#after-a-merge) does. It never names the `.bak`, which would lose both branches' entries.
 - `shown needs --where`: pass the place the owner saw the cards.
 - `--why is 52 words and a card gives it 40`, or another message naming a flag: cut that field, or pass the missing one, and run the command again. See [Word caps](#word-caps).
+- `the page carries at most 5 links`: drop one with `link LABEL --remove`. A label over 8 words names the page too fully; what it says goes in a notes file.
 - `add no longer takes a card`: pass the fields; the script builds the card.
 - `import needs --at`, or `import needs how the decision was closed`: `import` records only a closed decision. Pass when it closed and the owner's words or the reason it was dropped; record one that is still open with `add`.
 - `... is not inside a Git repository`: pass `--ledger` with a `decisions.json` path, such as one in your working directory.

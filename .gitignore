@@ -27,10 +27,11 @@ plugins/*/.claude-plugin/types/
 # decision-needed's ledger of owner decisions, .nthplusio-skills/decisions.json,
 # and the notes file of each decision, .nthplusio-skills/decisions/<id>.md, are
 # tracked and committed with the work they belong to. The ledger's backup,
-# scratch file and the page rendered from it are not.
+# scratch file and the two pages rendered from it and from the notes are not.
 .nthplusio-skills/decisions.json.bak
 .nthplusio-skills/decisions.json.tmp
 .nthplusio-skills/decisions.md
+.nthplusio-skills/decisions-notes.md
 
 # Local candidate packages and evaluation evidence are not skill sources.
 dist/

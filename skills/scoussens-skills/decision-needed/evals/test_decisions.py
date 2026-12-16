@@ -489,7 +489,7 @@ class Faults(CliTest):
         self.refused(self.run_cli("check"), "entries[0].status", "and 1 more")
 
     def test_an_unknown_schema_version_is_refused(self):
-        for version in (3, 0, "1", "2", 1.5, None, True):
+        for version in (4, 0, "1", "3", 1.5, None, True):
             with self.subTest(version=version):
                 self.fresh(f"version-{type(version).__name__}-{version}")
                 data = self.fixture_data()
@@ -545,7 +545,8 @@ class Files(CliTest):
     def test_the_first_save_creates_the_directory_and_leaves_no_scratch_file(self):
         self.add("A?")
         self.assertEqual(sorted(p.name for p in self.ledger.parent.iterdir()), ["decisions.json"])
-        self.assertEqual(self.data()["schemaVersion"], 2)
+        self.assertEqual(self.data()["schemaVersion"], 3)
+        self.assertEqual(list(self.data()), ["schemaVersion", "published", "notesPublished", "links", "nextId", "entries"])
         self.assertTrue(self.ledger.read_bytes().endswith(b"\n"))
 
     def test_each_save_keeps_the_file_before_it_as_a_backup(self):
@@ -707,14 +708,143 @@ class Render(CliTest):
         notes = Path(self.ok("notes", "D1").out.strip())
         notes.write_text(notes.read_text(encoding="utf-8") + "\nEVIDENCE-ONLY-HERE\n", encoding="utf-8")
         text = self.render()
-        self.assertIn("- **Detail:** [D1 notes](decisions/D1.md)", text)
-        self.assertNotIn("D2 notes", text)
+        # no address of published notes is recorded, so the page gives the path as text: a link would open nothing
+        self.assertIn(f"- **Detail:** `{notes}`", text)
+        self.assertNotIn("](", text)
+        self.assertNotIn("D2", text.split("### D2.")[0].split("Detail")[1])
         self.assertNotIn("EVIDENCE-ONLY-HERE", text)
         self.assertNotIn("EVIDENCE-ONLY-HERE", self.ok("card", "D1").out)
         self.ok("shown", "D1", "--where", "reply 1")
         self.ok("answer", "D1", "--ruling", "the first")
         row, = self.rows(self.render())
-        self.assertIn("A? ([D1 notes](decisions/D1.md))", row)
+        self.assertIn(f"A? (`{notes}`)", row)
+
+    def test_notes_are_linked_once_the_ledger_says_where_they_are_published(self):
+        self.add("A?")
+        self.add("B?")
+        self.add("Workers push branches.", kind="decided", why="Chosen by the lead.")
+        for ident in ("D1", "D3"):
+            self.ok("notes", ident)
+        self.assertEqual(self.ok("publish-notes", "https://example.test/notes").out,
+                         "notes published: https://example.test/notes\n")
+        before = self.entry("D1")["shown"]
+        text = self.render()
+        self.assertIn("- **Detail:** [D1 notes](https://example.test/notes)", text)  # one page holds every file
+        self.assertIn("Chosen by the lead. Detail: [D3 notes](https://example.test/notes)", text)
+        self.assertNotIn("D2 notes", text)  # D2 has no notes file
+        self.assertIn("- **Detail:** [D1 notes](https://example.test/notes)", self.ok("card", "D1").out)
+        self.ok("publish-notes", "https://example.test/tree/decisions/{id}.md")  # one file per decision
+        text = self.render()
+        self.assertIn("[D1 notes](https://example.test/tree/decisions/D1.md)", text)
+        self.assertIn("[D3 notes](https://example.test/tree/decisions/D3.md)", text)
+        self.assertEqual(self.entry("D1")["shown"], before)  # where notes are published is no change to a card
+        self.ok("publish-notes", "--clear")
+        self.assertNotIn("](", self.render())
+        self.refused(self.run_cli("publish-notes"), "{id}", "render --notes")
+        self.refused(self.run_cli("publish-notes", "two words"), "no spaces")
+        self.refused(self.run_cli("publish-notes", "https://x.test", "--clear"), "not both")
+
+    def test_the_notes_page_holds_every_notes_file_under_its_decision(self):
+        self.add("Which base branch?")
+        self.add("B?")
+        self.add("Workers push branches.", kind="decided", why="Chosen by the lead.")
+        first = Path(self.ok("notes", "D1").out.strip())
+        first.write_text(first.read_text(encoding="utf-8").replace(
+            "## Evidence\n", "## Evidence\n\nThe dry run took 5 h 48 m.\n\n```sh\n# not a heading\n```\n"),
+            encoding="utf-8")
+        Path(self.ok("notes", "D3").out.strip()).write_text("Only this line.\n", encoding="utf-8")
+        done = self.run_cli("render", "--notes")
+        page = self.ledger.with_name("decisions-notes.md")
+        self.assertEqual((done.code, done.out), (0, f"{page}\n"))
+        self.assertIn("note: publish this file", done.err)
+        self.assertIn("publish-notes", done.err)
+        self.assertEqual(done.err.count("\n"), 1)
+        text = page.read_text(encoding="utf-8")
+        self.assertFalse(self.ledger.with_name("decisions.md").exists())
+        order = [text.index(part) for part in (
+            "# Decision notes\n", "## D1. Which base branch?\n", "### Evidence\n", "The dry run took 5 h 48 m.",
+            "# not a heading\n", "### Ruled out\n", "## D3. Workers push branches.\n\nOnly this line.\n")]
+        self.assertEqual(order, sorted(order))
+        self.assertNotIn("D2", text)  # it has no notes file
+        self.assertNotIn("# D1 notes", text)  # the file's own title gives way to the heading
+        self.assertNotIn("does not show this file", text)
+        self.assertNotIn("\n\n\n", text)
+        self.assertTrue(text.endswith("An edit made on this page is lost._\n"))
+        self.ok("publish-notes", "https://example.test/notes")
+        again = self.run_cli("render", "--notes", "--out", str(self.root / "n.md"))
+        self.assertEqual(again.out, f"{self.root / 'n.md'}\n")
+        self.assertIn("note: replace the whole content of https://example.test/notes with this file", again.err)
+        self.ok("publish-notes", "https://example.test/decisions/{id}.md")
+        self.assertEqual(self.run_cli("render", "--notes").err, "")  # the files are published one each
+        self.fresh("none")
+        self.add("A?")
+        self.run_cli("render", "--notes")
+        self.assertIn("No decision has notes.", self.ledger.with_name("decisions-notes.md").read_text(encoding="utf-8"))
+
+    def test_render_says_when_the_published_page_names_notes_the_owner_cannot_open(self):
+        self.add("A?")
+        self.ok("publish", "https://example.test/decisions")
+        self.assertNotIn("notes", self.run_cli("render").err)  # no decision has a notes file
+        self.ok("notes", "D1")
+        err = self.run_cli("render").err
+        self.assertEqual(err.count("\n"), 1)
+        for part in ("note: replace the whole content of https://example.test/decisions",
+                     "1 decision(s) have notes the page names by path only", "render --notes", "publish-notes"):
+            self.assertIn(part, err)
+        self.ok("publish-notes", "https://example.test/notes")
+        self.assertNotIn("by path only", self.run_cli("render").err)
+
+    def test_a_named_link_is_at_the_top_of_the_page(self):
+        self.assertEqual(self.ok("link", "Decisions 1 to 59, archive", "https://example.test/archive").out,
+                         "links: Decisions 1 to 59, archive\n")
+        self.assertIn("No decisions recorded.\n\nSee also: [Decisions 1 to 59, archive](https://example.test/archive).",
+                      self.render())  # an empty ledger's page carries it too
+        self.add("A?")
+        self.ok("shown", "D1", "--where", "reply 1")
+        self.ok("publish", "https://example.test/decisions")
+        self.ok("link", "The run (report)", "https://example.test/a_(b)")
+        self.run_cli("render")  # it notes on stderr that the published page is now stale
+        lines = self.ledger.with_name("decisions.md").read_text(encoding="utf-8").splitlines()
+        self.assertEqual(lines[4:7], ["Published at https://example.test/decisions.", "", "See also: [Decisions 1 to 59, "
+                                      "archive](https://example.test/archive), [The run (report)]"
+                                      "(https://example.test/a_%28b%29)."])
+        self.assertIsNotNone(self.entry("D1")["shown"])  # a link is no change to a card
+        self.ok("link", "decisions 1 to 59, ARCHIVE", "https://example.test/moved")  # the same label replaces
+        self.assertEqual(self.data()["links"], [{"label": "decisions 1 to 59, ARCHIVE", "url": "https://example.test/moved"},
+                                                {"label": "The run (report)", "url": "https://example.test/a_(b)"}])
+        self.assertEqual(self.ok("link", "the run (report)", "--remove").out, "links: decisions 1 to 59, ARCHIVE\n")
+        self.ok("link", "Decisions 1 to 59, archive", "--remove")
+        self.run_cli("render")
+        self.assertNotIn("See also", self.ledger.with_name("decisions.md").read_text(encoding="utf-8"))
+
+    def test_link_refuses_what_would_put_more_than_a_name_on_the_page(self):
+        self.ok("link", "Archive", "https://example.test/archive")
+        before = self.ledger.read_bytes()
+        for args, needles in ((["link", "Archive"], ["--remove", "not both"]),
+                              (["link", "Archive", "https://x.test", "--remove"], ["not both"]),
+                              (["link", "Elsewhere", "--remove"], ["no link labelled Elsewhere", "Archive"]),
+                              (["link", sentence(9), "https://x.test"], ["8 words", "notes file"]),
+                              (["link", " ", "https://x.test"], ["8 words"]),
+                              (["link", "Report", "two words"], ["no spaces"])):
+            with self.subTest(args=args):
+                self.refused(self.run_cli(*args), *needles)
+        for n in range(4):
+            self.ok("link", f"Page {n}", f"https://example.test/{n}")
+        self.refused(self.run_cli("link", "One more", "https://example.test/6"), "at most 5", "--remove")
+        self.ok("link", "Page 0", "https://example.test/again")  # replacing one is not one more
+        self.assertNotEqual(self.ledger.read_bytes(), before)
+
+    def test_the_rulings_table_gives_the_decision_whole(self):
+        long = "Is " + sentence(29, end="?")  # 30 words, the most add accepts, and more than 140 characters
+        self.assertGreater(len(long), 140)
+        self.add(long)
+        self.ok("shown", "D1", "--where", "reply 1")
+        self.ok("answer", "D1", "--ruling", "Yes.")
+        self.ok("import", "--question", sentence(30), "--ruling", "Yes.", "--at", "2026-12-14T09:30:00-06:00")
+        first, second = self.rows(self.render())
+        self.assertIn(f"| {long} |", first)
+        self.assertIn(f"| {sentence(30)} |", second)
+        self.assertNotIn("\u2026", first + second)
 
     def test_leaves_out_a_section_with_nothing_in_it_and_says_so_for_an_empty_ledger(self):
         self.add("A", kind="decided")
@@ -993,6 +1123,36 @@ class Import(CliTest):
         self.assertEqual(self.ledger.read_bytes(), before)
 
 
+class Version2(CliTest):
+    """A ledger from before the page's links and the address of published notes (schemaVersion 2)."""
+
+    def use_version_2(self):
+        data = json.loads(FIXTURE.read_text(encoding="utf-8"))
+        data["schemaVersion"] = 2
+        del data["links"], data["notesPublished"]
+        self.write_ledger(data)
+        return data
+
+    def test_it_is_read_as_it_is_and_the_first_save_rewrites_it(self):
+        old = self.use_version_2()
+        before = self.ledger.read_bytes()
+        self.ok("summary")
+        self.ok("check")
+        self.assertIn("## Waiting on you", Path(self.ok("render").out.strip()).read_text(encoding="utf-8"))
+        self.assertEqual(self.ledger.read_bytes(), before)  # reading changes nothing
+        done = self.run_cli("link", "Archive", "https://example.test/archive")
+        self.assertEqual((done.code, done.out), (0, "links: Archive\n"))
+        self.assertEqual(done.err.count("\n"), 1)
+        self.assertTrue(done.err.startswith("note: "), done.err)
+        self.assertIn("decisions.json.bak holds the file as it was", done.err)
+        self.assertNotIn("card", done.err)  # only a version 1 file holds cards to move
+        data = self.data()
+        self.assertEqual((data["schemaVersion"], data["notesPublished"], data["entries"]), (3, None, old["entries"]))
+        self.assertEqual(self.ledger.with_name("decisions.json.bak").read_bytes(), before)
+        self.assertFalse(self.ledger.with_name("decisions").exists())
+        self.ok("publish-notes", "https://example.test/notes")  # the file is in today's shape: nothing more is said
+
+
 class Notes(CliTest):
     def test_notes_makes_the_file_once_beside_the_ledger_and_never_replaces_it(self):
         self.add("Which base branch?")
@@ -1054,7 +1214,7 @@ class EarlierShape(CliTest):
         self.assertTrue(result.err.startswith("note: "), result.err)
         self.assertIn("6 earlier card(s)", result.err)
         data = self.data()
-        self.assertEqual(data["schemaVersion"], 2)
+        self.assertEqual((data["schemaVersion"], data["links"], data["notesPublished"]), (3, [], None))
         self.assertTrue(all("card" not in entry and entry["legacy"] for entry in data["entries"]))
         for entry in old["entries"]:
             notes = (self.ledger.parent / "decisions" / f"{entry['id']}.md").read_text(encoding="utf-8")
@@ -1325,7 +1485,7 @@ class ShowAndAnswer(CliTest):
         self.assertIn("no arguments", help_text)
         result = self.ok(ledger=False)
         for command in ("add", "import", "card", "notes", "shown", "answer", "veto", "withdraw", "edit", "publish",
-                        "render", "list", "check", "summary"):
+                        "publish-notes", "link", "render", "list", "check", "summary"):
             self.assertIn(f"decisions.py {command} ", result.out)
         self.assertIn("--not-shown-in", result.out)
 
@@ -1409,7 +1569,7 @@ class Text(unittest.TestCase):
         root = SKILL.parents[2]
         paths = [".nthplusio-skills/decisions.json", ".nthplusio-skills/decisions/D1.md",
                  ".nthplusio-skills/decisions.json.bak", ".nthplusio-skills/decisions.json.tmp",
-                 ".nthplusio-skills/decisions.md"]
+                 ".nthplusio-skills/decisions.md", ".nthplusio-skills/decisions-notes.md"]
         git = shutil.which("git")
         if git is None:
             self.skipTest("git is not installed")

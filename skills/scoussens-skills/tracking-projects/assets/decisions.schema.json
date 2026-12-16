@@ -1,11 +1,13 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "decision-needed decisions.json",
-  "description": "The ledger of one repository's owner decisions. Only scripts/decisions.py writes it, and it checks the file against this schema every time it reads or saves one. An entry holds only what the owner reads in order to decide; evidence and what the agent needs to act on the ruling live in the entry's notes file, decisions/<id>.md beside the ledger. Rules a schema cannot state live in that script: each id is unique, nextId is above every id, an open ask offers options or steps, and each field stays under its word cap.",
+  "description": "The ledger of one repository's owner decisions. Only scripts/decisions.py writes it, and it checks the file against this schema every time it reads or saves one. An entry holds only what the owner reads in order to decide; evidence and what the agent needs to act on the ruling live in the entry's notes file, decisions/<id>.md beside the ledger. The page rendered from it carries the named links under links, and names each notes file by a link when notesPublished says where notes can be opened. Rules a schema cannot state live in that script: each id is unique, nextId is above every id, an open ask offers options or steps, and each field stays under its word cap.",
   "type": "object",
   "required": [
     "schemaVersion",
     "published",
+    "notesPublished",
+    "links",
     "nextId",
     "entries"
   ],
@@ -15,8 +17,8 @@
       "type": "string"
     },
     "schemaVersion": {
-      "const": 2,
-      "description": "the shape of this file; decisions.py also reads version 1, which held a free-form card, and rewrites it as version 2 on the first save"
+      "const": 3,
+      "description": "the shape of this file; decisions.py also reads version 2, which lacked links and notesPublished, and version 1, which held a free-form card, and rewrites either as version 3 on the first save"
     },
     "published": {
       "type": [
@@ -26,6 +28,39 @@
       "pattern": "\\S",
       "errorMessage": "must be null, or a URL or path",
       "description": "where the rendered ledger is published (a URL or path), or null when it is not"
+    },
+    "notesPublished": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "pattern": "^\\S+$",
+      "errorMessage": "must be null, or one address with no spaces",
+      "description": "where the owner can open the notes files, or null when they are not published: an address holding {id} is one file per decision, and any other is the one page render --notes writes"
+    },
+    "links": {
+      "type": "array",
+      "maxItems": 5,
+      "errorMessage": "must be a list of at most 5 links",
+      "description": "named links the rendered page carries under its counts, such as an archive of older decisions",
+      "items": {
+        "type": "object",
+        "required": [
+          "label",
+          "url"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "label": {
+            "$ref": "#/$defs/text"
+          },
+          "url": {
+            "type": "string",
+            "pattern": "^\\S+$",
+            "errorMessage": "must be one address with no spaces"
+          }
+        }
+      }
     },
     "nextId": {
       "type": "integer",
