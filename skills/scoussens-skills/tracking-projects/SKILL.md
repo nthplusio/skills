@@ -47,7 +47,7 @@ its own work. This skill owns the record's format and how it is edited.
 A caller that needs the record as data runs
 `python3 -B <this skill>/scripts/record.py parse <record.md>`. This prints
 JSON with the lanes, Done rows and items, and under `decisions` the ledger's
-entries, counts, summary line, open asks with their `blocks`, and the path of each notes file that exists. Use it to decide what to work on next, or to feed another
+entries, counts, summary line, open asks with their `blocks`, the path of each notes file that exists, and the ledger's `notesPublished` address and `links`. Use it to decide what to work on next, or to feed another
 renderer such as the `dashboard` skill.
 
 ## Step 1: Find or start the record
@@ -134,7 +134,7 @@ The page is self-contained HTML in light and dark. The Overview tab keeps the cu
 
 The ledger supplies everything about decisions, from the summary line to each ruling in the owner's words. Delivered and its CI totals include only history rows with Kind `Delivery`; History adds each ruling from the ledger to the record's Done rows.
 
-An open decision shows its card, drawn from the ledger's fields: the recommendation, why it is asked, where things stand, the options or the owner's steps, the tradeoff and what is held up. A choice open to veto is one line. A ruling or a stopped ask is one row, with the owner's words or the reason cut to one line. The page names a decision's notes file and never prints it. The other tabs retain lane owners and branches, lane work, and all delivery checks and CI links. The record is the source of truth for lanes, work and history, and the ledger for decisions.
+An open decision shows its card, drawn from the ledger's fields: the recommendation, why it is asked, where things stand, the options or the owner's steps, the tradeoff and what is held up. A choice open to veto is one line. A ruling or a stopped ask is one row, with the owner's words or the reason cut to one line. The page never prints a decision's notes: it links them when the ledger records the web address they are published at, and otherwise names the file. A ruling's row gives the decision whole. The other tabs retain lane owners and branches, lane work, and all delivery checks and CI links. The record is the source of truth for lanes, work and history, and the ledger for decisions.
 
 Publish it where the owner reads the record, and update the same page on later renders; never create a second one. Embed the HTML when the host supports it. Otherwise link the HTML or keep the Markdown record alone. Host-specific publishing belongs in the integration reference, not in the record format.
 

@@ -80,7 +80,8 @@ def decisions_module():
 
 def read_ledger(path: str | None = None) -> dict:
     """The decisions a record shows, read through decisions.py: the ledger's path, its entries, counts, summary
-    line and open asks, and under `notes` the path of each entry's notes file that exists, never its content.
+    line and open asks, under `notes` the path of each entry's notes file that exists, never its content, and
+    the ledger's own `notesPublished` address and named `links`.
     Raises decisions.Refusal when there is no ledger to read or it is not one."""
     decisions = decisions_module()
     where = Path(path) if path else decisions.default_path()
@@ -101,11 +102,13 @@ def read_ledger(path: str | None = None) -> dict:
             notes[e["id"]] = decisions.shown_from_root(file, where)
     return {"path": str(where), "published": ledger["published"], "entries": ledger["entries"],
             "counts": decisions.counts(ledger), "summary": decisions.summary_line(ledger, where),
-            "open": decisions.open_asks(ledger), "notes": notes}
+            "open": decisions.open_asks(ledger), "notes": notes, "notesPublished": ledger["notesPublished"],
+            "links": ledger["links"]}
 
 
 def empty_ledger() -> dict:
     return {"path": "", "published": None, "entries": [], "summary": "Decisions: none open.", "open": [], "notes": {},
+            "notesPublished": None, "links": [],
             "counts": {"total": 0, "open": 0, "answered": 0, "withdrawn": 0, "decided": 0, "vetoed": 0,
                        "blocking": 0, "unshown": 0}}
 
@@ -524,6 +527,11 @@ def lane_tone(state: str) -> str:
     return "idle"
 
 
+def web_address(text: str) -> bool:
+    """Whether text is an address a browser opens from any page, the only kind the overview links."""
+    return bool(re.fullmatch(r"https?://\S+", text))
+
+
 def inline(text: str) -> str:
     """Markdown inline text as safe HTML: code, bold and http(s) links only."""
     text = re.sub(r"\{\{date(?:#[^:]*)?:([^}]*)\}\}", r"\1", text).replace("\\", "")
@@ -659,8 +667,18 @@ def overview(record: dict, ledger: dict | None = None) -> str:
         return "Card as first shown" if e["legacy"] else "Detail"
 
     def notes_file(e):
-        """Where an entry's notes file is, when it has one. The page names the file and never prints it."""
-        return f'<code>{html.escape(notes[e["id"]])}</code>' if e["id"] in notes else ""
+        """Where an entry's notes are, when it has a notes file: a link when the ledger records the web address
+        they are published at, otherwise the file's path as text. The page never prints the notes."""
+        if e["id"] not in notes:
+            return ""
+        address = (ledger.get("notesPublished") or "").replace("{id}", e["id"])
+        if web_address(address):
+            return f'<a href="{html.escape(address, quote=True)}">{e["id"]} notes</a>'
+        return f'<code>{html.escape(notes[e["id"]])}</code>'
+
+    see_also = ", ".join(f'<a href="{html.escape(link["url"], quote=True)}">{html.escape(one_line(link["label"]))}</a>'
+                         for link in ledger.get("links", []) if web_address(link["url"]))
+    see_also = f" See also: {see_also}." if see_also else ""
 
     def question_summary(e, linked_title=False):
         hold = ", ".join(one_line(b) for b in e["blocks"]) or "nothing yet"
@@ -732,7 +750,7 @@ def overview(record: dict, ledger: dict | None = None) -> str:
                 said = f'Withdrawn: {inline(one_line(e["withdrawn"]["reason"], RULING_WIDTH))}'
             more = f' <span class="note">{notes_label(e)}: {notes_file(e)}</span>' if notes_file(e) else ""
             rows.append(f'<tr id="decision-{e["id"]}"><td class="d">{(e["ruling"] or e["withdrawn"])["at"][:10]}</td>'
-                        f'<td>{e["id"]}</td><td>{inline(one_line(e["question"], 140))}{more}</td><td>{said}</td></tr>')
+                        f'<td>{e["id"]}</td><td>{inline(one_line(e["question"]))}{more}</td><td>{said}</td></tr>')
         if not rows:
             return '<p class="empty">No decisions recorded.</p>'
         return (f'<div class="table-scroll" role="region" aria-label="{label}" tabindex="0"><table>'
@@ -848,7 +866,7 @@ dd ul.options{{list-style:none;padding-inline-start:0;margin:0}}dd ol{{margin:0;
 .table-scroll{{overflow:auto}}th{{text-align:start;padding:8px 6px;white-space:nowrap}}td:nth-child(2){{white-space:nowrap}}td:last-child{{min-inline-size:9ch}}body{{overflow-wrap:anywhere}}
 </style></head><body><main>
 <h1>{html.escape(record['title'])}</h1>
-<p class="meta">Last updated {html.escape(record['last_updated'] or 'unknown')}. Drawn from the record and its decisions ledger, {html.escape(ledger['published'] or ledger['path'] or 'none')}; each is the source of truth for its part.</p>
+<p class="meta">Last updated {html.escape(record['last_updated'] or 'unknown')}. Drawn from the record and its decisions ledger, {html.escape(ledger['published'] or ledger['path'] or 'none')}; each is the source of truth for its part.{see_also}</p>
 <nav class="tabs" aria-label="Project sections">{tabs}</nav>
 {panels}
 </main>

@@ -53,6 +53,8 @@ cards its rules name.
 | An ask's card must change, or `record.py check` names the ask as recorded before cards had fields | `edit D4` with the flag of each field to set; it clears `shown`, so show the owner what `card D4` prints and run `shown` |
 | An ask stops mattering | `withdraw D4 --reason "<why, and what replaced it>"`; the overview lists it under Stopped. `add` and `withdraw` take `--at` when it happened earlier |
 | The overview is published | `publish <its URL>`, so the summary line names it. That page holds only what `record.py overview` writes: publish it again whole after each change and never edit it by hand |
+| The owner should open a decision's notes from the overview | `render --notes`, publish the file it prints, then `publish-notes <its URL>`; the overview then links each decision's notes instead of naming the file |
+| The owner needs another page beside the overview, such as an archive of older decisions | `link "<its name>" <its URL>`; the overview lists it under its title |
 | A decision was closed before the ledger held it | `import --question "<what was decided>" --ruling "<the owner's own words>" --at <time with offset> [--id D19]`, or `--withdrawn "<why>"` for one that was stopped |
 
 A ruling is answered once. When the owner changes their mind, `add` a new ask or

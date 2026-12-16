@@ -603,6 +603,45 @@ class OpenAskFields(Scratch):
             with self.subTest(text=text):
                 self.assertNotIn(text, page)
 
+    def test_notes_are_linked_once_the_ledger_says_where_they_are_published(self):
+        self.in_a_repository()
+        self.decide("add", *ID_LINK, "--block", "lane 2 write-back")
+        self.decide("add", "--kind", "decided", "--question", "Workers push branches.", "--why", "Chosen by the editor.")
+        for ident in ("D1", "D2"):
+            self.decide("notes", ident)
+        self.decide("publish-notes", "docs/notes.md")  # a path opens nothing from a page hosted elsewhere
+        page = self.page()
+        self.assertIn("Detail .nthplusio-skills/decisions/D1.md", seen(card_on_page(page, "D1")))
+        self.assertNotIn("docs/notes.md", page)
+        self.decide("publish-notes", "https://example.test/notes?a=1&b=2")
+        page = self.page()
+        self.assertIn('<dd><a href="https://example.test/notes?a=1&amp;b=2">D1 notes</a></dd>', card_on_page(page, "D1"))
+        self.assertIn('Detail: <a href="https://example.test/notes?a=1&amp;b=2">D2 notes</a>', page)
+        self.assertNotIn("decisions/D1.md", page)
+        self.decide("publish-notes", "https://example.test/decisions/{id}.md")  # one file per decision
+        page = self.page()
+        self.assertIn('<a href="https://example.test/decisions/D1.md">D1 notes</a>', page)
+        self.assertIn('<a href="https://example.test/decisions/D2.md">D2 notes</a>', page)
+
+    def test_the_ledgers_named_links_are_under_the_title(self):
+        self.in_a_repository()
+        self.decide("add", *ID_LINK)
+        self.assertNotIn("See also", self.page())
+        self.decide("link", "Decisions 1 to 59, archive", "https://example.test/archive")
+        self.decide("link", "A <local> file", "docs/old.md")  # only a web address is linked
+        meta = re.search(r'<p class="meta">Last updated.*?</p>', self.page(), re.S).group()
+        self.assertTrue(meta.endswith(
+            ' See also: <a href="https://example.test/archive">Decisions 1 to 59, archive</a>.</p>'), meta)
+
+    def test_a_ruling_row_gives_the_decision_whole(self):
+        long = "Is " + " ".join(f"word{n}" for n in range(28)) + " kept?"  # 30 words, the most add accepts
+        self.assertGreater(len(long), 140)
+        self.decide("add", *ID_LINK[2:], "--question", long)
+        self.decide("shown", "D1", "--where", "reply 1")
+        self.decide("answer", "D1", "--ruling", "Yes.")
+        row, = re.findall(r"<tr id=.*?</tr>", panel(self.page(), "ruled"), re.S)
+        self.assertIn(f"D1 {long} Answered", seen(row))
+
     def test_an_action_only_the_owner_can_take_is_drawn_as_numbered_steps(self):
         self.decide("add", "--question", "Will you rotate the deploy key?",
                     "--recommendation", "Rotate it today; it takes five minutes.",
@@ -787,6 +826,7 @@ class OwnerLosesNothing(Scratch):
         notes = self.decide("notes", "D2")
         data = json.loads(run(SCRIPT, "parse", EXAMPLE_PATH, "--ledger", self.ledger, cwd=self.tmp).stdout)
         self.assertEqual(data["decisions"]["notes"], {"D2": notes})
+        self.assertEqual((data["decisions"]["notesPublished"], data["decisions"]["links"]), (None, []))
 
 
 class SkillText(unittest.TestCase):
