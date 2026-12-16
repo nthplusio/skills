@@ -10,6 +10,8 @@ Usage:
   run.py release <workspace> --writer ID --task NAME
   run.py dispatch <workspace> --writer ID --task NAME --handle-id ID [--handle-kind KIND] [--model M] [--branch B]
                   [--start-commit SHA] [--where TEXT] [--route shared|push|transfer] [--collect report|wait|check]
+                  [--brief FILE]
+  run.py inspect <workspace> --writer ID --task NAME... --state working|idle|blocked|unreachable [--note TEXT]
   run.py complete <workspace> --writer ID --task NAME --result finished|error|cancelled [--handoff FILE]
   run.py receipt <workspace> --task NAME [--ref REF | --in-place]
   run.py integrate <workspace> --writer ID --task NAME (--commit SHA [--ref REF] | --in-place)
@@ -20,10 +22,11 @@ Usage:
   run.py report <workspace>
   run.py leads --root DIR [--handle ID] [--paths]
 
-The workspace holds plan.json, which the lead writes, and state.json and
-handoffs/, which only this script writes. It never launches, messages or stops
+The workspace holds plan.json, which the lead writes, and state.json,
+handoffs/ and briefs/, which only this script writes. It never launches, messages or stops
 an agent: the lead does that with the harness's own tools and records the
-result here. Every writing command but init takes --seen TOKEN, the token the
+result here. So a task it shows as running is one the lead dispatched; only
+inspect, which records what the lead saw of the agent, says it is at work. Every writing command but init takes --seen TOKEN, the token the
 latest next printed; a write, or an edit to plan.json, makes the token stale.
 Every command but leads prints JSON that ends with `rules`, the
 standing rules a lead must keep after losing the skill's text. leads prints
@@ -66,11 +69,16 @@ from pathlib import Path
 SKILL = Path(__file__).resolve().parent.parent
 DECLARATION = SKILL / "config" / "orchestrate.section.json"
 ASSETS = SKILL / "assets"
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 5
 EFFORTS = ["low", "medium", "high", "xhigh", "max"]
 PASSED = ("live-ui-verified", "unit-test-verified", "type-check-only")
 VERDICTS = PASSED + ("verifier-blocked", "verifier-failed", "not-verified")
 STATUSES = ("success", "partial", "blocked")
+INSPECTED = ("working", "idle", "blocked", "unreachable")  # what the lead saw of a running task's agent
+STALLED = INSPECTED[1:]  # the agent is not at work, so the task is not running whatever its status says
+CHECK_MINUTES = 30  # limits.check_minutes for a run whose saved settings predate it
+# The handoff headings the recorder reads, which every first brief must therefore hold: a worker's, then a verifier's.
+READ_HEADINGS = {False: ("Status", "Branch", "Verification"), True: ("Verification", "Target")}
 RESEND = "Ask the agent to resend its handoff in the handoff format; do not edit it yourself."
 TERMS = ("owner", "helper")  # the pack's own names for an agent a lead can start
 # Accepted when harness-discovery saved no agents for the run's harness. Nothing is known about them.
@@ -250,7 +258,7 @@ def upgrade(state):
     version = meta["schemaVersion"]
     if same(version, SCHEMA_VERSION):
         return None
-    if not any(same(version, old) for old in (1, 2, 3)):
+    if not any(same(version, old) for old in (1, 2, 3, 4)):
         raise Refusal(f"state.json run.schemaVersion is {json.dumps(version)}, and this script reads 1 to "
                       f"{SCHEMA_VERSION}; use the version of the skill that wrote this run")
     rows = state.get("tasks")
@@ -285,7 +293,8 @@ def upgrade(state):
             kind.setdefault(key, None)
     by_native = {kind.get("native"): kind for kind in kinds}
     for row in rows:
-        for key in ("reserved", "paths", "whereabouts"):
+        # Version 4 to 5: what the lead saw of a running agent, and the commit a handoff named.
+        for key in ("reserved", "paths", "whereabouts", "inspected", "headCommit"):
             row.setdefault(key, None)
         history = row.get("history")
         for entry in history if isinstance(history, list) else []:
@@ -297,7 +306,9 @@ def upgrade(state):
                              or by_native.get(entry.get("handleKind"), {}).get("model") is False)
             # Version 3 to 4: whether the lead closed the attempt's agent.
             entry.setdefault("closed", None)
+            entry.setdefault("briefPath", None)  # version 4 to 5: the brief each attempt was sent
     meta.setdefault("closing", {"how": None, "retain": None})
+    meta.setdefault("inspecting", None)
     return version
 
 
@@ -548,8 +559,8 @@ def harness_entry(saved, harness):
     return key, entry if isinstance(entry, dict) else None
 
 
-def read_closing(root, harness):
-    """How this harness closes an agent and what to fetch first, as harness-discovery saved them, or nulls."""
+def saved_facts(root, harness):
+    """fact(group, name): the text harness-discovery saved for this harness under that name, or None."""
     try:
         saved = json.loads((Path(root) / ".nthplusio-skills" / "discovery.json").read_text(encoding="utf-8"))
     except (OSError, ValueError):
@@ -559,7 +570,18 @@ def read_closing(root, harness):
     def fact(group, name):
         value = entry.get(group, {}).get(name) if isinstance(entry.get(group), dict) else None
         return value if isinstance(value, str) and value.strip() else None
+    return fact
+
+
+def read_closing(root, harness):
+    """How this harness closes an agent and what to fetch first, as harness-discovery saved them, or nulls."""
+    fact = saved_facts(root, harness)
     return {"how": fact("owners", "close"), "retain": fact("evidence", "retain_before_close")}
+
+
+def read_inspecting(root, harness):
+    """How this harness reads the state of an agent the lead started, as harness-discovery saved it, or None."""
+    return saved_facts(root, harness)("owners", "inspect")
 
 
 def read_agents(root, harness):
@@ -779,7 +801,7 @@ def new_row(task, plan):
             "handleTerm": None, "status": "pending", "resultStatus": None, "handoffPath": None, "startedAt": None,
             "finishedAt": None, "lastUpdate": None, "note": None, "attempts": 0, "prNumber": None,
             "verification": None, "verifiedAttempt": None, "integration": None, "reserved": None, "paths": None,
-            "whereabouts": None, "history": []}
+            "whereabouts": None, "inspected": None, "headCommit": None, "history": []}
 
 
 class Run:
@@ -1168,6 +1190,20 @@ class Run:
                            "tools, then record it with dispatch, or release it when nothing was launched.")
         attempts = [entry for r in self.rows.values() for entry in r["history"]]
         task_hours = limits.get("task_hours") or 0
+        check_minutes = limits.get("check_minutes", CHECK_MINUTES) or 0
+
+        def unseen(r):  # minutes since something showed the agent at work: its dispatch, or the lead's last look
+            last = r["inspected"]["at"] if r["inspected"] else r["startedAt"]
+            return int(hours_since(last) * 60)
+
+        def look(r):
+            return {"task": r["name"], "agentId": r["agentId"], "handleKind": r["handleKind"],
+                    "brief": r["history"][-1]["briefPath"] if r["history"] else None}
+        stalled = [{**look(r), **r["inspected"]} for r in running
+                   if r["inspected"] and r["inspected"]["state"] in STALLED]
+        to_inspect = [{**look(r), "minutes": unseen(r), "lastInspected": (r["inspected"] or {}).get("at")}
+                      for r in running if check_minutes and r["handleTerm"] == "owner"
+                      and not (r["inspected"] and r["inspected"]["state"] in STALLED) and unseen(r) >= check_minutes]
         out = {
             "runId": self.meta["runId"], "writer": self.meta["writer"], "harness": self.meta["harness"],
             "root": self.meta["root"], "depth": self.meta["depth"],
@@ -1175,7 +1211,9 @@ class Run:
             "elapsedHours": elapsed, "hoursBudget": limits["hours"] or None, "taskHours": task_hours or None,
             "running": [{"task": r["name"], "agentId": r["agentId"], "handleKind": r["handleKind"],
                          "completion": (self.kind_of(r["handleKind"]) or {}).get("completion"),
-                         "since": r["startedAt"]} for r in running],
+                         "since": r["startedAt"], "inspected": r["inspected"]} for r in running],
+            "inspecting": {"how": self.meta["inspecting"], "everyMinutes": check_minutes or None},
+            "toInspect": to_inspect, "stalled": stalled,
             "overdue": [{"task": r["name"], "since": r["startedAt"], "hours": round(hours_since(r["startedAt"]), 2)}
                         for r in running if task_hours and hours_since(r["startedAt"]) > task_hours],
             "reserved": [{"task": r["name"], "title": r["reserved"]["title"], "since": r["reserved"]["at"]}
@@ -1263,21 +1301,56 @@ class Run:
             seat = f" --model {shell_word(model)}" if model else ""  # a retry keeps the seat retry suggested
             steps.append(f"Find the agent titled `{item['title']}` with the harness's tools. Record it with "
                          f"`{cli('dispatch', '--task', item['task'], '--handle-id <its handle> --handle-kind <kind>')}"
-                         f"{seat}`"
+                         f"{seat} --brief <the file holding the brief you sent it>`"
                          f", or `{cli('release', '--task', item['task'])}` when nothing was launched.")
         for item in out["overdue"]:
             steps.append(f"Check {item['task']}: it has run {item['hours']} hours, past limits.task_hours. Inspect "
                          "its agent with the tool that launched it before deciding anything.")
+        for item in out["stalled"]:
+            who = f"its {item['handleKind']} {item['agentId']}"
+            note = f" ({item['note']})" if item["note"] else ""
+            again = cli("inspect", "--task", item["task"], "--state working")
+            brief = f", whose brief is {item['brief']}," if item["brief"] else ""
+            if item["state"] == "idle":
+                steps.append(f"{item['task']} is stalled, not running: {who} was idle with no handoff when you "
+                             f"inspected it at {item['at']}{note}. Say so to the owner if you report now. Send it the "
+                             f"task again{brief} with what is left and ask for its handoff; once you see it at work, "
+                             f"`{again}`. When it will not go on, record it with complete --result error instead.")
+            elif item["state"] == "blocked":
+                steps.append(f"{item['task']} is stalled, not running: {who} was blocked when you inspected it at "
+                             f"{item['at']}{note}. Say so to the owner if you report now. Clear what blocks it; once "
+                             f"you see it at work, `{again}`. When it cannot go on, record it with complete --result "
+                             "error instead.")
+            else:
+                steps.append(f"{item['task']} is stalled, not running: {who} could not be reached when you inspected "
+                             f"it at {item['at']}{note}. Find out what it changed before you replace it, then record "
+                             f"it with complete --result error; if you reach it after all and see it at work, "
+                             f"`{again}`.")
+        for item in out["toInspect"]:
+            how = " (inspecting.how names it)" if out["inspecting"]["how"] else ""
+            steps.append(f"Inspect {item['task']}: nothing has shown its {item['handleKind']} {item['agentId']} at "
+                         f"work for {item['minutes']} minutes. Read its state with the harness's own tool{how}, then "
+                         f"record what you saw with `{cli('inspect', '--task', item['task'], '--state <working|idle|blocked|unreachable>')}`. "
+                         "Until then, do not tell the owner it is running.")
         seats = {item["task"]: item["suggestedModel"] for item in out["retry"]}
         for name in out["launchable"]:
             seat = f" --model {shell_word(seats[name])}" if seats.get(name) else ""
             # One write per step: the reserve changes the token, so the dispatch comes from the next that follows.
-            steps.append(f"Launch {name}: `{cli('reserve', '--task', name)}`, start the agent under the title it "
-                         f"prints, then run `{cli('next', writes=False)}` and record the launch with the dispatch "
+            steps.append(f"Launch {name}: save its brief to a file, `{cli('reserve', '--task', name)}`, start the "
+                         f"agent with that brief under the title it prints, then run `{cli('next', writes=False)}` and record the launch with the dispatch "
                          f"command its doNow prints" + (f", adding{seat}" if seat else "") + ".")
         for name in out["toIntegrate"]:
-            if self.rows[name]["whereabouts"] == "in-place":
+            row = self.rows[name]
+            top = top_of(self.meta["root"])
+            if row["whereabouts"] == "in-place":
                 steps.append(f"Integrate {name}: `{cli('receipt', '--task', name, '--in-place', writes=False)}`, then "
+                             f"`{cli('integrate', '--task', name, '--in-place')}`.")
+            elif row["whereabouts"] == "local-branch" and not (top and commit_of(top, row["branch"])):
+                # The branch exists only where its agent worked; a worktree of this repository would show it here.
+                at = f" at {row['headCommit']}" if row["headCommit"] else ""
+                steps.append(f"Integrate {name}: its branch {row['branch']}{at} is not pushed and is not in your "
+                             "checkout. Bring its work over with the harness's file transfer, copying in only the "
+                             f"task's paths, then `{cli('receipt', '--task', name, '--in-place', writes=False)}` and "
                              f"`{cli('integrate', '--task', name, '--in-place')}`.")
             else:
                 branch = shell_word(self.rows[name]["branch"])
@@ -1519,15 +1592,22 @@ def read_handoff(text, verifier=False, target=None):
 
     status = None if verifier else one("Status", STATUSES)
     verdict = one("Verification", VERDICTS if verifier else PASSED + ("not-verified",))
-    branch = None
+    branch = commit = None
+    unpushed = False
     given = values(text, "Branch")
     if given:
+        # One branch name; or, for work its agent did not push, the name, `at` its head commit and (not pushed).
+        local = re.fullmatch(r"([^\s<>|*()]+)(?:\s+at\s+([0-9a-fA-F]{7,40}))?(?:\s*\(([^()]*)\))?",
+                             given[0].replace("`", ""))
         if len(set(given)) > 1:
             problems.append(f"## Branch appears {len(given)} times with different values ({', '.join(given)})")
         elif re.fullmatch(r"[^\s<>|`*]+", given[0]):
             branch = given[0]
+        elif local and (local.group(3) is None or re.search(r"\bnot pushed\b", local.group(3), re.I)):
+            branch, commit, unpushed = local.group(1), local.group(2), local.group(3) is not None
         elif given[0].lower() != "(no branch)":
-            problems.append(f"## Branch is `{given[0]}`, not one branch name or (no branch)")
+            problems.append(f"## Branch is `{given[0]}`, not a branch name, `<branch> at <commit> (not pushed)` "
+                            "or (no branch)")
     if verifier and target:
         for value in values(text, "Target"):
             named = re.match(r"[`\s]*([^`\s]*)", value).group(1)
@@ -1536,7 +1616,7 @@ def read_handoff(text, verifier=False, target=None):
                 verdict = None
                 break
     pull = re.search(r"/pull/(\d+)", text)
-    return {"status": status, "verification": verdict, "branch": branch,
+    return {"status": status, "verification": verdict, "branch": branch, "commit": commit, "unpushed": unpushed,
             "prNumber": int(pull.group(1)) if pull else None, "problems": problems}
 
 
@@ -1654,7 +1734,8 @@ def cmd_init(args):
                      "writer": args.writer, "harness": args.harness, "depth": args.depth,
                      "startedAt": now(), "revision": 0, "settings": settings, "settingsRevision": revision,
                      "root": str(root), "authority": plan["authority"], "agents": agents, "baseline": baseline,
-                     "planDigest": plan_digest(plan), "closing": read_closing(root, args.harness)},
+                     "planDigest": plan_digest(plan), "closing": read_closing(root, args.harness),
+                     "inspecting": read_inspecting(root, args.harness)},
              "tasks": [new_row(t, plan) for t in plan["tasks"]], "attention": []}
     (workspace / "handoffs").mkdir(exist_ok=True)
     write_state(workspace, state)
@@ -1704,6 +1785,7 @@ def cmd_sync(args):
         closing = read_closing(root, run.meta["harness"])
         if any(closing.values()) or not any(run.meta["closing"].values()):
             run.meta["closing"] = closing
+        run.meta["inspecting"] = read_inspecting(root, run.meta["harness"]) or run.meta["inspecting"]
         before, run.meta["authority"] = run.meta["authority"], run.plan["authority"]
         if before is not None and before != run.plan["authority"]:
             run.attention(f"sync: authority changed from {json.dumps(before)} to {json.dumps(run.plan['authority'])}")
@@ -1725,7 +1807,7 @@ def cmd_sync(args):
                 # Put back in the plan: it runs again, and the attempts it already spent still count.
                 row.update(status="pending", resultStatus=None, verification=None, verifiedAttempt=None,
                            integration=None, whereabouts=None, handoffPath=None, agentId=None, handleKind=None,
-                           handleTerm=None, startedAt=None, finishedAt=None, lastUpdate=now())
+                           handleTerm=None, inspected=None, headCommit=None, startedAt=None, finishedAt=None, lastUpdate=now())
                 restored.append(name)
             if row["status"] == "pending":
                 row.update(model=task["model"], dependsOn=needs(task), type=task["type"],
@@ -1905,6 +1987,7 @@ def cmd_dispatch(args):
         problem = model_problem(model)
         if problem:
             raise Refusal(f"model {problem}; pass the model the agent actually runs on")
+        brief = read_brief(run, row, task, args.brief, kind)
         top = top_of(run.meta["root"])
         if args.start_commit:
             start = commit_of(top, args.start_commit) if top else args.start_commit
@@ -1922,20 +2005,89 @@ def cmd_dispatch(args):
             row["verifiedAttempt"] = run.rows[task["verifies"]]["attempts"]
         row.update(status="running", agentId=args.handle_id, handleKind=kind["native"], handleTerm=kind["term"],
                    model=model, attempts=row["attempts"] + 1, startedAt=now(), finishedAt=None, lastUpdate=now(),
-                   resultStatus=None, handoffPath=None, reserved=None,
+                   resultStatus=None, handoffPath=None, reserved=None, inspected=None, headCommit=None,
                    paths={"allowed": mine[0], "forbidden": mine[1]})
         if args.branch:
             row["branch"] = args.branch
+        stored = None
+        if brief is not None:
+            stored = run.workspace / "briefs" / f"{args.task}.{row['attempts']}.md"
+            stored.parent.mkdir(exist_ok=True)
+            stored.write_text(brief, encoding="utf-8")
         row["history"].append({"attempt": row["attempts"], "agentId": args.handle_id, "handleKind": kind["native"],
                                "term": kind["term"], "model": model, "startedAt": row["startedAt"],
                                "where": args.where, "route": args.route, "collect": args.collect,
-                               "onLeadModel": on_lead_model(kind), "closed": None})
+                               "onLeadModel": on_lead_model(kind), "closed": None,
+                               "briefPath": str(stored.relative_to(run.workspace)) if stored else None})
         run.save()
         return {"ok": True, "task": args.task, "attempt": row["attempts"], "of": run.limit(row), "model": model,
+                "brief": str(stored) if stored else None,
                 "handleKind": kind["native"], "term": kind["term"], "onLeadModel": on_lead_model(kind),
                 "completion": kind.get("completion"), "startCommit": row["startCommit"],
                 "running": len(run.running()), "dispatchesLeft": run.settings["limits"]["dispatches"] - run.spent(),
                 "warnings": warnings}
+
+
+def read_brief(run, row, task, path, kind):
+    """The text of the brief the lead sent for this attempt, or None for the lead's own work with none. Refuses
+    a launch with no brief, and a brief the agent could not report from: it names the task and the lead, and a
+    task's first brief holds the handoff headings the recorder reads."""
+    name, writer = row["name"], run.meta["writer"]
+    if path is None:
+        if kind["term"] == "lead":
+            return None
+        raise Refusal(f"{name} needs --brief FILE, the file holding the brief you sent its agent, unedited. Every task "
+                      "goes to its agent as its own brief, also on an agent you already use: it names the task, names "
+                      "you as the lead and gives the handoff format. If you only told the agent to carry on, send it "
+                      "a brief now, then record the launch with that file")
+    try:
+        text = Path(path).read_text(encoding="utf-8")
+    except OSError as err:
+        raise Refusal(f"cannot read the brief file: {err}")
+    problems = []
+    if not re.search(rf"(?<![\w-]){re.escape(name)}(?![\w-])", text):
+        problems.append(f"it does not name the task, {name}")
+    if kind["term"] != "lead" and writer not in text:
+        problems.append(f"it does not name you, the lead {writer}, so its agent has nobody to report to")
+    if row["attempts"] == 0 and kind["term"] != "lead":
+        missing = [heading for heading in READ_HEADINGS[row["type"] == "verifier"]
+                   if not re.search(rf"^##[ \t]+{re.escape(heading)}[ \t]*$", text, re.M | re.I)]
+        if missing:
+            problems.append(f"it lacks the handoff format, which the recorder reads: no line `## "
+                            f"{'`, `## '.join(missing)}`")
+    if problems:
+        raise Refusal(f"the brief for {name} cannot be recorded: {'; '.join(problems)}. Send the agent a corrected "
+                      "brief, save what you sent to a file unedited, and pass that file with --brief")
+    return text
+
+
+def cmd_inspect(args):
+    note = " ".join((args.note or "").split()) or None
+    with Lock(args.workspace):
+        run = open_run(args, plan=False)
+        rows = [run.row(name) for name in dict.fromkeys(args.task)]
+        for row in rows:
+            if row["status"] != "running":
+                raise Refusal(f"{row['name']} is {row['status']}, not running; inspect records what you saw of a "
+                              "running task's agent")
+            if row["handleTerm"] == "lead":
+                raise Refusal(f"{row['name']} is your own work, so there is no agent to inspect; record its result "
+                              "with complete when you finish it")
+        if args.state in ("blocked", "unreachable") and not note:
+            raise Refusal(f"--state {args.state} needs --note saying what you saw: what blocks the agent, or how you "
+                          "tried to reach it")
+        for row in rows:
+            row["inspected"] = {"at": now(), "state": args.state, "note": note}
+            row["lastUpdate"] = now()
+        names = ", ".join(row["name"] for row in rows)
+        advice = []
+        if args.state != "working":
+            run.attention(f"{names}: the agent was {args.state} when inspected{f' ({note})' if note else ''}")
+            advice.append(f"{names}: not running, whatever the task's status says. Tell the owner it is stalled, not "
+                          "that it is building, and run next for the step that restarts it.")
+        run.save()
+        return {"ok": True, "tasks": [row["name"] for row in rows], "state": args.state,
+                "inspected": rows[0]["inspected"]["at"], "advice": advice}
 
 
 def in_place(run, row):
@@ -1983,6 +2135,7 @@ def cmd_complete(args):
                    handoffPath=str(stored.relative_to(run.workspace)) if stored else None, prNumber=found["prNumber"])
         if found["branch"]:
             row["branch"] = found["branch"]
+        row["headCommit"] = found["commit"]
         row["history"][-1].update(finishedAt=row["finishedAt"], result=args.result)
         if row["handoffPath"]:
             row["history"][-1]["handoffPath"] = row["handoffPath"]
@@ -2028,7 +2181,9 @@ def cmd_complete(args):
             elif args.result == "finished" and not unreadable and row["resultStatus"] != "success":
                 advice.append(retry_advice(run, row, f"Give {args.task} the specific failure from {row['handoffPath']}"))
             if row["resultStatus"] == "success" and changes_files(task):
-                if found["branch"]:
+                if found["branch"] and found["unpushed"] and not in_place(run, row):
+                    row["whereabouts"] = "local-branch"  # next says how to bring it over
+                elif found["branch"]:
                     row["whereabouts"] = "branch"
                 elif in_place(run, row):
                     row["whereabouts"] = "in-place"
@@ -2197,21 +2352,23 @@ def report_text(run, out):
         trouble.setdefault(name, why)
     for name in out["unlocated"]:
         trouble.setdefault(name, "passed with no branch outside your checkout, so where its work is is unknown")
-    running = [r for r in live if r["status"] == "running"]
+    stalled = {item["task"] for item in out["stalled"]}  # dispatched, and its agent was not at work when last seen
+    running = [r for r in live if r["status"] == "running" and r["name"] not in stalled]
     removed = [r for r in run.rows.values() if r["status"] in ("pruned", "cancelled")]
     retrying = {item["task"] for item in out["retry"]}
     counts = {}
     for r in live:
         files = changes_files(run.tasks.get(r["name"], {}))
         verdict = r["type"] == "verifier" and r["resultStatus"] == "success" and not run.stale(r)
-        group = ("running" if r["status"] == "running" else "removed" if r["status"] == "cancelled" else
+        group = ("stalled" if r["name"] in stalled else
+                 "running" if r["status"] == "running" else "removed" if r["status"] == "cancelled" else
                  "in trouble" if r["name"] in trouble else "integrated" if run.integrated(r) else
                  "passed, not integrated" if files and run.passed(r) else
                  "done" if run.passed(r) or verdict else "to retry" if r["name"] in retrying else
                  "awaiting its check" if r["status"] == "handed-off" and r["resultStatus"] == "success" else
                  "held by a decision" if r["name"] in out["awaitingDecision"] else "waiting or ready")
         counts[group] = counts.get(group, 0) + 1
-    order = ("integrated", "passed, not integrated", "done", "running", "awaiting its check", "to retry",
+    order = ("integrated", "passed, not integrated", "done", "running", "stalled", "awaiting its check", "to retry",
              "held by a decision", "waiting or ready", "in trouble", "removed")
     tally = ", ".join(f"{counts[group]} {group}" for group in order if counts.get(group))
     limits = run.settings["limits"]
@@ -2262,14 +2419,26 @@ def report_text(run, out):
     else:
         if running:
             lines += ["## Running", ""]
+            def seen(r):
+                look = r["inspected"]
+                if r["handleTerm"] == "lead":
+                    return ""
+                if look is None:
+                    return "; its agent has not been inspected since dispatch"
+                return f"; its agent was {look['state']} when inspected at {look['at'][:16].replace('T', ' ')} UTC"
             lines += [f"- {r['name']}: {r['handleKind']} {r['agentId']} on {r['model']}, attempt {r['attempts']}, "
-                      f"running {hours_since(r['startedAt']):.1f} h" for r in running]
+                      f"dispatched {hours_since(r['startedAt']):.1f} h ago{seen(r)}" for r in running]
             lines.append("")
         if out["waiting"]:
             lines += ["## Waiting", ""]
             lines += [f"- {name} waits on {', '.join(unmet)}" for name, unmet in out["waiting"].items()]
             lines.append("")
         needs = [f"- {name}: {why}" for name, why in trouble.items()]
+        needs += [f"- {item['task']} is stalled: its agent was {item['state']} when inspected at "
+                  f"{item['at'][:16].replace('T', ' ')} UTC" + (f" ({item['note']})" if item["note"] else "")
+                  for item in out["stalled"]]
+        needs += [f"- {item['task']}: nothing has shown its agent at work for {item['minutes']} minutes; inspect it"
+                  for item in out["toInspect"]]
         needs += [f"- {item['task']} is overdue: running {item['hours']} h" for item in out["overdue"]]
         unowned = unowned_paths(run)
         if unowned:
@@ -2406,6 +2575,8 @@ def standing_rules(workspace):
     return [f"Only you, the lead{f' {writer}' if writer else ''}, record in this run; agents report to you.",
             "Record each launch at once: reserve, launch, then dispatch with the handle the launch returned.",
             "Save each agent's final message to a file unedited and pass that file to complete.",
+            "Running only means dispatched: before calling a task running, inspect its agent; idle with no handoff "
+            "is stalled.",
             "Every write needs --seen with the token from a next run after the last change: run next before each write.",
             "Ask the owner anything only through the decision-needed skill.",
             f"Record owner decisions with `{record}`: add, show the owner what card prints once; afterwards give "
@@ -2452,7 +2623,12 @@ def status_record(run, link_prefix=None):
         if row["agentId"] and row["handleKind"] == "thread" and link_prefix:
             owner["href"] = link_prefix.rstrip("/") + "/" + row["agentId"]
         if row["status"] == "running":
-            owner["activity"] = f"Working since {row['startedAt']} on {row['model']}, attempt {row['attempts']}."
+            look = row["inspected"]
+            owner["activity"] = f"Dispatched {row['startedAt']} on {row['model']}, attempt {row['attempts']}."
+            if look:
+                owner["activity"] += f" Its agent was {look['state']} when the lead inspected it at {look['at']}."
+                owner["state"] = {"working": "active", "idle": "waiting", "blocked": "blocked",
+                                  "unreachable": "unreachable"}[look["state"]]
         if row["handoffPath"]:
             owner["handoff"] = row["handoffPath"]
         title = (task.get("scopedGoal") or row["name"]).strip().splitlines()[0]
@@ -2483,6 +2659,11 @@ def work_status(run, row):
                     "reason": f"Not started; waits on {', '.join(unmet)}"}
         return {"state": "ready", "summary": "Ready to start.", "reason": "Not started; nothing blocks it"}
     if status == "running":
+        look = row["inspected"]
+        if look and look["state"] in STALLED:
+            return {"state": "blocked", "summary": "Its agent stopped before finishing; the lead is restarting it.",
+                    "reason": f"Attempt {row['attempts']}: the agent was {look['state']} when inspected at {look['at']}"
+                              + (f" ({look['note']})" if look["note"] else "")}
         return {"state": "working", "summary": "In progress.", "reason": f"Attempt {row['attempts']} running since {row['startedAt']}"}
     if status == "error":
         return {"state": "blocked", "summary": "The agent stopped before finishing.", "reason": "Last attempt ended in an error"}
@@ -2561,6 +2742,15 @@ def main(argv=None):
                         "file transfer")
     p.add_argument("--collect", choices=("report", "wait", "check"),
                    help="how you learn its result: it reports back, you wait on the call, or you must check it")
+    p.add_argument("--brief", metavar="FILE",
+                   help="the file holding the brief you sent the agent, unedited; required unless --handle-kind lead")
+    p = command("inspect", cmd_inspect, writes=True)
+    p.add_argument("--task", required=True, action="append",
+                   help="a running task whose agent you just inspected; repeat for each one you saw in the same state")
+    p.add_argument("--state", required=True, choices=INSPECTED,
+                   help="what the harness showed: working (mid-turn), idle (its turn ended and no handoff came), "
+                        "blocked (waiting on a dialog, an approval or an error) or unreachable")
+    p.add_argument("--note", help="what you saw, in a few words; required with blocked and unreachable")
     p = command("complete", cmd_complete, writes=True)
     p.add_argument("--task", required=True)
     p.add_argument("--result", required=True, choices=("finished", "error", "cancelled"))

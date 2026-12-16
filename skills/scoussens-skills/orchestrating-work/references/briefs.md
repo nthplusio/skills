@@ -2,20 +2,39 @@
 
 A worker sees only your brief. It has not read this conversation, cannot ask you a question, and returns one final message. Write the brief so it can start without guessing, and give it the handoff format so the recorder can read what comes back.
 
+Save each brief to a file and send that file's text. `dispatch --brief <file>` keeps it as `<workspace>/briefs/<task>.<attempt>.md`, so you can send it again to a worker that lost its task. It refuses a brief that does not name the task or name you, and a task's first brief without the handoff headings.
+
 When the receiver is a person or the brief is unusually long, the `agent-handoff` skill gives the fuller structure. For an ordinary worker, the parts below are enough.
 
 ## What every brief holds, in this order
 
-1. **Who it is and who leads.** "You are a worker in run `<run ID>`. The lead is `<your handle>`." Then how to report: reply to the lead, or simply end with the handoff when you collect it yourself.
+1. **Who it is and who leads.** "You are a worker in run `<run ID>`. The lead is `<your handle>`." Then how to report, in full: the tool or command it sends the handoff with and your handle as that tool takes it, or "end with the handoff" when you collect it yourself. Write this in every brief and every follow-up that gives work; a worker cannot report to a lead its message does not name.
 2. **The run's goal**, quoted from `plan.goal`, marked as context it does not own.
 3. **Its task**: `scopedGoal`, then anything in `brief`, and why the task matters to the goal.
 4. **Boundaries**: the repository, the exact starting branch or commit, the branch to push its work to, paths it may change, paths it must leave alone. Say that it does not merge, rebase or open a pull request unless the task sets `openPR`.
 5. **Done means**: the task's `acceptance` checks and its `verify` recipe.
 6. **Results of earlier tasks it builds on**: the branch and the relevant lines of each handoff, not the whole handoff.
 7. **Limits that are real**: a time limit, a spend limit, systems it must not touch. Leave out limits that do not exist.
-8. **The handoff format** below, word for word, and the file to save it in: `<workspace>/inbox/<task>.<attempt>.md` when the worker shares your disk, or a path in its own checkout that you fetch. A copy you retype or export from a transcript is not the handoff as written.
+8. **The working rules** below, word for word, with the path filled in.
+9. **The handoff format** below, word for word, and the file to save it in: `<workspace>/inbox/<task>.<attempt>.md` when the worker shares your disk, or a path in its own checkout that you fetch. A copy you retype or export from a transcript is not the handoff as written. Add no rule of your own about what a heading's line holds: the recorder reads each line as the format gives it.
 
 Leave out how to do the work. Give the goal, the reasons and the checks, and prescribe steps only where their order matters.
+
+## Working rules
+
+Include this in every brief. The path is a file the worker can write and Git ignores, in your workspace when it shares your disk.
+
+```markdown
+Before you start, save this brief unedited to `<path>`. If you are ever unsure what your task is, as after your context was compacted, read that file. It replaces anything earlier in your conversation, including its first message.
+
+Work on this task until it is finished or blocked, then send the handoff. Nothing restarts you once your turn ends, so do not end a turn on what you will do next: keep working, or send a handoff with `partial` or `blocked` that says what is left. A question or a side request from the lead does not end the task: answer it and keep working.
+```
+
+## A task for an agent you already use
+
+Give it a full brief, as for a new agent: its earlier brief named another task. Send it after the agent has handed off what it was doing, since an agent in the middle of other work has not started yours and the recorder refuses one agent on two running tasks. Record it as any launch: `reserve`, send the brief as a follow-up, then `dispatch --brief`.
+
+Any other message you send a working agent, such as a question or a side check, interrupts its task. Say in that message that the task is still open, and inspect the agent once it has answered.
 
 ## Worker handoff
 
@@ -28,7 +47,7 @@ Your final message is your handoff; the lead reads nothing else. Use exactly the
 success | partial | blocked
 
 ## Branch
-`<the branch you pushed>` or (no branch)
+`<the branch you pushed>` or `<your branch> at <its head commit> (not pushed)` or (no branch)
 
 ## What I did
 - <summary, by file where that helps>
@@ -49,6 +68,8 @@ The verification labels say what evidence exists for the change itself:
 - `unit-test-verified`: a test that exercises the changed code passes.
 - `type-check-only`: it builds or type-checks; nothing exercised the change.
 - `not-verified`: nothing checked it, or the environment stopped you.
+
+Under `## Branch` a worker that could not push names its branch, `at`, the commit its work ends at and `(not pushed)`, as in `fix-login at 3f2a9c1 (not pushed)`; where a bundle or a file is goes under Notes. `next` then says how to bring that work over.
 
 The recorder takes a value only when the line under its heading is exactly one allowed value. A template line left in place, such as `success | partial | blocked`, or two different values under one heading make the handoff unreadable, and you ask the worker to resend it.
 
@@ -88,6 +109,6 @@ Brief it as a worker whose task is to run this skill on one slice: give it the s
 
 ## Follow-up after a failed check
 
-Send the worker the task name, the failed check quoted from the verifier's handoff with its output, and the branch to keep working on. Ask for the same handoff format again. Do not restate the whole brief.
+Send the worker the task name, your handle and how to report, the failed check quoted from the verifier's handoff with its output, and the branch to keep working on. Ask for the same handoff format again. Do not restate the whole brief. Save the message to a file: it is the retry's brief, and `dispatch --brief` takes it.
 
 The handoff headings and verification labels follow Cursor's `orchestrate` plugin (MIT licence), so handoffs written under either tool read the same way.

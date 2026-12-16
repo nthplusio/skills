@@ -54,12 +54,13 @@
         "agents",
         "baseline",
         "planDigest",
-        "closing"
+        "closing",
+        "inspecting"
       ],
       "additionalProperties": false,
       "properties": {
         "schemaVersion": {
-          "const": 4
+          "const": 5
         },
         "runId": {
           "type": "string",
@@ -174,6 +175,13 @@
               "description": "evidence.retain_before_close: what to fetch before closing"
             }
           }
+        },
+        "inspecting": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "owners.inspect: how this harness reads the state of an agent the lead started, as harness-discovery saved it, copied at init and sync"
         }
       }
     },
@@ -227,6 +235,10 @@
               "minimum": 0
             },
             "task_hours": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "check_minutes": {
               "type": "integer",
               "minimum": 0
             }
@@ -396,7 +408,9 @@
         "history",
         "reserved",
         "paths",
-        "whereabouts"
+        "whereabouts",
+        "inspected",
+        "headCommit"
       ],
       "additionalProperties": false,
       "properties": {
@@ -619,11 +633,55 @@
         "whereabouts": {
           "enum": [
             "branch",
+            "local-branch",
             "in-place",
             "unknown",
             null
           ],
-          "description": "where a file-changing task's passing work is: on the branch its handoff named, in place in a checkout it shared with the lead, or unknown; null until it reports success"
+          "description": "where a file-changing task's passing work is: on the branch its handoff named, on a branch its handoff said is not pushed and that its agent's own workspace holds, in place in a checkout it shared with the lead, or unknown; null until it reports success"
+        },
+        "inspected": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "object",
+              "required": [
+                "at",
+                "state",
+                "note"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "at": {
+                  "$ref": "#/$defs/moment"
+                },
+                "state": {
+                  "enum": [
+                    "working",
+                    "idle",
+                    "blocked",
+                    "unreachable"
+                  ]
+                },
+                "note": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                }
+              }
+            }
+          ],
+          "description": "what the lead saw the last time it inspected this attempt's agent with the harness's own tool, set by inspect and cleared by dispatch; null until then. A running task whose agent was idle, blocked or unreachable is stalled"
+        },
+        "headCommit": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "the commit the latest handoff named after its branch, as in `fix-login at 3f2a9c1 (not pushed)`; null when it named none"
         }
       },
       "allOf": [
@@ -773,6 +831,13 @@
             }
           ],
           "description": "set by close when the lead closed this attempt's agent with the harness's own tool"
+        },
+        "briefPath": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "the brief the lead sent for this attempt, as dispatch stored it under briefs/; null for the lead's own work and for an attempt recorded before briefs were kept"
         }
       }
     },

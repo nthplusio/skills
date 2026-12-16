@@ -42,7 +42,7 @@
     },
     "limits": {
       "type": "object",
-      "question": "How many workers may run at once, how many dispatches may one run spend, how many levels of leads are allowed, is there a time budget in hours for the run, and after how many hours is one running task overdue (0 for no limit)?",
+      "question": "How many workers may run at once, how many dispatches may one run spend, how many levels of leads are allowed, is there a time budget in hours for the run, after how many hours is one running task overdue (0 for no limit), and after how many minutes with no sign of work must the lead inspect a running agent (0 for never)?",
       "properties": {
         "concurrent": {
           "type": "integer",
@@ -63,6 +63,10 @@
         "task_hours": {
           "type": "integer",
           "default": 0
+        },
+        "check_minutes": {
+          "type": "integer",
+          "default": 30
         }
       }
     },

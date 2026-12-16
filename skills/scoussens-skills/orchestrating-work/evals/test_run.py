@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from datetime import datetime, timedelta, timezone
 
 SKILL = Path(__file__).resolve().parent.parent
 SCRIPT = SKILL / "scripts" / "run.py"
@@ -34,6 +35,11 @@ def token(workspace):
     return digest.hexdigest()[:10]
 
 
+def ago(minutes):
+    """A moment that many minutes before now, as the recorder writes one."""
+    return (datetime.now(timezone.utc) - timedelta(minutes=minutes)).isoformat(timespec="milliseconds")
+
+
 def task(name, kind="worker", **extra):
     base = {"name": name, "type": kind, "scopedGoal": f"Do {name}", "model": f"{SONNET}@high"}
     if kind == "worker":
@@ -41,7 +47,10 @@ def task(name, kind="worker", **extra):
     return {**base, **extra}
 
 
-WRITES = ("init", "sync", "dispatch", "complete", "integrate", "note", "reserve", "release", "takeover", "close")
+WRITES = ("init", "sync", "dispatch", "complete", "integrate", "note", "reserve", "release", "takeover", "close",
+          "inspect")
+# What every brief of a task holds for the recorder to take it: the handoff headings it reads, then the task and the lead.
+BRIEF = "## Status\n## Branch\n## Verification\n## Target\nYou are a worker in this run. Your task is {task}. The lead is {writer}.\n"
 
 
 class Workspace(unittest.TestCase):
@@ -55,6 +64,8 @@ class Workspace(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name)
+        self.briefs = tempfile.TemporaryDirectory()
+        self.addCleanup(self.briefs.cleanup)
         self.workspace = self.root / ".orchestrate" / "demo"
         self.workspace.mkdir(parents=True)
         config = self.root / ".nthplusio-skills" / "config.json"
@@ -73,10 +84,13 @@ class Workspace(unittest.TestCase):
         # authority=None writes a plan with no authority at all.
         (self.workspace / "plan.json").write_text(json.dumps({k: v for k, v in plan.items() if v is not None}))
 
-    def run_cli(self, command, *args, writer="lead", seen=True):
+    def run_cli(self, command, *args, writer="lead", seen=True, brief=True):
         """seen=True passes the current token to a writing command, as a lead that just ran next would;
         seen=False leaves it out, and a string passes that string."""
         argv = [sys.executable, "-B", str(SCRIPT), command, str(self.workspace), *map(str, args)]
+        if command == "dispatch" and brief and "--brief" not in args and "--task" in args:
+            # As a lead that sent a full brief would: most tests are about something else.
+            argv += ["--brief", str(self.brief(args[args.index("--task") + 1], writer))]
         if command in WRITES:
             argv += ["--writer", writer]
             if seen is not False and command != "init":
@@ -87,6 +101,12 @@ class Workspace(unittest.TestCase):
             argv += ["--harness", self.harness]
         self.last = subprocess.run(argv, capture_output=True, text=True, env=self.env, cwd=self.cwd)
         return self.last
+
+    def brief(self, name, writer="lead", text=BRIEF):
+        """A file holding a brief for the task, outside the repository, where no receipt sees it."""
+        path = Path(self.briefs.name) / f"{name}.md"
+        path.write_text(text.format(task=name, writer=writer))
+        return path
 
     def ok(self, command, *args, **kwargs):
         done = self.run_cli(command, *args, **kwargs)
@@ -208,7 +228,8 @@ class Dispatch(Workspace):
         self.assertEqual(self.row("a")["history"],
                          [{"attempt": 1, "agentId": "T-a", "handleKind": "subagent", "term": "helper",
                            "model": f"{OPUS}@high", "startedAt": self.row("a")["startedAt"], "where": None,
-                           "route": None, "collect": None, "onLeadModel": False, "closed": None}])
+                           "route": None, "collect": None, "onLeadModel": False, "closed": None,
+                           "briefPath": "briefs/a.1.md"}])
         self.assertIn("names no model", self.refused("dispatch", "--task", "b", "--handle-id", "x", "--model", "inherit"))
         self.assertEqual(self.row("b")["status"], "pending")
 
@@ -266,6 +287,7 @@ class Verification(Workspace):
         dispatch = re.findall(r"`([^`]+)`", found["doNow"][0])[1]
         self.assertIn(f"--seen {found['token']}", dispatch)
         self.assertIn(f"--model {OPUS}@high", dispatch)
+        dispatch = dispatch.replace("<the file holding the brief you sent it>", str(self.brief("a")))
         done = subprocess.run(dispatch.replace("<its handle>", "T-a2").replace("<kind>", "thread"), shell=True,
                               capture_output=True, text=True, env=self.env)
         self.assertEqual(done.returncode, 0, done.stderr)
@@ -393,7 +415,7 @@ class TrustedState(Workspace):
         ("run.writer", lambda s: s["run"].pop("writer")),
         ("run.startedAt", lambda s: s["run"].update(startedAt="yesterday")),
         ("run.settings.limits.concurrent", lambda s: s["run"]["settings"]["limits"].update(concurrent="5")),
-        ("run.schemaVersion", lambda s: s["run"].update(schemaVersion=5)),
+        ("run.schemaVersion", lambda s: s["run"].update(schemaVersion=6)),
         ("run.schemaVersion", lambda s: s["run"].update(schemaVersion="2")),
         ("rootSlug", lambda s: s.clear()),
     ]
@@ -514,7 +536,7 @@ class Upgrade(Workspace):
         self.assertEqual(self.ok("sync")["upgradedFrom"], 1)
         state = self.state()
         self.assertEqual((state["run"]["schemaVersion"], state["run"]["root"], state["run"]["authority"]["pushBranches"]),
-                         (4, str(self.root.resolve()), False))
+                         (5, str(self.root.resolve()), False))
         self.assertEqual([(r["handleKind"], r["handleTerm"], [h["term"] for h in r["history"]]) for r in state["tasks"]],
                          [("thread", "owner", ["owner"]), ("subagent", "helper", ["helper"]), ("lead", "lead", ["lead"])])
         self.ok("note", "--message", "x")
@@ -1155,7 +1177,9 @@ class StrictHandoff(Workspace):
         for body, said in ((template, "template line"), (quoted, "template line"),
                            (repeated, "appears 2 times with different values"),
                            ("## Status\nsuccess (tests fail, see notes)\n", "not one of success, partial, blocked"),
-                           ("## Status\n**success**\n## Branch\n`main` (pushed straight to main)\n", "not one branch name"),
+                           ("## Status\n**success**\n## Branch\n`main` (pushed straight to main)\n", "not a branch name"),
+                           ("## Status\nsuccess\n## Branch\n`fix` at the latest commit (not pushed)\n", "not a branch name"),
+                           ("## Status\nsuccess\n## Branch\n`fix` (local, see notes)\n", "(not pushed)` or (no branch)"),
                            ("## Status\nsuccess\n## Verification\nunit-test-verified | not-verified\n", "template line")):
             with self.subTest(body=body):
                 self.setUp()
@@ -1491,6 +1515,30 @@ class Whereabouts(Workspace):
         self.integrate("a")  # the lead found it and brought it in
         self.assertEqual(self.ok("next")["unlocated"], [])
 
+    def test_a_branch_its_agent_did_not_push_is_brought_over_by_file_transfer(self):
+        self.start(task("a"), task("b"), task("c"))
+        self.dispatch("a", "--route", "transfer")
+        done = self.finish("a", "## Status\nsuccess\n## Branch\n`usage-at-price` at `c1567cbe262f2fe0c4329e5dd4575f1541284dad` "
+                                "(local only, not pushed)\n## Verification\nunit-test-verified\n")
+        self.assertEqual((done["whereabouts"], done["advice"]), ("local-branch", []))
+        row = self.row("a")
+        self.assertEqual((row["branch"], row["headCommit"]), ("usage-at-price", "c1567cbe262f2fe0c4329e5dd4575f1541284dad"))
+        found = self.ok("next")
+        self.assertEqual((found["toIntegrate"], found["unlocated"]), (["a"], []))
+        step = next(step for step in found["doNow"] if step.startswith("Integrate a:"))
+        for part in ("usage-at-price at c1567cbe262f2fe0c4329e5dd4575f1541284dad is not pushed and is not in your checkout",
+                     "file transfer", "receipt", "--task a --in-place"):
+            self.assertIn(part, step)
+        self.assertNotIn("--ref", step)
+        # In a checkout it shares with the lead, the branch is there to merge: nothing to bring over.
+        self.dispatch("b", "--route", "shared")
+        self.assertEqual(self.finish("b", "## Status\nsuccess\n## Branch\nfix-b (not pushed)\n")["whereabouts"], "branch")
+        # A commit named after a pushed branch is kept, and the branch is where the work is.
+        self.dispatch("c", "--route", "transfer")
+        self.assertEqual(self.finish("c", "## Status\nsuccess\n## Branch\n`fix-c` at 3f2a9c1\n")["whereabouts"], "branch")
+        self.assertEqual((self.row("c")["branch"], self.row("c")["headCommit"], self.row("b")["headCommit"]),
+                         ("fix-c", "3f2a9c1", None))
+
 
 class Recovery(Workspace):
     def test_a_lock_left_by_a_process_that_is_gone_is_cleared(self):
@@ -1563,7 +1611,7 @@ class VersionTwoRun(Workspace):
         self.assertIn("run sync --writer T-lead once", self.refused("note", "--message", "x", writer="T-lead"))
         self.assertEqual(self.ok("sync", writer="T-lead")["upgradedFrom"], 2)
         state = self.state()
-        self.assertEqual((state["run"]["schemaVersion"], state["run"]["planDigest"] is not None), (4, True))
+        self.assertEqual((state["run"]["schemaVersion"], state["run"]["planDigest"] is not None), (5, True))
         self.assertEqual([k["completion"] for k in state["run"]["agents"]["kinds"]], ["each", "together"])
         rows = {r["name"]: r for r in state["tasks"]}
         self.assertEqual((rows["b"]["paths"], rows["c"]["status"], rows["a"]["integration"]["mode"]),
@@ -1690,7 +1738,8 @@ class Reports(Workspace):
         self.assertEqual(self.state(), before)  # reading the run changes nothing
         for line in ("# Progress: ", "Goal: Ship it",
                      "5 task(s): 1 passed, not integrated, 1 running, 2 waiting or ready, 1 in trouble.",
-                     f"- build: thread T-build on {SONNET}@high, attempt 1, running 0.0 h",
+                     f"- build: thread T-build on {SONNET}@high, attempt 1, dispatched 0.0 h ago; its agent has not been inspected since "
+                     "dispatch",
                      "- docs waits on build", "- flaky: used its 1 attempt(s)", "- Dispatches: 3 of 20.",
                      "- On the lead's model: 1 of 3 dispatch(es) (flaky).", "- Integrate: a.",
                      "## What the recorder cannot know", "- What is pushed or published"):
@@ -1740,6 +1789,9 @@ class Reports(Workspace):
                          ["b used up its 1 attempt(s)", "the run settled"])
 
 
+RULES_WORDS = 150  # every command prints the rules, so they stay short
+
+
 def words(rules):
     return sum(len(rule.split()) for rule in rules)
 
@@ -1763,7 +1815,7 @@ class StandingRules(Workspace):
         self.run_cli("receipt", "--task", "a", "--in-place")  # refused outside Git, with its report
         self.assertEqual(list(json.loads(self.last.stdout))[-1], "rules")
         rules = self.ok("next")["rules"]
-        self.assertLessEqual(words(rules), 130)
+        self.assertLessEqual(words(rules), RULES_WORDS)
         text = " ".join(rules)
         for part in ("Only you, the lead lead-2, record", "reserve, launch, then dispatch", "unedited",
                      "decision-needed", "close finished workers yourself", str(SKILL / "SKILL.md")):
@@ -1809,6 +1861,7 @@ class DoNow(Workspace):
         step = self.ok("next")["doNow"][0]
         self.assertTrue(step.startswith("Find the agent titled `"))
         dispatch = re.findall(r"`([^`]+)`", step)[1].replace("<its handle>", "T-b").replace("<kind>", "thread")
+        dispatch = dispatch.replace("<the file holding the brief you sent it>", str(self.brief("b")))
         done = subprocess.run(dispatch, shell=True, capture_output=True, text=True, env=self.env)
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertEqual(self.row("b")["status"], "running")
@@ -1881,7 +1934,7 @@ class Leads(Workspace):
             (other / "plan.json").write_text(json.dumps({**plan, "rootSlug": slug, "tasks": [task("x", pathsAllowed=[])]}))
             subprocess.run(argv + ["sync", str(other), "--writer", writer], env=self.env, capture_output=True, check=True)
             subprocess.run(argv + ["dispatch", str(other), "--writer", writer, "--task", "x", "--handle-id", "T-x",
-                                   "--seen", token(other)], env=self.env, capture_output=True, check=True)
+                                   "--brief", str(self.brief("x", writer)), "--seen", token(other)], env=self.env, capture_output=True, check=True)
             handoff = self.root / "x.md"
             handoff.write_text("## Status\nsuccess\n")
             subprocess.run(argv + ["complete", str(other), "--writer", writer, "--task", "x", "--result", "finished",
@@ -1999,7 +2052,7 @@ class VersionThreeRun(Workspace):
         self.assertTrue(any(w.startswith("plan.authority.closeWorkers is not set")
                             for w in self.ok("sync", writer="T-lead")["warnings"]))
         state = self.state()
-        self.assertEqual((state["run"]["schemaVersion"], state["run"]["closing"]), (4, {"how": None, "retain": None}))
+        self.assertEqual((state["run"]["schemaVersion"], state["run"]["closing"]), (5, {"how": None, "retain": None}))
         self.assertIn("ask the owner", self.refused("close", "--handle-id", "T-a", writer="T-lead"))
         self.ok("close", "--handle-id", "T-a", "--owner-agreed", writer="T-lead")
 
@@ -2452,7 +2505,7 @@ class Decisions(Workspace):
         self.assertIn(f"--ledger {self.ledger}", command)
         done = self.shell(command.replace("<command>", "summary"))
         self.assertEqual(done.stdout.strip(), self.decide("summary"))
-        self.assertLessEqual(words(rules), 130)
+        self.assertLessEqual(words(rules), RULES_WORDS)
 
 
 class DecisionText(unittest.TestCase):
@@ -2529,6 +2582,312 @@ class LedgerInTheCheckout(Repository):
         self.run_cli("receipt", "--task", "a", "--in-place")
         found = self.report()
         self.assertEqual((found["ok"], found["unowned"]), (False, [".nthplusio-skills/decisions-old/D1.md"]))
+
+
+class LeadText(Workspace):
+    """What the skill's text gives a lead to say and do, checked against the recorder that reads the result."""
+
+    def fenced(self, heading):
+        """The first fenced block under a heading of references/briefs.md, as a lead pastes it into a brief."""
+        text = (SKILL / "references" / "briefs.md").read_text(encoding="utf-8")
+        return re.search(r"```markdown\n(.*?)```", text[text.index(f"## {heading}\n"):], re.S).group(1)
+
+    def test_a_brief_built_from_the_reference_is_taken_and_its_handoff_is_read(self):
+        self.start(task("build"), task("check", "verifier", verifies="build"), task("ship"))
+        rules = self.fenced("Working rules")
+        for part in ("save this brief unedited to `<path>`", "after your context was compacted",
+                     "do not end a turn on what you will do next", "`partial` or `blocked`",
+                     "A question or a side request from the lead does not end the task"):
+            self.assertIn(part, rules)
+        worker = self.fenced("Worker handoff")
+        who = "You are a worker in run demo. The lead is {writer}. Your task is {task}.\n"
+        self.ok("dispatch", "--task", "build", "--handle-id", "T-b", "--brief",
+                self.brief("build", text=who + rules.replace("{", "").replace("}", "") + worker))
+        # The format as pasted is no handoff: every line the recorder reads still holds its template.
+        said = self.finish("build", worker)["advice"][0]
+        for heading in ("Status", "Branch", "Verification"):
+            self.assertIn(f"## {heading}", said)
+        filled = worker.replace("success | partial | blocked", "success").replace(
+            "`<the branch you pushed>` or `<your branch> at <its head commit> (not pushed)` or (no branch)",
+            "`fix-login` at `3f2a9c1` (not pushed)").replace(
+            "live-ui-verified | unit-test-verified | type-check-only | not-verified", "unit-test-verified")
+        self.assertNotEqual(filled.count("|"), worker.count("|"))
+        done = self.finish("build", filled)
+        self.assertEqual((done["resultStatus"], done["advice"], self.row("build")["headCommit"]), ("success", [], "3f2a9c1"))
+        self.ok("dispatch", "--task", "check", "--handle-id", "T-c", "--brief",
+                self.brief("check", text=who + self.fenced("Verifier brief and handoff")))
+        briefs = (SKILL / "references" / "briefs.md").read_text(encoding="utf-8")
+        for part in ("`fix-login at 3f2a9c1 (not pushed)`", "## A task for an agent you already use",
+                     "`dispatch --brief <file>`", "your handle as that tool takes it",
+                     "Add no rule of your own about what a heading's line holds"):
+            self.assertIn(part, briefs)
+
+    def test_the_skill_says_running_is_not_working_and_how_to_find_out(self):
+        skill = (SKILL / "SKILL.md").read_text(encoding="utf-8")
+        for part in ("**Running means dispatched, not working.**", "record it with `run.py inspect`",
+                     "idle with no handoff has stalled", "--state working|idle|blocked|unreachable",
+                     "`limits.check_minutes`", "--brief <the brief's file>", '"carry on" starts nothing',
+                     "inspect every agent under `toInspect` first", "and no brief."):
+            self.assertIn(part, skill)
+        amp = (SKILL / "references" / "amp.md").read_text(encoding="utf-8")
+        line = next(line for line in amp.splitlines() if line.startswith("- **Inspect a thread.**"))
+        for part in ("`get_thread_status`", "print its result as text", "record `idle`", "`blocked`", "`wait_for_threads`"):
+            self.assertIn(part, line)
+        self.assertIn("sends nothing, so inspect each thread under `toInspect`", amp)
+
+
+class Inspecting(Workspace):
+    """Running means the lead dispatched the task. What its agent is doing is known only from inspect."""
+
+    def test_a_running_agent_nobody_has_seen_at_work_is_listed_for_inspection(self):
+        self.start(task("a"), task("b"), task("own", agent="lead"))
+        self.dispatch("a")
+        self.dispatch("b")
+        self.ok("dispatch", "--task", "own", "--handle-id", "lead", "--handle-kind", "lead", "--model", OPUS,
+                "--route", "shared")
+        found = self.ok("next")
+        self.assertEqual((found["toInspect"], found["stalled"], found["inspecting"]),
+                         ([], [], {"how": None, "everyMinutes": 30}))
+        self.assertEqual([r["inspected"] for r in found["running"]], [None, None, None])
+        self.edit_state(lambda s: [row.update(startedAt=ago(31)) for row in s["tasks"] if row["name"] != "b"])
+        found = self.ok("next")
+        item, = found["toInspect"]  # not b, dispatched a moment ago, and not the lead's own work
+        self.assertEqual((item["task"], item["agentId"], item["handleKind"], item["minutes"], item["lastInspected"],
+                          item["brief"]), ("a", "T-a", "thread", 31, None, "briefs/a.1.md"))
+        step = next(step for step in found["doNow"] if step.startswith("Inspect a:"))
+        for part in ("nothing has shown its thread T-a at work for 31 minutes", "the harness's own tool",
+                     f"--seen {found['token']} --task a --state <working|idle|blocked|unreachable>",
+                     "do not tell the owner it is running"):
+            self.assertIn(part, step)
+        self.assertNotIn("inspecting.how", step)  # nothing is saved about this harness
+        self.assertIn("- a: nothing has shown its agent at work for 31 minutes; inspect it",
+                      Path(self.ok("report")["report"]).read_text())
+        done = self.ok("inspect", "--task", "a", "--state", "working")
+        self.assertEqual((done["tasks"], done["state"], done["advice"]), (["a"], "working", []))
+        found = self.ok("next")
+        self.assertEqual(found["toInspect"], [])
+        self.assertEqual(found["running"][0]["inspected"]["state"], "working")
+        self.assertIn("its agent was working when inspected at", Path(self.ok("report")["report"]).read_text())
+        # What the lead saw goes stale too.
+        self.edit_state(lambda s: s["tasks"][0]["inspected"].update(at=ago(45)))
+        item, = self.ok("next")["toInspect"]
+        self.assertEqual((item["task"], item["minutes"], item["lastInspected"] is not None), ("a", 45, True))
+
+    def test_an_idle_agent_with_no_handoff_makes_its_task_stalled(self):
+        self.start(task("a"), task("b"))
+        self.dispatch("a")
+        self.dispatch("b")
+        done = self.ok("inspect", "--task", "a", "--state", "idle", "--note", "said it would carry on,\n then ended its turn")
+        self.assertIn("a: not running, whatever the task's status says", done["advice"][0])
+        self.assertIn("stalled, not that it is building", done["advice"][0])
+        found = self.ok("next")
+        item, = found["stalled"]
+        self.assertEqual((item["task"], item["state"], item["note"], item["brief"], found["toInspect"], found["settled"]),
+                         ("a", "idle", "said it would carry on, then ended its turn", "briefs/a.1.md", [], False))
+        step = found["doNow"][0]
+        for part in ("a is stalled, not running: its thread T-a was idle with no handoff",
+                     "(said it would carry on, then ended its turn)", "Say so to the owner",
+                     "whose brief is briefs/a.1.md,", f"--seen {found['token']} --task a --state working",
+                     "complete --result error"):
+            self.assertIn(part, step)
+        self.assertEqual(len([c for c in re.findall(r"`([^`]+)`", step) if "--writer" in c]), 1)  # one write a step
+        self.assertIn("a: the agent was idle when inspected", found["attention"][-1]["message"])
+        report = Path(self.ok("report")["report"]).read_text()
+        self.assertIn("- a is stalled: its agent was idle when inspected at", report)
+        self.assertIn("2 task(s): 1 running, 1 stalled.", report)  # a stalled task is not counted as running
+        self.assertEqual(re.findall(r"^- (\w+): thread", report, re.M), ["b"])  # nor listed under Running
+        self.ok("status")
+        rows = {t["id"]: t for t in json.loads((self.workspace / "status.json").read_text())["tasks"]}
+        self.assertEqual((rows["a"]["owner"]["state"], rows["a"]["work"]["state"], rows["b"]["owner"]["state"],
+                          rows["b"]["work"]["state"]), ("waiting", "blocked", "active", "working"))
+        self.assertIn("idle when the lead inspected it", rows["a"]["owner"]["activity"])
+        # Old as it grows, a stalled task is not asked about again: its step stays until the lead sees it at work.
+        self.edit_state(lambda s: s["tasks"][0]["inspected"].update(at=ago(90)))
+        found = self.ok("next")
+        self.assertEqual(([i["task"] for i in found["stalled"]], found["toInspect"]), (["a"], []))
+        self.ok("inspect", "--task", "a", "--task", "b", "--state", "working")  # both seen at work, one write
+        found = self.ok("next")
+        self.assertEqual((found["stalled"], [r["inspected"]["state"] for r in found["running"]]), ([], ["working"] * 2))
+        # A new attempt starts unseen.
+        self.finish("a", "## Status\npartial\n")
+        self.dispatch("a")
+        self.assertIsNone(self.row("a")["inspected"])
+
+    def test_blocked_and_unreachable_agents_stall_the_task_too(self):
+        self.start(task("a"), task("b"))
+        self.dispatch("a")
+        self.dispatch("b")
+        self.ok("inspect", "--task", "a", "--state", "blocked", "--note", "waits on an approval dialog")
+        self.ok("inspect", "--task", "b", "--state", "unreachable", "--note", "its status call failed twice")
+        first, second = self.ok("next")["doNow"][:2]
+        for part in ("a is stalled, not running: its thread T-a was blocked", "(waits on an approval dialog)",
+                     "Clear what blocks it"):
+            self.assertIn(part, first)
+        for part in ("b is stalled, not running: its thread T-b could not be reached", "(its status call failed twice)",
+                     "Find out what it changed before you replace it"):
+            self.assertIn(part, second)
+
+    def test_inspect_records_only_what_the_lead_can_have_seen(self):
+        self.start(task("a"), task("b"), task("own", agent="lead"))
+        self.dispatch("a")
+        self.ok("dispatch", "--task", "own", "--handle-id", "lead", "--handle-kind", "lead", "--model", OPUS,
+                "--route", "shared")
+        before = self.state()
+        self.assertIn("b is pending, not running", self.refused("inspect", "--task", "b", "--state", "working"))
+        self.assertIn("own is your own work", self.refused("inspect", "--task", "own", "--state", "working"))
+        for state in ("blocked", "unreachable"):
+            self.assertIn(f"--state {state} needs --note", self.refused("inspect", "--task", "a", "--state", state))
+        self.assertIn("--seen", self.refused("inspect", "--task", "a", "--state", "working", seen=False))
+        self.assertEqual(self.run_cli("inspect", "--task", "a", "--state", "busy").returncode, 2)
+        self.assertEqual(self.state(), before)
+
+    def test_a_helper_the_lead_cannot_inspect_is_not_listed(self):
+        self.harness = "Amp"
+        self.discover("Amp", **AMP_LIKE)
+        self.start(task("look", pathsAllowed=[]), task("a"))
+        self.ok("dispatch", "--task", "look", "--handle-id", "S-1", "--handle-kind", "subagent", "--model", OPUS)
+        self.dispatch("a", "--handle-kind", "thread", "--route", "transfer")
+        self.edit_state(lambda s: [row.update(startedAt=ago(120)) for row in s["tasks"]])
+        self.assertEqual([item["task"] for item in self.ok("next")["toInspect"]], ["a"])
+
+    def test_next_names_the_harness_own_way_to_read_an_agents_state(self):
+        self.harness = "Amp"
+        saved = {"schema_version": 3, "harnesses": {"Amp": {
+            "terms": {"owner": [kind("thread", completion="each")], "helper": []},
+            "owners": {"inspect": "`get_thread_status` returns the agent state"}}}}
+        (self.root / ".nthplusio-skills" / "discovery.json").write_text(json.dumps(saved))
+        self.start(task("a"))
+        self.dispatch("a", "--handle-kind", "thread")
+        self.edit_state(lambda s: s["tasks"][0].update(startedAt=ago(30)))
+        found = self.ok("next")
+        self.assertEqual(found["inspecting"]["how"], "`get_thread_status` returns the agent state")
+        self.assertIn("the harness's own tool (inspecting.how names it)", found["doNow"][0])
+
+    def test_a_run_saved_before_the_setting_is_checked_every_30_minutes(self):
+        self.start(task("a"))
+        self.dispatch("a")
+        self.edit_state(lambda s: (s["run"]["settings"]["limits"].pop("check_minutes"),
+                                   s["tasks"][0].update(startedAt=ago(30))))
+        found = self.ok("next")
+        self.assertEqual(([item["task"] for item in found["toInspect"]], found["inspecting"]["everyMinutes"]), (["a"], 30))
+        declared = json.loads((SKILL / "config" / "orchestrate.section.json").read_text())["properties"]["limits"]
+        self.assertEqual(declared["properties"]["check_minutes"]["default"], 30)
+        self.assertIn("inspect a running agent", declared["question"])
+
+
+class InspectingTurnedOff(Workspace):
+    settings = {"limits": {"check_minutes": 0}}
+
+    def test_zero_minutes_asks_for_no_inspection_and_still_takes_one(self):
+        self.start(task("a"))
+        self.dispatch("a")
+        self.edit_state(lambda s: s["tasks"][0].update(startedAt=ago(600)))
+        found = self.ok("next")
+        self.assertEqual((found["toInspect"], found["inspecting"]["everyMinutes"]), ([], None))
+        self.ok("inspect", "--task", "a", "--state", "idle")
+        self.assertEqual([item["task"] for item in self.ok("next")["stalled"]], ["a"])
+
+
+class Briefs(Workspace):
+    """Every task goes to its agent as a brief of its own, which dispatch takes as a file and keeps."""
+
+    def test_a_launch_is_recorded_with_the_brief_that_was_sent(self):
+        self.start(task("a"))
+        sent = self.brief("a").read_text()
+        done = self.ok("dispatch", "--task", "a", "--handle-id", "T-a", "--brief", self.brief("a"))
+        kept = self.workspace / "briefs" / "a.1.md"
+        self.assertEqual((done["brief"], kept.read_text()), (str(kept), sent))
+        self.assertEqual(self.row("a")["history"][0]["briefPath"], "briefs/a.1.md")
+        # The follow-up that starts a retry is that attempt's brief. The agent has the handoff format already.
+        self.finish("a", "## Status\npartial\n")
+        again = self.brief("a", text="Task {task}, attempt 2: the export still fails on empty rows. Report to {writer}.\n")
+        self.ok("dispatch", "--task", "a", "--handle-id", "T-a", "--brief", again)
+        self.assertEqual((self.workspace / "briefs" / "a.2.md").read_text(), again.read_text())
+        self.assertEqual(kept.read_text(), sent)
+
+    def test_a_task_told_only_to_carry_on_is_not_recorded_as_started(self):
+        self.start(task("a"))
+        before = self.state()
+        said = self.refused("dispatch", "--task", "a", "--handle-id", "T-a", brief=False)
+        for part in ("a needs --brief FILE", "also on an agent you already use", "only told the agent to carry on",
+                     "send it a brief now"):
+            self.assertIn(part, said)
+        self.assertIn("cannot read the brief file", self.refused("dispatch", "--task", "a", "--handle-id", "T-a",
+                                                                 "--brief", self.root / "none.md"))
+        self.assertEqual(self.state(), before)
+
+    def test_a_brief_its_agent_could_not_report_from_is_refused(self):
+        self.start(task("build"), task("check", "verifier", verifies="build"))
+        before = self.state()
+        cases = (("Carry on with the build task and tell {writer}.\n## Status\n## Branch\n## Verification\n",
+                  ["it does not name the task, build"]),  # "the build task" names it; "rebuild" would not
+                 ("Task {task}.\n## Status\n## Branch\n## Verification\n", ["it does not name you, the lead lead"]),
+                 ("Task {task} for {writer}. End with your Status and Branch.\n## What I did\n",
+                  ["it lacks the handoff format", "`## Status`, `## Branch`, `## Verification`"]),
+                 ("Rebuild it, {writer}.\n", ["it does not name the task, build", "it lacks the handoff format"]))
+        for text, needles in cases[1:]:
+            with self.subTest(text=text):
+                said = self.refused("dispatch", "--task", "build", "--handle-id", "T-b", "--brief",
+                                    self.brief("build", text=text))
+                for needle in needles + ["Send the agent a corrected brief"]:
+                    self.assertIn(needle, said)
+        self.assertEqual(self.state(), before)
+        self.ok("dispatch", "--task", "build", "--handle-id", "T-b", "--brief", self.brief("build", text=cases[0][0]))
+        self.finish("build")
+        # A verifier's handoff has other headings.
+        said = self.refused("dispatch", "--task", "check", "--handle-id", "T-c", "--brief",
+                            self.brief("check", text="Task {task} for {writer}.\n## Status\n## Branch\n## Verification\n"))
+        self.assertIn("no line `## Target`", said)
+        self.ok("dispatch", "--task", "check", "--handle-id", "T-c")
+
+    def test_the_leads_own_work_needs_no_brief(self):
+        self.start(task("own", agent="lead"))
+        self.ok("dispatch", "--task", "own", "--handle-id", "lead", "--handle-kind", "lead", "--model", OPUS,
+                "--route", "shared", brief=False)
+        self.assertIsNone(self.row("own")["history"][0]["briefPath"])
+        self.assertFalse((self.workspace / "briefs").exists())
+
+
+class LocalBranchInTheCheckout(Repository):
+    def test_an_unpushed_branch_the_checkout_holds_is_merged_like_any_other(self):
+        self.start(task("a"))
+        self.dispatch("a", "--route", "transfer")
+        self.git("branch", "fix-a")  # as a worktree of this repository would leave it
+        self.assertEqual(self.finish("a", "## Status\nsuccess\n## Branch\n`fix-a` (not pushed)\n")["whereabouts"],
+                         "local-branch")
+        step = next(step for step in self.ok("next")["doNow"] if step.startswith("Integrate a:"))
+        self.assertIn("--ref fix-a", step)
+        self.assertNotIn("file transfer", step)
+
+
+class VersionFourRun(Workspace):
+    """A run written before inspect, briefs and unpushed branches: the fields are added by sync."""
+
+    def test_it_is_read_and_sync_brings_it_to_the_new_shape(self):
+        self.start(task("a"), task("b"))
+        self.dispatch("a")
+
+        def as_version_4(state):
+            state["run"]["schemaVersion"] = 4
+            del state["run"]["inspecting"]
+            del state["run"]["settings"]["limits"]["check_minutes"]
+            for row in state["tasks"]:
+                del row["inspected"], row["headCommit"]
+                for entry in row["history"]:
+                    del entry["briefPath"]
+        self.edit_state(as_version_4)
+        found = self.ok("next")
+        self.assertIn("written at schemaVersion 4. Run sync --writer lead", found["notices"][0])
+        self.assertEqual((found["toInspect"], found["inspecting"]), ([], {"how": None, "everyMinutes": 30}))
+        self.assertIn("run sync --writer lead once", self.refused("inspect", "--task", "a", "--state", "working"))
+        self.ok("sync")
+        state = self.state()
+        self.assertEqual((state["run"]["schemaVersion"], state["run"]["inspecting"]), (5, None))
+        row = state["tasks"][0]
+        self.assertEqual((row["inspected"], row["headCommit"], row["history"][0]["briefPath"]), (None, None, None))
+        self.ok("inspect", "--task", "a", "--state", "idle")
+        step = self.ok("next")["doNow"][0]
+        self.assertIn("Send it the task again with what is left", step)  # no brief was kept for this attempt
 
 
 if __name__ == "__main__":

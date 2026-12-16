@@ -23,9 +23,10 @@ You are the lead: you own the goal, the plan and the final judgment, and you are
 
 - **Every delegated task names a model and an effort** from the `orchestrate` settings. The recorder refuses `inherit`, `default` and an empty value.
 - **Workers rarely run on your model, the run's most expensive seat.** Give file-changing work to a kind of agent that can be given its seat's model. When it works in its own environment and you may not push, send it your work by the harness's file transfer rather than use a helper on your model. The recorder refuses file-changing work or a second-level lead on your model unless the task's `agent` field says so.
-- **You are the only writer.** Only you run the recorder's writing commands and edit `plan.json`. Record each launch at once: `reserve`, launch under the printed title, `dispatch` with the returned handle. Save each agent's final message to a file unedited and pass that file to `complete`.
+- **You are the only writer.** Only you run the recorder's writing commands and edit `plan.json`. Record each launch at once: `reserve`, launch under the printed title, `dispatch` with the returned handle and the brief you sent. Save each agent's final message to a file unedited and pass that file to `complete`.
 - **Run `next` before every write.** Each write after `init` takes `--seen <token>` from the latest `next`; a write, plan edit or ledger change makes it stale, and the recorder refuses a stale one. Copy commands from `doNow`.
 - **Keep working while workers run.** A kind's `completion` decides whether you wait on it. Record each result as it arrives and dispatch what became launchable.
+- **Running means dispatched, not working.** The recorder knows that you launched a task, not what its agent is doing now. Before you tell the owner a task is running or building, read its agent's state with the harness's own tool and record it with `run.py inspect`. An agent that is idle with no handoff has stalled, whatever it said it would do next.
 - **Check once, on the whole.** One independent check runs on the integrated result; a single task gets its own verifier only when a mistake there is costly or hard to see.
 - **Close a worker once its result is integrated.** When `authority.closeWorkers` is true, close it yourself; otherwise ask the owner first.
 - **Ask the owner only through `decision-needed`.** Decide reversible, in-scope choices yourself. Record each ask and each such choice in the repository's ledger ([references/decisions.md](references/decisions.md)); replies give its summary line, not the cards again.
@@ -41,7 +42,7 @@ Delegate by context, not by role: hand off a piece that needs little from the re
 
 ## 1. Frame the run
 
-1. Resolve the settings: `python3 -B <this skill>/scripts/skills_config.py get orchestrate --declaration <this skill>/config/orchestrate.section.json --root <repository>`. It gives `seats` (a model and effort each), `limits` (concurrency, dispatches, depth, hours, and `task_hours` after which a task is overdue) and `retry`. To change them, use `configuring-skills`.
+1. Resolve the settings: `python3 -B <this skill>/scripts/skills_config.py get orchestrate --declaration <this skill>/config/orchestrate.section.json --root <repository>`. It gives `seats` (a model and effort each), `limits` (concurrency, dispatches, depth, hours, `task_hours` after which a task is overdue, and `check_minutes` after which you inspect a running agent) and `retry`. To change them, use `configuring-skills`.
 2. Learn what this harness can do. Run `python3 -B <harness-discovery>/scripts/state.py due --harness <name>`; when its first line starts with `due`, load `harness-discovery` and re-evaluate before you plan. Then read `state.py resolve --harness <name>`. `terms` lists each kind of agent with whether you can choose its model, whether it shares your checkout and how you learn it finished; `compaction` says what a compaction keeps. `adapters` names this skill's reference for the harness, such as [references/amp.md](references/amp.md); read it. When a tool's own parameters differ from the saved facts, the tool is right. With nothing saved, inspect your tool list.
 3. Write down the goal in the owner's words, the run's acceptance checks and what is out of scope, and let the owner correct it.
 4. Settle authority once and write it into `plan.json` as `authority`: may workers push branches, may you open a pull request, may you close finished workers without asking (`closeWorkers`), and which systems are off limits. `init` refuses a plan without it. Without push authority, choose the transfer route from [references/integration.md](references/integration.md) before the first dispatch.
@@ -71,14 +72,16 @@ Run `run.py next <workspace>`. It lists `launchable` tasks, tasks `waiting` on o
 
 For each launchable task:
 
-1. Write its brief from [references/briefs.md](references/briefs.md). Include the handoff format from that file word for word; the recorder reads its headings.
+1. Write its brief from [references/briefs.md](references/briefs.md) and save it to a file. Include the handoff format and the working rules from that file word for word; the recorder reads the handoff's headings. Every task gets a brief of its own, also one you give to an agent you already use: "carry on" starts nothing.
 2. `run.py reserve <workspace> --writer <you> --seen <token> --task <name>`. It prints the `title` to launch under.
 3. Launch it on the task's model and effort under that title, then run `next` again for a new token. If nothing was launched, `run.py release` the task.
-4. `run.py dispatch <workspace> --writer <you> --seen <token> --task <name> --handle-id <handle> --handle-kind <kind>`, where `<kind>` is the harness's name for the agent as `next` lists it under `agents`. Add `--model` with the model it really runs on when that is not the plan's seat, `--start-commit` when it started from another commit than `startingRef` names, and `--route shared|push|transfer` for how your work reached it; `--route transfer` lets an isolated agent run without push authority. `--where` and `--collect report|wait|check` record where it works and how you learn its result. If `dispatch` refuses, stop the agent you launched and follow the message.
-5. Record a worker task you do yourself the same way before you start it, with `--handle-kind lead --handle-id <your writer handle> --model <your model>`.
+4. `run.py dispatch <workspace> --writer <you> --seen <token> --task <name> --handle-id <handle> --handle-kind <kind> --brief <the brief's file>`, where `<kind>` is the harness's name for the agent as `next` lists it under `agents`. Add `--model` with the model it really runs on when that is not the plan's seat, `--start-commit` when it started from another commit than `startingRef` names, and `--route shared|push|transfer` for how your work reached it; `--route transfer` lets an isolated agent run without push authority. `--where` and `--collect report|wait|check` record where it works and how you learn its result. The recorder keeps the brief under `<workspace>/briefs/` and refuses one that does not name the task, name you, or give the handoff format. If `dispatch` refuses, stop the agent you launched and follow the message.
+5. Record a worker task you do yourself the same way before you start it, with `--handle-kind lead --handle-id <your writer handle> --model <your model>` and no brief.
 6. Choose one way to learn it finished, from the kind's `completion`. `each` reports one result at a time; `together` reaches you when the slowest of a batch finishes, so batch only tasks of similar length; `pull` reports nothing, so check it yourself.
 
-Before you end a turn with tasks running, make sure something will bring you back: a requested report, a wait, or a scheduled check.
+`next` lists `toInspect`: running tasks whose agent nothing has shown at work for `limits.check_minutes`, 30 unless the settings say otherwise. Read each agent's state with the tool `inspecting.how` names and record what you saw: `run.py inspect <workspace> --writer <you> --seen <token> --task <name> --state working|idle|blocked|unreachable`. `idle` means its turn ended and no handoff came. A task whose agent is idle, blocked or unreachable moves to `stalled`, and `doNow` says how to restart it; report it as stalled until you see it at work.
+
+Before you end a turn with tasks running, make sure something will bring you back: a requested report, a wait, or a scheduled check. A requested report comes only from an agent that is working, so inspect every agent under `toInspect` first.
 
 ## 4. Collect
 
@@ -100,7 +103,7 @@ When an agent finishes, save its final message to a file unedited and run `run.p
 2. Merge the task's branch into the one integration branch that only you write, and rerun the checks that cover what changed.
 3. `run.py integrate <workspace> --writer <you> --seen <token> --task <name> --commit <merge commit>` records it.
 
-When the work is in your own checkout with no branch, pass `--in-place` to `receipt` and `integrate` instead. A task under `unlocated` reported success with no branch and did not work in your checkout: find its work and bring it over before you integrate it.
+When the work is in your own checkout with no branch, pass `--in-place` to `receipt` and `integrate` instead. For a branch its handoff marks `(not pushed)` that your checkout does not hold, `doNow` gives the file-transfer steps. A task under `unlocated` reported success with no branch and did not work in your checkout: find its work and bring it over before you integrate it.
 
 ## 6. Close finished workers
 
@@ -129,7 +132,7 @@ Open the pull request if you have that authority, and say what its evidence cove
 After a restart or a compaction, run `run.py next <workspace>` and follow `doNow`. When you have lost the workspace path, `run.py leads --root <repository> --handle <your writer handle>` prints a pointer to each unfinished run you lead. To get this skill's text back, follow `compaction.restore` for your harness.
 
 - When `next` refuses because `plan.json` changed, run `sync` first. While the plan is edited, `sync` and `takeover` take no token.
-- A task shown as running has an unknown outcome until you inspect its agent with the tool that launched it. A task under `reserved` may have been launched without a record: look for an agent with its title, then `dispatch` or `release` it.
+- A task shown as running has an unknown outcome until you inspect its agent with the tool that launched it and record what you saw with `inspect`. A task under `reserved` may have been launched without a record: look for an agent with its title, then `dispatch` or `release` it.
 - When you restarted with a new handle, `run.py takeover <workspace> --writer <new> --seen <token> --from <old>` makes you the writer.
 - `run.py note` adds a line to the run's attention log for the next reader.
 

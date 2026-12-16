@@ -171,9 +171,12 @@ plans the work, gives every delegated task a named model and effort from the
 `orchestrate` settings, launches workers and verifiers with the harness's own
 agent tools, and checks the integrated result once. Its recorder,
 `scripts/run.py`, keeps the run in `.orchestrate/<slug>/` (`plan.json`,
-`state.json`, `handoffs/`), refuses a task with no named model, and enforces
-the configured limits on concurrent workers, dispatches, retries and depth. It
-launches nothing itself. The skill loads only when invoked by name. Its design
+`state.json`, `briefs/`, `handoffs/`), refuses a task with no named model or
+no brief, and enforces the configured limits on concurrent workers,
+dispatches, retries and depth. It launches nothing itself, so a task it shows
+as running is one the lead dispatched: the lead inspects each running agent
+and records what it saw, and an agent found idle with no handoff is listed as
+stalled. The skill loads only when invoked by name. Its design
 and the evidence behind it are in
 [docs/plans/orchestrator-skill-design.md](docs/plans/orchestrator-skill-design.md).
 
