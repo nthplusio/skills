@@ -13,8 +13,9 @@ Usage:
                   [--brief FILE]
   run.py inspect <workspace> --writer ID --task NAME... --state working|idle|blocked|unreachable [--note TEXT]
   run.py complete <workspace> --writer ID --task NAME --result finished|error|cancelled [--handoff FILE]
-  run.py receipt <workspace> --task NAME [--ref REF | --in-place]
-  run.py integrate <workspace> --writer ID --task NAME (--commit SHA [--ref REF] | --in-place)
+  run.py receipt <workspace> --task NAME [--ref REF | --in-place | --merged SHA [--after SHA]]
+  run.py integrate <workspace> --writer ID --task NAME (--commit SHA [--ref REF] | --in-place |
+                   --merged SHA [--after SHA])
   run.py note <workspace> --writer ID --message TEXT
   run.py status <workspace> [--out FILE] [--link-prefix URL]
   run.py takeover <workspace> --writer NEW --from OLD
@@ -1405,9 +1406,12 @@ class Run:
                              f"`{cli('integrate', '--task', name, '--in-place')}`.")
             else:
                 branch = shell_word(self.rows[name]["branch"])
+                landed = self.plan.get("prBase") or self.plan.get("baseBranch")
                 steps.append(f"Integrate {name}: `{cli('receipt', '--task', name, '--ref', branch, writes=False)}`, "
                              f"merge {branch} into your integration branch keeping its commits, then "
-                             f"`{cli('integrate', '--task', name, '--commit <merge commit>')}`.")
+                             f"`{cli('integrate', '--task', name, '--commit <merge commit>')}`. When a pull request "
+                             f"already landed it on {landed} squashed or rebased, pass `--merged <the commit it "
+                             "landed as>` to both commands in place of --ref and --commit.")
         for name in out["unlocated"]:
             steps.append(f"Find where {name}'s work is: it reported success with no branch outside your checkout. "
                          "Bring it over, then integrate it.")
@@ -1669,14 +1673,15 @@ def read_handoff(text, verifier=False, target=None):
 # Receipts: what a task changed, against what it was allowed to change
 # --------------------------------------------------------------------------
 
-def take_receipt(run, name, ref=None, in_place=False):
+def take_receipt(run, name, ref=None, in_place=False, merged=None, after=None):
     """Compare what a task changed with its pathsAllowed and pathsForbidden. `ok` is True, False,
-    or None with a `reason` when nothing on disk can be compared."""
+    or None with a `reason` when nothing on disk can be compared. merged names the commit a pull
+    request landed the work as, squashed or rebased, on the branch the run delivers to."""
     row, task = run.row(name), run.tasks.get(name)
     if task is None:
         raise Refusal(f"{name} is no longer in plan.json, so its paths are unknown; restore it there and run sync")
     allowed, forbidden = task.get("pathsAllowed") or [], task.get("pathsForbidden") or []
-    mode = "in-place" if in_place else "branch"
+    mode = "in-place" if in_place else "merged" if merged else "branch"
     top = top_of(run.meta["root"])
     if top is None:
         return {"task": name, "mode": mode, "ok": None,
@@ -1697,6 +1702,8 @@ def take_receipt(run, name, ref=None, in_place=False):
                   "unowned": [path for path in changed if not matches(allowed + siblings, path)]}
         report["ok"] = not (report["forbidden"] or report["unowned"])
         return report
+    if merged:
+        return merged_receipt(run, top, name, merged, after, allowed, forbidden)
     ref = ref or row["branch"]
     tip = commit_of(top, ref)
     if tip is None:
@@ -1729,6 +1736,51 @@ def take_receipt(run, name, ref=None, in_place=False):
     return report
 
 
+def merged_receipt(run, top, name, merged, after, allowed, forbidden):
+    """The receipt for work a pull request landed as its own commit or commits: what `after`..`merged`
+    changed, `after` being merged's first parent unless given. No commit there contains the task's
+    branch, so this cannot show that all of the branch landed; the lead reads the pull request for that."""
+    row = run.row(name)
+    tip = commit_of(top, merged)
+    if tip is None:
+        raise Refusal(f"--merged {merged} is not a commit in {top}; fetch the branch the pull request landed on, "
+                      "then repeat this command")
+    landed = run.plan.get("prBase") or run.plan.get("baseBranch")
+    home = next((ref for ref in (landed, f"origin/{landed}") if commit_of(top, ref)
+                 and git(top, "merge-base", "--is-ancestor", tip, commit_of(top, ref)) is not None), None)
+    if home is None:
+        raise Refusal(f"commit {tip[:12]} is on neither {landed} nor origin/{landed} in {top}. --merged records work "
+                      f"a pull request landed there: fetch {landed} first, or pass --commit for a merge on your own "
+                      "integration branch")
+    start = commit_of(top, row["startCommit"]) if row["startCommit"] else None
+    if start and git(top, "merge-base", "--is-ancestor", tip, start) is not None:
+        raise Refusal(f"commit {tip[:12]} was already in the commit {name} started from ({start[:12]}), so it cannot "
+                      "hold this attempt's work; pass the commit its pull request landed as")
+    if after:
+        base = commit_of(top, after)
+        if base is None:
+            raise Refusal(f"--after {after} is not a commit in {top}; pass the commit just before the first one the "
+                          "pull request landed")
+        if base == tip or git(top, "merge-base", "--is-ancestor", base, tip) is None:
+            raise Refusal(f"--after {base[:12]} does not come before --merged {tip[:12]}; pass the commit just before "
+                          "the first one the pull request landed")
+    else:
+        base = commit_of(top, f"{tip}^1")
+        if base is None:
+            raise Refusal(f"commit {tip[:12]} has no parent to compare with; pass --after with the commit just "
+                          "before the first one the pull request landed")
+    found = git(top, "diff", "--name-only", "-z", "--no-renames", base, tip)
+    changed = sorted(path for path in (found or "").split("\0") if path)
+    if not changed:
+        raise Refusal(f"commit {tip[:12]} changed no path since {base[:12]}, so it holds none of {name}'s work; pass "
+                      "the commit its pull request landed as")
+    report = {"task": name, "mode": "merged", "commit": tip, "after": base, "on": home, "changed": changed,
+              "outside": [path for path in changed if not matches(allowed, path)],
+              "forbidden": [path for path in changed if matches(forbidden, path)]}
+    report["ok"] = not report["outside"] and not report["forbidden"]
+    return report
+
+
 def receipt_refusal(report):
     """The refusal for a receipt that failed, with the report as the command's JSON."""
     parts = []
@@ -1739,8 +1791,10 @@ def receipt_refusal(report):
         paths = report.get(key) or []
         if paths:
             parts.append(f"{len(paths)} changed path(s) {what} ({', '.join(paths[:3])}{', ...' if len(paths) > 3 else ''})")
+    widen = (" If the pull request landed more than one commit, or the commit is not this task's, pass the right "
+             "--merged and --after.") if report.get("mode") == "merged" else ""
     return Refusal(f"the receipt for {report['task']} failed: {'; '.join(parts)}. Send the list back to the worker, or, "
-                   "when a change is wanted, give its path to a task in plan.json and run sync", report)
+                   f"when a change is wanted, give its path to a task in plan.json and run sync.{widen}", report)
 
 
 # --------------------------------------------------------------------------
@@ -2285,7 +2339,9 @@ def cmd_takeover(args):
 def cmd_receipt(args):
     run = Run(args.workspace)
     run.plan_current()
-    report = take_receipt(run, args.task, args.ref, args.in_place)
+    if args.after and not args.merged:
+        raise Refusal("--after goes with --merged: it names the commit just before the first one a pull request landed")
+    report = take_receipt(run, args.task, args.ref, args.in_place, args.merged, args.after)
     if report["ok"] is None:
         raise Refusal(f"no receipt can be taken for {args.task}: {report['reason']}; compare its changed paths with "
                       "its pathsAllowed by hand", report)
@@ -2295,8 +2351,11 @@ def cmd_receipt(args):
 
 
 def cmd_integrate(args):
-    if args.in_place and args.ref:
-        raise Refusal("--ref names the task's branch and goes with --commit; work done in place has no branch")
+    if args.ref and not args.commit:
+        raise Refusal("--ref names the task's branch and goes with --commit; work done in place or landed by a pull "
+                      "request is not read from a branch")
+    if args.after and not args.merged:
+        raise Refusal("--after goes with --merged: it names the commit just before the first one a pull request landed")
     with Lock(args.workspace):
         run = open_run(args)
         row, task = run.row(args.task), run.tasks.get(args.task)
@@ -2309,9 +2368,12 @@ def cmd_integrate(args):
             raise Refusal(f"{args.task} has not passed: it is {row['status']} with status "
                           f"{row['resultStatus'] or 'none'}, or a verifier of its latest attempt has not passed. "
                           "Record only a task that next lists under toIntegrate")
-        report = take_receipt(run, args.task, args.ref, args.in_place)
+        report = take_receipt(run, args.task, args.ref, args.in_place, args.merged, args.after)
         commit, top = None, top_of(run.meta["root"])
-        if not args.in_place:
+        mode = "in-place" if args.in_place else "merged" if args.merged else "commit"
+        if mode == "merged":
+            commit = report.get("commit") or args.merged
+        elif mode == "commit":
             commit = commit_of(top, args.commit) if top else args.commit
             if commit is None:
                 raise Refusal(f"--commit {args.commit} is not a commit in {top}; pass the commit on the integration "
@@ -2325,7 +2387,7 @@ def cmd_integrate(args):
             run.attention(f"{args.task}: recorded as integrated with no receipt, because {report['reason']}; "
                           "its changed paths were not compared with its pathsAllowed")
         row["whereabouts"] = "in-place" if args.in_place else "branch"  # the lead found the work and brought it in
-        row["integration"] = {"mode": "in-place" if args.in_place else "commit", "commit": commit,
+        row["integration"] = {"mode": mode, "commit": commit,
                               "ref": report.get("ref"), "tip": report.get("tip"), "attempt": row["attempts"],
                               "changed": len(report["changed"]) if report["ok"] else None, "at": now()}
         row["lastUpdate"] = now()
@@ -2854,12 +2916,20 @@ def main(argv=None):
     how = p.add_mutually_exclusive_group()
     how.add_argument("--ref", help="the ref that holds the task's work; defaults to the task's branch")
     how.add_argument("--in-place", action="store_true", help="the task worked in the run's checkout with no branch")
+    how.add_argument("--merged", metavar="SHA", help="the commit a pull request landed the work as, squashed or rebased")
+    p.add_argument("--after", metavar="SHA", help="with --merged: the commit just before the first one the pull "
+                                                  "request landed; defaults to the first parent of --merged")
     p = command("integrate", cmd_integrate, writes=True)
     p.add_argument("--task", required=True)
     how = p.add_mutually_exclusive_group(required=True)
     how.add_argument("--commit", help="the commit on the integration branch that holds the task's work")
     how.add_argument("--in-place", action="store_true", help="the work is in the shared checkout; there is no branch")
+    how.add_argument("--merged", metavar="SHA",
+                     help="the commit on the base branch that a pull request landed the work as, squashed or rebased, "
+                          "so that no commit there contains the task's branch")
     p.add_argument("--ref", help="with --commit: the ref that holds the task's work; defaults to the task's branch")
+    p.add_argument("--after", metavar="SHA", help="with --merged: the commit just before the first one the pull "
+                                                  "request landed; defaults to the first parent of --merged")
     p = command("note", cmd_note, writes=True)
     p.add_argument("--message", required=True)
     p = command("status", cmd_status)

@@ -105,6 +105,8 @@ When an agent finishes, save its final message to a file unedited and run `run.p
 
 When the work is in your own checkout with no branch, pass `--in-place` to `receipt` and `integrate` instead. For a branch its handoff marks `(not pushed)` that your checkout does not hold, `doNow` gives the file-transfer steps. A task under `unlocated` reported success with no branch and did not work in your checkout: find its work and bring it over before you integrate it.
 
+When a pull request already landed the task on the base branch, squashed or rebased, no commit there contains its branch. Fetch the base branch and pass `--merged <the commit it landed as>` to `receipt` and `integrate` in place of `--ref` and `--commit`, with `--after <the commit before the first one>` when it landed more than one commit.
+
 ## 6. Close finished workers
 
 `next` lists `toClose`: owner-kind agents whose task will not be offered again and whose work, when it changes files, is integrated. Close each one when it is listed, before you launch anything else: `doNow` puts these steps first, and a finished agent you may close holds one of the `limits.concurrent` slots until you do. `closing.how` says how this harness closes an agent, and `closing.retain` what to fetch first. For each one, fetch what `closing.retain` names, close the agent with the harness's own tool, then run `run.py close <workspace> --writer <you> --seen <token> --handle-id <handle>`. To give a finished agent another task instead, reserve that task with `--reuse <its handle>`.

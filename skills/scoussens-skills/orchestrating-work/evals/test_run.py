@@ -1002,6 +1002,71 @@ class BranchReceipt(Repository):
         self.assertEqual(self.ok("next")["integrated"], {"a": merged})
 
 
+class MergedPullRequest(Repository):
+    """Work a pull request landed on the base branch as its own commit: no commit there contains the branch."""
+
+    def passed(self, *names):
+        for name in names:
+            self.dispatch(name)
+            self.finish(name, f"## Status\nsuccess\n## Branch\norch/demo/{name}\n")
+
+    def squash(self, branch):
+        """Land a branch on main as one new commit, as a squash merge does."""
+        self.git("merge", "-q", "--squash", branch)
+        self.git("commit", "-q", "-m", f"{branch} (squashed)")
+        return self.git("rev-parse", "HEAD")
+
+    def test_a_squash_merge_is_recorded_where_no_commit_contains_the_branch(self):
+        self.start(task("a"), task("final", "verifier", dependsOn=["a"]))
+        self.passed("a")
+        tip = self.branch("orch/demo/a", "main", "packages/a/new.py")
+        landed = self.squash("orch/demo/a")
+        self.assertIn(f"does not contain orch/demo/a ({tip[:12]})", self.refused("integrate", "--task", "a", "--commit", "main"))
+        found = self.ok("receipt", "--task", "a", "--merged", landed)
+        self.assertEqual((found["mode"], found["commit"], found["after"], found["on"], found["changed"], found["ok"]),
+                         ("merged", landed, self.second, "main", ["packages/a/new.py"], True))
+        done = self.integrate("a", "--merged", "main")
+        self.assertEqual([done["integration"][key] for key in ("mode", "commit", "ref", "tip", "changed")],
+                         ["merged", landed, None, None, 1])
+        found = self.ok("next")
+        self.assertEqual((found["integrated"], found["toIntegrate"], found["launchable"]), ({"a": landed}, [], ["final"]))
+
+    def test_the_commit_must_be_new_on_the_base_and_inside_the_tasks_paths(self):
+        self.start(task("a"), task("b"))
+        self.passed("a", "b")
+        self.branch("orch/demo/a", "main", "packages/a/new.py")
+        self.branch("orch/demo/b", "main", "packages/b/new.py")
+        self.assertIn(f"commit {self.second[:12]} was already in the commit a started from",
+                      self.refused("integrate", "--task", "a", "--merged", self.second))
+        self.assertIn("is on neither main nor origin/main", self.refused("integrate", "--task", "a", "--merged", "orch/demo/a"))
+        self.assertIn("--merged nowhere is not a commit", self.refused("integrate", "--task", "a", "--merged", "nowhere"))
+        other = self.squash("orch/demo/b")  # another task's pull request
+        said = self.refused("integrate", "--task", "a", "--merged", other)
+        self.assertIn("1 changed path(s) outside its pathsAllowed (packages/b/new.py)", said)
+        self.assertIn("pass the right --merged and --after", said)
+        self.assertIsNone(self.row("a")["integration"])
+        self.assertIn("--after goes with --merged", self.refused("integrate", "--task", "a", "--in-place", "--after", other))
+        self.assertIn("--ref names the task's branch and goes with --commit",
+                      self.refused("integrate", "--task", "a", "--merged", other, "--ref", "orch/demo/a"))
+        self.assertEqual(self.integrate("b", "--merged", other)["integration"]["commit"], other)
+
+    def test_after_widens_the_receipt_to_every_commit_a_rebase_merge_landed(self):
+        self.start(task("a"))
+        self.passed("a")
+        # Two commits land on main, as a rebase merge leaves them, and the first strays outside the task's paths.
+        self.write("packages/b/sneaky.py")
+        self.commit("one of two")
+        self.write("packages/a/new.py")
+        last = self.commit("two of two")
+        self.assertEqual(self.ok("receipt", "--task", "a", "--merged", last)["changed"], ["packages/a/new.py"])
+        said = self.refused("receipt", "--task", "a", "--merged", last, "--after", self.second)
+        self.assertIn("1 changed path(s) outside its pathsAllowed (packages/b/sneaky.py)", said)
+        self.assertEqual((self.report()["after"], self.report()["changed"]),
+                         (self.second, ["packages/a/new.py", "packages/b/sneaky.py"]))
+        self.assertIn("does not come before --merged", self.refused("receipt", "--task", "a", "--merged", last, "--after", last))
+        self.assertIn("--after goes with --merged", self.refused("receipt", "--task", "a", "--after", last))
+
+
 class SharedTreeReceipt(Repository):
     def begin(self):
         """Two files already differ from HEAD before the run begins: they are the baseline, not anyone's work."""
@@ -2773,11 +2838,11 @@ class LeadText(Workspace):
         skill = (SKILL / "SKILL.md").read_text(encoding="utf-8")
         for part in ("**Close each worker as soon as `next` lists it under `toClose`.**", '`"closeWorkers": false`',
                      "`askOwner` true", "run.py adopt <workspace>", "`--reuse <handle>`",
-                     "the total number of launches in the whole run",
+                     "`--merged <the commit it landed as>`", "the total number of launches in the whole run",
                      "It is not the number of workers at once"):
             self.assertIn(part, skill)
         usage = SCRIPT.read_text(encoding="utf-8").split('"""')[1]
-        for part in ("run.py adopt <workspace>", "[--reuse HANDLE]"):
+        for part in ("run.py adopt <workspace>", "[--reuse HANDLE]", "--merged SHA [--after SHA]"):
             self.assertIn(part, usage)
         self.assertIn("record it with `run.py adopt`", (SKILL / "references" / "amp.md").read_text(encoding="utf-8"))
 

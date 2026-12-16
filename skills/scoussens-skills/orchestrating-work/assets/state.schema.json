@@ -866,30 +866,31 @@
         "mode": {
           "enum": [
             "commit",
-            "in-place"
+            "in-place",
+            "merged"
           ],
-          "description": "commit: merged on the integration branch; in-place: the work is in the shared checkout"
+          "description": "commit: merged on the integration branch; in-place: the work is in the shared checkout; merged: a pull request landed it on the base branch as its own commit, squashed or rebased"
         },
         "commit": {
           "type": [
             "string",
             "null"
           ],
-          "description": "the integration commit that contains the task; null in place"
+          "description": "the commit that holds the task's work: the integration commit that contains its branch, or the commit a pull request landed it as; null in place"
         },
         "ref": {
           "type": [
             "string",
             "null"
           ],
-          "description": "the task's ref the receipt read; null in place"
+          "description": "the task's ref the receipt read; null in place and for a merged pull request"
         },
         "tip": {
           "type": [
             "string",
             "null"
           ],
-          "description": "the commit ref named then; null in place"
+          "description": "the commit ref named then; null in place and for a merged pull request"
         },
         "attempt": {
           "type": "integer",

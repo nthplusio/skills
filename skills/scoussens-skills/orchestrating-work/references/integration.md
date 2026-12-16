@@ -34,6 +34,12 @@ Before you copy a worker's files in, fetch them into a scratch directory and cop
 
 A task that reported success with no branch, from an agent that did not work in your checkout, is listed under `unlocated` and kept out of `toIntegrate`: nobody knows where its work is. Ask the agent or look in its workspace, bring the work over, then record it with `integrate --commit` or `--in-place`.
 
+## Work a pull request landed
+
+When the owner's process lands each task through its own pull request, the base branch is where the result comes together, and a squash or rebase merge leaves no commit there that contains the task's branch. Merging a pull request takes the authority you settled in step 1. Once it is merged, fetch the base branch and run `run.py receipt <workspace> --task <name> --merged <the commit it landed as>`, then `integrate` with the same `--merged`. A rebase merge lands several commits: pass the last one as `--merged` and the commit just before the first as `--after`.
+
+The receipt compares the paths those commits changed with the task's `pathsAllowed` and `pathsForbidden`, and refuses a commit that is not on the base branch or that the task already started from. It cannot show that all of the branch landed, so read the pull request's own state for that. Start dependent tasks from the landed commit.
+
 ## Finish
 
-Run the final check on the integration branch (step 6 of the skill). Update the branch against the base under the repository's own policy and rerun what that touched. Opening the pull request, merging it and deleting worker branches are separate actions; do each only with the authority you settled in step 1, and confirm no agent still has work on a branch before you delete it. Close worker agents as `toClose` lists them (step 6 of the skill), after fetching what `closing.retain` names.
+Run the final check on the integration branch (step 7 of the skill). Update the branch against the base under the repository's own policy and rerun what that touched. Opening the pull request, merging it and deleting worker branches are separate actions; do each only with the authority you settled in step 1, and confirm no agent still has work on a branch before you delete it. Close worker agents as `toClose` lists them (step 6 of the skill), after fetching what `closing.retain` names.
