@@ -2395,6 +2395,12 @@ class Decisions(Workspace):
         lines = {line.split(":")[0]: line for line in self.report().splitlines() if line.startswith("- D")}
         self.assertTrue(lines["- D1"].endswith(f"Holds this run's a. Notes: {notes}"), lines["- D1"])
         self.assertTrue(lines["- D2"].endswith("Holds this run's b."), lines["- D2"])  # no notes file, none named
+        # Once the ledger says where notes are published, the report gives that address, which the owner can open.
+        self.decide("publish-notes", "https://example.test/decisions/{id}.md")
+        lines = {line.split(":")[0]: line for line in self.report().splitlines() if line.startswith("- D")}
+        self.assertTrue(lines["- D1"].endswith("Holds this run's a. Notes: https://example.test/decisions/D1.md"),
+                        lines["- D1"])
+        self.assertTrue(lines["- D2"].endswith("Holds this run's b."), lines["- D2"])
 
     def test_a_ledger_from_before_cards_had_fields_is_still_read(self):
         self.start(task("a"), task("b"))
@@ -2498,9 +2504,11 @@ class LedgerInTheCheckout(Repository):
         self.start(task("a"))
         self.dispatch("a", "--route", "shared")
         self.write("packages/a/new.py")
-        self.decide(("add", "--question", "Q?", *FIELDS), ("add", "--question", "R?", *FIELDS), ("render",))
+        self.decide(("add", "--question", "Q?", *FIELDS), ("add", "--question", "R?", *FIELDS), ("render",),
+                    ("render", "--notes"))
         names = sorted(p.name for p in (self.root / ".nthplusio-skills").iterdir())
-        self.assertTrue({"decisions.json", "decisions.json.bak", "decisions.md"} <= set(names), names)
+        self.assertTrue({"decisions.json", "decisions.json.bak", "decisions.md", "decisions-notes.md"} <= set(names),
+                        names)
         self.finish("a", "## Status\nsuccess\n")
         found = self.ok("receipt", "--task", "a", "--in-place")
         self.assertEqual((found["ok"], found["changed"], found["unowned"]), (True, ["packages/a/new.py"], []))

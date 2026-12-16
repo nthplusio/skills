@@ -388,14 +388,14 @@ def run_files(top, workspace):
 
 def record_file(top, workspace, path):
     """Whether path is the run's own record or the repository's decision ledger with its backup, scratch file,
-    rendered page and notes files (the directory named as the ledger without .json), which the lead writes in
-    the checkout while tasks work in it."""
+    rendered page, rendered notes page and notes files (the directory named as the ledger without .json), which
+    the lead writes in the checkout while tasks work in it."""
     own = run_files(top, workspace)
     ledger = ledger_path(top)
     names, notes = set(), None
     if ledger is not None:
         rel = ledger.relative_to(Path(top).resolve()).as_posix()
-        names = {rel, rel + ".bak", rel + ".tmp", rel[:-len(".json")] + ".md"}
+        names = {rel, rel + ".bak", rel + ".tmp", rel[:-len(".json")] + ".md", rel[:-len(".json")] + "-notes.md"}
         notes = rel[:-len(".json")] + "/"
     return bool(own and path.startswith(own)) or path in names or bool(notes and path.startswith(notes))
 
@@ -2302,7 +2302,7 @@ RULING_WIDTH = 160  # the most characters of a ruling the report prints; the led
 def decisions_section(run, out):
     """The report's Decisions section, as lines, one per entry: none when the run has no ledger or an empty one.
     A ruling is flattened to one line and cut at RULING_WIDTH, and an open ask that has a notes file ends with
-    that file's path."""
+    the address its notes are published at, or with that file's path when the ledger records no address."""
     if run.ledger_fault:
         return ["", "## Decisions", "", f"- The ledger cannot be read, so no task starts until it is repaired: "
                                         f"{run.ledger_fault}"]
@@ -2324,7 +2324,10 @@ def decisions_section(run, out):
 
     def notes(entry):
         path = sibling("decisions").notes_path(run.ledger_file, entry["id"])
-        return f" Notes: {path}" if path.is_file() else ""
+        if not path.is_file():
+            return ""
+        address = run.ledger["notesPublished"]
+        return f" Notes: {address.replace(sibling('decisions').EACH, entry['id']) if address else path}"
 
     opened = [e for e in entries if e["kind"] == "ask" and e["status"] == "open"]
     standing = [e for e in entries if e["kind"] == "decided" and e["status"] == "standing"]
