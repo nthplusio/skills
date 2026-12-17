@@ -118,12 +118,18 @@ export function metadataFiles(root, catalog) {
   for (const entry of catalog.entries) {
     files.set(`${entry.path}/agents/openai.yaml`, stringify({ interface: { display_name: entry.name }, policy: { allow_implicit_invocation: entry.activation !== 'manual-only' } }))
   }
-  const skills = bundleEntries(catalog, 'coding-agent').map((e) => `./${e.path}`)
+  const coding = bundleEntries(catalog, 'coding-agent')
+  const skills = coding.map((e) => `./${e.path}`)
   const manifest = { ...identity(catalog, 'coding-agent'), skills }
   files.set('.claude-plugin/plugin.json', json(manifest))
   const marketplace = readJson(join(root, '.claude-plugin/marketplace.json'))
-  const native = marketplace.plugins.filter((p) => p.name !== manifest.name)
-  files.set('.claude-plugin/marketplace.json', json({ ...marketplace, plugins: [...native, { name: manifest.name, source: './', description: manifest.description, skills }] }))
+  const generated = new Set([manifest.name, ...catalog.entries.map((e) => e.name)])
+  const native = marketplace.plugins.filter((p) => !generated.has(p.name))
+  // A source whose root holds SKILL.md installs as a one-skill plugin; entry dependencies install required companions.
+  // strict: false makes the entry the manifest, which claude.ai's sync requires without a plugin.json. The root
+  // bundle stays out: claude.ai skips a root plugin whose tree holds the native plugins' nested plugin.json files.
+  const single = coding.map((e) => ({ name: e.name, source: `./${e.path}`, description: e.description, version: catalog.version, category: 'productivity', strict: false, ...(e.required.length && { dependencies: e.required }), homepage: `https://github.com/nthplusio/skills/tree/main/${e.path}` }))
+  files.set('.claude-plugin/marketplace.json', json({ ...marketplace, plugins: [...native, ...single] }))
   files.set('.agents/plugins/marketplace.json', json({ name: 'nthplusio-skills', interface: { displayName: 'nthplusio coding-agent candidates' }, plugins: [{ name: manifest.name, source: { source: 'local', path: './' }, policy: { installation: 'AVAILABLE', authentication: 'ON_INSTALL' }, category: 'Productivity' }] }))
   return files
 }

@@ -32,8 +32,10 @@ Untracked personal files are never swept into an archive. Review tracked data
 and run the private-terms check before any publication; filename guards cannot
 prove arbitrary text contains no secrets.
 
-The source Claude marketplace entry restricts root plugin discovery to the
-curated paths. A manifest's `skills` field alone adds to Claude's default scan.
+The Claude marketplace lists each coding-agent skill as its own
+plugin whose source is the skill directory; Claude treats a source with a root
+`SKILL.md` as a one-skill plugin, and the entry's `dependencies` install
+required companions. A manifest's `skills` field alone adds to Claude's default scan.
 OpenAI's source catalog uses the documented Claude-compatible manifest fallback;
 its actual client selection behavior is unverified. Conventional generated
 exports contain only the selected closure, so have no default-scan ambiguity.
