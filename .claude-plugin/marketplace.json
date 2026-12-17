@@ -61,7 +61,7 @@
     {
       "name": "chrome-extensions",
       "source": "./skills/scoussens-skills/chrome-extensions",
-      "description": "Builds, debugs, and publishes Chrome extensions with Manifest V3 patterns, rules for the most common broken builds, chrome.* API references, and Chrome Web Store listing, permission-justification, and privacy-policy guidance. Use when creating or changing a Chrome or browser extension, manifest.json, content scripts, an extension service worker, popup, side panel, chrome.* APIs, declarativeNetRequest, omnibox, context menus, userScripts, DevTools panels, or tab capture, or when publishing to the Chrome Web Store, answering a review rejection, writing permission justifications, or drafting a privacy policy. Not for ordinary web pages; use modern-web-guidance for those.",
+      "description": "Builds, debugs, and publishes Chrome extensions with Manifest V3 patterns, rules for the most common broken builds, chrome.* API references, and Chrome Web Store listing, permission-justification, and privacy-policy guidance.",
       "version": "0.0.0",
       "category": "productivity",
       "strict": false,
@@ -91,7 +91,7 @@
     {
       "name": "decision-needed",
       "source": "./skills/scoussens-skills/decision-needed",
-      "description": "Turns every question put to the user into a short decision card, ask and recommendation first, then why it is asked and options traced through an example, with evidence in a linked notes file. Records each in a ledger, shows it once, then counts open and blocking ones in one line. Use before sending any message that asks the user to choose, approve, or confirm, such as a reply ending in \"Waiting on you\", \"still open\", or \"Reply in the form\", an \"I recommend X\" that waits for a yes, a list of open decisions, a reminder of earlier asks, suggested replies that answer a choice, or a turn that ends waiting on input. Also use when the user asks \"what are the open decisions\", says they need more context to decide, or asks for the decisions skill. Once loaded, apply it to every later ask in the thread. Adds context to questionnaires, grilling interviews, decision queues, and multiple-choice dialogs without replacing them. Not for reversible choices the agent can make itself or updates that ask nothing.",
+      "description": "Turns every question put to the user into a short decision card, ask and recommendation first, then why it is asked and options traced through an example, with evidence in a linked notes file. Records each in a ledger, shows it once, then counts open and blocking ones in one line.",
       "version": "0.0.0",
       "category": "productivity",
       "strict": false,
@@ -118,7 +118,7 @@
     {
       "name": "good-color-and-type",
       "source": "./skills/scoussens-skills/good-color-and-type",
-      "description": "Design rules for color and typography in interfaces — one brand color plus neutrals, 60-30-10, a 50–900 scale, role-named tokens, states, dark mode, contrast, then type anatomy, spacing, a ratio type scale, weights, pairing and fine details, with one cheatsheet. Use when choosing or reviewing colors, a palette, brand or accent colors, dark mode, contrast or accessibility of text, design tokens, typography, fonts or font pairing, a type scale, font sizes, weights, line height, letter spacing, or line length, or when a UI looks flat, noisy, or hard to read. Not for writing the CSS itself; use good-css for that and modern-web-guidance for browser support.",
+      "description": "Design rules for color and typography in interfaces — one brand color plus neutrals, 60-30-10, a 50–900 scale, role-named tokens, states, dark mode, contrast, then type anatomy, spacing, a ratio type scale, weights, pairing and fine details, with one cheatsheet.",
       "version": "0.0.0",
       "category": "productivity",
       "strict": false,
@@ -145,7 +145,7 @@
     {
       "name": "maintaining-ui-standards",
       "source": "./skills/scoussens-skills/maintaining-ui-standards",
-      "description": "Finds or creates a product's UI standards document, audits every page and shared component against it in the rendered UI and the code, finds the unwritten standards most of the UI already follows and proposes them in the document's own wording, then ends with a phased fix plan and the owner's decisions. Use when asked to audit UI consistency or conventions, check pages against a design system, DESIGN.md or UI guidelines, write down the UI rules a product follows, or keep a UI standards document current. Not for building or restyling one component (use good-css), choosing colours or type (use good-color-and-type), or browser support questions (use modern-web-guidance).",
+      "description": "Finds or creates a product's UI standards document, audits every page and shared component against it in the rendered UI and the code, finds the unwritten standards most of the UI already follows and proposes them in the document's own wording, then ends with a phased fix plan and the owner's decisions.",
       "version": "0.0.0",
       "category": "productivity",
       "strict": false,
@@ -154,7 +154,7 @@
     {
       "name": "making-repos-agent-ready",
       "source": "./skills/scoussens-skills/making-repos-agent-ready",
-      "description": "Assesses how well a repository supports AI coding agents, plans ranked fixes, and implements them with proven agent-neutral guardrails, one verify command, a lean AGENTS.md, a one-command setup and an evidence bundle for the owner to approve. Runs in Plan (report only), Assisted (owner picks fixes) or Auto mode. Use when asked to make a repo agent-ready or agent-friendly, audit agent readiness, set up AGENTS.md or CLAUDE.md, add agent guardrails, hooks or permissions, or give agents a way to verify their own work. Not for one failing check, a single CI redesign (use optimize-ci) or writing one ticket.",
+      "description": "Assesses how well a repository supports AI coding agents, plans ranked fixes, and implements them with proven agent-neutral guardrails, one verify command, a lean AGENTS.md, a one-command setup and an evidence bundle for the owner to approve. Runs in Plan (report only), Assisted (owner picks fixes) or Auto mode.",
       "version": "0.0.0",
       "category": "productivity",
       "strict": false,
@@ -175,7 +175,7 @@
     {
       "name": "modern-web-guidance",
       "source": "./skills/scoussens-skills/modern-web-guidance",
-      "description": "Searches Google Chrome's Modern Web Guidance for current HTML, CSS, and client-side JavaScript patterns, Baseline browser support, and fallbacks through a pinned offline CLI. Use before writing or changing web UI or browser code — dialogs, popovers, tables, forms, validation, autofill, dark mode, anchor positioning, container queries, view transitions, scroll-driven animations, accessibility, Core Web Vitals (LCP, INP, CLS), image loading, passkeys, HTML sanitization, web components, dates and time zones, built-in AI, or WebAssembly — including that code inside React, Vue, or other frameworks, or when asked to modernize legacy web code. Not for backend, SQL, API routes, CI, Docker, build or lint configuration, tests, or renames.",
+      "description": "Searches Google Chrome's Modern Web Guidance for current HTML, CSS, and client-side JavaScript patterns, Baseline browser support, and fallbacks through a pinned offline CLI.",
       "version": "0.0.0",
       "category": "productivity",
       "strict": false,
@@ -193,7 +193,7 @@
     {
       "name": "orchestrating-work",
       "source": "./skills/scoussens-skills/orchestrating-work",
-      "description": "Runs a large goal as an orchestrated run — a lead agent plans the work, gives every delegated task a named model and effort, dispatches workers and verifiers with the harness's own agent tools, records each handoff in files, and checks the integrated result once. Use only when explicitly asked to orchestrate a goal, fan work out across agents or threads, or run a multi-agent build, or for /orchestrating-work. Not for work one agent can finish in one context window, a single delegated subtask, a PR review round, or a status record on its own.",
+      "description": "Runs a large goal as an orchestrated run — a lead agent plans the work, gives every delegated task a named model and effort, dispatches workers and verifiers with the harness's own agent tools, records each handoff in files, and checks the integrated result once. Use only when explicitly asked to orchestrate a goal, fan work out across agents or threads, or run a multi-agent build, or for /orchestrating-work.",
       "version": "0.0.0",
       "category": "productivity",
       "strict": false,
@@ -226,7 +226,7 @@
     {
       "name": "pr-review-round",
       "source": "./skills/scoussens-skills/pr-review-round",
-      "description": "Reviews every non-draft PR against a base branch, oldest first, with risk-scaled depth and findings verified at the current head. Judges each PR against the others too: supersession, duplicates, conflicts and work the base already landed. Asks for a work level: assess, review with or without approvals, minor fixes and base merges, or workers that bring failing PRs to approval. Writes, merges and dismissals stay within explicit authority. Use only when asked for a review round, queue triage, or to clear the review queue. Not for a single-PR review, a merged-work recap, or explaining a change.",
+      "description": "Reviews every non-draft PR against a base branch, oldest first, with risk-scaled depth and findings verified at the current head. Judges each PR against the others too: supersession, duplicates, conflicts and work the base already landed. Asks for a work level: assess, review with or without approvals, minor fixes and base merges, or workers that bring failing PRs to approval. Writes, merges and dismissals stay within explicit authority.",
       "version": "0.0.0",
       "category": "productivity",
       "strict": false,
@@ -280,7 +280,7 @@
     {
       "name": "tracking-projects",
       "source": "./skills/scoussens-skills/tracking-projects",
-      "description": "Keeps a project's running record of work done and remaining, with lanes, a Done table with checks and CI, and an overview visual that shows the owner decision queue from the repository's decisions ledger. Each decision gives the owner the question, recommendation, why it is asked, options, and what it holds up. Use when asked to start or update a project tracking document, a status record that worker threads report to, or an owner decision queue, or when an orchestrating skill or agent needs one. Not for one-off status replies, standups, or ticket edits.",
+      "description": "Keeps a project's running record of work done and remaining, with lanes, a Done table with checks and CI, and an overview visual that shows the owner decision queue from the repository's decisions ledger. Each decision gives the owner the question, recommendation, why it is asked, options, and what it holds up.",
       "version": "0.0.0",
       "category": "productivity",
       "strict": false,
