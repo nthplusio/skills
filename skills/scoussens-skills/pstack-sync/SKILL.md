@@ -44,8 +44,10 @@ the owner's approval, not an automatic discard.
 
 Resolve the script from the installed skill directory, independently of the
 destination: `python3 "<absolute installed skill directory>/scripts/sync.py" <command> --repo "<skills-dir>" --harness <harness> [--set <set>]`.
-Without `--set` the command works on pstack. Keep the whole skill directory;
-the destination also needs its `pstack-sync/` seeds and adapters.
+Without `--set` the command works on pstack. Keep the whole skill directory:
+the script reads sets, seeds and adapters from `<skills-dir>/pstack-sync/` when
+the destination has one, else from its own directory, as in a Claude Code or
+Codex plugin install.
 
 1. **Prepare before state writes.** Identify the harness and authorized destination from the request, context and read-only inspection of saved facts or the shipped profile's Destination. Before running discovery, creating a profile, or invoking script commands that initialize state, prepare that directory. Inspect its status, staged changes, local commits and `.nthplusio-skills/`; preserve unrelated work. Prefer a non-destructive update or a separate clean checkout. A profile's reset command is not authority to discard changes: if preparation needs a reset, obtain approval for the exact affected state and preserve it outside the reset target first. Finish that preparation before writing discovery or profile state. Done when the destination is writable, its baseline is recorded, and existing changes are preserved or the run is held for reconciliation.
 2. **Identify the harness in durable state.** Load `harness-discovery` for the prepared repository that holds the skills directory, passing `--root <that repository>` when it is not the working directory's repository. It adds or refreshes this harness's entry, or reuses a valid saved one, and reports the entry's key and slug. `<harness>` is the slug: `amp`, `claude-code`, `codex`, `cursor`. Without `harness-discovery`, name the product from your own context and derive the slug the same way, by lowercasing it and joining words with hyphens. Done when you can name the key, the slug, and the evidence.

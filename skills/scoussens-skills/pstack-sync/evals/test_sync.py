@@ -302,6 +302,17 @@ class DependencyTests(unittest.TestCase):
         self.assertIn("A new portable rule.", (self.skills / "alpha/references/workflow.md").read_text())
         self.assertIn("[nthplusio workflow]", installed.read_text())
 
+    def test_runs_from_a_plugin_install_outside_the_destination(self):
+        """A Claude Code or Codex plugin keeps the skill in its own cache, not in the skills directory it syncs."""
+        self.upstream()
+        (self.shared() / "harness").mkdir(parents=True)
+        (self.shared() / "harness" / "test.md").write_text(PROFILE)
+        shutil.rmtree(self.skills / sync.SELF)
+        report = self.run_sync()
+        self.assertEqual(sorted(report["added"]),
+                         sorted(["alpha", "beta", "principle-tidy", "deslop", "verify", sync.AGENTS]))
+        self.assertFalse((self.skills / sync.SELF).exists())
+
     def test_extension_drift_is_not_silently_overwritten(self):
         self.upstream()
         self.extend_alpha({"references/workflow.md": "references/orchestration.md"})
