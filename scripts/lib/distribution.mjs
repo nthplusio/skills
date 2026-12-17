@@ -123,8 +123,8 @@ export function metadataFiles(root, catalog) {
   const manifest = { ...identity(catalog, 'coding-agent'), skills }
   files.set('.claude-plugin/plugin.json', json(manifest))
   const marketplace = readJson(join(root, '.claude-plugin/marketplace.json'))
-  const generated = new Set([manifest.name, ...catalog.entries.map((e) => e.name)])
-  const native = marketplace.plugins.filter((p) => !generated.has(p.name))
+  // Native plugins live in plugins/; every other entry is regenerated, so a removed skill's entry goes too.
+  const native = marketplace.plugins.filter((p) => typeof p.source === 'string' && p.source.startsWith('./plugins/'))
   // A source whose root holds SKILL.md installs as a one-skill plugin; entry dependencies install required companions.
   // strict: false makes the entry the manifest, which claude.ai's sync requires without a plugin.json. The root
   // bundle stays out: claude.ai skips a root plugin whose tree holds the native plugins' nested plugin.json files.

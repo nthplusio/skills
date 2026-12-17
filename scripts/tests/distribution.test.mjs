@@ -104,7 +104,10 @@ test('build real archives with all tracked resources, licenses, policy and repro
 test('generated metadata excludes native mods and preserves native Claude entries', (t) => {
   const root = fixture(t)
   const isNative = (p) => p.source.startsWith('./plugins/')
-  const native = readJson(join(root, '.claude-plugin/marketplace.json')).plugins.filter(isNative)
+  const before = readJson(join(root, '.claude-plugin/marketplace.json'))
+  const native = before.plugins.filter(isNative)
+  before.plugins.push({ name: 'retired-skill', source: './skills/scoussens-skills/retired-skill', strict: false })
+  writeFileSync(join(root, '.claude-plugin/marketplace.json'), JSON.stringify(before))
   const catalog = syncMetadata(root)
   const plugins = readJson(join(root, '.claude-plugin/marketplace.json')).plugins
   assert.deepEqual(plugins.filter(isNative), native)
