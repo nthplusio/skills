@@ -60,8 +60,9 @@ test('build real archives with all tracked resources, licenses, policy and repro
     assert(entries[`${prefix}/LICENSE`])
     const plugin = name.startsWith('nthplusio-')
     const sourceNames = plugin ? paths.filter((p) => /^.*\/skills\/[^/]+\/SKILL.md$/.test(p)).map((p) => p.split('/')[2]) : [prefix]
-    assert.equal(sourceNames.length, plugin ? (name.includes('conversation') ? 6 : 30) : 1)
-    assert(!sourceNames.includes('picking-skills') && !sourceNames.includes('pstack-sync'))
+    assert.equal(sourceNames.length, plugin ? (name.includes('conversation') ? 6 : 31) : 1)
+    assert(!sourceNames.includes('picking-skills'))
+    if (plugin && !name.includes('conversation')) assert(sourceNames.includes('pstack-sync'))
     if (plugin) {
       const portable = JSON.parse(entries[`${prefix}/plugin.json`].text)
       assert.deepEqual(Object.keys(portable).sort(), ['$schema', 'description', 'license', 'name', 'version'])
@@ -102,15 +103,31 @@ test('build real archives with all tracked resources, licenses, policy and repro
 
 test('generated metadata excludes native mods and preserves native Claude entries', (t) => {
   const root = fixture(t)
-  const native = readJson(join(root, '.claude-plugin/marketplace.json')).plugins.filter((p) => p.name !== 'nthplusio-coding-agent')
-  syncMetadata(root)
-  assert.deepEqual(readJson(join(root, '.claude-plugin/marketplace.json')).plugins.filter((p) => p.name !== 'nthplusio-coding-agent'), native)
+  const isNative = (p) => p.source.startsWith('./plugins/')
+  const before = readJson(join(root, '.claude-plugin/marketplace.json'))
+  const native = before.plugins.filter(isNative)
+  before.plugins.push({ name: 'retired-skill', source: './skills/scoussens-skills/retired-skill', strict: false })
+  writeFileSync(join(root, '.claude-plugin/marketplace.json'), JSON.stringify(before))
+  const catalog = syncMetadata(root)
+  const plugins = readJson(join(root, '.claude-plugin/marketplace.json')).plugins
+  assert.deepEqual(plugins.filter(isNative), native)
   const openai = readJson(join(root, '.agents/plugins/marketplace.json'))
   assert.deepEqual(openai.plugins.map((p) => p.name), ['nthplusio-coding-agent'])
   assert.deepEqual(openai.plugins[0].source, { source: 'local', path: './' })
   assert.deepEqual(openai.plugins[0].policy, { installation: 'AVAILABLE', authentication: 'ON_INSTALL' })
-  const claude = readJson(join(root, '.claude-plugin/marketplace.json')).plugins.at(-1)
-  assert.equal(claude.skills.length, 30)
+  const bundle = readJson(join(root, '.claude-plugin/plugin.json'))
+  assert.equal(bundle.skills.length, 31)
+  // claude.ai skips a root-source plugin whose tree holds nested plugin.json files, so the bundle is Codex-only.
+  assert(!plugins.some((p) => p.source === './'))
+  const single = plugins.filter((p) => !isNative(p))
+  assert.deepEqual(single.map((p) => p.source), bundle.skills)
+  for (const plugin of single) {
+    const entry = catalog.entries.find((e) => e.name === plugin.name)
+    assert.equal(plugin.source, `./${entry.path}`)
+    assert.equal(plugin.strict, false)
+    assert.deepEqual(plugin.dependencies ?? [], entry.required)
+  }
+  assert.deepEqual(single.find((p) => p.name === 'pr-teacher').dependencies, ['explain-to'])
 })
 
 test('missing companions, cycles and unreviewed closure fail rather than silently dropping dependencies', (t) => {

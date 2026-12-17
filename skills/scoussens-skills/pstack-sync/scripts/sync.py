@@ -105,9 +105,16 @@ SET_DEFAULTS = {"ref": "main", "plugin_marker": ".cursor-plugin/plugin.json", "d
                 "exclude": [], "ignore": [], "extensions": []}
 
 
+def pack(repo):
+    """The pstack-sync directory that ships sets, seeds and adapters: the destination's own copy
+    when it has one, else the copy running this script, such as a Claude Code plugin install."""
+    local = os.path.join(repo, SELF)
+    return local if os.path.isdir(local) else os.path.dirname(HERE)
+
+
 def load_set(repo, name):
     """The set's configuration from <repo>/<SELF>/sets/<name>/set.json, with defaults filled."""
-    path = os.path.join(repo, SELF, "sets", name, "set.json")
+    path = os.path.join(pack(repo), "sets", name, "set.json")
     if not os.path.exists(path):
         sys.exit(f"error: no set {name!r}: {path} is missing")
     with open(path) as f:
@@ -311,7 +318,7 @@ def port_of(name, rel):
 
 def adapter_path(repo, harness, port, rel):
     """Where this harness's replacement for a port file lives inside the skill directory."""
-    return os.path.join(repo, SELF, "adapters", harness, port["name"], rel)
+    return os.path.join(pack(repo), "adapters", harness, port["name"], rel)
 
 
 def install_items(roots, found):
@@ -359,7 +366,7 @@ def blob_sha(data):
 
 def load_needs(repo):
     """The set's dialect catalog plus the set's own rows, in one list."""
-    with open(os.path.join(repo, SELF, "dialects", f"{SET['dialect']}.json")) as f:
+    with open(os.path.join(pack(repo), "dialects", f"{SET['dialect']}.json")) as f:
         needs = json.load(f)["needs"]
     return needs + list(SET["extra_needs"])
 
@@ -419,7 +426,7 @@ def adopt_durable(repo, root, harness):
     os.makedirs(os.path.join(dest, "harness"), exist_ok=True)
     os.makedirs(set_dir, exist_ok=True)
     skill = os.path.join(repo, SELF)
-    seed_dir = os.path.join(skill, "sets", SET["name"])
+    seed_dir = os.path.join(pack(repo), "sets", SET["name"])
 
     def take(target, source, move=False):
         if os.path.exists(target) or not os.path.exists(source):
@@ -435,7 +442,7 @@ def adopt_durable(repo, root, harness):
                 if fn.startswith("LICENSE-"):
                     take(os.path.join(set_dir, fn), os.path.join(old, fn), move=True)
     take(os.path.join(set_dir, "transform.json"), os.path.join(seed_dir, "transform.json"))
-    take(os.path.join(dest, "harness", f"{harness}.md"), os.path.join(skill, "harness", f"{harness}.md"))
+    take(os.path.join(dest, "harness", f"{harness}.md"), os.path.join(pack(repo), "harness", f"{harness}.md"))
     return dest, set_dir
 
 
@@ -538,7 +545,7 @@ def extension_files(repo, name):
                     sys.exit(f"error: extension path must be pack-relative: {path}")
             if target in files:
                 sys.exit(f"error: duplicate extension target: {name}/{target}")
-            path = os.path.join(repo, SELF, source)
+            path = os.path.join(pack(repo), source)
             data = read_installed(path)
             if data is None:
                 sys.exit(f"error: missing extension source: {path}")
@@ -849,7 +856,7 @@ def merge_seed_part(durable, seed, shipped, label, refreshed, conflicts):
 def refresh_seed(st):
     """Bring the shipped seed's changes since the last sync into the durable shared block.
     Returns (refreshed keys, conflicting keys); the local block is never read or written."""
-    shipped_all = load_json(os.path.join(st.repo, SELF, "sets", SET["name"], "transform.json"), None)
+    shipped_all = load_json(os.path.join(pack(st.repo), "sets", SET["name"], "transform.json"), None)
     if not isinstance(shipped_all, dict) or st.harness not in shipped_all:
         return [], []
     shipped = shipped_all[st.harness]
@@ -1103,7 +1110,7 @@ def cmd_sync(a, st):
     flagged = {nid for files in report["needs_adaptation"].values() for p in files.values()
                for nid in p.get("needs", {})}
     report["profile_gaps"] = st.gaps(flagged)
-    seed_rows = parse_profile_rows(read_text(os.path.join(st.repo, SELF, "harness", f"{a.harness}.md")))
+    seed_rows = parse_profile_rows(read_text(os.path.join(pack(st.repo), "harness", f"{a.harness}.md")))
     report["profile_gaps_in_seed"] = {g: seed_rows[g] for g in report["profile_gaps"] if g in seed_rows}
     report["harness_facts"] = st.flagged_facts(flagged)
     report["dependencies"] = st.dependency_report(found, report["needs_adaptation"])
@@ -1212,7 +1219,7 @@ def cmd_seed(a, st):
     save_json(os.path.join(a.out, rel), seed)
     written = [rel]
     if st.profile_exists:
-        shipped = read_text(os.path.join(st.repo, SELF, "harness", f"{st.harness}.md"))
+        shipped = read_text(os.path.join(pack(st.repo), "harness", f"{st.harness}.md"))
         durable = read_text(st.profile_path)
         with open(os.path.join(a.out, "harness", f"{st.harness}.md"), "w") as f:
             f.write(compose_profile(shipped, durable))

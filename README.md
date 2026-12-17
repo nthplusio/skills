@@ -69,8 +69,14 @@ npx skills add nthplusio/skills --skill speak-clearly
 ## Claude Code plugins
 
 This repository is also a Claude Code plugin marketplace, named `nthplusio`.
-Native integrations live in `plugins/`; `.claude-plugin/marketplace.json` lists
-them separately from the root `nthplusio-coding-agent` skill collection. The
+Native integrations live in `plugins/`. `.claude-plugin/marketplace.json` lists
+them and each of the 31 coding-agent skills as its own plugin, so you install
+one skill such as `pr-teacher@nthplusio`. A skill plugin installs its required
+companions, such as `explain-to`, with it. `npm run distribution:sync`
+generates the skill entries. The root `nthplusio-coding-agent` collection is
+for Codex only: claude.ai's marketplace sync skips a plugin at the repository
+root because the native plugins' manifests sit below it. The
+Amp-only `picking-skills` stays out of the Claude listing. The
 OpenAI catalog excludes the native Claude mods. Source manifests reference
 tracked canonical paths, never generated `dist/` files.
 The pack builder also discovers marketplace plugins' bundled skills. Mark a
@@ -84,10 +90,10 @@ discovery while keeping it available inside Claude Code.
 
 | Plugin | Description |
 | --- | --- |
-| [`nthplusio-coding-agent`](docs/installation.md) | Twenty-seven skill candidates with required companions and Codex/Claude invocation metadata. Target-client behavior remains unverified. |
 | [`context-statusline`](plugins/context-statusline/README.md) | A card above the prompt: the model, the context window in tapered colour bands, prompt cache warmth, and the git repo and branch, collapsing to fit any terminal width. |
 | [`doorbell`](plugins/doorbell/README.md) | Directory-bound messaging through Doorbell's public MCP connection, with local execution authority, explicit leases, and bounded optional Stop continuation. |
 | [`doorbell-grant`](plugins/doorbell-grant/README.md) | Approves doorbell's own read-only inbox calls at the permission check, so its background refresh works in auto mode. Installed with doorbell. |
+| `<skill>` | One plugin per skill in the collection, named after the skill and described by its `SKILL.md`. |
 
 To add a plugin, put it in `plugins/<name>/` with its
 `.claude-plugin/plugin.json`, add an entry to `.claude-plugin/marketplace.json`,
