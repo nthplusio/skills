@@ -1323,9 +1323,12 @@ class HandoffNameTests(unittest.TestCase):
 
 
 class ShippedStateTests(unittest.TestCase):
-    def test_the_amp_profile_has_rows_only_for_needs_without_discovery_fields(self):
-        rows = sync.parse_profile((SKILL / "harness" / "amp.md").read_text())
-        self.assertEqual(set(rows), {need["id"] for need in NEEDS} - MAPPED)
+    def test_shipped_profiles_have_rows_only_for_needs_without_discovery_fields(self):
+        profiles = sorted(p for p in (SKILL / "harness").glob("*.md") if p.name != "TEMPLATE.md")
+        self.assertEqual([p.name for p in profiles], ["amp.md", "claude-code.md"])
+        for path in profiles:
+            with self.subTest(profile=path.name):
+                self.assertEqual(set(sync.parse_profile(path.read_text())), {need["id"] for need in NEEDS} - MAPPED)
 
     def test_amp_help_adaptation_survives_skill_name_collisions(self):
         entry = json.loads((SKILL / "sets" / "pstack" / "transform.json").read_text())["amp"]["files"]["poteto-help/SKILL.md"]
