@@ -61,7 +61,8 @@ Each field is a flag of `add` and `edit`, and the script refuses a field over it
 - `--example`: one real or realistic input, such as a file name, row, or request, traced through each option by its letter. Pass it whenever the options change what happens to data, files, or people; leave it out for a yes-or-no approval of a fixed action.
 - `--option`, once per real alternative, each with its consequence and without a letter. A yes-or-no question gets two, such as approve and hold, and deferring gets its own when it is a real choice.
 - `--tradeoff`: what the recommendation gives up and why that is acceptable.
-- `--block`, once per piece of work that waits. The card lists them under **Holding up**.
+- `--block`, once per piece of work that waits. The card lists them under **Holding up**, and they set the decision's place among the open ones, so list what really waits and nothing else.
+- `--after`, once per open decision whose answer may settle or change this one, by its id. That decision is then listed ahead of this one, and this card says to answer it first.
 
 When the ask is an action only the user can take, such as signing in, granting access, or approving a spend, make the question the request ("Will you sign in to the staging account so the migration test can run?"). In place of `--option`, pass `--step` for each exact step, saying where to do it, and `--if-wait` for what happens if they wait.
 
@@ -69,10 +70,10 @@ When the ask is an action only the user can take, such as signing in, granting a
 
 ## 4. Several decisions at once
 
-- Open with a count, such as "3 decisions; the first blocks Thursday's release", order them by what each holds up, and pass the ids to `card` in that order. State a dependency in `--now`, as in "Skip this if you choose to defer in D2."
+- Open with a count, such as "3 decisions; the first blocks Thursday's release". `card` prints open decisions in one priority order, whatever order you pass the ids in, and gives each a **Priority** line: first the answers that let work start now, then those more work waits on, then the oldest. Keep that order in your reply; [references/ledger.md](references/ledger.md#priority-order) has the whole rule. When one answer may settle or change another decision, pass `--after` on the second and say in its `--now` what depends on what, as in "Skip this if you choose to defer in D2."
 - Put status that needs nothing from the user after the cards, one line per item.
 - End with a one-line reply format, id plus letter, such as `D1b, D2a`, and say that "all recommended" accepts every recommendation. Take the answer in whatever shape the user gives it.
-- With more than five open, the rendered ledger is their document: show the blocking cards and link it for the rest, marking those shown with `--where` naming its published address.
+- With more than five open, the rendered ledger is their document: show the first five `card` prints and link it for the rest, marking those shown with `--where` naming its published address.
 
 ## Gotchas
 

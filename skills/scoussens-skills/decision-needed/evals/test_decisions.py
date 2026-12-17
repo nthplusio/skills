@@ -125,9 +125,10 @@ class SummaryLine(CliTest):
         self.add("E", kind="decided")  # D4
         self.add("F", kind="decided")  # D5
         self.ok("shown", "D1", "D4", "--where", "reply 1")
-        # 3 open; D1 and D3 block; 2 standing choices; D2, D3 and D5 were never shown.
-        self.assertEqual(self.summary(), "Decisions: 3 open, 2 blocking (D1 blocks final-check, D3 blocks lint, "
-                                         f"D3 blocks docs); 2 decided without you, 3 not yet shown. Details: {self.ledger}")
+        # 3 open; D1 and D3 block; 2 standing choices; D2, D3 and D5 were never shown. D3 holds up more, so it
+        # is named first.
+        self.assertEqual(self.summary(), "Decisions: 3 open, 2 blocking (D3 blocks lint, D3 blocks docs, "
+                                         f"D1 blocks final-check); 2 decided without you, 3 not yet shown. Details: {self.ledger}")
 
     def test_a_published_url_replaces_the_path_until_it_is_cleared(self):
         self.add("A?", blocks=["x"])
@@ -489,7 +490,7 @@ class Faults(CliTest):
         self.refused(self.run_cli("check"), "entries[0].status", "and 1 more")
 
     def test_an_unknown_schema_version_is_refused(self):
-        for version in (4, 0, "1", "3", 1.5, None, True):
+        for version in (5, 0, "1", "4", 1.5, None, True):
             with self.subTest(version=version):
                 self.fresh(f"version-{type(version).__name__}-{version}")
                 data = self.fixture_data()
@@ -545,7 +546,7 @@ class Files(CliTest):
     def test_the_first_save_creates_the_directory_and_leaves_no_scratch_file(self):
         self.add("A?")
         self.assertEqual(sorted(p.name for p in self.ledger.parent.iterdir()), ["decisions.json"])
-        self.assertEqual(self.data()["schemaVersion"], 3)
+        self.assertEqual(self.data()["schemaVersion"], 4)
         self.assertEqual(list(self.data()), ["schemaVersion", "published", "notesPublished", "links", "nextId", "entries"])
         self.assertTrue(self.ledger.read_bytes().endswith(b"\n"))
 
@@ -1127,11 +1128,15 @@ class Version2(CliTest):
     """A ledger from before the page's links and the address of published notes (schemaVersion 2)."""
 
     def use_version_2(self):
-        data = json.loads(FIXTURE.read_text(encoding="utf-8"))
+        """Writes the fixture as version 2 held it, and returns it as today's version holds it."""
+        today = json.loads(FIXTURE.read_text(encoding="utf-8"))
+        data = copy.deepcopy(today)
         data["schemaVersion"] = 2
         del data["links"], data["notesPublished"]
+        for entry in data["entries"]:
+            del entry["after"]
         self.write_ledger(data)
-        return data
+        return today
 
     def test_it_is_read_as_it_is_and_the_first_save_rewrites_it(self):
         old = self.use_version_2()
@@ -1147,10 +1152,179 @@ class Version2(CliTest):
         self.assertIn("decisions.json.bak holds the file as it was", done.err)
         self.assertNotIn("card", done.err)  # only a version 1 file holds cards to move
         data = self.data()
-        self.assertEqual((data["schemaVersion"], data["notesPublished"], data["entries"]), (3, None, old["entries"]))
+        self.assertEqual((data["schemaVersion"], data["notesPublished"], data["entries"]), (4, None, old["entries"]))
         self.assertEqual(self.ledger.with_name("decisions.json.bak").read_bytes(), before)
         self.assertFalse(self.ledger.with_name("decisions").exists())
         self.ok("publish-notes", "https://example.test/notes")  # the file is in today's shape: nothing more is said
+
+
+class Version3(CliTest):
+    """A ledger from before an ask could name the asks to answer first (schemaVersion 3)."""
+
+    def test_it_is_read_and_ordered_and_the_first_save_gives_each_entry_its_after(self):
+        today = json.loads(FIXTURE.read_text(encoding="utf-8"))
+        data = copy.deepcopy(today)
+        data["schemaVersion"] = 3
+        for entry in data["entries"]:
+            del entry["after"]
+        self.write_ledger(data)
+        before = self.ledger.read_bytes()
+        self.assertEqual([line.split()[0] for line in self.ok("list", "--status", "open").out.splitlines()], ["D1", "D2"])
+        self.assertEqual(self.ledger.read_bytes(), before)  # reading changes nothing
+        done = self.run_cli("edit", "D2", "--after", "D1")
+        self.assertEqual((done.code, done.out), (0, "D2 edited\n"))
+        self.assertIn("decisions.json.bak holds the file as it was", done.err)
+        data = self.data()
+        today["entries"][1]["after"] = ["D1"]
+        self.assertEqual((data["schemaVersion"], data["entries"]), (4, today["entries"]))
+
+
+class Priority(CliTest):
+    """Open asks have one order, derived from what each holds up, and every command prints them in it."""
+
+    def weights(self, run="demo", slug="demo", **tasks):
+        """What a run's recorder says of its unfinished tasks: name=(ready, [the tasks behind it])."""
+        path = self.root / ".orchestrate" / run / "decision-weights.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({"schemaVersion": 1, "rootSlug": slug, "tasks": {
+            name: {"ready": ready, "behind": behind} for name, (ready, behind) in tasks.items()}}), encoding="utf-8")
+        return path
+
+    def order(self):
+        return [line.split()[0] for line in self.ok("list", "--status", "open").out.splitlines()]
+
+    def priority(self, ident):
+        return next(line for line in self.ok("card", ident).out.splitlines() if line.startswith("- **Priority:**"))
+
+    def test_without_a_run_more_blocks_come_first_then_the_oldest_then_the_lowest_id(self):
+        at = ("--at", "2026-12-14T09:00:00+00:00")
+        self.ok("add", "--question", "A?", *ASK, "--at", "2026-12-15T09:00:00+00:00")  # D1 blocks nothing
+        self.ok("add", "--question", "B?", *ASK, "--block", "docs", *at)  # D2
+        self.ok("add", "--question", "C?", *ASK, "--block", "lint", "--block", "release", "--block", "lint", *at)  # D3
+        self.ok("add", "--question", "D?", *ASK, "--block", "report", *at)  # D4: as old as D2, with a higher id
+        self.ok("add", "--question", "E?", *ASK, "--at", "2026-12-13T09:00:00+00:00")  # D5: the oldest, blocks nothing
+        self.assertEqual(self.order(), ["D3", "D2", "D4", "D5", "D1"])
+        self.assertEqual(self.priority("D3"), "- **Priority:** 1 of 5. Holds up 2 things.")  # lint counts once
+        self.assertEqual(self.priority("D2"), "- **Priority:** 2 of 5. Holds up 1 thing.")
+        self.assertEqual(self.priority("D1"), "- **Priority:** 5 of 5. Holds nothing up.")
+
+    def test_every_output_uses_the_one_order_whatever_order_the_ids_are_passed_in(self):
+        self.add("A?")
+        self.add("B", kind="decided")
+        self.add("C?", blocks=["docs"])
+        self.add("D?", blocks=["lint", "release"])
+        cards = self.ok("card", "D1", "D3", "D4").out
+        unshown = self.ok("card", "--unshown").out
+        page = Path(self.ok("render").out.strip()).read_text(encoding="utf-8")
+        for out, marks in ((cards, ("**D4.", "**D3.", "**D1.")), (unshown, ("**D4.", "**D3.", "**D1.", "- **D2.**")),
+                           (page, ("In priority order: ", "### D4.", "### D3.", "### D1.", "- **D2.**"))):
+            at = [out.index(mark) for mark in marks]
+            self.assertEqual(at, sorted(at), out)
+        self.assertIn("- **Priority:** 2 of 3. Holds up 1 thing.", page)
+        self.assertEqual([line.split(";")[1] for line in self.ok("list").out.splitlines()],
+                         [" priority 1 of 3", " priority 2 of 3", " priority 3 of 3", " not yet shown"])
+        self.assertEqual([e["id"] for e in json.loads(self.ok("list", "--json").out)], ["D4", "D3", "D1", "D2"])
+        self.assertIn("(D4 blocks lint, D4 blocks release, D3 blocks docs)", self.summary())
+
+    def test_one_open_ask_has_no_priority_line(self):
+        self.add("A?", blocks=["docs"])
+        self.add("B", kind="decided")
+        self.assertNotIn("Priority", self.ok("card", "D1").out)
+        page = Path(self.ok("render").out.strip()).read_text(encoding="utf-8")
+        self.assertNotIn("riority", page)
+        self.assertEqual(self.ok("list", "--status", "open").out.split(";")[1], " blocks docs")
+
+    def test_in_a_run_the_work_that_waits_on_the_answer_outranks_the_number_of_blocks(self):
+        # D1 is older, has more blocks and lets two tasks start; D2 blocks one task that six others wait on.
+        self.add("A?", blocks=["demo/x", "demo/y"])
+        self.add("B?", blocks=["demo/a"])
+        self.assertEqual(self.order(), ["D1", "D2"])  # before the run says anything
+        self.weights(x=(True, []), y=(True, []), a=(True, ["b", "c", "d", "e", "f", "g"]))
+        self.assertEqual(self.order(), ["D2", "D1"])
+        self.assertEqual(self.priority("D2"), "- **Priority:** 1 of 2. 1 task can start once you answer, and 6 more "
+                                              "wait behind.")
+        self.assertEqual(self.priority("D1"), "- **Priority:** 2 of 2. 2 tasks can start once you answer.")
+        self.assertIn("(D2 blocks demo/a, D1 blocks demo/x, D1 blocks demo/y)", self.summary())
+
+    def test_an_answer_that_lets_work_start_now_comes_before_one_that_frees_nothing_yet(self):
+        self.add("A?", blocks=["demo/n"])  # nine tasks wait behind n, which waits on other work too
+        self.add("B?", blocks=["demo/r"])
+        self.weights(n=(False, list("abcdefghi")), r=(True, []))
+        self.assertEqual(self.order(), ["D2", "D1"])
+        self.assertEqual(self.priority("D1"), "- **Priority:** 2 of 2. 10 tasks wait on it, none able to start yet.")
+
+    def test_a_task_two_asks_block_starts_on_neither_answer_alone(self):
+        self.add("A?", blocks=["demo/r"])
+        self.add("B?", blocks=["demo/r"])
+        self.add("C?", blocks=["demo/q"])
+        self.weights(r=(True, ["s"]), q=(True, []))
+        self.assertEqual(self.order(), ["D3", "D1", "D2"])
+        self.assertEqual(self.priority("D1"), "- **Priority:** 2 of 3. 2 tasks wait on it, none able to start yet.")
+
+    def test_with_as_much_work_waiting_the_answer_that_starts_more_of_it_now_comes_first(self):
+        self.add("A?", blocks=["demo/a", "review"])  # older; a and the task behind it wait: one can start
+        self.add("B?", blocks=["demo/c", "demo/d"])  # c and d wait: both can start
+        self.weights(a=(True, ["b"]), c=(True, []), d=(True, []))
+        self.assertEqual(self.order(), ["D2", "D1"])
+
+    def test_a_task_behind_two_blocked_tasks_is_counted_once(self):
+        self.add("A?", blocks=["demo/a", "demo/b"])  # a, b and the one task behind both: 3
+        self.add("B?", blocks=["demo/d"])  # d and the three behind it: 4
+        self.weights(a=(True, ["c"]), b=(True, ["c"]), d=(True, ["e", "f", "g"]))
+        self.assertEqual(self.order(), ["D2", "D1"])
+        self.assertEqual(self.priority("D1"), "- **Priority:** 2 of 2. 2 tasks can start once you answer, and 1 more "
+                                              "waits behind.")
+
+    def test_a_block_is_matched_to_its_own_run_and_a_file_that_does_not_fit_adds_nothing(self):
+        self.add("A?", blocks=["other/a", "x", "y"])
+        self.add("B?", blocks=["demo/a"])
+        self.weights(a=(True, ["b"]))
+        self.assertEqual(self.order(), ["D2", "D1"])  # other/a is no task of the run named demo
+        for broken in ("not json", "[]", json.dumps({"rootSlug": "demo", "tasks": {"a": "ready"}}),
+                       json.dumps({"rootSlug": 7, "tasks": {"a": {"ready": True, "behind": []}}})):
+            self.weights().write_text(broken, encoding="utf-8")
+            self.assertEqual(self.order(), ["D1", "D2"], broken)
+        self.weights(run="elsewhere", a=(True, []))  # the slug comes from the file, not from the folder's name
+        self.assertEqual(self.order(), ["D2", "D1"])
+
+    def test_an_ask_named_in_after_is_placed_before_the_ask_that_names_it(self):
+        self.add("A?", blocks=["lint", "docs", "release"])
+        self.add("B?", blocks=["report"])
+        self.add("C?")
+        self.assertEqual(self.order(), ["D1", "D2", "D3"])
+        self.ok("shown", "--all", "--where", "reply 1")
+        self.assertEqual(self.ok("edit", "D1", "--after", "D3", "--after", "D3").out, "D1 edited\n")
+        self.assertEqual((self.entry("D1")["after"], self.entry("D1")["shown"]["where"]), (["D3"], "reply 1"))
+        self.assertEqual(self.order(), ["D3", "D1", "D2"])
+        self.assertEqual(self.priority("D3"), "- **Priority:** 1 of 3. D1 waits on this answer; holds nothing up.")
+        card = self.ok("card", "D1").out.splitlines()
+        self.assertEqual(card[-2:], ["- **Priority:** 2 of 3. Holds up 3 things.", "- **Answer first:** D3"])
+        self.ok("answer", "D3", "--ruling", "Yes.")
+        self.assertEqual(self.order(), ["D1", "D2"])  # an answered ask orders nothing
+        self.assertNotIn("Answer first", self.ok("card", "D1").out)
+        self.ok("edit", "D1", "--no-after")
+        self.assertEqual(self.entry("D1")["after"], [])
+
+    def test_after_takes_only_another_open_ask_and_never_makes_a_circle(self):
+        self.add("A?")
+        self.add("B?")
+        self.add("C", kind="decided")
+        self.add("D?")
+        self.ok("shown", "D4", "--where", "reply 1")
+        self.ok("answer", "D4", "--ruling", "Yes.")
+        for ident, said in (("D1", "names the ask itself"), ("D9", "names no entry"), ("D3", "is standing"),
+                            ("D4", "is answered")):
+            self.refused(self.run_cli("edit", "D1", "--after", ident), f"--after {ident}", said)
+        self.refused(self.run_cli("add", "--question", "E?", *ASK, "--after", "D9"), "nothing was added", "--after D9")
+        self.refused(self.run_cli("add", "--kind", "decided", "--question", "F", *WHY, "--after", "D1"),
+                     "takes no --after")
+        self.refused(self.run_cli("edit", "D1", "--after", "D2", "--no-after"), "--after or --no-after")
+        self.ok("edit", "D2", "--after", "D1")
+        self.assertEqual(self.ok("add", "--question", "G?", *ASK, "--after", "D2").out, "D5\n")
+        self.refused(self.run_cli("edit", "D1", "--after", "D5"), "would make a circle", "D5 already waits on D1")
+        self.assertEqual([self.entry(ident)["after"] for ident in ("D1", "D2", "D5")], [[], ["D1"], ["D2"]])
+        self.assertEqual([line.split()[0] for line in self.ok("list", "--status", "open").out.splitlines()],
+                         ["D1", "D2", "D5"])
 
 
 class Notes(CliTest):
@@ -1214,8 +1388,8 @@ class EarlierShape(CliTest):
         self.assertTrue(result.err.startswith("note: "), result.err)
         self.assertIn("6 earlier card(s)", result.err)
         data = self.data()
-        self.assertEqual((data["schemaVersion"], data["links"], data["notesPublished"]), (3, [], None))
-        self.assertTrue(all("card" not in entry and entry["legacy"] for entry in data["entries"]))
+        self.assertEqual((data["schemaVersion"], data["links"], data["notesPublished"]), (4, [], None))
+        self.assertTrue(all("card" not in entry and entry["legacy"] and entry["after"] == [] for entry in data["entries"]))
         for entry in old["entries"]:
             notes = (self.ledger.parent / "decisions" / f"{entry['id']}.md").read_text(encoding="utf-8")
             self.assertIn(entry["card"].rstrip(), notes)
@@ -1345,6 +1519,9 @@ class Importing(unittest.TestCase):
         self.assertEqual(self.module.open_asks(ledger), [
             {"id": "D1", "question": "Which branch does the final pull request target?", "blocks": ["final-check", "open-pr"]},
             {"id": "D2", "question": "Should the report name the owner?", "blocks": []}])
+        self.assertEqual([(item["id"], item["rank"], item["of"], item["frees"], item["stalled"], item["blocks"],
+                           item["reason"]) for item in self.module.ranked(ledger)],
+                         [("D1", 1, 2, 0, 0, 2, "holds up 2 things"), ("D2", 2, 2, 0, 0, 0, "holds nothing up")])
         self.assertEqual(self.module.summary_line(ledger, "/some/decisions.json"),
                          "Decisions: 2 open, 1 blocking (D1 blocks final-check, D1 blocks open-pr); "
                          "1 decided without you, 2 not yet shown. Details: /some/decisions.json")

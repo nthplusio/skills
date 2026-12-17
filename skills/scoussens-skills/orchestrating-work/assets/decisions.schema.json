@@ -17,8 +17,8 @@
       "type": "string"
     },
     "schemaVersion": {
-      "const": 3,
-      "description": "the shape of this file; decisions.py also reads version 2, which lacked links and notesPublished, and version 1, which held a free-form card, and rewrites either as version 3 on the first save"
+      "const": 4,
+      "description": "the shape of this file; decisions.py also reads version 3, which lacked each entry's after, version 2, which also lacked links and notesPublished, and version 1, which held a free-form card, and rewrites each as version 4 on the first save"
     },
     "published": {
       "type": [
@@ -99,6 +99,7 @@
         "ifWait",
         "tradeoff",
         "blocks",
+        "after",
         "legacy",
         "status",
         "ruling",
@@ -168,6 +169,15 @@
             "$ref": "#/$defs/text"
           },
           "description": "what waits on the answer, each stored exactly as given; empty means nothing waits. Only an ask holds anything"
+        },
+        "after": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^D[1-9][0-9]*$",
+            "errorMessage": "must be D1, D2 and so on"
+          },
+          "description": "the asks the owner should answer before this one, because their answer may settle or change it; one that is no longer open orders nothing. Only an ask holds any"
         },
         "legacy": {
           "type": "boolean",

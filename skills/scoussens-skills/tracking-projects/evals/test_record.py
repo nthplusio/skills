@@ -820,7 +820,8 @@ class OwnerLosesNothing(Scratch):
         self.assertEqual(data["title"], "layout-rebuild: work done and remaining")
         self.assertEqual([l["state"] for l in data["lanes"]], ["Idle", "Held", "Working"])
         self.assertEqual(data["decisions"]["summary"], self.decide("summary"))
-        self.assertEqual([a["blocks"] for a in data["decisions"]["open"]], [[], ["lane 2 write-back"]])
+        # In the ledger's priority order: the ask that holds something up comes before the older one that does not.
+        self.assertEqual([a["blocks"] for a in data["decisions"]["open"]], [["lane 2 write-back"], []])
         self.assertEqual(len(data["decisions"]["entries"]), 6)
         self.assertEqual(data["decisions"]["notes"], {})
         notes = self.decide("notes", "D2")

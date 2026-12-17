@@ -3,7 +3,8 @@
 
 Usage:
   decisions.py add --question TEXT --recommendation TEXT --why TEXT --now TEXT (--option TEXT... | --step TEXT...
-                   [--if-wait TEXT]) [--example TEXT] [--tradeoff TEXT] [--block NAME]... [--at TIME] [--ledger PATH]
+                   [--if-wait TEXT]) [--example TEXT] [--tradeoff TEXT] [--block NAME]... [--after ID]... [--at TIME]
+                   [--ledger PATH]
   decisions.py add --kind decided --question TEXT --why TEXT [--at TIME] [--ledger PATH]
   decisions.py import --question TEXT (--ruling TEXT | --ruling-file FILE | --withdrawn REASON) --at TIME
                    [--kind ask|decided] [--id ID] [--where TEXT] [--ledger PATH]
@@ -15,7 +16,7 @@ Usage:
   decisions.py withdraw ID --reason TEXT [--at TIME] [--ledger PATH]
   decisions.py edit ID [--question TEXT] [--recommendation TEXT] [--why TEXT] [--now TEXT] [--example TEXT]
                    [--tradeoff TEXT] [--if-wait TEXT] [--option TEXT]... [--no-options] [--step TEXT]... [--no-steps]
-                   [--block NAME]... [--no-blocks] [--ledger PATH]
+                   [--block NAME]... [--no-blocks] [--after ID]... [--no-after] [--ledger PATH]
   decisions.py publish (URL | --clear) [--ledger PATH]
   decisions.py publish-notes (URL | --clear) [--ledger PATH]
   decisions.py link LABEL (URL | --remove) [--ledger PATH]
@@ -32,7 +33,16 @@ file, keeps the previous file as <ledger>.bak and replaces.
 An entry is an `ask` (the owner must answer; status open, answered or withdrawn) or a `decided` choice (the agent
 made it and the owner may veto it; status standing or vetoed). Ids are D1, D2 and so on, and are never reused.
 `blocks` lists what waits on an ask, each string stored exactly as given; every run and skill in the repository
-shares the one ledger, so a task of an orchestrated run is written <rootSlug>/<task>.
+shares the one ledger, so a task of an orchestrated run is written <rootSlug>/<task>. `after` lists the open asks
+the owner should answer before this one, because their answer may settle or change it.
+
+Open asks have one priority order, which `card`, `list`, `render`, `summary` and every script that imports this
+one use. First come the asks whose answer lets a task start now, then those with more tasks waiting on the answer,
+then those that let more tasks start, then those with more blocks, then the oldest, then the lowest id. An ask
+named in another's `after` is placed before it. The task counts come from the decision-weights.json that
+orchestrating-work's recorder keeps in each run's workspace, .orchestrate/<run>/ beside the ledger's directory;
+without one, a block counts only as a block. With more than one ask open, each card carries a Priority line that
+gives its place and the counts behind it.
 
 An entry holds only what the owner reads in order to decide, as fields: the question, the recommendation, why it
 is asked, where things stand now, an optional example, the options (or the steps of an action only the owner can
@@ -47,15 +57,15 @@ line; the rendered page links it and never prints it.
   Decisions: 3 open, 1 blocking (D2 blocks final-check); 4 decided without you, 1 not yet shown. Details: <URL or path>
 and, with nothing open, `Decisions: none open; 4 decided without you, 1 not yet shown. Details: <URL or path>`.
 It is `Decisions: none open.` alone only when nothing is open and no choice stands. An edit that changes a field
-of the card clears `shown`, so the changed card is shown again; an edit to `blocks` does not. `shown` needs
+of the card clears `shown`, so the changed card is shown again; an edit to `blocks` or `after` does not. `shown` needs
 --where, the place the owner saw the cards. `list --not-shown-in WHERE` keeps the open asks and
 standing choices whose last showing's `where` does not contain WHERE, such as the id of a new thread, though the
 card may have been shown in another one; a card last shown on the page that is still the published address is
 not kept, since that page is the owner's document in every thread. `answer` refuses an ask whose current
 card is not recorded as shown: the owner would be ruling on a card they did not see.
 
-`render` writes the owner's page: each open ask's card, one line per standing choice, and one table row per
-ruling. The page published for the owner is that file and nothing else: it is replaced whole after each change and
+`render` writes the owner's page: each open ask's card in priority order, one line per standing choice, and one
+table row per ruling. The page published for the owner is that file and nothing else: it is replaced whole after each change and
 never edited, and its last line says so; with an address published, `render` names it in one `note:` line on
 stderr. The page names a decision's notes by a link only when the ledger says where notes are published
 (`publish-notes`): an address holding {id} is one file per decision, and any other is the one page `render --notes`
@@ -63,13 +73,14 @@ writes from every notes file. Without it the page gives the file's path as text,
 nothing on a published page. `link` puts a named link, such as an archive of older decisions, at the top of the
 page. `import` records a decision closed before the ledger held it, such as one
 on a page kept by hand, as one row: what was decided and the owner's words, with --id when the owner already
-knows it by a number. A ledger of schemaVersion 2, from before links and a notes address, is read and rewritten on the first save.
+knows it by a number. A ledger of schemaVersion 3, from before `after`, or 2, from before links and a notes
+address, is read and rewritten on the first save.
 A ledger written before cards had fields (schemaVersion 1) is still read. Its entries are marked `legacy`,
 and the first save rewrites the file in today's shape and moves each earlier card, as the owner saw it, into that
 entry's notes file. `check` names the open legacy asks; give each its fields with `edit`.
 
-Another script imports the functions load, counts, summary_line, open_asks, default_path, card_lines, notes_path,
-shown_from_root, notes_shown, linked, one_line, render and Refusal. Importing this file does nothing else. A refusal prints one line starting `error: ` on stderr, says
+Another script imports the functions load, counts, summary_line, open_asks, ranked, default_path, card_lines,
+notes_path, shown_from_root, notes_shown, linked, one_line, render and Refusal. Importing this file does nothing else. A refusal prints one line starting `error: ` on stderr, says
 what to do next and exits 1. Only the Python standard library is used.
 """
 
@@ -86,14 +97,16 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 SCHEMA_FILE = Path(__file__).resolve().parent.parent / "assets" / "decisions.schema.json"
-SCHEMA_VERSION = 3
-OLDER_VERSIONS = (1, 2)  # shapes this script still reads; the first save rewrites one as SCHEMA_VERSION
+SCHEMA_VERSION = 4
+OLDER_VERSIONS = (1, 2, 3)  # shapes this script still reads; the first save rewrites one as SCHEMA_VERSION
 FIELD_ORDER = ("$schema", "schemaVersion", "published", "notesPublished", "links", "nextId", "entries")
 LEDGER_NAME = "decisions.json"
 DEFAULT_LEDGER = Path(".nthplusio-skills") / LEDGER_NAME
 RENDERED_NAME = "decisions.md"
 NOTES_PAGE_NAME = "decisions-notes.md"  # every notes file as one page, for a host that publishes pages, not files
 EACH = "{id}"  # in the address of published notes, the place a decision's id takes
+RUNS_DIR = ".orchestrate"  # beside the ledger's directory: one workspace per orchestrated run
+WEIGHTS_NAME = "decision-weights.json"  # in a run's workspace: what its recorder says of each unfinished task
 LINKS_MOST, LINK_WORDS = 5, 8  # how many named links the page carries, and the most words in a label
 NAMED = 3  # how many blocked names the summary line spells out before it counts the rest
 NAME_WIDTH = 40
@@ -360,15 +373,19 @@ def carried(old):
 
 
 def upgraded(ledger):
-    """An older ledger in today's shape, in memory only. Version 2 lacked only the page's links and the address
-    of published notes. Version 1 also held a free-form card and none of the fields a card is now built from, so
-    each entry is marked legacy; a short card of a choice made without asking becomes its `why`. Nothing is
-    written here: the first save moves the other cards to their notes files."""
+    """An older ledger in today's shape, in memory only. Version 3 lacked only each entry's `after`. Version 2
+    also lacked the page's links and the address of published notes. Version 1 also held a free-form card and
+    none of the fields a card is now built from, so each entry is marked legacy; a short card of a choice made
+    without asking becomes its `why`. Nothing is written here: the first save moves the other cards to their
+    notes files."""
     entries = ledger.get("entries")
     out = dict(ledger, schemaVersion=SCHEMA_VERSION)
     out.setdefault("notesPublished", None)
     out.setdefault("links", [])
-    if ledger.get("schemaVersion") != 1 or not isinstance(entries, list):
+    if not isinstance(entries, list):
+        return out
+    if ledger.get("schemaVersion") != 1:
+        out["entries"] = [{"after": [], **entry} if isinstance(entry, dict) else entry for entry in entries]
         return out
     out["entries"] = []
     for old in entries:
@@ -378,7 +395,7 @@ def upgraded(ledger):
         keep, ask = carried(old), old.get("kind") == "ask"
         entry = {key: value for key, value in old.items() if key != "card"}
         entry.update(why=one_line(without_title(old)) if keep else "", now="", example="", tradeoff="", ifWait="", steps=[],
-                     legacy=not keep)
+                     after=[], legacy=not keep)
         if isinstance(old.get("options"), list):
             entry["options"] = [LETTERED.sub("", option) if isinstance(option, str) else option
                                 for option in old["options"]] if ask else []
@@ -490,11 +507,109 @@ def counts(ledger):
             "unshown": sum(1 for entry in entries if entry["status"] in ACTIVE and entry["shown"] is None)}
 
 
-def open_asks(ledger):
-    """The asks still waiting on the owner, as {"id", "question", "blocks"}; blocks is a copy of the list as
-    stored. An ask with an empty list holds nothing up."""
-    return [{"id": entry["id"], "question": entry["question"], "blocks": list(entry["blocks"])}
-            for entry in ledger["entries"] if entry["status"] == "open"]
+def open_asks(ledger, path=None):
+    """The asks still waiting on the owner, in priority order, as {"id", "question", "blocks"}; blocks is a copy
+    of the list as stored. An ask with an empty list holds nothing up. path is the ledger's own path, which says
+    where the runs' task counts are."""
+    return [{"id": item["id"], "question": item["entry"]["question"], "blocks": list(item["entry"]["blocks"])}
+            for item in ranked(ledger, path)]
+
+
+def run_weights(path):
+    """What the runs beside the ledger say of their unfinished tasks, as {"<rootSlug>/<task>": {"ready": whether
+    only an owner decision could keep it from starting now, "behind": the unfinished tasks that wait on it, each
+    as <rootSlug>/<task>}}. Each run's recorder keeps the file; one that is missing or does not fit adds nothing."""
+    out = {}
+    if path is None:
+        return out
+    try:
+        files = sorted((Path(path).resolve().parent.parent / RUNS_DIR).glob(f"*/{WEIGHTS_NAME}"))
+    except OSError:
+        return out
+    for file in files:
+        try:
+            data = json.loads(file.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        slug, tasks = (data.get("rootSlug"), data.get("tasks")) if isinstance(data, dict) else (None, None)
+        if not isinstance(slug, str) or not isinstance(tasks, dict):
+            continue
+        for name, weight in tasks.items():
+            behind = weight.get("behind") if isinstance(weight, dict) else None
+            if isinstance(behind, list):
+                out[f"{slug}/{name}"] = {"ready": weight.get("ready") is True,
+                                         "behind": [f"{slug}/{other}" for other in behind if isinstance(other, str)]}
+    return out
+
+
+def several(count, one):
+    return f"{count} {one}" if count == 1 else f"{count} {one}s"
+
+
+def ranked(ledger, path=None):
+    """The open asks in the order their owner should take them, each as {"id", "rank" (from 1), "of", "frees",
+    "stalled", "blocks", "first", "before", "reason", "entry"}. The order is derived the same way every time:
+
+    1. asks whose answer lets a task start now, before those whose answer does not;
+    2. more tasks waiting on the answer, directly or behind a blocked task (`stalled`);
+    3. more tasks the answer lets start now (`frees`): tasks it blocks that are ready and that no other open ask
+       blocks;
+    4. more distinct blocks;
+    5. the earlier `added`, then the lower id.
+
+    Then each ask is placed after every open ask its `after` names (`first`), which moves those ahead of it;
+    `before` lists the open asks that name this one. The task counts are the recorder's, from run_weights; a block
+    no run knows counts only in step 4. reason is the sentence a Priority line gives."""
+    entries = [entry for entry in ledger["entries"] if entry["status"] == "open"]
+    weights = run_weights(path) if entries else {}
+    holders = {}
+    for entry in entries:
+        for name in set(entry["blocks"]):
+            holders[name] = holders.get(name, 0) + 1
+    facts = {}
+    for entry in entries:
+        mine = [name for name in dict.fromkeys(entry["blocks"]) if name in weights]
+        stalled = set(mine) | {other for name in mine for other in weights[name]["behind"]}
+        facts[entry["id"]] = {"frees": sum(1 for name in mine if weights[name]["ready"] and holders[name] == 1),
+                              "stalled": len(stalled), "blocks": len(set(entry["blocks"]))}
+
+    def key(entry):
+        fact = facts[entry["id"]]
+        return (fact["frees"] == 0, -fact["stalled"], -fact["frees"], -fact["blocks"], parse_moment(entry["added"]),
+                int(entry["id"][1:]))
+
+    by_id = {entry["id"]: entry for entry in entries}
+    first = {entry["id"]: [ident for ident in dict.fromkeys(entry["after"]) if ident in by_id and ident != entry["id"]]
+             for entry in entries}
+    order, placed = [], set()
+
+    def place(entry, trail):
+        if entry["id"] in placed or entry["id"] in trail:  # the trail ends a circle a hand edit left
+            return
+        for other in sorted((by_id[ident] for ident in first[entry["id"]]), key=key):
+            place(other, trail | {entry["id"]})
+        placed.add(entry["id"])
+        order.append(entry)
+
+    for entry in sorted(entries, key=key):
+        place(entry, frozenset())
+    out = []
+    for index, entry in enumerate(order):
+        fact = facts[entry["id"]]
+        before = [other["id"] for other in order if entry["id"] in first[other["id"]]]
+        frees, rest = fact["frees"], fact["stalled"] - fact["frees"]
+        if frees:
+            reason = f"{several(frees, 'task')} can start once you answer" + \
+                (f", and {rest} more wait{'s' if rest == 1 else ''} behind" if rest else "")
+        elif fact["stalled"]:
+            reason = f"{several(rest, 'task')} wait{'s' if rest == 1 else ''} on it, none able to start yet"
+        else:
+            reason = f"holds up {several(fact['blocks'], 'thing')}" if fact["blocks"] else "holds nothing up"
+        if before:
+            reason = f"{', '.join(before)} wait{'s' if len(before) == 1 else ''} on this answer; {reason}"
+        out.append({"id": entry["id"], "rank": index + 1, "of": len(order), **fact, "first": first[entry["id"]],
+                    "before": before, "reason": reason, "entry": entry})
+    return out
 
 
 def one_line(text, width=None):
@@ -509,7 +624,8 @@ def summary_line(ledger, path):
     if c["open"] == 0 and c["decided"] == 0:  # with nothing open or standing, nothing can wait to be shown
         return "Decisions: none open."
     if c["open"]:
-        named = [f"{ask['id']} blocks {one_line(name, NAME_WIDTH)}" for ask in open_asks(ledger) for name in ask["blocks"]]
+        named = [f"{ask['id']} blocks {one_line(name, NAME_WIDTH)}" for ask in open_asks(ledger, path)
+                 for name in ask["blocks"]]
         rest = f", and {len(named) - NAMED} more" if len(named) > NAMED else ""
         what = f" ({', '.join(named[:NAMED])}{rest})" if named else ""
         head = f"{c['open']} open, {c['blocking']} blocking{what}"
@@ -570,10 +686,43 @@ def entry_problems(entry):
     return out
 
 
-def card_lines(entry, detail=None, heading=None):
+def after_problems(ledger, entry):
+    """Why an entry's `after` cannot stand, each as one sentence that says what to pass. ledger holds the entry
+    or, for one being added, does not yet."""
+    if not entry["after"]:
+        return []
+    if entry["kind"] != "ask":
+        return ["a choice made without asking waits on no answer, so it takes no --after"]
+    by_id = {other["id"]: other for other in ledger["entries"]}
+    out = []
+    for ident in entry["after"]:
+        other = by_id.get(ident)
+        if ident == entry["id"]:
+            out.append(f"--after {ident} names the ask itself; name the ask whose answer may change this one")
+        elif other is None:
+            out.append(f"--after {ident} names no entry in the ledger; list the open asks with list --status open")
+        elif other["kind"] != "ask" or other["status"] != "open":
+            out.append(f"--after {ident} names an entry that is {other['status']}, and only an open ask can come "
+                       "first; leave it out")
+        else:
+            seen, queue = set(), [ident]
+            while queue:  # does the named ask already wait, directly or not, on this one?
+                at = queue.pop()
+                if at == entry["id"]:
+                    out.append(f"--after {ident} would make a circle, since {ident} already waits on "
+                               f"{entry['id']}; drop one of the two")
+                    break
+                if at not in seen and at in by_id:
+                    seen.add(at)
+                    queue += by_id[at]["after"]
+    return out
+
+
+def card_lines(entry, detail=None, heading=None, place=None):
     """One entry as the Markdown its owner reads, built from its fields the same way every time. detail names the
     entry's notes file when it has one. heading is the Markdown heading marks for a page, such as `###`; without
-    it the first line is bold, for a reply."""
+    it the first line is bold, for a reply. place is the entry's item from ranked, for an open ask: with more
+    than one ask open the card says where it stands among them and why, and which asks to answer first."""
     ident, question = entry["id"], one_line(entry["question"])
     if entry["kind"] == "decided":
         stop = "" if question.endswith((".", "?", "!")) else "."  # so the choice and its why read as two sentences
@@ -596,6 +745,10 @@ def card_lines(entry, detail=None, heading=None):
         if entry[name].strip():
             out.append(f"- **{label}:** {one_line(entry[name])}")
     out.append("- **Holding up:** " + (", ".join(f"`{one_line(name)}`" for name in entry["blocks"]) or "nothing yet"))
+    if place and place["of"] > 1:
+        out.append(f"- **Priority:** {place['rank']} of {place['of']}. {place['reason'][0].upper()}{place['reason'][1:]}.")
+    if place and place["first"]:
+        out.append(f"- **Answer first:** {', '.join(place['first'])}")
     if detail:
         out.append(f"- **{'Card as first shown' if entry['legacy'] else 'Detail'}:** {detail}")
     return out
@@ -636,7 +789,7 @@ def cell(text, width):
 
 
 def render(ledger, path=None):
-    """The ledger as the owner's page: each open ask's card, those that block something first; one line for each
+    """The ledger as the owner's page: each open ask's card, in the priority order ranked gives; one line for each
     choice made without them that still stands; and one table row per ruling, newest first. A notes file is
     named as notes_shown names it, never printed. path is the ledger's own path, which says where the notes
     files are."""
@@ -662,14 +815,16 @@ def render(ledger, path=None):
         stamp = (entry["ruling"] or entry["withdrawn"])["at"]
         return (parse_moment(stamp), int(entry["id"][1:]))
 
-    waiting = [e for e in entries if e["status"] == "open"]
-    waiting = [e for e in waiting if e["blocks"]] + [e for e in waiting if not e["blocks"]]
+    waiting = ranked(ledger, path)
     standing = [e for e in entries if e["status"] == "standing"]
     closed = sorted((e for e in entries if e["status"] in ("answered", "vetoed", "withdrawn")), key=moment, reverse=True)
     if waiting:
         out += ["## Waiting on you", ""]
-        for entry in waiting:
-            out += card_lines(entry, detail(entry), heading="###") + [""]
+        if len(waiting) > 1:
+            out += ["In priority order: first the answers that let work start now, then those more work waits on, "
+                    "then the oldest.", ""]
+        for item in waiting:
+            out += card_lines(item["entry"], detail(item["entry"]), heading="###", place=item) + [""]
     if standing:
         out += ["## Decided without you", "", "Each stands unless you veto it.", ""]
         for entry in standing:
@@ -791,9 +946,10 @@ def cmd_add(args):
              "recommendation": args.recommendation or "", "why": args.why or "", "now": args.now or "",
              "example": args.example or "", "options": args.options or [], "steps": args.steps or [],
              "ifWait": args.if_wait or "", "tradeoff": args.tradeoff or "", "blocks": args.blocks or [],
+             "after": list(dict.fromkeys(args.after or [])),
              "legacy": False, "status": "open" if args.kind == "ask" else "standing", "ruling": None,
              "withdrawn": None, "shown": None, "added": moment_from(args)}
-    found = entry_problems(entry)
+    found = entry_problems(entry) + after_problems(ledger, entry)
     if found:
         more = f" (and {len(found) - 1} more)" if len(found) > 1 else ""
         raise Refusal(f"nothing was added: {found[0]}{more}")
@@ -838,7 +994,7 @@ def cmd_import(args):
     at = moment_from(args)
     entry = {"id": f"D{number}", "kind": args.kind, "question": args.question, "recommendation": "", "why": "",
              "now": "", "example": "", "options": [], "steps": [], "ifWait": "", "tradeoff": "", "blocks": [],
-             "legacy": False, "status": "withdrawn", "ruling": None, "withdrawn": None, "shown": None, "added": at}
+             "after": [], "legacy": False, "status": "withdrawn", "ruling": None, "withdrawn": None, "shown": None, "added": at}
     if ruled:
         text = text_from(args, "ruling", "ruling")
         if text is None or not text.strip():
@@ -863,15 +1019,18 @@ def cmd_card(args):
                       "choice the owner has not seen, not both and not neither")
     chosen = [e for e in ledger["entries"] if e["status"] in ACTIVE and e["shown"] is None] if args.unshown else \
         [find(ledger, ident, path) for ident in args.ids]
+    places = {item["id"]: item for item in ranked(ledger, path)}
 
     def detail(entry):
         return notes_shown(ledger, path, entry)
 
-    asks = [e for e in chosen if e["kind"] == "ask"]
+    # Open asks print in priority order whatever order the ids came in; a closed one keeps its place after them.
+    asks = sorted((e for e in chosen if e["kind"] == "ask"),
+                  key=lambda e: places[e["id"]]["rank"] if e["id"] in places else len(places) + 1)
     decided = [e for e in chosen if e["kind"] == "decided"]
     out = []
     for entry in asks:
-        out += card_lines(entry, detail(entry)) + [""]
+        out += card_lines(entry, detail(entry), place=places.get(entry["id"])) + [""]
     if decided:
         out += ["**Decided without you**", ""] if asks or len(decided) > 1 or args.unshown else []
         for entry in decided:
@@ -977,8 +1136,9 @@ def cmd_edit(args):
     if entry["status"] not in ACTIVE:
         raise Refusal(f"{entry['id']} is {entry['status']}, so it is closed and edit does not change it; add a new "
                       "entry instead")
-    if (args.options and args.no_options) or (args.blocks and args.no_blocks):
-        raise Refusal("pass --option or --no-options, and --block or --no-blocks, not both of a pair")
+    if (args.options and args.no_options) or (args.blocks and args.no_blocks) or (args.after and args.no_after):
+        raise Refusal("pass --option or --no-options, --block or --no-blocks, and --after or --no-after, not both "
+                      "of a pair")
     refuse_card_flag(args, "edit")
     if args.steps and args.no_steps:
         raise Refusal("pass --step or --no-steps, not both")
@@ -987,16 +1147,21 @@ def cmd_edit(args):
     changes["options"] = [] if args.no_options else args.options
     changes["steps"] = [] if args.no_steps else args.steps
     changes["blocks"] = [] if args.no_blocks else args.blocks
+    changes["after"] = [] if args.no_after else (list(dict.fromkeys(args.after)) if args.after else None)
     changes = {key: value for key, value in changes.items() if value is not None}
     if not changes:
         raise Refusal(f"nothing to edit on {entry['id']}: pass one of --question, --recommendation, --why, --now, "
-                      "--example, --tradeoff, --if-wait, --option, --no-options, --step, --no-steps, --block or "
-                      "--no-blocks")
+                      "--example, --tradeoff, --if-wait, --option, --no-options, --step, --no-steps, --block, "
+                      "--no-blocks, --after or --no-after")
     if changes.get("blocks") and entry["kind"] == "decided":
         raise Refusal(f"{entry['id']} is a choice the agent made, which holds nothing up, so it takes no --block")
     reshown = any(entry[key] != value for key, value in changes.items() if key in SHOWN_FIELDS)
     was_legacy = entry["legacy"]
     entry.update(changes)
+    found = after_problems(ledger, entry) if "after" in changes else []
+    if found:
+        more = f" (and {len(found) - 1} more)" if len(found) > 1 else ""
+        raise Refusal(f"nothing was changed: {found[0]}{more}")
     if reshown:
         entry["legacy"] = False  # an edit to the card gives the entry its fields, so it is judged as any other
         found = entry_problems(entry)
@@ -1113,13 +1278,18 @@ def cmd_list(args):
     entries = [e for e in ledger["entries"]
                if (not args.status or e["status"] in args.status) and (not args.unshown or (e["status"] in ACTIVE and e["shown"] is None))
                and (args.not_shown_in is None or elsewhere(e))]
+    places = {item["id"]: item for item in ranked(ledger, path)}
+    # The open asks come first, in priority order; the rest keep the order they were recorded in.
+    entries.sort(key=lambda e: places[e["id"]]["rank"] if e["id"] in places else len(places) + 1)
     if args.json:
         print(json.dumps(entries, indent=2, ensure_ascii=False))
         return
     for e in entries:
+        place = places.get(e["id"])
+        priority = f" priority {place['rank']} of {place['of']};" if place and place["of"] > 1 else ""
         blocks = f" blocks {', '.join(one_line(b, NAME_WIDTH) for b in e['blocks'])};" if e["blocks"] else ""
         shown = "" if e["shown"] or e["status"] not in ACTIVE else " not yet shown;"
-        print(f"{e['id']} {e['kind']} {e['status']};{blocks}{shown} {one_line(e['question'], 100)}")
+        print(f"{e['id']} {e['kind']} {e['status']};{priority}{blocks}{shown} {one_line(e['question'], 100)}")
 
 
 def cmd_check(args):
@@ -1138,6 +1308,9 @@ def cmd_check(args):
         if found:
             more = f" (and {len(found) - 1} more)" if len(found) > 1 else ""
             print(f"note: {entry['id']} holds a card add would refuse: {found[0]}{more}; correct it with edit")
+        found = after_problems(ledger, entry) if entry["status"] == "open" else []
+        if found:  # as after an id was renumbered to repair a merge
+            print(f"note: {entry['id']}: {found[0]}; correct it with edit --after or --no-after")
 
 
 def cmd_summary(args):
@@ -1200,6 +1373,9 @@ def build_parser():
     p.add_argument("--block", "--blocks", dest="blocks", action="append",
                    help="what waits on the answer, stored exactly as given; a task of an orchestrated run is "
                         "<rootSlug>/<task>; repeat for each")
+    p.add_argument("--after", action="append", metavar="ID",
+                   help="an open ask the owner should answer before this one, because its answer may settle or "
+                        "change this one; repeat for each")
     card_flags(p)
     p = command("import", cmd_import)
     p.add_argument("--kind", choices=("ask", "decided"), default="ask", help="ask for a question the owner answered "
@@ -1239,6 +1415,9 @@ def build_parser():
     p.add_argument("--no-steps", action="store_true")
     p.add_argument("--block", "--blocks", dest="blocks", action="append")
     p.add_argument("--no-blocks", action="store_true")
+    p.add_argument("--after", action="append", metavar="ID",
+                   help="an open ask the owner should answer before this one; replaces the whole list")
+    p.add_argument("--no-after", action="store_true")
     card_flags(p)
     p = command("publish", cmd_publish)
     p.add_argument("url", nargs="?")
