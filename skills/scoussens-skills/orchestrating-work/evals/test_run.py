@@ -2316,6 +2316,56 @@ class Decisions(Workspace):
             legacy.update((self.workspace / name).read_bytes() + b"\0")
         return legacy.hexdigest()[:10]
 
+    def weights(self):
+        return json.loads((self.workspace / "decision-weights.json").read_text())["tasks"]
+
+    def test_every_save_writes_what_each_unfinished_task_weighs_for_a_decision(self):
+        self.start(task("a"), task("b", dependsOn=["a"]), task("c", dependsOn=["b"]), task("d"), task("e", pathsAllowed=[]),
+                   task("check", "verifier", verifies="d"), task("final", "verifier", dependsOn=["a", "b", "c", "d"]))
+        saved = json.loads((self.workspace / "decision-weights.json").read_text())
+        self.assertEqual((saved["schemaVersion"], saved["rootSlug"]), (1, "demo"))
+        self.assertEqual(self.weights(), {
+            "a": {"ready": True, "behind": ["b", "c", "final"]}, "b": {"ready": False, "behind": ["c", "final"]},
+            "c": {"ready": False, "behind": ["final"]}, "d": {"ready": True, "behind": ["check", "final"]},
+            "e": {"ready": True, "behind": []}, "check": {"ready": False, "behind": []},
+            "final": {"ready": False, "behind": []}})
+        before = (self.workspace / "decision-weights.json").read_bytes()
+        self.ok("next")
+        self.ok("report")
+        self.assertEqual((self.workspace / "decision-weights.json").read_bytes(), before)  # reading writes nothing
+        self.dispatch("a", "--route", "shared")
+        self.assertNotIn("a", self.weights())  # running: no answer starts it
+        self.finish("a", "## Status\nsuccess\n")
+        found = self.weights()
+        # a is done, so b could start; a passed work still to integrate keeps the final check from being ready.
+        self.assertEqual((found["b"], "a" in found, found["final"]["ready"]),
+                         ({"ready": True, "behind": ["c", "final"]}, False, False))
+        self.dispatch("e")
+        self.finish("e", "## Status\nblocked\n")
+        self.assertEqual(self.weights()["e"], {"ready": True, "behind": []})  # a retry is work still to do
+        self.plan(task("a"), task("b", dependsOn=["a"]), task("d"))
+        self.ok("sync")
+        self.assertEqual(sorted(self.weights()), ["b", "d"])
+
+    def test_open_asks_are_listed_by_the_work_each_holds_in_this_run(self):
+        self.start(task("x"), task("y"), task("a"), task("b", dependsOn=["a"]), task("c", dependsOn=["b"]),
+                   task("final", "verifier", dependsOn=["x", "y", "a", "b", "c"]))
+        self.ask("x", "y", question="Older, and holds two tasks?")  # D1
+        self.ask("a", question="Holds one task with three behind it?")  # D2
+        self.ask(question="Holds nothing?")  # D3
+        found = self.ok("next")
+        self.assertEqual((found["decisions"]["priority"], found["launchable"]), (["D2", "D1", "D3"], []))
+        self.assertIn("(D2 blocks demo/a, D1 blocks demo/x, D1 blocks demo/y)", found["decisions"]["summary"])
+        step = next(step for step in found["doNow"] if step.startswith("Nothing else can start"))
+        self.assertIn("in priority order: D2 holds a; D1 holds x, y.", step)
+        text = self.report()
+        at = [text.index(f"- {ident}: ") for ident in ("D2", "D1", "D3")]
+        self.assertEqual(at, sorted(at))
+        card = self.decide("card", "D2")
+        self.assertIn("- **Priority:** 1 of 3. 1 task can start once you answer, and 3 more wait behind.", card)
+        self.answer("D2", "Yes.")
+        self.assertEqual(self.ok("next")["decisions"]["priority"], ["D1", "D3"])
+
     def test_a_run_in_a_repository_without_a_ledger_is_as_before(self):
         self.start(task("a"), task("b"))
         found = self.ok("next")
@@ -2598,7 +2648,7 @@ class Decisions(Workspace):
         blocks = text.split("\n\n")
         under = {blocks[i]: blocks[i + 1] for i in range(len(blocks) - 1)}  # a label and the list after it
         self.assertIn(self.decide("summary"), text)
-        opened = under["Open asks in the repository's ledger:"].splitlines()
+        opened = under["Open asks in the repository's ledger, in priority order:"].splitlines()
         self.assertEqual(len(opened), 1)  # D3 was answered
         for part in ("D1", "Which branch?", "demo/b, the push", "not yet shown", "Holds this run's b."):
             self.assertIn(part, opened[0])

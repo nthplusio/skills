@@ -171,7 +171,7 @@ plans the work, gives every delegated task a named model and effort from the
 `orchestrate` settings, launches workers and verifiers with the harness's own
 agent tools, and checks the integrated result once. Its recorder,
 `scripts/run.py`, keeps the run in `.orchestrate/<slug>/` (`plan.json`,
-`state.json`, `briefs/`, `handoffs/`), refuses a task with no named model or
+`state.json`, `decision-weights.json`, `briefs/`, `handoffs/`), refuses a task with no named model or
 no brief, and enforces the configured limits on workers open at once, total
 launches in a run, retries and depth. A finished worker counts as open until
 the lead closes it, which the lead does on its own unless the plan says to ask

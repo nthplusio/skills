@@ -25,7 +25,7 @@ Usage:
   run.py leads --root DIR [--handle ID] [--paths]
 
 The workspace holds plan.json, which the lead writes, and state.json,
-handoffs/ and briefs/, which only this script writes. It never launches, messages or stops
+decision-weights.json, handoffs/ and briefs/, which only this script writes. It never launches, messages or stops
 an agent: the lead does that with the harness's own tools and records the
 result here. So a task it shows as running is one the lead dispatched; only
 inspect, which records what the lead saw of the agent, says it is at work. Every writing command but init takes --seen TOKEN, the token the
@@ -49,6 +49,10 @@ ships a copy. This script only reads it, through that copy: a task of this run
 named in an open ask's `blocks` as <rootSlug>/<task> does not launch until the
 ask is answered or withdrawn, and the token covers the ledger too. A
 decisions.json left in the workspace is not read; next says to move it.
+Every save also writes decision-weights.json: for each task with an attempt
+still to make, whether only an owner decision could keep it from starting and
+which such tasks wait behind it. decisions.py reads it to put open asks in
+priority order, and this script lists them in the order decisions.py gives.
 
 Only the Python standard library is used.
 """
@@ -86,6 +90,7 @@ TERMS = ("owner", "helper")  # the pack's own names for an agent a lead can star
 # Accepted when harness-discovery saved no agents for the run's harness. Nothing is known about them.
 FALLBACK_KINDS = {"thread": "owner", "subagent": "helper"}
 LEDGER = "decisions.json"  # a workspace ledger from before the repository's; next says to move its entries
+WEIGHTS = "decision-weights.json"  # what decisions.py reads of this run to order the open asks
 AUTHORITY_HINT = ('add "authority": {"pushBranches": true|false, "openPullRequest": true|false, '
                   '"offLimits": ["<system>", ...]} to plan.json with what the owner allowed')
 
@@ -823,7 +828,8 @@ class Run:
         self.ledger_file = ledger_path(self.meta["root"])
         self.token = run_token(self.workspace, self.ledger_file)
         self.ledger, self.ledger_fault = read_ledger(self.ledger_file)
-        self.asks = sibling("decisions").open_asks(self.ledger) if self.ledger else []
+        # In the ledger's priority order, which every list of asks below keeps.
+        self.asks = sibling("decisions").open_asks(self.ledger, self.ledger_file) if self.ledger else []
         slug = self.plan.get("rootSlug")
         self.prefix = f"{slug}/" if isinstance(slug, str) else None  # a block names this run's task after it
 
@@ -842,9 +848,37 @@ class Run:
     def decision_hold(self, row):
         """The open asks that hold row back: each one whose blocks names it, while it has an attempt still to
         make. A running task is not held, having no retry reason: the lead decides whether to stop it."""
-        if row["attempts"] >= self.limit(row) or (row["status"] != "pending" and self.retry_reason(row) is None):
-            return []
-        return self.holds(row["name"])
+        return self.holds(row["name"]) if self.holdable(row) else []
+
+    def holdable(self, row):
+        """Whether row has an attempt still to make, so that an open ask can hold it."""
+        return row["attempts"] < self.limit(row) and (row["status"] == "pending" or self.retry_reason(row) is not None)
+
+    def decision_weights(self):
+        """What decisions.py reads of this run to order the open asks: each task with an attempt still to make,
+        with whether only an owner decision could keep it from starting now (`ready`) and the other such tasks
+        that wait on it, directly or through another task (`behind`)."""
+        live = {name for name, row in self.rows.items() if self.holdable(row)}
+        waits = {}
+        for row in self.rows.values():
+            for need in row["dependsOn"]:
+                waits.setdefault(need, []).append(row["name"])
+        tasks = {}
+        for name in sorted(live):
+            row, seen, queue = self.rows[name], set(), [name]
+            while queue:
+                for other in waits.get(queue.pop(), []):
+                    if other != name and other not in seen:
+                        seen.add(other)
+                        queue.append(other)
+            tasks[name] = {"ready": not (self.unmet(row) or self.final_hold(row)), "behind": sorted(seen & live)}
+        return {"schemaVersion": 1, "rootSlug": self.state["rootSlug"], "runId": self.meta["runId"], "tasks": tasks}
+
+    def write_weights(self):
+        path = self.workspace / WEIGHTS
+        scratch = path.with_name(path.name + ".tmp")
+        scratch.write_text(json.dumps(self.decision_weights(), indent=2) + "\n", encoding="utf-8")
+        os.replace(scratch, path)
 
     def decisions(self):
         """What next says of the ledger: None without one."""
@@ -853,7 +887,7 @@ class Run:
         path = str(self.ledger_file)
         if self.ledger_fault:
             return {"ledger": path, "fault": self.ledger_fault, "summary": None, "counts": None, "details": path,
-                    "outsidePlan": {}, "holdingThisRun": []}
+                    "outsidePlan": {}, "holdingThisRun": [], "priority": []}
         decisions = sibling("decisions")
         outside = {}  # a block with this run's prefix that names no task in the plan: probably a mistake
         for ask in self.asks:
@@ -864,7 +898,7 @@ class Run:
                    if self.prefix and any(self.prefix + name in ask["blocks"] for name in self.tasks)]
         return {"ledger": path, "fault": None, "summary": decisions.summary_line(self.ledger, path),
                 "counts": decisions.counts(self.ledger), "details": self.ledger["published"] or path,
-                "outsidePlan": outside, "holdingThisRun": holding}
+                "outsidePlan": outside, "holdingThisRun": holding, "priority": [ask["id"] for ask in self.asks]}
 
     def plan_edited(self):
         """Whether plan.json changed after init or the last sync."""
@@ -1427,8 +1461,10 @@ class Run:
             for name, asks in out["awaitingDecision"].items():
                 for ident in asks:
                     holds.setdefault(ident, []).append(name)
-            waits = "; ".join(f"{ident} holds {', '.join(names)}" for ident, names in holds.items())
-            steps.append(f"Nothing else can start until the owner answers: {waits}. Give the owner the summary line "
+            order = [ask["id"] for ask in self.asks]
+            waits = "; ".join(f"{ident} holds {', '.join(names)}"
+                              for ident, names in sorted(holds.items(), key=lambda held: order.index(held[0])))
+            steps.append(f"Nothing else can start until the owner answers, in priority order: {waits}. Give the owner the summary line "
                          f"({ledger['summary']}) and record each answer in their words with "
                          f"`{self.decisions_cli('answer', '<id>', '--ruling <their words>')}`, or withdraw an ask "
                          "that no longer matters.")
@@ -1448,6 +1484,7 @@ class Run:
         self.meta["revision"] += 1
         self.state["tasks"] = list(self.rows.values())
         write_state(self.workspace, self.state)
+        self.write_weights()
 
     def attention(self, message):
         self.state["attention"].append({"at": now(), "message": message})
@@ -1838,6 +1875,7 @@ def cmd_init(args):
              "tasks": [new_row(t, plan) for t in plan["tasks"]], "adopted": [], "attention": []}
     (workspace / "handoffs").mkdir(exist_ok=True)
     write_state(workspace, state)
+    Run(workspace).write_weights()
     return {"ok": True, "runId": state["run"]["runId"], "tasks": len(state["tasks"]), "warnings": warnings,
             "limits": settings["limits"], "authority": plan["authority"],
             "handleKinds": [kind["native"] for kind in agents["kinds"]] + ["lead"],
@@ -2650,7 +2688,9 @@ def decisions_section(run, out):
         address = run.ledger["notesPublished"]
         return f" Notes: {address.replace(sibling('decisions').EACH, entry['id']) if address else path}"
 
-    opened = [e for e in entries if e["kind"] == "ask" and e["status"] == "open"]
+    order = [ask["id"] for ask in run.asks]
+    opened = sorted((e for e in entries if e["kind"] == "ask" and e["status"] == "open"),
+                    key=lambda e: order.index(e["id"]))
     standing = [e for e in entries if e["kind"] == "decided" and e["status"] == "standing"]
     ruled = [e for e in entries if e["ruling"] is not None]
     def held(entry):
@@ -2658,7 +2698,7 @@ def decisions_section(run, out):
         return f" Holds this run's {', '.join(names)}." if names else ""
 
     if opened:
-        lines += ["", "Open asks in the repository's ledger:", ""]
+        lines += ["", "Open asks in the repository's ledger, in priority order:", ""]
         lines += [f"- {e['id']}: {question(e)} Blocks {', '.join(e['blocks']) or 'nothing'}; {shown(e)}.{held(e)}"
                   f"{notes(e)}" for e in opened]
     if standing:
