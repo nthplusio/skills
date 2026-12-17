@@ -589,6 +589,24 @@ class OpenAskFields(Scratch):
             with self.subTest(text=text):
                 self.assertIn(text, card)
 
+    def test_open_asks_are_drawn_in_the_ledgers_priority_order_with_its_priority_line(self):
+        self.in_a_repository()
+        self.decide("add", "--question", "Should the editor post a follow-up to the architect?", *ASK)
+        self.decide("add", *ID_LINK, "--block", "lane 2 write-back")
+        order = lambda: [ident for ident in re.findall(r'<details class="decision" id="decision-(D\d+)">', self.page())]
+        queue = lambda: re.findall(r'class="card-link" data-target="decision-(D\d+)"', self.page())
+        self.assertEqual(order(), ["D2", "D1"])
+        self.assertIn("Priority 1 of 2. Holds up 1 thing.", seen(card_on_page(self.page(), "D2")))
+        # D1's answer may change D2, so the ledger places D1 first, and the page follows it.
+        self.decide("edit", "D2", "--after", "D1")
+        self.assertEqual(order(), ["D1", "D2"])
+        self.assertEqual(queue()[:2], ["D1", "D2"])
+        drawn, printed = self.labels("D2")
+        self.assertEqual(drawn, printed)
+        self.assertEqual(drawn[-3:], ["Holding up", "Priority", "Answer first"])
+        self.assertIn("Priority 1 of 2. D2 waits on this answer; holds nothing up.", seen(card_on_page(self.page(), "D1")))
+        self.assertIn("Answer first D1", seen(card_on_page(self.page(), "D2")))
+
     def test_notes_file_is_named_and_never_printed(self):
         self.in_a_repository()
         self.decide("add", *ID_LINK, "--block", "lane 2 write-back")
@@ -822,6 +840,8 @@ class OwnerLosesNothing(Scratch):
         self.assertEqual(data["decisions"]["summary"], self.decide("summary"))
         # In the ledger's priority order: the ask that holds something up comes before the older one that does not.
         self.assertEqual([a["blocks"] for a in data["decisions"]["open"]], [["lane 2 write-back"], []])
+        self.assertEqual([(p["id"], p["rank"], p["of"], p["reason"]) for p in data["decisions"]["priority"]],
+                         [("D2", 1, 2, "holds up 1 thing"), ("D1", 2, 2, "holds nothing up")])
         self.assertEqual(len(data["decisions"]["entries"]), 6)
         self.assertEqual(data["decisions"]["notes"], {})
         notes = self.decide("notes", "D2")

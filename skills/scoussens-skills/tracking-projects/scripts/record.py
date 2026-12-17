@@ -80,8 +80,9 @@ def decisions_module():
 
 def read_ledger(path: str | None = None) -> dict:
     """The decisions a record shows, read through decisions.py: the ledger's path, its entries, counts, summary
-    line and open asks, under `notes` the path of each entry's notes file that exists, never its content, and
-    the ledger's own `notesPublished` address and named `links`.
+    line and open asks, under `notes` the path of each entry's notes file that exists, never its content, the
+    ledger's own `notesPublished` address and named `links`, and under `priority` the open asks in the order
+    decisions.py ranks them, each with its place and the reason for it.
     Raises decisions.Refusal when there is no ledger to read or it is not one."""
     decisions = decisions_module()
     where = Path(path) if path else decisions.default_path()
@@ -102,13 +103,15 @@ def read_ledger(path: str | None = None) -> dict:
             notes[e["id"]] = decisions.shown_from_root(file, where)
     return {"path": str(where), "published": ledger["published"], "entries": ledger["entries"],
             "counts": decisions.counts(ledger), "summary": decisions.summary_line(ledger, where),
-            "open": decisions.open_asks(ledger), "notes": notes, "notesPublished": ledger["notesPublished"],
-            "links": ledger["links"]}
+            "open": decisions.open_asks(ledger, where), "notes": notes, "notesPublished": ledger["notesPublished"],
+            "links": ledger["links"],
+            "priority": [{key: value for key, value in item.items() if key != "entry"}
+                         for item in decisions.ranked(ledger, where)]}
 
 
 def empty_ledger() -> dict:
     return {"path": "", "published": None, "entries": [], "summary": "Decisions: none open.", "open": [], "notes": {},
-            "notesPublished": None, "links": [],
+            "notesPublished": None, "links": [], "priority": [],
             "counts": {"total": 0, "open": 0, "answered": 0, "withdrawn": 0, "decided": 0, "vetoed": 0,
                        "blocking": 0, "unshown": 0}}
 
@@ -692,7 +695,9 @@ def overview(record: dict, ledger: dict | None = None) -> str:
             f'<span class="hold"><span class="lbl">Holding up</span>{html.escape(one_line(hold, 160))}</span>'
         )
 
-    ordered = sorted(open_asks, key=lambda e: not e["blocks"])
+    # The one order decisions.py gives open asks: what each answer frees first, then the oldest.
+    places = {place["id"]: place for place in ledger.get("priority", [])}
+    ordered = sorted(open_asks, key=lambda e: places[e["id"]]["rank"] if e["id"] in places else len(places) + 1)
     queue = "".join(
         f'<li class="q card{"" if e["blocks"] else " idle"}"><div class="question">{question_summary(e, linked_title=True)}</div></li>'
         for e in ordered
@@ -714,6 +719,12 @@ def overview(record: dict, ledger: dict | None = None) -> str:
         rows += [(label, inline(one_line(e[name]))) for label, name in
                  (("If you wait", "ifWait"), ("Tradeoff", "tradeoff")) if e[name].strip()]
         rows.append(("Holding up", ", ".join(f"<code>{html.escape(one_line(b))}</code>" for b in e["blocks"]) or "nothing yet"))
+        place = places.get(e["id"])
+        if place and place["of"] > 1:
+            reason = place["reason"][0].upper() + place["reason"][1:]
+            rows.append(("Priority", html.escape(f"{place['rank']} of {place['of']}. {reason}.")))
+        if place and place["first"]:
+            rows.append(("Answer first", html.escape(", ".join(place["first"]))))
         if notes_file(e):
             rows.append((notes_label(e), notes_file(e)))
         legacy = ('<p class="meta">This card was recorded before cards had fields. Ask the editor to give it its '

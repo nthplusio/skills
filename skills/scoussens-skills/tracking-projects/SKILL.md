@@ -130,7 +130,7 @@ Render the overview after each update:
 python3 -B <this skill>/scripts/record.py overview <record.md> <overview.html> [--ledger PATH]
 ```
 
-The page is self-contained HTML in light and dark. The Overview tab keeps the current summary, count tiles, blocking-first decision queue, lane board and latest deliveries. Each tile opens its matching tab: Needs the owner, Owner ruled, Open to veto, Lanes, Delivered or Stopped. A queue row opens that specific decision; a lane card opens that lane's details.
+The page is self-contained HTML in light and dark. The Overview tab keeps the current summary, count tiles, decision queue in the ledger's priority order, lane board and latest deliveries. Each tile opens its matching tab: Needs the owner, Owner ruled, Open to veto, Lanes, Delivered or Stopped. A queue row opens that specific decision; a lane card opens that lane's details.
 
 The ledger supplies everything about decisions, from the summary line to each ruling in the owner's words. Delivered and its CI totals include only history rows with Kind `Delivery`; History adds each ruling from the ledger to the record's Done rows.
 
@@ -169,7 +169,9 @@ evidence and anything you need to act on the ruling go in the notes file that
 `decisions.py notes <id>` creates and prints. Pass each thing the ask holds up
 as `--block`:
 `<rootSlug>/<task>` for a task of an orchestrated run, so its recorder holds
-the task, and plain names for everything else.
+the task, and plain names for everything else. The blocks set the ask's place
+in the queue, and `--after <id>` puts it behind an open ask whose answer may
+change it.
 
 Show the owner the text `decisions.py card <id>` prints, and never write a
 card yourself. In each reply to the owner, run `decisions.py summary` and give its line
