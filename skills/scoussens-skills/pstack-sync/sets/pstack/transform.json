@@ -799,6 +799,10 @@
             "replace": "Mining misses intent that hasn't come up yet. Use the `AskUserQuestion` tool (structured multi-choice) rather than asking the user to type from scratch.\n"
           },
           {
+            "find": "Shape: one or two questions with 4-6 options each, `allow_multiple: true` for category questions. Start broad (\"Which areas matter most?\"), then follow up on selected areas with specific options. After the structured rounds, one free-form chat question catches anything the options missed.\n",
+            "replace": "Shape: one or two questions per call, 2-4 options each (`AskUserQuestion` allows at most four questions and four options; the user can type another answer under Other), `multiSelect: true` for category questions. Start broad (\"Which areas matter most?\"), then follow up on selected areas with specific options. After the structured rounds, one free-form chat question catches anything the options missed.\n"
+          },
+          {
             "find": "Use Cursor's built-in `create-skill` skill to author the skill. Placement:\n",
             "replace": "Author the skill as a `SKILL.md` directory per Claude Code's skills documentation (code.claude.com/docs/en/skills). Placement:\n"
           },
@@ -1178,7 +1182,7 @@
         "transforms": [
           {
             "find": "# Transcripts dir: ~/.cursor/projects/<slugified-repo-path>/agent-transcripts.\nslug=$(printf '%s' \"$main_wt\" | sed 's#^/##; s#/#-#g')\ntranscripts=\"$HOME/.cursor/projects/$slug/agent-transcripts\"\n",
-            "replace": "# Transcripts: ~/.claude/projects/<repo path, each non-alphanumeric as ->*, which\n# also covers sessions started inside worktrees below the repository.\nslug=$(printf '%s' \"$main_wt\" | sed 's#[^A-Za-z0-9]#-#g')\ntranscripts=(\"$HOME/.claude/projects/$slug\"*)\n"
+            "replace": "# Transcripts: ~/.claude/projects/<path, each non-alphanumeric as ->, one\n# directory per worktree git lists, so no other project's chats are read.\ntranscripts=()\nwhile read -r p; do\n\td=\"$HOME/.claude/projects/$(printf '%s' \"$p\" | sed 's#[^A-Za-z0-9]#-#g')\"\n\t[ -d \"$d\" ] && transcripts+=(\"$d\")\ndone < <(git worktree list --porcelain | awk '/^worktree /{print $2}')\n"
           },
           {
             "find": "\tif [ -d \"$transcripts\" ]; then\n\t\tf=$(rg -l -e \"${wt}/\" -e \"${wt}\\\"\" \"$transcripts\" 2>/dev/null \\\n",
@@ -1302,7 +1306,7 @@
         "transforms": [
           {
             "find": "3. Pick the worker model from the `swarm workers` line in `~/.cursor/rules/pstack-models.mdc`. If the rule or that line is missing, use `claude-opus-5-5-high-fast`. For `auto` or `inherit-parent`, omit `model` so the workers run on the parent model. If the Task tool rejects a slug, use the default and say so. If it rejects the default, use the closest valid slug of the same family from its error message. For a model race, name each arm's model up front. Pick each subagent's reasoning level for the job, per the Subagents section of the **poteto-mode** skill.\n",
-            "replace": "3. Pick the worker model from the `swarm workers` line in `~/.claude/rules/pstack-models.md`. If the rule or that line is missing, use `opus@high`. For `inherit`, omit the `Agent` `model` and `effort` so the workers run on the parent model. If the `Agent` tool rejects a value, use the default and say so. For a model race, name each arm's model up front. Pick each subagent's reasoning level for the job, per the Subagents section of the **poteto-mode** skill.\n"
+            "replace": "3. Pick the worker model from the `swarm workers` line in `~/.claude/rules/pstack-models.md`. If the rule or that line is missing, use `opus@high`. For `inherit`, omit the `Agent` `model` and `effort` so the workers run on the parent model. If the `Agent` tool rejects a value, use the default and say so. If it rejects the default, use the same alias at a lower effort, then omit `model` and `effort`, and say so. For a model race, name each arm's model up front. Pick each subagent's reasoning level for the job, per the Subagents section of the **poteto-mode** skill.\n"
           },
           {
             "find": "Spawn all N workers in one message with `subagent_type: generalPurpose`, `environment: \"cloud\"`, `run_in_background: true`, and the step 3 model, left unset for `auto` or `inherit-parent`. Use `environment: \"local\"` only when the worker needs access to something on the user's computer.\n",
@@ -1310,7 +1314,7 @@
           },
           {
             "find": "When a worker must start from a non-default pushed branch, pass `cloud_base_branch`.\n",
-            "replace": "When a worker must start from a non-default branch, name it in the brief; the worker checks it out in its own worktree.\n"
+            "replace": "When a worker must start from a non-default branch, spawn it with `isolation: \"worktree\"` even if it only reads, and name the branch in the brief; the worker checks it out in its own worktree. A worker sharing the checkout never switches branches.\n"
           }
         ],
         "accepted": [
