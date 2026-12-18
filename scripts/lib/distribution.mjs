@@ -108,6 +108,19 @@ function identity(catalog, bundle) {
   return { name: `nthplusio-${bundle}`, version: catalog.version, description: `${bundle === 'conversation' ? 'Conversational' : 'Coding-agent'} skill candidates; target-client behavior unverified.`, license: 'MIT' }
 }
 
+// claude.ai warns on a marketplace description over 500 characters; keep whole leading sentences within it.
+export function listing(description, limit = 500) {
+  const text = description.replace(/\s+/g, ' ').trim()
+  if (text.length <= limit) return text
+  let kept = ''
+  for (const sentence of text.split(/(?<=[.!?])\s+/)) {
+    const next = kept ? `${kept} ${sentence}` : sentence
+    if (next.length > limit) break
+    kept = next
+  }
+  return kept || `${text.slice(0, limit - 1).trimEnd()}…`
+}
+
 export function metadataFiles(root, catalog) {
   const files = new Map()
   const readme = readFileSync(join(root, 'README.md'), 'utf8')
@@ -128,7 +141,7 @@ export function metadataFiles(root, catalog) {
   // A source whose root holds SKILL.md installs as a one-skill plugin; entry dependencies install required companions.
   // strict: false makes the entry the manifest, which claude.ai's sync requires without a plugin.json. The root
   // bundle stays out: claude.ai skips a root plugin whose tree holds the native plugins' nested plugin.json files.
-  const single = coding.map((e) => ({ name: e.name, source: `./${e.path}`, description: e.description, version: catalog.version, category: 'productivity', strict: false, ...(e.required.length && { dependencies: e.required }), homepage: `https://github.com/nthplusio/skills/tree/main/${e.path}` }))
+  const single = coding.map((e) => ({ name: e.name, source: `./${e.path}`, description: listing(e.description), version: catalog.version, category: 'productivity', strict: false, ...(e.required.length && { dependencies: e.required }), homepage: `https://github.com/nthplusio/skills/tree/main/${e.path}` }))
   files.set('.claude-plugin/marketplace.json', json({ ...marketplace, plugins: [...native, ...single] }))
   files.set('.agents/plugins/marketplace.json', json({ name: 'nthplusio-skills', interface: { displayName: 'nthplusio coding-agent candidates' }, plugins: [{ name: manifest.name, source: { source: 'local', path: './' }, policy: { installation: 'AVAILABLE', authentication: 'ON_INSTALL' }, category: 'Productivity' }] }))
   return files
