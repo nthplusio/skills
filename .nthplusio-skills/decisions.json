@@ -3,7 +3,7 @@
   "published": "https://ampcode.com/artifacts/skills-decisions-0ea8492d-e084-41ef-83ce-7b7bb6dd58b2",
   "notesPublished": null,
   "links": [],
-  "nextId": 68,
+  "nextId": 69,
   "entries": [
     {
       "consequences": null,
@@ -1938,16 +1938,53 @@
         "where": "https://ampcode.com/artifacts/skills-decisions-0ea8492d-e084-41ef-83ce-7b7bb6dd58b2?version=1"
       },
       "added": "2026-12-19T22:19:21.738+00:00"
+    },
+    {
+      "id": "D68",
+      "kind": "ask",
+      "question": "How should I free slots for the remaining GPT‑6.3 Astra workers?",
+      "recommendation": "(a) Archive the four interrupted threads after preserving their work and checking recovery.",
+      "why": "The provider stopped four workers. Amp fixes the model at launch, so switching requires new threads.",
+      "now": "The replacement reviewer uses the fifth slot. I recovered the implementation changes and started the full suite.",
+      "example": "For the final verifier, (a) reuses freed capacity, (b) adds capacity, and (c) waits.",
+      "options": [
+        "Authorize archiving the four interrupted threads after recovery checks, with a private checkpoint outside the checkout in this orb.",
+        "Keep the threads open and temporarily allow nine slots for this run.",
+        "Keep the five-slot limit and leave the remaining launches on hold."
+      ],
+      "steps": [],
+      "ifWait": "",
+      "tradeoff": "Archiving hides the old threads from the active list. Their recovered changes stay in Git.",
+      "blocks": [
+        "outcomes/planning",
+        "outcomes/waiting",
+        "outcomes/acceptance",
+        "outcomes/check"
+      ],
+      "after": [],
+      "determination": null,
+      "consequences": [],
+      "supersededBy": null,
+      "legacy": false,
+      "status": "open",
+      "ruling": null,
+      "withdrawn": null,
+      "shown": {
+        "at": "2026-12-19T23:26:16.044+00:00",
+        "where": "https://ampcode.com/threads/T-01a28aed-6818-752c-aa1a-ea61ad2dd7e9 D68 capacity card after Astra launch"
+      },
+      "added": "2026-12-19T23:25:34.591+00:00"
     }
   ],
   "documentRequired": true,
-  "publishedRevision": "7b3a1a5b40e93db01877964be55cb251d5715fb76d31c1ebe3f234b58913f633",
+  "publishedRevision": "dfb6c24382d2da0b6d9ead61d042e61c7969e6b31e4144dd0afe1f177390ffce",
   "publishedBlockers": [
     "66690c66601ea3d017a021ec6857588a510547bd435c4e94d01561c7744a440f",
     "2e17d4783c76f0c9e17d7060ac1b4af7874d08c275ec8673c84c1d5b925a7661",
     "2ca9bf75cbcd1a8805ce87326e5ce2a24ab02633939df9ec65b950da148cf759",
     "973a2798a23972e4982ea2714cff63d06f9e56fa75614c3af37640ed0e16180f",
     "29d9c36c180d08826de1889fe70d082081a9a580d5eeb1fdabfb40afa664295a",
-    "4f72f3d951ce99895da3c9661e0977459d56717e0a74523f71074e46d217559c"
+    "4f72f3d951ce99895da3c9661e0977459d56717e0a74523f71074e46d217559c",
+    "3f1fa76273508c0a2ef81de484d1d6e8b8d8c0c6e81a59ca920f8faa6d1ae703"
   ]
 }
