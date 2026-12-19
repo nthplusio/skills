@@ -1,0 +1,308 @@
+"""Run with python3 -B -m unittest discover -s <this directory> -v."""
+
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+import json
+import subprocess
+import sys
+
+from test_run import PASS, Workspace, task
+
+QUALITY = Path(__file__).resolve().parent.parent / "scripts" / "quality.py"
+DECISIONS = Path(__file__).resolve().parent.parent / "scripts" / "decisions.py"
+
+
+def later(hours):
+    return (datetime.now(timezone.utc) + timedelta(hours=hours)).isoformat(timespec="seconds")
+
+
+class Quality(Workspace):
+    """A run in a Git repository, with a decision ledger, whose criteria quality.py freezes."""
+
+    def setUp(self):
+        super().setUp()
+        for argv in (["init", "-q", "-b", "main"], ["config", "user.email", "t@example.com"],
+                     ["config", "user.name", "t"]):
+            subprocess.run(["git", *argv], cwd=self.root, check=True, env=self.env)
+        (self.root / "result.txt").write_text("the result\n")
+        self.commit("start")
+
+    def commit(self, message):
+        subprocess.run(["git", "add", "-A", "--", ".", ":!.orchestrate"], cwd=self.root, check=True, env=self.env)
+        subprocess.run(["git", "commit", "-q", "--allow-empty", "-m", message], cwd=self.root, check=True, env=self.env)
+        return subprocess.run(["git", "rev-parse", "HEAD"], cwd=self.root, capture_output=True, text=True,
+                              check=True, env=self.env).stdout.strip()
+
+    def quality(self, command, *args, writer="lead"):
+        argv = [sys.executable, "-B", str(QUALITY), command, str(self.workspace), *map(str, args)]
+        if command in ("freeze", "amend", "brief", "check"):
+            argv += ["--writer", writer]
+        self.last = subprocess.run(argv, capture_output=True, text=True, env=self.env)
+        return self.last
+
+    def q_ok(self, command, *args, **kwargs):
+        done = self.quality(command, *args, **kwargs)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        return done.stdout if command == "brief" else json.loads(done.stdout)
+
+    def q_refused(self, command, *args, **kwargs):
+        done = self.quality(command, *args, **kwargs)
+        self.assertEqual(done.returncode, 1, done.stdout)
+        self.assertTrue(done.stderr.startswith("error: "), done.stderr)
+        return done.stderr
+
+    def decide(self, *args):
+        done = subprocess.run([sys.executable, "-B", str(DECISIONS), *args], cwd=self.root, capture_output=True,
+                              text=True, env=self.env)
+        self.assertEqual(done.returncode, 0, done.stderr)
+
+    def ask(self, ruling=None, block=None):
+        """An owner ask, answered when ruling is given. Returns its id."""
+        args = ["add", "--question", "Which way?", "--recommendation", "This way, which is faster.",
+                "--why", "The lead raised it.", "--now", "Nothing is built.", "--option", "this way",
+                "--option", "that way"] + (["--block", block] if block else [])
+        self.decide(*args)
+        ident = f"D{self.ledger()['nextId'] - 1}"
+        if ruling:
+            self.decide("shown", ident, "--where", "this thread")
+            self.decide("answer", ident, "--ruling", ruling)
+        return ident
+
+    def decided(self):
+        self.decide("add", "--kind", "decided", "--question", "The lead chose the faster way.",
+                    "--why", "The lead chose it for speed.")
+        return f"D{self.ledger()['nextId'] - 1}"
+
+    def ledger(self):
+        return json.loads((self.root / ".nthplusio-skills" / "decisions.json").read_text())
+
+    def brief_file(self, name, *args):
+        path = Path(self.briefs.name) / f"{name}.quality.md"
+        path.write_text(self.q_ok("brief", "--task", name, *args))
+        return path
+
+    def launch(self, name, handle=None):
+        return self.ok("dispatch", "--task", name, "--handle-id", handle or f"T-{name}",
+                       "--brief", self.brief_file(name))
+
+    def check(self, *criteria, outcome="pass", reviewer="T-verifier", result=None, extra=()):
+        result = result or ["--result-file", self.root / "result.txt"]
+        return self.quality("check", "--criterion", *criteria, "--outcome", outcome, "--expected", "it works",
+                            "--observed", "it works", "--method", "ran it", "--reviewer", reviewer,
+                            *result, *extra)
+
+    def coverage(self):
+        return self.q_ok("status")["coverage"]
+
+    def next(self):
+        return self.ok("next")
+
+
+class FrozenCriteria(Quality):
+
+    def test_twenty_misleading_resets_keep_the_original_criteria(self):
+        self.start(task("a", acceptance=["a returns 200"]), acceptanceCriteria=["it works", "nothing else breaks"])
+        original = self.q_ok("freeze")["originalDigest"]
+        self.ok("sync")  # freezing changes no run state
+        for reset in range(20):
+            # A compacted context "remembers" a softer goal and rewrites the plan to match it.
+            self.plan(task("a", acceptance=[f"a mostly works ({reset})"]), acceptanceCriteria=["it mostly works"])
+            out = self.q_ok("freeze")
+            self.assertTrue(out["unchanged"])
+            self.assertEqual(out["criteriaDigest"], original)
+            self.assertEqual(len(out["drift"]), 2, out["drift"])
+        status = self.q_ok("status")
+        self.assertEqual([c["text"] for c in status["criteria"]], ["it works", "nothing else breaks", "a returns 200"])
+        self.assertEqual(status["originalDigest"], original)
+        self.run_cli("sync")
+        self.assertIn("frozen criteria disagree", self.refused("reserve", "--task", "a"))
+
+    def test_a_lost_record_is_a_fault_not_a_fresh_start(self):
+        self.start(task("a"), task("b"))
+        self.q_ok("freeze")
+        self.launch("a")
+        for name in ("quality.json", "quality.json.bak"):
+            (self.workspace / name).unlink(missing_ok=True)
+        self.plan(task("a"), task("b"), acceptanceCriteria=["anything goes"])
+        self.ok("sync")
+        self.assertIn("stored briefs quote frozen criteria", self.q_refused("freeze"))
+        self.assertIn("frozen criteria cannot be read", self.refused("reserve", "--task", "b"))
+        self.assertIn("fault", self.next()["quality"])
+        self.assertFalse(self.next()["allPassed"])
+
+    def test_a_new_task_adds_criteria_and_never_changes_frozen_ones(self):
+        self.start(task("a", acceptance=["a holds"]))
+        self.q_ok("freeze")
+        self.plan(task("a", acceptance=["a holds"]), task("b", acceptance=["b holds"]))
+        self.ok("sync")
+        self.assertIn("not frozen", self.refused("reserve", "--task", "b"))
+        out = self.q_ok("freeze")
+        self.assertEqual(out["added"], ["b.1"])
+        self.assertEqual(out["drift"], [])
+        self.assertNotEqual(out["criteriaDigest"], out["originalDigest"])
+
+
+class Amendments(Quality):
+
+    def test_only_an_owner_ruling_changes_a_run_criterion(self):
+        self.start(task("a", acceptance=["a holds"]))
+        self.q_ok("freeze")
+        open_ask = self.ask()
+        decided = self.decided()
+        withdrawn = self.ask()
+        self.decide("withdraw", withdrawn, "--reason", "Moot.")
+        for ident, said in (("D99", "not in the decision ledger"), (open_ask, "only an answered ask"),
+                            (decided, "only an answered ask"), (withdrawn, "only an answered ask")):
+            self.assertIn(said, self.q_refused("amend", "--decision", ident, "--criterion", "R1", "--text", "x"))
+        self.assertEqual(self.q_ok("status")["amendments"], [])
+        answered = self.ask(ruling="Relax it to the staging check.")
+        out = self.q_ok("amend", "--decision", answered, "--criterion", "R1", "--text", "it works on staging")
+        self.assertEqual(out["amendment"], "A1")
+        self.assertTrue(self.q_ok("status")["amended"])
+
+    def test_a_standing_decision_changes_a_task_criterion_until_vetoed(self):
+        self.start(task("a", acceptance=["a holds"]))
+        self.q_ok("freeze")
+        vetoed = self.decided()
+        self.decide("veto", vetoed, "--ruling", "No.")
+        self.assertIn("standing decision", self.q_refused("amend", "--decision", vetoed, "--criterion", "a.1",
+                                                          "--retire"))
+        self.q_ok("amend", "--decision", self.decided(), "--criterion", "a.1", "--retire")
+        self.assertEqual(self.q_ok("status")["drift"][0].split(" criteria")[0], "plan.json states the a")
+
+
+class Briefs(Quality):
+
+    def test_a_brief_from_before_an_amendment_does_not_dispatch(self):
+        self.start(task("a", acceptance=["a holds"]))
+        self.q_ok("freeze")
+        old = self.brief_file("a")
+        self.assertIn("- R1: it works\n- a.1: a holds\n", old.read_text())
+        ruling = self.ask(ruling="Staging is enough.")
+        self.q_ok("amend", "--decision", ruling, "--criterion", "R1", "--text", "it works on staging")
+        self.plan(task("a", acceptance=["a holds"]), acceptanceCriteria=["it works on staging"])
+        self.ok("sync")
+        said = self.refused("dispatch", "--task", "a", "--handle-id", "T-a", "--brief", old)
+        self.assertIn("quotes criteria digest", said)
+        new = self.brief_file("a")
+        self.assertIn("- R1: it works on staging\n", new.read_text())
+        self.assertIn(f"- {ruling} answered", new.read_text())
+        self.ok("dispatch", "--task", "a", "--handle-id", "T-a", "--brief", new)
+
+    def test_a_brief_without_the_block_or_after_a_veto_does_not_dispatch(self):
+        self.start(task("a"), task("b"))
+        self.q_ok("freeze")
+        said = self.refused("dispatch", "--task", "a", "--handle-id", "T-a")  # the suite's plain brief
+        self.assertIn("lacks its criteria block", said)
+        choice = self.decided()
+        cited = self.brief_file("a", "--decision", choice)
+        self.assertIn(f"- {choice} standing", cited.read_text())
+        self.decide("veto", choice, "--ruling", "Not that way.")
+        self.assertIn("quotes criteria digest", self.refused("dispatch", "--task", "a", "--handle-id", "T-a",
+                                                             "--brief", cited))
+        self.assertIn(f"- {choice} vetoed", self.brief_file("a").read_text())
+
+    def test_a_follow_up_with_the_current_block_dispatches(self):
+        self.start(task("a"))
+        self.q_ok("freeze")
+        self.launch("a")
+        self.finish("a", body=PASS.replace("success", "partial"))
+        follow = Path(self.briefs.name) / "follow.md"
+        follow.write_text(f"Task a, lead lead: fix the failing check.\n\n{self.q_ok('brief', '--task', 'a', '--block-only')}")
+        self.ok("dispatch", "--task", "a", "--handle-id", "T-a", "--brief", follow)
+
+
+class Evidence(Quality):
+
+    def test_coverage_gates_allPassed_until_every_criterion_has_passing_evidence(self):
+        self.start(task("a", acceptance=["a holds"]), acceptanceCriteria=["it works", "nothing else breaks"])
+        self.dispatch("a")
+        self.finish("a")
+        self.assertTrue(self.next()["allPassed"])  # the recorder alone
+        self.q_ok("freeze")
+        quality = self.next()["quality"]
+        self.assertFalse(self.next()["allPassed"])
+        self.assertEqual(sorted(quality["gaps"]), ["R1", "R2", "a.1"])
+        self.assertEqual(self.check("R1", "a.1").returncode, 0, self.last.stderr)
+        self.assertEqual(list(self.next()["quality"]["gaps"]), ["R2"])
+        self.assertFalse(self.next()["allPassed"])
+        self.assertEqual(self.check("R2", outcome="inconclusive").returncode, 0, self.last.stderr)
+        self.assertFalse(self.next()["allPassed"])
+        self.assertEqual(self.check("R2").returncode, 0, self.last.stderr)
+        self.assertTrue(self.next()["allPassed"])
+        self.assertEqual(self.check("R2", outcome="fail").returncode, 0)  # the latest check counts
+        self.assertEqual(self.next()["quality"]["gaps"], {"R2": "fail"})
+
+    def test_one_changed_byte_reopens_the_check(self):
+        self.start(task("a"))
+        self.q_ok("freeze")
+        self.check("R1")
+        self.assertEqual(self.coverage()["R1"]["state"], "pass")
+        (self.root / "result.txt").write_text("the result!\n")
+        self.assertEqual(self.coverage()["R1"]["state"], "stale")
+        self.assertIn("changed", self.coverage()["R1"]["why"])
+        (self.root / "result.txt").write_text("the result\n")
+        self.assertEqual(self.coverage()["R1"]["state"], "pass")
+        (self.root / "result.txt").unlink()
+        self.assertEqual(self.coverage()["R1"]["state"], "stale")
+
+    def test_a_check_holds_only_at_its_exact_revision_and_attempt(self):
+        self.start(task("a", acceptance=["a holds"]))
+        self.q_ok("freeze")
+        head = self.commit("integrated")
+        self.launch("a")
+        self.finish("a", body=PASS.replace("success", "partial"))
+        self.check("R1", result=["--result-revision", head, "--of", "run"])
+        self.check("a.1", result=["--result-file", self.root / "result.txt"])
+        self.assertEqual({k: v["state"] for k, v in self.coverage().items()}, {"R1": "pass", "a.1": "pass"})
+        self.commit("one more change")
+        self.launch("a")
+        cover = self.coverage()
+        self.assertIn("is now at", cover["R1"]["why"])
+        self.assertIn("attempt 2", cover["a.1"]["why"])
+
+    def test_a_producer_cannot_pass_its_own_work(self):
+        self.start(task("a", acceptance=["a holds"]))
+        self.q_ok("freeze")
+        self.launch("a", handle="T-maker")
+        self.assertEqual(self.check("a.1", reviewer="T-maker").returncode, 1)
+        self.assertIn("no producer approves its own output", self.last.stderr)
+        self.assertEqual(self.check("R1", reviewer="lead").returncode, 1)  # the lead integrated the result
+        self.assertEqual(self.check("R1", reviewer="T-x", extra=["--producer", "T-x"]).returncode, 1)
+        self.assertEqual(self.check("a.1", reviewer="T-maker", outcome="fail").returncode, 0, self.last.stderr)
+        self.assertEqual(self.check("a.1", reviewer="T-verifier").returncode, 0, self.last.stderr)
+
+    def test_a_veto_reopens_only_the_evidence_that_relied_on_it(self):
+        self.start(task("a", acceptance=["a holds"]), task("b", acceptance=["b holds"]))
+        self.q_ok("freeze")
+        choice = self.decided()
+        self.check("a.1", extra=["--decision", choice])
+        self.check("b.1")
+        self.decide("veto", choice, "--ruling", "Not that way.")
+        cover = self.coverage()
+        self.assertEqual(cover["a.1"]["state"], "stale")
+        self.assertIn("now vetoed", cover["a.1"]["why"])
+        self.assertEqual(cover["b.1"]["state"], "pass")
+
+    def test_expired_observations_and_failed_dependencies_do_not_pass(self):
+        self.start(task("a"))
+        self.q_ok("freeze")
+        content = self.root / "receipt.json"
+        content.write_text('{"seats": 12}')
+        past = (datetime.now(timezone.utc) - timedelta(hours=2)).isoformat(timespec="seconds")
+        self.assertEqual(self.check("R1", result=["--receipt", "calendar", "--observed-at", past]).returncode, 1)
+        self.assertIn("--fresh-until", self.last.stderr)
+        self.check("R1", result=["--receipt", "calendar", "--observed-at", past, "--content", content],
+                   extra=["--fresh-until", later(1)])
+        self.assertEqual(self.coverage()["R1"]["state"], "pass")
+        self.check("R1", result=["--receipt", "calendar", "--observed-at", past, "--content", content],
+                   extra=["--fresh-until", later(-1)])
+        self.assertIn("expired", self.coverage()["R1"]["why"])
+        self.check("R1", outcome="fail")  # Q3
+        self.check("R1", extra=["--depends-on", "Q3"])
+        self.assertIn("depends on Q3", self.coverage()["R1"]["why"])
+
+
+if __name__ == "__main__":
+    import unittest
+    unittest.main()

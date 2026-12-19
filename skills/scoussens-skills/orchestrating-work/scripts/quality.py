@@ -1,0 +1,788 @@
+#!/usr/bin/env python3
+"""Hold a run to the criteria it started with: freeze them, amend them only on a ruling, generate briefs that
+quote them, and say which criteria current evidence covers.
+
+Usage:
+  quality.py freeze <workspace> --writer ID
+  quality.py amend <workspace> --writer ID --decision D# (--criterion ID (--text TEXT | --retire) | --add-to SCOPE --text TEXT)
+  quality.py brief <workspace> --writer ID --task NAME [--decision D#]... [--report TEXT] [--save-to PATH] [--block-only]
+  quality.py check <workspace> --writer ID --criterion ID... --outcome pass|fail|inconclusive --expected TEXT
+                   --observed TEXT --method TEXT --reviewer HANDLE [--producer HANDLE]...
+                   (--result-file PATH | --result-revision SHA --of SCOPE | --receipt SOURCE --observed-at TIME
+                   [--content FILE]) [--fresh-until TIME] [--depends-on Q#]... [--decision D#]...
+  quality.py status <workspace>
+
+Every command needs a workspace that run.py init has made. The record is <workspace>/quality.json, which only this
+script writes; plan.json and state.json keep their shape. Once it exists, run.py refuses a dispatch whose brief
+lacks the task's current criteria block, refuses every dispatch while plan.json says something the record does
+not, and reports allPassed only when every live criterion has current passing evidence.
+
+Criteria come from plan.acceptanceCriteria (scope `run`, ids R1, R2, ...) and each task's acceptance (scope
+<task>, ids <task>.1, ...). freeze records them once. Later it only adds the criteria of tasks new to the plan;
+it never changes a frozen one, whatever plan.json now says. A change needs amend with a decision from the
+repository ledger: an answered owner ask for a run criterion, or an answered ask or standing agent decision for
+a task criterion. A check names the criteria it covers and the result it looked at; a later change to that
+result, to a criterion, to a ruling it relied on or to the attempt it checked makes it stale. Only the latest
+check of a criterion counts, and missing, stale, failed or inconclusive evidence never passes.
+
+A refusal prints one line starting "error:" on stderr and exits 1. Only the standard library is used.
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+import re
+import shutil
+import sys
+from datetime import datetime, timezone
+from pathlib import Path
+
+RECORD = "quality.json"
+SCHEMA_VERSION = 1
+OUTCOMES = ("pass", "fail", "inconclusive")
+MARKER = "Criteria digest:"  # the line every criteria block ends with; dispatch finds stale briefs by it
+CLI = f"python3 {Path(__file__).resolve()}"
+
+
+class Refusal(Exception):
+    pass
+
+
+def now():
+    return datetime.now(timezone.utc).isoformat(timespec="milliseconds")
+
+
+def moment(text, what):
+    try:
+        value = datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except ValueError:
+        raise Refusal(f"{what} {text!r} is not an ISO 8601 time such as 2026-12-19T15:00:00Z")
+    if value.tzinfo is None:
+        raise Refusal(f"{what} {text!r} has no time zone; add Z or an offset")
+    return value
+
+
+def sha(value):
+    data = value if isinstance(value, bytes) else json.dumps(value, sort_keys=True, ensure_ascii=False).encode()
+    return hashlib.sha256(data).hexdigest()
+
+
+def one_line(text):
+    return " ".join(str(text).split())
+
+
+# --------------------------------------------------------------------------
+# The record
+# --------------------------------------------------------------------------
+
+def record_path(workspace):
+    return Path(workspace) / RECORD
+
+
+def carried_digests(workspace):
+    """Criteria digests quoted by the briefs run.py stored. They prove a record existed when it is gone."""
+    found = set()
+    for path in sorted((Path(workspace) / "briefs").glob("*.md")):
+        try:
+            found.update(re.findall(rf"^{re.escape(MARKER)} (\S+)", path.read_text(encoding="utf-8"), re.M))
+        except OSError:
+            continue
+    return found
+
+
+def load(workspace):
+    """(the record or None, why the run's quality gates cannot be trusted or None)."""
+    path = record_path(workspace)
+    if not path.exists():
+        if path.with_name(RECORD + ".bak").exists():
+            return None, (f"{path} is gone but its backup {path.name}.bak is beside it; copy the backup back to "
+                          f"{path.name} and check it with `{CLI} status {workspace}`")
+        if carried_digests(workspace):
+            return None, (f"{path} is gone, and stored briefs quote frozen criteria, so this run had a quality "
+                          f"record; restore it from a copy. Do not freeze again: that would trust plan.json as it is "
+                          f"now, not the criteria the run started with")
+        return None, None
+    try:
+        record = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as err:
+        return None, f"{path} cannot be read ({err}); restore it from {path.name}.bak"
+    if not isinstance(record, dict) or record.get("schemaVersion") != SCHEMA_VERSION:
+        return None, f"{path} is not a version {SCHEMA_VERSION} quality record; restore it from {path.name}.bak"
+    return record, None
+
+
+def save(workspace, record):
+    """Write a scratch file and flush it, keep the live file as .bak once it reads back, replace, sync the folder."""
+    path = record_path(workspace)
+    record["revision"] = record.get("revision", 0) + 1
+    scratch = path.with_name(RECORD + ".tmp")
+    with open(scratch, "w", encoding="utf-8") as handle:
+        handle.write(json.dumps(record, indent=2, ensure_ascii=False) + "\n")
+        handle.flush()
+        os.fsync(handle.fileno())
+    if path.exists():
+        json.loads(path.read_text(encoding="utf-8"))  # only a copy that reads back is kept as the backup
+        shutil.copyfile(path, path.with_name(RECORD + ".bak"))
+    os.replace(scratch, path)
+    folder = os.open(path.parent, os.O_RDONLY)
+    try:
+        os.fsync(folder)
+    finally:
+        os.close(folder)
+
+
+def plan_criteria(plan):
+    """{scope: [text, ...]} as plan.json states them now."""
+    found = {"run": list(plan.get("acceptanceCriteria") or [])}
+    for task in plan.get("tasks") or []:
+        if isinstance(task, dict) and isinstance(task.get("name"), str):
+            found[task["name"]] = list(task.get("acceptance") or [])
+    return found
+
+
+def criterion_digest(item):
+    return sha({"id": item["id"], "text": item["text"], "status": item["status"]})[:16]
+
+
+def active(record, scopes=None):
+    return [c for c in record["criteria"] if c["status"] == "active" and (scopes is None or c["scope"] in scopes)]
+
+
+def criteria_digest(record):
+    """The digest of every criterion as it stands, retired ones included: any amendment changes it."""
+    return sha([[c["id"], c["text"], c["status"]] for c in record["criteria"]])[:16]
+
+
+def new_criterion(scope, index, text, source):
+    ident = f"R{index}" if scope == "run" else f"{scope}.{index}"
+    item = {"id": ident, "scope": scope, "text": text, "source": source, "status": "active", "version": 1}
+    item["digest"] = criterion_digest(item)
+    return item
+
+
+def freeze(record, plan):
+    """The record with every criterion plan.json holds for a scope it has not frozen yet. Never changes one."""
+    stated = plan_criteria(plan)
+    if record is None:
+        record = {"schemaVersion": SCHEMA_VERSION, "revision": 0, "frozenAt": now(), "scopes": [],
+                  "criteria": [], "amendments": [], "briefs": {}, "checks": []}
+    added = []
+    for scope, texts in stated.items():
+        if scope in record["scopes"]:
+            continue
+        record["scopes"].append(scope)
+        where = "plan.acceptanceCriteria" if scope == "run" else f"plan.tasks[{scope}].acceptance"
+        for index, text in enumerate(texts, 1):
+            item = new_criterion(scope, index, text, f"{where}[{index - 1}]")
+            record["criteria"].append(item)
+            added.append(item["id"])
+    record.setdefault("originalDigest", criteria_digest(record))
+    return record, added
+
+
+def drift(record, plan):
+    """Each way plan.json disagrees with the frozen criteria. run.py refuses every dispatch while there is one."""
+    stated, problems = plan_criteria(plan), []
+    for scope in record["scopes"]:
+        frozen = [c["text"] for c in active(record, {scope})]
+        if scope not in stated:
+            if frozen:
+                problems.append(f"task {scope} left plan.json, but its criteria "
+                                f"{', '.join(c['id'] for c in active(record, {scope}))} still stand; retire each with "
+                                "amend and a ruling, or put the task back")
+        elif stated[scope] != frozen:
+            problems.append(f"plan.json states the {scope} criteria as {json.dumps(stated[scope])}, but the frozen "
+                            f"criteria are {json.dumps(frozen)}; the frozen ones stand. A real change needs amend "
+                            "with a ruling, then plan.json edited to match")
+    new = [scope for scope in stated if scope not in record["scopes"]]
+    if new:
+        problems.append(f"{', '.join(new)} {'is' if len(new) == 1 else 'are'} new in plan.json and not frozen; run "
+                        "freeze to add their criteria")
+    return problems
+
+
+# --------------------------------------------------------------------------
+# Rulings: decisions in the repository ledger
+# --------------------------------------------------------------------------
+
+def entry(ledger, ident):
+    return next((e for e in (ledger or {}).get("entries", []) if e["id"] == ident), None)
+
+
+def fingerprint(ledger, ident):
+    """What a brief or check relied on in a decision: its kind, status and ruling. Any change to them changes it."""
+    found = entry(ledger, ident)
+    if found is None:
+        return "missing"
+    return sha({k: found.get(k) for k in ("id", "kind", "status", "ruling", "question")})[:12]
+
+
+def ruling_line(ledger, ident):
+    found = entry(ledger, ident)
+    if found is None:
+        return f"- {ident} missing [{fingerprint(ledger, ident)}]: not in the ledger; do not rely on it"
+    said = found["ruling"]["text"] if found.get("ruling") else found["question"]
+    note = "" if found["status"] in ("answered", "standing") else "; do not rely on it"
+    return f"- {ident} {found['status']} [{fingerprint(ledger, ident)}]: {one_line(said)}{note}"
+
+
+def authorize_amendment(ledger, ident, scope):
+    """Refuse a decision that cannot change criteria of this scope."""
+    found = entry(ledger, ident)
+    if ledger is None:
+        raise Refusal("the repository has no readable decision ledger, so no ruling can authorize an amendment")
+    if found is None:
+        raise Refusal(f"{ident} is not in the decision ledger; an amendment needs a recorded ruling")
+    owner = found["kind"] == "ask" and found["status"] == "answered"
+    if scope == "run" and not owner:
+        raise Refusal(f"{ident} is a {found['kind']} entry with status {found['status']}; a run criterion is the "
+                      "owner's, so only an answered ask changes it")
+    if not owner and not (found["kind"] == "decided" and found["status"] == "standing"):
+        raise Refusal(f"{ident} has status {found['status']}; only an answered ask or a standing decision "
+                      "changes a task criterion")
+
+
+def scope_rulings(record, plan, ledger, scopes, extra=()):
+    """The decisions a block for these scopes relies on: amendments of its criteria, answered asks that held
+    its tasks, and any the lead named."""
+    ids = {a["decision"] for a in record["amendments"] if a["decision"] and a["scope"] in scopes}
+    prefix = f"{plan.get('rootSlug')}/"
+    for found in (ledger or {}).get("entries", []):
+        if found["kind"] == "ask" and found["status"] == "answered" and \
+                any(prefix + scope in found["blocks"] for scope in scopes if scope != "run"):
+            ids.add(found["id"])
+    ids.update(extra)
+    return sorted(ids, key=lambda ident: int(ident[1:]) if ident[1:].isdigit() else 0)
+
+
+# --------------------------------------------------------------------------
+# Briefs
+# --------------------------------------------------------------------------
+
+def task_scopes(plan, name):
+    """The criteria scopes a task answers to: the run's, the target's when it verifies one, and its own."""
+    task = next((t for t in plan.get("tasks") or [] if t.get("name") == name), None)
+    if task is None:
+        raise Refusal(f"{name} is not a task in plan.json")
+    scopes = ["run"] + ([task["verifies"]] if task.get("verifies") else []) + [name]
+    return list(dict.fromkeys(scopes)), task
+
+
+def block(record, plan, ledger, name):
+    """The criteria block every brief of this task must hold verbatim. Its last line is its digest."""
+    scopes, _ = task_scopes(plan, name)
+    extra = record["briefs"].get(name, {}).get("decisions", [])
+    lines = ["## Criteria", "These criteria are quoted verbatim from the run's frozen record. Do not reword them; "
+             "report against their ids."]
+    for item in active(record, set(scopes)):
+        lines.append(f"- {item['id']}: {item['text']}")
+    rulings = scope_rulings(record, plan, ledger, set(scopes), extra)
+    if rulings:
+        lines.append("Rulings that apply:")
+        lines += [ruling_line(ledger, ident) for ident in rulings]
+    body = "\n".join(lines)
+    return f"{body}\n{MARKER} {sha(body)[:16]} (criteria {criteria_digest(record)})\n"
+
+
+WORKING_RULES = """Before you start, save this brief unedited to `{path}`. If you are ever unsure what your task is, as after your context was compacted, read that file. It replaces anything earlier in your conversation, including its first message.
+
+Work on this task until it is finished or blocked, then send the handoff. Nothing restarts you once your turn ends, so do not end a turn on what you will do next: keep working, or send a handoff with `partial` or `blocked` that says what is left. A question or a side request from the lead does not end the task: answer it and keep working.
+"""
+
+WORKER_HANDOFF = """Your final message is your handoff; the lead reads nothing else. Use exactly these headings, each on its own line with its value on the next line.
+
+## Status
+success | partial | blocked
+
+## Branch
+`<the branch you pushed>` or `<your branch> at <its head commit> (not pushed)` or (no branch)
+
+## What I did
+- <summary, by file where that helps>
+
+## Verification
+live-ui-verified | unit-test-verified | type-check-only | not-verified
+
+## Notes
+- <assumptions, surprises, decisions you made, anything that broke, your view of how the task was scoped>
+
+## Suggested follow-ups
+- <tasks the lead should consider>
+"""
+
+VERIFIER_HANDOFF = """- Run the code or inspect the actual result. Reading a diff or a summary is not a check.
+- Do not change the target's files. Commit only your own scripts and notes.
+- If the environment stops you, report `verifier-blocked`. Do not report a weaker pass for a check you could not run.
+- Under Findings, give each criterion id above with met or not met and its evidence. A criterion you did not check is not met.
+
+Your final message is your handoff; the lead reads nothing else:
+
+## Verification
+live-ui-verified | unit-test-verified | type-check-only | verifier-blocked | verifier-failed
+
+## Target
+`<task name>` at `<branch or commit>`
+
+## What I ran
+- <command or step> -> <what happened>
+
+## Findings
+- <each criterion id>: met | not met, with the evidence
+- <other findings, most serious first>
+
+## Notes
+- <flaky tests, nearby problems, suggested follow-ups>
+"""
+
+
+def where(row):
+    """The exact commit a task's work is at, else its branch."""
+    return (row.get("integration") or {}).get("commit") or row.get("headCommit") or row.get("branch")
+
+
+def brief_text(record, plan, ledger, meta, rows, name, report, save_to):
+    """The whole brief for a task's next attempt, generated from the plan and the frozen criteria."""
+    scopes, task = task_scopes(plan, name)
+    row = rows.get(name, {})
+    attempt = row.get("attempts", 0) + 1
+    authority = plan.get("authority") or {}
+    out = [f"You are a {task['type']} in run `{meta['runId']}`, task `{name}`, attempt {attempt}. "
+           f"The lead is `{meta['writer']}`. {report}", "",
+           "## The run's goal (context; you do not own it)", plan.get("goal", ""), "",
+           "## Your task", task["scopedGoal"]]
+    if task.get("brief"):
+        out += ["", task["brief"]]
+    out += ["", "## Boundaries", f"- Repository: {plan.get('repoUrl')}",
+            f"- Start from: {task.get('startingRef') or plan.get('baseBranch')}"]
+    if row.get("branch"):
+        out.append(f"- Work on branch: {row['branch']}")
+    if task.get("pathsAllowed"):
+        out.append(f"- You may change only: {', '.join(task['pathsAllowed'])}")
+    if task.get("pathsForbidden"):
+        out.append(f"- Leave alone: {', '.join(task['pathsForbidden'])}")
+    if not task.get("openPR"):
+        out.append("- Do not merge, rebase or open a pull request.")
+    out.append(f"- Pushing branches is {'allowed' if authority.get('pushBranches') else 'not allowed'}.")
+    if authority.get("offLimits"):
+        out.append(f"- Do not touch: {', '.join(authority['offLimits'])}")
+    if task.get("verifies"):
+        target = next(t for t in plan["tasks"] if t["name"] == task["verifies"])
+        out += ["", "## What you check", f"Target `{target['name']}`: {target['scopedGoal']}",
+                f"Check it at: {where(rows.get(target['name'], {})) or 'the branch or commit the lead names'}"]
+        if target.get("verify"):
+            out.append(f"Its recipe: {target['verify']}")
+    out += ["", block(record, plan, ledger, name).rstrip("\n")]
+    if task.get("verify"):
+        out += ["", f"Verify with: {task['verify']}"]
+    earlier = [rows[d] for d in task.get("dependsOn") or [] if d in rows]
+    if earlier:
+        out += ["", "## Results you build on"]
+        out += [f"- {r['name']}: {where(r)}" for r in earlier]
+    out += ["", "## Working rules", WORKING_RULES.format(path=save_to).rstrip("\n"), ""]
+    out.append(VERIFIER_HANDOFF if task["type"] == "verifier" else WORKER_HANDOFF)
+    return "\n".join(out)
+
+
+def brief_problem(record, plan, ledger, name, text, workspace):
+    """Why this brief cannot be dispatched under the frozen criteria, or None."""
+    expected = block(record, plan, ledger, name)
+    if expected in text:
+        return None
+    current = expected.rsplit(MARKER, 1)[1].split()[0]
+    carried = re.findall(rf"^{re.escape(MARKER)} (\S+)", text, re.M)
+    fix = f"generate it again with `{CLI} brief {workspace} --task {name}`"
+    if carried:
+        return (f"the brief for {name} quotes criteria digest {carried[-1]}, and the current one is {current}: a "
+                f"criterion, an amendment or a ruling changed since it was written. Send the agent a current brief; {fix}")
+    return f"the brief for {name} lacks its criteria block; {fix}, or for a follow-up add its --block-only output"
+
+
+# --------------------------------------------------------------------------
+# Evidence
+# --------------------------------------------------------------------------
+
+def file_digest(path):
+    """A file's bytes, or every file under a folder with its relative path. None when it cannot be read."""
+    path = Path(path)
+    try:
+        if path.is_file():
+            return sha(path.read_bytes())
+        if path.is_dir():
+            digest = hashlib.sha256()
+            for item in sorted(p for p in path.rglob("*") if p.is_file()):
+                digest.update(str(item.relative_to(path)).encode() + b"\0" + item.read_bytes() + b"\0")
+            return digest.hexdigest()
+    except OSError:
+        return None
+    return None
+
+
+def check_scopes(record, ids):
+    return {c["scope"] for c in record["criteria"] if c["id"] in ids}
+
+
+def assess(record, check, seen, by_id, observed):
+    """(current, why not). observed has `ledger`, `attempts` {task: n}, `revisions` {scope: sha}, `at`."""
+    if check["id"] in seen:
+        return False, "its dependencies loop"
+    seen = seen | {check["id"]}
+    criteria = {c["id"]: c for c in record["criteria"]}
+    for ident, digest in check["criteria"].items():
+        item = criteria.get(ident)
+        if item is None or item["status"] != "active" or item["digest"] != digest:
+            return False, f"criterion {ident} changed after the check"
+    for ident, print_ in check["rulings"].items():
+        if fingerprint(observed["ledger"], ident) != print_:
+            found = entry(observed["ledger"], ident)
+            return False, f"ruling {ident} changed after the check (now {found['status'] if found else 'missing'})"
+    for task, attempt in check["attempts"].items():
+        if observed["attempts"].get(task) != attempt:
+            return False, f"{task} is at attempt {observed['attempts'].get(task)}, and the check saw attempt {attempt}"
+    result = check["result"]
+    if result["kind"] == "file":
+        if file_digest(result["path"]) != result["digest"]:
+            return False, f"{result['path']} changed or cannot be read since the check"
+    elif result["kind"] == "revision":
+        current = observed["revisions"].get(result["of"])
+        if current is None:
+            return False, f"the current revision of {result['of']} cannot be observed, so the check is reopened"
+        if not (current.startswith(result["ref"]) or result["ref"].startswith(current)):
+            return False, f"{result['of']} is now at {current[:12]}, and the check saw {result['ref'][:12]}"
+    elif result.get("path") and file_digest(result["path"]) != result["digest"]:
+        return False, f"the receipt's content {result['path']} changed since the check"
+    if check["freshUntil"] and moment(check["freshUntil"], "freshUntil") <= observed["at"]:
+        return False, f"its observation expired at {check['freshUntil']}"
+    for dep in check["dependsOn"]:
+        other = by_id.get(dep)
+        if other is None:
+            return False, f"it depends on {dep}, which is not on record"
+        ok, why = assess(record, other, seen, by_id, observed)
+        if not ok or other["outcome"] != "pass":
+            return False, f"it depends on {dep}, which {why or 'did not pass'}"
+    return True, None
+
+
+def coverage(record, observed, scopes=None):
+    """{criterion id: {state, check, why}} for every active criterion in the scopes. Only the latest check of a
+    criterion counts. state is pass, fail, inconclusive, stale or missing."""
+    by_id = {c["id"]: c for c in record["checks"]}
+    out = {}
+    for item in active(record, scopes):
+        latest = next((c for c in reversed(record["checks"]) if item["id"] in c["criteria"]), None)
+        if latest is None:
+            out[item["id"]] = {"state": "missing", "check": None, "why": "no check covers it"}
+            continue
+        ok, why = assess(record, latest, frozenset(), by_id, observed)
+        out[item["id"]] = {"state": latest["outcome"] if ok else "stale", "check": latest["id"], "why": why}
+    return out
+
+
+def summary(record, plan, observed, live_scopes):
+    """What run.py's next reports: the digests, drift, and coverage of the live scopes."""
+    cover = coverage(record, observed, set(live_scopes))
+    gaps = {ident: f"{c['state']}: {c['why']}" if c["why"] else c["state"]
+            for ident, c in cover.items() if c["state"] != "pass"}
+    current = criteria_digest(record)
+    return {"record": RECORD, "criteriaDigest": current, "originalDigest": record["originalDigest"],
+            "amended": current != record["originalDigest"], "amendments": [a["id"] for a in record["amendments"]],
+            "drift": drift(record, plan), "covered": sum(1 for c in cover.values() if c["state"] == "pass"),
+            "of": len(cover), "gaps": gaps, "allCovered": bool(cover) and not gaps}
+
+
+# --------------------------------------------------------------------------
+# Reading the run
+# --------------------------------------------------------------------------
+
+def recorder():
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    sys.dont_write_bytecode = True  # a compiled copy inside the skill folder would ship as a binary file
+    import run
+    return run
+
+
+def observe(run):
+    """What a check is compared with now, read from a run.py Run."""
+    revisions = {}
+    for name, row in run.rows.items():
+        commit = (row.get("integration") or {}).get("commit") or row.get("headCommit")
+        if commit:
+            revisions[name] = commit
+    top = recorder().top_of(run.meta["root"])
+    head = top and recorder().commit_of(top, "HEAD")
+    if head:
+        revisions["run"] = head
+    return {"ledger": run.ledger, "attempts": {n: r["attempts"] for n, r in run.rows.items()},
+            "revisions": revisions, "at": datetime.now(timezone.utc)}
+
+
+def live_scopes(run):
+    """The run's scope and every task still in plan.json; a task that left it keeps its criteria in drift."""
+    return ["run"] + [name for name in run.tasks]
+
+
+def producers(run, record, ids):
+    """Every handle that made what these criteria judge: each attempt's agent of a task whose criteria they are,
+    and, for a run criterion, every worker and the lead, who integrated the result."""
+    scopes, found = check_scopes(record, ids), set()
+    for name, row in run.rows.items():
+        if row["type"] != "verifier" and ("run" in scopes or name in scopes):
+            found.update(attempt["agentId"] for attempt in row["history"] if attempt.get("agentId"))
+    if "run" in scopes:
+        found.add(run.meta["writer"])
+    return found
+
+
+# --------------------------------------------------------------------------
+# Commands
+# --------------------------------------------------------------------------
+
+def open_run(args, write):
+    run_module = recorder()
+    try:
+        run = run_module.Run(args.workspace)
+    except run_module.Refusal as err:
+        raise Refusal(str(err))
+    if write and args.writer != run.meta["writer"]:
+        raise Refusal(f"this run's only writer is {run.meta['writer']}, not {args.writer}")
+    return run
+
+
+def locked(args, body):
+    run_module = recorder()
+    try:
+        with run_module.Lock(args.workspace):
+            return body(open_run(args, write=True))
+    except run_module.Refusal as err:
+        raise Refusal(str(err))
+
+
+def needs_record(run):
+    record, fault = load(run.workspace)
+    if fault:
+        raise Refusal(fault)
+    if record is None:
+        raise Refusal(f"{run.workspace} has no {RECORD}; run freeze first")
+    return record
+
+
+def cmd_freeze(args):
+    def body(run):
+        record, fault = load(run.workspace)
+        if fault:
+            raise Refusal(fault)
+        first = record is None
+        record, added = freeze(record, run.plan)
+        if not first and not added:
+            return {"ok": True, "unchanged": True, "criteriaDigest": criteria_digest(record),
+                    "drift": drift(record, run.plan)}
+        if not first:
+            for ident in added:
+                item = next(c for c in record["criteria"] if c["id"] == ident)
+                record["amendments"].append({"id": f"A{len(record['amendments']) + 1}", "action": "add",
+                                             "criterion": ident, "scope": item["scope"], "from": None,
+                                             "to": item["text"], "decision": None, "ruling": None,
+                                             "source": "a task new in plan.json", "at": now()})
+        save(run.workspace, record)
+        return {"ok": True, "added": added, "criteriaDigest": criteria_digest(record),
+                "originalDigest": record["originalDigest"], "drift": drift(record, run.plan)}
+    return locked(args, body)
+
+
+def cmd_amend(args):
+    def body(run):
+        record = needs_record(run)
+        if args.add_to:
+            if args.add_to not in record["scopes"]:
+                raise Refusal(f"{args.add_to} is not a frozen scope; use run or a task name freeze recorded")
+            scope = args.add_to
+            if not args.text:
+                raise Refusal("--add-to needs --text")
+        else:
+            item = next((c for c in record["criteria"] if c["id"] == args.criterion), None)
+            if item is None or item["status"] != "active":
+                raise Refusal(f"{args.criterion} is not an active criterion")
+            if bool(args.text) == bool(args.retire):
+                raise Refusal("pass --text with the new wording, or --retire")
+            scope = item["scope"]
+        authorize_amendment(run.ledger, args.decision, scope)
+        ident = f"A{len(record['amendments']) + 1}"
+        if args.add_to:
+            index = sum(1 for c in record["criteria"] if c["scope"] == scope) + 1
+            item = new_criterion(scope, index, args.text, f"amendment {ident}")
+            record["criteria"].append(item)
+            action, before = "add", None
+        else:
+            before = item["text"]
+            action = "retire" if args.retire else "change"
+            if args.text:
+                item["text"] = args.text
+            else:
+                item["status"] = "retired"
+            item["version"] += 1
+            item["digest"] = criterion_digest(item)
+        record["amendments"].append({"id": ident, "action": action, "criterion": item["id"], "scope": scope,
+                                     "from": before, "to": None if args.retire else item["text"],
+                                     "decision": args.decision, "ruling": fingerprint(run.ledger, args.decision),
+                                     "source": None, "at": now()})
+        save(run.workspace, record)
+        return {"ok": True, "amendment": ident, "criterion": item["id"], "criteriaDigest": criteria_digest(record),
+                "originalDigest": record["originalDigest"], "drift": drift(record, run.plan),
+                "advice": ["Edit plan.json to match, run sync, and send every running worker of an affected task "
+                           "its regenerated brief; briefs written before this amendment no longer dispatch."]}
+    return locked(args, body)
+
+
+def cmd_brief(args):
+    def body(run):
+        record = needs_record(run)
+        problems = drift(record, run.plan)
+        if problems:
+            raise Refusal("the plan and the frozen criteria disagree: " + "; ".join(problems))
+        task_scopes(run.plan, args.task)
+        for ident in args.decision or []:
+            if entry(run.ledger, ident) is None:
+                raise Refusal(f"{ident} is not in the decision ledger")
+        cited = sorted(set(args.decision or []) | set(record["briefs"].get(args.task, {}).get("decisions", [])))
+        record["briefs"][args.task] = {"decisions": cited, "at": now()}
+        text = block(record, run.plan, run.ledger, args.task)
+        if not args.block_only:
+            save_to = args.save_to or str(run.workspace / "inbox" / f"{args.task}.brief.md")
+            text = brief_text(record, run.plan, run.ledger, run.meta, run.rows, args.task,
+                              args.report or "End with the handoff below as your final message.", save_to)
+        save(run.workspace, record)
+        return text
+    return locked(args, body)
+
+
+def parse_result(args, run):
+    given = [bool(args.result_file), bool(args.result_revision), bool(args.receipt)]
+    if sum(given) != 1:
+        raise Refusal("name the result checked with exactly one of --result-file, --result-revision or --receipt")
+    if args.result_file:
+        digest = file_digest(args.result_file)
+        if digest is None:
+            raise Refusal(f"{args.result_file} cannot be read")
+        return {"kind": "file", "path": str(Path(args.result_file).resolve()), "digest": digest}
+    if args.result_revision:
+        if not args.of:
+            raise Refusal("--result-revision needs --of: run, or the task whose revision it is")
+        if not re.fullmatch(r"[0-9a-fA-F]{7,64}", args.result_revision):
+            raise Refusal(f"--result-revision {args.result_revision!r} is not a commit; pass at least 7 hex digits")
+        if args.of != "run" and args.of not in run.rows:
+            raise Refusal(f"--of {args.of} is neither run nor a task")
+        return {"kind": "revision", "ref": args.result_revision, "of": args.of}
+    if not args.observed_at or not args.fresh_until:
+        raise Refusal("--receipt needs --observed-at, when the source was read, and --fresh-until, when that "
+                      "observation stops being good enough")
+    moment(args.observed_at, "--observed-at")
+    result = {"kind": "receipt", "source": args.receipt, "observedAt": args.observed_at, "path": None, "digest": None}
+    if args.content:
+        result.update(path=str(Path(args.content).resolve()), digest=file_digest(args.content))
+        if result["digest"] is None:
+            raise Refusal(f"{args.content} cannot be read")
+    return result
+
+
+def cmd_check(args):
+    def body(run):
+        record = needs_record(run)
+        criteria = {c["id"]: c for c in active(record)}
+        unknown = [ident for ident in args.criterion if ident not in criteria]
+        if unknown:
+            raise Refusal(f"{', '.join(unknown)} {'is' if len(unknown) == 1 else 'are'} not an active criterion; "
+                          "see them with status")
+        result = parse_result(args, run)
+        if args.fresh_until:
+            moment(args.fresh_until, "--fresh-until")
+        made = producers(run, record, set(args.criterion)) | set(args.producer or [])
+        if args.outcome == "pass" and args.reviewer in made:
+            raise Refusal(f"{args.reviewer} produced what these criteria judge, and no producer approves its own "
+                          "output; have an independent verifier check it and record that verifier as --reviewer")
+        known = {c["id"] for c in record["checks"]}
+        missing = [dep for dep in args.depends_on or [] if dep not in known]
+        if missing:
+            raise Refusal(f"--depends-on {', '.join(missing)} is not a recorded check")
+        scopes = check_scopes(record, set(args.criterion))
+        rulings = scope_rulings(record, run.plan, run.ledger, scopes, args.decision or [])
+        check = {"id": f"Q{len(record['checks']) + 1}", "criteria": {i: criteria[i]["digest"] for i in args.criterion},
+                 "outcome": args.outcome, "expected": args.expected, "observed": args.observed,
+                 "method": args.method, "reviewer": args.reviewer, "producers": sorted(made),
+                 "result": result, "freshUntil": args.fresh_until, "dependsOn": args.depends_on or [],
+                 "rulings": {ident: fingerprint(run.ledger, ident) for ident in rulings},
+                 "attempts": {name: run.rows[name]["attempts"] for name in scopes if name in run.rows},
+                 "at": now()}
+        record["checks"].append(check)
+        save(run.workspace, record)
+        return {"ok": True, "check": check["id"], "covers": list(check["criteria"]),
+                "coverage": summary(record, run.plan, observe(run), live_scopes(run))}
+    return locked(args, body)
+
+
+def cmd_status(args):
+    run = open_run(args, write=False)
+    record = needs_record(run)
+    observed = observe(run)
+    return {**summary(record, run.plan, observed, live_scopes(run)),
+            "criteria": [{k: c[k] for k in ("id", "scope", "status", "version", "text")} for c in record["criteria"]],
+            "coverage": coverage(record, observed, set(live_scopes(run)))}
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    sub = parser.add_subparsers(dest="command", required=True)
+    p = sub.add_parser("freeze")
+    p.add_argument("workspace")
+    p.add_argument("--writer", required=True)
+    p = sub.add_parser("amend")
+    p.add_argument("workspace")
+    p.add_argument("--writer", required=True)
+    p.add_argument("--decision", required=True)
+    p.add_argument("--criterion")
+    p.add_argument("--add-to")
+    p.add_argument("--text")
+    p.add_argument("--retire", action="store_true")
+    p = sub.add_parser("brief")
+    p.add_argument("workspace")
+    p.add_argument("--writer", required=True)
+    p.add_argument("--task", required=True)
+    p.add_argument("--decision", action="append")
+    p.add_argument("--report")
+    p.add_argument("--save-to")
+    p.add_argument("--block-only", action="store_true")
+    p = sub.add_parser("check")
+    p.add_argument("workspace")
+    p.add_argument("--writer", required=True)
+    p.add_argument("--criterion", nargs="+", required=True)
+    p.add_argument("--outcome", choices=OUTCOMES, required=True)
+    for name in ("expected", "observed", "method", "reviewer"):
+        p.add_argument(f"--{name}", required=True)
+    p.add_argument("--producer", action="append")
+    p.add_argument("--result-file")
+    p.add_argument("--result-revision")
+    p.add_argument("--of")
+    p.add_argument("--receipt")
+    p.add_argument("--observed-at")
+    p.add_argument("--content")
+    p.add_argument("--fresh-until")
+    p.add_argument("--depends-on", nargs="+")
+    p.add_argument("--decision", action="append")
+    p = sub.add_parser("status")
+    p.add_argument("workspace")
+    args = parser.parse_args(argv)
+    if args.command in ("amend",) and not args.criterion and not args.add_to:
+        parser.error("amend needs --criterion or --add-to")
+    try:
+        out = {"freeze": cmd_freeze, "amend": cmd_amend, "brief": cmd_brief, "check": cmd_check,
+               "status": cmd_status}[args.command](args)
+    except Refusal as err:
+        print(f"error: {err}", file=sys.stderr)
+        return 1
+    print(out if isinstance(out, str) else json.dumps(out, indent=2, ensure_ascii=False))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
