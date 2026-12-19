@@ -52,7 +52,7 @@ def task(name, kind="worker", **extra):
 
 
 WRITES = ("init", "sync", "dispatch", "complete", "integrate", "note", "reserve", "release", "takeover", "close",
-          "inspect", "adopt", "review-decisions")
+          "inspect", "adopt", "review-decisions", "reassess")
 # What every brief of a task holds for the recorder to take it: the handoff headings it reads, then the task and the lead.
 BRIEF = "## Status\n## Branch\n## Verification\n## Target\nYou are a worker in this run. Your task is {task}. The lead is {writer}.\n"
 
@@ -197,7 +197,7 @@ class Dispatch(Workspace):
         self.assertIn("2 tasks are already running", self.refused("dispatch", "--task", "c", "--handle-id", "T-c"))
         self.assertEqual(self.row("c")["status"], "pending")
 
-    def test_the_dispatch_budget_counts_retries(self):
+    def test_retries_count_as_launches_but_the_legacy_dispatch_limit_is_ignored(self):
         self.start(task("a"), task("b"), task("c"))
         self.dispatch("a")
         self.finish("a", "## Status\nblocked\n")
@@ -205,9 +205,11 @@ class Dispatch(Workspace):
         self.finish("a")
         self.dispatch("b")
         self.finish("b")
-        said = self.refused("dispatch", "--task", "c", "--handle-id", "T-c")
-        self.assertIn("used all 3 of its launches", said)
-        self.assertIn("not the number of workers at once, which stays 2", said)
+        found = self.ok("next")
+        self.assertEqual(found["launches"], {"used": 3})
+        self.assertEqual(found["launchable"], ["c"])
+        self.assertNotIn("dispatchesLeft", self.dispatch("c"))
+        self.assertEqual(self.ok("next")["launches"], {"used": 4})
 
     def test_workers_with_overlapping_paths_run_one_at_a_time(self):
         self.start(task("ui"), task("ui-settings", pathsAllowed=["packages/ui/settings/**"]))
@@ -216,14 +218,36 @@ class Dispatch(Workspace):
         self.assertEqual((found["launchable"], found["serialized"]), ([], {"ui-settings": "ui"}))
         self.assertIn("also owns", self.refused("dispatch", "--task", "ui-settings", "--handle-id", "T-2"))
 
-    def test_a_task_stops_after_its_configured_rounds(self):
+    def test_reassessment_changes_the_approach_without_resetting_history(self):
         self.start(task("a"))
         for _ in range(2):
             self.dispatch("a")
             advice = self.finish("a", "## Status\npartial\n")["advice"]
-        self.assertIn("Do not dispatch it again", advice[0])
+        self.assertIn("reassess", advice[0])
         self.assertEqual(self.ok("next")["exhausted"][0]["task"], "a")
         self.assertIn("used its 2 attempts", self.refused("dispatch", "--task", "a", "--handle-id", "T-a"))
+        review = ("reassess", "--task", "a", "--evidence", "Both imports fail on missing dates", "--approach")
+        self.assertIn("evidence", self.refused(*review, "retry"))
+        change = "Separate records without dates before importing"
+        self.ok(*review, change)
+        self.assertEqual(self.ok("next")["launchable"], ["a"])
+        self.assertEqual(self.dispatch("a")["attempt"], 3)
+        self.finish("a", "## Status\npartial\n")
+        self.assertIn("already tried", self.refused(*review, change.upper()))
+        self.dispatch("a")
+        self.finish("a", "## Status\npartial\n")
+        self.assertIn("reassess", self.refused("reserve", "--task", "a"))
+        self.assertEqual(self.row("a")["history"][1]["reassessment"]["approach"], change)
+
+    def test_verifying_reworked_input_does_not_spend_the_unchanged_retry_window(self):
+        self.start(task("a"), task("check", "verifier", verifies="a", maxAttempts=1))
+        for verdict in ("verifier-failed", "verifier-blocked"):
+            self.dispatch("a")
+            self.finish("a")
+            self.assertIn("check", self.ok("next")["launchable"])
+            self.dispatch("check")
+            self.finish("check", f"## Verification\n{verdict}\n## Target\na\n")
+        self.assertEqual([item["task"] for item in self.ok("next")["exhausted"]], ["check"])
 
     def test_a_passed_task_is_not_run_again(self):
         self.start(task("a"))
@@ -1502,20 +1526,21 @@ class Replanning(Workspace):
 
 
 class Settings(Workspace):
-    settings = {"limits": {"dispatches": 3}}
+    settings = {"limits": {"concurrent": 3}}
 
     def test_a_refresh_prints_the_old_and_new_limits_and_reads_the_runs_own_root(self):
         self.start(task("a"))
         config = self.root / ".nthplusio-skills" / "config.json"
-        config.write_text(json.dumps({"schema_version": 1, "sections": {"orchestrate": {"limits": {"dispatches": 7}}}}))
+        config.write_text(json.dumps({"schema_version": 1, "sections": {"orchestrate": {"limits": {"concurrent": 7}}}}))
         # From another directory and with no --root: the run's recorded root still applies.
         done = subprocess.run([sys.executable, "-B", str(SCRIPT), "sync", str(self.workspace), "--writer", "lead",
                                "--refresh-settings", "--seen", token(self.workspace)], capture_output=True, text=True, env=self.env, cwd=tempfile.gettempdir())
         self.assertEqual(done.returncode, 0, done.stderr)
         limits = json.loads(done.stdout)["limits"]
-        self.assertEqual((limits["before"]["dispatches"], limits["after"]["dispatches"]), (3, 7))
-        self.assertIn("limits changed from", self.ok("next")["attention"][-1]["message"])
-        self.assertEqual(self.ok("next")["launches"], {"total": 7, "used": 0, "left": 7})
+        self.assertEqual((limits["before"]["concurrent"], limits["after"]["concurrent"]), (3, 7))
+        found = self.ok("next")
+        self.assertIn("limits changed from", found["attention"][-1]["message"])
+        self.assertEqual(found["free"], 7)
 
 
 class Timing(Workspace):
@@ -1955,24 +1980,33 @@ class Slots(Workspace):
         self.ok("reserve", "--task", "c")
 
 
-class LaunchBudget(Workspace):
-    settings = {"limits": {"dispatches": 5}}
+class LaunchCount(Workspace):
+    settings = {"limits": {"concurrent": 3}}
 
-    def test_next_says_the_budget_is_a_total_once_a_fifth_or_less_is_left(self):
-        self.start(*(task(name, pathsAllowed=[]) for name in "abcdef"))
-        for name in "abc":
-            self.dispatch(name)
-            self.finish(name)
+    def test_worker_slots_recycle_past_twenty_launches_and_the_final_check_is_still_required(self):
+        names = [f"review-{i:02}" for i in range(21)]
+        self.start(*(task(name, pathsAllowed=[]) for name in names),
+                   task("final", "verifier", dependsOn=names), authority=CLOSES)
+        for start in range(0, len(names), 3):
+            batch = names[start:start + 3]
+            found = self.ok("next")
+            self.assertEqual((found["free"], found["launchable"]), (3, batch))
+            self.assertEqual(found["launches"], {"used": start})
+            self.assertNotIn("launchNeeds", found)
+            self.assertNotIn("launches are left", " ".join(found["notices"]))
+            for name in batch:
+                self.dispatch(name, "--handle-kind", "thread")
+            self.assertEqual(self.ok("next")["free"], 0)
+            for name in batch:
+                self.finish(name)
+                self.ok("close", "--handle-id", f"T-{name}")
         found = self.ok("next")
-        self.assertEqual(found["launches"], {"total": 5, "used": 3, "left": 2})
-        self.assertFalse([n for n in found["notices"] if "launches are left" in n])
-        self.dispatch("d")
+        self.assertEqual((found["settled"], found["launchable"]), (False, ["final"]))
+        self.dispatch("final")
+        self.finish("final", "## Verification\nunit-test-verified\n")
         found = self.ok("next")
-        said = [n for n in found["notices"] if "launches are left" in n]
-        self.assertEqual(len(said), 1, found["notices"])
-        self.assertTrue(said[0].startswith("1 of the run's 5 launches are left. limits.dispatches is the total over "
-                                           "the whole run"), said[0])
-        self.assertIn("It is not the number of workers at once, which is 5.", said[0])
+        self.assertEqual(found["launches"], {"used": 22})
+        self.assertTrue(found["settled"] and found["allPassed"])
 
 
 class Reports(Workspace):
@@ -2003,8 +2037,8 @@ class Reports(Workspace):
                      "5 task(s): 1 passed, not integrated, 1 not seen lately, 2 waiting or ready, 1 in trouble.",
                      f"- build: thread T-build on {SONNET}@high, attempt 1, dispatched 0.0 h ago; its agent has not been inspected since "
                      "dispatch",
-                     "- docs waits on build", "- flaky: used its 1 attempt(s)",
-                     "- Launches: 3 of 20 over the whole run, retries included.", "- Workers at once: at most 5.",
+                     "- docs waits on build", "- flaky: needs review after attempt 1",
+                     "- Launches: 3, retries included.", "- Workers at once: at most 5.",
                      "- On the lead's model: 1 of 3 dispatch(es) (flaky).", "- Integrate: a.",
                      "## What the recorder cannot know", "- What is pushed or published"):
             self.assertIn(line, text)
@@ -2049,8 +2083,9 @@ class Reports(Workspace):
         self.assertEqual(self.ok("next")["sinceReport"], [])
         self.dispatch("b", "--handle-kind", "thread")
         self.finish("b", "## Status\nblocked\n")
-        self.assertEqual([item["event"] for item in self.ok("next")["sinceReport"]],
-                         ["b used up its 1 attempt(s)", "the run settled"])
+        found = self.ok("next")
+        self.assertFalse(found["settled"])
+        self.assertEqual([item["event"] for item in found["sinceReport"]], ["b needs review after attempt 1"])
 
 
 RULES_WORDS = 150  # every command prints the rules, so they stay short
@@ -2269,12 +2304,14 @@ class Hooks(Workspace):
         self.assertIn("--hook 'Claude Code'", said)
         self.assertEqual(self.hook("claude-code/orchestrate-resume.py", {"session_id": "other", "cwd": str(self.root)}), "")
 
-    def test_stop_hooks_resume_only_the_lead_once(self):
+    def test_stop_hooks_bound_only_their_own_recoveries(self):
         stop = {"hook_event_name": "Stop", "session_id": "lead", "stop_hook_active": False}
         self.plan(task("a"))
         self.ok("init", "--watchdog")
         for client in ("claude", "codex"):
             with self.subTest(client=client):
+                active = {**stop, "stop_hook_active": True}
+                self.assertEqual(self.hook("stop.py", active, client, str(self.root)), "")
                 result = json.loads(self.hook("stop.py", stop, client, str(self.root)))
                 if client == "claude":
                     context = result["hookSpecificOutput"]
@@ -2283,7 +2320,10 @@ class Hooks(Workspace):
                 else:
                     self.assertEqual(result["decision"], "block")
                     self.assertIn(str(self.workspace), result["reason"])
-                for change in ({"permission_mode": "plan"}, {"stop_hook_active": True}, {"agent_id": "child"}, {"session_id": "other"},
+                for _ in range(2):
+                    self.assertTrue(self.hook("stop.py", active, client, str(self.root)))
+                self.assertEqual(self.hook("stop.py", active, client, str(self.root)), "")
+                for change in ({"permission_mode": "plan"}, {"agent_id": "child"}, {"session_id": "other"},
                                {"session_id": None}, {"hook_event_name": "StopFailure"}, {"stop_hook_active": None}):
                     self.assertEqual(self.hook("stop.py", {**stop, **change}, client, str(self.root)), "")
                 for event in ({"hook_event_name": "Interrupt"},
@@ -2365,7 +2405,7 @@ class Hooks(Workspace):
             self.assertEqual(self.hook("stop.py", stop, client, str(self.root)), "")
 
     @unittest.skipUnless(shutil.which("bun"), "bun is not installed to load the Amp plugin")
-    def test_watchdog_only_continues_an_opted_in_writer_once_per_snapshot(self):
+    def test_watchdog_counts_notes_and_reservations_as_stagnant_recoveries(self):
         self.start(task("a"))
         self.assertIsNone(self.amp_event("lead", "done"))
         self.ok("sync", "--watchdog")
@@ -2380,11 +2420,25 @@ class Hooks(Workspace):
         self.assertEqual(result["maxContinuations"], 3)
         self.assertIn(str(self.workspace.resolve()), result["userMessage"])
         self.ok("note", "--message", "No change in work")
-        self.assertIsNone(self.amp_event("lead", "done", result["userMessage"]))
+        second = self.amp_event("lead", "done", result["userMessage"])
         self.ok("reserve", "--task", "a")
-        self.assertEqual(self.amp_event("lead", "done", result["userMessage"])["action"], "continue")
+        third = self.amp_event("lead", "done", second["userMessage"])
+        self.assertEqual(third["maxContinuations"], 3)
+        self.assertIsNone(self.amp_event("lead", "done", third["userMessage"]))
         self.ok("sync", "--no-watchdog")
         self.assertIsNone(self.amp_event("lead", "done"))
+
+    @unittest.skipUnless(shutil.which("bun"), "bun is not installed to load the Amp plugin")
+    def test_productive_recoveries_outlive_the_stall_threshold(self):
+        self.plan(*(task(name, pathsAllowed=[]) for name in "abcde"))
+        self.ok("init", "--watchdog")
+        message = "continue"
+        for index, name in enumerate("abcd"):
+            result = self.amp_event("lead", "done", message)
+            self.assertEqual(result["maxContinuations"], 3 + index)
+            message = result["userMessage"]
+            self.dispatch(name)
+            self.finish(name)
 
     def amp_event(self, thread, *args):
         plugin = self.root / "plugin.ts"
@@ -3171,9 +3225,9 @@ class LeadText(Workspace):
         skill = (SKILL / "SKILL.md").read_text(encoding="utf-8")
         for part in ("Reconcile before closure.", '`"closeWorkers": false`',
                      "run.py adopt <workspace>", "`--reuse <handle>`",
-                     "`--merged <the commit it landed as>`", "the total number of launches in the whole run",
-                     "It is not the number of workers at once"):
+                     "`--merged <the commit it landed as>`", "`concurrent`"):
             self.assertIn(part, skill)
+        self.assertNotIn("the total number of launches in the whole run", skill)
         usage = SCRIPT.read_text(encoding="utf-8").split('"""')[1]
         for part in ("run.py adopt <workspace>", "[--reuse HANDLE]", "--merged SHA [--after SHA]"):
             self.assertIn(part, usage)

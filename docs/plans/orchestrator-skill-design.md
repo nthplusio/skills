@@ -30,7 +30,7 @@ Each row takes a rule from the Cursor skill, the evidence, and the verdict. "Ant
 | Default to a verifier per task. | Anthropic: a reviewer on every tool call raised cost about 89% with no accuracy gain; they moved the evaluator from each build stage to one completion check. "Send specific verification failures back to Claude, and limit retries." | **Change.** One independent check on the integrated result, plus a verifier for each slice the lead marks risky. |
 | A fixed catalog supplies a default model per role. | See Problem. | **Change.** Seats are settings; see Seats. |
 | The dispatcher is one-shot and passes the goal through. | Our workflow already makes the invoking thread the delivery and approval relay. | **Change.** The thread the owner invoked stays the lead or the lead's relay, and every question to the owner goes through `decision-needed`. |
-| No budget and no concurrency cap. | Anthropic: show the model the real time and token limits; a limit that is too small makes it stop early; keep hard limits as backstops. Research leads start with three to five subagents. | **Add.** A visible thread and time budget, and a concurrency cap, both settings. |
+| No budget and no concurrency cap. | Anthropic: show the model the real time and token limits; a limit that is too small makes it stop early; keep hard limits as backstops. Research leads start with three to five subagents. | **Add.** Bound concurrent work and honor explicit owner budgets. Count launches for reporting only. |
 | Push back only when the goal is trivial. | Anthropic: the orchestrator pattern pays on work that fans out across independent pieces or exceeds one context window; on routine work, one model at lower effort came out ahead in every case they measured. Multi-agent designs added latency (one customer saw about 2x). | **Add a gate.** The first step decides whether to orchestrate at all. |
 
 ### What the research says about a stronger model in the lead seat
@@ -53,7 +53,7 @@ Every delegated seat names a model and an effort. Nothing inherits silently, whi
 | Verifier | Opus 5.5 at `medium`, its default | A second vendor for a risky slice. | A black-box check needs little context. The second-vendor option is our inference. |
 | Second-level lead | Opus 5.5 at `high` | Used rarely; see the depth cap. | `xhigh` cost 2.5 times `high` for 1.4 points. |
 
-On a failed check, raise the same worker's effort before changing its model, and stop after the configured number of rounds. Anthropic measured running at `low` and re-running only failures at `high` as about 40% cheaper than everything at `high` for the same pass rate.
+On a failed check, raise the same worker's effort before changing its model. After the configured number of rounds, review the evidence and change the approach before retrying. Anthropic measured running at `low` and re-running only failures at `high` as about 40% cheaper than everything at `high` for the same pass rate.
 
 ### The run, step by step
 
@@ -122,14 +122,14 @@ Made while building, by the agent, open to the owner's veto:
 - The recorder is new Python, not the carried-over `native.ts`. See Carried over and left behind.
 - The recorder refuses `inherit` and `default` as a task's model, refuses two tasks whose allowed globs overlap when both would work in the lead's checkout at once (and warns when they work in separate checkouts), and treats a task with a verifier as passed only when that verifier passed its latest attempt.
 - A retry raises effort one step up to `retry.effort_ceiling` (default `high`), then moves to the `step_up` seat (default Opus 5.5 at `high`). A verifier that runs again keeps its seat.
-- Defaults: five workers at once, twenty dispatches a run, two more rounds after a failed check, two levels of leads, no time budget.
+- Defaults: five workers at once, unlimited launches, two retries before reassessment, two levels of leads, no time budget.
 
 ## Acceptance criteria
 
 - [x] The owner has answered the two open decisions. Evidence: the rulings under Decisions.
 - [x] `skills/scoussens-skills/orchestrating-work/SKILL.md` exists, passes `npm run validate`, and loads only on explicit invocation. Evidence: `validate` reports 31 catalog entries; the catalog lists it as `manual-only` and the distribution tests check that against its frontmatter.
 - [x] A run cannot start or dispatch with a seat that names no model. Evidence: `test_a_seat_that_names_no_model_stops_the_run`, `test_the_model_that_ran_is_recorded`.
-- [x] A run records each worker's handle and model per attempt, and the recorder refuses a launch over the configured concurrency, dispatch budget, retry rounds or depth. Evidence: the `Dispatch` and `PlanRules` cases in `evals/test_run.py`.
+- [x] A run records each worker's handle and model per attempt. The recorder enforces concurrency, depth and explicit time budgets, and requires reassessment after repeated failures. Evidence: the `Dispatch` and `PlanRules` cases and `test_worker_slots_recycle_past_twenty_launches_and_the_final_check_is_still_required` in `evals/test_run.py`.
 - [x] A failed check returns the task to its worker at higher effort, and dependent work waits for the re-check. Evidence: `test_a_failed_check_sends_the_worker_back_at_higher_effort_then_checks_again`.
 - [x] The dashboard renders from the run's `status.json` with no contract change. Evidence: `test_the_status_file_renders_with_the_dashboard_skill` runs the real renderer.
 - [ ] A lead agent that loads the skill declines to fan out a goal that fails the gate, gives every task a seat from the settings, and runs one independent check on the integrated result. These are the lead's judgment, not the recorder's; `evals/evals.json` holds the four prompts and no agent has run them yet.

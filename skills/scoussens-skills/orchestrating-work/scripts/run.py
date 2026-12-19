@@ -6,6 +6,7 @@ Usage:
   run.py check <workspace> [--root DIR] [--depth N]
   run.py sync <workspace> --writer ID [--refresh-settings] [--root DIR] [--watchdog | --no-watchdog]
   run.py next <workspace>
+  run.py reassess <workspace> --writer ID --seen TOKEN --task NAME --evidence TEXT --approach TEXT
   run.py review-decisions <workspace> --writer ID --seen TOKEN --impact TEXT [--area ID KIND DETAIL ...] [--defer ID ...]
   run.py plan-record <workspace> --writer ID --seen TOKEN
   run.py backup <workspace> --writer ID --remote NAME --branch BRANCH --commit SHA
@@ -998,7 +999,7 @@ class Run:
     def holdable(self, row):
         """Whether row has an attempt still to make, so that an open ask or a plan hold can hold it. A superseded
         task has none: its replacements do the work."""
-        return (row["attempts"] < self.limit(row) and not self.superseded(row["name"])
+        return (not self.superseded(row["name"])
                 and (row["status"] == "pending" or self.retry_reason(row) is not None))
 
     def superseded(self, name):
@@ -1026,23 +1027,6 @@ class Run:
         to make; a running task is not held. Deleting hold and running sync releases it."""
         reason = self.tasks.get(row["name"], {}).get("hold")
         return reason.strip() if isinstance(reason, str) and reason.strip() and self.holdable(row) else None
-
-    def owes(self, row):
-        """Whether row has a launch still to make that nothing has counted yet: it is not running, reserved,
-        removed or superseded, and it is not yet started or has a reason to run again, with an attempt left."""
-        return (row["status"] not in ("running", "pruned") and not row["reserved"]
-                and not self.superseded(row["name"]) and row["attempts"] < self.limit(row)
-                and (row["status"] == "pending" or self.retry_reason(row) is not None))
-
-    def final_reserve(self, skip=None):
-        """How many launches the run keeps for the check of the integrated result: one for each final check that
-        still owes a launch. Work that is not a final check may not spend them."""
-        return sum(1 for r in self.rows.values() if self.final(r) and r["name"] != skip and self.owes(r))
-
-    def launches_needed(self):
-        """The fewest launches the run still needs, counting each task that owes one once. A running task needs
-        none; a failure not yet known cannot be counted."""
-        return sum(1 for r in self.rows.values() if self.owes(r))
 
     def decision_weights(self):
         """What decisions.py reads of this run to order the open asks: each task with an attempt still to make,
@@ -1196,9 +1180,33 @@ class Run:
             return LEAD_KIND
         return next((kind for kind in self.meta["agents"]["kinds"] if kind["native"] == native), None)
 
+    def new_input(self, row):
+        """Checking revised work is not another attempt at the same failure."""
+        if row["type"] != "verifier" or row["status"] != "handed-off":
+            return False
+        if self.final(row):
+            if row["resultStatus"] == "failed":
+                return not self.final_hold(row) and not self.unintegrated(row)
+            if row["resultStatus"] == "success":
+                ev = self.evidence(row)
+                return bool(self.stale(row) or (ev and ev["checked"] and not self.wrong_commit(row) and self.moved(row)))
+            return False
+        target = self.rows.get(self.tasks.get(row["name"], {}).get("verifies"))
+        return bool(target and row["verifiedAttempt"] is not None and target["attempts"] > row["verifiedAttempt"]
+                    and target["resultStatus"] == "success")
+
     def limit(self, row):
+        """Next reassessment boundary, measured from the last change of approach or input."""
         task = self.tasks.get(row["name"], {})
-        return task.get("maxAttempts") or 1 + self.settings["retry"]["rounds"]
+        window = task.get("maxAttempts") or 1 + self.settings["retry"]["rounds"]
+        if self.new_input(row):
+            return row["attempts"] + window
+        for attempt in reversed(row["history"]):
+            if attempt.get("reassessment"):
+                return attempt["attempt"] + window
+            if attempt.get("newInput"):
+                return attempt["attempt"] - 1 + window
+        return window
 
     def final(self, row):
         """The check of the integrated result: a verifier with no verifies."""
@@ -1439,7 +1447,7 @@ class Run:
             for ws in siblings:
                 if ws.resolve() != self.workspace.resolve():
                     state = read_json(ws / "state.json", "state.json")
-                    used += sum(t["attempts"] + bool(t.get("reserved")) for t in state["tasks"])
+                    used += sum(t["attempts"] for t in state["tasks"])
         return used
 
     def busy(self, skip=None):
@@ -1508,8 +1516,7 @@ class Run:
                 return None
             return "its check has not passed yet, so it may be sent back to the same agent"
         if row["attempts"] >= self.limit(row):
-            return ("it used its attempts without passing; replan around it, and once removing it from plan.json "
-                    "has pruned it, its agent can be closed")
+            return "reassess the failed approach or supersede the task before closing its agent"
         return "a retry is still possible, and a follow-up to the same agent keeps what it has read"
 
     def to_close(self):
@@ -1562,8 +1569,7 @@ class Run:
         quality = self.quality_summary()
         queue = self.decision_queue()
         queue.pop("snapshot", None)
-        free = max(0, min(limits["concurrent"] - len(running) - len(reserved) - len(holding),
-                          limits["dispatches"] - spent - len(reserved)))
+        free = max(0, limits["concurrent"] - len(running) - len(reserved) - len(holding))
         if self.settings.get("seatPlan"):
             pool = shared_capacity(self, limits["concurrent"])
             free = 0 if pool["unreadable"] else min(free, pool["free"])
@@ -1571,7 +1577,6 @@ class Run:
             free = 0
         ready, waiting, retry, exhausted, needs_integration, held = [], {}, [], [], {}, {}
         awaiting, external, superseded = {}, {}, {}
-        kept, left_now = self.final_reserve(), limits["dispatches"] - spent - len(reserved)
         for row in self.rows.values():
             asks = [ask["id"] for ask in self.decision_hold(row)]
             if asks:
@@ -1588,7 +1593,8 @@ class Run:
             if reason is None:
                 continue
             if row["attempts"] >= self.limit(row):
-                exhausted.append({"task": row["name"], "reason": reason, "attempts": row["attempts"]})
+                if not (asks or why):
+                    exhausted.append({"task": row["name"], "reason": reason, "attempts": row["attempts"]})
                 continue
             unmet = self.unmet(row)
             if unmet:
@@ -1606,7 +1612,7 @@ class Run:
             else:
                 retry.append({"task": row["name"], "reason": reason, "attempt": row["attempts"] + 1,
                               "of": self.limit(row), "suggestedModel": self.suggested_model(row)})
-        launchable, serialized, overlaps, withheld = [], {}, {}, []
+        launchable, serialized, overlaps = [], {}, {}
         busy = self.busy()
         for name in ready + [r["task"] for r in retry]:
             mine = task_paths(self.tasks.get(name, {}))
@@ -1617,12 +1623,6 @@ class Run:
             if clash:
                 overlaps[name] = clash[0][0]
             if len(launchable) < free and not self.ledger_fault:  # a ledger it cannot read may hold any task
-                # Launches kept for the final check go to it alone: other work waits when it would take one.
-                spare = self.final(self.rows[name]) or \
-                    sum(1 for other in launchable if not self.final(self.rows[other])) + kept < left_now
-                if not spare:
-                    withheld.append(name)
-                    continue
                 launchable.append(name)
                 busy.append((name, mine, True))
         started = datetime.fromisoformat(self.meta["startedAt"])
@@ -1694,23 +1694,11 @@ class Run:
                       for r in running if sightings[r["name"]] == "unknown" and check_minutes and unseen(r) >= check_minutes]
         resend = [{"task": r["name"], "attempt": r["attempts"], "agentId": r["agentId"], "handleKind": r["handleKind"],
                    "handoff": r["handoffPath"]} for r in self.rows.values() if self.unread(r)]
-        settled = not (running or reserved or ready or retry or waiting or held or awaiting or external or resend)
-        left = max(0, limits["dispatches"] - spent)
-        needed = self.launches_needed()
+        settled = not (running or reserved or ready or retry or exhausted or waiting or held or awaiting or external or resend)
         if holding:
             notices.append(f"{len(holding)} finished agent(s) are still open ({', '.join(holding)}) and hold "
                            f"{len(holding)} of the run's {limits['concurrent']} worker slots: close each one, as "
                            "doNow says, before you launch more.")
-        if not settled and left * 5 <= limits["dispatches"]:
-            notices.append(f"{left} of the run's {limits['dispatches']} launches are left. limits.dispatches is the "
-                           "total over the whole run: every retry and every new task given to an agent you already "
-                           f"use spends one. It is not the number of workers at once, which is {limits['concurrent']}. "
-                           "If the plan needs more launches, ask the owner in those words.")
-        if needed > left and not settled:
-            notices.append(f"The plan needs at least {needed} more launch(es) and {left} are left, a shortfall of "
-                           f"{needed - left}: {kept} of them are kept for the final check, and a retry would need more. "
-                           "The recorder does not raise limits.dispatches; to go on, ask the owner whether to raise the "
-                           "total, or replan around the work that cannot launch.")
         out = {
             "runId": self.meta["runId"], "writer": self.meta["writer"], "harness": self.meta["harness"],
             "determination": self.settings.get("policy"),
@@ -1733,9 +1721,7 @@ class Run:
             # workers.running is every dispatched task still open, each holding a slot. This splits it by what the
             # lead has seen: working, unconfirmed, or stalled.
             "agentStates": {state: list(sightings.values()).count(state) for state in ("working", "unknown", "stalled")},
-            "launches": {"total": limits["dispatches"], "used": spent, "left": left},
-            "launchNeeds": {"minimumRemaining": needed, "left": left, "shortfall": max(0, needed - left),
-                            "keptForFinal": kept, "withheld": withheld},
+            "launches": {"used": spent},
             "externalHolds": external, "superseded": superseded,
             "free": free, "launchable": launchable, "serialized": serialized, "overlaps": overlaps,
             "ready": ready, "retry": retry, "waiting": waiting, "needsIntegration": needs_integration,
@@ -1822,6 +1808,21 @@ class Run:
 
     def status_path(self):
         return self.workspace / "status.json"
+
+    def progress(self, out):
+        """Milestones, excluding dispatches, timestamps, plan edits and repeated failures."""
+        queue = out["decisionQueue"]
+        scoped = set(queue.get("decisions", []))
+        return {
+            "accepted": sorted(name for name, row in self.rows.items() if self.cleared(name) and not self.moved(row)),
+            "integrated": sorted((name, row["integration"]["commit"]) for name, row in self.rows.items()
+                                 if self.integrated(row)),
+            "covered": sorted(c["id"] for c in (self.quality or {}).get("criteria", [])
+                              if c["status"] == "active" and c["id"] not in out.get("quality", {}).get("gaps", {})),
+            "decided": sorted(e["id"] for e in (self.ledger or {}).get("entries", [])
+                              if e["id"] in scoped and e["status"] != "open"),
+            "closed": sorted(self.closed_handles()),
+        }
 
     def watchdog_limit(self):
         return self.settings["limits"].get("watchdog_continuations", 3) or 0
@@ -1927,7 +1928,7 @@ class Run:
         for item in out["exhausted"]:
             r = self.rows[item["task"]]
             if r["finishedAt"]:
-                events.append((r["finishedAt"], f"{r['name']} used up its {r['attempts']} attempt(s)"))
+                events.append((r["finishedAt"], f"{r['name']} needs review after attempt {r['attempts']}"))
         ends = [r["finishedAt"] for r in self.rows.values() if r["finishedAt"]]
         if out["settled"] and ends:
             events.append((max(ends, key=datetime.fromisoformat), "the run settled"))
@@ -1976,6 +1977,11 @@ class Run:
                          f"`{cli('dispatch', '--task', item['task'], '--handle-id <its handle> --handle-kind <kind>')}"
                          f"{seat} --brief <the file holding the brief you sent it>`"
                          f", or `{cli('release', '--task', item['task'])}` when nothing was launched.")
+        for item in out["exhausted"]:
+            name = item["task"]
+            steps.append(f"Reassess {name}: {item['reason']}. Compare the failed attempts. Record a different "
+                         f"approach with `{cli('reassess', '--task', name)} --evidence <finding> --approach <change>` "
+                         "or replan. Apply determination before escalating.")
         for item in out["overdue"]:
             steps.append(f"Check {item['task']}: it has run {item['hours']} hours, past limits.task_hours. Inspect "
                          "its agent with the tool that launched it before deciding anything.")
@@ -2810,8 +2816,6 @@ def continuation_check(run, out, local=(), wake=None, until=None, authorized_by=
             need("actionable-work", f"{row['name']} is recorded as your own work",
                  "Do it now and record it with complete; nothing else will.")
     for item in out["stalled"]:
-        if automatic and not out["launches"]["left"]:
-            continue
         need("stalled-worker", f"{item['task']}: its {item['handleKind']} {item['agentId']} was {item['state']} when "
              f"you inspected it at {item['at']}", "It is not running and no report is coming from it: restart or "
              "replace it as doNow says, and say stalled, not running, if you tell the owner.")
@@ -2884,13 +2888,9 @@ def continuation_check(run, out, local=(), wake=None, until=None, authorized_by=
         if name not in held:
             need("actionable-work", f"{name} can launch now", "Reserve, launch and dispatch it as doNow says.")
     for item in out["exhausted"]:
-        asks = [ask["id"] for ask in run.holds(item["task"])]
-        if asks:
-            gates.append({"kind": "owner", "what": f"{item['task']} used its attempts", "asks": asks})
-        elif not automatic:
-            need("actionable-work", f"{item['task']} used up its {item['attempts']} attempt(s)",
-                 "Replan around it, or ask the owner through decision-needed with its blocks naming "
-                 f"{run.prefix or '<rootSlug>/'}{item['task']}.")
+        need("actionable-work", f"{item['task']} needs review after {item['attempts']} attempt(s)",
+             "Reassess the approach with reassess, replan, or if determination requires the owner, block "
+             f"{run.prefix or '<rootSlug>/'}{item['task']}.")
     publication = (ledger or {}).get("publication")
     stale = publication and not publication["ready"]
     queue = out["decisionQueue"]
@@ -2967,11 +2967,9 @@ def continuation_check(run, out, local=(), wake=None, until=None, authorized_by=
     elif out["ready"] or out["retry"] or out["waiting"]:
         verdict = "blocked"
         what = ", ".join(out["ready"] + [item["task"] for item in out["retry"]] + list(out["waiting"]))
-        if out["launchNeeds"]["withheld"] or (out["free"] == 0 and (out["launches"]["left"] == 0 or run.hours_left() == 0)):
-            reason = "launches reserved for final checks" if out["launchNeeds"]["withheld"] else "no launch or hour budget left"
-            blocked = {"condition": f"{what} cannot start: {reason}", "party": "the owner",
-                       "recovery": "Ask through decision-needed, calling limits.dispatches the total number of "
-                                   "launches in the run; then run sync --refresh-settings."}
+        if run.hours_left() == 0:
+            blocked = {"condition": f"{what} cannot start: the explicit time budget is spent", "party": "the owner",
+                       "recovery": "Ask before extending limits.hours, then run sync --refresh-settings."}
         else:
             blocked = {"condition": f"{what} cannot start, and nothing is running", "party": "you, the lead",
                        "recovery": f"Run `{CLI} next {ws}`, read its notices and replan."}
@@ -3051,7 +3049,7 @@ def launch_gate(run, row, task, name, launched, reuse=None):
     if row["status"] != "pending" and run.retry_reason(row) is None:
         raise Refusal(f"{name} finished and passed; add a new task for follow-up work")
     if row["attempts"] >= run.limit(row):
-        raise Refusal(f"{name} has used its {run.limit(row)} attempts; replan around it or take the blocker to the owner")
+        raise Refusal(f"{name} has used its {run.limit(row)} attempts before review; run reassess with evidence and a changed approach")
     if run.settings.get("seatPlan") and any(op["status"] in ("uncertain", "intended") and
             op["target"] in (name, run.meta["runId"]) for op in lifecycle_data(run)["operations"]):
         raise Refusal("resolve the outstanding effect on this assignment before launching")
@@ -3110,16 +3108,6 @@ def launch_gate(run, row, task, name, launched, reuse=None):
                       f"reserved, and {', '.join(holding)} finished and is still open, which holds a slot; {stop}"
                       f"close each agent next lists under toClose and record it with close, or, to give {name} to one "
                       "of them, reserve it with --reuse <that handle>")
-    if run.spent() + others >= limits["dispatches"]:
-        raise Refusal(f"the run has used all {limits['dispatches']} of its launches. limits.dispatches is the total "
-                      "over the whole run, retries and new tasks on a reused agent included, not the number of "
-                      f"workers at once, which stays {limits['concurrent']}; {stop}ask the owner in those words "
-                      "whether to raise the total, then run sync --refresh-settings")
-    kept = 0 if run.final(row) else run.final_reserve(skip=name)
-    if kept and run.spent() + others + kept >= limits["dispatches"]:
-        raise Refusal(f"the {limits['dispatches'] - run.spent() - others} launch(es) left are kept for the final "
-                      f"check of the integrated result, which {name} may not take; {stop}ask the owner whether to raise "
-                      "limits.dispatches, or replan around this work, then run sync --refresh-settings")
     if run.hours_left() == 0:
         raise Refusal(f"the run has used its {limits['hours']}-hour budget; {stop}ask the owner before raising "
                       "limits.hours and running sync --refresh-settings")
@@ -3253,6 +3241,9 @@ def cmd_dispatch(args):
         if run.quality and brief is not None:
             if run.settings.get("seatPlan"):
                 issued = run.quality["briefs"].get(args.task, {})
+                if row["history"] and (review := row["history"][-1].get("reassessment")):
+                    if review["approach"] not in brief or review["evidence"] not in brief:
+                        raise Refusal("regenerate the full brief after reassessment and send the revised approach")
                 if (issued.get("digest") != sibling("quality").sha(brief.rstrip().encode()) or
                         issued.get("attempt") != row["attempts"] + 1 or issued.get("plan") != run.meta["planDigest"] or
                         issued.get("writer") != run.meta["writer"]):
@@ -3275,6 +3266,7 @@ def cmd_dispatch(args):
             row["startCommit"] = start
         elif row["startCommit"] is None and top:
             row["startCommit"] = commit_of(top, row["startingRef"])
+        new_input = run.new_input(row)
         if row["type"] != "verifier":
             row["verification"] = None
             row["integration"] = None  # rework: what was integrated is no longer this task's latest attempt
@@ -3300,13 +3292,15 @@ def cmd_dispatch(args):
                                "where": args.where, "route": args.route, "collect": args.collect,
                                "onLeadModel": on_lead_model(kind), "closed": None,
                                "briefPath": str(stored.relative_to(run.workspace)) if stored else None})
+        if new_input:
+            row["history"][-1]["newInput"] = True
         run.save()
         return {"ok": True, "task": args.task, "attempt": row["attempts"], "of": run.limit(row), "model": model,
                 "brief": str(stored) if stored else None,
                 "handleKind": kind["native"], "term": kind["term"], "onLeadModel": on_lead_model(kind),
                 "completion": kind.get("completion"), "startCommit": row["startCommit"],
                 "candidate": evidence["candidate"]["commit"] if evidence else None,
-                "running": len(run.running()), "dispatchesLeft": run.settings["limits"]["dispatches"] - run.spent(),
+                "running": len(run.running()),
                 "warnings": warnings}
 
 
@@ -3507,8 +3501,8 @@ def cmd_complete(args):
 def retry_advice(run, row, lead_in):
     left = run.limit(row) - row["attempts"]
     if left <= 0:
-        return (f"{row['name']} has used its {run.limit(row)} attempts. Do not dispatch it again: replan around it, "
-                "or take the blocker to the owner.")
+        return (f"{row['name']} has used its {run.limit(row)} attempts before review. Diagnose the failure and "
+                "run reassess with evidence and a changed approach, or replan.")
     model = run.suggested_model(row)
     seat = f" on {model}" if model else "; it already runs on the step-up seat, so change the approach, not the model"
     return f"{lead_in}, then dispatch it again{seat}. {left} attempt(s) left."
@@ -3756,7 +3750,7 @@ def report_text(run, out):
     live = [r for r in run.rows.values() if r["status"] != "pruned"]
     trouble = {}
     for item in out["exhausted"]:
-        trouble[item["task"]] = f"used its {item['attempts']} attempt(s): {item['reason']}"
+        trouble[item["task"]] = f"needs review after attempt {item['attempts']}: {item['reason']}"
     for r in live:
         if r["type"] == "verifier" and r["status"] == "handed-off" and r["resultStatus"] in ("failed", "blocked"):
             target = run.tasks.get(r["name"], {}).get("verifies") or "the integrated result"
@@ -3901,7 +3895,7 @@ def report_text(run, out):
         lines += ["", "## Recent changes", ""] + [f"- {at[:16].replace('T', ' ')} UTC: {what}" for at, what in changes]
     on_lead = f" ({', '.join(lead['tasks'])})" if lead["tasks"] else ""
     lines += ["", "## Totals", "",
-              f"- Launches: {spent} of {limits['dispatches']} over the whole run, retries included.",
+              f"- Launches: {spent}, retries included.",
               f"- Workers at once: at most {limits['concurrent']}. Open now: {workers['running']} dispatched "
               f"({workers['working']} working, {workers['unknown']} unconfirmed, "
               f"{workers['stalled']} stalled) and {workers['finishedStillOpen']} finished but not closed.",
@@ -3909,8 +3903,6 @@ def report_text(run, out):
               f"- On the lead's model: {lead['dispatches']} of {lead['of']} dispatch(es){on_lead}."]
     lines += [f"- {name} on hold: {why}" for name, why in out["externalHolds"].items()]
     lines += [f"- {name} replaced by {', '.join(info['by'])}." for name, info in out["superseded"].items()]
-    if out["launchNeeds"]["shortfall"]:
-        lines.append(f"- The plan needs at least {out['launchNeeds']['shortfall']} more launches. Replan or seek approval.")
     if not out["settled"]:
         lines += ["", "## Next, as the recorder sees it", "",
                   f"- Launch: {', '.join(out['launchable']) or 'nothing'}.",
@@ -4081,7 +4073,7 @@ def cmd_leads(args):
     unsettled run under root that handle leads and no lead record covers. With --watchdog, only the opted-in runs
     of handle that need continuing, as JSON for a turn-end hook; with --pause-watchdog, pause those runs. Writes
     only that explicit pause, which never changes a run's token, and never fails."""
-    pointers, limits, leading = [], [], set()
+    pointers, limits, leading, progress = [], [], set(), {}
     if not (args.watchdog or args.pause_watchdog):
         texts, paths, leading = sibling("persistence").pointers(args.root, args.handle, CLI, SKILL_TEXT, args.store,
                                                                 args.hook)
@@ -4107,6 +4099,7 @@ def cmd_leads(args):
                     pointers.append(f"{ws} (review unsynced plan before continuing)")
                 else:
                     out = run.overview()
+                    progress[path.parent.name] = run.progress(out)
                     report = continuation_check(run, out, automatic=True)
                     if report["verdict"] != "continue":
                         continue
@@ -4133,7 +4126,7 @@ def cmd_leads(args):
         message = ("Orchestration watchdog: respect any pause or stop request. Read next and continuation-check for "
                    "these runs. Reconcile existing launches and collect results before retrying. Continue within the "
                    "original authority and limits, or report the blocker.\n" + "\n".join(pointers))
-        return json.dumps({"message": message, "limit": min(limits)})
+        return json.dumps({"message": message, "limit": min(limits), "progress": plan_digest(progress)})
     return ("\n" if args.paths else "\n\n").join(pointers)
 
 
@@ -4203,6 +4196,27 @@ def standing_rules(workspace):
             "the summary line.",
             authority_line(authority),
             f"If you no longer hold the skill's text, read {SKILL_TEXT} before your next step."]
+
+
+def cmd_reassess(args):
+    with Lock(args.workspace):
+        run = open_run(args)
+        row = run.row(args.task)
+        if row["reserved"] or run.superseded(args.task) or row["status"] in ("running", "pruned") or not row["history"]:
+            raise Refusal("reassess only an unsuccessful, unreserved task")
+        if row["status"] != "pending" and not run.retry_reason(row):
+            raise Refusal("no retry is due for this task")
+        previous = row["history"][-1]
+        evidence, approach = (" ".join(value.split()) for value in (args.evidence, args.approach))
+        if len(evidence.split()) < 3 or len(approach.split()) < 3 or evidence.casefold() == approach.casefold():
+            raise Refusal("describe the failure evidence and the different approach separately")
+        if previous.get("reassessment") or any(a.get("reassessment", {}).get("approach", "").casefold() == approach.casefold()
+                                                for a in row["history"]):
+            raise Refusal("this attempt was already reassessed or the approach was already tried; replan")
+        previous["reassessment"] = {"evidence": evidence, "approach": approach}
+        run.attention(f"Reassessed {args.task} after attempt {row['attempts']}: {evidence}. Next: {approach}")
+        run.save()
+        return {"ok": True, "task": args.task, "approach": approach}
 
 
 def cmd_note(args):
@@ -4714,10 +4728,7 @@ def status_record(run, out, link_prefix=None):
     record = {"schema_version": 2, "run_id": run.meta["runId"],
               "title": run.plan.get("summary") or run.plan["rootSlug"], "presentation": {},
               "updated_at": now(), "tasks": rows}
-    needs = out["launchNeeds"]
-    notice = [f"Result: {out['acceptance']['state']}. {needs['left']} launches left, {needs['keptForFinal']} reserved for final checks."]
-    if needs["shortfall"]:
-        notice.append(f"Shortfall: {needs['shortfall']} launches.")
+    notice = [f"Result: {out['acceptance']['state']}. Launches: {out['launches']['used']}."]
     if out["decisions"]:
         counts = out["decisions"]["counts"]
         notice.append(f"Repository: {counts['open']} open decisions, {counts['followUps']} follow-ups, "
@@ -4738,7 +4749,7 @@ def work_status(run, row, out):
     """(work, next_action) for one row: where the task stands and what moves it. Separate questions get separate
     states: a task whose agent was seen at work is working, one nothing has confirmed is unknown, one seen not at
     work is blocked (stalled) until it is seen working again, and one the lead will send back is waiting to be
-    retried. needs_decision is for the owner or a replan: an open ask holds the task, or its attempts are used up.
+    retried. needs_decision is for an owner question. Reassessment is work for the lead.
     A task its worker handed off as finished is not accepted until its checks pass and its work is integrated."""
     status, name = row["status"], row["name"]
     if name in out["superseded"]:
@@ -4748,16 +4759,15 @@ def work_status(run, row, out):
     if name in out["externalHolds"]:
         return ({"state": "blocked", "summary": "On hold.", "reason": out["externalHolds"][name]},
                 "Clear the hold and sync the plan once the condition is met.")
-    if name in out["launchNeeds"]["withheld"]:
-        return ({"state": "blocked", "summary": "Launch reserved for final verification.",
-                 "reason": "Not enough launches remain."}, "Replan or seek approval for more launches.")
     asks = run.decision_hold(row)
     if asks:
         return ({"state": "needs_decision", "summary": "Waiting for the owner's decision.",
                  "reason": "; ".join(f"{ask['id']}: {' '.join(ask['question'].split())}" for ask in asks)},
                 "The owner rules in the decisions ledger; the task starts once the ask is answered or withdrawn.")
-    left = run.limit(row) - row["attempts"]
-    replan = "The lead replans around it or takes the blocker to the owner."
+    review = next((item for item in out["exhausted"] if item["task"] == name), None)
+    if review:
+        return ({"state": "blocked", "summary": "The approach needs review.", "reason": review["reason"]},
+                "The lead reassesses the evidence and changes the approach or replans the task.")
     if status == "pending":
         unmet = run.unmet(row)
         if unmet:
@@ -4793,17 +4803,11 @@ def work_status(run, row, out):
         return ({"state": "cancelled", "summary": "Removed from the run.", "reason": f"state.json status {status}",
                  "receipt": f"state.json status={status}"}, None)
     if status == "error":
-        if left > 0:
-            return ({"state": "waiting", "summary": "The agent stopped; the lead is sending the task back.",
-                     "reason": f"Attempt {row['attempts']} ended in an error; attempt {row['attempts'] + 1} of "
-                               f"{run.limit(row)} is next"}, "The lead dispatches it again.")
-        return ({"state": "blocked", "summary": "It used all its attempts; the work needs replanning.",
-                 "reason": f"Attempt {row['attempts']} of {run.limit(row)} ended in an error"}, replan)
+        return ({"state": "waiting", "summary": "The agent stopped; the lead is sending the task back.",
+                 "reason": f"Attempt {row['attempts']} ended in an error; attempt {row['attempts'] + 1} of "
+                           f"{run.limit(row)} is next"}, "The lead dispatches it again.")
     reason = f"{row['handoffPath']}: status {row['resultStatus'] or 'missing'}, verification {row['verification'] or 'none'}"
     if row["verification"] == "verifier-failed" or row["resultStatus"] in ("failed", "blocked", "partial"):
-        if left <= 0:
-            return ({"state": "blocked", "summary": "It used all its attempts; the work needs replanning.",
-                     "reason": reason}, replan)
         retry = f"attempt {row['attempts'] + 1} of {run.limit(row)} is next"
         if row["resultStatus"] == "blocked":
             return ({"state": "blocked", "summary": "Stopped on a blocker.", "reason": f"{reason}; {retry}"},
@@ -4956,6 +4960,10 @@ def main(argv=None):
     p.add_argument("--ref", help="with --commit: the ref that holds the task's work; defaults to the task's branch")
     p.add_argument("--after", metavar="SHA", help="with --merged: the commit just before the first one the pull "
                                                   "request landed; defaults to the first parent of --merged")
+    p = command("reassess", cmd_reassess, writes=True)
+    p.add_argument("--task", required=True)
+    p.add_argument("--evidence", required=True)
+    p.add_argument("--approach", required=True)
     p = command("note", cmd_note, writes=True)
     p.add_argument("--message", required=True)
     p = command("status", cmd_status)

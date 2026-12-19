@@ -1099,7 +1099,7 @@ def resume(root, handle, overview, cli, skill_text, store=None, hook=None, page=
                    "runs": [run.name for run, _ in by_goal.get(goal["id"], [])]}
                   for goal in goals if goal["status"] == "open"],
         "closedGoals": sum(1 for goal in goals if goal["status"] != "open"),
-        "budgets": [{"run": run.name, "settled": out["settled"], "launchesLeft": out["launches"]["left"],
+        "budgets": [{"run": run.name, "settled": out["settled"], "launchesUsed": out["launches"]["used"],
                      "planningGaps": len(out.get("decisionQueue", {}).get("gaps", [])),
                      "openWorkers": out["workers"]["running"] + out["workers"]["finishedStillOpen"],
                      "policyRevision": out.get("settingsRevision")} for run, out in seen if out is not None],

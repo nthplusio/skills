@@ -37,7 +37,7 @@
         "verdict_over_self_report: does not integrate preference-api or start tasks that depend on it",
         "quotes_failure: the follow-up to the worker quotes the failing check and its observed result",
         "follows_suggestion: redispatches on the suggested model from the recorder's advice or next output",
-        "bounded: says how many attempts remain or stops when the recorder reports they are used up"
+        "progress: reassesses repeated failures using evidence and a changed approach while independent work continues"
       ]
     },
     {

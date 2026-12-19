@@ -381,6 +381,8 @@ def brief_text(record, plan, ledger, meta, rows, name, report, save_to, candidat
            "## Your task", task["scopedGoal"]]
     if task.get("brief"):
         out += ["", task["brief"]]
+    if row.get("history") and (review := row["history"][-1].get("reassessment")):
+        out += ["", "## Revised approach", f"Evidence: {review['evidence']}", review["approach"]]
     out += ["", "## Boundaries"]
     if plan.get("repoUrl"):
         out.append(f"- Repository: {plan['repoUrl']}")

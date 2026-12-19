@@ -195,7 +195,7 @@ class Assignment(Workspace):
             self.quality("amend", "--decision", "D1", "--criterion", "dates.1", "--retire")
         self.assertIn("frozen determination", refused.exception.stderr)
 
-    def test_continuation_keeps_the_budget_and_cannot_adopt_a_sibling_worker(self):
+    def test_continuation_counts_prior_launches_and_cannot_adopt_a_sibling_worker(self):
         config = self.root / ".nthplusio-skills" / "config.json"
         config.write_text(json.dumps({"schema_version": 1, "sections": {"orchestrate": {"limits": {"dispatches": 1}}}}))
         first = self.start(self.research, repoUrl=None, baseBranch=None)
@@ -212,9 +212,9 @@ class Assignment(Workspace):
         self.enter()
         self.observe({"handle": "T-dates", "state": "idle"})
         view = self.ok("next")
-        self.assertEqual(view["launches"]["left"], 0)
+        self.assertEqual(view["launches"], {"used": 1})
         self.assertEqual(view["unmatchedWorkers"], [])
-        self.refused("reserve", "--task", "dates")
+        self.ok("reserve", "--task", "dates")
         self.assertIn("another run", self.refused("adopt", "--handle-id", "T-dates", "--note", "found it"))
 
     def test_transfer_moves_the_pointer_and_fences_the_previous_writer(self):

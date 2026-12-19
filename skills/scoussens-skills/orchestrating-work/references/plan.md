@@ -40,7 +40,7 @@ In a fresh checkout, read the committed working plan, ledger, notes and referenc
 - `dependsOn`: tasks that must finish and pass first.
 - `startingRef`: the branch or commit to start from, when not `baseBranch`.
 - `verifies` (verifier only): the one task it checks. A verifier waits for its target without listing it in `dependsOn`, and its verdict decides whether that task passed. Leave it out for the final verifier, which checks the integrated result and lists every code task in `dependsOn`.
-- `maxAttempts`: overrides the settings' retry rounds for this task.
+- `maxAttempts`: attempts per approach including the first, overriding `1 + retry.rounds` for this task.
 - `openPR`: `true` when this task ships as its own draft pull request.
 - `hold`: a plain reason the task may not launch yet, for a gate outside the run, such as an approval someone else must give or an environment that is not ready. It must be a non-empty string. It holds only a launch still to make: a running task runs on, and a task that is done stays done. Delete the field and run `sync` to release it. The task keeps its attempts and history, and a hold never spends an attempt. `next` lists each held task and its reason under `externalHolds`, and the run is not settled while one is held.
 - `supersededBy`: the replacement task or tasks, as a list of names. The task never launches again and no longer counts toward `exhausted`, `settled` or `allPassed`; its attempts, handoffs and history stay on record. Whatever waited on it (`dependsOn`, or the final check's coverage) waits for every replacement, following a replacement that is itself superseded. A replacement counts only with passing integrated evidence: it passed, its verdict is not stale, and, when it changes files, its work is recorded as integrated. A task may be replaced only by the same kind of task (work by work, a check by a check), a replacement may not point back at the task or at anything that depends on it, and a verifier whose `verifies` names a superseded task must itself be superseded by the check of the replacement. `check` refuses a loop through `dependsOn`, `verifies` and `supersededBy`. `next` lists each superseded task under `superseded`, with its replacements and the ones still to pass.
@@ -50,18 +50,25 @@ In a fresh checkout, read the committed working plan, ledger, notes and referenc
 
 A task launches only when all of these hold. `next`, `reserve` and `dispatch` apply the same rules.
 
-1. It has an attempt left, and it is not yet started or has a reason to run again.
+1. It is new or has a reason to run again and no outstanding reassessment.
 2. It is not superseded, and plan.json sets no `hold` on it.
 3. No open decision in the ledger names it, and everything it waits on has passed. A task that waits on a superseded task waits on that task's replacements, passed and integrated.
 4. A final check that failed waits for a fix; nothing else keeps it from running again.
 
 Decision weights follow the same rules: a held task is not ready, and a task that waits on a superseded one is ordered behind its replacements.
 
-### Launches kept for the final check
+### Limits and progress
 
-`limits.dispatches` is the total for the whole run. Every final check (a verifier with no `verifies`) that still owes a launch keeps one of them: no other task may take it, and `reserve` and `dispatch` refuse a launch that would. `next` reports `launchNeeds`: `minimumRemaining`, the fewest launches the plan still needs (one for each task with a launch to make); `left`; `shortfall`, the part of `minimumRemaining` that `left` does not cover; `keptForFinal`; and `withheld`, the tasks that wait because the final check's launch would otherwise be spent. A shortfall comes with a notice. The recorder never raises a limit: raise it only when the owner agrees, then run `sync --refresh-settings`. The count cannot include a failure that has not happened, so a retry makes the shortfall larger.
+At every handoff and recovery, compare the current result with the unmet goal criteria. Identify what passed, which dependency cleared, what uncertainty the evidence removed and what remains. If none changed, diagnose the failure before repeating work. A different task name, another launch, a note or a larger model alone does not show progress.
 
-For example, with four launches, tasks `a` and `b` that each failed once, and a final check that waits on both: two launches are left, the plan needs three (two retries and the final check), so `shortfall` is 1. One retry may launch; the second waits so the final check keeps its launch.
+When the same failure recurs or `next.exhausted` names a task, inspect the original handoffs and compare the evidence. Change the method, scope, inputs or assignment. Apply determination to any new choice. For a revised approach to the same task, run `run.py reassess <workspace> --writer <you> --seen <token> --task <name> --evidence 'Both sources omit dates' --approach 'Check the signed originals instead'`. Generate a fresh full brief. For changed task boundaries use `supersededBy` and `sync`. If an external prerequisite is missing, set a hold. Ask only for a ruling or authority the lead lacks.
+
+- Launches: `next.launches.used` counts actual starts, including retries. Old `limits.dispatches` values are readable but ignored. No launch reservation for a final check is needed. The check itself remains mandatory for release.
+- Capacity: `concurrent` bounds open workers and reservations across the shared pool. Close retained, finished workers with authority. `depth` bounds recursive delegation. Serialize conflicting paths. `retry.effort_ceiling` bounds model escalation, not work.
+- Retries: `retry.rounds` defaults to two retries before mandatory review. `of` is the next review boundary. Reassessment preserves history and starts a new window. A verifier checking revised work gets a fresh window. A resend costs no retry. A new window grants no approval or acceptance.
+- Time and spend: runs have no default deadline. Positive `hours` is an explicit owner budget from run start. Respect it even across a pause. `task_hours` and `check_minutes` prompt inspection only. Use authorized spend receipts and a reliable meter for an explicit cost ceiling. When you cannot verify remaining funds, hold affected spend and report the gap. Never estimate cost from launch count.
+- Recovery: the watchdog compares accepted tasks, integrations, criterion coverage, decisions and worker closures. `watchdog_continuations` bounds recoveries at the same progress point. Reassess before automatic recovery runs out. A stopped hook does not close the goal. Honor owner pauses and host limits.
+- Integrity: keep evidence and observation freshness, effect permissions, storage expiry, host wait timeouts and resume page sizes. Refresh stale evidence, reconcile uncertain operations and read all pages. These bounds protect a particular action or view; none proves the goal is finished.
 
 ## Choosing a seat
 

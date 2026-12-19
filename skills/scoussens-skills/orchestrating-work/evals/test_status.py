@@ -35,6 +35,15 @@ class Views(Workspace):
 
 
 class Refresh(Views):
+    def test_views_count_launches_without_a_remaining_budget(self):
+        self.start(task("a", pathsAllowed=[]), task("b", pathsAllowed=[]),
+                   task("final", "verifier", dependsOn=["a", "b"]))
+        self.dispatch("a")
+        self.dispatch("b")
+        for view in (self.status()["notice"], self.report()):
+            self.assertIn("Launches: 2", view)
+            self.assertNotRegex(view, r"(?i)launches left|launches remaining|reserved for final|shortfall|2 of 10")
+
     def test_every_write_brings_both_views_up_to_date_without_a_command(self):
         self.start(task("a", pathsAllowed=[]), task("b", dependsOn=["a"]))
         self.assertEqual({t["id"]: t["work"]["state"] for t in self.status()["tasks"]},
@@ -223,9 +232,9 @@ class Partial(Views):
             self.finish("a", "## Status\npartial\n")
         a = self.rows()["a"]
         self.assertEqual(a["work"]["state"], "blocked")
-        self.assertIn("used all its attempts", a["work"]["summary"])
+        self.assertIn("approach needs review", a["work"]["summary"])
         self.assertEqual(a["blocker"], a["work"]["reason"])
-        self.assertIn("replans around it", a["next_action"])
+        self.assertIn("reassesses the evidence", a["next_action"])
         self.assertNotIn("- Retry", self.report())
 
     def test_a_blocked_handoff_is_blocked_and_an_error_is_a_retry(self):

@@ -61,7 +61,7 @@ In a fresh clone that holds the base commit:
 
 ## Coming back
 
-Run `run.py resume --root <root> --handle <you>` first, whether a hook pointed you here or you only suspect you lead something. It finishes pending operations, starts a new reconciliation epoch, checkpoints, and prints a card of at most 4,096 bytes. The card holds your role, open goals, the ownership revision, each run's launch budget and policy revision, storage health, faults, and `next`, the one step you may take now.
+Run `run.py resume --root <root> --handle <you>` first, whether a hook pointed you here or you only suspect you lead something. It finishes pending operations, starts a new reconciliation epoch, checkpoints, and prints a card of at most 4,096 bytes. The card holds your role, open goals, the ownership revision, each run's launch count and policy revision, storage health, faults, and `next`, the one step you may take now.
 
 - **Obligations** are counted and paged. If `obligations.count` exceeds the inline item count, read `--page N` from 1 through `obligations.pages`, even for a single page. Read each page's top-level `items` before acting. Restart if `listDigest` differs from the card's `obligations.listDigest`.
 - **A long outcome** is never shortened. The card gives the goal record's path instead. Read the full record before acting on it.

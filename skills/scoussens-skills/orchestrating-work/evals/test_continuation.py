@@ -201,13 +201,13 @@ class Watchdog(Checkpoint):
         self.ledger.write_text("broken")
         self.assertFalse(self.wakes())
 
-    def test_stalled_worker_cannot_restart_without_budget(self):
+    def test_a_stalled_worker_still_wakes_the_lead_at_the_legacy_dispatch_limit(self):
         self.plan(task("a"))
         self.ok("init", "--watchdog")
         self.launch("a")
         self.seen("a", state="idle")
         self.edit_state(lambda s: s["run"]["settings"]["limits"].update(dispatches=1))
-        self.assertFalse(self.wakes())
+        self.assertTrue(self.wakes())
 
 
 class ReadOnly(Checkpoint):
@@ -534,13 +534,19 @@ class Gates(Checkpoint):
         self.launch("a")
         self.finish("a", "## Status\nblocked\n")
         report = self.check(safe=False)
-        self.assertEqual([item["what"] for item in report["refusals"]], ["a used up its 1 attempt(s)"])
+        self.assertEqual([item["what"] for item in report["refusals"]], ["a needs review after 1 attempt(s)"])
         self.assertIn("demo/a", report["refusals"][0]["do"])
+        self.plan(task("a", hold="needs the approved Test window"))
+        self.ok("sync", seen=False)
+        self.assertEqual(self.check()["verdict"], "blocked")
+        self.plan(task("a"))
+        self.ok("sync", seen=False)
+        self.assertEqual(self.check(safe=False)["verdict"], "continue")
         ident = self.ask("a")
         self.show(ident)
         waiting = self.check()
         self.assertEqual((waiting["verdict"], waiting["gates"]),
-                         ("awaiting_owner", [{"kind": "owner", "what": "a used its attempts", "asks": [ident]}]))
+                         ("awaiting_owner", [{"kind": "owner", "what": "a waits on the owner's answer", "asks": [ident]}]))
 
     def test_closing_a_worker_the_owner_must_agree_to_is_work_until_asked_then_a_gate(self):
         self.start(task("look", pathsAllowed=[]))  # the plan's own authority says to ask before closing
@@ -554,18 +560,22 @@ class Gates(Checkpoint):
 
 
 class Budget(Checkpoint):
-    settings = {"limits": {"concurrent": 4, "dispatches": 1}, "retry": {"rounds": 0}}
+    settings = {"limits": {"concurrent": 4, "dispatches": 1, "hours": 1}, "retry": {"rounds": 0}}
 
-    def test_no_launches_left_blocks_on_the_owner_not_on_the_lead(self):
+    def test_only_the_hour_limit_blocks_on_the_owner(self):
         self.start(task("a", pathsAllowed=[]), task("b", pathsAllowed=[]), authority=CLOSES)
         self.launch("a")
         self.finish("a")
         self.ok("close", "--handle-id", "T-a")
+        self.assertEqual(self.check(safe=False)["refusals"][0]["what"], "b can launch now")
+        self.edit_state(lambda s: s["run"].update(startedAt=base.ago(65)))
         report = self.check()
         self.assertEqual(report["verdict"], "blocked")
         self.assertEqual(report["blocked"]["party"], "the owner")
-        self.assertIn("b cannot start: no launch or hour budget left", report["blocked"]["condition"])
-        self.assertIn("total number of launches in the run", report["blocked"]["recovery"])
+        self.assertIn("b cannot start", report["blocked"]["condition"])
+        self.assertIn("time budget", report["blocked"]["condition"])
+        self.assertIn("limits.hours", report["blocked"]["recovery"])
+        self.assertNotIn("limits.dispatches", report["blocked"]["recovery"])
 
 
 class WatchdogOwnership(Checkpoint):

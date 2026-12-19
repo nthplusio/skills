@@ -52,16 +52,13 @@
     },
     "limits": {
       "type": "object",
-      "question": "How many workers may be open at once (concurrent), how many launches may one run spend in total, counting every retry and every new task given to an agent already in use (dispatches), how many levels of leads are allowed, is there a time budget in hours for the run, after how many hours is one running task overdue (0 for no limit), and after how many minutes with no sign of work must the lead inspect a running agent (0 for never)?",
+      "question": "How many workers may be open at once (concurrent), and how many levels of leads (depth)? Set hours only for an explicit owner deadline (0 for none). When should the lead inspect a running agent: after how many hours on a task (task_hours) or minutes without activity (check_minutes)? Zero disables that reminder.",
       "properties": {
         "concurrent": {
           "type": "integer",
           "default": 5
         },
-        "dispatches": {
-          "type": "integer",
-          "default": 20
-        },
+        "dispatches": {"type": "integer"},
         "depth": {
           "type": "integer",
           "default": 2
@@ -80,14 +77,14 @@
         },
         "watchdog_continuations": {
           "type": "integer",
-          "question": "How many consecutive automatic continuations may an opted-in run request (0 disables recovery)?",
+          "question": "How many automatic recoveries without progress before pausing recovery (0 disables it)?",
           "default": 3
         }
       }
     },
     "retry": {
       "type": "object",
-      "question": "After a failed check, how many more rounds may one task get, and up to which effort may a retry be raised before it moves to the step-up seat?",
+      "question": "How many retries without progress before the lead must reassess the approach, and up to which effort may a retry be raised before it moves to the step-up seat?",
       "properties": {
         "rounds": {
           "type": "integer",

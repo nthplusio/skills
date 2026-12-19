@@ -1,6 +1,6 @@
 """Run with python3 -B -m unittest discover -s <this directory> -v.
 
-Eligibility: plan holds, superseded tasks, and the launches kept for the final check."""
+Eligibility: plan holds, superseded tasks, retries and final checks."""
 
 import test_run as base
 from test_run import task
@@ -152,48 +152,29 @@ class Superseded(base.Workspace):
         self.assertIn("check: verifies a, which is superseded by b", self.refused("check"))
 
 
-class FinalReserve(base.Workspace):
+class FinalCheck(base.Workspace):
     settings = {"limits": {"concurrent": 3, "dispatches": 4}, "retry": {"rounds": 2}}
 
-    def test_two_launches_for_two_retries_and_the_final_check_leave_the_final_one_and_a_shortfall(self):
+    def test_both_retries_can_launch_and_the_final_check_waits_for_integration(self):
         self.start(task("a"), task("b"), task("final", "verifier", dependsOn=["a", "b"]))
         for name in ("a", "b"):
             self.dispatch(name)
             self.finish(name, "## Status\nblocked\n")
         found = self.ok("next")
-        # Two launches are left; both retries and the final check need three.
-        self.assertEqual(found["launches"], {"total": 4, "used": 2, "left": 2})
-        self.assertEqual(found["launchNeeds"], {"minimumRemaining": 3, "left": 2, "shortfall": 1,
-                                                "keptForFinal": 1, "withheld": ["b"]})
-        self.assertEqual(found["launchable"], ["a"])
-        self.assertTrue([n for n in found["notices"] if "needs at least 3 more launch" in n and "shortfall of 1" in n])
-        self.assertEqual(found["launches"]["total"], 4)  # the recorder does not raise the limit
-        # One retry may take a launch; the second would eat the one the final check needs.
+        self.assertEqual(found["launches"], {"used": 2})
+        self.assertNotIn("launchNeeds", found)
+        self.assertEqual(found["launchable"], ["a", "b"])
+        self.assertNotIn("shortfall", " ".join(found["notices"]))
         self.dispatch("a")
-        said = self.refused("dispatch", "--task", "b", "--handle-id", "T-b2")
-        self.assertIn("kept for the final check", said)
-        self.assertEqual(self.row("b")["attempts"], 1)
+        self.ok("reserve", "--task", "b")
+        self.dispatch("b")
+        self.assertEqual(self.row("b")["attempts"], 2)
         self.finish("a")
+        self.finish("b")
         self.integrate("a")
         found = self.ok("next")
-        self.assertEqual((found["launchable"], found["launchNeeds"]["minimumRemaining"],
-                          found["launchNeeds"]["shortfall"]), ([], 2, 1))
-        self.assertIn("kept for the final check", self.refused("dispatch", "--task", "b", "--handle-id", "T-b3"))
-
-    def test_the_final_check_takes_the_launch_kept_for_it(self):
-        self.start(task("a"), task("final", "verifier", dependsOn=["a"]))
-        self.dispatch("a")
-        self.finish("a")
-        self.integrate("a")
-        found = self.ok("next")
-        self.assertEqual((found["launchable"], found["launchNeeds"]["shortfall"], found["launchNeeds"]["keptForFinal"]),
-                         (["final"], 0, 1))
+        self.assertEqual((found["launchable"], found["needsIntegration"]), ([], {"final": ["b"]}))
+        self.integrate("b")
+        self.assertEqual(self.ok("next")["launchable"], ["final"])
         self.dispatch("final")
-        self.assertEqual(self.ok("next")["launchNeeds"]["keptForFinal"], 0)
-
-    def test_a_plan_with_room_for_everything_withholds_nothing(self):
-        self.start(task("a"), task("final", "verifier", dependsOn=["a"]))
-        found = self.ok("next")
-        self.assertEqual((found["launchable"], found["launchNeeds"]["withheld"], found["launchNeeds"]["shortfall"]),
-                         (["a"], [], 0))
-        self.assertFalse([n for n in found["notices"] if "needs at least" in n])
+        self.assertEqual(self.ok("next")["launches"], {"used": 5})

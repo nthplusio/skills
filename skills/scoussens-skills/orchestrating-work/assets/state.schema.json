@@ -245,7 +245,6 @@
           "type": "object",
           "required": [
             "concurrent",
-            "dispatches",
             "depth",
             "hours"
           ],
@@ -784,6 +783,14 @@
           "type": "integer",
           "minimum": 1
         },
+        "reassessment": {
+          "type": "object", "required": ["evidence", "approach"], "additionalProperties": false,
+          "properties": {
+            "evidence": {"type": "string", "minLength": 1},
+            "approach": {"type": "string", "minLength": 1}
+          }
+        },
+        "newInput": {"type": "boolean"},
         "agentId": {
           "type": "string"
         },
