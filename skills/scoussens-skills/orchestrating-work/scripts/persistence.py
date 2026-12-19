@@ -11,7 +11,10 @@ Layout, relative to the .orchestrate/ folder that holds the run workspaces (refe
 
 Parents are named in one direction only (run to goal to lead); every reverse lookup is derived by scanning.
 With a store (--store or ORCHESTRATE_STORE), every transition writes <store>/checkpoints/<lead>/<generation>.json
-and then, once it reads back intact, <store>/locators/<lead>.json, which says where the latest one is.
+and then, once it reads back intact, <store>/locators/<lead>.json, which says where the latest one is. A checkpoint
+holds the lead's records, each of its runs' files and the decision ledger that decisions.default_path configures,
+with its notes. export_branch adds the committed work of one branch as a Git bundle under <store>/branches/, and
+restore brings it back without moving any branch. This file is the only writer of recovered run records.
 
 For tests only: ORCHESTRATE_CRASH_AT=N ends the process just before its Nth durable replace or removal.
 run.py imports this file; it imports nothing of run.py. Only the Python standard library is used.
@@ -25,6 +28,7 @@ import json
 import os
 import re
 import shlex
+import subprocess
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
@@ -35,8 +39,12 @@ CARD_BYTES = 4096
 PAGE_BYTES = 3000  # what one page of obligations may take, leaving room for the page's own fields
 KEEP_CHECKPOINTS = 3
 STORE_ENV = "ORCHESTRATE_STORE"
-LEDGER = Path(".nthplusio-skills") / "decisions.json"
-HOOKED = {"amp", "claude code", "claude-code", "cursor", "grok build"}  # harnesses assets/hooks/ has a hook for
+REQUIRED = ("plan.json", "state.json", "parent.json")  # a run's files without which a checkpoint is incomplete
+RUN_FILES = REQUIRED + ("quality.json", "lifecycle.json", "decision-weights.json", "report-cursor.json",
+                        "watchdog.paused")
+RUN_DIRS = ("handoffs", "briefs")
+TRANSIENT = ("watchdog.paused",)  # removed on purpose when the run resumes, so a later checkpoint may lack it
+DISCOVERY = Path(".nthplusio-skills") / "discovery.json"
 
 
 class Refusal(Exception):
@@ -408,26 +416,57 @@ def checkpoint_path(store, lid, generation):
     return store_dir(store) / "checkpoints" / lid / f"{generation:08d}.json"
 
 
+def ledger_files(root):
+    """(the decision ledger decisions.default_path configures for root, relative to root, or None; the ledger
+    and every file in its notes folder that exist). Outside a Git repository the ledger is the default one."""
+    root = Path(root).resolve()
+    import decisions
+    if any((folder / ".git").exists() for folder in (root, *root.parents)):
+        try:
+            ledger = Path(decisions.default_path(root))
+        except decisions.Refusal as err:
+            raise Refusal(f"recovery fault: the decision ledger cannot be found ({err}); a checkpoint without it "
+                          "would be incomplete") from err
+    else:
+        ledger = root / decisions.DEFAULT_LEDGER
+    if not ledger.resolve().is_relative_to(root):
+        return None, []
+    notes = ledger.with_name(ledger.stem)
+    found = [ledger] if ledger.is_file() else []
+    found += sorted(path for path in notes.rglob("*") if path.is_file() or path.is_symlink()) if notes.is_dir() else []
+    for path in found:
+        if path.is_symlink():
+            raise Refusal(f"recovery fault: {path} is a symbolic link; a checkpoint copies only regular files")
+    return ledger.relative_to(root).as_posix(), found
+
+
 def files_of(records, lid):
     """{path relative to the root: bytes} of everything this lead's role needs back after losing the workspace:
-    its lead record, its goals, each of their runs' files and the repository's decision ledger."""
-    records = Path(records)
+    its lead record, its goals, each of their runs' files and the configured decision ledger with its notes.
+    Refuses rather than leave out a goal or run it cannot read, a run file it requires or a file it cannot read."""
+    records = Path(records).resolve()
     root = records.parent
     found = {lead_path(records, lid)}
-    goals, _ = goals_of(records, lid)
+    goals, faults = goals_of(records, lid)
     found |= {goal_path(records, goal["id"]) for goal in goals}
-    runs, _ = runs_of(records, {goal["id"] for goal in goals})
+    runs, broken = runs_of(records, {goal["id"] for goal in goals})
+    if faults or broken:
+        raise Refusal(f"recovery fault: {(faults + broken)[0]}; a checkpoint without it would be incomplete")
     for run in runs:
-        found |= {run / name for name in ("plan.json", "state.json", "parent.json", "quality.json", "lifecycle.json")}
-        for folder in ("handoffs", "briefs"):
-            found |= {path for path in (run / folder).glob("*") if path.is_file()}
-    found.add(root / LEDGER)
+        gone = [name for name in REQUIRED if not (run / name).is_file()]
+        if gone:
+            raise Refusal(f"recovery fault: {run / gone[0]} is missing; restore it before advancing the checkpoint")
+        found |= {run / name for name in RUN_FILES if (run / name).is_file()}
+        for folder in RUN_DIRS:
+            found |= {path for path in (run / folder).rglob("*") if path.is_file()}
+    found |= set(ledger_files(root)[1])
     out = {}
     for path in sorted(found):
         try:
             out[path.relative_to(root).as_posix()] = path.read_bytes()
-        except OSError:
-            continue
+        except OSError as err:
+            raise Refusal(f"recovery fault: {path} cannot be read ({err}); a checkpoint without it would be "
+                          "incomplete") from err
     return out
 
 
@@ -453,6 +492,12 @@ def verified_checkpoint(locator):
     for entry in point["files"]:
         if sha(base64.b64decode(entry["data"])) != entry["sha"]:
             return None, f"checkpoint {locator['checkpoint']} holds a damaged copy of {entry['path']}"
+    paths = {entry["path"] for entry in point["files"]}
+    wanted = {f"{path.rsplit('/', 1)[0]}/{name}" for path in paths if path.endswith("/parent.json") for name in REQUIRED}
+    if not any(path.endswith(f"leads/{point['lead']}.json") for path in paths):
+        wanted.add(f"leads/{point['lead']}.json")
+    if wanted - paths:
+        return None, f"checkpoint {locator['checkpoint']} is incomplete: it lacks {sorted(wanted - paths)[0]}"
     return point, None
 
 
@@ -467,8 +512,13 @@ def checkpoint(records, lid):
     if not lead or not lead.get("store"):
         return None
     store = lead["store"]
+    waiting = pending(records)
+    if waiting:
+        raise Refusal(f"recovery fault: operation {waiting[0]} is still pending, so the records hold part of it; "
+                      "run resume, which finishes it or names its conflict, before checkpointing")
     files = files_of(records, lid)
     content = content_digest(files)
+    ledger = ledger_files(Path(records).resolve().parent)[0]
     with locked(store_dir(store) / "locators" / f".{lid}.lock"):
         locator, fault = read_locator(store, lid)
         if fault:
@@ -478,7 +528,12 @@ def checkpoint(records, lid):
             if fault:
                 raise Refusal(f"recovery fault: {fault}")
             check_lineage(previous, Path(records).parent)
-            missing = {e["path"] for e in previous["files"]} - files.keys()
+            # A run's record or the same ledger going missing is damage; a removed pause marker, a note, or the
+            # ledger of a name the settings no longer configure is not.
+            missing = {e["path"] for e in previous["files"]
+                       if e["path"] == ledger == previous.get("ledger")
+                       or e["path"].startswith(f"{Path(records).resolve().name}/")
+                       and Path(e["path"]).name not in TRANSIENT} - files.keys()
             if missing:
                 raise Refusal(f"recovery fault: restore {sorted(missing)[0]} before advancing the checkpoint")
         for name, data in files.items():
@@ -491,7 +546,7 @@ def checkpoint(records, lid):
         generation = max([locator["generation"] if locator else 0] + made) + 1
         root = str(Path(records).parent.resolve())
         point = {"schemaVersion": SCHEMA_VERSION, "lead": lid, "handle": lead["handle"], "generation": generation,
-                 "createdAt": now(), "root": root, "content": content,
+                 "createdAt": now(), "root": root, "content": content, "ledger": ledger,
                  "files": [{"path": path, "sha": sha(data), "data": base64.b64encode(data).decode()}
                            for path, data in files.items()]}
         data = encode(point)
@@ -521,7 +576,11 @@ def health(records, lead):
     locator, fault = read_locator(store, lead["id"])
     if locator:
         _, fault = verified_checkpoint(locator)
-    current = bool(locator) and not fault and locator.get("content") == content_digest(files_of(records, lead["id"]))
+    try:
+        live = content_digest(files_of(records, lead["id"]))
+    except Refusal as err:
+        live, fault = None, fault or str(err)
+    current = bool(locator) and not fault and locator.get("content") == live
     return {"class": "durable", "store": str(store_dir(store)), "generation": locator and locator["generation"],
             "verifiedAt": locator and locator["verifiedAt"], "expiry": "unknown", "current": current,
             "fault": fault or (None if locator else "no checkpoint has been verified yet")}
@@ -694,9 +753,10 @@ def check_lineage(point, root, *, remember=True):
             raise Refusal(message)
 
 
-def restore(root, handle, store=None):
-    """Put back, from the lead's latest verified checkpoint, every file that is missing or damaged. A file that
-    is valid but differs is newer than the checkpoint and is kept. Repeating it changes nothing."""
+def restorable(root, handle, store=None):
+    """Everything restore checks before it writes, and nothing it writes: (store, locator, checkpoint, root,
+    branch record or None). Refuses a checkpoint that fails its digest or lacks a run's records, one whose ledger
+    the repository's decisions settings no longer name, and a branch bundle that does not apply to root."""
     lid = lead_id(handle)
     store = store or os.environ.get(STORE_ENV)
     if not store:
@@ -711,6 +771,21 @@ def restore(root, handle, store=None):
     if point["handle"] != handle:
         raise Refusal("this checkpoint belongs to another writer; the previous writer is fenced out")
     root = Path(root) if root else Path(point["root"])
+    saved_ledger = point.get("ledger")
+    if saved_ledger and any(entry["path"] == saved_ledger for entry in point["files"]):
+        here = ledger_files(root)[0]
+        if here != saved_ledger:
+            raise Refusal(f"the checkpoint holds the decision ledger {saved_ledger}, but this repository's decisions "
+                          f"settings name {here}; restore the repository's decisions settings first, then restore "
+                          "again. Nothing was restored")
+    return store, locator, point, root, ready_branch(root, store, lid)
+
+
+def restore(root, handle, store=None):
+    """Put back, from the lead's latest verified checkpoint, every file that is missing or damaged, then the
+    branch its store holds a bundle of. A file that is valid but differs is newer than the checkpoint and is kept;
+    a branch name that holds other work is left where it is. Repeating it changes nothing."""
+    store, locator, point, root, branch = restorable(root, handle, store)
     records = root / ".orchestrate"
     restored, unchanged, kept = [], [], []
     with records_lock(records):
@@ -736,8 +811,107 @@ def restore(root, handle, store=None):
                     raise Refusal(f"{target} did not read back as restored; check the disk, then restore again")
                 restored.append(entry["path"])
         recover(records)
-    return {"ok": True, "lead": lid, "generation": locator["generation"], "root": str(root), "restored": restored,
-            "unchanged": len(unchanged), "keptNewer": kept}
+    return {"ok": True, "lead": point["lead"], "generation": locator["generation"], "root": str(root),
+            "restored": restored, "unchanged": len(unchanged), "keptNewer": kept,
+            "branch": branch and fetch_branch(root, branch)}
+
+
+# --------------------------------------------------------------------------
+# Committed work: one branch as a Git bundle in the store
+# --------------------------------------------------------------------------
+
+def git(cwd, *args):
+    done = subprocess.run(["git", "-C", str(cwd), *args], capture_output=True, text=True)
+    if done.returncode:
+        lines = (done.stderr or done.stdout).strip().splitlines()
+        raise Refusal(f"git {args[0]} failed in {cwd}: {lines[-1] if lines else 'no output'}")
+    return done.stdout.strip()
+
+
+def branch_record_path(store, lid):
+    return store_dir(store) / "branches" / f"{lid}.json"
+
+
+def export_branch(records, lid, branch, base):
+    """Bundle the commits of base..branch into the lead's store and name the bundle in
+    <store>/branches/<lead>.json once it verifies; the record before keeps naming the bundle before until then.
+    Only committed work travels, and nothing under the root changes."""
+    lead, fault = read_record(lead_path(records, lid))
+    if fault or not lead:
+        raise Refusal(f"recovery fault: {fault or f'lead {lid} has no record'}; nothing was bundled")
+    if not lead.get("store"):
+        raise Refusal(f"lead {lid} has no store; set {STORE_ENV} or run resume with --store, then bundle again")
+    root = Path(records).resolve().parent
+    name = branch.removeprefix("refs/heads/")
+    tip = git(root, "rev-parse", "--verify", f"refs/heads/{name}^{{commit}}")
+    start = git(root, "rev-parse", "--verify", f"{base}^{{commit}}")
+    if not git(root, "rev-list", f"{start}..{tip}"):
+        raise Refusal(f"{name} holds no commit beyond {base}; there is no committed work to bundle")
+    folder = store_dir(lead["store"]) / "branches"
+    with locked(folder / f".{lid}.lock"):
+        bundle = folder / f"{lid}-{tip[:12]}.bundle"
+        new = scratch(bundle)
+        try:
+            git(root, "bundle", "create", str(new), f"refs/heads/{name}", f"^{start}")
+            git(root, "bundle", "verify", str(new))
+            step()
+            os.replace(new, bundle)
+        finally:
+            new.unlink(missing_ok=True)
+        sync_dir(folder)
+        record = {"schemaVersion": SCHEMA_VERSION, "lead": lid, "branch": name, "commit": tip, "base": start,
+                  "bundle": bundle.name, "sha": file_sha(bundle), "createdAt": now()}
+        previous, _ = read_record(branch_record_path(lead["store"], lid))
+        atomic_write(branch_record_path(lead["store"], lid), encode(record), backup=False)
+        if previous and previous.get("bundle") not in (None, bundle.name) and "/" not in previous["bundle"]:
+            remove(folder / previous["bundle"])
+    return record
+
+
+def ready_branch(root, store, lid):
+    """The branch record of the lead's store once its bundle matches its digest and applies to root; None when
+    the store holds no bundle. Writes nothing."""
+    record, fault = read_record(branch_record_path(store, lid))
+    if fault:
+        raise Refusal(f"recovery fault: {fault}; nothing was restored")
+    if not record:
+        return None
+    bundle = branch_record_path(store, lid).parent / safe_name(record["bundle"])
+    if file_sha(bundle) != record["sha"]:
+        raise Refusal(f"recovery fault: {bundle} is missing or does not match the digest {branch_record_path(store, lid)} "
+                      "holds; nothing was restored")
+    try:
+        top = git(root, "rev-parse", "--show-toplevel")
+        git(top, "bundle", "verify", str(bundle))
+    except Refusal as err:
+        raise Refusal(f"the bundle of {record['branch']} does not apply here ({err}). Restore in a Git checkout that "
+                      f"holds {record['base']}, such as a fresh clone; nothing was restored") from err
+    return {**record, "path": str(bundle), "top": top}
+
+
+def safe_name(name):
+    if not isinstance(name, str) or not name or "/" in name or name.startswith("."):
+        raise Refusal(f"the branch record names {name!r}, which is not a file in its folder; do not use this store")
+    return name
+
+
+def fetch_branch(root, record):
+    """Put the bundled branch back under its own name, or under recovered/<name>-<commit> when that name holds
+    other work. Never moves an existing branch."""
+    name, tip, top = record["branch"], record["commit"], record["top"]
+    target, n = name, 0
+    while True:
+        try:
+            have = git(top, "rev-parse", "--verify", "--quiet", f"refs/heads/{target}^{{commit}}")
+        except Refusal:
+            have = None
+        if have in (None, tip):
+            break
+        n += 1
+        target = f"recovered/{name}-{tip[:7]}" + (f"-{n - 1}" if n > 1 else "")
+    if have is None:
+        git(top, "fetch", "--quiet", record["path"], f"refs/heads/{name}:refs/heads/{target}")
+    return {"name": target, "commit": tip, "created": have is None, "renamed": target != name}
 
 
 # --------------------------------------------------------------------------
@@ -897,7 +1071,7 @@ def resume(root, handle, overview, cli, skill_text, store=None, hook=None, page=
     else:
         next_step = "Idle: no open run or obligation. Wait for the owner's next request; classify it as " \
                     "clarification, continuation, new goal or information request before attaching it to a goal."
-    harness_hooks = {name: value["hook"] for name, value in lead["hosts"].items()}
+    harness_hooks = hook_coverage(root, lead)
     card = {
         "card": 1,
         "role": f"You are orchestrating lead {lead['id']} ({handle}) and keep the role until the owner releases or "
@@ -905,7 +1079,7 @@ def resume(root, handle, overview, cli, skill_text, store=None, hook=None, page=
         "lead": lead["id"], "status": lead["status"], "revision": lead["revision"],
         "ownershipRevision": lead["ownershipRevision"], "epoch": lead["epoch"]["number"],
         "storage": health(records, lead),
-        "hooks": harness_hooks or "none exercised: offer explicit resume where no hook brings you back",
+        "hooks": harness_hooks or "none known: offer explicit resume where no hook brings you back",
         "recovered": finished, "pending": pending(records), "faults": faults, "unattached": unattached,
         "goals": [{"id": goal["id"], "status": goal["status"], "outcome": goal["outcome"],
                    "criteria": {"count": len(goal["criteria"]), "digest": goal["criteriaDigest"]},
@@ -939,10 +1113,46 @@ def shrink(card):
         card["budgets"] = {"runs": len(card["budgets"]), "see": "next on each run"}
     if not fits(card):
         card["goals"] = {"open": len(card["goals"]), "see": "goals/ under .orchestrate"}
+    if not fits(card) and isinstance(card["hooks"], dict):
+        card["hooks"] = {"exercised": sorted(k for k, v in card["hooks"].items() if v == "exercised"),
+                         "see": str(DISCOVERY)}
     for key in ("recovered", "pending", "unattached", "faults"):
         if not fits(card) and len(card[key]) > 1:
             card[key] = {"count": len(card[key]), "first": card[key][0]}
     return card
+
+
+def slug(name):
+    return re.sub(r"[^a-z0-9]+", "-", str(name).lower()).strip("-")
+
+
+def hook_coverage(root, lead):
+    """{harness: how a hook brings this lead back there}, for every harness harness-discovery saved in the
+    repository and every host whose hook has run: "exercised"; "untested: <event>", the compaction or nearest
+    event discovery found, which no hook has proved yet; or "none", where the lead must offer explicit resume."""
+    try:
+        saved = json.loads((Path(root) / DISCOVERY).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        saved = {}
+    harnesses = saved.get("harnesses") if isinstance(saved, dict) else None
+    exercised = {slug(name): name for name, value in lead.get("hosts", {}).items()
+                 if isinstance(value, dict) and value.get("hook") == "exercised"}
+    out = {}
+    for name, entry in (harnesses if isinstance(harnesses, dict) else {}).items():
+        entry = entry if isinstance(entry, dict) else {}
+        aliases = entry.get("aliases") if isinstance(entry.get("aliases"), list) else []
+        known = {slug(name), *map(slug, aliases)} & exercised.keys()
+        if known:
+            out[name] = "exercised"
+            for key in known:
+                exercised.pop(key)
+            continue
+        compaction = entry.get("compaction") if isinstance(entry.get("compaction"), dict) else {}
+        events = [compaction.get(key) for key in ("context_event", "nearest_event")]
+        event = next((fact["name"] for fact in events if isinstance(fact, dict) and fact.get("name")), None)
+        out[name] = f"untested: {event}" if event else "none"
+    out.update({name: "exercised" for name in exercised.values()})
+    return out
 
 
 def check_store_history(records, lead, store, *, remember):
