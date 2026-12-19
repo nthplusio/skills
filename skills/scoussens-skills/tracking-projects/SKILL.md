@@ -42,7 +42,8 @@ its own work. This skill owns the record's format and how it is edited.
 | Feedback route and review mode | record comments reviewed manually on request, or a verified automatic review route |
 | Source ladder, in order | meetings, then the design reference, then the apps, then the database read only |
 | Whether workers can read the record | if not, the mirror in step 2 |
-| The decisions ledger | always the repository's `.nthplusio-skills/decisions.json`; `--ledger` only names it from outside the repository, or a ledger for a project in no repository |
+| The orchestrated run, if any | its workspace, `.orchestrate/<slug>/`; the editor reads its `status.json` with `record.py run` |
+| The decisions ledger | The repository's configured ledger (default `.nthplusio-skills/decisions.json`). Use `--ledger` to name it from outside the repository or for a project in no repository. |
 
 A caller that needs the record as data runs
 `python3 -B <this skill>/scripts/record.py parse <record.md>`. This prints
@@ -119,6 +120,9 @@ The owner edits the record too. On every edit:
 | Research reply | A ledger entry: a standing choice open to veto, or an open ask |
 | Owner feedback | Follow the feedback workflow; record a ruling with `answer` or `veto` only when the owner has actually ruled |
 | Lane state change | Lanes row and Lane work item |
+| An orchestrated run wrote or finished work | Refresh Lanes and Where things stand from the run's `status.json` ([`references/runs.md`](references/runs.md)) |
+
+When the project is an orchestrated run, its recorder keeps one generated view, `status.json`, current after every write. Read it with `python3 -B <this skill>/scripts/record.py run <workspace>/status.json`, adding `--format markdown` for the Lanes table alone; the default prints the Lanes, counts, blockers, next actions and recent changes as JSON. [`references/runs.md`](references/runs.md) says how each state reads in the record and why a finished handoff is not yet a Done row.
 
 In each reply that follows an update, identify the saved record revision (or commit/content hash) and whether the mirror, when used, matches it.
 
@@ -136,7 +140,9 @@ The ledger supplies everything about decisions, from the summary line to each ru
 
 An open decision shows its card, drawn from the ledger's fields: the recommendation, why it is asked, where things stand, the options or the owner's steps, the tradeoff and what is held up. A choice open to veto is one line. A ruling or a stopped ask is one row, with the owner's words or the reason cut to one line. The page never prints a decision's notes: it links them when the ledger records the web address they are published at, and otherwise names the file. A ruling's row gives the decision whole. The other tabs retain lane owners and branches, lane work, and all delivery checks and CI links. The record is the source of truth for lanes, work and history, and the ledger for decisions.
 
-Publish it where the owner reads the record, and update the same page on later renders; never create a second one. Embed the HTML when the host supports it. Otherwise link the HTML or keep the Markdown record alone. Host-specific publishing belongs in the integration reference, not in the record format.
+Use `decision-needed` for the full decision lifecycle, including publication and receipts. If `record.py parse` reports `decisions.publication.ready` false, keep working on the record but follow its `action` before showing cards or publishing the overview. Redraw the overview after the decision page is current. The project overview is not the decision page: never record its URL as a decision publication.
+
+Publish the overview where the owner reads the record and update the same page on later renders. Embed the HTML when the host supports it. Otherwise link the HTML or keep the Markdown record alone.
 
 When a decision is easier to judge as a picture, such as two layouts, a data
 flow, or before and after, draw that picture too, publish it in the host's

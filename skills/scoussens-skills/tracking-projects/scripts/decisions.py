@@ -12,13 +12,24 @@ Usage:
   decisions.py card (ID... | --unshown) [--ledger PATH]
   decisions.py notes ID [--ledger PATH]
   decisions.py shown (ID... | --all) --where TEXT [--at TIME] [--ledger PATH]
-  decisions.py answer ID (--ruling TEXT | --ruling-file FILE) [--at TIME] [--where TEXT] [--ledger PATH]
+  decisions.py refer ID --party TEXT --where TEXT [--ledger PATH]
+  decisions.py answer ID --source owner --where TEXT (--ruling TEXT | --ruling-file FILE) [--at TIME] [--ledger PATH]
   decisions.py veto ID (--ruling TEXT | --ruling-file FILE) [--at TIME] [--where TEXT] [--ledger PATH]
   decisions.py withdraw ID --reason TEXT [--at TIME] [--ledger PATH]
+  decisions.py consequence ID --kind work|referral|none --what TEXT [--task NAME]... [--party TEXT] [--next TEXT]
+                   [--at TIME] [--ledger PATH]
+  decisions.py update CID [--what TEXT] [--task NAME]... [--no-tasks] [--party TEXT] [--next TEXT] [--ledger PATH]
+  decisions.py implemented CID --evidence TEXT [--at TIME] [--ledger PATH]
+  decisions.py verified CID --evidence TEXT [--at TIME] [--ledger PATH]
+  decisions.py resolve CID --outcome TEXT [--at TIME] [--ledger PATH]
+  decisions.py drop CID --reason TEXT [--at TIME] [--ledger PATH]
+  decisions.py supersede ID --by ID [--reason TEXT] [--drop-open] [--at TIME] [--ledger PATH]
+  decisions.py obligations [--json] [--ledger PATH]
   decisions.py edit ID [--question TEXT] [--recommendation TEXT] [--why TEXT] [--now TEXT] [--example TEXT]
                    [--tradeoff TEXT] [--if-wait TEXT] [--option TEXT]... [--no-options] [--step TEXT]... [--no-steps]
                    [--block NAME]... [--no-blocks] [--after ID]... [--no-after] [--ledger PATH]
-  decisions.py publish (URL | --clear) [--ledger PATH]
+  decisions.py publication [--document | --file] [--check] [--ledger PATH]
+  decisions.py publish (URL [--revision HASH] | --clear) [--ledger PATH]
   decisions.py publish-notes (URL | --clear) [--ledger PATH]
   decisions.py link LABEL (URL | --remove) [--ledger PATH]
   decisions.py render [--notes] [--out FILE] [--ledger PATH]
@@ -60,10 +71,21 @@ else about a decision, such as evidence, what was ruled out and what each answer
 file, decisions/<id>.md beside decisions.json, which `notes ID` creates and names. The card names that file in one
 line; the rendered page links it and never prints it.
 
+A ruling is the owner's words and nothing else. What the ruling set in motion is recorded apart from it, as the
+entry's `consequences`, each with an id such as D4.1: approved `work` linked to the tasks that carry it
+(`<rootSlug>/<task>`, a ticket or a pull request), a `referral` to a party outside the owner and the run with who
+is responsible and the next action, or `none` when the ruling needs no follow-up. Work moves open, implemented
+(evidence of the change), verified (evidence of a check that is not the change); a referral moves open, resolved
+(the outcome). Either can be dropped. An answered ask stays answered while its referral is unresolved, so the owner
+counts never include a follow-up, and `obligations` and the summary line show what is still owed. A later ruling
+supersedes a decision in force with `supersede`, never by editing it. An answered ask that held tasks up and
+records no consequence is flagged as missing its action link; a ruling recorded before follow-ups were tracked is not.
+
 `summary` prints the one line an agent puts in a reply:
   Decisions: 3 open, 1 blocking (D2 blocks final-check); 4 decided without you, 1 not yet shown. Details: <URL or path>
 and, with nothing open, `Decisions: none open; 4 decided without you, 1 not yet shown. Details: <URL or path>`.
-It is `Decisions: none open.` alone only when nothing is open and no choice stands. An edit that changes a field
+It is `Decisions: none open.` alone only when nothing is open, no choice stands and no follow-up is owed. Open
+follow-ups, when there are any, follow "not yet shown": `; 2 follow-ups open (1 awaiting proof), 1 missing a task link`. An edit that changes a field
 of the card clears `shown`, so the changed card is shown again; an edit to `blocks` or `after` does not. `shown` needs
 --where, the place the owner saw the cards. `list --not-shown-in WHERE` keeps the open asks and
 standing choices whose last showing's `where` does not contain WHERE, such as the id of a new thread, though the
@@ -80,14 +102,15 @@ writes from every notes file. Without it the page gives the file's path as text,
 nothing on a published page. `link` puts a named link, such as an archive of older decisions, at the top of the
 page. `import` records a decision closed before the ledger held it, such as one
 on a page kept by hand, as one row: what was decided and the owner's words, with --id when the owner already
-knows it by a number. A ledger of schemaVersion 4, from before `determination`, 3, from before `after`, or 2,
-from before links and a notes address, is read and rewritten on the first save.
+knows it by a number. A ledger of schemaVersion 5, from before either `determination` or `consequences` and
+`supersededBy`, 4, from before all three, 3, from before `after`, or 2, from before links and a notes address, is
+read and rewritten on the first save.
 A ledger written before cards had fields (schemaVersion 1) is still read. Its entries are marked `legacy`,
 and the first save rewrites the file in today's shape and moves each earlier card, as the owner saw it, into that
 entry's notes file. `check` names the open legacy asks; give each its fields with `edit`.
 
-Another script imports the functions load, counts, summary_line, open_asks, ranked, invalidated, default_path,
-card_lines, notes_path, shown_from_root, notes_shown, linked, one_line, render and Refusal. Importing this file does nothing else. A refusal prints one line starting `error: ` on stderr, says
+Another script imports the functions load, counts, summary_line, open_asks, ranked, invalidated, follow_ups,
+default_path, card_lines, notes_path, shown_from_root, notes_shown, linked, one_line, render and Refusal. Importing this file does nothing else. A refusal prints one line starting `error: ` on stderr, says
 what to do next and exits 1. Only the Python standard library is used.
 """
 
@@ -95,6 +118,8 @@ from __future__ import annotations
 
 import argparse
 import functools
+import hashlib
+import importlib.util
 import json
 import os
 import re
@@ -104,8 +129,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 SCHEMA_FILE = Path(__file__).resolve().parent.parent / "assets" / "decisions.schema.json"
-SCHEMA_VERSION = 5
-OLDER_VERSIONS = (1, 2, 3, 4)  # shapes this script still reads; the first save rewrites one as SCHEMA_VERSION
+SCHEMA_VERSION = 6
+OLDER_VERSIONS = (1, 2, 3, 4, 5)  # shapes this script still reads; the first save rewrites one as SCHEMA_VERSION
 FIELD_ORDER = ("$schema", "schemaVersion", "published", "notesPublished", "links", "nextId", "entries")
 LEDGER_NAME = "decisions.json"
 DEFAULT_LEDGER = Path(".nthplusio-skills") / LEDGER_NAME
@@ -118,7 +143,7 @@ LINKS_MOST, LINK_WORDS = 5, 8  # how many named links the page carries, and the 
 NAMED = 3  # how many blocked names the summary line spells out before it counts the rest
 NAME_WIDTH = 40
 ACTIVE = ("open", "standing")  # the statuses that still wait on the owner or may still be vetoed
-STATUSES = ("open", "answered", "withdrawn", "standing", "vetoed")
+STATUSES = ("open", "answered", "withdrawn", "standing", "vetoed", "superseded")
 TEXT_FIELDS = ("question", "recommendation", "why", "now", "example", "tradeoff", "ifWait")
 LIST_FIELDS = ("options", "steps")
 # An edit to one of these changes what the owner was shown, so the card must be shown again.
@@ -139,6 +164,17 @@ NOTES_PAGE_NOTE = ("_Rendered from the notes file of each decision and replaced 
                    "on this page is lost._")
 TEMPLATE_LINE = "The owner's page does not show this file."  # opens a notes file; the notes page leaves it out
 LETTERED = re.compile(r"^\(([a-z])\)\s*(?=\S)")
+# What a ruling set in motion, kept apart from the ruling. A consequence id is its decision's id and a number.
+CONSEQUENCE_KINDS = ("work", "referral", "none")
+OPEN_STATES = ("open", "implemented")  # a consequence in one of these is still owed
+CONSEQUENCE_ID = re.compile(r"^(D[1-9][0-9]*)\.([1-9][0-9]*)$")
+CONSEQUENCE_CAPS = {"what": 30, "party": 12, "next": 30, "evidence": 60, "outcome": 40, "reason": 40}
+CONSEQUENCE_FLAGS = {"what": "--what", "party": "--party", "next": "--next", "evidence": "--evidence",
+                     "outcome": "--outcome", "reason": "--reason"}
+STOCK_EVIDENCE = {"done", "works", "working", "worked", "ok", "okay", "yes", "tested", "verified", "implemented",
+                  "fixed", "checked", "complete", "completed", "fine", "good", "great", "pass", "passes", "passed",
+                  "n/a", "none", "all", "and", "it", "is", "the", "now"}  # claims and filler, not evidence
+STAGES = {"to-do": "work to do", "awaiting-proof": "implemented, awaiting proof", "referred": "with an outside party"}
 
 
 class Refusal(Exception):
@@ -282,6 +318,7 @@ def ledger_problems(ledger):
                 found.append((("entries", index, "id"), f"repeats {entry['id']}"))
             seen.add(entry["id"])
             top = max(top, int(entry["id"][1:]))
+        found += structure_problems(ledger)
         if ledger["nextId"] <= top:
             found.append((("nextId",), f"is {ledger['nextId']}, but D{top} is in use; it must be above every id, "
                                        "so no id is used twice"))
@@ -289,6 +326,55 @@ def ledger_problems(ledger):
     for path, message in found:
         first.setdefault(path, message)
     return [f"{dotted(path) or 'the file'} {message}" for path, message in first.items()]
+
+
+ALLOWED_STATES = {"work": ("open", "implemented", "verified", "dropped"), "referral": ("open", "resolved", "dropped"),
+                  "none": ("resolved", "dropped")}
+
+
+def message_reference(value):
+    text = one_line(value or "").casefold()
+    numbered = re.fullmatch(r"(?:owner )?(?:message|reply)[ #:-]+0*(\d+)", text)
+    if numbered:
+        return numbered[1]
+    if re.fullmatch(r"https?://\S+|message-id:\S+", text):
+        return text.rstrip("/")
+    return None
+
+
+def structure_problems(ledger):
+    """The rules about follow-ups and supersession that the schema cannot state, as (path, message) pairs, for a
+    ledger that fits the schema: a consequence id belongs to its entry and is used once, a kind reaches only the
+    states it can, a referral names its party and next action, and a superseding ruling is another entry."""
+    found, known = [], {entry["id"] for entry in ledger["entries"]}
+    for index, entry in enumerate(ledger["entries"]):
+        advice = entry.get("consultation")
+        if advice and entry["ruling"]:
+            source = one_line(entry["ruling"]["where"] or "").casefold()
+            party = one_line(advice["party"]).casefold()
+            citation = message_reference(source)
+            if not citation or citation == message_reference(advice["where"]) or re.search(
+                    rf"(?<!\w){re.escape(party)}(?!\w)", source):
+                found.append((("entries", index, "ruling", "where"),
+                              "must cite a separate owner message by permalink, message number or message-id:<id>, "
+                              "not the consultation or consulted party"))
+        seen = set()
+        for at, item in enumerate(entry["consequences"] or []):
+            path = ("entries", index, "consequences", at)
+            if item["id"].partition(".")[0] != entry["id"]:
+                found.append((path + ("id",), f"is {item['id']}, which belongs to {item['id'].partition('.')[0]}, not "
+                                              f"{entry['id']}; a follow-up is renumbered with its entry"))
+            if item["id"] in seen:
+                found.append((path + ("id",), f"repeats {item['id']}"))
+            seen.add(item["id"])
+            if item["state"] not in ALLOWED_STATES[item["kind"]]:
+                found.append((path + ("state",), f"is {item['state']}, which a {item['kind']} follow-up never reaches"))
+            if item["kind"] == "referral" and not (item["party"].strip() and item["next"].strip()):
+                found.append((path, "is a referral, which names the responsible party and the next action"))
+        by = (entry["supersededBy"] or {}).get("by")
+        if by is not None and (by not in known or by == entry["id"]):
+            found.append((("entries", index, "supersededBy", "by"), f"names {by}, which is not another entry in the ledger"))
+    return found
 
 
 def looks_merged(ledger):
@@ -387,9 +473,19 @@ def carried(old):
         and words(card) <= CAPS["why"] and not old.get("options") and not str(old.get("recommendation") or "").strip()
 
 
+def with_consequences(entry):
+    """An entry from before follow-ups were recorded, with the two fields that now hold them. A ruling already
+    made has `consequences` null, which says it was recorded before they were tracked, so it is never flagged as
+    missing its action link; an entry still open or standing starts with none."""
+    ruled = entry.get("status") in ("answered", "vetoed")
+    return {"consequences": None if ruled else [], "supersededBy": None, **entry}
+
+
 def upgraded(ledger):
-    """An older ledger in today's shape, in memory only. Version 4 lacked only each entry's `determination`, which
-    is null on an entry routed before it was recorded. Version 3 also lacked each entry's `after`. Version 2
+    """An older ledger in today's shape, in memory only. Version 5 came in two shapes: one added each entry's
+    `determination`, the other its `consequences` and `supersededBy`; each gains the fields it lacks. Version 4
+    lacked all three. A missing `determination` is null on an entry routed before it was recorded. Version 3 also
+    lacked each entry's `after`. Version 2
     also lacked the page's links and the address of published notes. Version 1 also held a free-form card and
     none of the fields a card is now built from, so each entry is marked legacy; a short card of a choice made
     without asking becomes its `why`. Nothing is written here: the first save moves the other cards to their
@@ -401,7 +497,8 @@ def upgraded(ledger):
     if not isinstance(entries, list):
         return out
     if ledger.get("schemaVersion") != 1:
-        out["entries"] = [{"after": [], "determination": None, **entry} if isinstance(entry, dict) else entry
+        out["entries"] = [with_consequences({"after": [], "determination": None, **entry})
+                          if isinstance(entry, dict) else entry
                           for entry in entries]
         return out
     out["entries"] = []
@@ -413,6 +510,7 @@ def upgraded(ledger):
         entry = {key: value for key, value in old.items() if key != "card"}
         entry.update(why=one_line(without_title(old)) if keep else "", now="", example="", tradeoff="", ifWait="", steps=[],
                      after=[], determination=None, legacy=not keep)
+        entry = with_consequences(entry)
         if isinstance(old.get("options"), list):
             entry["options"] = [LETTERED.sub("", option) if isinstance(option, str) else option
                                 for option in old["options"]] if ask else []
@@ -469,6 +567,11 @@ def save(path, ledger):
     ledger = {**{key: ledger[key] for key in FIELD_ORDER if key in ledger}, **ledger}  # one order in every file
     data = (json.dumps(ledger, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
     write_atomically(path, data, keep_previous=True)
+    try:
+        write_page(ledger, path)
+    except OSError as err:
+        raise Refusal(f"ledger saved at {path}, but the page could not be written ({err}); fix the path and run "
+                      "render, do not repeat the ledger change") from err
     if moved is not None:
         cards = f"{len(moved)} earlier card(s) are in {notes_path(path, 'D1').parent}, and " if moved else ""
         print(f"note: {path} was rewritten in today's shape; {cards}{path.name}.bak holds the file as it was",
@@ -497,12 +600,13 @@ def write_with_mode(path, data, mode):
 
 def write_atomically(path, data, keep_previous, like=None):
     """Write data to a scratch file, keep the previous file as <path>.bak when asked and replace. Nothing written
-    is more open than the file it replaces or, for a new file, than like, the ledger it sits beside: a ledger
-    kept private, as one inside a confidential boundary, stays private, and so do its backup, notes and pages."""
+    is more open than the file it replaces or than like, the ledger it sits beside: a ledger kept private, as one
+    inside a confidential boundary, stays private, and so do its backup, notes and pages, even a page every save
+    wrote before the ledger was restricted."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    mode = file_mode(path)
-    if mode is None and like is not None:
-        mode = file_mode(like)
+    mode, limit = file_mode(path), file_mode(like) if like is not None else None
+    if limit is not None:
+        mode = limit if mode is None else mode & limit
     scratch = path.with_name(path.name + ".tmp")
     try:
         write_with_mode(scratch, data, mode)
@@ -523,19 +627,49 @@ def write_atomically(path, data, keep_previous, like=None):
         raise
 
 
-def default_path(start=None):
-    """.nthplusio-skills/decisions.json at the root of the Git repository that holds start (the working
-    directory when none is given). The root is the nearest directory with a .git entry, and the search stops
-    below any directory GIT_CEILING_DIRECTORIES names, as Git's does."""
+def repository(start=None):
     here = Path(start).resolve() if start else Path.cwd().resolve()
     ceilings = {Path(item).resolve() for item in os.environ.get("GIT_CEILING_DIRECTORIES", "").split(os.pathsep) if item}
     for directory in (here, *here.parents):
         if (directory / ".git").exists():
-            return directory / DEFAULT_LEDGER
+            return directory
         if directory.parent in ceilings:
             break
-    raise Refusal(f"{here} is not inside a Git repository, so there is no default ledger; pass the ledger's own "
-                  "path with --ledger")
+    return None
+
+
+@functools.lru_cache(maxsize=1)
+def resolver():
+    spec = importlib.util.spec_from_file_location("skills_config", Path(__file__).with_name("skills_config.py"))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def settings(root):
+    declaration = SCHEMA_FILE.parent.parent / "config" / "decisions.section.json"
+    try:
+        return resolver().resolve(root, "decisions", declaration)["values"]
+    except (OSError, ValueError) as err:
+        raise Refusal(f"cannot resolve decisions settings: {err}") from err
+
+
+def default_path(start=None):
+    root = repository(start)
+    if root is None:
+        raise Refusal(f"{start or Path.cwd()} is not inside a Git repository, so there is no default ledger; "
+                      "pass the ledger's own path with --ledger")
+    name = settings(root)["ledger"]
+    if not re.fullmatch(r"decisions(?:-[a-zA-Z0-9_-]+)?\.json", name):
+        raise Refusal("decisions.ledger must be decisions.json or decisions-<name>.json")
+    target = (root / DEFAULT_LEDGER).with_name(name)
+    if target.resolve() != target:
+        raise Refusal(f"the shared ledger must stay in the repository, not a symlink: {target}")
+    for existing in target.parent.glob("decisions*.json"):
+        if existing != target and (existing.name == LEDGER_NAME or existing.name.startswith("decisions-")):
+            raise Refusal(f"multiple ledger names: {existing} conflicts with {target}. Move archives outside "
+                          "the decisions-*.json pattern or migrate the ledger and its notes together")
+    return target
 
 
 # --------------------------------------------------------------------------
@@ -544,16 +678,27 @@ def default_path(start=None):
 
 def counts(ledger):
     """How many entries are in each state. `blocking` counts open asks that hold something up; `decided` counts
-    the standing choices; `unshown` counts the open asks and standing choices whose card the owner has not seen."""
+    the standing choices; `unshown` counts the open asks and standing choices whose card the owner has not seen.
+    The owner's counts (open, answered, decided, unshown) never include a follow-up: an ask the owner answered stays
+    answered while its work or referral is owed. `followUps` counts what is still owed after a ruling, split into
+    `toDo`, `awaitingProof` and `referred`, and `missingLinks` counts the rulings and follow-ups that lack an action
+    link; `superseded` counts the decisions a later ruling replaced."""
     entries = ledger["entries"]
 
     def of(status):
         return sum(1 for entry in entries if entry["status"] == status)
 
+    owed, missing = follow_ups(ledger)
+
+    def stage(name):
+        return sum(1 for item in owed if item["stage"] == name)
+
     return {"total": len(entries), "open": of("open"), "answered": of("answered"), "withdrawn": of("withdrawn"),
-            "decided": of("standing"), "vetoed": of("vetoed"),
+            "decided": of("standing"), "vetoed": of("vetoed"), "superseded": sum(1 for e in entries if e["supersededBy"]),
             "blocking": sum(1 for entry in entries if entry["status"] == "open" and entry["blocks"]),
-            "unshown": sum(1 for entry in entries if entry["status"] in ACTIVE and entry["shown"] is None)}
+            "unshown": sum(1 for entry in entries if entry["status"] in ACTIVE and entry["shown"] is None),
+            "followUps": len(owed), "toDo": stage("to-do"), "awaitingProof": stage("awaiting-proof"),
+            "referred": stage("referred"), "missingLinks": len(missing)}
 
 
 def invalidated(ledger):
@@ -574,6 +719,58 @@ def open_asks(ledger, path=None):
     where the runs' task counts are."""
     return [{"id": item["id"], "question": item["entry"]["question"], "blocks": list(item["entry"]["blocks"])}
             for item in ranked(ledger, path)]
+
+
+def ruled_at(entry):
+    """When an entry's ruling was made; a choice that still stands has none, so the moment it was added."""
+    return (entry["ruling"] or {"at": entry["added"]})["at"]
+
+
+def stage_of(item):
+    if item["kind"] == "referral":
+        return "referred"
+    return "awaiting-proof" if item["state"] == "implemented" else "to-do"
+
+
+def follow_ups(ledger):
+    """What is still owed after a ruling, and what lacks an action link, read the same way by every skill.
+
+    Returns (owed, missing). owed is each follow-up that is open or implemented but not yet verified, oldest ruling
+    first, as {"id", "decision", "question", "kind", "stage" ("to-do", "awaiting-proof" or "referred"), "state",
+    "what", "tasks", "party", "next", "ruled" (when), "where", "added", "implemented", "flags", "superseded"}.
+    missing is each answered ask that held tasks up and records no follow-up, and each owed piece of approved work
+    that names no task, ticket or pull request, as {"decision", "consequence", "question", "blocks", "reason"}.
+    A ruling recorded before follow-ups were tracked has no consequences list, so it is never missing one."""
+    owed, missing = [], []
+    for entry in ledger["entries"]:
+        for item in entry["consequences"] or []:
+            if item["state"] not in OPEN_STATES:
+                continue
+            flags = ["no task link"] if item["kind"] == "work" and not item["tasks"] else []
+            if entry["supersededBy"]:
+                flags.append("its ruling is superseded")
+            owed.append({"id": item["id"], "decision": entry["id"], "question": entry["question"], "kind": item["kind"],
+                         "stage": stage_of(item), "state": item["state"], "what": item["what"],
+                         "tasks": list(item["tasks"]), "party": item["party"], "next": item["next"],
+                         "ruled": ruled_at(entry), "where": (entry["ruling"] or {}).get("where"), "added": item["added"],
+                         "implemented": item["implemented"], "flags": flags,
+                         "superseded": bool(entry["supersededBy"])})
+            if "no task link" in flags:
+                missing.append({"decision": entry["id"], "consequence": item["id"], "question": entry["question"],
+                                "blocks": list(entry["blocks"]),
+                                "reason": "approved work names no task, ticket or pull request"})
+        if (entry["status"] == "answered" and entry["blocks"] and entry["consequences"] == []
+                and not entry["supersededBy"]):
+            missing.append({"decision": entry["id"], "consequence": None, "question": entry["question"],
+                            "blocks": list(entry["blocks"]),
+                            "reason": "answered while holding up work, and no follow-up is recorded"})
+
+    def order(item):
+        return (parse_moment(item["ruled"]), int(item["decision"][1:]), int(item["id"].partition(".")[2] or 0))
+
+    owed.sort(key=order)
+    missing.sort(key=lambda m: (int(m["decision"][1:]), m["consequence"] or ""))
+    return owed, missing
 
 
 def run_weights(path):
@@ -682,8 +879,8 @@ def summary_line(ledger, path):
     """The one line an agent gives its owner instead of repeating cards. path is the ledger's own path, named
     as the place of the details when no published URL is recorded."""
     c = counts(ledger)
-    if c["open"] == 0 and c["decided"] == 0:  # with nothing open or standing, nothing can wait to be shown
-        return "Decisions: none open."
+    if c["open"] == 0 and c["decided"] == 0 and not c["followUps"] and not c["missingLinks"]:
+        return "Decisions: none open."  # with nothing open, standing or owed, nothing can wait to be shown
     if c["open"]:
         named = [f"{ask['id']} blocks {one_line(name, NAME_WIDTH)}" for ask in open_asks(ledger, path)
                  for name in ask["blocks"]]
@@ -692,8 +889,24 @@ def summary_line(ledger, path):
         head = f"{c['open']} open, {c['blocking']} blocking{what}"
     else:
         head = "none open"
-    where = one_line(ledger["published"] or str(path))
-    return f"Decisions: {head}; {c['decided']} decided without you, {c['unshown']} not yet shown. Details: {where}"
+    publication = publication_status(ledger, path)
+    where = one_line(publication["url"] if publication["ready"] and publication["url"] else publication["path"])
+    return (f"Decisions: {head}; {c['decided']} decided without you, {c['unshown']} not yet shown{owed_phrase(c)}. "
+            f"Details: {where}")
+
+
+def owed_phrase(c):
+    """The end of the summary line when something is owed after a ruling: `; 2 follow-ups open (1 awaiting proof,
+    1 with an outside party), 1 missing an action link`. Empty when nothing is owed, so a ledger that tracks no
+    follow-ups prints the line it always did."""
+    parts = []
+    if c["followUps"]:
+        kinds = [f"{c[key]} {label}" for key, label in (("toDo", "to do"), ("awaitingProof", "awaiting proof"),
+                                                       ("referred", "with an outside party")) if c[key]]
+        parts.append(f"{several(c['followUps'], 'follow-up')} open ({', '.join(kinds)})")
+    if c["missingLinks"]:
+        parts.append(f"{c['missingLinks']} missing an action link")
+    return f"; {', '.join(parts)}" if parts else ""
 
 
 # --------------------------------------------------------------------------
@@ -789,8 +1002,11 @@ def card_lines(entry, detail=None, heading=None, place=None):
         stop = "" if question.endswith((".", "?", "!")) else "."  # so the choice and its why read as two sentences
         why = f" {one_line(entry['why'])}" if entry["why"].strip() else ""
         more = f" Detail: {detail}" if detail else ""
-        return [f"- **{ident}.** {question}{stop}{why}{more}"]
+        replaced = f" Superseded by {entry['supersededBy']['by']}." if entry["supersededBy"] else ""
+        return [f"- **{ident}.** {question}{stop}{why}{replaced}{more}"]
     out = [f"{heading} {ident}. {question}" if heading else f"**{ident}. {question}**", ""]
+    if entry.get("consultation") and entry["status"] == "open":
+        out += [f"Consulting {one_line(entry['consultation']['party'])}. The decision remains open.", ""]
     if entry["recommendation"].strip():
         out += [f"**Recommendation:** {one_line(entry['recommendation'])}", ""]
     for label, name in (("Why it's asked", "why"), ("Now", "now"), ("Example", "example")):
@@ -845,6 +1061,38 @@ def shown_from_root(target, path):
         return str(target)
 
 
+def sentence(text):
+    text = one_line(text)
+    return text if text.endswith((".", "?", "!")) else text + "."
+
+
+def owed_lines(ledger):
+    """Each follow-up still owed and each missing action link as one Markdown bullet, in the order follow_ups
+    gives; the page and `obligations` print the same lines."""
+    owed, missing = follow_ups(ledger)
+    out = []
+    for item in owed:
+        label = STAGES[item["stage"]]
+        line = f"- **{item['id']}** {label}. {sentence(item['what'])}"
+        if item["tasks"]:
+            line += " Tracked in " + ", ".join(f"`{one_line(name, NAME_WIDTH * 2)}`" for name in item["tasks"]) + "."
+        if item["kind"] == "referral":
+            line += f" Responsible: {sentence(item['party'])} Next: {sentence(item['next'])}"
+        if item["implemented"]:
+            line += f" Implemented {item['implemented']['at'][:10]}: {sentence(item['implemented']['evidence'])}"
+        line += f" From {item['decision']}, ruled {item['ruled'][:10]}."
+        out.append(line + "".join(f" {flag[0].upper()}{flag[1:]}." for flag in item["flags"]))
+    for item in missing:
+        if item["consequence"]:
+            out.append(f"- **{item['consequence']}** missing an action link: {item['reason']}; link it with "
+                       f"update {item['consequence']} --task.")
+        else:
+            held = ", ".join(f"`{one_line(name, NAME_WIDTH)}`" for name in item["blocks"])
+            out.append(f"- **{item['decision']}** missing an action link: {item['reason']} (held up {held}); record "
+                       f"one with consequence {item['decision']}.")
+    return out
+
+
 def cell(text, width):
     return one_line(text, width).replace("|", "\\|")
 
@@ -861,10 +1109,9 @@ def render(ledger, path=None):
         also = ["See also: " + ", ".join(linked(one_line(link["label"]), link["url"]) for link in ledger["links"])
                 + ".", ""] if ledger["links"] else []
         return "\n".join(out + ["No decisions recorded.", ""] + also + [PAGE_NOTE, ""])
-    out += [f"{c['open']} open ({c['blocking']} blocking), {c['decided']} decided without you, "
-            f"{c['unshown']} not yet shown.", ""]
-    if ledger["published"]:
-        out += [f"Published at {ledger['published']}.", ""]
+    owing = owed_phrase(c).lstrip("; ")
+    out += [f"{c['open']} open ({c['blocking']} blocking), {c['decided']} decided without you."
+            + (f" Still owed: {owing}." if owing else ""), ""]
     if ledger["links"]:
         out += ["See also: " + ", ".join(linked(one_line(link["label"]), link["url"]) for link in ledger["links"])
                 + ".", ""]
@@ -873,12 +1120,13 @@ def render(ledger, path=None):
         return notes_shown(ledger, path, entry)
 
     def moment(entry):
-        stamp = (entry["ruling"] or entry["withdrawn"])["at"]
+        stamp = (entry["ruling"] or entry["withdrawn"] or entry["supersededBy"])["at"]
         return (parse_moment(stamp), int(entry["id"][1:]))
 
     waiting = ranked(ledger, path)
     standing = [e for e in entries if e["status"] == "standing"]
-    closed = sorted((e for e in entries if e["status"] in ("answered", "vetoed", "withdrawn")), key=moment, reverse=True)
+    closed = sorted((e for e in entries if e["status"] in ("answered", "vetoed", "withdrawn", "superseded")),
+                    key=moment, reverse=True)
     if waiting:
         out += ["## Waiting on you", ""]
         if len(waiting) > 1:
@@ -891,19 +1139,38 @@ def render(ledger, path=None):
         for entry in standing:
             out += card_lines(entry, detail(entry))
         out.append("")
+    owed = owed_lines(ledger)
+    if owed:
+        out += ["## Still owed after a ruling", "",
+                "The owner's answer stands in each case; this is the work or referral it set in motion.", ""] + owed + [""]
     if closed:
         out += ["## Rulings", "", "| | Decision | Ruling | When |", "| --- | --- | --- | --- |"]
         for entry in closed:
             if entry["status"] == "withdrawn":
                 ruling, when = f"Withdrawn: {cell(entry['withdrawn']['reason'], 160)}", entry["withdrawn"]["at"]
+            elif entry["status"] == "superseded":
+                ruling, when = replaced(entry).strip(), entry["supersededBy"]["at"]
             else:
                 word = "Answered" if entry["status"] == "answered" else "Vetoed"
-                ruling, when = f"{word}: \u201c{cell(entry['ruling']['text'], 160)}\u201d", entry["ruling"]["at"]
+                ruling, when = (f"{word}: \u201c{cell(entry['ruling']['text'], 160)}\u201d" + replaced(entry),
+                                entry["ruling"]["at"])
+                if entry['ruling']['where']:
+                    ruling += f" Owner message: {cell(entry['ruling']['where'], None)}."
+            if advice := entry.get('consultation'):
+                ruling += f" Consulted {cell(advice['party'], None)} at {cell(advice['where'], None)}."
             link = f" ({detail(entry)})" if detail(entry) else ""
             # the decision is given whole: add and import already hold it to its word cap
             out.append(f"| {entry['id']} | {cell(entry['question'], None)}{link} | {ruling} | {when[:10]} |")
         out.append("")
     return "\n".join(out + [PAGE_NOTE, ""])
+
+
+def replaced(entry):
+    """The row's note that a later ruling replaced the decision: empty while it is in force."""
+    sup = entry["supersededBy"]
+    if not sup:
+        return ""
+    return f" Superseded by {sup['by']}" + (f": {cell(sup['reason'], 160)}" if sup["reason"].strip() else ".")
 
 
 def notes_page(ledger, path):
@@ -943,7 +1210,17 @@ def notes_page(ledger, path):
 # --------------------------------------------------------------------------
 
 def ledger_path(args):
-    return Path(args.ledger) if args.ledger else default_path()
+    if not args.ledger:
+        return default_path()
+    path = Path(args.ledger).resolve()
+    root = repository(path.parent) or repository()
+    if root:
+        expected = default_path(root)
+        if path != expected:
+            raise Refusal(f"use the shared ledger {expected}; change decisions.ledger through configuring-skills")
+    if path.name in (RENDERED_NAME, NOTES_PAGE_NAME):
+        raise Refusal("the ledger cannot be its rendered page; use decisions.json")
+    return path
 
 
 def find(ledger, ident, path):
@@ -1024,6 +1301,7 @@ def cmd_add(args):
              "example": args.example or "", "options": args.options or [], "steps": args.steps or [],
              "ifWait": args.if_wait or "", "tradeoff": args.tradeoff or "", "blocks": args.blocks or [],
              "after": list(dict.fromkeys(args.after or [])), "determination": determination_from(args),
+             "consequences": [], "supersededBy": None,
              "legacy": False, "status": "open" if args.kind == "ask" else "standing", "ruling": None,
              "withdrawn": None, "shown": None, "added": moment_from(args)}
     found = entry_problems(entry) + after_problems(ledger, entry)
@@ -1071,12 +1349,13 @@ def cmd_import(args):
     at = moment_from(args)
     entry = {"id": f"D{number}", "kind": args.kind, "question": args.question, "recommendation": "", "why": "",
              "now": "", "example": "", "options": [], "steps": [], "ifWait": "", "tradeoff": "", "blocks": [],
-             "after": [], "determination": None, "legacy": False, "status": "withdrawn", "ruling": None, "withdrawn": None, "shown": None, "added": at}
+             "after": [], "determination": None, "consequences": [], "supersededBy": None, "legacy": False,
+             "status": "withdrawn", "ruling": None, "withdrawn": None, "shown": None, "added": at}
     if ruled:
         text = text_from(args, "ruling", "ruling")
         if text is None or not text.strip():
             raise Refusal("import needs the owner's own words: pass them with --ruling TEXT or --ruling-file FILE")
-        entry.update(status="answered" if args.kind == "ask" else "vetoed",
+        entry.update(status="answered" if args.kind == "ask" else "vetoed", consequences=None,
                      ruling={"text": text, "at": at, "where": args.where})
     else:
         if not args.withdrawn.strip():
@@ -1096,6 +1375,8 @@ def cmd_card(args):
                       "choice the owner has not seen, not both and not neither")
     chosen = [e for e in ledger["entries"] if e["status"] in ACTIVE and e["shown"] is None] if args.unshown else \
         [find(ledger, ident, path) for ident in args.ids]
+    if chosen:
+        require_publication(ledger, path)
     places = {item["id"]: item for item in ranked(ledger, path)}
 
     def detail(entry):
@@ -1123,13 +1404,15 @@ def cmd_card(args):
 
 def cmd_notes(args):
     path = ledger_path(args)
-    entry = find(load(path), args.id, path)
+    ledger = load(path)
+    entry = find(ledger, args.id, path)
     target = notes_path(path, entry["id"])
     if not target.exists():
         text = (f"# {entry['id']} notes: {one_line(entry['question'])}\n\nThe owner's page does not show this file. "
                 "Keep here what the owner does not need in order to choose.\n\n## Evidence\n\n\n## Ruled out\n\n\n"
                 "## What each answer sets in motion\n\n")
         write_atomically(target, text.encode("utf-8"), keep_previous=False, like=path)
+        write_page(ledger, path)
     print(target)
 
 
@@ -1146,11 +1429,27 @@ def cmd_shown(args):
     chosen = [e for e in ledger["entries"] if e["status"] in ACTIVE and e["shown"] is None] if args.all else \
         [find(ledger, ident, path) for ident in args.ids]
     stamp = moment_from(args)
+    if chosen:
+        require_publication(ledger, path)
     for entry in chosen:
         entry["shown"] = {"at": stamp, "where": args.where}
     if chosen:
         save(path, ledger)
     print("marked shown: " + (", ".join(e["id"] for e in chosen) or "nothing was waiting"))
+
+
+def cmd_refer(args):
+    path = ledger_path(args)
+    ledger = load(path)
+    entry = find(ledger, args.id, path)
+    if entry["status"] != "open":
+        raise Refusal("only an open ask can be referred for evidence or advice")
+    advice = {"party": args.party, "where": args.where}
+    if entry.get("consultation", advice) != advice:
+        raise Refusal("keep the original consultation; record additional advice in notes")
+    entry["consultation"] = advice
+    save(path, ledger)
+    print(f"{entry['id']} remains open")
 
 
 def cmd_answer(args):
@@ -1171,9 +1470,14 @@ def cmd_answer(args):
                       f"would be answering; show them the card, record it with shown {entry['id']} --where <a link to "
                       f"your reply, or this thread's link or id>, then answer")
     entry["ruling"] = ruling_from(args, "answer", entry["id"])
+    if args.source != "owner" or not (args.where or "").strip():
+        raise Refusal("answer needs --source owner and --where naming the owner's message; use refer for advice")
     entry["status"] = "answered"
     save(path, ledger)
     print(f"{entry['id']} answered")
+    status = publication_status(ledger, path)
+    if not status["ready"]:
+        print(f"Answer saved. {status['action']}", file=sys.stderr)
 
 
 def cmd_veto(args):
@@ -1186,6 +1490,9 @@ def cmd_veto(args):
     if entry["status"] == "vetoed":
         raise Refusal(f"{entry['id']} was vetoed on {entry['ruling']['at']}; if the owner now wants the choice back, "
                       "add a new entry that says so")
+    if entry["status"] == "superseded":
+        raise Refusal(f"{entry['id']} was superseded by {entry['supersededBy']['by']} on "
+                      f"{entry['supersededBy']['at']}, so it no longer stands; there is nothing left to veto")
     entry["ruling"] = ruling_from(args, "veto", entry["id"])
     entry["status"] = "vetoed"
     save(path, ledger)
@@ -1254,12 +1561,335 @@ def cmd_edit(args):
     print(f"{entry['id']} edited" + ("; its card is not yet shown" if reshown else ""))
 
 
+# --------------------------------------------------------------------------
+# What a ruling set in motion, and what a later ruling replaces
+# --------------------------------------------------------------------------
+
+def capped(text, name, what):
+    """text without the space around it, a Refusal when it is empty or over its cap."""
+    text = (text or "").strip()
+    flag = CONSEQUENCE_FLAGS[name]
+    if not text:
+        raise Refusal(f"{what} needs {flag}")
+    if words(text) > CONSEQUENCE_CAPS[name]:
+        raise Refusal(f"{flag} is {words(text)} words and a follow-up gives it {CONSEQUENCE_CAPS[name]}; keep the "
+                      "fact and put the rest in the entry's notes file (decisions.py notes <id>)")
+    return text
+
+
+def proof_from(text, name, what):
+    """Evidence or an outcome that says what happened: at least three words that are not all claims such as
+    `done` or `tested`. The words cannot show it is true; they make a claim someone else can check."""
+    text = capped(text, name, what)
+    found = [word.strip(".,;:!") for word in text.casefold().split()]
+    if len(found) < 3 or all(word in STOCK_EVIDENCE for word in found):
+        raise Refusal(f"{CONSEQUENCE_FLAGS[name]} for {what} only claims the result ({one_line(text, 30)}); say what was "
+                      "run or seen: a commit or pull request, a command and what it printed, or a link")
+    return text
+
+
+def find_follow_up(ledger, cid, path):
+    """(entry, consequence) for an id such as D4.1."""
+    match = CONSEQUENCE_ID.match(cid.strip().upper())
+    if not match:
+        raise Refusal(f"{cid} is not a follow-up id, which is its decision's id and a number such as D4.1; run "
+                      "obligations to list what is owed")
+    entry = find(ledger, match.group(1), path)
+    for item in entry["consequences"] or []:
+        if item["id"] == f"{entry['id']}.{match.group(2)}":
+            return entry, item
+    have = ", ".join(item["id"] for item in entry["consequences"] or []) or "none yet"
+    raise Refusal(f"{entry['id']} holds no follow-up {cid.strip().upper()}; its follow-ups are {have}")
+
+
+def tasks_from(args):
+    return list(dict.fromkeys(name.strip() for name in args.tasks or [] if name.strip()))
+
+
+def cmd_consequence(args):
+    path = ledger_path(args)
+    ledger = load(path)
+    entry = find(ledger, args.id, path)
+    if entry["supersededBy"]:
+        raise Refusal(f"{entry['id']} cannot take a follow-up: {entry['supersededBy']['by']} replaced it; record the "
+                      f"follow-up on {entry['supersededBy']['by']}")
+    if entry["status"] not in ("answered", "vetoed", "standing"):
+        why = {"open": "the owner has not ruled on it yet; answer it first, since a follow-up is what a ruling sets in "
+                       "motion", "withdrawn": "it was withdrawn, so nothing follows"}[entry["status"]]
+        raise Refusal(f"{entry['id']} cannot take a follow-up: {why}")
+    what = capped(args.what, "what", "a follow-up")
+    tasks = tasks_from(args)
+    party, action = (args.party or "").strip(), (args.next_action or "").strip()
+    if args.kind == "referral":
+        party, action = capped(party, "party", "a referral"), capped(action, "next", "a referral")
+    elif party or action:
+        raise Refusal(f"--party and --next belong to a referral, the hand-off to someone outside the owner and the "
+                      f"run; a {args.kind} follow-up takes --what{' and --task' if args.kind == 'work' else ''}")
+    if args.kind == "none" and tasks:
+        raise Refusal("--task links work, and a follow-up that says nothing follows has none; record the work with "
+                      "--kind work")
+    items = entry["consequences"] or []
+    live = [item for item in items if item["state"] != "dropped"]
+    if args.kind == "none" and live:
+        raise Refusal(f"{entry['id']} already has {live[0]['id']}, so it cannot also say nothing follows; drop "
+                      f"{live[0]['id']} first, or record this as work or a referral")
+    if args.kind != "none" and any(item["kind"] == "none" for item in live):
+        raise Refusal(f"{entry['id']} says nothing follows ({next(i for i in live if i['kind'] == 'none')['id']}); drop "
+                      "that first, or the ledger would say both")
+    at = moment_from(args)
+    number = 1 + max((int(item["id"].partition(".")[2]) for item in items), default=0)
+    item = {"id": f"{entry['id']}.{number}", "kind": args.kind, "what": what, "tasks": tasks, "party": party,
+            "next": action, "state": "resolved" if args.kind == "none" else "open", "added": at, "implemented": None,
+            "verified": None, "resolved": {"at": at, "outcome": what} if args.kind == "none" else None, "dropped": None}
+    entry["consequences"] = items + [item]
+    save(path, ledger)
+    print(item["id"])
+
+
+def cmd_update(args):
+    path = ledger_path(args)
+    ledger = load(path)
+    entry, item = find_follow_up(ledger, args.id, path)
+    if item["state"] not in OPEN_STATES:
+        raise Refusal(f"{item['id']} is {item['state']}, so it is closed and update does not change it; record a new "
+                      "follow-up with consequence instead")
+    if args.tasks and args.no_tasks:
+        raise Refusal("pass --task or --no-tasks, not both")
+    if item["kind"] == "none":
+        raise Refusal(f"{item['id']} says nothing follows, so there is nothing to update; drop it and record the "
+                      "follow-up")
+    if item["kind"] == "work" and (args.party is not None or args.next_action is not None):
+        raise Refusal(f"{item['id']} is work, which has no --party or --next; those belong to a referral")
+    changes = {}
+    if args.what is not None:
+        changes["what"] = capped(args.what, "what", item["id"])
+    if args.party is not None:
+        changes["party"] = capped(args.party, "party", item["id"])
+    if args.next_action is not None:
+        changes["next"] = capped(args.next_action, "next", item["id"])
+    if args.tasks or args.no_tasks:
+        changes["tasks"] = [] if args.no_tasks else tasks_from(args)
+    if not changes:
+        raise Refusal(f"nothing to update on {item['id']}: pass one of --what, --task, --no-tasks, --party or --next")
+    item.update(changes)
+    save(path, ledger)
+    print(f"{item['id']} updated")
+
+
+def cmd_implemented(args):
+    path = ledger_path(args)
+    ledger = load(path)
+    entry, item = find_follow_up(ledger, args.id, path)
+    if item["kind"] != "work":
+        raise Refusal(f"{item['id']} is a {item['kind']} follow-up, and only approved work is implemented; a referral "
+                      f"is closed with resolve {item['id']} --outcome")
+    if item["state"] != "open":
+        raise Refusal(f"{item['id']} is {item['state']}; only work that is still open is marked implemented"
+                      + (f", and verified {item['id']} --evidence comes next" if item["state"] == "implemented" else ""))
+    evidence = proof_from(args.evidence, "evidence", f"implemented {item['id']}")
+    item.update(state="implemented", implemented={"at": moment_from(args), "evidence": evidence})
+    save(path, ledger)
+    print(f"{item['id']} implemented, awaiting proof")
+
+
+def cmd_verified(args):
+    path = ledger_path(args)
+    ledger = load(path)
+    entry, item = find_follow_up(ledger, args.id, path)
+    if item["kind"] != "work":
+        raise Refusal(f"{item['id']} is a {item['kind']} follow-up, and only approved work is verified")
+    if item["state"] != "implemented":
+        raise Refusal(f"{item['id']} is {item['state']}; work is verified only after it is implemented, with "
+                      f"implemented {item['id']} --evidence naming the change" if item["state"] == "open"
+                      else f"{item['id']} is {item['state']}; only implemented work is verified")
+    evidence = proof_from(args.evidence, "evidence", f"verified {item['id']}")
+    if one_line(evidence).casefold() == one_line(item["implemented"]["evidence"]).casefold():
+        raise Refusal(f"--evidence repeats the evidence of the change; verification is a check of it that is not the "
+                      "change itself, such as a test run, the rendered result or a reviewer's pass")
+    item.update(state="verified", verified={"at": moment_from(args), "evidence": evidence})
+    save(path, ledger)
+    print(f"{item['id']} verified")
+
+
+def cmd_resolve(args):
+    path = ledger_path(args)
+    ledger = load(path)
+    entry, item = find_follow_up(ledger, args.id, path)
+    if item["kind"] != "referral":
+        raise Refusal(f"{item['id']} is a {item['kind']} follow-up; work is closed with implemented and then "
+                      "verified, and resolve closes a referral")
+    if item["state"] != "open":
+        raise Refusal(f"{item['id']} is already {item['state']}")
+    outcome = proof_from(args.outcome, "outcome", f"resolved {item['id']}")
+    item.update(state="resolved", resolved={"at": moment_from(args), "outcome": outcome})
+    save(path, ledger)
+    print(f"{item['id']} resolved")
+
+
+def cmd_drop(args):
+    path = ledger_path(args)
+    ledger = load(path)
+    entry, item = find_follow_up(ledger, args.id, path)
+    if item["state"] not in OPEN_STATES + ("resolved",) or item["state"] == "resolved" and item["kind"] != "none":
+        raise Refusal(f"{item['id']} is already {item['state']}, so it is closed")
+    item.update(state="dropped", dropped={"at": moment_from(args), "reason": capped(args.reason, "reason", "drop")})
+    save(path, ledger)
+    print(f"{item['id']} dropped")
+
+
+def cmd_supersede(args):
+    path = ledger_path(args)
+    ledger = load(path)
+    old, new = find(ledger, args.id, path), find(ledger, args.by, path)
+    if old["id"] == new["id"]:
+        raise Refusal(f"{old['id']} cannot supersede itself; name the later ruling with --by")
+    if old["status"] not in ("answered", "standing"):
+        raise Refusal(f"{old['id']} is {old['status']}, and only a decision in force is superseded: an answered ask "
+                      "or a choice that stands")
+    if new["status"] not in ("answered", "vetoed"):
+        raise Refusal(f"{new['id']} is {new['status']}, and only a ruling the owner has made supersedes a decision; "
+                      "record the owner's words with answer or veto first")
+    if parse_moment(new["ruling"]["at"]) < parse_moment(ruled_at(old)):
+        raise Refusal(f"{new['id']} was ruled on {new['ruling']['at']}, before {old['id']} on {ruled_at(old)}, so it "
+                      "is not the later ruling; check which decision replaces which")
+    owed = [item for item in old["consequences"] or [] if item["state"] in OPEN_STATES]
+    if owed and not args.drop_open:
+        raise Refusal(f"{old['id']} still owes {', '.join(item['id'] for item in owed)}; settle each with verified, "
+                      f"resolve or drop, or pass --drop-open to drop them as replaced by {new['id']}, then record "
+                      f"what {new['id']} sets in motion with consequence")
+    at = moment_from(args)
+    for item in owed:
+        item.update(state="dropped", dropped={"at": at, "reason": f"Replaced by {new['id']}."})
+    old["supersededBy"] = {"by": new["id"], "at": at, "reason": (args.reason or "").strip()}
+    if old["status"] == "standing":
+        old["status"] = "superseded"
+    save(path, ledger)
+    print(f"{old['id']} superseded by {new['id']}" + (f"; dropped {', '.join(i['id'] for i in owed)}" if owed else ""))
+
+
+def cmd_obligations(args):
+    path = ledger_path(args)
+    ledger = load(path)
+    owed, missing = follow_ups(ledger)
+    if args.json:
+        c = counts(ledger)
+        keys = ("open", "answered", "decided", "unshown", "followUps", "toDo", "awaitingProof", "referred",
+                "missingLinks", "superseded")
+        print(json.dumps({"counts": {key: c[key] for key in keys}, "followUps": owed, "missingLinks": missing},
+                         indent=2, ensure_ascii=False))
+        return
+    print("\n".join(owed_lines(ledger)) or "Nothing is owed after a ruling.")
+
+
+def write_page(ledger, path):
+    write_atomically(path.with_name(RENDERED_NAME), render(ledger, path).encode("utf-8"), keep_previous=False,
+                     like=path)
+
+
+def file_delivery_available(root):
+    try:
+        discovery = root / ".nthplusio-skills" / "discovery.json"
+        data = json.loads(discovery.read_text(encoding="utf-8"))
+        if data["schema_version"] != 1 or not data["harnesses"]:
+            return False
+        for facts in data["harnesses"].values():
+            destinations = facts["artifacts"]
+            if not isinstance(destinations, list) or any(item["id"] not in ("local-file", "local-html-file")
+                                                        for item in destinations):
+                return False
+        return True
+    except (OSError, ValueError, TypeError, KeyError, AttributeError):
+        return False
+
+
+def require_publication(ledger, path):
+    status = publication_status(ledger, path)
+    if not status["ready"]:
+        raise Refusal(status["action"])
+
+
+def blocker_revisions(ledger, path):
+    for entry in ledger["entries"]:
+        if entry["blocks"]:
+            fields = {key: value for key, value in entry.items() if key != "shown"}
+            fields["detail"] = notes_shown(ledger, path, entry)
+            yield entry, hashlib.sha256(json.dumps(fields, sort_keys=True).encode()).hexdigest()
+
+
+def publication_status(ledger, path):
+    """Compare the document an owner should see with the file and last confirmed upload."""
+    path = Path(path)
+    page = path.with_name(RENDERED_NAME)
+    root = repository(path.parent)
+    mode = settings(root)["publication"] if root else "file"
+    document = mode == "document" or bool(ledger.get("documentRequired") or ledger["published"])
+    needs_destination = mode == "auto" and not document and (
+        "documentRequired" not in ledger or not file_delivery_available(root))
+    content = render(ledger, path).encode("utf-8")
+    revision = hashlib.sha256(content).hexdigest()
+    action = ""
+    if ledger["entries"]:
+        try:
+            current = page.is_file() and page.read_bytes() == content
+        except OSError:
+            current = False
+        if not current:
+            action = f"Run decisions.py render to refresh {page}, then check publication again."
+        elif needs_destination:
+            action = "Resolve artifacts with harness-discovery; run decisions.py publication --document or --file."
+        elif document and (not ledger["published"] or ledger.get("publishedRevision") != revision):
+            target = ledger["published"] or "a new decisions document"
+            action = (f"Publish {page} to {target}, then record success with decisions.py publish URL "
+                      f"--revision {revision}.")
+    pending = set()
+    if action and document and ledger.get("publishedRevision") != revision:
+        published = set(ledger.get("publishedBlockers", []))
+        for entry, digest in blocker_revisions(ledger, path):
+            if digest not in published:
+                pending.update(entry["blocks"])
+    return {"ready": not action, "action": action, "path": str(page), "revision": revision,
+            "pendingBlocks": sorted(pending),
+            "publishedRevision": ledger.get("publishedRevision"), "url": ledger["published"] if document else None,
+            "document": document, "needsDestination": needs_destination}
+
+
+def cmd_publication(args):
+    path = ledger_path(args)
+    ledger = load(path)
+    if args.file:
+        root = repository(path.parent)
+        mode = settings(root)["publication"] if root else "file"
+        if mode == "document" or ledger.get("documentRequired") or ledger["published"]:
+            raise Refusal("a document is already required; update the same document")
+        if mode == "auto" and not file_delivery_available(root):
+            raise Refusal("resolve artifacts with harness-discovery before local delivery; use --document when available")
+    if (args.document or args.file) and ledger.get("documentRequired") != args.document:
+        ledger["documentRequired"] = args.document
+        save(path, ledger)
+    status = publication_status(ledger, path)
+    if args.check and not status["ready"]:
+        raise Refusal(status["action"])
+    print(json.dumps(status))
+
+
 def cmd_publish(args):
     path = ledger_path(args)
     ledger = load(path)
     if args.clear == (args.url is not None):
         raise Refusal("publish needs the URL or path of the page that holds the rendered ledger, or --clear to "
                       "forget it, not both and not neither")
+    if args.revision is not None:
+        if args.url and not re.fullmatch(r"https?://[^/\s]+(?:/\S*)?", args.url):
+            raise Refusal("a document receipt needs its published URL, not a local file path")
+        status = publication_status(ledger, path)
+        if args.clear or args.revision != status["revision"] or not Path(status["path"]).is_file() or \
+                hashlib.sha256(Path(status["path"]).read_bytes()).hexdigest() != args.revision:
+            raise Refusal("publish needs the current rendered revision; run render and publication, then publish that file")
+        ledger["publishedRevision"] = args.revision
+        ledger["publishedBlockers"] = [digest for _, digest in blocker_revisions(ledger, path)]
+    else:
+        ledger.pop("publishedRevision", None)
+        ledger.pop("publishedBlockers", None)
     ledger["published"] = None if args.clear else args.url
     save(path, ledger)
     print("published: " + (ledger["published"] or "none"))
@@ -1338,9 +1968,8 @@ def cmd_render(args):
         unlinked = (f"; {noted} decision(s) have notes the page names by path only, which the owner cannot open: "
                     "publish them (render --notes writes them as one page) and record the address with "
                     "publish-notes" if noted and not address else "")
-        print(f"note: replace the whole content of {one_line(ledger['published'])} with this file, or with "
-              "tracking-projects' overview when that is the page published there; that page is never edited by "
-              f"hand{unlinked}", file=sys.stderr)
+        print(f"note: replace the whole content of {one_line(ledger['published'])} with this file; "
+              f"that page is never edited by hand{unlinked}", file=sys.stderr)
 
 
 def cmd_list(args):
@@ -1368,7 +1997,10 @@ def cmd_list(args):
         priority = f" priority {place['rank']} of {place['of']};" if place and place["of"] > 1 else ""
         blocks = f" blocks {', '.join(one_line(b, NAME_WIDTH) for b in e['blocks'])};" if e["blocks"] else ""
         shown = "" if e["shown"] or e["status"] not in ACTIVE else " not yet shown;"
-        print(f"{e['id']} {e['kind']} {e['status']};{priority}{blocks}{shown} {one_line(e['question'], 100)}")
+        owing = sum(1 for item in e["consequences"] or [] if item["state"] in OPEN_STATES)
+        owed = f" {several(owing, 'follow-up')} owed;" if owing else ""
+        replaced_by = f" superseded by {e['supersededBy']['by']};" if e["supersededBy"] else ""
+        print(f"{e['id']} {e['kind']} {e['status']};{replaced_by}{priority}{blocks}{owed}{shown} {one_line(e['question'], 100)}")
 
 
 def cmd_check(args):
@@ -1390,11 +2022,19 @@ def cmd_check(args):
         found = after_problems(ledger, entry) if entry["status"] == "open" else []
         if found:  # as after an id was renumbered to repair a merge
             print(f"note: {entry['id']}: {found[0]}; correct it with edit --after or --no-after")
+    for item in follow_ups(ledger)[1]:
+        print(f"note: {item['consequence'] or item['decision']} is missing an action link: {item['reason']}; "
+              + (f"link it with update {item['consequence']} --task" if item["consequence"]
+                 else f"record one with consequence {item['decision']} --kind work, referral or none"))
 
 
 def cmd_summary(args):
     path = ledger_path(args)
-    print(summary_line(load(path), path))
+    ledger = load(path)
+    status = publication_status(ledger, path)
+    if not status["ready"] and (status["document"] or status["needsDestination"]):
+        raise Refusal(status["action"])
+    print(summary_line(ledger, path))
 
 
 class Parser(argparse.ArgumentParser):
@@ -1487,7 +2127,13 @@ def build_parser():
     p.add_argument("--where", help="required: where the owner saw the cards, such as a link to the reply, the "
                    "thread's link or id, or the published page's address")
     p.add_argument("--at", help=at_help)
-    ruling_flags(command("answer", cmd_answer))
+    p = command("refer", cmd_refer)
+    p.add_argument("id")
+    p.add_argument("--party", required=True)
+    p.add_argument("--where", required=True)
+    p = command("answer", cmd_answer)
+    ruling_flags(p)
+    p.add_argument("--source", help="owner for a direct ruling; use refer for advice or evidence")
     ruling_flags(command("veto", cmd_veto))
     p = command("withdraw", cmd_withdraw)
     p.add_argument("id")
@@ -1505,8 +2151,51 @@ def build_parser():
                    help="an open ask the owner should answer before this one; replaces the whole list")
     p.add_argument("--no-after", action="store_true")
     card_flags(p)
+    def follow_flags(p, kind_required=False):
+        p.add_argument("--what", help=f"work: what was approved. referral: what is asked of the outside party. none: "
+                       f"why nothing follows; at most {CONSEQUENCE_CAPS['what']} words")
+        p.add_argument("--task", "--tasks", dest="tasks", action="append", metavar="NAME",
+                       help="where the work is tracked, stored as given: <rootSlug>/<task>, a ticket or a pull request; "
+                            "repeat for each")
+        p.add_argument("--party", help=f"a referral: who outside the owner and the run is responsible; at most "
+                       f"{CONSEQUENCE_CAPS['party']} words")
+        p.add_argument("--next", dest="next_action", metavar="ACTION", help=f"a referral: the next action and who "
+                       f"takes it; at most {CONSEQUENCE_CAPS['next']} words")
+
+    p = command("consequence", cmd_consequence, help="record what a ruling set in motion")
+    p.add_argument("id")
+    p.add_argument("--kind", required=True, choices=CONSEQUENCE_KINDS, help="work: approved work; referral: a "
+                   "hand-off to someone outside the owner and the run; none: nothing follows, and why")
+    follow_flags(p)
+    p.add_argument("--at", help=at_help)
+    p = command("update", cmd_update, help="change an open or implemented follow-up")
+    p.add_argument("id", metavar="CID")
+    follow_flags(p)
+    p.add_argument("--no-tasks", action="store_true")
+    for name, func, flag, what in (("implemented", cmd_implemented, "evidence", "what changed: a commit, a pull request"),
+                                   ("verified", cmd_verified, "evidence", "a check that is not the change itself"),
+                                   ("resolve", cmd_resolve, "outcome", "what the outside party answered"),
+                                   ("drop", cmd_drop, "reason", "why it no longer matters")):
+        p = command(name, func)
+        p.add_argument("id", metavar="CID")
+        p.add_argument("--" + flag, help=f"{what}; at most {CONSEQUENCE_CAPS[flag]} words")
+        p.add_argument("--at", help=at_help)
+    p = command("supersede", cmd_supersede, help="record that a later ruling replaced a decision in force")
+    p.add_argument("id")
+    p.add_argument("--by", required=True, metavar="ID", help="the later ruling: an answered ask or a vetoed choice")
+    p.add_argument("--reason", help="what changed, in a sentence")
+    p.add_argument("--drop-open", action="store_true", help="drop the follow-ups the replaced decision still owes")
+    p.add_argument("--at", help=at_help)
+    p = command("obligations", cmd_obligations, help="list what is still owed after a ruling")
+    p.add_argument("--json", action="store_true", help="print the data a project report reads")
+    p = command("publication", cmd_publication)
+    destination = p.add_mutually_exclusive_group()
+    destination.add_argument("--document", action="store_true", help="discovery found an owner-facing document adapter")
+    destination.add_argument("--file", action="store_true", help="only the Markdown file is available")
+    p.add_argument("--check", action="store_true", help="refuse when the file or required publication is stale")
     p = command("publish", cmd_publish)
     p.add_argument("url", nargs="?")
+    p.add_argument("--revision", help="revision from publication, after the adapter successfully published that file")
     p.add_argument("--clear", action="store_true")
     p = command("publish-notes", cmd_publish_notes)
     p.add_argument("url", nargs="?", help=f"where the owner can open the notes: with {EACH} in it, one file per "

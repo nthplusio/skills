@@ -10,6 +10,8 @@ description: >-
   asked for a review round, queue triage, or to clear the review queue. Not for
   a single-PR review, a merged-work recap, or explaining a change.
 disable-model-invocation: true
+metadata:
+  needs: artifacts, helpers.invoke, monitoring.wait, monitoring.wake
 ---
 
 # PR review round
@@ -48,7 +50,7 @@ first message:
    `authority.py questions --root <repository> --answers answers.json`. It prints
    only what the request and the profile's `round` block leave open, each with its
    recommended answer, and which settings the profile set.
-2. Ask those questions in one batch with the base branch and destination below,
+2. Use `decision-needed` to ask those questions in one batch with the base branch and destination below,
    each with every allowed answer and its meaning, as `questions` prints them,
    and the recommended answer. Name the profile's settings so the user can
    change one in a word. When `review_config.py` lists `uncommitted` files, say
@@ -336,7 +338,15 @@ absence of a posted review is expected, not a reason to post one.
 
 ### 5. Land what is ready
 
-**Ask owner decisions once, then unblock.** Before landing, ask every decision `round_report.py` prints under WAITING ON YOU (also `ledger.py waiting`) in one message, with its recommendation. Do not ask the user a decision listed as waiting on someone else; name who owes it. Record each answer with `ledger.py decide <key> --answer <accept|waive|rescope|reject> --instruction "<their exact words>" [--scope "..."] --assessments $RUN/assessments.json`; one answer covers every PR the key gates. For each PR it prints as clear at its saved head, with approvals on, approve it with `review_write.py approve` and continue as below; when the live head has moved past that head, review or carry it first; the owner does not need to say "approve what that unblocks". Every guard of an ordinary approval still applies: authority, head, freshness, own-PR and last-push holds. A PR still blocked names its remaining gates. `reject` records the answer and keeps the PR blocked. An answer cannot settle a `code` or `reviewer-incomplete` decision.
+**Ask owner decisions once, then unblock.** Run the bundled `decisions.py` from the target checkout. For each WAITING ON YOU key from `ledger.py waiting`, reuse or add one `decision-needed` ask with `--block review:<key>`. Name the PRs, criterion and evidence. Prefix each `--option` with its action and a colon followed by a space, e.g. `accept: unblock both PRs`, `reject: keep both blocked`, `waive: allow this evidence gap` or `rescope to #90: move verification to the follow-up`. Check publication before showing the cards together and recording `shown`. Name who owes other decisions instead of asking the user. Record outside advice with `refer <ID> --party <who> --where <message>`; the ask stays open.
+
+Verify the author in the conversation. The CLI cannot prove who wrote the words. After consultation, cite the owner's separate reply by permalink, message number or `message-id:<id>`. Record the owner's exact per-ID excerpt with `decisions.py answer <ID> --source owner --where <message> --ruling "<excerpt>"`. For a batch like `D1a, D2 b`, record `D1a` for D1 and `D2 b` for D2, citing the same message. `D1a` and `D1 a` both select the first option on D1. A direct reply like `accept adr:183` also works. Never substitute a recommendation or infer an ambiguous choice.
+
+Apply the selected action with `ledger.py decide <key> --decision-id <ID> --answer <accept|waive|rescope|reject> [--scope "<follow-up>"] --assessments $RUN/assessments.json`. For `rescope to #90` pass `--scope "#90"`. One answer covers every PR the key gates. `reject` keeps them blocked. No answer settles `code` or `reviewer-incomplete`.
+
+After changes, check `decisions.py publication`. Follow its action. When publication is required, publish the current page through the artifact capability from `harness-discovery` and record the receipt with `decisions.py publish <URL> --revision <HASH>` for the revision actually published. A URL alone is not a receipt. Before waiting or reporting completion, require `decisions.py publication --check` when decisions exist. If stale, follow the action and retry `ledger.py waiting` or `ledger.py end`; do not claim closure.
+
+For each PR clear at its saved head, with approvals on, approve it with `review_write.py approve` and continue as below. If the live head moved, review or carry it first. Every ordinary guard still applies: authority, head, freshness, own-PR and last-push holds. Name remaining gates for blocked PRs.
 
 Land related PRs in the order their relations give: a `depends-on` PR after the one it needs, and one side of a `conflicts` pair, then a fresh check of the other at its rebased head. Never land both sides of a duplicate pair.
 

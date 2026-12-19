@@ -86,7 +86,7 @@ class Scratch(unittest.TestCase):
                             "--tradeoff", "Existing saved collections need a one-time export first.",
                             "--block", "lane 1 reset script")
         self.decide("shown", reset, "--where", "https://example.org/threads/T-orchestrator/3")
-        self.decide("answer", reset, "--ruling", "Approved as recommended. Layouts that matter go into the baseline.",
+        self.decide("answer", reset, "--source", "owner", "--ruling", "Approved as recommended. Layouts that matter go into the baseline.",
                     "--at", "2026-11-05T10:00:00-06:00", "--where", "https://example.org/threads/T-orchestrator")
         row = self.decide("add", "--kind", "decided", "--question", "One source row to many entries",
                           "--why", "Research: yes, a source row may map to several entries (meeting 10-30, 06:34).")
@@ -328,6 +328,45 @@ class OneHome(Scratch):
         self.assertIn("2 of 32 documents are linked", panel(page, "needs"))
         self.assertEqual(self.check().returncode, 0, self.check().stdout)
 
+    def test_status_and_overview_report_publication_until_receipted(self):
+        self.decide("add", *ID_LINK)
+        url = "https://example.org/decisions"
+        self.decide("publish", url)
+        stale = json.loads(self.decide("publication"))
+        self.assertFalse(stale["ready"])
+        status = self.tmp / "status.json"
+        status.write_text(json.dumps({"schema_version": 2, "tasks": []}))
+        view = json.loads(run(SCRIPT, "run", status, "--ledger", self.ledger, cwd=self.tmp).stdout)
+        self.assertEqual(view["publication"], stale)
+        page = self.page()
+        self.assertIn("decisions page is out of date", page)
+        for private in ("decisions.py", stale["revision"], str(self.tmp), url):
+            self.assertNotIn(private, page)
+        checked = self.check()
+        self.assertEqual(checked.returncode, 1)
+        self.assertNotIn("PASS", checked.stdout)
+        self.assertIn(stale["action"], checked.stderr)
+        self.decide("publish", url, "--revision", stale["revision"])
+        record = json.loads(run(SCRIPT, "parse", EXAMPLE_PATH, "--ledger", self.ledger, cwd=self.tmp).stdout)
+        self.assertTrue(record["decisions"]["publication"]["ready"])
+        self.assertEqual(self.check().returncode, 0)
+        self.assertNotIn("decisions page is out of date", self.page())
+        self.assertIn(url, self.page())
+
+    def test_run_uses_the_status_repositorys_configured_document_policy(self):
+        repo = self.tmp / "repo"
+        (repo / ".git").mkdir(parents=True)
+        folder = repo / ".nthplusio-skills"
+        folder.mkdir()
+        settings = {"ledger": "decisions-team.json", "publication": "document"}
+        (folder / "config.json").write_text(json.dumps({"schema_version": 1, "sections": {"decisions": settings}}))
+        run(DECISIONS, "add", *ID_LINK, cwd=repo)
+        status = repo / "status.json"
+        status.write_text(json.dumps({"schema_version": 2, "tasks": []}))
+        view = json.loads(run(SCRIPT, "run", status, cwd=self.tmp).stdout)
+        self.assertFalse(view["publication"]["ready"])
+        self.assertEqual(view["publication"], json.loads(run(DECISIONS, "publication", cwd=repo).stdout))
+
     def test_default_ledger_is_the_repositorys_from_any_directory(self):
         repo = self.tmp / "repo"
         (repo / ".git").mkdir(parents=True)
@@ -373,6 +412,9 @@ class OneHome(Scratch):
                 self.assertIn(str(own.resolve()), done.stdout + done.stderr)
         self.assertFalse((self.tmp / "o.html").exists())
         self.decide("add", "--question", "Bars?", *ASK, ledger=own)
+        self.assertEqual(run(SCRIPT, "check", EXAMPLE_PATH, "--ledger", own, cwd=self.tmp, check=False).returncode, 1)
+        (own.parent / "config.json").write_text(json.dumps(
+            {"schema_version": 1, "sections": {"decisions": {"publication": "file"}}}))
         self.assertEqual(run(SCRIPT, "check", EXAMPLE_PATH, "--ledger", own, cwd=self.tmp).returncode, 0)
         self.decide("add", "--question", "Bars?", *ASK)
         self.assertEqual(self.check().returncode, 0)  # a project in no repository keeps its ledger anywhere
@@ -564,6 +606,9 @@ class OpenAskFields(Scratch):
         repo = self.tmp / "repo"
         (repo / ".git").mkdir(parents=True)
         self.ledger = repo / ".nthplusio-skills" / "decisions.json"
+        self.ledger.parent.mkdir()
+        (self.ledger.parent / "config.json").write_text(json.dumps(
+            {"schema_version": 1, "sections": {"decisions": {"publication": "file"}}}))
 
     def labels(self, ident):
         """The labels of an ask's card, in order, as the page draws them and as decisions.py card prints them."""
@@ -615,7 +660,8 @@ class OpenAskFields(Scratch):
         notes.write_text(notes.read_text(encoding="utf-8") + "\nThe schema is at baseline/schema.sql:5010.\n",
                          encoding="utf-8")
         page = self.page()
-        self.assertIn("Detail .nthplusio-skills/decisions/D1.md", seen(card_on_page(page, "D1")))
+        self.assertIn("Detail D1.md", seen(card_on_page(page, "D1")))
+        self.assertNotIn(".nthplusio-skills/", page)
         self.assertIn("`.nthplusio-skills/decisions/D1.md`", self.decide("card", "D1"))
         for text in ("baseline/schema.sql:5010", "Ruled out", "What each answer sets in motion"):
             with self.subTest(text=text):
@@ -629,7 +675,7 @@ class OpenAskFields(Scratch):
             self.decide("notes", ident)
         self.decide("publish-notes", "docs/notes.md")  # a path opens nothing from a page hosted elsewhere
         page = self.page()
-        self.assertIn("Detail .nthplusio-skills/decisions/D1.md", seen(card_on_page(page, "D1")))
+        self.assertIn("Detail D1.md", seen(card_on_page(page, "D1")))
         self.assertNotIn("docs/notes.md", page)
         self.decide("publish-notes", "https://example.test/notes?a=1&b=2")
         page = self.page()
@@ -656,7 +702,7 @@ class OpenAskFields(Scratch):
         self.assertGreater(len(long), 140)
         self.decide("add", *ID_LINK[2:], "--question", long)
         self.decide("shown", "D1", "--where", "reply 1")
-        self.decide("answer", "D1", "--ruling", "Yes.")
+        self.decide("answer", "D1", "--source", "owner", "--where", "owner message", "--ruling", "Yes.")
         row, = re.findall(r"<tr id=.*?</tr>", panel(self.page(), "ruled"), re.S)
         self.assertIn(f"D1 {long} Answered", seen(row))
 
@@ -677,7 +723,8 @@ class OpenAskFields(Scratch):
         self.decide("add", *ID_LINK)
         self.decide("shown", "D1", "--where", "thread 3")
         words = "Keep the Object link.\n\nAlso:\n- " + "\n- ".join(f"reader {n} moves to the new column" for n in range(1, 12))
-        self.decide("answer", "D1", "--ruling", words, "--at", "2026-11-05T10:00:00-06:00")
+        self.decide("answer", "D1", "--source", "owner", "--where", "owner message",
+                    "--ruling", words, "--at", "2026-11-05T10:00:00-06:00")
         ruled = panel(self.page(), "ruled")
         rows = re.findall(r"<tr id=.*?</tr>", ruled, re.S)
         self.assertEqual(len(rows), 1, rows)
@@ -723,7 +770,8 @@ class OpenAskFields(Scratch):
         self.assertEqual(self.check().returncode, 0, self.check().stdout)
         page = self.page()
         self.assertNotIn("recorded before cards had fields", page)
-        self.assertIn(f"Detail {self.tmp / 'decisions' / 'D1.md'}", seen(card_on_page(page, "D1")))
+        self.assertIn("Detail D1.md", seen(card_on_page(page, "D1")))
+        self.assertNotIn(str(self.tmp), page)
         self.assertNotIn("dry run", page)  # the earlier card is in the notes file, which the page only names
 
 
@@ -785,9 +833,10 @@ class OwnerLosesNothing(Scratch):
         self.assertEqual(rows, ["2026-11-02 D6 Should the editor post a follow-up to the architect? Withdrawn: "
                                 "Already answered by the owner's drum ruling. No further posts."])
 
-    def test_page_shows_the_summary_line_as_decisions_py_prints_it(self):
+    def test_page_shows_the_summary_without_the_local_path(self):
         line = self.decide("summary")
-        self.assertIn(html.escape(line), panel(self.html, "overview"))
+        self.assertIn(html.escape(line.split(" Details: ")[0]), panel(self.html, "overview"))
+        self.assertNotIn(str(self.tmp), self.html)
 
     def test_bare_option_letter_is_spelled_out(self):
         self.decide("edit", "D2", "--recommendation", "(a)")
