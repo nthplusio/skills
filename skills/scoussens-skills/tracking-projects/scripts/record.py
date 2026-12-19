@@ -615,7 +615,8 @@ def ledger_history(ledger: dict) -> list[dict]:
     rows = []
     for e in ledger["entries"]:
         if e["ruling"]:
-            word = "answered" if e["status"] == "answered" else "vetoed"
+            label = decisions_module().ruling_label(e)
+            word = label[0].lower() + label[1:]
             rows.append({"date": e["ruling"]["at"][:10], "kind": "Ruling",
                          "what": f"{e['id']} {word}: {sentence(e['question'])} The owner: \u201c{one_line(e['ruling']['text'], RULING_WIDTH)}\u201d",
                          "where": e["ruling"]["where"] or e["id"]})
@@ -760,7 +761,7 @@ def overview(record: dict, ledger: dict | None = None) -> str:
         rows = []
         for e in sorted(selected, key=lambda e: (e["ruling"] or e["withdrawn"])["at"][:10], reverse=True):
             if e["ruling"]:
-                said = (f'{"Answered" if e["status"] == "answered" else "Vetoed"}: '
+                said = (f'{decisions_module().ruling_label(e)}: '
                         f'\u201c{inline(one_line(e["ruling"]["text"], RULING_WIDTH))}\u201d')
             else:
                 said = f'Withdrawn: {inline(one_line(e["withdrawn"]["reason"], RULING_WIDTH))}'

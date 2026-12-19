@@ -1169,6 +1169,12 @@ def render(ledger, path=None):
     return "\n".join(out + [PAGE_NOTE, ""])
 
 
+def ruling_label(entry):
+    if entry["supersededBy"]:
+        return f"Superseded by {entry['supersededBy']['by']}"
+    return "Answered" if entry["status"] == "answered" else "Vetoed"
+
+
 def replaced(entry):
     """The row's note that a later ruling replaced the decision: empty while it is in force."""
     sup = entry["supersededBy"]
@@ -1217,9 +1223,12 @@ def ledger_path(args):
     if not args.ledger:
         return default_path()
     path = Path(args.ledger).resolve()
-    root = repository(path.parent) or repository()
+    root = repository(path.parent)
+    if root is None and path.parent.name == DEFAULT_LEDGER.parent.name:
+        root = path.parent.parent
+    root = root or repository()
     if root:
-        expected = default_path(root)
+        expected = workspace_path(root)
         if path != expected:
             raise Refusal(f"use the shared ledger {expected}; change decisions.ledger through configuring-skills")
     if path.name in (RENDERED_NAME, NOTES_PAGE_NAME):

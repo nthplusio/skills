@@ -3722,7 +3722,7 @@ def decisions_section(run, out):
     if ruled:
         lines += ["", "Rulings, each cut to one line (the ledger holds the owner's full words):", ""]
         for e in sorted(ruled, key=lambda e: datetime.fromisoformat(e["ruling"]["at"].replace("Z", "+00:00"))):
-            verb = "Answered" if e["status"] == "answered" else "Vetoed"
+            verb = sibling("decisions").ruling_label(e)
             lines.append(f"- {e['id']}: {question(e)} {verb} {e['ruling']['at'][:10]}: \"{one_line(e['ruling']['text'], RULING_WIDTH)}\"")
     return lines
 

@@ -814,6 +814,12 @@ class OwnerLosesNothing(Scratch):
                       "Reversible: the definition format allows more later.", seen(veto))
         self.assertNotIn("One source row", veto)
 
+    def test_replaced_ruling_names_its_successor_in_both_views(self):
+        self.decide("supersede", "D4", "--by", "D5")
+        page = self.page()
+        self.assertIn("Superseded by D5", panel(page, "ruled"))
+        self.assertIn("D4 superseded by D5", panel(page, "history"))
+
     def test_rulings_keep_the_owners_words_and_their_history(self):
         ruled = panel(self.html, "ruled")
         rows = [seen(row) for row in re.findall(r"<tr id=.*?</tr>", ruled, re.S)]

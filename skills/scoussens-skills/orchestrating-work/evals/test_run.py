@@ -2837,6 +2837,8 @@ class Decisions(Workspace):
         self.assertNotIn("still standing", text)  # D2 was vetoed
         # The ledger still holds every word the owner said.
         self.assertEqual(json.loads(self.decide("list", "--json"))[2]["ruling"]["text"], long)
+        self.decide("supersede", "D1", "--by", "D3")
+        self.assertIn("D1: Keep the old names? Superseded by D3", self.report())
 
     def test_the_report_ends_an_open_ask_with_its_notes_file(self):
         self.start(task("a"), task("b"))
