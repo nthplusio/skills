@@ -6,7 +6,7 @@ import json
 import subprocess
 import sys
 
-from test_run import PASS, Workspace, task
+from test_run import PASS, SCRIPT, Workspace, task
 
 QUALITY = Path(__file__).resolve().parent.parent / "scripts" / "quality.py"
 DECISIONS = Path(__file__).resolve().parent.parent / "scripts" / "decisions.py"
@@ -243,6 +243,27 @@ class Evidence(Quality):
         self.verdict = f"## Verification\nunit-test-verified\n\n## Target\nmain at {self.candidate}\n"
         self.launch("final")
         return path
+
+    def test_imported_run_needs_independent_evidence_and_observed_closure(self):
+        self.launch_final("result.txt")
+        self.finish("final", self.verdict)
+        self.assertEqual(self.check("R1").returncode, 0, self.last.stderr)
+        (self.workspace / "parent.json").unlink()
+        subprocess.run([sys.executable, "-B", SCRIPT, "import", "--root", self.root],
+                       env=self.env, check=True, capture_output=True)
+        self.ok("reconcile", "--entry", "--writer", "lead")
+        self.assertEqual(self.coverage()["R1"]["state"], "stale")
+        self.assertFalse(self.next()["goalAccepted"])
+        self.assertIn("current final verifier", self.check("R1").stderr)
+        self.assertEqual(self.check("R1", reviewer="T-final").returncode, 0, self.last.stderr)
+        self.assertFalse(self.next()["goalAccepted"])
+        listing = self.workspace / "listing.json"
+        listing.write_text(json.dumps({"workers": [{"handle": h, "state": "idle", "archived": False}
+                                                   for h in ("T-a", "T-final")]}))
+        self.ok("observe", "--writer", "lead", "--seen", self.next()["token"], "--source", "host", "--file", listing)
+        out = self.next()
+        self.assertTrue(out["goalAccepted"], out["lifecycle"])
+        self.assertFalse(out["closeout"])
 
     def test_default_checks_only_the_file_given_to_the_final_verifier(self):
         path = self.launch_final("result.txt")

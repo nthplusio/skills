@@ -968,12 +968,14 @@ class Run:
             self.ledger_fault = f"expected decision ledger missing at {self.ledger_file}"
         self.quality, self.quality_fault = sibling("quality").load(self.workspace)
         sibling("quality").apply_vetoes(self.quality, self.ledger)
-        if self.settings.get("seatPlan"):
-            if not self.quality or not (self.workspace / "lifecycle.json").is_file():
-                raise Refusal("recovery fault: restore quality.json and lifecycle.json before continuing")
+        self.tracks_closeout = bool(self.settings.get("seatPlan"))
+        if self.quality and (self.workspace / "lifecycle.json").is_file():
             self.goal, self.lead = sibling("persistence").lineage(self.workspace)
-            if self.lead["handle"] != self.meta["writer"]:
+            self.tracks_closeout = self.tracks_closeout or self.goal["imported"]
+            if self.tracks_closeout and self.lead["handle"] != self.meta["writer"]:
                 raise Refusal("recovery fault: writer and lead disagree; resume to finish any transfer")
+        elif self.tracks_closeout:
+            raise Refusal("recovery fault: restore quality.json and lifecycle.json before continuing")
         # In the ledger's priority order, which every list of asks below keeps.
         self.asks = sibling("decisions").open_asks(self.ledger, self.ledger_file) if self.ledger else []
         slug = self.plan.get("rootSlug")
@@ -1570,7 +1572,7 @@ class Run:
         queue = self.decision_queue()
         queue.pop("snapshot", None)
         free = max(0, limits["concurrent"] - len(running) - len(reserved) - len(holding))
-        if self.settings.get("seatPlan"):
+        if self.tracks_closeout:
             pool = shared_capacity(self, limits["concurrent"])
             free = 0 if pool["unreadable"] else min(free, pool["free"])
         if self.hours_left() == 0:
@@ -1747,7 +1749,7 @@ class Run:
         if quality is not None:
             out["quality"] = quality
         out["decisionQueue"] = queue
-        if self.settings.get("seatPlan"):
+        if self.tracks_closeout:
             data = lifecycle_data(self)
             out["storage"] = sibling("persistence").run_health(self.workspace)
             host = reconcile_host(self, data, out["storage"])
@@ -1784,7 +1786,7 @@ class Run:
                            f"{'; '.join(item['event'] for item in since)}. Whether the owner hears about it now is "
                            "your judgment; report writes the report.")
         out["doNow"] = self.do_now(out)
-        if self.settings.get("seatPlan") and host["observationGap"]:
+        if self.tracks_closeout and host["observationGap"]:
             out["doNow"] = ["Observe all worker pages for this entry, then reconcile and run next again."]
         return out
 
@@ -3035,7 +3037,7 @@ def launch_gate(run, row, task, name, launched, reuse=None):
     """Refuse a launch the run cannot take now. launched says the agent already exists; reuse names
     the open agent the task goes to, whose slot it takes."""
     stop = "stop the agent you launched and " if launched else ""
-    if run.settings.get("seatPlan") and (run.goal["status"] != "open" or run.lead["status"] != "active"):
+    if run.tracks_closeout and (run.goal["status"] != "open" or run.lead["status"] != "active"):
         raise Refusal("this goal or leadership has ended; no new launch belongs here")
     limits = run.settings["limits"]
     if task is None:

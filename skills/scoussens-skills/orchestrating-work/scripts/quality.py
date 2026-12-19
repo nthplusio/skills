@@ -524,6 +524,9 @@ def coverage(record, observed, scopes=None):
             out[item["id"]] = {"state": "missing", "check": None, "why": "no check covers it"}
             continue
         ok, why = assess(record, latest, frozenset(), by_id, observed)
+        if (ok and latest["outcome"] == "pass" and "reviewers" in observed
+                and latest["reviewer"] not in observed["reviewers"]):
+            ok, why = False, "no current final verifier for this check"
         out[item["id"]] = {"state": latest["outcome"] if ok else "stale", "check": latest["id"], "why": why}
     return out
 
@@ -562,9 +565,13 @@ def observe(run):
     head = top and recorder().commit_of(top, "HEAD")
     if head:
         revisions["run"] = head
-    return {"ledger": run.ledger, "attempts": {n: r["attempts"] for n, r in run.rows.items()},
-            "vetoes": recorder().sibling("decisions").invalidated(run.ledger) if run.ledger else {},
-            "revisions": revisions, "at": datetime.now(timezone.utc)}
+    observed = {"ledger": run.ledger, "attempts": {n: r["attempts"] for n, r in run.rows.items()},
+                "vetoes": recorder().sibling("decisions").invalidated(run.ledger) if run.ledger else {},
+                "revisions": revisions, "at": datetime.now(timezone.utc)}
+    if run.tracks_closeout and run.goal["imported"]:
+        observed["reviewers"] = [r["agentId"] for r in run.rows.values() if run.final(r) and run.passed(r)
+                                 and not run.stale(r) and not run.moved(r)]
+    return observed
 
 
 def live_scopes(run):
@@ -800,7 +807,7 @@ def cmd_check(args):
         if args.outcome == "pass" and args.reviewer in made:
             raise Refusal(f"{args.reviewer} produced what these criteria judge, and no producer approves its own "
                           "output; have an independent verifier check it and record that verifier as --reviewer")
-        if args.outcome == "pass" and run.settings.get("seatPlan") and not reviewer:
+        if args.outcome == "pass" and run.tracks_closeout and (not reviewer or run.moved(reviewer)):
             raise Refusal("passing evidence needs a successful current final verifier handle")
         known = {c["id"] for c in record["checks"]}
         missing = [dep for dep in args.depends_on or [] if dep not in known]
