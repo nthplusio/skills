@@ -270,6 +270,14 @@ def ledger_problems(ledger):
     if not found:
         seen, top = set(), 0
         for index, entry in enumerate(ledger["entries"]):
+            policy = entry["determination"]
+            if policy and policy["actor"] == "lead":
+                allowed = {"low": {"difficult-method"}, "balanced": {"difficult-method", "minor-one"},
+                           "high": {"difficult-method", "minor-one", "minor-several", "material-one"}}
+                if policy["row"] not in allowed[policy["level"]] or policy["policyVersion"] != 1:
+                    found.append((("entries", index, "determination"), "this choice requires the owner"))
+                elif policy["row"] != "difficult-method" and not policy["evidence"]:
+                    found.append((("entries", index, "determination"), "reversibility needs evidence"))
             if entry["id"] in seen:
                 found.append((("entries", index, "id"), f"repeats {entry['id']}"))
             seen.add(entry["id"])

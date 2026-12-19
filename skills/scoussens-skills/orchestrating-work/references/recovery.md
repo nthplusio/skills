@@ -27,6 +27,8 @@ An operation stays pending when a file holds neither its expected bytes nor its 
 
 Without a store, recovery is local-only: losing the workspace loses the role. `next` and `resume` say so under `storage`. In that state, hold any effect whose intent you could not recover afterwards.
 
+Configure `ORCHESTRATE_STORE` on the receiving host and in the hook environment, outside the workspace. A one-time `--store` cannot tell a replacement host where to look. Without that setting or an independently supplied locator, automatic recovery after total loss is unavailable. If local history conflicts with the checkpoint, restore into an empty root before reconciling. Never merge the two by file age.
+
 To use a store, pass `--store <folder>` to `init` or set `ORCHESTRATE_STORE`. The folder must be one the owner approved, on a disk that outlives the workspace. Every recorder write then checkpoints the lead's records to `<store>/checkpoints/<lead>/<generation>.json`: the lead, its goals, each run's plan, state, link, briefs and handoffs, and the decision ledger. Once the checkpoint reads back intact, `run.py` advances `<store>/locators/<lead>.json`, which names the generation, the checkpoint and its digest. The store keeps the three newest checkpoints.
 
 `storage` reports `class`, the last verified `generation`, `verifiedAt`, `expiry` (`unknown`: no store here states one) and `current`. `current` is false when the live records differ from the checkpoint. Run `run.py checkpoint --root <root> --handle <you>` to try again.

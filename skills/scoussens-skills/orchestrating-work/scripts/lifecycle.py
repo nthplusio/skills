@@ -403,6 +403,7 @@ def reconcile(records, data, at=None):
     full, full_why = complete_view(data, at)
     observed = {w["handle"]: w for w in (full["workers"] if full else [])}
     known = {a["handle"] for a in records["attempts"]} | {a["handle"] for a in records["adopted"]} | {records["writer"]}
+    known.update(records.get("siblingHandles", []))
     discrepancies, actions, holds = [], [], []
 
     def flag(kind, **fields):

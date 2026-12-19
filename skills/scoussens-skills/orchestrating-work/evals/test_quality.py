@@ -272,6 +272,15 @@ class Evidence(Quality):
         self.assertEqual(self.check("a.1", reviewer="T-maker", outcome="fail").returncode, 0, self.last.stderr)
         self.assertEqual(self.check("a.1", reviewer="T-verifier").returncode, 0, self.last.stderr)
 
+    def test_veto_reinstates_retired_criteria(self):
+        self.start(task("a", acceptance=["Keep the original date"]))
+        self.q_ok("freeze")
+        decision = self.decided()
+        self.q_ok("amend", "--decision", decision, "--criterion", "a.1", "--retire")
+        self.decide("veto", decision, "--ruling", "Keep the constraint.")
+        self.assertEqual(self.coverage()["a.1"]["state"], "missing")
+        self.assertEqual(self.next()["quality"]["drift"], [])
+
     def test_a_veto_reopens_only_the_evidence_that_relied_on_it(self):
         self.start(task("a", acceptance=["a holds"]), task("b", acceptance=["b holds"]))
         self.q_ok("freeze")

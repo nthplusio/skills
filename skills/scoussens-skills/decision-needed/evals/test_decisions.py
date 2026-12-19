@@ -1165,6 +1165,11 @@ class Determination(CliTest):
                 self.refused(self.run_cli("add", "--question", "B?", *ASK, *flags), *needles)
                 self.assertEqual(self.ledger.read_bytes(), before)
 
+    def test_lead_cannot_record_an_owner_only_choice(self):
+        self.refused(self.run_cli("add", "--kind", "decided", "--question", "Change the outcome",
+                                  "--why", "Faster", "--level", "high", "--row", "irreversible",
+                                  "--policy-version", "1"), "requires the owner")
+
     def test_a_hand_edit_that_gives_an_ask_to_the_lead_is_refused(self):
         self.routed("Which date wins?", "ask", "low", "minor-one", ["C1"])
         data = self.data()

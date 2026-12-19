@@ -30,7 +30,7 @@ class Assignment(Workspace):
                               capture_output=True, check=True, env=self.env, text=True).stdout
 
     def test_seat_and_determination_survive_new_processes(self):
-        self.start(self.research, repoUrl=None, baseBranch=None, determination="high")
+        self.start({**self.research, "seat": "judgment"}, repoUrl=None, baseBranch=None, determination="high")
         self.assertEqual(self.ok("next")["determination"], {"level": "high", "version": 1, "source": "run"})
         self.assertIn("observe", self.refused("reserve", "--task", "dates"))
         self.enter()
@@ -71,7 +71,9 @@ class Assignment(Workspace):
 
     def test_replay_after_reset_requires_the_same_seat_and_evidence(self):
         self.env["ORCHESTRATE_STORE"] = str(self.root / "store")
-        self.start(self.research, repoUrl=None, baseBranch=None, acceptanceCriteria=["Do not invent a date"])
+        verifier = {"name": "review", "type": "verifier", "seat": "verifier", "seatReason": "Check both sources",
+                    "scopedGoal": "Review the integrated finding", "dependsOn": ["dates"]}
+        self.start(self.research, verifier, repoUrl=None, baseBranch=None, acceptanceCriteria=["Do not invent a date"])
         self.enter()
         self.observe()
         before = self.ok("next")
@@ -94,25 +96,70 @@ class Assignment(Workspace):
         self.observe(worker)
         self.ok("complete", "--task", "dates", "--result", "finished", "--handoff", handoff, "--attempt", "1", "--handle-id", "T-dates")
         self.assertFalse(self.ok("next")["goalAccepted"])
-        self.quality("check", "--criterion", "R1", "--reviewer", "independent", "--outcome", "pass",
+        brief.write_text(self.quality("brief", "--task", "review"))
+        self.ok("reserve", "--task", "review")
+        self.dispatch("review", "--brief", brief, "--route", "transfer", "--collect", "wait")
+        reviewer = {**worker, "handle": "T-review"}
+        self.observe(worker, reviewer)
+        report = self.root / "review.md"
+        report.write_text("## Verification\nunit-test-verified\n## Target\ndates\n")
+        self.ok("complete", "--task", "review", "--result", "finished", "--handoff", report,
+                "--attempt", "1", "--handle-id", "T-review")
+        with self.assertRaises(subprocess.CalledProcessError):
+            self.quality("check", "--criterion", "R1", "--reviewer", "invented", "--outcome", "pass",
+                         "--method", "read", "--expected", "no date", "--observed", "none", "--result-file", handoff)
+        self.quality("check", "--criterion", "R1", "--reviewer", "T-review", "--outcome", "pass",
                      "--method", "compare sources", "--expected", "no date", "--observed", "inconclusive",
                      "--result-file", handoff)
         current = self.ok("next")
         self.assertTrue(current["storage"]["current"])
         self.assertTrue(current["goalAccepted"])
         self.assertFalse(current["closeout"])
-        self.assertEqual(current["lifecycle"]["counts"]["finishedStillOpen"], 1)
+        self.assertEqual(current["lifecycle"]["counts"]["finishedStillOpen"], 2)
         receipt = ("--kind", "delivery", "--principal", "owner", "--source-ref", "msg-2", "--authenticated",
                    "--text", "Reviewed the date finding", "--writer", "lead")
         self.ok("record", *receipt, "--seen", current["token"])
         self.assertEqual(self.ok("next")["delivery"], "delivered")
         self.assertEqual(self.enter()["closedGoals"], 1)
-        self.observe(worker)
+        self.observe(worker, reviewer)
         handoff.write_text(handoff.read_text() + "!")
         self.assertFalse(self.ok("next")["goalAccepted"])
         self.assertIn("effect", self.refused("close", "--handle-id", "T-dates", "--owner-agreed"))
         (self.workspace / "quality.json").unlink()
         self.assertIn("recovery fault", self.refused("next"))
+
+    def test_a_lead_cannot_upgrade_its_own_policy_to_retire_a_criterion(self):
+        self.start({**self.research, "acceptance": ["Keep the date"]}, repoUrl=None, baseBranch=None)
+        ledger = self.root / ".nthplusio-skills" / "decisions.json"
+        subprocess.run([sys.executable, "-B", SCRIPT.with_name("decisions.py"), "add", "--ledger", ledger,
+                        "--kind", "decided", "--question", "Drop the date", "--why", "Less time", "--level", "high",
+                        "--row", "material-one", "--policy-version", "1", "--criterion", "dates.1",
+                        "--evidence", "Original retained"], check=True, capture_output=True, env=self.env)
+        with self.assertRaises(subprocess.CalledProcessError) as refused:
+            self.quality("amend", "--decision", "D1", "--criterion", "dates.1", "--retire")
+        self.assertIn("frozen determination", refused.exception.stderr)
+
+    def test_continuation_keeps_the_budget_and_cannot_adopt_a_sibling_worker(self):
+        config = self.root / ".nthplusio-skills" / "config.json"
+        config.write_text(json.dumps({"schema_version": 1, "sections": {"orchestrate": {"limits": {"dispatches": 1}}}}))
+        first = self.start(self.research, repoUrl=None, baseBranch=None)
+        self.enter()
+        self.observe()
+        brief = self.root / "brief.md"
+        brief.write_text(self.quality("brief", "--task", "dates"))
+        self.ok("reserve", "--task", "dates")
+        self.dispatch("dates", "--brief", brief, "--route", "transfer", "--collect", "wait")
+        self.workspace = self.workspace.parent / "continuation"
+        self.workspace.mkdir()
+        self.plan(self.research, rootSlug="continuation", repoUrl=None, baseBranch=None)
+        self.ok("init", "--goal", first["goal"])
+        self.enter()
+        self.observe({"handle": "T-dates", "state": "idle"})
+        view = self.ok("next")
+        self.assertEqual(view["launches"]["left"], 0)
+        self.assertEqual(view["unmatchedWorkers"], [])
+        self.refused("reserve", "--task", "dates")
+        self.assertIn("another run", self.refused("adopt", "--handle-id", "T-dates", "--note", "found it"))
 
     def test_transfer_moves_the_pointer_and_fences_the_previous_writer(self):
         self.env["ORCHESTRATE_STORE"] = str(self.root / "store")

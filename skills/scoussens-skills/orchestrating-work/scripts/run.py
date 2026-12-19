@@ -707,6 +707,7 @@ def check_plan(plan, settings, depth, kinds=None):
         if names.count(label) > 1:
             errors.append(f"{label}: name is used by more than one task")
         seat = task.get("seat")
+        seat = lifecycle().SEATS.get(seat, (seat,))[0]
         model = task.get("model")
         if seat:
             allowed = {"worker": ("worker", "worker_judgment", "worker_mechanical"),
@@ -844,7 +845,7 @@ def shares_checkout(kind, route):
 
 def resolved_task(task, settings):
     if isinstance(task.get("seat"), str):
-        return {**task, "model": settings["seats"].get(task["seat"])}
+        return {**task, "model": lifecycle().resolve_seat(task, settings)["model"]}
     return task
 
 
@@ -882,6 +883,7 @@ class Run:
         if self.ledger is None and not self.ledger_fault and self.settings.get("ledgerRequired"):
             self.ledger_fault = f"expected decision ledger missing at {self.ledger_file}"
         self.quality, self.quality_fault = sibling("quality").load(self.workspace)
+        sibling("quality").apply_vetoes(self.quality, self.ledger)
         if self.settings.get("seatPlan"):
             if not self.quality or not (self.workspace / "lifecycle.json").is_file():
                 raise Refusal("recovery fault: restore quality.json and lifecycle.json before continuing")
@@ -1098,7 +1100,17 @@ class Run:
         return [r for r in self.rows.values() if r["reserved"] and r["name"] != skip]
 
     def spent(self):
-        return sum(r["attempts"] for r in self.rows.values())
+        used = sum(r["attempts"] for r in self.rows.values())
+        if self.settings.get("seatPlan"):
+            store = sibling("persistence")
+            siblings, faults = store.runs_of(store.records_of(self.workspace), {self.goal["id"]})
+            if faults:
+                raise Refusal(faults[0])
+            for ws in siblings:
+                if ws.resolve() != self.workspace.resolve():
+                    state = read_json(ws / "state.json", "state.json")
+                    used += sum(t["attempts"] + bool(t.get("reserved")) for t in state["tasks"])
+        return used
 
     def busy(self, skip=None):
         """Running and reserved tasks other than skip, as (name, (allowed, forbidden), shares the lead's checkout).
@@ -1390,7 +1402,7 @@ class Run:
                                        and not host["modelUnverified"] and not out["pendingEffects"])
             out["closeout"] = bool(settled and not host["counts"]["openWorkers"] and not host["observationGap"]
                                    and not host["discrepancies"] and not out["pendingEffects"] and not out["unmatchedWorkers"])
-            if host["observationGap"] or self.goal["status"] != "open" or self.lead["status"] != "active":
+            if host["observationGap"] or quality.get("drift") or self.goal["status"] != "open" or self.lead["status"] != "active":
                 out["launchable"] = []
         since = self.since_report(out)
         out["sinceReport"] = since
@@ -2220,6 +2232,8 @@ def cmd_dispatch(args):
         kind = agent_kind(run, args.handle_kind)
         if run.settings.get("seatPlan") and not row["reserved"]:
             raise Refusal("reserve this attempt before launching it")
+        if run.settings.get("seatPlan") and args.handle_id in sibling_handles(run):
+            raise Refusal("another run owns this handle")
         if args.handle_id in run.closed_handles():
             raise Refusal(f"{args.handle_id} is recorded as closed, so it cannot work on {args.task}; stop the agent "
                           "you launched if that handle is not new, and record the handle of an open agent")
@@ -2621,6 +2635,8 @@ def cmd_close(args):
         if record is None:
             raise Refusal(f"{args.handle_id} is not a handle any dispatch recorded; pass the handle next lists under "
                           "toClose, or record an agent this run did not dispatch with adopt first")
+        if run.settings.get("seatPlan") and args.handle_id in sibling_handles(run):
+            raise Refusal("another run owns this handle")
         if args.handle_id in run.closed_handles():
             return {"ok": True, "agentId": args.handle_id, "unchanged": True}
         if why:
@@ -2646,6 +2662,8 @@ def cmd_adopt(args):
     can list it for closing."""
     with Lock(args.workspace):
         run = open_run(args, plan=False)
+        if args.handle_id in sibling_handles(run):
+            raise Refusal("another run owns this handle; reconcile it there instead of adopting it")
         note = " ".join(args.note.split())
         if not note:
             raise Refusal("--note is empty; say what the agent did and where its work is, in a sentence the owner "
@@ -3070,6 +3088,17 @@ def state_digest(run):
     return hashlib.sha256((run.workspace / "state.json").read_bytes()).hexdigest()
 
 
+def sibling_handles(run):
+    handles = set()
+    for ws in sibling("persistence").run_dirs(run.workspace.resolve().parent):
+        if ws != run.workspace.resolve():
+            other = read_json(ws / "state.json", "state.json")
+            handles.update(e["agentId"] for row in other["tasks"] for e in row.get("history", []))
+            handles.update(e["agentId"] for e in other.get("adopted", []))
+            handles.update(row["agentId"] for row in other["tasks"] if row.get("agentId"))
+    return handles
+
+
 def lifecycle_records(run):
     """The run's records as lifecycle.reconcile reads them: every attempt with its handle, seat and closure."""
     attempts = []
@@ -3083,6 +3112,7 @@ def lifecycle_records(run):
                              "completion": (run.kind_of(entry["handleKind"]) or {}).get("completion")})
     return {"runId": run.meta["runId"], "writer": run.meta["writer"], "authority": run.meta["authority"],
             "attempts": attempts,
+            "siblingHandles": sorted(sibling_handles(run)),
             "reserved": [{"task": r["name"], "title": r["reserved"]["title"]} for r in run.reserved()],
             "adopted": [{"handle": e["agentId"], "closed": bool(e["closed"])} for e in run.adopted],
             "toClose": [{"agentId": item["agentId"], "task": item["task"], "askOwner": run.settings.get("seatPlan") or run.asks_first(item)}
@@ -3189,6 +3219,8 @@ def cmd_grant(args):
 def archive_gate(run, data, handle, at=None):
     """Why an archive of handle may not happen now, or None, with the grant that allows it."""
     lc = lifecycle()
+    if handle in sibling_handles(run):
+        return "another run owns this handle; reconcile the conflict before archiving", None
     record, why = run.close_check(handle)
     if record is None:
         cls = data["classified"].get(handle, {}).get("class", "unknown")
@@ -3289,6 +3321,8 @@ def cmd_classify(args):
     with Lock(args.workspace):
         run = open_run(args, plan=False)
         data = lifecycle_data(run)
+        if args.handle_id in sibling_handles(run):
+            raise Refusal("another run owns this handle; reconcile it there instead of adopting it")
         note = " ".join(args.note.split())
         if not note:
             raise Refusal("--note is empty; say why")

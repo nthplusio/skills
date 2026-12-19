@@ -156,6 +156,12 @@ class Migration(Persistent):
         self.assertEqual(self.files(), settled)
         self.assertEqual(self.resume(handle="T-lead")["goals"][0]["runs"], ["old"])
 
+    def test_resume_finds_unlinked_work_before_any_lead_record_exists(self):
+        self.old_run(writer="lead")
+        card = self.resume()
+        self.assertEqual(card["unattached"], ["old"])
+        self.assertIn("import --root", card["next"])
+
     def test_a_lead_is_told_to_import_its_unlinked_runs(self):
         self.start(task("a"))
         self.old_run(writer="lead")
@@ -211,6 +217,20 @@ class DiskLoss(Persistent):
         self.assertEqual([r["task"] for r in self.ok("next")["running"]], ["a"])
         again = json.loads(self.cli("restore", "--handle", "lead").stdout)
         self.assertEqual(again["restored"], [])
+
+    def test_reinitializing_without_the_store_cannot_erase_a_previous_history(self):
+        self.start(task("a"))
+        self.dispatch("a")
+        shutil.rmtree(self.records())
+        self.workspace.mkdir(parents=True)
+        self.env.pop("ORCHESTRATE_STORE")
+        self.start(task("a"))
+        restore = self.cli("restore", "--store", self.store, "--handle", "lead")
+        self.assertIn("different history", restore.stderr)
+        self.assertIn("different history", str(self.resume("--store", self.store)["faults"]))
+        shutil.rmtree(self.records())
+        self.assertEqual(self.cli("restore", "--store", self.store, "--handle", "lead").returncode, 0)
+        self.assertEqual(self.ok("next")["running"][0]["agentId"], "T-a")
 
     def test_a_damaged_record_is_replaced_and_a_newer_one_kept(self):
         self.start(task("a"))
@@ -323,6 +343,9 @@ class FaultInjection(Persistent):
                 (self.records() / slug / "parent.json").unlink()
             shutil.rmtree(self.records() / "leads")
             shutil.rmtree(self.records() / "goals")
+            # Each crash starts a separate migration, including its independent locator.
+            shutil.rmtree(self.store, ignore_errors=True)
+            self.store.mkdir()
 
 
 if __name__ == "__main__":

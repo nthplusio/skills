@@ -22,7 +22,7 @@ quality.py amend <workspace> --writer <you> --seen <token> --decision D8 --crite
 quality.py amend <workspace> --writer <you> --seen <token> --decision D7 --add-to run --text "<new criterion>"
 ```
 
-Only an answered ask, which is the owner's ruling, changes a run criterion. A task criterion also accepts a standing `decided` entry, which the owner can still veto. A missing, open, withdrawn or vetoed decision is refused. After an amendment, edit `plan.json` to match and run `sync`. A task that leaves the plan keeps its criteria until an amendment retires them.
+Only an answered ask, which is the owner's ruling, changes a run criterion. A task criterion also accepts a standing `decided` entry naming that criterion at the frozen policy level and revision. A veto restores the previous constraint. A missing, open, withdrawn or vetoed decision is refused. After an amendment, edit `plan.json` to match and run `sync`. A task that leaves the plan keeps its criteria until an amendment retires them.
 
 ## Briefs
 
@@ -49,7 +49,7 @@ A check names the exact result it judged:
 - `--result-revision` takes a commit. For `--of run` the result is the HEAD of the run's root. For `--of <task>` it is the task's integrated commit, or its head commit when it is not integrated yet.
 - `--receipt` takes a timestamped observation of something outside the files, such as a calendar or a search. It requires `--fresh-until`.
 
-The reviewer must not have produced what it judges. That rules out every agent that worked the task and, for a run criterion, every worker and you, since you integrated the result. `--producer` adds anyone else. A producer may record `fail` or `inconclusive`, but never `pass`.
+For a pass, use the exact handle of a final verifier whose recorded handoff passed on this attempt. The reviewer must not have produced what it judges. That rules out every agent that worked the task and, for a run criterion, every worker and you, since you integrated the result. `--producer` adds anyone else. A producer may record `fail` or `inconclusive`, but never `pass`.
 
 Only the latest check of a criterion counts. A check goes stale, and its criteria reopen, in any of these cases:
 

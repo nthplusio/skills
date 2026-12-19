@@ -244,6 +244,7 @@ def read_record(path):
 
 def new_lead(handle, store):
     return {"schemaVersion": SCHEMA_VERSION, "kind": "lead", "id": lead_id(handle), "handle": handle,
+            "lineage": os.urandom(16).hex(),
             "status": "active", "revision": 1, "ownershipRevision": 1, "createdAt": now(), "store": store,
             "epoch": {"number": 0, "startedAt": None}, "hosts": {}, "principals": [], "grants": [],
             "operations": [], "unmatchedWorkers": []}
@@ -371,6 +372,8 @@ def recover(records):
     records = Path(records)
     for folder in [records / name for name in RESERVED] + run_dirs(records):
         cleanup(folder)
+        for subdir in ("briefs", "handoffs"):
+            cleanup(folder / subdir)
     done = []
     for path in sorted(journal_dir(records).glob("*.json")):
         apply(records, path)
@@ -466,6 +469,7 @@ def checkpoint(records, lid):
             previous, fault = verified_checkpoint(locator)
             if fault:
                 raise Refusal(f"recovery fault: {fault}")
+            check_lineage(previous, Path(records).parent)
             missing = {e["path"] for e in previous["files"]} - files.keys()
             if missing:
                 raise Refusal(f"recovery fault: restore {sorted(missing)[0]} before advancing the checkpoint")
@@ -654,6 +658,31 @@ def import_runs(root, handle=None):
     return {"ok": not faults, "imported": imported, "alreadyLinked": skipped, "faults": faults}
 
 
+def check_lineage(point, root):
+    """A valid file from an accidentally reinitialized workspace is not a newer revision."""
+    for entry in point["files"]:
+        path = root / entry["path"]
+        if path.name not in ("parent.json", "state.json") and path.parent.name != "leads":
+            continue
+        if not path.resolve().is_relative_to(root.resolve()):
+            raise Refusal("checkpoint path leaves the authorized root")
+        if not path.exists():
+            continue
+        data = path.read_bytes()
+        if not valid(path, data):
+            continue
+        live, saved = json.loads(data), json.loads(base64.b64decode(entry["data"]))
+        if path.parent.name == "leads":
+            same = live.get("lineage", live.get("createdAt")) == saved.get("lineage", saved.get("createdAt"))
+        elif path.name == "parent.json":
+            same = live.get("goal") == saved.get("goal")
+        else:
+            same = live.get("run", {}).get("startedAt") == saved.get("run", {}).get("startedAt")
+        if not same:
+            raise Refusal(f"recovery fault: {path} belongs to a different history; restore to an empty root "
+                          "and reconcile the two histories before continuing")
+
+
 def restore(root, handle, store=None):
     """Put back, from the lead's latest verified checkpoint, every file that is missing or damaged. A file that
     is valid but differs is newer than the checkpoint and is kept. Repeating it changes nothing."""
@@ -674,6 +703,7 @@ def restore(root, handle, store=None):
     records = root / ".orchestrate"
     restored, unchanged, kept = [], [], []
     with records_lock(records):
+        check_lineage(point, root)
         for entry in point["files"]:
             target, data = root / entry["path"], base64.b64decode(entry["data"])
             if not target.resolve().is_relative_to(root.resolve()):
@@ -778,8 +808,20 @@ def resume(root, handle, overview, cli, skill_text, store=None, hook=None, page=
                     lifecycle.start_epoch(data, handle)
                     writes.append((sidecar, before, encode(data)))
             commit(records, "resume", writes)
+    unattached = []
+    for run in run_dirs(records):
+        if parent_path(run).exists():
+            continue
+        try:
+            if json.loads((run / "state.json").read_text(encoding="utf-8"))["run"]["writer"] == handle:
+                unattached.append(run.name)
+        except (OSError, ValueError, KeyError, TypeError):
+            continue
     if lead is None:
         locator, _ = read_locator(store, lid)
+        if fault and "fenced out" in fault:
+            return {"card": 1, "lead": lid, "role": None, "faults": [fault],
+                    "next": "Ownership transferred. Do not write or restore a previous revision."}
         if fault or locator:
             why = fault or f"no lead record for {handle} under {records}, but {locator_path(store, lid)} names " \
                            f"checkpoint generation {locator['generation']}"
@@ -790,6 +832,10 @@ def resume(root, handle, overview, cli, skill_text, store=None, hook=None, page=
             return {"card": 1, "lead": lid, "handle": handle, "role": "unknown until recovered",
                     "faults": [f"recovery fault: {why}"],
                     "next": f"Do not start over or initialize anything: {step_}."}
+        if unattached:
+            return {"card": 1, "lead": lid, "role": "lead awaiting import", "faults": faults,
+                    "unattached": unattached if len(str(unattached).encode()) < 2500 else {"count": len(unattached)},
+                    "next": f"Run `{cli} import --root {q(str(root))} --handle {q(handle)}`, then resume."}
         return {"card": 1, "lead": lid, "handle": handle, "role": None, "faults": faults,
                 "next": f"{handle} leads no orchestrated work under {root}, and no store names it. If you expected "
                         f"a lead here, look for its store and pass --store."}
@@ -804,15 +850,6 @@ def resume(root, handle, overview, cli, skill_text, store=None, hook=None, page=
             faults.append(f"recovery fault: {run / 'state.json'} cannot be read ({err}); its .bak or the store's "
                           "checkpoint holds the last good copy")
             seen.append((run, None))
-    unattached = []
-    for run in run_dirs(records):
-        if run in runs or parent_path(run).exists():
-            continue
-        try:
-            if json.loads((run / "state.json").read_text(encoding="utf-8"))["run"]["writer"] == handle:
-                unattached.append(run.name)
-        except (OSError, ValueError, KeyError, TypeError):
-            continue
     if page is None and not faults:
         try:
             checkpoint(records, lead["id"])

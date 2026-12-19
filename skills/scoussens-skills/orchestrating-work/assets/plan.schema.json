@@ -61,7 +61,7 @@
       "required": ["name", "type", "scopedGoal"],
       "additionalProperties": false,
       "properties": {
-        "seat": {"enum": ["worker", "worker_judgment", "worker_mechanical", "verifier", "sublead"]},
+        "seat": {"enum": ["standard", "judgment", "mechanical", "worker", "worker_judgment", "worker_mechanical", "verifier", "sublead"]},
         "seatReason": {"$ref": "#/$defs/text"},
         "name": {"$ref": "#/$defs/name", "description": "lower-case words joined by hyphens, unique in the plan"},
         "type": {"enum": ["worker", "subplanner", "verifier"]},

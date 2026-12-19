@@ -216,6 +216,24 @@ def ruling_line(ledger, ident):
     return f"- {ident} {found['status']} [{fingerprint(ledger, ident)}]: {one_line(said)}{note}"
 
 
+def apply_vetoes(record, ledger):
+    """Reconstruct each affected criterion without relying on vetoed amendments."""
+    if not record or not ledger:
+        return
+    by_id = {c["id"]: c for c in record["criteria"]}
+    for change in reversed(record["amendments"]):
+        ruling = entry(ledger, change["decision"])
+        if not ruling or ruling["status"] != "vetoed" or change.get("void"):
+            continue
+        item = by_id[change["criterion"]]
+        change["void"] = True
+        if change["action"] == "retire" or item["text"] == change["to"]:
+            item["status"] = "retired" if change["from"] is None else "active"
+            item["text"] = change["from"] or item["text"]
+            item["version"] += 1
+            item["digest"] = criterion_digest(item)
+
+
 def authorize_amendment(ledger, ident, scope):
     """Refuse a decision that cannot change criteria of this scope."""
     found = entry(ledger, ident)
@@ -235,7 +253,7 @@ def authorize_amendment(ledger, ident, scope):
 def scope_rulings(record, plan, ledger, scopes, extra=()):
     """The decisions a block for these scopes relies on: amendments of its criteria, answered asks that held
     its tasks, and any the lead named."""
-    ids = {a["decision"] for a in record["amendments"] if a["decision"] and a["scope"] in scopes}
+    ids = {a["decision"] for a in record["amendments"] if a["decision"] and not a.get("void") and a["scope"] in scopes}
     prefix = f"{plan.get('rootSlug')}/"
     for found in (ledger or {}).get("entries", []):
         if found["kind"] == "ask" and found["status"] == "answered" and \
@@ -538,7 +556,7 @@ def open_run(args, write):
     run_module = recorder()
     try:
         run = run_module.Run(args.workspace)
-    except run_module.Refusal as err:
+    except (run_module.Refusal, run_module.sibling("persistence").Refusal) as err:
         raise Refusal(str(err))
     if write and args.writer != run.meta["writer"]:
         raise Refusal(f"this run's only writer is {run.meta['writer']}, not {args.writer}")
@@ -555,12 +573,12 @@ def locked(args, body):
                 if run.ledger_fault:
                     raise Refusal(run.ledger_fault)
             return body(run)
-    except run_module.Refusal as err:
+    except (run_module.Refusal, run_module.sibling("persistence").Refusal) as err:
         raise Refusal(str(err))
 
 
 def needs_record(run):
-    record, fault = load(run.workspace)
+    record, fault = run.quality, run.quality_fault
     if fault:
         raise Refusal(fault)
     if record is None:
@@ -570,7 +588,7 @@ def needs_record(run):
 
 def cmd_freeze(args):
     def body(run):
-        record, fault = load(run.workspace)
+        record, fault = run.quality, run.quality_fault
         if fault:
             raise Refusal(fault)
         first = record is None
@@ -608,6 +626,14 @@ def cmd_amend(args):
                 raise Refusal("pass --text with the new wording, or --retire")
             scope = item["scope"]
         authorize_amendment(run.ledger, args.decision, scope)
+        ruling = entry(run.ledger, args.decision)
+        if run.settings.get("seatPlan") and ruling["kind"] == "decided":
+            policy = ruling.get("determination")
+            frozen = run.settings["policy"]
+            if not policy or policy["level"] != frozen["level"] or policy["policyVersion"] != frozen["version"]:
+                raise Refusal("the decision must follow the frozen determination level and policy version")
+            if args.add_to or args.criterion not in policy["criteria"] or policy["row"] == "difficult-method":
+                raise Refusal("this decision does not authorize changing that criterion")
         ident = f"A{len(record['amendments']) + 1}"
         if args.add_to:
             index = sum(1 for c in record["criteria"] if c["scope"] == scope) + 1
@@ -703,6 +729,11 @@ def cmd_check(args):
         if args.outcome == "pass" and args.reviewer in made:
             raise Refusal(f"{args.reviewer} produced what these criteria judge, and no producer approves its own "
                           "output; have an independent verifier check it and record that verifier as --reviewer")
+        if args.outcome == "pass" and run.settings.get("seatPlan"):
+            reviewers = [r for r in run.rows.values() if run.final(r) and r["agentId"] == args.reviewer
+                         and run.passed(r) and not run.stale(r)]
+            if not reviewers:
+                raise Refusal("passing evidence needs a successful current final verifier handle")
         known = {c["id"] for c in record["checks"]}
         missing = [dep for dep in args.depends_on or [] if dep not in known]
         if missing:

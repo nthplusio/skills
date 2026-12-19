@@ -41,7 +41,7 @@ Pick the cheapest seat that will pass the task's checks, from `seats` in the set
 | The task | Seat |
 | --- | --- |
 | Has clear acceptance checks and a bounded scope | `worker` |
-| Mixes code with design judgment, or its spec leaves real choices open | `worker_judgment` |
+| Requires judgment between alternatives within the approved outcome | `worker_judgment` |
 | Is repetitive, high in volume, and a test or script can check every result | `worker_mechanical` |
 | Checks another task or the integrated result | `verifier` |
 | Leads an independently owned slice larger than one context window | `sublead` |
