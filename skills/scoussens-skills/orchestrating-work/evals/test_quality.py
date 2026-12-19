@@ -86,7 +86,8 @@ class Quality(Workspace):
                        "--brief", self.brief_file(name))
 
     def check(self, *criteria, outcome="pass", reviewer="T-verifier", result=None, extra=()):
-        result = result or ["--result-file", self.root / "result.txt"]
+        if result is None:
+            result = ["--result-file", self.root / "result.txt"]
         return self.quality("check", "--criterion", *criteria, "--outcome", outcome, "--expected", "it works",
                             "--observed", "it works", "--method", "ran it", "--reviewer", reviewer,
                             *result, *extra)
@@ -129,6 +130,21 @@ class FrozenCriteria(Quality):
         self.assertIn("frozen criteria cannot be read", self.refused("reserve", "--task", "b"))
         self.assertIn("fault", self.next()["quality"])
         self.assertFalse(self.next()["allPassed"])
+
+    def test_freeze_refuses_new_tasks_without_checks_before_adding_any(self):
+        self.start(task("a"))
+        self.q_ok("freeze")
+        before = (self.workspace / "quality.json").read_bytes()
+        for fields in ({}, {"acceptance": []}, {"acceptance": [" "]}, {"acceptance": "works"}):
+            self.plan(task("a"), task("b", acceptance=["b holds"]), task("fix", **fields))
+            if not fields:
+                self.ok("sync")
+                self.assertIn("acceptance", self.next()["quality"]["drift"][0])
+            self.assertIn("fix", self.q_refused("freeze"))
+            self.assertEqual((self.workspace / "quality.json").read_bytes(), before)
+        self.plan(task("a"), task("b", acceptance=["b holds"]), task("fix", acceptance=["fixed"]))
+        self.ok("sync")
+        self.assertEqual(self.q_ok("freeze")["added"], ["b.1", "fix.1"])
 
     def test_a_new_task_adds_criteria_and_never_changes_frozen_ones(self):
         self.start(task("a", acceptance=["a holds"]))
@@ -213,6 +229,51 @@ class Briefs(Quality):
 
 
 class Evidence(Quality):
+
+    def launch_final(self, allowed):
+        self.start(task("a", pathsAllowed=[allowed]), task("final", "verifier", dependsOn=["a"]))
+        self.q_ok("freeze")
+        self.launch("a")
+        self.finish("a")
+        (self.root / "handoff.md").unlink()
+        path = self.root / "result.txt"
+        path.write_text("integrated")
+        self.integrate("a")
+        self.launch("final")
+        return path
+
+    def test_default_checks_only_the_file_given_to_the_final_verifier(self):
+        path = self.launch_final("result.txt")
+        self.assertIn(str(path), (Path(self.briefs.name) / "final.quality.md").read_text())
+        self.assertEqual(self.check("R1", reviewer="T-final", result=[]).returncode, 1)
+        self.finish("final", "## Verification\nunit-test-verified\n")
+        self.commit("integrated result")
+        self.assertEqual(self.check("R1", reviewer="T-final", result=[]).returncode, 0, self.last.stderr)
+        (self.root / "notes.md").write_text("unrelated")
+        self.commit("unrelated bookkeeping")
+        self.assertTrue(self.next()["allPassed"])
+        path.write_text("not verified")
+        self.assertEqual(self.coverage()["R1"]["state"], "stale")
+        self.assertEqual(self.check("R1", reviewer="T-final", result=[]).returncode, 1)
+        self.assertIn("changed", self.last.stderr)
+        self.assertEqual(self.check("R1", reviewer="T-final").returncode, 1)
+        self.assertFalse(self.next()["allPassed"])
+
+    def test_explicit_revision_does_not_hide_a_changed_integrated_file(self):
+        path = self.launch_final("result.txt")
+        head = self.commit("integrated result")
+        self.finish("final", "## Verification\nunit-test-verified\n")
+        result = ["--result-revision", head, "--of", "run"]
+        self.assertEqual(self.check("R1", reviewer="T-final", result=result).returncode, 0, self.last.stderr)
+        self.assertTrue(self.next()["allPassed"])
+        path.write_text("uncommitted change")
+        self.assertEqual(self.coverage()["R1"]["state"], "stale")
+
+    def test_default_does_not_guess_a_file_from_a_glob(self):
+        self.launch_final("*.txt")
+        self.finish("final", "## Verification\nunit-test-verified\n")
+        self.assertEqual(self.check("R1", reviewer="T-final", result=[]).returncode, 1)
+        self.assertIn("--result-file", self.last.stderr)
 
     def test_coverage_gates_allPassed_until_every_criterion_has_passing_evidence(self):
         self.start(task("a", acceptance=["a holds"]), acceptanceCriteria=["it works", "nothing else breaks"])

@@ -12,7 +12,7 @@
 
 `freeze` takes `acceptanceCriteria` as run criteria `R1`, `R2` and so on, and each task's `acceptance` as `<task>.1`, `<task>.2`. Each criterion keeps its source, version and digest. `originalDigest` never changes.
 
-Running `freeze` again only adds the criteria of tasks that are new in `plan.json`. It never rewrites a frozen criterion, whatever the plan says now. A summary after a compaction, or a plan rewritten from memory, therefore cannot soften the goal. The edit shows up as drift, and launches stop until the plan matches the record again.
+Give every new task a non-empty `acceptance` list in `plan.json`, then run `sync` and `freeze`. If any new task lacks checks, `freeze` names it and adds nothing. It never rewrites a frozen criterion. Edits to frozen criteria show up as drift and stop launches until the plan matches the record again.
 
 To change a criterion, record a ruling in the decision ledger, then:
 
@@ -30,6 +30,8 @@ Only an answered ask, which is the owner's ruling, changes a run criterion. A ta
 quality.py brief <workspace> --writer <you> --seen <token> --task <name> [--decision D#]... [--report "<how to report>"] > brief.md
 ```
 
+Redirect stdout as shown to save the brief. `--save-to <path>` tells the worker where to save its copy; it does not write a file.
+
 This prints the task's whole brief in the order `briefs.md` gives. It includes the goal, the task, its boundaries and the criteria block, followed by inputs, working rules and the handoff format. The block quotes the run criteria, the task's criteria and, for a verifier, its target's criteria verbatim. Then it lists the rulings that apply. These are the amendments behind those criteria, answered asks that held the task, and any decision you name with `--decision`. Its last line is `Criteria digest:`.
 
 `dispatch --brief` takes the brief only when it contains the current block exactly. An amendment, a newly answered ask or a veto of a cited decision changes the block, so a brief written earlier no longer dispatches. That holds for a retry, a resumed worker and a replacement too. Each one gets the current brief. A follow-up can stay short: add the `--block-only` output to it.
@@ -39,11 +41,13 @@ This prints the task's whole brief in the order `briefs.md` gives. It includes t
 ```bash
 quality.py check <workspace> --writer <you> --seen <token> --criterion R1 fix-login.1 --outcome pass|fail|inconclusive \
   --expected "<what should hold>" --observed "<what was seen>" --method "<how>" --reviewer <verifier handle> \
-  (--result-file <path> | --result-revision <sha> --of run|<task> | --receipt <source> --observed-at <time> [--content <file>]) \
+  [--result-file <path> | --result-revision <sha> --of run|<task> | --receipt <source> --observed-at <time> [--content <file>]] \
   [--fresh-until <time>] [--depends-on Q3] [--decision D#]...
 ```
 
-A check names the exact result it judged:
+When the sole producer has one literal file in `pathsAllowed` and integrates it in place, the final verifier's full brief names the file and its digest. For that verifier's current passing attempt, omit the result flags to check those exact bytes. Unrelated commits do not reopen the check. If the file changes, have the verifier check the new result before recording another pass.
+
+Otherwise name the exact result checked. Use `--of run` only when the verifier checked the entire checkout at that commit, not as a substitute for an uncommitted file.
 
 - `--result-file` takes a file's or a folder's bytes.
 - `--result-revision` takes a commit. For `--of run` the result is the HEAD of the run's root. For `--of <task>` it is the task's integrated commit, or its head commit when it is not integrated yet.

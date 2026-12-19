@@ -8,8 +8,8 @@ Usage:
   quality.py brief <workspace> --writer ID --task NAME [--decision D#]... [--report TEXT] [--save-to PATH] [--block-only]
   quality.py check <workspace> --writer ID --criterion ID... --outcome pass|fail|inconclusive --expected TEXT
                    --observed TEXT --method TEXT --reviewer HANDLE [--producer HANDLE]...
-                   (--result-file PATH | --result-revision SHA --of SCOPE | --receipt SOURCE --observed-at TIME
-                   [--content FILE]) [--fresh-until TIME] [--depends-on Q#]... [--decision D#]...
+                   [--result-file PATH | --result-revision SHA --of SCOPE | --receipt SOURCE --observed-at TIME
+                   [--content FILE]] [--fresh-until TIME] [--depends-on Q#]... [--decision D#]...
   quality.py status <workspace>
 
 Every command needs a workspace that run.py init has made. The record is <workspace>/quality.json, which only this
@@ -126,8 +126,16 @@ def plan_criteria(plan):
     found = {"run": list(plan.get("acceptanceCriteria") or [])}
     for task in plan.get("tasks") or []:
         if isinstance(task, dict) and isinstance(task.get("name"), str):
-            found[task["name"]] = list(task.get("acceptance") or [])
+            found[task["name"]] = task.get("acceptance") or []
     return found
+
+
+def missing_acceptance(record, stated):
+    missing = [scope for scope, texts in stated.items() if scope not in record["scopes"] and
+               (not isinstance(texts, list) or not texts or not all(isinstance(t, str) and t.strip() for t in texts))]
+    if missing:
+        return (f"new tasks {', '.join(missing)} need acceptance in plan.json: give each a non-empty list of "
+                "observable checks, then run sync and freeze")
 
 
 def criterion_digest(item):
@@ -156,6 +164,8 @@ def freeze(record, plan):
     if record is None:
         record = {"schemaVersion": SCHEMA_VERSION, "revision": 0, "frozenAt": now(), "scopes": [],
                   "criteria": [], "amendments": [], "briefs": {}, "checks": []}
+    elif problem := missing_acceptance(record, stated):
+        raise Refusal(problem)
     added = []
     for scope, texts in stated.items():
         if scope in record["scopes"]:
@@ -185,7 +195,9 @@ def drift(record, plan):
                             f"criteria are {json.dumps(frozen)}; the frozen ones stand. A real change needs amend "
                             "with a ruling, then plan.json edited to match")
     new = [scope for scope in stated if scope not in record["scopes"]]
-    if new:
+    if problem := missing_acceptance(record, stated):
+        problems.append(problem)
+    elif new:
         problems.append(f"{', '.join(new)} {'is' if len(new) == 1 else 'are'} new in plan.json and not frozen; run "
                         "freeze to add their criteria")
     return problems
@@ -387,7 +399,10 @@ def brief_text(record, plan, ledger, meta, rows, name, report, save_to):
     if task.get("verify"):
         out += ["", f"Verify with: {task['verify']}"]
     earlier = [rows[d] for d in task.get("dependsOn") or [] if d in rows]
-    if earlier:
+    result = record["briefs"][name].get("result")
+    if result:
+        out += ["", "## Integrated result", f"Check `{result['path']}` (SHA-256 `{result['digest']}`)."]
+    elif earlier:
         out += ["", "## Results you build on"]
         out += [f"- {r['name']}: {where(r)}" for r in earlier]
     out += ["", "## Working rules", WORKING_RULES.format(path=save_to).rstrip("\n"), ""]
@@ -450,6 +465,9 @@ def assess(record, check, seen, by_id, observed):
         if fingerprint(observed["ledger"], ident) != print_:
             found = entry(observed["ledger"], ident)
             return False, f"ruling {ident} changed after the check (now {found['status'] if found else 'missing'})"
+    integrated = check.get("integratedFile")
+    if integrated and file_digest(integrated["path"]) != integrated["digest"]:
+        return False, f"{integrated['path']} changed or cannot be read since final verification"
     result = check["result"]
     if result["kind"] == "file":
         if file_digest(result["path"]) != result["digest"]:
@@ -661,6 +679,26 @@ def cmd_amend(args):
     return locked(args, body)
 
 
+def integrated_file(run, verifier):
+    """Only one literal file, integrated in this checkout and checked as a whole."""
+    producers = [t for t in run.tasks.values() if t["type"] != "verifier"]
+    if len(producers) != 1 or not run.meta["root"]:
+        return None
+    task = producers[0]
+    paths = task.get("pathsAllowed") or []
+    row = run.rows.get(task["name"])
+    if (not row or task["name"] not in verifier["dependsOn"] or not run.integrated(row)
+            or row["integration"]["mode"] != "in-place" or len(paths) != 1 or "*" in paths[0] or "?" in paths[0]):
+        return None
+    root = Path(run.meta["root"]).resolve()
+    path = root / paths[0]
+    if not path.is_file() or path.resolve() != path or root not in path.parents:
+        return None
+    digest = file_digest(path)
+    if digest:
+        return {"kind": "file", "path": str(path), "digest": digest}
+
+
 def cmd_brief(args):
     def body(run):
         record = needs_record(run)
@@ -676,6 +714,9 @@ def cmd_brief(args):
         text = block(record, run.plan, run.ledger, args.task)
         if not args.block_only:
             save_to = args.save_to or str(run.workspace / "inbox" / f"{args.task}.brief.md")
+            row = run.rows[args.task]
+            if run.final(row) and (result := integrated_file(run, row)):
+                record["briefs"][args.task]["result"] = result
             text = brief_text(record, run.plan, run.ledger, run.meta, run.rows, args.task,
                               args.report or "End with the handoff below as your final message.", save_to)
         record["briefs"][args.task].update(digest=sha(text.rstrip().encode()), attempt=run.rows[args.task]["attempts"] + 1,
@@ -685,8 +726,10 @@ def cmd_brief(args):
     return locked(args, body)
 
 
-def parse_result(args, run):
+def parse_result(args, run, integrated):
     given = [bool(args.result_file), bool(args.result_revision), bool(args.receipt)]
+    if integrated and not any(given) and not (args.of or args.content or args.observed_at):
+        return integrated
     if sum(given) != 1:
         raise Refusal("name the result checked with exactly one of --result-file, --result-revision or --receipt")
     if args.result_file:
@@ -722,18 +765,24 @@ def cmd_check(args):
         if unknown:
             raise Refusal(f"{', '.join(unknown)} {'is' if len(unknown) == 1 else 'are'} not an active criterion; "
                           "see them with status")
-        result = parse_result(args, run)
+        reviewer = next((r for r in run.rows.values() if run.final(r) and r["agentId"] == args.reviewer
+                         and run.passed(r) and not run.stale(r)), None)
+        integrated = None
+        if reviewer and args.outcome == "pass":
+            brief = record["briefs"].get(reviewer["name"], {})
+            if brief.get("attempt") == reviewer["attempts"]:
+                integrated = brief.get("result")
+                if integrated and integrated != integrated_file(run, reviewer):
+                    raise Refusal("the integrated file changed since the final brief; verify the new result again")
+        result = parse_result(args, run, integrated)
         if args.fresh_until:
             moment(args.fresh_until, "--fresh-until")
         made = producers(run, record, set(args.criterion)) | set(args.producer or [])
         if args.outcome == "pass" and args.reviewer in made:
             raise Refusal(f"{args.reviewer} produced what these criteria judge, and no producer approves its own "
                           "output; have an independent verifier check it and record that verifier as --reviewer")
-        if args.outcome == "pass" and run.settings.get("seatPlan"):
-            reviewers = [r for r in run.rows.values() if run.final(r) and r["agentId"] == args.reviewer
-                         and run.passed(r) and not run.stale(r)]
-            if not reviewers:
-                raise Refusal("passing evidence needs a successful current final verifier handle")
+        if args.outcome == "pass" and run.settings.get("seatPlan") and not reviewer:
+            raise Refusal("passing evidence needs a successful current final verifier handle")
         known = {c["id"] for c in record["checks"]}
         missing = [dep for dep in args.depends_on or [] if dep not in known]
         if missing:
@@ -748,6 +797,8 @@ def cmd_check(args):
                  "vetoes": observe(run)["vetoes"],
                  "attempts": {name: run.rows[name]["attempts"] for name in run.rows if name in scopes or "run" in scopes},
                  "at": now()}
+        if integrated and integrated != result:
+            check["integratedFile"] = integrated
         record["checks"].append(check)
         save(run.workspace, record)
         return {"ok": True, "check": check["id"], "covers": list(check["criteria"]),
@@ -787,7 +838,8 @@ def main(argv=None):
     p.add_argument("--task", required=True)
     p.add_argument("--decision", action="append")
     p.add_argument("--report")
-    p.add_argument("--save-to")
+    p.add_argument("--save-to", metavar="PATH", help="Tell the worker where to save the brief. This command "
+                   "prints to stdout; redirect it to write a file.")
     p.add_argument("--block-only", action="store_true")
     p = sub.add_parser("check")
     p.add_argument("workspace")
@@ -798,7 +850,8 @@ def main(argv=None):
     for name in ("expected", "observed", "method", "reviewer"):
         p.add_argument(f"--{name}", required=True)
     p.add_argument("--producer", action="append")
-    p.add_argument("--result-file")
+    p.add_argument("--result-file", help="File or directory checked. Defaults to the single in-place file "
+                   "captured in the passing final verifier's brief, when unambiguous.")
     p.add_argument("--result-revision")
     p.add_argument("--of")
     p.add_argument("--receipt")
