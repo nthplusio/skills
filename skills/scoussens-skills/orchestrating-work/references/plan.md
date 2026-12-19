@@ -7,9 +7,11 @@
 - `goal` (required): the owner's goal, in their words. Every brief quotes it.
 - `summary`: one plain line for a status page.
 - `rootSlug` (required): lower-case words joined by hyphens. It names the workspace and prefixes branch names.
-- `baseBranch` (required): where tasks start when they set no `startingRef`.
+- `determination`: optional owner override for this run only (`low`, `balanced` or `high`). Read `determination` in `next` for the effective level, source and policy version.
+- `ledgerRequired`: set true when the workspace must already have a decision ledger. Losing an expected ledger holds launches.
+- `baseBranch`: for Git work, where tasks start when they set no `startingRef`.
 - `prBase`: the branch the final pull request targets, when it differs from `baseBranch`.
-- `repoUrl` (required): the repository every task works in.
+- `repoUrl`: the shared repository for Git work. Omit both Git fields for other work. Name the sources, result and checks in the brief instead.
 - `authority` (required): what the owner allowed, as `{"pushBranches": true|false, "openPullRequest": true|false, "closeWorkers": true|false, "offLimits": ["<system>", ...]}`. `closeWorkers` is optional: you close each finished worker yourself unless it is `false`, which means you ask the owner first. When `pushBranches` is false, the recorder refuses an agent that cannot see unpushed work unless you record that the harness's file transfer reached it (`dispatch --route transfer`).
 - `acceptanceCriteria`: the checks the whole run must pass, as a list. The final verifier checks these.
 - `selfAgentId`: your own handle, for a person reading the plan. The recorder knows the lead by the `--writer` that `init` recorded.
@@ -19,7 +21,7 @@
 - `name` (required): lower-case words joined by hyphens, unique in the plan. An open question in the repository's decision ledger holds the task when one of its blocks is `<rootSlug>/<name>`, character for character.
 - `type` (required): `worker`, `verifier`, or `subplanner` for a second-level lead.
 - `scopedGoal` (required): the outcome this task owns, written to stand alone.
-- `model` (required): the seat's model and effort from the settings, such as `anthropic/claude-sonnet-5-5@high`. Write the value the way this harness selects a model.
+- `seat` and `seatReason`: name the configured job class and why it fits. The recorder resolves model and effort. Existing plans with `model` remain readable. If both fields are supplied the model must match the seat.
 - `pathsAllowed`: globs the task may change. `**` crosses directories, `*` and `?` stay inside one name, and a bare directory matches only itself, so write `dir/**`. Letter case, a leading `./` and doubled slashes are ignored. A worker with none is treated as changing no files: it has nothing to integrate. Two tasks overlap when one path could match a glob of each, unless either task's `pathsForbidden` covers it. The recorder refuses overlapping tasks that would work in one checkout at the same time, and warns when they work in separate checkouts.
 - `pathsForbidden`: globs it must leave alone, usually a sibling's.
 - `acceptance`: checks for this task, each one observable.
@@ -77,7 +79,8 @@ Ask these in order.
     {
       "name": "toggle-ui",
       "type": "worker",
-      "model": "anthropic/claude-sonnet-5-5@high",
+      "seat": "worker",
+      "seatReason": "The controls and reload checks are specified.",
       "scopedGoal": "Add a theme toggle to Settings > Appearance that switches the theme at once.",
       "pathsAllowed": ["packages/ui/src/settings/**", "packages/ui/src/theme/**"],
       "acceptance": ["The toggle renders and flips the theme without a reload"],
@@ -86,7 +89,8 @@ Ask these in order.
     {
       "name": "preference-api",
       "type": "worker",
-      "model": "anthropic/claude-opus-5-5@medium",
+      "seat": "worker_judgment",
+      "seatReason": "Migration and rollback choices remain open.",
       "scopedGoal": "Store the theme choice per user and return it with the session.",
       "pathsAllowed": ["packages/api/src/preferences/**", "packages/api/migrations/**"],
       "acceptance": ["The choice is returned after sign-out and sign-in"],
@@ -96,14 +100,16 @@ Ask these in order.
       "name": "check-preference-api",
       "type": "verifier",
       "verifies": "preference-api",
-      "model": "anthropic/claude-opus-5-5@medium",
+      "seat": "verifier",
+      "seatReason": "Check the migration independently.",
       "scopedGoal": "Confirm the migration is reversible and the stored choice survives a new session."
     },
     {
       "name": "final-check",
       "type": "verifier",
       "dependsOn": ["toggle-ui", "preference-api"],
-      "model": "anthropic/claude-opus-5-5@medium",
+      "seat": "verifier",
+      "seatReason": "Check the combined result independently.",
       "scopedGoal": "On the integration branch, confirm every run acceptance check by using the app."
     }
   ]

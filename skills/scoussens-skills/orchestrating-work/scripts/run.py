@@ -676,11 +676,26 @@ def check_plan(plan, settings, depth, kinds=None):
         label = task["name"]
         if names.count(label) > 1:
             errors.append(f"{label}: name is used by more than one task")
-        problem = model_problem(task["model"])
+        seat = task.get("seat")
+        model = task.get("model")
+        if seat:
+            allowed = {"worker": ("worker", "worker_judgment", "worker_mechanical"),
+                       "verifier": ("verifier",), "subplanner": ("sublead",)}
+            if seat not in allowed[task["type"]]:
+                errors.append(f"{label}: seat {seat} does not match {task['type']}")
+            if not task.get("seatReason"):
+                errors.append(f"{label}: explain why this job needs {seat} in seatReason")
+            configured = settings["seats"].get(seat)
+            if model and model != configured:
+                errors.append(f"{label}: model disagrees with the configured {seat} seat")
+            model = configured
+            if model and not re.fullmatch(r"[^@\s]+@[^@\s]+", model):
+                errors.append(f"{label}: configure {seat} with a model and effort")
+        problem = model_problem(model)
         if problem:
             errors.append(f"{label}: model {problem}; name the seat's model from the orchestrate settings")
-        elif "@" not in task["model"]:
-            warnings.append(f"{label}: model {task['model']} names no effort; add @<effort> where the harness accepts one")
+        elif "@" not in model:
+            warnings.append(f"{label}: model {model} names no effort; add @<effort> where the harness accepts one")
         for wanted in task.get("dependsOn") or []:
             if wanted == label:
                 errors.append(f"{label}: depends on itself")
@@ -797,10 +812,16 @@ def shares_checkout(kind, route):
     return kind.get("workspace") != "isolated"
 
 
+def resolved_task(task, settings):
+    if isinstance(task.get("seat"), str):
+        return {**task, "model": settings["seats"].get(task["seat"])}
+    return task
+
+
 def new_row(task, plan):
     return {"name": task["name"], "type": task["type"],
             "branch": f"orch/{plan['rootSlug']}/{task['name']}",
-            "startingRef": task.get("startingRef") or plan["baseBranch"], "startCommit": None,
+            "startingRef": task.get("startingRef") or plan.get("baseBranch", "workspace"), "startCommit": None,
             "dependsOn": needs(task), "model": task["model"], "agentId": None, "handleKind": None,
             "handleTerm": None, "status": "pending", "resultStatus": None, "handoffPath": None, "startedAt": None,
             "finishedAt": None, "lastUpdate": None, "note": None, "attempts": 0, "prNumber": None,
@@ -821,20 +842,22 @@ class Run:
         self.meta = self.state["run"]
         self.settings = self.meta["settings"]
         tasks = self.plan.get("tasks")
-        self.tasks = {t["name"]: t for t in (tasks if isinstance(tasks, list) else [])
+        self.tasks = {t["name"]: resolved_task(t, self.settings) for t in (tasks if isinstance(tasks, list) else [])
                       if isinstance(t, dict) and isinstance(t.get("name"), str)}
         self.rows = {r["name"]: r for r in self.state["tasks"]}
         self.adopted = self.state["adopted"]
         self.ledger_file = ledger_path(self.meta["root"])
         self.token = run_token(self.workspace, self.ledger_file)
         self.ledger, self.ledger_fault = read_ledger(self.ledger_file)
+        if self.ledger is None and not self.ledger_fault and self.settings.get("ledgerRequired"):
+            self.ledger_fault = f"expected decision ledger missing at {self.ledger_file}"
         # In the ledger's priority order, which every list of asks below keeps.
         self.asks = sibling("decisions").open_asks(self.ledger, self.ledger_file) if self.ledger else []
         slug = self.plan.get("rootSlug")
         self.prefix = f"{slug}/" if isinstance(slug, str) else None  # a block names this run's task after it
 
     def ledger_path(self):
-        """The repository's ledger, or None when the run's root is in no Git repository."""
+        """The ledger for this run's authorized workspace."""
         return self.ledger_file
 
     def decisions_cli(self, command, *rest):
@@ -1271,6 +1294,7 @@ class Run:
                            "If the plan needs more launches, ask the owner in those words.")
         out = {
             "runId": self.meta["runId"], "writer": self.meta["writer"], "harness": self.meta["harness"],
+            "determination": self.settings.get("policy"),
             "root": self.meta["root"], "depth": self.meta["depth"],
             "authority": self.meta["authority"], "agents": self.meta["agents"],
             "elapsedHours": elapsed, "hoursBudget": limits["hours"] or None, "taskHours": task_hours or None,
@@ -1482,6 +1506,8 @@ class Run:
 
     def save(self):
         self.meta["revision"] += 1
+        if self.ledger is not None:
+            self.settings["ledgerRequired"] = True
         self.state["tasks"] = list(self.rows.values())
         write_state(self.workspace, self.state)
         self.write_weights()
@@ -1594,15 +1620,8 @@ def sibling(name):
 
 
 def ledger_path(root):
-    """The repository's ledger, the file decision-needed's decisions.py writes with no --ledger: the
-    default_path of the run's root. None when the root is unknown or in no Git repository."""
-    if not root:
-        return None
-    decisions = sibling("decisions")
-    try:
-        return decisions.default_path(root)
-    except decisions.Refusal:
-        return None
+    """Never cross an explicit workspace boundary by searching parent repositories."""
+    return Path(root) / ".nthplusio-skills" / "decisions.json" if root else None
 
 
 def read_ledger(path):
@@ -1622,7 +1641,15 @@ def load_settings(root):
         found = skills_config.resolve(root, "orchestrate", DECLARATION)
     except ValueError as err:
         raise Refusal(f"the orchestrate settings do not resolve: {err}")
-    return found["values"], found["revision"]
+    settings = found["values"]
+    settings["determinationSource"] = found["sources"].get("determination", "default")
+    return settings, found["revision"]
+
+
+def snapshot_policy(settings, plan, root):
+    settings["policy"] = {"version": 1, "level": plan.get("determination", settings.get("determination", "balanced")),
+                          "source": "run" if "determination" in plan else settings.get("determinationSource", "default")}
+    settings["ledgerRequired"] = bool(plan.get("ledgerRequired") or ledger_path(root).exists())
 
 
 def agent_kind(run, wanted):
@@ -1859,6 +1886,7 @@ def cmd_init(args):
     root = Path(args.root).resolve()
     agents, warning = read_agents(root, args.harness)
     warnings = plan_or_refuse(plan, settings, args.depth, agents["kinds"])
+    snapshot_policy(settings, plan, root)
     if warning:
         warnings.append(warning)
     baseline = take_baseline(root, workspace)
@@ -1872,12 +1900,12 @@ def cmd_init(args):
                      "root": str(root), "authority": plan["authority"], "agents": agents, "baseline": baseline,
                      "planDigest": plan_digest(plan), "closing": read_closing(root, args.harness),
                      "inspecting": read_inspecting(root, args.harness)},
-             "tasks": [new_row(t, plan) for t in plan["tasks"]], "adopted": [], "attention": []}
+             "tasks": [new_row(resolved_task(t, settings), plan) for t in plan["tasks"]], "adopted": [], "attention": []}
     (workspace / "handoffs").mkdir(exist_ok=True)
     write_state(workspace, state)
     Run(workspace).write_weights()
     return {"ok": True, "runId": state["run"]["runId"], "tasks": len(state["tasks"]), "warnings": warnings,
-            "limits": settings["limits"], "authority": plan["authority"],
+            "limits": settings["limits"], "authority": plan["authority"], "determination": settings["policy"],
             "handleKinds": [kind["native"] for kind in agents["kinds"]] + ["lead"],
             "baseline": baseline and baseline["head"]}
 
@@ -1902,6 +1930,8 @@ def cmd_sync(args):
             seen_check(run, args.seen)
         root = Path(args.root or run.meta["root"] or ".").resolve()
         limits = {"before": dict(run.settings["limits"])}
+        previous_policy = run.settings.get("policy")
+        required = run.settings.get("ledgerRequired", False)
         if args.refresh_settings:
             run.meta["settings"], run.meta["settingsRevision"] = load_settings(root)
             run.settings = run.meta["settings"]
@@ -1916,6 +1946,11 @@ def cmd_sync(args):
             warning = (f"discovery.json no longer maps the agents of {run.meta['harness']}; the run keeps the kinds "
                        "it recorded earlier")
         warnings = plan_or_refuse(run.plan, run.settings, run.meta["depth"], run.meta["agents"]["kinds"])
+        snapshot_policy(run.settings, run.plan, root)
+        run.settings["ledgerRequired"] |= required
+        if previous_policy and previous_policy != run.settings["policy"]:
+            run.attention(f"Determination changed from {previous_policy} to {run.settings['policy']}; applies to new choices only")
+        run.tasks = {t["name"]: resolved_task(t, run.settings) for t in run.plan["tasks"]}
         if warning:
             warnings.append(warning)
         run.meta["root"] = str(root)
@@ -1948,7 +1983,7 @@ def cmd_sync(args):
                 restored.append(name)
             if row["status"] == "pending":
                 row.update(model=task["model"], dependsOn=needs(task), type=task["type"],
-                           startingRef=task.get("startingRef") or run.plan["baseBranch"])
+                           startingRef=task.get("startingRef") or run.plan.get("baseBranch", "workspace"))
             else:
                 row["dependsOn"] = needs(task)
             if row["status"] == "running" and row["paths"] is None:
@@ -2052,7 +2087,9 @@ def cmd_reserve(args):
         row["reserved"] = {"at": now(), "title": title}
         row["lastUpdate"] = now()
         run.save()
+        requested = run.suggested_model(row) if row["attempts"] else task["model"]
         return {"ok": True, "task": args.task, "attempt": row["attempts"] + 1, "title": title,
+                "seat": task.get("seat"), "seatReason": task.get("seatReason"), "model": requested or row["model"],
                 "reserved": row["reserved"]["at"]}
 
 

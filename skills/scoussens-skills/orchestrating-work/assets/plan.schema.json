@@ -3,8 +3,10 @@
   "title": "orchestrating-work plan.json",
   "description": "What one orchestrated run will do. The lead writes it; scripts/run.py checks it against this file at init, check and sync, then applies the rules a schema cannot state: names that must exist, loops, seats and depth.",
   "type": "object",
-  "required": ["goal", "rootSlug", "baseBranch", "repoUrl", "authority", "tasks"],
+  "required": ["goal", "rootSlug", "authority", "tasks"],
   "properties": {
+    "determination": {"enum": ["low", "balanced", "high"]},
+    "ledgerRequired": {"type": "boolean", "description": "Hold launches until this workspace's decision ledger is available."},
     "$schema": {"type": "string"},
     "goal": {"$ref": "#/$defs/text", "description": "the owner's goal, in their words"},
     "summary": {"type": "string", "description": "one plain line for a status page"},
@@ -56,9 +58,11 @@
     },
     "task": {
       "type": "object",
-      "required": ["name", "type", "scopedGoal", "model"],
+      "required": ["name", "type", "scopedGoal"],
       "additionalProperties": false,
       "properties": {
+        "seat": {"enum": ["worker", "worker_judgment", "worker_mechanical", "verifier", "sublead"]},
+        "seatReason": {"$ref": "#/$defs/text"},
         "name": {"$ref": "#/$defs/name", "description": "lower-case words joined by hyphens, unique in the plan"},
         "type": {"enum": ["worker", "subplanner", "verifier"]},
         "scopedGoal": {"$ref": "#/$defs/text", "description": "the outcome this task owns, written to stand alone"},
