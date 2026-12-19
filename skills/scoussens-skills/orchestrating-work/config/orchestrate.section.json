@@ -77,6 +77,11 @@
         "check_minutes": {
           "type": "integer",
           "default": 30
+        },
+        "watchdog_continuations": {
+          "type": "integer",
+          "question": "How many consecutive automatic continuations may an opted-in run request (0 disables recovery)?",
+          "default": 3
         }
       }
     },
