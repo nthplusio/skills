@@ -16,7 +16,9 @@ SKILL = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(SKILL / "scripts"))
 import triage  # noqa: E402
 
-TRACKER = {"values": {"kind": "linear", "create": {"status": "Triage"}}}
+TRACKER = {"values": {"kind": "linear", "create": {"status": "Triage"}, "writes": "ask",
+                      "capabilities": {"attachment": "native"}}}
+SETTINGS = {"values": {"evidence": {"frames": "attach"}}}
 
 
 def finding(id, verdict, **extra):
@@ -25,11 +27,12 @@ def finding(id, verdict, **extra):
 
 
 LEDGER = {
-    "recording": {"id": "rec-1", "source": "thenact"},
+    "recording": {"id": "rec-1", "source": "thenact", "url": "https://thenact.com/recordings/rec-1"},
     "build": {"environment": "staging", "commits": {"web": "95e0e70"}},
     "findings": [
         finding("N1", {"type": "new", "team": "UI", "parent": "UI-757", "priority": "medium",
-                       "title": "Arrows move the wrong way", "body": "## What happens\nThe arrows move left."}),
+                       "title": "Arrows move the wrong way", "body": "## What happens\nThe arrows move left."},
+                frames=[{"id": "f-1", "file": "frames/N1.png", "url": "https://thenact.com/frames/f-1"}]),
         finding("N2", {"type": "fold_into", "ticket": "UI-985", "comment": "Recording evidence for the role table."}),
         finding("N3", {"type": "fixed_not_deployed", "pr": "#3717", "commit": "abc123"}),
         finding("N4", {"type": "tracker_lags", "ticket": "UI-939", "pr": "#3627", "comment": "Shipped in #3627."}),
@@ -46,8 +49,8 @@ class Triage(unittest.TestCase):
         self.dir = Path(self.tmp.name)
         self.log = self.dir / "filed.jsonl"
 
-    def plan(self, ledger=LEDGER):
-        return triage.plan(copy.deepcopy(ledger), TRACKER)
+    def plan(self, ledger=LEDGER, tracker=TRACKER, settings=SETTINGS):
+        return triage.plan(copy.deepcopy(ledger), tracker, settings)
 
     def test_counts_come_from_the_ledger(self):
         # Prevents: hand-counted totals in the report that disagree with the findings.
@@ -75,7 +78,7 @@ class Triage(unittest.TestCase):
                          [("W1", "N1", "create"), ("W2", "N2", "comment"), ("W3", "N4", "close")])
         # Prevents: a redundant comment on a ticket already filed from this recording.
         self.assertEqual([r["finding"] for r in frozen["reported"]], ["N3", "N5", "N6"])
-        self.assertTrue(frozen["writes"][0]["fields"]["body"].endswith("triage-key: rec-1/N1"))
+        self.assertTrue(frozen["writes"][0]["fields"]["body"].endswith("[triage-key: rec-1/N1]"))
         # An open field takes the configured default, and the plan names it so approval covers it.
         self.assertEqual((frozen["writes"][0]["fields"]["status"], frozen["writes"][0]["defaulted"]),
                          ("Triage", ["assignee", "status"]))
@@ -83,32 +86,80 @@ class Triage(unittest.TestCase):
     def test_approval_covers_one_frozen_plan(self):
         # Prevents: filing something the approved plan did not list, such as an unplanned retitle.
         frozen = self.plan()
-        self.assertEqual(len(triage.pending(frozen, frozen["hash"], self.log)), 3)
+        self.assertEqual(len(triage.pending(frozen, frozen["hash"], self.log, TRACKER)), 3)
         edited = self.plan({**LEDGER, "findings": [*LEDGER["findings"][:1], finding("N9", {
             "type": "fold_into", "ticket": "UI-985", "comment": "Also retitle it."})]})
         with self.assertRaisesRegex(ValueError, "approval covers plan"):
-            triage.pending(edited, frozen["hash"], self.log)
+            triage.pending(edited, frozen["hash"], self.log, TRACKER)
         tampered = copy.deepcopy(frozen)
         tampered["writes"][0]["fields"]["title"] = "Something else"
         with self.assertRaisesRegex(ValueError, "no longer match"):
-            triage.pending(tampered, frozen["hash"], self.log)
+            triage.pending(tampered, frozen["hash"], self.log, TRACKER)
 
     def test_a_rerun_resumes_from_the_log(self):
         # Prevents: a run that stops after one write with no record of what remains.
         frozen = self.plan()
-        triage.record(self.log, "W1", "done", ticket="UI-1001")
-        triage.record(self.log, "W2", "failed", note="429")
-        triage.record(self.log, "W3", "existing", ticket="UI-939")
-        self.assertEqual([w["id"] for w in triage.pending(frozen, frozen["hash"], self.log)], ["W2"])
-        triage.record(self.log, "W2", "done", ticket="UI-985")
-        self.assertEqual(triage.pending(frozen, frozen["hash"], self.log), [])
+        triage.record(self.log, frozen, "W1", "done", ticket="UI-1001")
+        triage.record(self.log, frozen, "W2", "failed", note="429")
+        triage.record(self.log, frozen, "W3", "existing", ticket="UI-939")
+        self.assertEqual([w["id"] for w in triage.pending(frozen, frozen["hash"], self.log, TRACKER)], ["W2"])
+        triage.record(self.log, frozen, "W2", "done", ticket="UI-985")
+        self.assertEqual(triage.pending(frozen, frozen["hash"], self.log, TRACKER), [])
+
+    def test_a_revised_plan_resumes_by_finding_not_by_write_number(self):
+        # Prevents: a new finding renumbering the writes, so filing skips one finding and repeats another.
+        first = self.plan()
+        triage.record(self.log, first, "W1", "done", ticket="UI-1001")
+        revised = self.plan({**LEDGER, "findings": [finding("N0", {
+            "type": "fold_into", "ticket": "UI-900", "comment": "Seen again."}), *LEDGER["findings"]]})
+        self.assertEqual([w["finding"] for w in triage.pending(revised, revised["hash"], self.log, TRACKER)],
+                         ["N0", "N2", "N4"])
+
+    def test_one_marker_never_contains_another(self):
+        # Prevents: a check for N2's marker matching the ticket filed for N20, and skipping N2.
+        ledger = {**LEDGER, "findings": [finding(id, {"type": "fold_into", "ticket": "UI-1", "comment": "c"})
+                                         for id in ("N2", "N20", "N22")]}
+        keys = [w["key"] for w in self.plan(ledger)["writes"]]
+        self.assertEqual([a for a in keys for b in keys if a != b and a in b], [])
+
+    def test_filing_refuses_unless_writes_is_ask(self):
+        # Prevents: `writes: never` stopping nothing, as in the first dry run, where pending listed every write.
+        frozen = self.plan()
+        for writes in ("never",):
+            with self.subTest(writes=writes), self.assertRaisesRegex(ValueError, "writes"):
+                triage.pending(frozen, frozen["hash"], self.log, {"values": {**TRACKER["values"], "writes": writes}})
+
+    def test_evidence_is_part_of_the_approved_plan(self):
+        # Prevents: approving a plan whose screenshots and recording links are left to the filer's memory.
+        frozen = self.plan()
+        create, comment = frozen["writes"][0], frozen["writes"][1]
+        self.assertEqual(create["evidence"], [{"link": "https://thenact.com/recordings/rec-1", "at": "1:02:03"},
+                                              {"attach": "frames/N1.png", "frame": "f-1"}])
+        self.assertIn("Evidence: https://thenact.com/recordings/rec-1 at 1:02:03", comment["body"])
+        unframed = {**LEDGER, "findings": [{**LEDGER["findings"][0], "frames": []}, *LEDGER["findings"][1:]]}
+        self.assertNotEqual(self.plan(unframed)["hash"], frozen["hash"])
+        # A tracker that cannot take an attachment gets the frame's link instead, and the plan says so.
+        linked = self.plan(tracker={"values": {**TRACKER["values"], "capabilities": {"attachment": "none"}}})
+        self.assertEqual(linked["writes"][0]["evidence"][1], {"link": "https://thenact.com/frames/f-1", "frame": "f-1"})
+        self.assertIn("Evidence: https://thenact.com/frames/f-1", linked["writes"][0]["fields"]["body"])
+        self.assertEqual(self.plan(settings={"values": {"evidence": {"frames": "none"}}})["writes"][0]["evidence"],
+                         [{"link": "https://thenact.com/recordings/rec-1", "at": "1:02:03"}])
+
+    def test_compare_checks_the_evidence(self):
+        # Prevents: a readback that passes a ticket whose screenshot was never attached.
+        frozen = self.plan()
+        fields = frozen["writes"][0]["fields"]
+        ticket = {"title": fields["title"], "team": "UI", "parent": "UI-757", "priority": "Medium",
+                  "status": "Triage", "body": fields["body"]}
+        self.assertEqual(triage.compare(frozen, "W1", ticket), ["evidence: N1.png is not attached"])
+        self.assertEqual(triage.compare(frozen, "W1", {**ticket, "attachments": ["N1.png"]}), [])
 
     def test_compare_reads_back_the_whole_ticket(self):
         # Prevents: a partial readback that misses a stale heading or a dropped marker.
         frozen = self.plan()
         fields = frozen["writes"][0]["fields"]
         good = {"title": fields["title"], "team": "ui", "parent": "UI-757", "priority": "Medium",
-                "status": "Triage", "body": fields["body"]}
+                "status": "Triage", "body": fields["body"], "attachments": ["N1.png"]}
         self.assertEqual(triage.compare(frozen, "W1", good), [])
         stale = {**good, "body": fields["body"].replace("## What happens", "## Old heading")}
         self.assertEqual(triage.compare(frozen, "W1", stale), ["body: read back differs from the planned body"])
