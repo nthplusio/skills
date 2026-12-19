@@ -44,10 +44,20 @@
     },
     "create": {
       "type": "object",
-      "question": "What status and assignee should a newly filed ticket get when the approved plan leaves them open?",
+      "question": "What status and assignee should a newly filed ticket get when the approved plan leaves them open? Trackers often give each team its own statuses; name a team under teams when its status or assignee differs.",
       "properties": {
         "status": {"type": "string"},
-        "assignee": {"type": "string"}
+        "assignee": {"type": "string"},
+        "teams": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "object",
+            "properties": {
+              "status": {"type": "string"},
+              "assignee": {"type": "string"}
+            }
+          }
+        }
       }
     },
     "template": {

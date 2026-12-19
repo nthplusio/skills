@@ -80,10 +80,11 @@ python3 <this skill>/scripts/triage.py pending $RUN/plan.json --approved <hash> 
 
 For each pending write, in order:
 
-1. Read the exact place the write goes and look for its `key` marker. Do not search for it: tracker search misses text deep in a description, and list results cut descriptions short. For a comment, close or merge, read every comment on the target ticket. For a create, list every ticket under the planned parent and fetch each one in full. If the marker is there, record `existing` and skip to the readback.
-2. Make exactly the planned write through the configured tracker, with every item in its `evidence`: attach each `attach` file to the ticket.
-3. Record it: `triage.py record $RUN/filed.jsonl --plan $RUN/plan.json --write W1 --status done --ticket <id> --url <url>`. Record `failed` with a note on an error and continue.
-4. Read the whole ticket back into JSON and run `triage.py compare $RUN/plan.json --write W1 --readback <file>`. A difference is fixed now or reported, never left for later.
+1. Read the exact place the write goes into JSON and run `triage.py marked $RUN/plan.json --write W1 --readback <file>`. Do not search the tracker for the marker: search misses text deep in a description, list results cut descriptions short, and trackers escape the marker's brackets when they store it, which `marked` allows for. For a comment, close or merge, read the target ticket with every comment. For a create, list every ticket under the planned parent and fetch each one in full. If `marked` names a ticket, record `existing` and skip to the readback.
+2. For a comment, close or merge, read the target's comments posted since the step 3 snapshot. If one already says what the write says, or contradicts it (such as a fix that now covers what the comment calls missing), do not write: record `failed` with a note and take the finding back to step 4.
+3. Make exactly the planned write through the configured tracker, with every item in its `evidence`: attach each `attach` file to the ticket.
+4. Record it: `triage.py record $RUN/filed.jsonl --plan $RUN/plan.json --write W1 --status done --ticket <id> --url <url>`. Record `failed` with a note on an error and continue.
+5. Read the whole ticket back into JSON and run `triage.py compare $RUN/plan.json --write W1 --readback <file>`. A difference is fixed now or reported, never left for later.
 
 The log stores each write's marker, so rerunning `pending` resumes from it even after a revised plan renumbers the writes.
 
