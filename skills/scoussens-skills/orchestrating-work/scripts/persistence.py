@@ -459,8 +459,20 @@ def checkpoint(records, lid):
     files = files_of(records, lid)
     content = content_digest(files)
     with locked(store_dir(store) / "locators" / f".{lid}.lock"):
-        locator, _ = read_locator(store, lid)
-        if locator and locator.get("content") == content and verified_checkpoint(locator)[0]:
+        locator, fault = read_locator(store, lid)
+        if fault:
+            raise Refusal(f"recovery fault: {fault}")
+        if locator:
+            previous, fault = verified_checkpoint(locator)
+            if fault:
+                raise Refusal(f"recovery fault: {fault}")
+            missing = {e["path"] for e in previous["files"]} - files.keys()
+            if missing:
+                raise Refusal(f"recovery fault: restore {sorted(missing)[0]} before advancing the checkpoint")
+        for name, data in files.items():
+            if not valid(Path(name), data):
+                raise Refusal(f"recovery fault: repair {name} before advancing the checkpoint")
+        if locator and locator.get("content") == content:
             return locator
         made = [int(path.stem) for path in (store_dir(store) / "checkpoints" / lid).glob("*.json")
                 if path.stem.isdigit()]
@@ -565,11 +577,11 @@ def init_run(workspace, state_bytes, plan, writer, goal=None, store=None):
         if (lead or {}).get("status") == "released":
             raise Refusal(f"lead {lid} was released; a new run needs the owner to give the role back first")
         known_store = (lead or {}).get("store") or store
-        if not lead and read_locator(known_store, lid) != (None, None):
-            raise Refusal("recovery fault: a durable locator already exists; restore this lead before initialization")
         if known_store and known_run(known_store, lid, workspace):
             raise Refusal(f"the latest checkpoint of lead {lid} holds a run at {workspace} whose state.json is gone; "
                           "missing files never start a run over. Restore it with restore, then run next")
+        if not lead and read_locator(known_store, lid) != (None, None):
+            raise Refusal("recovery fault: a durable locator already exists; restore this lead before initialization")
         writes = []
         if lead is None:
             writes.append((path, None, encode(new_lead(writer, store))))

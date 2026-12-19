@@ -79,7 +79,7 @@ For each launchable task:
 
 `next` lists `toInspect`: running tasks whose agent nothing has shown at work for `limits.check_minutes`, 30 unless the settings say otherwise. Read each agent's state with the tool `inspecting.how` names and record what you saw: `run.py inspect <workspace> --writer <you> --seen <token> --task <name> --state working|idle|blocked|unreachable`. `idle` means its turn ended and no handoff came. A task whose agent is idle, blocked or unreachable moves to `stalled`, and `doNow` says how to restart it; report it as stalled until you see it at work.
 
-Before you end a turn with tasks running, make sure something will bring you back: a requested report, a wait, or a scheduled check. A requested report comes only from an agent that is working, so inspect every agent under `toInspect` first.
+Before you end a turn with tasks running, make sure something will bring you back: a requested report, a wait, or an explicitly authorized scheduled check. A requested report comes only from an agent that is working, so inspect every agent under `toInspect` first.
 
 ## 4. Collect
 
@@ -111,9 +111,9 @@ When a pull request already landed the task on the base branch, squashed or reba
 
 Retain the handoff and unique evidence. Reconcile before closure. Batch missing permissions into one owner question. Follow the [effect protocol](references/lifecycle.md): record intent, recheck permission, act, observe, then settle. Amp requires `archived: true`; verify termination for ephemeral workers. Report remaining handles and review conditions separately. Reuse requires a new reservation and brief.
 
-The recorder lists only agents a dispatch recorded. An open agent that belongs to this work and has no task in the run, such as one started before the run, stays open unless you record it: check that its work is saved, then run `run.py adopt <workspace> --writer <you> --seen <token> --handle-id <handle> --note "<what it did and where its work is>"`. `next` then lists it under `toClose`.
+`reconcile` compares host listings with recorded attempts and adoptions. Never close an unknown handle. An open agent that belongs to this work and has no task in the run, such as one started before the run, stays open unless you record it: check that its work is saved, then run `run.py adopt <workspace> --writer <you> --seen <token> --handle-id <handle> --note "<what it did and where its work is>"`. `next` then lists it under `toClose`.
 
-A helper ends by itself and is never listed. An agent whose task used its attempts stays open until a replan removes the task.
+A helper ends by itself and is never listed. Preserve failed and cancelled attempts, then remove obsolete tasks through a replan and confirm closure.
 
 ## 7. Check the whole once
 

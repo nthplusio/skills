@@ -2910,7 +2910,7 @@ class LeadText(Workspace):
         for part in ("**Running means dispatched, not working.**", "record it with `run.py inspect`",
                      "idle with no handoff has stalled", "--state working|idle|blocked|unreachable",
                      "`limits.check_minutes`", "--brief <the brief's file>", '"carry on" starts nothing',
-                     "inspect every agent under `toInspect` first", "and no brief."):
+                     "inspect every agent under `toInspect` first", "Observe the actual handle, model and effort"):
             self.assertIn(part, skill)
         amp = (SKILL / "references" / "amp.md").read_text(encoding="utf-8")
         line = next(line for line in amp.splitlines() if line.startswith("- **Inspect a thread.**"))
@@ -2920,8 +2920,8 @@ class LeadText(Workspace):
 
     def test_the_skill_names_the_commands_that_keep_the_number_of_open_workers_down(self):
         skill = (SKILL / "SKILL.md").read_text(encoding="utf-8")
-        for part in ("**Close each worker as soon as `next` lists it under `toClose`.**", '`"closeWorkers": false`',
-                     "`askOwner` true", "run.py adopt <workspace>", "`--reuse <handle>`",
+        for part in ("Reconcile before closure.", '`"closeWorkers": false`',
+                     "Amp requires `archived: true`", "run.py adopt <workspace>", "`--reuse <handle>`",
                      "`--merged <the commit it landed as>`", "the total number of launches in the whole run",
                      "It is not the number of workers at once"):
             self.assertIn(part, skill)
