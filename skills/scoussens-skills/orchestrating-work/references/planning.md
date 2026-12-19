@@ -58,7 +58,7 @@ Asks named in `after` join the run's decisions, so answering, vetoing or editing
 
 ## Review again on progress
 
-`decisionQueue.progressed` flags new results, rework and integration separately. Review partial and failed handoffs too. A first launch alone changes nothing. Seated runs track every task, including work not yet mapped to an outcome. Legacy runs track the tasks in their breakdown. Each affected outcome's criteria return to `gaps`. A changed ruling reopens linked topics, including outcomes of tasks it held. Changes to the plan, goal, authenticated directions or amendments require a full review.
+`decisionQueue.progressed` flags new results, rework and integration separately. Review partial and failed handoffs too. A first launch alone changes nothing. All runs track tasks named in the breakdown. Seated runs also track producers and support tasks outside it. A separate final check can refresh evidence without reopening design. Each affected outcome's criteria return to `gaps`. A changed ruling reopens linked topics, including outcomes of tasks it held. Changes to the plan, goal, authenticated directions or amendments require a full review.
 
 At each review, read the finished work's handoff for new questions, design later outcomes that just cleared, and record every new choice before you cover the criteria again.
 

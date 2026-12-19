@@ -52,7 +52,7 @@ def progress(run, digest):
     names = {name for item in items(run.plan) for name in item.get("tasks", []) + item.get("after", [])
              if name in run.tasks}
     if run.settings.get("seatPlan"):
-        names.update(run.tasks)
+        names.update(name for name, task in run.tasks.items() if task["type"] != "verifier")
     result = {}
     for name in sorted(names):
         evidence = []
