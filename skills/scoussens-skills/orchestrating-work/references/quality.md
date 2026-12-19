@@ -62,11 +62,12 @@ Only the latest check of a criterion counts. A check goes stale, and its criteri
 - its result's bytes or revision changed, or can no longer be observed;
 - its criterion was amended;
 - a ruling it relied on changed, such as a veto;
-- its task started another attempt;
+- its task or its final verifier started another attempt;
+- the owner corrected the goal or added a directive, the planned outcomes changed, or a producer's scope or integration changed;
 - its `--fresh-until` passed;
 - a check it depends on is stale or did not pass.
 
-Missing, stale, failed and inconclusive evidence all count as gaps. `quality.py status` lists every criterion with its state and reason. When you cannot tell which criteria a change touched, record a new check for each one that might be affected; never edit a check to make it pass.
+Missing, stale, failed and inconclusive evidence all count as gaps. `quality.py status` lists every criterion with its state and reason. For a stale pass, send the updated inputs to a fresh final verifier attempt, then record its findings. Reviewing decisions, generating a brief or repeating `check` with the old reviewer cannot verify changed bytes.
 
 ## Acceptance across the goal
 
@@ -79,15 +80,15 @@ A goal can have several runs: a run started with `init --goal <id>` contributes 
 | `unchecked` | The run cannot be checked now, for example because its `plan.json` was edited and not synced. |
 | `withdrawn` | The owner withdrew the run from the goal. It neither blocks nor delivers the goal, and it launches nothing more. |
 
-Each run is judged by its own current evidence. A pass in one run never covers a criterion of another, even when both state the same run criteria. Runs of other goals are not read. The lead reads sibling runs without taking their locks, and a sibling's own view does not look across runs, so the check cannot wait on itself or recurse.
+Each run needs its own current evidence. A pass in one run never covers a criterion of another, even when both use the same IDs. Other goals do not count. A legacy model-only run can still show `allPassed` locally. If it contributes to a seated goal without independent verification, `goalWide` reports it as `unchecked`. Carry its work into a configured seat plan, verify it there and obtain owner approval before withdrawing the old run.
 
 The check reads every run again each time, so a change after integration reopens an earlier run. When a later run's commit moves HEAD past what an earlier run's final verifier checked, that pass and every `--of run` check of that run go stale. Before the goal can be delivered, the earlier run needs a fresh final check and a new check of its criteria.
 
 Three things require `goalWide` to be accepted:
 
 - `record --kind delivery`, which also requires the run's own `goalAccepted`. It stores the latest check of every live criterion of each accepted run, with its state and run name, and the state of every run.
-- A `complete` verdict from `continuation-check`. A run that is accepted while the goal is not gets `blocked`, naming the runs to continue.
-- `readyToConsolidate` in `next`.
+- A `complete` verdict from `continuation-check`. When a sibling has work the lead can do, `continue` names that workspace and the action. Look in `goalWide.actions` before waiting. A genuine external hold does not create work.
+- `readyToConsolidate` in `next` for a delivered outcome. Consolidation also requires closeout across runs, including after cancellation.
 
 A delivered goal whose evidence goes stale keeps its status, and `next` adds a notice that the evidence is no longer current.
 
@@ -97,7 +98,7 @@ To stand down a run, such as one a continuation replaced, the owner must authori
 run.py record <workspace> --writer <you> --seen <token> --kind withdraw --principal owner --source-ref <message> --authenticated --text "<why>"
 ```
 
-It refuses while the run has a running or reserved task or an unsettled effect. It applies only to an open goal. A cancelled goal cannot be delivered.
+Withdrawal applies only to an open goal and refuses while a task is running or reserved or an effect remains unsettled. Record the same authorization separately in each run it names. Withdrawal ends production work. Reconcile any remaining workers and effects before releasing the lead. Withdrawal grants no permission to archive a worker. A cancelled goal cannot be delivered.
 
 ## When the record is missing
 

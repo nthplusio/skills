@@ -565,7 +565,7 @@ def recorder():
     return run
 
 
-def observe(run):
+def observations(run):
     """What a check is compared with now, read from a run.py Run."""
     revisions = {}
     for name, row in run.rows.items():
@@ -576,12 +576,50 @@ def observe(run):
     head = top and recorder().commit_of(top, "HEAD")
     if head:
         revisions["run"] = head
-    observed = {"ledger": run.ledger, "attempts": {n: r["attempts"] for n, r in run.rows.items()},
-                "vetoes": recorder().sibling("decisions").invalidated(run.ledger) if run.ledger else {},
-                "revisions": revisions, "at": datetime.now(timezone.utc)}
-    if run.tracks_closeout and run.goal["imported"]:
+    return {"ledger": run.ledger, "attempts": {n: r["attempts"] for n, r in run.rows.items()},
+            "vetoes": recorder().sibling("decisions").invalidated(run.ledger) if run.ledger else {},
+            "revisions": revisions, "at": datetime.now(timezone.utc)}
+
+
+def final_inputs(run):
+    """Inputs to the integrated check, independent of planning acknowledgements and worker closure."""
+    directives = [d for d in run.goal.get("directives", []) if d["kind"] in ("directive", "correction")]
+    inputs = {n: [run.tasks[n].get("scopedGoal"), r["attempts"], r["integration"]] for n, r in run.rows.items()
+              if n in run.tasks and r["type"] != "verifier" and not run.superseded(n)}
+    return sha([run.plan.get("goal"), run.plan.get("outcomes"), directives, inputs, criteria_digest(run.quality)])
+
+
+def verifier_change(run, row):
+    """A fresh attempt is needed before the same reviewer can attest to changed evidence."""
+    record = run.quality
+    brief = record["briefs"].get(row["name"], {})
+    if brief.get("attempt") != row["attempts"]:
+        brief = brief.get("previous", {})
+    if brief.get("attempt") == row["attempts"]:
+        if brief.get("inputs") and brief["inputs"] != final_inputs(run):
+            return "the goal or integrated result changed since the final brief"
+        if brief.get("result") and brief["result"] != integrated_file(run, row):
+            return "the integrated file changed since the final brief"
+    by_id = {c["id"]: c for c in record["checks"]}
+    observed = None
+    for check in record["checks"]:
+        if (check["reviewer"] != row["agentId"] or check["outcome"] != "pass"
+                or check.get("verifier", row["name"]) != row["name"]
+                or check["attempts"].get(row["name"]) != row["attempts"]):
+            continue
+        if check.get("inputs") and check["inputs"] != final_inputs(run):
+            return "the goal or integrated result changed since verification"
+        observed = observed or observations(run)
+        ok, reason = assess(record, check, frozenset(), by_id, observed)
+        if not ok:
+            return f"{check['id']} is stale: {reason}"
+
+
+def observe(run):
+    observed = observations(run)
+    if run.tracks_closeout:
         observed["reviewers"] = [r["agentId"] for r in run.rows.values() if run.final(r) and run.passed(r)
-                                 and not run.stale(r) and not run.moved(r)]
+                                 and not run.superseded(r["name"]) and not run.stale(r) and not run.moved(r)]
     return observed
 
 
@@ -752,15 +790,22 @@ def cmd_brief(args):
         for ident in args.decision or []:
             if entry(run.ledger, ident) is None:
                 raise Refusal(f"{ident} is not in the decision ledger")
-        cited = sorted(set(args.decision or []) | set(record["briefs"].get(args.task, {}).get("decisions", [])))
+        previous = record["briefs"].get(args.task, {})
+        cited = sorted(set(args.decision or []) | set(previous.get("decisions", [])))
         record["briefs"][args.task] = {"decisions": cited, "at": now()}
+        if run.tracks_closeout and run.final(run.rows[args.task]):
+            record["briefs"][args.task]["inputs"] = final_inputs(run)
+            if previous.get("attempt") != run.rows[args.task]["attempts"]:
+                previous = previous.get("previous", {})
+            if previous:
+                record["briefs"][args.task]["previous"] = {k: previous.get(k) for k in ("attempt", "inputs", "result")}
         text = block(record, run.plan, run.ledger, args.task)
         if not args.block_only:
             save_to = args.save_to or str(run.workspace / "inbox" / f"{args.task}.brief.md")
             row = run.rows[args.task]
             if run.final(row) and (result := integrated_file(run, row)):
                 record["briefs"][args.task]["result"] = result
-            candidate = observe(run)["revisions"].get("run") if run.final(row) else None
+            candidate = observations(run)["revisions"].get("run") if run.final(row) else None
             text = brief_text(record, run.plan, run.ledger, run.meta, run.rows, args.task,
                               args.report or "End with the handoff below as your final message.", save_to, candidate)
         record["briefs"][args.task].update(digest=sha(text.rstrip().encode()), attempt=run.rows[args.task]["attempts"] + 1,
@@ -825,8 +870,9 @@ def cmd_check(args):
         if args.outcome == "pass" and args.reviewer in made:
             raise Refusal(f"{args.reviewer} produced what these criteria judge, and no producer approves its own "
                           "output; have an independent verifier check it and record that verifier as --reviewer")
-        if args.outcome == "pass" and run.tracks_closeout and (not reviewer or run.moved(reviewer)):
-            raise Refusal("passing evidence needs a successful current final verifier handle")
+        if args.outcome == "pass" and run.tracks_closeout:
+            if not reviewer or run.superseded(reviewer["name"]) or run.moved(reviewer):
+                raise Refusal("passing evidence needs a successful current final verifier handle; verify changed inputs again")
         known = {c["id"] for c in record["checks"]}
         missing = [dep for dep in args.depends_on or [] if dep not in known]
         if missing:
@@ -842,9 +888,14 @@ def cmd_check(args):
                  "method": args.method, "reviewer": args.reviewer, "producers": sorted(made),
                  "result": result, "freshUntil": args.fresh_until, "dependsOn": args.depends_on or [],
                  "rulings": {ident: fingerprint(run.ledger, ident) for ident in rulings},
-                 "vetoes": observe(run)["vetoes"],
-                 "attempts": {name: run.rows[name]["attempts"] for name in run.rows if name in scopes or "run" in scopes},
+                 "vetoes": observations(run)["vetoes"],
+                 "attempts": {name: row["attempts"] for name, row in run.rows.items() if name in scopes or
+                              ("run" in scopes and (not run.tracks_closeout or row["type"] != "verifier"))},
                  "at": now()}
+        if run.tracks_closeout and args.outcome == "pass":
+            check["verifier"] = reviewer["name"]
+            check["attempts"][reviewer["name"]] = reviewer["attempts"]
+            check["inputs"] = final_inputs(run)
         if integrated and integrated != result:
             check["integratedFile"] = integrated
         record["checks"].append(check)

@@ -4,7 +4,7 @@ goal is delivered or complete. Unrelated goals and withdrawn runs neither block 
 import json
 import subprocess
 import sys
-from test_run import SCRIPT, Workspace
+from test_run import SCRIPT, Workspace, task
 
 WORKER = {"model": "anthropic/claude-opus-5-5", "effort": "medium", "state": "idle"}
 HANDOFF = "## Status\nsuccess\n## Branch\n(no branch)\n## Verification\nunit-test-verified\n"
@@ -118,10 +118,98 @@ class GoalRuns(Workspace):
     def verdict(self):
         """The continuation-check verdict, or the refusal that says the lead must keep working."""
         done = self.run_cli("continuation-check")
-        return json.loads(done.stdout) if done.returncode == 0 else {"verdict": "continue", "why": done.stderr}
+        self.assertIn(done.returncode, (0, 1), done.stderr)
+        return json.loads(done.stdout)
 
 
 class Contributing(GoalRuns):
+    def test_model_only_sibling_needs_independent_verification_even_after_freeze(self):
+        goal = self.begin("first")["goal"]
+        self.use("legacy")
+        self.plan(task("old", pathsAllowed=[]), rootSlug="legacy", repoUrl=None, baseBranch=None,
+                  acceptanceCriteria=["Do not invent a date"])
+        self.ok("init", "--goal", goal)
+        self.dispatch("old", "--route", "transfer")
+        self.finish("old", HANDOFF)
+        self.use("first")
+        self.accept()
+        self.assertIn("legacy", self.deliver(self.refused))
+        self.use("legacy")
+        self.assertEqual(self.quality("freeze").returncode, 0)
+        recorded = self.check_as("never-dispatched", self.root / "handoff.md")
+        self.assertEqual(recorded.returncode, 0, recorded.stderr)  # legacy local checks still work
+        self.assertTrue(self.ok("next")["allPassed"])
+        self.use("first")
+        self.assertIn("legacy: model-only", self.deliver(self.refused))
+
+    def test_a_genuine_external_hold_in_both_runs_does_not_invent_work(self):
+        self.research = {**self.research, "hold": "source unavailable"}
+        goal = self.begin("first")["goal"]
+        self.begin("second", goal)
+        self.enter()
+        for slug in ("first", "second"):
+            self.use(slug)
+            self.observe()
+            self.ok("review-decisions", "--impact", "Wait for sources", "--area", "R1", "research", "dates")
+        report = self.verdict()
+        self.assertEqual(report["verdict"], "blocked", report)
+        self.assertIn("source unavailable", report["blocked"]["condition"])
+
+    def check_as(self, reviewer, path):
+        return self.quality("check", "--criterion", "R1", "--reviewer", reviewer, "--outcome", "pass",
+                            "--method", "compare", "--expected", "no date", "--observed", "none", "--result-file", path)
+
+    def test_changed_bytes_need_a_new_verifier_attempt(self):
+        self.begin("first")
+        self.accept()
+        self.close()
+        path = self.root / "first-dates-handoff.md"
+        path.write_text("a different finding")
+        self.assertIn("stale", self.ok("next")["quality"]["gaps"]["R1"])
+        self.assertIn("verifier", self.check_as("T-first-review-1", path).stderr)
+        self.deliver(self.refused)
+        self.attempt("review")
+        self.check("--result-file", path)
+        self.deliver(self.ok)
+
+    def test_reviewing_decisions_cannot_reverify_a_corrected_goal(self):
+        self.begin("first")
+        self.accept()
+        self.ok("record", "--kind", "correction", "--principal", "owner", "--source-ref", "msg-3",
+                "--authenticated", "--text", "Check the third source too", *self.writer())
+        self.ok("review-decisions", "--impact", "Check again", "--area", "R1", "settled", "Use all three")
+        self.assertIn("stale", self.ok("next")["quality"]["gaps"]["R1"])
+        self.deliver(self.refused)
+        self.assertEqual(self.quality("brief", "--task", "review").returncode, 0)
+        self.assertIn("verifier", self.check_as("T-first-review-1", self.root / "first-dates-handoff.md").stderr)
+        self.attempt("review")
+        self.check("--result-file", self.root / "first-dates-handoff.md")
+        self.deliver(self.ok)
+
+    def test_withdrawals_share_a_source_but_preserve_worker_cleanup(self):
+        goal = self.begin("first")["goal"]
+        self.begin("spare", goal)
+        self.withdraw(self.ok)
+        self.begin("other", goal)
+        self.enter()
+        self.observe()
+        self.attempt("dates")
+        self.withdraw(self.ok)
+        self.assertTrue(self.withdraw(self.ok)["unchanged"])
+        self.assertFalse(self.ok("next")["closeout"])
+        self.use("first")
+        self.accept()
+        self.close()
+        self.deliver(self.ok)
+        self.ok("report")
+        self.assertEqual(self.verdict()["verdict"], "continue")
+        self.use("other")
+        self.close()
+        self.assertTrue(self.ok("next")["closeout"])
+        self.use("first")
+        self.ok("record", "--kind", "release-lead", "--principal", "owner", "--source-ref", "msg-10",
+                "--authenticated", "--text", "Done", *self.writer())
+
     def test_one_runs_evidence_cannot_deliver_an_unfinished_sibling(self):
         goal = self.begin("first")["goal"]
         self.begin("second", goal)  # independent later-phase work, not started yet
@@ -135,9 +223,14 @@ class Contributing(GoalRuns):
         self.assertTrue(any(b.startswith("second: dates has not passed") for b in wide["blockers"]), wide)
         self.assertIn("second", self.deliver(self.refused))
         self.assertEqual(self.ok("next")["delivery"], "open")
+        self.use("second")
+        self.observe()
+        self.assertIn("dates", self.ok("next")["launchable"])
+        self.use("first")
         report = self.verdict()
-        self.assertEqual(report["verdict"], "blocked", report)
-        self.assertIn("second", report["blocked"]["recovery"])
+        self.assertEqual(report["verdict"], "continue", report)
+        self.assertFalse(report["canEndTurn"])
+        self.assertIn("second", report["next"]["do"])
 
         self.use("second")
         self.accept()

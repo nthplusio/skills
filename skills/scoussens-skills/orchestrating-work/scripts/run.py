@@ -982,6 +982,8 @@ class Run:
                 raise Refusal("recovery fault: writer and lead disagree; resume to finish any transfer")
         elif self.tracks_closeout:
             raise Refusal("recovery fault: restore quality.json and lifecycle.json before continuing")
+        elif (self.workspace / "parent.json").is_file():
+            self.goal, self.lead = sibling("persistence").lineage(self.workspace)
         # In the ledger's priority order, which every list of asks below keeps.
         self.asks = sibling("decisions").open_asks(self.ledger, self.ledger_file) if self.ledger else []
         slug = self.plan.get("rootSlug")
@@ -1215,7 +1217,8 @@ class Run:
                 return not self.final_hold(row) and not self.unintegrated(row)
             if row["resultStatus"] == "success":
                 ev = self.evidence(row)
-                return bool(self.stale(row) or (ev and ev["checked"] and not self.wrong_commit(row) and self.moved(row)))
+                checked = (ev and ev["checked"] and not self.wrong_commit(row)) or (not ev and self.tracks_closeout)
+                return bool(self.stale(row) or (checked and self.moved(row)))
             return False
         target = self.rows.get(self.tasks.get(row["name"], {}).get("verifies"))
         return bool(target and row["verifiedAttempt"] is not None and target["attempts"] > row["verifiedAttempt"]
@@ -1308,6 +1311,8 @@ class Run:
         ev = self.evidence(row)
         if not self.final(row) or row["status"] != "handed-off" or row["resultStatus"] != "success":
             return None
+        if self.tracks_closeout and (why := sibling("quality").verifier_change(self, row)):
+            return why
         if ev is None:
             return "no candidate commit was recorded" if top_of(self.meta["root"]) else None
         cand, top = ev["candidate"], top_of(self.meta["root"])
@@ -1540,6 +1545,8 @@ class Run:
         the task again and its work, when it changes files, is in the result."""
         if row["status"] == "running":
             return "it is still running"
+        if self.withdrawn():
+            return None
         if row["status"] in ("pruned", "cancelled") or self.superseded(row["name"]):
             return None
         if self.unread(row):
@@ -1929,7 +1936,9 @@ class Run:
             out["pendingEffects"] = [op["id"] for op in data["operations"] if op["status"] in ("intended", "uncertain")]
             out["unmatchedWorkers"] = [w["handle"] for w in host["unmatched"] if w["class"] != "unrelated"]
             out["closureApprovals"] = [w["handle"] for w in host["pendingApprovals"]]
-            out["goalAccepted"] = bool(out["allPassed"] and quality.get("allCovered") and not self.ledger_fault
+            out["withdrawn"] = self.withdrawn()
+            out["goalAccepted"] = bool(not out["withdrawn"] and self.goal["status"] != "cancelled"
+                                       and out["allPassed"] and quality.get("allCovered") and not self.ledger_fault
                                        and not queue.get("fault") and not queue["reviewRequired"]
                                        and not queue["open"] and not queue["disclose"]
                                        and not out["awaitingDecision"] and not out["toIntegrate"] and not out["unlocated"]
@@ -1937,10 +1946,12 @@ class Run:
                                        and not host["observationGap"] and not host["discrepancies"]
                                        and not host["modelUnverified"] and not out["pendingEffects"]
                                        and out["planning"]["acceptsGoal"])
-            out["closeout"] = bool(settled and not host["counts"]["openWorkers"] and not host["observationGap"]
+            retired = out["withdrawn"] or self.goal["status"] == "cancelled"
+            out["closeout"] = bool((settled or retired) and not running and not reserved and not holding
+                                   and not host["counts"]["openWorkers"] and (retired or not host["observationGap"])
                                    and not host["discrepancies"] and not out["pendingEffects"] and not out["unmatchedWorkers"])
             if (host["observationGap"] or quality.get("drift") or self.goal["status"] != "open"
-                    or self.lead["status"] != "active" or self.withdrawn()):
+                    or self.lead["status"] != "active" or out["withdrawn"]):
                 out["launchable"] = []
             if across:
                 wide = out["goalWide"] = self.goal_wide(out)
@@ -1948,6 +1959,10 @@ class Run:
                     notices.append("The goal was delivered on evidence that is no longer current: "
                                    f"{'; '.join(wide['blockers'])}. Do not report it as delivered until new "
                                    "independent checks pass in every run.")
+        elif self.withdrawn():
+            out["withdrawn"] = True
+            out["launchable"] = []
+            out["closeout"] = not (running or reserved or to_close)
         since = self.since_report(out)
         out["sinceReport"] = since
         if since:
@@ -1955,13 +1970,17 @@ class Run:
                            f"{'; '.join(item['event'] for item in since)}. Whether the owner hears about it now is "
                            "your judgment; report writes the report.")
         out["doNow"] = self.do_now(out)
-        if self.tracks_closeout and host["observationGap"]:
+        if out.get("withdrawn"):
+            out["doNow"] = ([] if out["closeout"] else ["Reconcile remaining workers and effects in this withdrawn run."])
+        elif self.tracks_closeout and host["observationGap"]:
             out["doNow"] = ["Observe all worker pages for this entry, then reconcile and run next again."]
+        elif out.get("goalWide", {}).get("actions"):
+            out["doNow"].extend(out["goalWide"]["actions"])
         return out
 
     def withdrawn(self):
         """Whether the owner withdrew this run from its goal: it neither blocks nor delivers the goal."""
-        return any(w["run"] == self.workspace.name for w in self.goal.get("withdrawn", []))
+        return any(w["run"] == self.workspace.name for w in getattr(self, "goal", {}).get("withdrawn", []))
 
     def goal_wide(self, out):
         """Whether every run that contributes to this run's goal is accepted on current evidence. Runs of other
@@ -1971,13 +1990,13 @@ class Run:
         runs, faults = store.runs_of(store.records_of(self.workspace), {self.goal["id"]})
         withdrawn = {w["run"] for w in self.goal.get("withdrawn", [])}
         entries, blockers = [], [f"recovery fault: {fault}" for fault in faults]
+        actions = []
+        closed = True
         for ws in runs:
             entry = {"run": ws.name, "workspace": str(ws)}
             entries.append(entry)
-            if ws.name in withdrawn:
-                entry.update(state="withdrawn", blockers=[])
-                continue
-            if ws.resolve() == self.workspace.resolve():
+            here = ws.resolve() == self.workspace.resolve()
+            if here:
                 view = out
             else:
                 try:
@@ -1987,13 +2006,34 @@ class Run:
                 except (Refusal, OSError, ValueError, KeyError, lifecycle().LifecycleError, store.Refusal) as err:
                     entry.update(state="unchecked", blockers=[f"it cannot be checked now: {err}"])
                     blockers.append(f"{ws.name}: {entry['blockers'][0]}")
+                    actions.append(f"Resolve {ws}: {err}")
+                    closed = False
                     continue
-            accepted = view.get("goalAccepted", view["allPassed"] and view["acceptance"]["state"] != "not-accepted")
+            closed = closed and bool(view.get("closeout") and not view.get("closureApprovals")
+                                     and not view.get("lifecycle", {}).get("holds"))
+            if ws.name in withdrawn:
+                entry.update(state="withdrawn", blockers=[])
+                if not here and not view.get("closeout"):
+                    actions.append(f"Reconcile remaining workers and effects in withdrawn run {ws}.")
+                continue
+            if "goalAccepted" not in view:
+                reason = ("model-only run: move its work to a configured seat plan, verify it independently "
+                          "and obtain owner approval to withdraw this run")
+                entry.update(state="unchecked", blockers=[reason])
+                blockers.append(f"{ws.name}: {reason}")
+                actions.append(f"{ws}: {reason}")
+                continue
+            accepted = view["goalAccepted"] and view["acceptance"]["state"] != "not-accepted"
+            if not here and (not accepted or not view["closeout"]):
+                local = continuation_check(other, view)
+                if local["verdict"] == "continue":
+                    actions.append(f"Continue {ws}: {local['next']['do']}")
             entry.update(state="accepted" if accepted else "open", blockers=[] if accepted else run_gaps(view))
             blockers += [f"{ws.name}: {why}" for why in entry["blockers"]]
         if not any(e["state"] == "accepted" for e in entries):
             blockers.append("no run of the goal is accepted")
-        return {"goal": self.goal["id"], "accepted": not blockers, "runs": entries, "blockers": blockers}
+        return {"goal": self.goal["id"], "accepted": not blockers, "runs": entries, "blockers": blockers,
+                "actions": actions, "closeout": closed and not faults}
 
     def quality_summary(self):
         """What next says of the frozen criteria and their evidence: None before quality.py froze any."""
@@ -2920,9 +2960,8 @@ def cmd_next(args):
         cancelled = out.get("delivery") == "cancelled"
         open_ids = {entry["id"] for entry in run.asks}
         record["readyToConsolidate"] = bool(
-            record["state"] == "current" and record["committed"] and out.get("closeout")
-            and not out["closureApprovals"] and not out["lifecycle"]["holds"]
-            and (cancelled or (out["goalAccepted"] and out.get("goalWide", {}).get("accepted")
+            record["state"] == "current" and record["committed"] and out.get("goalWide", {}).get("closeout")
+            and (cancelled or (out["goalAccepted"] and out["goalWide"]["accepted"]
                                and not open_ids.intersection(record["decisionIds"]))))
         if record["readyToConsolidate"]:
             out["doNow"].insert(0, "Check all contributing runs before using consolidating-orchestration for the outcome and ADRs.")
@@ -3190,6 +3229,9 @@ def continuation_check(run, out, local=(), wake=None, until=None, authorized_by=
         gates.append({"kind": "owner", "what": "outstanding design choices", "asks": sorted(outstanding)})
     for name, why in held.items():
         gates.append({"kind": "external", "what": f"{name} is held: {why}"})
+    if out.get("delivery") != "cancelled":
+        for action in out.get("goalWide", {}).get("actions", []):
+            need("actionable-work", "another run of the goal needs attention", action)
 
     if obligations.get("evidence") and not gates:
         need("actionable-work", "independent evidence is still missing", obligations["evidence"])
@@ -3353,7 +3395,7 @@ def launch_gate(run, row, task, name, launched, reuse=None):
     """Refuse a launch the run cannot take now. launched says the agent already exists; reuse names
     the open agent the task goes to, whose slot it takes."""
     stop = "stop the agent you launched and " if launched else ""
-    if run.tracks_closeout and (run.goal["status"] != "open" or run.lead["status"] != "active" or run.withdrawn()):
+    if run.withdrawn() or (run.tracks_closeout and (run.goal["status"] != "open" or run.lead["status"] != "active")):
         raise Refusal("this goal, this run or leadership has ended; no new launch belongs here")
     limits = run.settings["limits"]
     if task is None:
@@ -4559,12 +4601,14 @@ def cmd_record(args):
         if not args.authenticated or not args.source_ref.strip() or not args.principal.strip():
             raise Refusal("record requires the authenticated principal and source message")
         event = {"kind": args.kind, "source": args.source_ref, "principal": args.principal, "text": args.text}
+        if args.kind == "withdraw":
+            event["run"] = run.workspace.name
         path = store.goal_path(records, goal["id"])
         record = goal
         if args.kind == "release-lead":
             record, path = lead, store.lead_path(records, lead["id"])
         events = record.setdefault("directives", [])
-        if any(all(e[k] == v for k, v in event.items()) for e in events):
+        if any(all(e.get(k) == v for k, v in event.items()) for e in events):
             return {"ok": True, "unchanged": True}
         if args.kind in ("delivery", "withdraw") and goal["status"] != "open":
             raise Refusal(f"the goal is {goal['status']}; only an open goal is delivered or has runs withdrawn")
@@ -4581,7 +4625,10 @@ def cmd_record(args):
                 if entry["state"] != "accepted":
                     continue
                 each = run if Path(entry["workspace"]).resolve() == run.workspace.resolve() else Run(entry["workspace"])
-                goal["evidence"] += sibling("quality").evidence(each)
+                evidence = sibling("quality").evidence(each)
+                if not evidence or any(c["state"] != "pass" for c in evidence):
+                    raise Refusal(f"{entry['run']}: evidence changed during delivery; run next again")
+                goal["evidence"] += evidence
                 goal["amendments"] += [{**a, "run": entry["run"]} for a in each.quality["amendments"]]
                 decided.update(key for c in each.quality["checks"] for key in c["rulings"])
             goal["decisions"] = sorted(decided)
