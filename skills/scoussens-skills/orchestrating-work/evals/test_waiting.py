@@ -253,7 +253,8 @@ class SeatedAcceptance(Checkpoint):
         subprocess.run(git + ["-c", "user.name=Test", "-c", "user.email=test@example.org", "commit", "-qm", "base",
                               "--allow-empty"], env=self.env, check=True)
         head = subprocess.check_output(git + ["rev-parse", "HEAD"], env=self.env, text=True).strip()
-        self.plan(dates, review, repoUrl=None, baseBranch=None, acceptanceCriteria=["Do not invent a date"])
+        self.plan(dates, review, repoUrl=None, baseBranch=None, acceptanceCriteria=["Do not invent a date"],
+                  outcomes=[{"outcome": "Reconcile the source dates", "criteria": ["R1"], "tasks": ["dates"]}])
         self.ok("init", "--watchdog")
         subprocess.run([sys.executable, "-B", base.SCRIPT, "resume", "--root", self.root, "--handle", "lead"],
                        env=self.env, capture_output=True, check=True)
@@ -270,6 +271,8 @@ class SeatedAcceptance(Checkpoint):
                                "## Verification\nunit-test-verified\n")
         self.run_task("review", "T-review", [self.worker, {**self.worker, "handle": "T-review"}],
                       f"## Verification\nunit-test-verified\n## Target\nmain at {head}\n")
+        self.ok("review-decisions", "--impact", "Review compared the sources", "--area", "R1", "settled",
+                "Both dates have sources; record verification against the ruling")
         self.quality("check", "--criterion", "R1", "--reviewer", "T-review", "--outcome", "pass",
                      "--method", "compare sources", "--expected", "no date", "--observed", "none",
                      "--result-file", result)

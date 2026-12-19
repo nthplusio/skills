@@ -164,7 +164,7 @@ class SeatedCriteria(base.Workspace):
         brief.write_text(self.quality("brief", "--task", "dates"))
         self.ok("reserve", "--task", "dates")
         self.ok("dispatch", "--task", "dates", "--handle-id", "T-dates", "--handle-kind", "thread", "--brief", brief,
-                "--route", "transfer")
+                "--route", "transfer", "--collect", "report")
         self.observe(WORKER)
         self.ok("inspect", "--task", "dates", "--state", "working")
 

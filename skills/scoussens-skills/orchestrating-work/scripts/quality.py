@@ -409,7 +409,8 @@ def brief_text(record, plan, ledger, meta, rows, name, report, save_to, candidat
     if plan.get("baseBranch") and not task.get("openPR"):
         out.append("- Do not merge, rebase or open a pull request.")
     if plan.get("baseBranch"):
-        out.append(f"- Pushing branches is {'allowed' if authority.get('pushBranches') else 'not allowed'}.")
+        may_push = authority.get("pushBranches") and not task.get("support")
+        out.append(f"- Pushing branches is {'allowed' if may_push else 'not allowed'}.")
     if authority.get("offLimits"):
         out.append(f"- Do not touch: {', '.join(authority['offLimits'])}")
     if task.get("verifies"):

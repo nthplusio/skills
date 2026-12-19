@@ -54,7 +54,7 @@ Classify the request as a clarification, continuation, new outcome or status que
 
 Write `plan.json` in `.orchestrate/<rootSlug>/` at the authorized workspace root. In Git exclude private run state locally. Outside Git pass the workspace as `--root` and the explicit decision ledger to every skill. Use a separate root for each confidentiality boundary. Read [references/plan.md](references/plan.md) for fields and seats.
 
-- Trace each expected outcome to an observable check and the work still needed. Split at real dependencies. If one part needs a worker's result, name that input and start independent work from any phase now. Never invent work to fill slots.
+- Record the [whole goal breakdown](references/planning.md) in `plan.outcomes`. Trace each outcome to an observable check and the work still needed. Split at real dependencies. If one part needs a worker's result, name that input and start independent work from any phase now. Never invent work to fill slots.
 - Keep planning while slots are full. Revisit unanswered design questions, check assumptions shared across assignments and prepare integration checks. Delegate bounded research through `support` when useful. You decide what changes in the plan and ledger.
 - Write each task as if you will never steer it again: the outcome, why it matters, its paths, its acceptance checks and how they will be checked.
 - Give workers that run at the same time separate paths. The recorder refuses two tasks whose `pathsAllowed` overlap when both work in one checkout, and warns when they work in separate checkouts.
@@ -148,7 +148,7 @@ When the whole orchestration finishes in a repository, load `consolidating-orche
 | Verdict | Means | Then |
 | --- | --- | --- |
 | `continue` | You have work, or nothing certain would bring you back. | Do `next.do`, then run it again. |
-| `awaiting_event` | Every worker is seen at work and something will bring you back. | End your turn on a `report` or an authorized `schedule`; on a `wait`, do not end it, wait until `return.deadline`. |
+| `awaiting_event` | No independent design, decision, integration, verification or launch remains. The next input has a confirmed wake path. | End your turn on a `report` or an authorized `schedule`; on a `wait`, do not end it, wait until `return.deadline`. |
 | `awaiting_owner` | Every open ask has been shown, and only the owner's answer moves the run. | Give the summary line, end your turn, record each answer. |
 | `blocked` | Nothing can start and no event is coming. | Tell the owner `blocked.condition`, who can clear it and `blocked.recovery`, then end your turn. |
 | `complete` | Every check passed on the integrated result and the report covers it. | Give the final report. |

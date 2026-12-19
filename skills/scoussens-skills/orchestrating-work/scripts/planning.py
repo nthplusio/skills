@@ -7,8 +7,6 @@ what blocks it, and what the lead must plan now. run.py reads it; nothing here w
 
 import re
 
-FIELD = "outcomes"
-KEYS = ("outcome", "criteria", "tasks", "after")
 DECISION = re.compile(r"D[1-9][0-9]*")
 PROGRESS = "task:"  # prefix of a task's progress in the decision review's inputs
 PLAN_IT = ("Design it now, while workers run: split it into tasks in plan.json, order them with dependsOn, list them "
@@ -16,7 +14,7 @@ PLAN_IT = ("Design it now, while workers run: split it into tasks in plan.json, 
 
 
 def items(plan):
-    return [{"id": f"O{i}", **item} for i, item in enumerate(plan.get(FIELD) or [], 1)]
+    return [{"id": f"O{i}", **item} for i, item in enumerate(plan.get("outcomes", []), 1)]
 
 
 def criteria_ids(plan):
@@ -28,37 +26,17 @@ def criteria_ids(plan):
 def check(plan):
     """The errors in plan.outcomes, for check_plan. Task names are checked against plan.tasks, decision IDs only
     for their form: the ledger is read when the run is."""
-    value = plan.get(FIELD)
-    if value is None:
-        return []
-    if not isinstance(value, list):
-        return ["plan.outcomes must be a list"]
-    names = {t.get("name") for t in plan.get("tasks") or [] if isinstance(t, dict)}
+    names = {t["name"] for t in plan["tasks"]}
     known = criteria_ids(plan)
     errors = []
-    for index, item in enumerate(value, 1):
+    for index, item in enumerate(plan.get("outcomes", []), 1):
         ident = f"plan.outcomes O{index}"
-        if not isinstance(item, dict):
-            errors.append(f"{ident} must be an object with outcome and criteria")
-            continue
-        for key in sorted(item.keys() - set(KEYS)):
-            errors.append(f"{ident}: {key} is not an outcome field; use {', '.join(KEYS)}")
-        if not isinstance(item.get("outcome"), str) or not item["outcome"].strip():
-            errors.append(f"{ident}: outcome must say, in a line, what the result will have")
-        criteria = item.get("criteria")
-        if not isinstance(criteria, list) or not criteria:
-            errors.append(f"{ident}: criteria must list the criteria it serves, such as R1 or A2")
-        else:
-            for ref in criteria:
-                if ref not in known:
-                    errors.append(f"{ident}: criteria names {ref}, which is no criterion: use R1, R2, ... for "
-                                  "acceptanceCriteria and A1, A2, ... for decisionAreas")
+        for ref in item["criteria"]:
+            if ref not in known:
+                errors.append(f"{ident}: criteria names {ref}, which is no criterion: use R1, R2, ... for "
+                              "acceptanceCriteria and A1, A2, ... for decisionAreas")
         for key in ("tasks", "after"):
-            refs = item.get(key, [])
-            if not isinstance(refs, list) or not all(isinstance(ref, str) for ref in refs):
-                errors.append(f"{ident}: {key} must be a list of names")
-                continue
-            for ref in refs:
+            for ref in item.get(key, []):
                 if ref not in names and not (key == "after" and DECISION.fullmatch(ref)):
                     what = "a task" if key == "tasks" else "a task or a decision ID such as D7"
                     errors.append(f"{ident}: {key} names {ref}, which is not {what}")

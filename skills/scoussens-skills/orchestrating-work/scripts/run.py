@@ -744,12 +744,11 @@ def check_plan(plan, settings, depth, kinds=None):
             errors.append(f"plan.{dotted(path) or 'json'} {message}")
     if not isinstance(plan, dict):
         return errors, warnings
-    planning = sibling("planning")
-    for key in sorted(plan.keys() - rules["properties"].keys() - {planning.FIELD}):
+    for key in sorted(plan.keys() - rules["properties"].keys()):
         warnings.append(f"plan.{key} is not a field this skill reads")
     if not plan.get("acceptanceCriteria"):
         warnings.append("plan.acceptanceCriteria is empty; the final check has nothing to check against")
-    if any(path[:1] == ("tasks",) for path, _ in shape):
+    if any(path[:1] in (("tasks",), ("outcomes",)) for path, _ in shape):
         return errors, warnings
     if any(t.get("seat") for t in tasks) and (not all(t.get("seat") for t in tasks) or not plan.get("acceptanceCriteria")):
         errors.append("every task needs a configured seat and the goal needs acceptanceCriteria")
@@ -826,7 +825,7 @@ def check_plan(plan, settings, depth, kinds=None):
                 warnings.append(f"{label}: agent {wanted} puts {what} on the lead's own model, the run's most expensive "
                                 f"seat, because {how}; keep it to work small enough to be worth that, or remove agent "
                                 "and launch a kind that can be given the seat")
-    errors += planning.check(plan)
+    errors += sibling("planning").check(plan)
     if not errors:
         cycle = find_cycle(by_name)
         if cycle:
