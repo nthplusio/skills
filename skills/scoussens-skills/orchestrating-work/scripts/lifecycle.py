@@ -1,0 +1,577 @@
+#!/usr/bin/env python3
+"""Worker lifecycle and authority for an orchestrated run: seats, grants, reconciliation epochs, host
+observations, operations with receipts, wake routes, cross-run capacity and truthful counts.
+
+This module decides; it never acts. run.py reads the run's records, calls these functions and saves the
+result. The lead performs every effect with the host's own tools and records what the host showed.
+
+One sidecar per run workspace, lifecycle.json, holds what state.json does not:
+
+  epoch         the reconciliation epoch: a new one starts on each entry, and only observations made in the
+                current epoch count as fresh
+  ownership     the ownership revision and the writers a transfer fenced out
+  grants        authority from an authenticated principal: who, which action, on what, until when, from which
+                message. A prohibition is a grant with effect deny, and it wins
+  quoted        instructions that reached the lead as evidence (a relay, handoff, summary, note or copy). They
+                are kept, labelled with their source, and never authorize anything
+  observations  what the host showed of the workers, with source, time, scope, completeness and freshness limit
+  operations    each external effect the lead intends: an ID, action, target and grant before it runs, and the
+                observed receipt after. An interrupted operation turns uncertain and holds until a fresh
+                observation settles it
+  classified    workers the host shows that no record holds, as related, unrelated or unknown
+  exceptions    attempts the lead keeps on a model other than the one recorded, with the reason
+  retained      finished workers kept open on purpose, with the reason and when to review it
+
+Only the Python standard library is used, and nothing here calls Git or a host.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+SIDECAR = "lifecycle.json"
+VERSION = 1
+
+# A seat class, the settings key that names its model and effort, and when to choose it.
+SEATS = {
+    "mechanical": ("worker_mechanical", "repetitive work a check can confirm"),
+    "standard": ("worker", "bounded work with a clear outcome"),
+    "judgment": ("worker_judgment", "open choices inside an agreed outcome"),
+    "verifier": ("verifier", "an independent check of another agent's result"),
+    "sublead": ("sublead", "an independently owned effort larger than one context window"),
+}
+AUTHORITATIVE = ("owner-direct", "host-rule")  # channels that can carry authority
+EVIDENCE_ONLY = ("relay", "handoff", "summary", "note", "copied")  # channels that never can
+# Actions that need a grant: determination never stands in for one.
+GUARDED = ("publish", "spend", "disclose", "delete", "change-access", "archive", "push", "open-pr", "transfer",
+           "monitor", "launch")
+OPEN_STATES = ("working", "idle", "blocked")  # a worker the host shows in one of these is not closed
+WAKE_COLLECT = ("report", "wait")
+WAKE_COMPLETION = ("each", "together")
+
+
+class LifecycleError(Exception):
+    """A refusal: the message says what to do instead."""
+
+
+def now():
+    return datetime.now(timezone.utc).isoformat(timespec="milliseconds")
+
+
+def moment(text):
+    return datetime.fromisoformat(text)
+
+
+def short_id(prefix, *parts):
+    """A stable ID from what identifies the record, so recording it twice finds the first."""
+    return prefix + "-" + hashlib.sha256("\0".join(map(str, parts)).encode()).hexdigest()[:10]
+
+
+# --------------------------------------------------------------------------
+# The sidecar
+# --------------------------------------------------------------------------
+
+def empty():
+    return {"schemaVersion": VERSION, "epoch": {"id": 0, "startedAt": None, "by": None, "needsEntry": False},
+            "ownership": {"revision": 1, "fenced": []}, "grants": [], "quoted": [], "observations": [],
+            "operations": [], "classified": {}, "exceptions": [], "retained": []}
+
+
+def load(workspace):
+    """The run's sidecar. A run that never had one gets an empty record; a sidecar that cannot be read is a
+    recovery fault, never a reason to start over, since starting over would forget grants and operations."""
+    path = Path(workspace) / SIDECAR
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return empty()
+    except (OSError, ValueError) as err:
+        raise LifecycleError(f"{path} cannot be read ({err}); restore {path.name}.bak beside it, which holds the "
+                             "copy before the last save. Missing or broken lifecycle records never authorize "
+                             "starting them again")
+    if not isinstance(data, dict) or data.get("schemaVersion") != VERSION:
+        raise LifecycleError(f"{path} is not a lifecycle record this script wrote (schemaVersion "
+                             f"{data.get('schemaVersion') if isinstance(data, dict) else None}); restore "
+                             f"{path.name}.bak")
+    base = empty()
+    for key, value in base.items():
+        data.setdefault(key, value)
+    return data
+
+
+def save(workspace, data):
+    """Write the new file, flush it, keep the previous file as .bak without moving the live one away, swap
+    the new file in and sync the directory. The file holds observed worker details, so only its owner reads it."""
+    path = Path(workspace) / SIDECAR
+    scratch = path.with_name(path.name + ".tmp")
+    text = json.dumps(data, indent=2, sort_keys=True) + "\n"
+    json.loads(text)  # validate before anything replaces the live file
+    fd = os.open(scratch, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as handle:
+        handle.write(text)
+        handle.flush()
+        os.fsync(handle.fileno())
+    if path.exists():
+        backup = path.with_name(path.name + ".bak")
+        backup_scratch = path.with_name(path.name + ".bak.tmp")
+        backup_scratch.write_bytes(path.read_bytes())
+        os.replace(backup_scratch, backup)
+    os.replace(scratch, path)
+    try:
+        dirfd = os.open(path.parent, os.O_RDONLY)
+        try:
+            os.fsync(dirfd)
+        finally:
+            os.close(dirfd)
+    except OSError:
+        pass  # some filesystems cannot sync a directory; the replace itself is still atomic
+
+
+# --------------------------------------------------------------------------
+# Seats
+# --------------------------------------------------------------------------
+
+def resolve_seat(task, settings):
+    """Launch parameters for a task from the run's frozen seat settings: seat class, settings key, model,
+    effort and why. A task names its seat class (or a settings key) in `seat` and may say why in
+    `seatReason`. A task with only `model`, as plans written before seats have, keeps that model, and the
+    reason says so. A task whose `model` disagrees with its seat is refused: one of the two is wrong."""
+    seats = (settings or {}).get("seats") or {}
+    seat = task.get("seat")
+    if seat is None:
+        model = task.get("model")
+        if not isinstance(model, str) or not model:
+            raise LifecycleError(f"{task.get('name')} names neither a seat nor a model; set seat to one of "
+                                 f"{', '.join(SEATS)}")
+        key = next((k for k, v in seats.items() if v == model), None)
+        name = next((c for c, (k, _) in SEATS.items() if k == key), key)
+        return split({"seat": name, "key": key, "model": model,
+                      "reason": task.get("seatReason") or "the plan names this model directly"})
+    by_key = {key: cls for cls, (key, _) in SEATS.items()}
+    if seat in SEATS:
+        cls, key = seat, SEATS[seat][0]
+    elif seat in seats:
+        cls, key = by_key.get(seat, seat), seat
+    else:
+        raise LifecycleError(f"{task.get('name')} has seat {seat}, which is neither a seat class "
+                             f"({', '.join(SEATS)}) nor a key in the run's seat settings")
+    model = seats.get(key)
+    if not isinstance(model, str) or not model:
+        raise LifecycleError(f"the run's seat settings give no model for {key}; set seats.{key} and run sync "
+                             "--refresh-settings")
+    if task.get("model") not in (None, model):
+        raise LifecycleError(f"{task.get('name')} names seat {seat}, which is {model}, and model "
+                             f"{task['model']}; drop model or change the seat")
+    reason = task.get("seatReason") or (SEATS[cls][1] if cls in SEATS else f"settings seat {key}")
+    return split({"seat": cls, "key": key, "model": model, "reason": reason})
+
+
+def split(seat):
+    name, _, effort = seat["model"].partition("@")
+    return {**seat, "modelName": name, "effort": effort or None}
+
+
+# --------------------------------------------------------------------------
+# Grants and authorization
+# --------------------------------------------------------------------------
+
+def record_grant(data, principal, action, target, source, at=None, until=None, scope=None, effect="allow",
+                 authenticated=False):
+    """Record what a principal granted or prohibited. A source on an evidence-only channel, or one the host
+    could not authenticate, is quoted as source-labelled data and authorizes nothing. Returns (kind, entry)
+    with kind "grant" or "quoted". Recording the same grant from the same message twice keeps one."""
+    at = at or now()
+    channel, ref = source.get("channel"), source.get("ref")
+    if not ref:
+        raise LifecycleError("a grant needs the message it came from: pass --source-ref with a link to or ID of "
+                             "the owner's message")
+    if effect not in ("allow", "deny"):
+        raise LifecycleError("a grant's effect is allow or deny")
+    if until and moment(until) <= moment(at):
+        raise LifecycleError(f"--until {until} is not after {at}")
+    entry = {"principal": principal, "action": action, "target": target, "scope": scope, "effect": effect,
+             "validFrom": at, "validUntil": until, "revoked": None,
+             "source": {"channel": channel, "ref": ref, "authenticated": bool(authenticated)}, "recordedAt": now()}
+    if channel not in AUTHORITATIVE or not authenticated:
+        why = ("a relayed, copied or summarized instruction is evidence, never authority"
+               if channel in EVIDENCE_ONLY else
+               "the host did not authenticate its source" if channel in AUTHORITATIVE else
+               f"channel {channel} is not one that carries authority ({', '.join(AUTHORITATIVE)})")
+        entry["id"] = short_id("q", principal, action, target, channel, ref)
+        entry["why"] = why
+        if not any(q["id"] == entry["id"] for q in data["quoted"]):
+            data["quoted"].append(entry)
+        return "quoted", entry
+    entry["id"] = short_id("g", principal, action, target, effect, ref)
+    known = next((g for g in data["grants"] if g["id"] == entry["id"]), None)
+    if known:
+        return "grant", known
+    data["grants"].append(entry)
+    return "grant", entry
+
+
+def revoke(data, grant_id, source_ref, at=None):
+    grant = next((g for g in data["grants"] if g["id"] == grant_id), None)
+    if grant is None:
+        raise LifecycleError(f"{grant_id} is not a recorded grant")
+    if grant["revoked"] is None:
+        grant["revoked"] = {"at": at or now(), "source": source_ref}
+    return grant
+
+
+def covers(pattern, value):
+    return pattern == "*" or pattern == value or (pattern.endswith("*") and value.startswith(pattern[:-1]))
+
+
+def live(grant, at):
+    if grant["revoked"] and moment(grant["revoked"]["at"]) <= moment(at):
+        return False
+    if moment(grant["validFrom"]) > moment(at):
+        return False
+    return not (grant["validUntil"] and moment(grant["validUntil"]) <= moment(at))
+
+
+def authorize(principal, action, target, grants, at=None, legacy=None):
+    """(allowed, why, grant ID). A live prohibition that covers the action and target wins over every grant.
+    principal None accepts a grant from any recorded principal. legacy is the plan's authority, which the
+    owner settled at kickoff: closeWorkers, pushBranches and openPullRequest keep working for runs that
+    record no grants."""
+    at = at or now()
+    matching = [g for g in grants if covers(g["action"], action) and covers(g["target"], target)
+                and (principal is None or g["principal"] == principal)]
+    for g in matching:
+        if g["effect"] == "deny" and live(g, at):
+            return False, f"{g['principal']} prohibited {action} on {g['target']} ({g['id']}, {g['source']['ref']})", g["id"]
+    for g in matching:
+        if g["effect"] == "allow" and live(g, at):
+            return True, f"{g['principal']} granted {action} on {g['target']} ({g['id']})", g["id"]
+    stale = [g for g in matching if g["effect"] == "allow"]
+    if stale:
+        g = stale[0]
+        state = "was revoked" if g["revoked"] else "has expired" if g["validUntil"] else "is not valid yet"
+        return False, f"grant {g['id']} for {action} on {g['target']} {state}", None
+    flag = {"archive": "closeWorkers", "push": "pushBranches", "open-pr": "openPullRequest"}.get(action)
+    if legacy and flag:
+        value = legacy.get(flag)
+        if value is True or (flag == "closeWorkers" and value is not False):
+            return True, f"plan.json authority.{flag} allows it", None
+    return False, f"no authenticated grant allows {action} on {target}; hold it and ask the owner", None
+
+
+# --------------------------------------------------------------------------
+# Epochs and observations
+# --------------------------------------------------------------------------
+
+def start_epoch(data, by, at=None):
+    """A fresh reconciliation epoch, on each entry. Observations from earlier epochs stop counting, and an
+    operation that never got its receipt turns uncertain: it may have run."""
+    at = at or now()
+    data["epoch"] = {"id": data["epoch"]["id"] + 1, "startedAt": at, "by": by, "needsEntry": False}
+    for op in data["operations"]:
+        if op["status"] == "intended":
+            op["status"] = "uncertain"
+            op["note"] = f"no receipt when epoch {data['epoch']['id']} started; look it up before retrying"
+    return data["epoch"]
+
+
+def record_observation(data, source, workers, at=None, scope="workers", complete=True, fresh_minutes=15, pages=1):
+    """What the host showed, in the current epoch. workers is a list of {handle, title, kind, model, effort,
+    state, archived, parent}. scope "workers" means every worker related to this lead was listed; a scope
+    of "handle:<id>" covers one."""
+    if data["epoch"]["needsEntry"] or data["epoch"]["id"] == 0:
+        raise LifecycleError("no reconciliation epoch is open; run reconcile --entry first, then observe again")
+    if not source:
+        raise LifecycleError("an observation names its source, such as the host tool that listed the workers")
+    seen = {}
+    for w in workers:
+        if not isinstance(w, dict) or not isinstance(w.get("handle"), str):
+            raise LifecycleError("each observed worker needs a handle")
+        seen[w["handle"]] = {k: w.get(k) for k in ("handle", "title", "kind", "model", "effort", "state",
+                                                   "archived", "parent")}
+    at = at or now()
+    obs = {"id": short_id("o", data["epoch"]["id"], at, source, scope, len(data["observations"])),
+           "epoch": data["epoch"]["id"], "source": source, "at": at, "recordedAt": now(), "scope": scope,
+           "complete": bool(complete), "pages": pages, "freshMinutes": fresh_minutes,
+           "workers": [seen[h] for h in sorted(seen)]}
+    data["observations"].append(obs)
+    return obs
+
+
+def latest_view(data, handle, at=None, since=None):
+    """(the worker as the newest fresh observation of it shows it, the observation, why none counts)."""
+    at = at or now()
+    why = "no observation of it in this epoch"
+    for obs in reversed(data["observations"]):
+        if obs["epoch"] != data["epoch"]["id"]:
+            continue
+        if obs["scope"] not in ("workers", f"handle:{handle}"):
+            continue
+        age = (moment(at) - moment(obs["at"])).total_seconds() / 60
+        if age > obs["freshMinutes"]:
+            why = f"the last observation of it ({obs['id']}) is {int(age)} minutes old, past its {obs['freshMinutes']}"
+            break
+        if since and moment(obs["at"]) < moment(since):
+            why = f"the last observation of it ({obs['id']}) predates its change at {since}"
+            break
+        worker = next((w for w in obs["workers"] if w["handle"] == handle), None)
+        if worker is None and not obs["complete"]:
+            why = f"observation {obs['id']} was partial and did not list it"
+            continue
+        return worker, obs, None
+    return None, None, why
+
+
+def complete_view(data, at=None):
+    """The newest fresh, complete, all-worker observation of this epoch, or (None, why)."""
+    at = at or now()
+    for obs in reversed(data["observations"]):
+        if obs["epoch"] != data["epoch"]["id"] or obs["scope"] != "workers":
+            continue
+        age = (moment(at) - moment(obs["at"])).total_seconds() / 60
+        if age > obs["freshMinutes"]:
+            return None, f"the last full observation ({obs['id']}) is {int(age)} minutes old, past its {obs['freshMinutes']}"
+        if not obs["complete"]:
+            return None, f"the last full observation ({obs['id']}) was partial: list every page"
+        return obs, None
+    return None, "no full observation of the workers in this epoch"
+
+
+# --------------------------------------------------------------------------
+# Operations and receipts
+# --------------------------------------------------------------------------
+
+def intend(data, action, target, grant, at=None, detail=None):
+    """Save the intent of an external effect before it runs. (operation, new). An open operation on the same
+    action and target is returned instead of a second one, so a repeated intent never duplicates the effect."""
+    if data["epoch"]["needsEntry"]:
+        raise LifecycleError("ownership changed since the last entry; run reconcile --entry as the new writer first")
+    for op in data["operations"]:
+        if op["action"] == action and op["target"] == target and op["status"] in ("intended", "uncertain", "done"):
+            return op, False
+    op = {"id": short_id("op", action, target, len(data["operations"])), "action": action, "target": target,
+          "grant": grant, "detail": detail, "epoch": data["epoch"]["id"], "intendedAt": at or now(),
+          "status": "intended", "receipt": None, "note": None}
+    data["operations"].append(op)
+    return op, True
+
+
+def settle(data, op_id, outcome, evidence, at=None):
+    """Record what the host showed after an effect. outcome done, absent (it did not happen, so it may run
+    again under a new intent) or failed."""
+    op = next((o for o in data["operations"] if o["id"] == op_id), None)
+    if op is None:
+        raise LifecycleError(f"{op_id} is not a recorded operation")
+    if op["status"] == "done":
+        return op
+    if outcome not in ("done", "absent", "failed"):
+        raise LifecycleError("an operation's outcome is done, absent or failed")
+    op["status"] = {"done": "done", "absent": "absent", "failed": "failed"}[outcome]
+    op["receipt"] = {"at": at or now(), "outcome": outcome, "evidence": evidence, "epoch": data["epoch"]["id"]}
+    return op
+
+
+def transfer(data, old, new, grant, checkpoint, at=None):
+    """Hand the run to a new writer: a new ownership revision, the old writer fenced out, and no effect
+    until the new writer opens its own epoch with reconcile --entry."""
+    if new in data["ownership"]["fenced"]:
+        raise LifecycleError(f"{new} was fenced out by an earlier transfer; only a new grant to a new handle "
+                             "can bring the run back")
+    data["ownership"] = {"revision": data["ownership"]["revision"] + 1,
+                         "fenced": data["ownership"]["fenced"] + [old],
+                         "last": {"from": old, "to": new, "grant": grant, "checkpoint": checkpoint, "at": at or now()}}
+    data["epoch"]["needsEntry"] = True
+    return data["ownership"]
+
+
+def archived_in(worker):
+    return bool(worker) and worker.get("archived") is True
+
+
+# --------------------------------------------------------------------------
+# Reconciliation
+# --------------------------------------------------------------------------
+
+def wake(records, data, at=None):
+    """Each running attempt with no route that will bring the lead back: no report or wait was asked for and
+    its kind reports nothing. A granted monitor counts as a route."""
+    unsafe = []
+    for a in records["attempts"]:
+        if not a["running"] or a["term"] == "lead":
+            continue
+        if a.get("collect") in WAKE_COLLECT or a.get("completion") in WAKE_COMPLETION:
+            continue
+        ok, _, _ = authorize(None, "monitor", a["handle"], data["grants"], at)
+        if not ok:
+            unsafe.append({"task": a["task"], "handle": a["handle"],
+                           "why": "nothing will report it finished: ask it to report, wait on it, or ask the owner "
+                                  "once for monitoring"})
+    return unsafe
+
+
+def reconcile(records, data, at=None):
+    """Compare what the run recorded with what the host showed this epoch. Returns the discrepancies, the
+    permitted next actions and truthful counts. It never closes, launches or retries anything itself, and a
+    worker the host did not show is never taken as closed.
+
+    records: {"runId", "writer", "authority", "attempts": [{task, attempt, handle, kind, term, model,
+    running, latest, finished, closed, title}], "reserved": [{task, title}], "adopted": [{handle, closed}],
+    "toClose": [{agentId, askOwner, task}]}."""
+    at = at or now()
+    full, full_why = complete_view(data, at)
+    observed = {w["handle"]: w for w in (full["workers"] if full else [])}
+    known = {a["handle"] for a in records["attempts"]} | {a["handle"] for a in records["adopted"]} | {records["writer"]}
+    discrepancies, actions, holds = [], [], []
+
+    def flag(kind, **fields):
+        discrepancies.append({"kind": kind, **fields})
+
+    # Launches the lead may not have recorded: search by attempt title before any retry.
+    for item in records["reserved"]:
+        match = [w for w in observed.values() if w.get("title") == item["title"]]
+        if match:
+            flag("unrecorded-launch", task=item["task"], handle=match[0]["handle"], title=item["title"])
+            actions.append({"do": "dispatch", "task": item["task"], "handle": match[0]["handle"],
+                            "why": "the host shows an agent under the reserved title; record it, do not launch again"})
+        elif full:
+            actions.append({"do": "release", "task": item["task"],
+                            "why": "a complete observation shows no agent under the reserved title"})
+        else:
+            holds.append({"task": item["task"], "why": f"reserved launch unknown: {full_why}"})
+
+    # Recorded attempts against the host's view: model, liveness, closure.
+    exceptions = {(e["task"], e["attempt"]) for e in data["exceptions"]}
+    pending_ops = {op["target"] for op in data["operations"] if op["status"] in ("intended", "uncertain")}
+    unverified = []
+    for a in records["attempts"]:
+        if a["term"] == "lead" or a["term"] == "helper":
+            continue
+        worker, obs, why = latest_view(data, a["handle"], at)
+        if worker is None and why is None:  # a fresh complete view that does not list it
+            if not a["closed"]:
+                flag("missing", task=a["task"], handle=a["handle"],
+                     why="a complete observation did not list it; a missing observation is not a closure")
+            continue
+        if worker is None:
+            if a["latest"] and not a["closed"]:
+                unverified.append({"task": a["task"], "handle": a["handle"], "why": why})
+            continue
+        if a["latest"] and a["running"]:
+            if worker.get("model") is None:
+                unverified.append({"task": a["task"], "handle": a["handle"],
+                                   "why": "the host did not report its model; unobserved is not compliance"})
+            elif full_model(worker) != a["model"] and (a["task"], a["attempt"]) not in exceptions:
+                flag("model-mismatch", task=a["task"], attempt=a["attempt"], handle=a["handle"],
+                     recorded=a["model"], observed=full_model(worker))
+                actions.append({"do": "reassign-or-except", "task": a["task"], "handle": a["handle"],
+                                "why": f"it runs on {full_model(worker)}, not the recorded {a['model']}: stop it and "
+                                       "launch on the seat, or record an exception with its reason"})
+        if a["closed"] and not archived_in(worker):
+            flag("close-unconfirmed", task=a["task"], handle=a["handle"],
+                 why="the run records it closed and the host shows it open")
+        if not a["closed"] and archived_in(worker) and a["latest"] and not a["running"] \
+                and a["handle"] not in pending_ops:  # an open operation settles it instead
+            actions.append({"do": "record-close", "handle": a["handle"],
+                            "why": "the host shows it archived; record the close the host already made"})
+
+    # Operations: an uncertain one is settled by a fresh observation or held with its dependents.
+    for op in data["operations"]:
+        if op["status"] not in ("intended", "uncertain"):
+            continue
+        worker, obs, why = latest_view(data, op["target"], at)
+        if op["action"] == "archive" and obs is not None:
+            if archived_in(worker):
+                actions.append({"do": "settle", "op": op["id"], "outcome": "done",
+                                "why": f"observation {obs['id']} shows {op['target']} archived"})
+                continue
+            if op["status"] == "uncertain":
+                actions.append({"do": "settle", "op": op["id"], "outcome": "absent",
+                                "why": f"observation {obs['id']} shows {op['target']} still open; settle it as "
+                                       "absent, then intend and archive again"})
+                continue
+        if op["status"] == "uncertain":
+            holds.append({"op": op["id"], "target": op["target"],
+                          "why": f"{op['action']} may have run: {why or 'look it up on the host'}"})
+
+    # Workers the host shows that no record holds.
+    unmatched = []
+    for handle, w in sorted(observed.items()):
+        if handle in known or archived_in(w):
+            continue
+        cls = data["classified"].get(handle, {}).get("class", "unknown")
+        unmatched.append({"handle": handle, "title": w.get("title"), "class": cls})
+        if cls == "related":
+            actions.append({"do": "adopt", "handle": handle,
+                            "why": "classified related: adopt it with a note saying where its work is"})
+
+    # Closures the run allows: archive only with authority, a fresh observation and no open operation on it.
+    pending_approvals = []
+    open_ops = {op["target"] for op in data["operations"] if op["action"] == "archive"
+                and op["status"] in ("intended", "uncertain", "done")}
+    for item in records["toClose"]:
+        handle = item["agentId"]
+        if handle in open_ops:
+            continue
+        worker, obs, why = latest_view(data, handle, at)
+        if worker is not None and archived_in(worker):
+            continue
+        ok, reason, grant = authorize(None, "archive", handle, data["grants"], at,
+                                      None if item["askOwner"] else records["authority"])
+        if not ok:
+            pending_approvals.append({"handle": handle, "task": item["task"], "why": reason})
+        elif worker is None:
+            holds.append({"handle": handle, "why": f"closing needs a fresh observation: {why or 'not listed'}"})
+        else:
+            actions.append({"do": "archive", "handle": handle, "grant": grant,
+                            "why": "finished and no longer needed: intend, archive with the host, then settle"})
+    if pending_approvals:
+        actions.append({"do": "ask-owner", "handles": [p["handle"] for p in pending_approvals],
+                        "why": "one decision-needed card for every closure that needs the owner's leave"})
+
+    retained = {r["handle"] for r in data["retained"]}
+    running = {a["handle"] for a in records["attempts"] if a["running"]}
+    finished_open = sorted(({a["handle"] for a in records["attempts"]
+                             if a["latest"] and not a["running"] and not a["closed"] and a["term"] == "owner"
+                             and not archived_in(observed.get(a["handle"]))}
+                            | {a["handle"] for a in records["adopted"]
+                               if not a["closed"] and not archived_in(observed.get(a["handle"]))}) - running)
+    open_workers = sorted({a["handle"] for a in records["attempts"]
+                           if a["term"] == "owner" and not a["closed"] and a["latest"]
+                           and not archived_in(observed.get(a["handle"]))}
+                          | set(finished_open)
+                          | {u["handle"] for u in unmatched if u["class"] != "unrelated"})
+    counts = {"openWorkers": len(open_workers), "finishedStillOpen": len(finished_open),
+              "reserved": len(records["reserved"]), "pendingApprovals": len(pending_approvals),
+              "retained": len(retained & set(finished_open)),
+              "unknown": sum(1 for u in unmatched if u["class"] == "unknown"),
+              "uncertainOperations": sum(1 for op in data["operations"] if op["status"] == "uncertain")}
+    return {"epoch": data["epoch"]["id"], "ownershipRevision": data["ownership"]["revision"],
+            "observation": {"id": full["id"], "at": full["at"], "source": full["source"]} if full else None,
+            "observationGap": full_why, "discrepancies": discrepancies, "unmatched": unmatched,
+            "modelUnverified": unverified, "holds": holds, "pendingApprovals": pending_approvals,
+            "actions": actions, "wake": wake(records, data, at), "counts": counts}
+
+
+def full_model(worker):
+    model = worker.get("model")
+    return f"{model}@{worker['effort']}" if model and worker.get("effort") and "@" not in model else model
+
+
+# --------------------------------------------------------------------------
+# Capacity across runs
+# --------------------------------------------------------------------------
+
+def capacity(runs, pool):
+    """One pool of worker slots for every run under a root. runs is [{runId, running: [handle], reserved:
+    [task], holding: [handle]}]. Handles are counted once, and a reservation counts like a running worker."""
+    handles, reservations, per_run = set(), 0, {}
+    for r in runs:
+        mine = set(r["running"]) | set(r["holding"])
+        per_run[r["runId"]] = len(mine) + len(r["reserved"])
+        handles |= mine
+        reservations += len(r["reserved"])
+    used = len(handles) + reservations
+    return {"pool": pool, "used": used, "free": max(0, pool - used), "byRun": per_run}
