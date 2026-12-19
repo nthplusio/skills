@@ -851,6 +851,7 @@ class Run:
         self.ledger, self.ledger_fault = read_ledger(self.ledger_file)
         if self.ledger is None and not self.ledger_fault and self.settings.get("ledgerRequired"):
             self.ledger_fault = f"expected decision ledger missing at {self.ledger_file}"
+        self.quality, self.quality_fault = sibling("quality").load(self.workspace)
         # In the ledger's priority order, which every list of asks below keeps.
         self.asks = sibling("decisions").open_asks(self.ledger, self.ledger_file) if self.ledger else []
         slug = self.plan.get("rootSlug")
@@ -1173,6 +1174,7 @@ class Run:
         limits = self.settings["limits"]
         running, reserved = self.running(), self.reserved()
         to_close, holding, spent = self.to_close(), self.holding(), self.spent()
+        quality = self.quality_summary()
         free = max(0, min(limits["concurrent"] - len(running) - len(reserved) - len(holding),
                           limits["dispatches"] - spent - len(reserved)))
         if self.hours_left() == 0:
@@ -1324,9 +1326,12 @@ class Run:
             "closing": {**self.meta["closing"], "closeWorkers": self.may_close()},
             "settled": settled,
             "allPassed": bool(live) and all(self.passed(r) if r["type"] != "verifier"
-                                           else r["resultStatus"] == "success" and not self.stale(r) for r in live),
+                                           else r["resultStatus"] == "success" and not self.stale(r) for r in live)
+            and (quality is None or quality.get("allCovered") is True),
             "attention": self.state["attention"], "notices": notices,
         }
+        if quality is not None:
+            out["quality"] = quality
         since = self.since_report(out)
         out["sinceReport"] = since
         if since:
@@ -1335,6 +1340,15 @@ class Run:
                            "your judgment; report writes the report.")
         out["doNow"] = self.do_now(out)
         return out
+
+    def quality_summary(self):
+        """What next says of the frozen criteria and their evidence: None before quality.py froze any."""
+        if self.quality_fault:
+            return {"fault": self.quality_fault}
+        if self.quality is None:
+            return None
+        quality = sibling("quality")
+        return quality.summary(self.quality, self.plan, quality.observe(self), quality.live_scopes(self))
 
     def may_close(self):
         """Whether the lead closes a finished worker without asking the owner: yes, unless authority
@@ -2029,6 +2043,13 @@ def launch_gate(run, row, task, name, launched, reuse=None):
         raise Refusal(f"{name} finished and passed; add a new task for follow-up work")
     if row["attempts"] >= run.limit(row):
         raise Refusal(f"{name} has used its {run.limit(row)} attempts; replan around it or take the blocker to the owner")
+    if run.quality_fault:
+        raise Refusal(f"no task starts while the run's frozen criteria cannot be read: {run.quality_fault}; "
+                      f"{stop}then run next")
+    drift = sibling("quality").drift(run.quality, run.plan) if run.quality else []
+    if drift:
+        raise Refusal(f"no task starts while plan.json and the frozen criteria disagree: {'; '.join(drift)}; "
+                      f"{stop}then run next")
     if run.ledger_fault:
         raise Refusal(f"no task starts while the decision ledger cannot be read, since it may hold this one: "
                       f"{run.ledger_fault}; {stop}repair it until `{run.decisions_cli('check')}` prints ok, "
@@ -2171,6 +2192,10 @@ def cmd_dispatch(args):
         if problem:
             raise Refusal(f"model {problem}; pass the model the agent actually runs on")
         brief = read_brief(run, row, task, args.brief, kind)
+        if run.quality and brief is not None:
+            stale = sibling("quality").brief_problem(run.quality, run.plan, run.ledger, args.task, brief, run.workspace)
+            if stale:
+                raise Refusal(f"{stale}; stop the agent you launched, send it that brief, then record the launch")
         top = top_of(run.meta["root"])
         if args.start_commit:
             start = commit_of(top, args.start_commit) if top else args.start_commit

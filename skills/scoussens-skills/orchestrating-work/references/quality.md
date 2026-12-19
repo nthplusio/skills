@@ -1,0 +1,67 @@
+# Quality gates
+
+`scripts/quality.py` holds a run to the criteria it started with. It freezes them once, and only a recorded ruling changes them afterward. It generates every brief from the frozen text and says which criteria current evidence covers. Its record is `<workspace>/quality.json`, which only that script writes. `plan.json` and `state.json` keep their shape.
+
+Run `freeze` right after `init`. From then on `run.py` enforces three things:
+
+- No task launches while `plan.json` states criteria the record does not hold, or while the record is lost or unreadable.
+- `dispatch` refuses a brief that lacks the task's current criteria block.
+- `next` reports `quality` and gives `allPassed: true` only when every live criterion has current passing evidence.
+
+## Criteria
+
+`freeze` takes `acceptanceCriteria` as run criteria `R1`, `R2` and so on, and each task's `acceptance` as `<task>.1`, `<task>.2`. Each criterion keeps its source, version and digest. `originalDigest` never changes.
+
+Running `freeze` again only adds the criteria of tasks that are new in `plan.json`. It never rewrites a frozen criterion, whatever the plan says now. A summary after a compaction, or a plan rewritten from memory, therefore cannot soften the goal. The edit shows up as drift, and launches stop until the plan matches the record again.
+
+To change a criterion, record a ruling in the decision ledger, then:
+
+```bash
+quality.py amend <workspace> --writer <you> --decision D7 --criterion R2 --text "<new wording>"
+quality.py amend <workspace> --writer <you> --decision D8 --criterion fix-login.1 --retire
+quality.py amend <workspace> --writer <you> --decision D7 --add-to run --text "<new criterion>"
+```
+
+Only an answered ask, which is the owner's ruling, changes a run criterion. A task criterion also accepts a standing `decided` entry, which the owner can still veto. A missing, open, withdrawn or vetoed decision is refused. After an amendment, edit `plan.json` to match and run `sync`. A task that leaves the plan keeps its criteria until an amendment retires them.
+
+## Briefs
+
+```bash
+quality.py brief <workspace> --writer <you> --task <name> [--decision D#]... [--report "<how to report>"] > brief.md
+```
+
+This prints the task's whole brief in the order `briefs.md` gives. It includes the goal, the task, its boundaries and the criteria block, followed by inputs, working rules and the handoff format. The block quotes the run criteria, the task's criteria and, for a verifier, its target's criteria verbatim. Then it lists the rulings that apply. These are the amendments behind those criteria, answered asks that held the task, and any decision you name with `--decision`. Its last line is `Criteria digest:`.
+
+`dispatch --brief` takes the brief only when it contains the current block exactly. An amendment, a newly answered ask or a veto of a cited decision changes the block, so a brief written earlier no longer dispatches. That holds for a retry, a resumed worker and a replacement too. Each one gets the current brief. A follow-up can stay short: add the `--block-only` output to it.
+
+## Evidence
+
+```bash
+quality.py check <workspace> --writer <you> --criterion R1 fix-login.1 --outcome pass|fail|inconclusive \
+  --expected "<what should hold>" --observed "<what was seen>" --method "<how>" --reviewer <verifier handle> \
+  (--result-file <path> | --result-revision <sha> --of run|<task> | --receipt <source> --observed-at <time> [--content <file>]) \
+  [--fresh-until <time>] [--depends-on Q3] [--decision D#]...
+```
+
+A check names the exact result it judged:
+
+- `--result-file` takes a file's or a folder's bytes.
+- `--result-revision` takes a commit. For `--of run` the result is the HEAD of the run's root. For `--of <task>` it is the task's integrated commit, or its head commit when it is not integrated yet.
+- `--receipt` takes a timestamped observation of something outside the files, such as a calendar or a search. It requires `--fresh-until`.
+
+The reviewer must not have produced what it judges. That rules out every agent that worked the task and, for a run criterion, every worker and you, since you integrated the result. `--producer` adds anyone else. A producer may record `fail` or `inconclusive`, but never `pass`.
+
+Only the latest check of a criterion counts. A check goes stale, and its criteria reopen, in any of these cases:
+
+- its result's bytes or revision changed, or can no longer be observed;
+- its criterion was amended;
+- a ruling it relied on changed, such as a veto;
+- its task started another attempt;
+- its `--fresh-until` passed;
+- a check it depends on is stale or did not pass.
+
+Missing, stale, failed and inconclusive evidence all count as gaps. `quality.py status` lists every criterion with its state and reason. When you cannot tell which criteria a change touched, record a new check for each one that might be affected; never edit a check to make it pass.
+
+## When the record is missing
+
+If `quality.json` is gone while a `.bak` sits beside it, or stored briefs quote a criteria digest, the run is in fault. No task launches, `next` shows `quality.fault`, and `freeze` refuses. Restore the record from the backup or from a copy. Do not freeze again: that would trust `plan.json` as it is now instead of the criteria the run started with.
