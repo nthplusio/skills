@@ -6,10 +6,11 @@ import re
 
 from decisions import LEDGER_NAME, notes_path
 import persistence
+import planning
 
 
 def decisions(run):
-    ids = set(run.plan.get("decisionIds", []))
+    ids = set(run.plan.get("decisionIds", [])) | planning.decision_ids(run.plan)
     for route in run.plan.get("decisionRoutes", []):
         ids.update(route["after"])
     quality = run.quality or {}
@@ -56,6 +57,14 @@ def render(run, entries):
             lines.append("  - Verify: " + line(task["verify"]))
         if run.integrated(row) and row["integration"]["commit"]:
             lines.append("  - Commit: " + row["integration"]["commit"])
+    breakdown = planning.evaluate(run)["outcomes"]
+    if breakdown:
+        lines += ["", "## Outcomes", ""]
+        for item in breakdown:
+            waits = f" · waits on {', '.join(item['blockers'])}" if item["blockers"] else ""
+            work = f" · {', '.join(item['tasks'])}" if item["tasks"] else ""
+            lines.append(f"- {item['id']} · {item['horizon']} ({item['state']}) · {', '.join(item['criteria'])} · "
+                         f"{line(item['outcome'])}{work}{waits}")
     lines += ["", "## Decisions", ""]
     if entries:
         for e in entries:

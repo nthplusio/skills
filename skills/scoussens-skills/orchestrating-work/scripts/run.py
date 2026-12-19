@@ -36,7 +36,7 @@ Usage:
   run.py effect <workspace> --writer ID (--intend ACTION --target T [--detail TEXT] |
                 --settle OP --outcome done|absent|failed --evidence TEXT)
   run.py classify <workspace> --writer ID --handle-id ID --as related|unrelated|unknown|retained --note TEXT
-                  [--review TEXT]
+                  [--until task:NAME|decision:ID|follow-up:ID]... [--review TEXT]
   run.py except <workspace> --writer ID --task NAME --reason TEXT
   run.py transfer <workspace> --writer NEW --from OLD --grant GRANT --checkpoint DIGEST
 
@@ -744,7 +744,8 @@ def check_plan(plan, settings, depth, kinds=None):
             errors.append(f"plan.{dotted(path) or 'json'} {message}")
     if not isinstance(plan, dict):
         return errors, warnings
-    for key in sorted(plan.keys() - rules["properties"].keys()):
+    planning = sibling("planning")
+    for key in sorted(plan.keys() - rules["properties"].keys() - {planning.FIELD}):
         warnings.append(f"plan.{key} is not a field this skill reads")
     if not plan.get("acceptanceCriteria"):
         warnings.append("plan.acceptanceCriteria is empty; the final check has nothing to check against")
@@ -825,6 +826,7 @@ def check_plan(plan, settings, depth, kinds=None):
                 warnings.append(f"{label}: agent {wanted} puts {what} on the lead's own model, the run's most expensive "
                                 f"seat, because {how}; keep it to work small enough to be worth that, or remove agent "
                                 "and launch a kind that can be given the seat")
+    errors += planning.check(plan)
     if not errors:
         cycle = find_cycle(by_name)
         if cycle:
@@ -1110,10 +1112,14 @@ class Run:
                       if d["kind"] in ("directive", "correction")]
         goal = plan_digest([self.plan, directives, (self.quality or {}).get("amendments", [])])
         prior = self.meta.get("decisionReview", {})
-        old = prior.get("inputs", {})
+        planning = sibling("planning")
+        progress, recorded = planning.progress(self), prior.get("inputs", {})
+        old = {i: v for i, v in recorded.items() if not i.startswith(planning.PROGRESS)}
+        # Work an outcome names that passed, was integrated or reopened since the review: its criteria need another look.
+        moved = {key[len(planning.PROGRESS):] for key, value in progress.items() if recorded.get(key, value) != value}
         changed = sorted(i for i in old.keys() | inputs.keys() if old.get(i) != inputs.get(i))
         plan_changed = goal != prior.get("goal")
-        review = bool(changed or revisit or (plan_changed and (prior or self.settings.get("seatPlan"))))
+        review = bool(changed or moved or revisit or (plan_changed and (prior or self.settings.get("seatPlan"))))
         affected = set(scoped if plan_changed else changed)
         todo = list(affected)
         while todo:
@@ -1122,6 +1128,7 @@ class Run:
                     affected.add(child)
                     todo.append(child)
         areas = {f"A{i}": topic for i, topic in enumerate(self.plan.get("decisionAreas", []), 1)}
+        topics = set(areas)
         if self.settings.get("seatPlan"):
             if self.quality:
                 areas.update({c["id"]: c["text"] for c in sibling("quality").active(self.quality, {"run"})})
@@ -1131,11 +1138,16 @@ class Run:
         if len(parents) != len(routes):
             return {"fault": "Use distinct conditional topics; list all prerequisites together for each topic."}
         research = [name for name, row in self.rows.items() if row["status"] in ("pending", "running")]
+        reopened = planning.reopened(self.plan, affected | moved)
+        # One decision or conditional topic cannot plan a whole criterion: it counts only beside a breakdown of it.
+        unbroken = sorted(set(areas) - topics - planning.broken_down(self.plan))
         coverage = {}
         for key, item in prior.get("coverage", {}).items():
-            if plan_changed or key not in areas:
+            if plan_changed or key not in areas or key in reopened:
                 continue
             kind, detail = item["kind"], item["detail"]
+            if kind in ("decision", "conditional") and key in unbroken:
+                continue
             if kind == "decision" and detail in affected:
                 continue
             if kind == "conditional" and (detail not in parents or affected.intersection(parents[detail])):
@@ -1155,9 +1167,10 @@ class Run:
         candidate = next((i for i in ready if i not in shown), None)
         held = sorted({b[len(self.prefix):] for e in entries if e["id"] in affected and e["status"] != "open"
                        for b in e["blocks"] if b.startswith(self.prefix)}) if prior else []
-        return {"snapshot": {"goal": goal, "inputs": inputs, "proposals": proposals}, "reviewRequired": review,
-                "proposals": unread,
+        return {"snapshot": {"goal": goal, "inputs": {**inputs, **progress}, "proposals": proposals},
+                "reviewRequired": review, "proposals": unread,
                 "areas": areas, "coverage": coverage, "gaps": gaps, "researchTasks": research,
+                "progressed": sorted(moved), "unbroken": unbroken,
                 "decisions": [i for i, entry in scoped.items() if not entry.get("supersededBy")
                               and entry["status"] in ("open", "answered", "standing")],
                 "heldForReview": held,
@@ -1542,6 +1555,74 @@ class Run:
                 out.append(record)
         return out
 
+    def finished(self, name):
+        """Whether a task of this run will carry no more work: it cleared, it was pruned, or it was superseded and
+        every task that stands in for it cleared."""
+        row = self.rows.get(name)
+        if row is None:
+            return False
+        if self.superseded(name):
+            return not self.uncleared(name)
+        return row["status"] == "pruned" or self.cleared(name)
+
+    def owed_work(self):
+        """This run's share of what the ledger still owes after a ruling, each with what it asks of the lead:
+        `actionable` when every task of this run it names has finished, so nothing but the lead will see to it,
+        whatever else is running; `blocked` when an open ask names one of those tasks; `deferred` while one of them
+        still has work to finish and carries it; `referred` when an outside party owns it. A follow-up that names
+        no task of this run belongs to another run and is left out."""
+        if not self.ledger or not self.prefix:
+            return []
+        out = []
+        for item in sibling("decisions").follow_ups(self.ledger)[0]:
+            mine = [link[len(self.prefix):] for link in item["tasks"]
+                    if link.startswith(self.prefix) and link[len(self.prefix):] in self.tasks]
+            if not mine or item["kind"] == "none":
+                continue
+            asks = sorted({ask["id"] for name in mine for ask in self.holds(name)})
+            if item["kind"] == "referral":
+                state = "referred"
+            elif not all(self.finished(name) for name in mine):
+                state = "deferred"
+            else:
+                state = "blocked" if asks else "actionable"
+            out.append({"id": item["id"], "decision": item["decision"], "kind": item["kind"], "stage": item["stage"],
+                        "what": item["what"], "tasks": mine, "party": item["party"], "state": state, "asks": asks,
+                        "gatesGoal": state in ("actionable", "blocked")})
+        return out
+
+    def condition_cleared(self, condition, owed):
+        """Whether a retention condition (task:<name>, decision:<id> or follow-up:<id>) no longer holds."""
+        kind, _, value = condition.partition(":")
+        if kind == "task":
+            return self.finished(value)
+        if kind == "decision":
+            entry = next((e for e in (self.ledger or {}).get("entries", []) if e["id"] == value), None)
+            return entry is None or entry["status"] != "open"
+        return value not in owed
+
+    def retention(self):
+        """Each finished worker still open that the lead keeps on purpose: the conditions it is kept until, those
+        still pending, and whether every one has cleared, when the lead looks at it again. A record from before
+        conditions has none, so it keeps nothing: a review time wakes nobody."""
+        path = self.workspace / "lifecycle.json"
+        if not path.exists():
+            return []
+        try:
+            data = lifecycle_data(self)
+        except lifecycle().LifecycleError:
+            return []  # next and reconcile report the unreadable record; it keeps no worker open
+        owed = {item["id"] for item in sibling("decisions").follow_ups(self.ledger)[0]} if self.ledger else set()
+        closed, out = self.closed_handles(), []
+        for record in data["retained"]:
+            if record["handle"] in closed:
+                continue
+            until = list(record.get("until") or [])
+            pending = [c for c in until if not self.condition_cleared(c, owed)]
+            out.append({"handle": record["handle"], "reason": record.get("reason"), "until": until, "pending": pending,
+                        "cleared": bool(until) and not pending, "review": record.get("review")})
+        return out
+
     def asks_first(self, record):
         """Whether closing this agent takes the owner's leave: authority says to ask, or the run never
         dispatched it, so nothing here shows that its work is saved."""
@@ -1572,7 +1653,8 @@ class Run:
         budget = self.settings["limits"]["hours"]
         return max(0.0, budget - hours_since(self.meta["startedAt"])) if budget else None
 
-    def overview(self):
+    def overview(self, across=True):
+        """What next prints. across=False leaves out goalWide: a sibling's view never reads its own siblings."""
         limits = self.settings["limits"]
         running, reserved = self.running(), self.reserved()
         to_close, holding, spent = self.to_close(), self.holding(), self.spent()
@@ -1705,6 +1787,8 @@ class Run:
         resend = [{"task": r["name"], "attempt": r["attempts"], "agentId": r["agentId"], "handleKind": r["handleKind"],
                    "handoff": r["handoffPath"]} for r in self.rows.values() if self.unread(r)]
         settled = not (running or reserved or ready or retry or exhausted or waiting or held or awaiting or external or resend)
+        owed, retention = self.owed_work(), self.retention()
+        kept = {r["handle"]: r for r in retention}
         if holding:
             notices.append(f"{len(holding)} finished agent(s) are still open ({', '.join(holding)}) and hold "
                            f"{len(holding)} of the run's {limits['concurrent']} worker slots: close each one, as "
@@ -1743,7 +1827,10 @@ class Run:
             "unlocated": [r["name"] for r in live if changes_files(self.tasks.get(r["name"], {})) and self.passed(r)
                           and not self.superseded(r["name"]) and not self.integrated(r) and not self.located(r)],
             "integrated": {r["name"]: r["integration"]["commit"] or "in-place" for r in live if self.integrated(r)},
-            "toClose": [{**item, "askOwner": self.asks_first(item)} for item in to_close],
+            "toClose": [{**item, "askOwner": self.asks_first(item),
+                         **({"retained": kept[item["agentId"]]} if item["agentId"] in kept else {})}
+                        for item in to_close if not kept.get(item["agentId"], {}).get("pending")],
+            "obligations": {"followUps": owed, "retained": retention},
             "adopted": self.adopted,
             "closing": {**self.meta["closing"], "closeWorkers": self.may_close()},
             "settled": settled,
@@ -1757,6 +1844,7 @@ class Run:
         if quality is not None:
             out["quality"] = quality
         out["decisionQueue"] = queue
+        out["planning"] = sibling("planning").evaluate(self)
         if self.tracks_closeout:
             data = lifecycle_data(self)
             out["storage"] = sibling("persistence").run_health(self.workspace)
@@ -1781,12 +1869,21 @@ class Run:
                                        and not queue.get("fault") and not queue["reviewRequired"]
                                        and not queue["open"] and not queue["disclose"]
                                        and not out["awaitingDecision"] and not out["toIntegrate"] and not out["unlocated"]
+                                       and not any(item["gatesGoal"] for item in owed)
                                        and not host["observationGap"] and not host["discrepancies"]
-                                       and not host["modelUnverified"] and not out["pendingEffects"])
+                                       and not host["modelUnverified"] and not out["pendingEffects"]
+                                       and out["planning"]["acceptsGoal"])
             out["closeout"] = bool(settled and not host["counts"]["openWorkers"] and not host["observationGap"]
                                    and not host["discrepancies"] and not out["pendingEffects"] and not out["unmatchedWorkers"])
-            if host["observationGap"] or quality.get("drift") or self.goal["status"] != "open" or self.lead["status"] != "active":
+            if (host["observationGap"] or quality.get("drift") or self.goal["status"] != "open"
+                    or self.lead["status"] != "active" or self.withdrawn()):
                 out["launchable"] = []
+            if across:
+                wide = out["goalWide"] = self.goal_wide(out)
+                if self.goal["status"] == "delivered" and not wide["accepted"]:
+                    notices.append("The goal was delivered on evidence that is no longer current: "
+                                   f"{'; '.join(wide['blockers'])}. Do not report it as delivered until new "
+                                   "independent checks pass in every run.")
         since = self.since_report(out)
         out["sinceReport"] = since
         if since:
@@ -1797,6 +1894,42 @@ class Run:
         if self.tracks_closeout and host["observationGap"]:
             out["doNow"] = ["Observe all worker pages for this entry, then reconcile and run next again."]
         return out
+
+    def withdrawn(self):
+        """Whether the owner withdrew this run from its goal: it neither blocks nor delivers the goal."""
+        return any(w["run"] == self.workspace.name for w in self.goal.get("withdrawn", []))
+
+    def goal_wide(self, out):
+        """Whether every run that contributes to this run's goal is accepted on current evidence. Runs of other
+        goals are unrelated and never read. A run the owner withdrew neither blocks nor counts. Siblings are read
+        without a lock, and their overviews do not look across runs, so this neither waits nor recurses."""
+        store = sibling("persistence")
+        runs, faults = store.runs_of(store.records_of(self.workspace), {self.goal["id"]})
+        withdrawn = {w["run"] for w in self.goal.get("withdrawn", [])}
+        entries, blockers = [], [f"recovery fault: {fault}" for fault in faults]
+        for ws in runs:
+            entry = {"run": ws.name, "workspace": str(ws)}
+            entries.append(entry)
+            if ws.name in withdrawn:
+                entry.update(state="withdrawn", blockers=[])
+                continue
+            if ws.resolve() == self.workspace.resolve():
+                view = out
+            else:
+                try:
+                    other = Run(ws)
+                    other.plan_current()
+                    view = other.overview(across=False)
+                except (Refusal, OSError, ValueError, KeyError, lifecycle().LifecycleError, store.Refusal) as err:
+                    entry.update(state="unchecked", blockers=[f"it cannot be checked now: {err}"])
+                    blockers.append(f"{ws.name}: {entry['blockers'][0]}")
+                    continue
+            accepted = view.get("goalAccepted", view["allPassed"] and view["acceptance"]["state"] != "not-accepted")
+            entry.update(state="accepted" if accepted else "open", blockers=[] if accepted else run_gaps(view))
+            blockers += [f"{ws.name}: {why}" for why in entry["blockers"]]
+        if not any(e["state"] == "accepted" for e in entries):
+            blockers.append("no run of the goal is accepted")
+        return {"goal": self.goal["id"], "accepted": not blockers, "runs": entries, "blockers": blockers}
 
     def quality_summary(self):
         """What next says of the frozen criteria and their evidence: None before quality.py froze any."""
@@ -1832,6 +1965,9 @@ class Run:
             "decided": sorted(e["id"] for e in (self.ledger or {}).get("entries", [])
                               if e["id"] in scoped and e["status"] != "open"),
             "closed": sorted(self.closed_handles()),
+            "followUps": sorted([c["id"], c["state"]] for e in (self.ledger or {}).get("entries", [])
+                                for c in e.get("consequences") or [] if c["state"] != "open" and self.prefix
+                                and any(link.startswith(self.prefix) for link in c.get("tasks") or [])),
         }
 
     def watchdog_limit(self):
@@ -2052,6 +2188,18 @@ class Run:
             steps.append(f"{first} {item['agentId']} ({what}): fetch what closing.retain names, close it with "
                          f"the harness's own tool as closing.how says, then "
                          f"`{cli('close', '--handle-id', shell_word(item['agentId']) + agreed)}`.")
+        for item in out["obligations"]["followUps"]:
+            if item["state"] == "actionable":
+                steps.append(f"Follow-up {item['id']} ({item['what']}) is owed and {', '.join(item['tasks'])} finished: "
+                             "check whether the result covers it, then record "
+                             f"`{self.decisions_cli('implemented', item['id'], '--evidence <the change>')}` and "
+                             f"`{self.decisions_cli('verified', item['id'], '--evidence <the check>')}`, or add a task "
+                             "for it and sync. Do this while other workers run.")
+        for kept in out["obligations"]["retained"]:
+            if kept["cleared"] or not kept["until"]:
+                steps.append(f"{kept['handle']} is kept open " + (f"until {', '.join(kept['until'])}, which has cleared"
+                             if kept["until"] else "with no condition") + ": close it, or keep it with classify "
+                             "--as retained --until naming what it still waits for.")
         seats = {item["task"]: item["suggestedModel"] for item in out["retry"]}
         for name in out["launchable"]:
             seat = f" --model {shell_word(seats[name])}" if seats.get(name) else ""
@@ -2113,6 +2261,7 @@ class Run:
                     steps.append("Await the existing question without repeating it. Continue independent work.")
                 elif queue["waitingOn"]:
                     steps.append("Check the upstream run for the open prerequisites in decisionQueue.waitingOn.")
+        steps += [f"{item['what']}. {item['do']}" for item in out["planning"]["actionable"]]
         if out["awaitingDecision"] and not (out["running"] or out["reserved"] or out["launchable"]):
             holds = {}
             for name, asks in out["awaitingDecision"].items():
@@ -2701,7 +2850,8 @@ def cmd_next(args):
         record["readyToConsolidate"] = bool(
             record["state"] == "current" and record["committed"] and out.get("closeout")
             and not out["closureApprovals"] and not out["lifecycle"]["holds"]
-            and (cancelled or (out["goalAccepted"] and not open_ids.intersection(record["decisionIds"]))))
+            and (cancelled or (out["goalAccepted"] and out.get("goalWide", {}).get("accepted")
+                               and not open_ids.intersection(record["decisionIds"]))))
         if record["readyToConsolidate"]:
             out["doNow"].insert(0, "Check all contributing runs before using consolidating-orchestration for the outcome and ADRs.")
         if record["state"] == "blocked":
@@ -2737,6 +2887,9 @@ def cmd_review_decisions(args):
             if key not in queue["areas"] or key in seen:
                 raise Refusal(f"unknown or repeated planning area: {key}")
             seen.add(key)
+            if kind in ("decision", "conditional") and key in queue["unbroken"]:
+                raise Refusal(f"{key}: one {kind} cannot plan a whole criterion; cover it with research <task> or "
+                              "settled <reason>, or break it down in plan.outcomes, sync, and cite the decision then")
             if kind == "settled":
                 if len(detail.split()) < 3:
                     raise Refusal(f"{key}: explain why no decision remains")
@@ -2782,6 +2935,9 @@ def report_gap(run, row):
                 "its turn is not woken by it")
     if entry["collect"] == "check":
         return "it was dispatched with --collect check, so nothing reports its result"
+    if entry["collect"] is None and run.tracks_closeout:
+        return ("it has no collection on record, and in a seated run a report counts only when you asked for one: "
+                "a report is an event its agent must send, not a timer")
     if completion == "pull":
         return f"a {row['handleKind']} reports nothing when it finishes"
     if completion is None:
@@ -2810,11 +2966,25 @@ def continuation_check(run, out, local=(), wake=None, until=None, authorized_by=
     if ledger and ledger["fault"] and not automatic:
         need("actionable-work", "the decision ledger cannot be read",
              f"Repair it ({ledger['fault']}); no task may start without it.")
-    if ledger and ledger.get("followUps"):
-        links = {run.prefix + name for name in run.tasks}
-        for item in ledger["followUps"]:
-            if links.intersection(item["tasks"]):
-                notes.append(f"Outstanding follow-up {item['id']} ({item['stage']}): {item['what']}")
+    obligations = out.get("obligations") or {"followUps": [], "retained": []}
+    for item in obligations["followUps"]:
+        tasks = ", ".join(item["tasks"])
+        if item["state"] == "actionable":
+            proof = item["stage"] == "awaiting-proof"
+            need("owed-follow-up", f"{item['id']} ({'implemented, awaiting proof' if proof else 'work to do'}) is owed "
+                 f"and {tasks} finished without settling it: {item['what']}",
+                 ("Check that the work is in the integrated result, then record " if proof else
+                  "See to it: check whether the finished work already covers it and record `"
+                  + run.decisions_cli("implemented", item["id"], "--evidence <the change>") + "`, or add a task that "
+                  "carries it and sync. Then record ")
+                 + f"`{run.decisions_cli('verified', item['id'], '--evidence <a check that is not the change>')}`. "
+                 f"If the owner ruled it out, `{run.decisions_cli('drop', item['id'], '--reason <their words>')}`. "
+                 "Other workers running is no reason to leave it.")
+        elif item["state"] == "blocked":
+            gates.append({"kind": "owner", "what": f"follow-up {item['id']} on {tasks} waits on the owner's answer",
+                          "asks": item["asks"]})
+        else:
+            notes.append(f"Outstanding follow-up {item['id']} ({item['stage']}, {item['state']}): {item['what']}")
     for item in out["awaitingResend"]:
         need("actionable-work", f"{item['task']} needs a corrected handoff",
              "Request a corrected handoff and record it with complete without another dispatch.")
@@ -2872,8 +3042,23 @@ def continuation_check(run, out, local=(), wake=None, until=None, authorized_by=
     if "lifecycle" in out and out["lifecycle"]["observationGap"]:
         need("actionable-work", "the run's workers have not been observed since you entered it",
              "Observe all worker pages, then reconcile and run next again.")
-    asked = [item for item in out["toClose"] if item["askOwner"]]
+    for kept in obligations["retained"]:
+        for condition in kept["pending"]:
+            kind, _, ident = condition.partition(":")
+            if kind == "decision" and any(ask["id"] == ident for ask in run.asks):
+                gates.append({"kind": "owner", "what": f"{kept['handle']} is kept open until {condition}",
+                              "asks": [ident]})
+    revisit = ("Look at it again: close it as the closing steps say, or keep it with `classify --as retained --until "
+               "task:<name>|decision:<id>|follow-up:<id>` naming what it still waits for.")
+    asked = [item for item in out["toClose"] if item["askOwner"] and "retained" not in item]
     for item in out["toClose"]:
+        kept = item.get("retained")
+        if kept:
+            what = (f"{item['agentId']} was kept until {', '.join(kept['until'])}, which has cleared" if kept["until"]
+                    else f"{item['agentId']} finished and is kept open with no condition"
+                         + (f" (review: {kept['review']})" if kept.get("review") else ""))
+            need("pending-closure", what, revisit + (" A review time wakes nobody." if not kept["until"] else ""))
+            continue
         if "lifecycle" in out:  # lifecycle.json owns closing: an archive needs intent, a grant and a receipt
             need("pending-closure", f"{item['agentId']} finished and is still open",
                  "Retain evidence, reconcile, then archive it through effect --intend archive, --check and --settle "
@@ -2897,6 +3082,8 @@ def continuation_check(run, out, local=(), wake=None, until=None, authorized_by=
     for name in out["launchable"]:
         if name not in held:
             need("actionable-work", f"{name} can launch now", "Reserve, launch and dispatch it as doNow says.")
+    for item in out["planning"]["actionable"]:  # design, checks and fixes the breakdown owes, however full the pool
+        need("actionable-work", item["what"], item["do"])
     for item in out["exhausted"]:
         need("actionable-work", f"{item['task']} needs review after {item['attempts']} attempt(s)",
              "Reassess the approach with reassess, replan, or if determination requires the owner, block "
@@ -2925,8 +3112,10 @@ def continuation_check(run, out, local=(), wake=None, until=None, authorized_by=
         gates.append({"kind": "external", "what": f"{name} is held: {why}"})
 
     # A run under a goal is complete only once the goal is accepted: the watchdog retires on this verdict.
-    finished = (out["settled"] and out["allPassed"] and not live and not held and not gates
-                and out["acceptance"]["state"] != "not-accepted" and out.get("goalAccepted", True))
+    local = (out["settled"] and out["allPassed"] and not live and not held and not gates
+             and out["acceptance"]["state"] != "not-accepted" and out.get("goalAccepted", True))
+    wide = out.get("goalWide") or {"accepted": True, "blockers": []}
+    finished = local and wide["accepted"]
     if finished and not actions and out["sinceReport"]:
         need("pending-closure", "the run settled and the report does not cover it",
              f"Run `{CLI} report {ws}`, and give the owner its summary.")
@@ -2985,6 +3174,13 @@ def continuation_check(run, out, local=(), wake=None, until=None, authorized_by=
                        "recovery": f"Run `{CLI} next {ws}`, read its notices and replan."}
     elif finished:
         verdict = "complete"
+    elif local:
+        verdict = "blocked"
+        open_runs = [e["workspace"] for e in wide["runs"] if e["state"] not in ("accepted", "withdrawn")]
+        blocked = {"condition": "this run is accepted, and the goal is not: " + "; ".join(wide["blockers"]),
+                   "party": "you, the lead",
+                   "recovery": "Run continuation-check on " + (", ".join(open_runs) or "each run of the goal") +
+                               " and settle what it lists; the goal is complete only once goalWide is accepted."}
     elif out["settled"] and out["allPassed"] and not out.get("goalAccepted", True):
         verdict = "blocked"
         gaps = len((out.get("quality") or {}).get("gaps") or [])
@@ -3012,6 +3208,24 @@ def continuation_check(run, out, local=(), wake=None, until=None, authorized_by=
             "notes": notes, "then": f"Run `{CLI} next {ws}` and follow doNow for exact commands."}
 
 
+def run_gaps(out):
+    """Why one run's overview is not accepted, in words the lead can act on."""
+    quality = out.get("quality") or {}
+    gaps = list(out["acceptance"]["blockers"])
+    gaps += [f"{r['task']} is still running" for r in out["running"]]
+    gaps += [f"criterion {ident} is {why}" for ident, why in (quality.get("gaps") or {}).items()]
+    gaps += list(quality.get("drift") or []) + ([quality["fault"]] if quality.get("fault") else [])
+    gaps += [f"{name} is not integrated" for name in out["toIntegrate"]]
+    gaps += [f"{name} waits on the owner" for name in out["awaitingDecision"]]
+    gaps += [f"effect {op} is unsettled" for op in out.get("pendingEffects", [])]
+    queue = out.get("decisionQueue", {})
+    if queue.get("reviewRequired") or queue.get("open") or queue.get("disclose") or queue.get("fault"):
+        gaps.append("its decision queue is not settled")
+    if (out.get("lifecycle") or {}).get("observationGap"):
+        gaps.append("its workers have not been observed in this epoch")
+    return list(dict.fromkeys(gaps)) or ["its goal is not accepted; run next on it"]
+
+
 def cmd_continuation_check(args):
     if args.wake in ("wait", "schedule"):
         if not args.until:
@@ -3032,6 +3246,11 @@ def cmd_continuation_check(args):
     run = Run(args.workspace)
     run.plan_current()
     out = run.overview()
+    window = out["inspecting"]["everyMinutes"]
+    if args.wake == "wait" and window and \
+            datetime.fromisoformat(args.until) > datetime.now(timezone.utc) + timedelta(minutes=window):
+        raise Refusal(f"--until {args.until} is past the {window} minute check: a wait is bounded, so time it out "
+                      "within limits.check_minutes, record what it shows, and run continuation-check again")
     if args.wake == "schedule" and out["watchdog"]:
         raise Refusal("run sync --no-watchdog before using a scheduled wake; only one mechanism may resume the lead")
     report = continuation_check(run, out, local=[" ".join(text.split()) for text in args.local_command if text.strip()],
@@ -3045,8 +3264,8 @@ def launch_gate(run, row, task, name, launched, reuse=None):
     """Refuse a launch the run cannot take now. launched says the agent already exists; reuse names
     the open agent the task goes to, whose slot it takes."""
     stop = "stop the agent you launched and " if launched else ""
-    if run.tracks_closeout and (run.goal["status"] != "open" or run.lead["status"] != "active"):
-        raise Refusal("this goal or leadership has ended; no new launch belongs here")
+    if run.tracks_closeout and (run.goal["status"] != "open" or run.lead["status"] != "active" or run.withdrawn()):
+        raise Refusal("this goal, this run or leadership has ended; no new launch belongs here")
     limits = run.settings["limits"]
     if task is None:
         raise Refusal(f"{name} is no longer in plan.json; run sync")
@@ -3672,7 +3891,9 @@ def cmd_integrate(args):
 def cmd_close(args):
     with Lock(args.workspace):
         run = open_run(args)
-        if (run.workspace / "lifecycle.json").exists():
+        if run.tracks_closeout or (run.workspace / "lifecycle.json").exists() and any(
+                lifecycle_data(run)[key] for key in ("grants", "operations")):
+            # A legacy run whose lifecycle.json holds only classifications, such as a retained worker, still closes here.
             raise Refusal("use effect --intend archive and settle with an observed receipt, not close")
         record, why = run.close_check(args.handle_id)
         if record is None:
@@ -4256,24 +4477,42 @@ def cmd_record(args):
         events = record.setdefault("directives", [])
         if any(all(e[k] == v for k, v in event.items()) for e in events):
             return {"ok": True, "unchanged": True}
+        if args.kind in ("delivery", "withdraw") and goal["status"] != "open":
+            raise Refusal(f"the goal is {goal['status']}; only an open goal is delivered or has runs withdrawn")
         if args.kind == "delivery":
             out = run.overview()
             if not out.get("goalAccepted"):
                 raise Refusal("delivery requires current, independent coverage of the integrated result")
+            if not out["goalWide"]["accepted"]:
+                raise Refusal("delivery requires every run of the goal to be accepted on current evidence: "
+                              + "; ".join(out["goalWide"]["blockers"]))
             goal["status"] = "delivered"
-            quality = sibling("quality")
-            checks = quality.coverage(run.quality, quality.observe(run), set(quality.live_scopes(run)))
-            goal["evidence"] = [{"criterion": ident, "check": c["check"], "run": run.workspace.name}
-                                for ident, c in checks.items()]
-            goal["amendments"] = run.quality["amendments"]
-            goal["decisions"] = sorted({key for c in run.quality["checks"] for key in c["rulings"]})
+            goal["evidence"], goal["amendments"], decided = [], [], set()
+            for entry in out["goalWide"]["runs"]:
+                if entry["state"] != "accepted":
+                    continue
+                each = run if Path(entry["workspace"]).resolve() == run.workspace.resolve() else Run(entry["workspace"])
+                goal["evidence"] += sibling("quality").evidence(each)
+                goal["amendments"] += [{**a, "run": entry["run"]} for a in each.quality["amendments"]]
+                decided.update(key for c in each.quality["checks"] for key in c["rulings"])
+            goal["decisions"] = sorted(decided)
+            goal["runs"] = [{"run": e["run"], "state": e["state"]} for e in out["goalWide"]["runs"]]
+        elif args.kind == "withdraw":
+            out = run.overview(across=False)
+            busy = ([r["task"] for r in out["running"]] + [r["task"] for r in out["reserved"]]
+                    + out.get("pendingEffects", []))
+            if busy:
+                raise Refusal(f"{', '.join(busy)} {'is' if len(busy) == 1 else 'are'} still in flight; complete, "
+                              "release or settle each before the run is withdrawn")
+            goal.setdefault("withdrawn", []).append({"run": run.workspace.name, "source": args.source_ref,
+                                                     "principal": args.principal, "at": now()})
         elif args.kind == "cancel":
             goal["status"] = "cancelled"
         elif args.kind == "release-lead":
             goals, faults = store.goals_of(records, lead["id"])
             runs, broken = store.runs_of(records, {g["id"] for g in goals})
             if faults or broken or any(g["status"] == "open" for g in goals) or any(
-                    not Run(ws).overview().get("closeout") for ws in runs):
+                    not Run(ws).overview(across=False).get("closeout") for ws in runs):
                 raise Refusal("resolve open goals and worker obligations before release or transfer the lead")
             lead["status"] = "released"
         events.append({**event, "at": now()})
@@ -4593,14 +4832,41 @@ def cmd_classify(args):
         if not note:
             raise Refusal("--note is empty; say why")
         if args.as_ == "retained":
-            if not args.review:
-                raise Refusal("keeping a finished worker open needs --review: when to look at it again")
+            until = [retention_condition(run, text) for text in args.until]
+            if not until:
+                raise Refusal("keeping a finished worker open needs --until: what it waits for, as task:<name>, "
+                              "decision:<id> or follow-up:<id>. The lead looks at it again once that clears")
             data["retained"] = [r for r in data["retained"] if r["handle"] != args.handle_id] + \
-                [{"handle": args.handle_id, "reason": note, "review": args.review, "at": now()}]
+                [{"handle": args.handle_id, "reason": note, "until": until, "at": now(),
+                  **({"review": args.review} if args.review else {})}]
+        elif args.until:
+            raise Refusal("--until goes with --as retained")
         else:
             data["classified"][args.handle_id] = {"class": args.as_, "note": note, "at": now()}
         lifecycle().save(run.workspace, data)
         return {"ok": True, "handle": args.handle_id, "as": args.as_}
+
+
+def retention_condition(run, text):
+    """A condition a retained worker waits for, checked against the run and its ledger. A time is refused: it is
+    advisory, and nothing resumes the lead when it passes."""
+    text = text.strip()
+    if is_moment(text):
+        raise Refusal(f"--until {text} is a time, not a condition: nothing wakes you then. Name what the worker is "
+                      "kept for, as task:<name>, decision:<id> or follow-up:<id>")
+    kind, _, value = text.partition(":")
+    if kind == "task":
+        if value not in run.tasks:
+            raise Refusal(f"--until {text} names no task in plan.json")
+    elif kind in ("decision", "follow-up"):
+        entries = (run.ledger or {}).get("entries", [])
+        known = {e["id"] for e in entries} if kind == "decision" else \
+            {c["id"] for e in entries for c in e.get("consequences") or []}
+        if value not in known:
+            raise Refusal(f"--until {text}: the decision ledger holds no {kind} {value}")
+    else:
+        raise Refusal(f"--until {text} is not a condition: use task:<name>, decision:<id> or follow-up:<id>")
+    return f"{kind}:{value}"
 
 
 def cmd_except(args):
@@ -4901,7 +5167,8 @@ def main(argv=None):
     p.add_argument("--branch", required=True)
     p.add_argument("--commit", required=True)
     p = command("record", cmd_record, writes=True)
-    p.add_argument("--kind", choices=("directive", "correction", "delivery", "cancel", "release-lead"), required=True)
+    p.add_argument("--kind", choices=("directive", "correction", "delivery", "withdraw", "cancel", "release-lead"),
+                   required=True)
     p.add_argument("--principal", required=True)
     p.add_argument("--source-ref", required=True)
     p.add_argument("--authenticated", action="store_true")
@@ -5084,7 +5351,9 @@ def main(argv=None):
     p.add_argument("--handle-id", required=True)
     p.add_argument("--as", dest="as_", required=True, choices=("related", "unrelated", "unknown", "retained"))
     p.add_argument("--note", required=True)
-    p.add_argument("--review", help="with retained: when to look at it again")
+    p.add_argument("--until", action="append", default=[],
+                   help="with retained: what it is kept for, as task:NAME, decision:ID or follow-up:ID; repeat")
+    p.add_argument("--review", help="with retained: a note on when to look at it again; it wakes nobody")
     p = command("except", cmd_except, writes=True)
     p.add_argument("--task", required=True)
     p.add_argument("--reason", required=True)

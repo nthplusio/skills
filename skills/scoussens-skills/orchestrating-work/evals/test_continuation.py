@@ -434,7 +434,7 @@ class Gates(Checkpoint):
         self.decide("render")
         self.assertEqual(self.check()["verdict"], "complete")
 
-    def test_completion_surfaces_only_this_runs_outstanding_follow_ups(self):
+    def test_completion_waits_only_for_this_runs_outstanding_follow_ups(self):
         self.start(task("a", pathsAllowed=[]), authority=CLOSES)
         ident = self.ask("a")
         self.show(ident)
@@ -447,10 +447,17 @@ class Gates(Checkpoint):
         self.finish("a")
         self.ok("close", "--handle-id", "T-a")
         self.ok("report")
+        owed = self.check(safe=False)  # a finished task left this run's work unsettled; the other run's is not ours
+        self.assertEqual(self.kinds_of(owed), ["owed-follow-up"])
+        self.assertIn("Check demo export", owed["refusals"][0]["what"])
+        self.assertNotIn("Check other export", str(owed))
+        cid = owed["refusals"][0]["what"].split()[0]
+        self.decide("implemented", cid, "--evidence", "demo export route added")
+        self.decide("verified", cid, "--evidence", "demo export test passed")
+        self.ok("report")
         result = self.check()
         self.assertEqual(result["verdict"], "complete")
-        self.assertIn("Check demo export", str(result["notes"]))
-        self.assertNotIn("Check other export", str(result["notes"]))
+        self.assertNotIn("Check other export", str(result))
 
     def test_an_open_ask_holds_only_its_task_while_other_work_is_ready(self):
         self.start(task("a"), task("b"))

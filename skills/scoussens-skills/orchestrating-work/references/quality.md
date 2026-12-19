@@ -68,6 +68,37 @@ Only the latest check of a criterion counts. A check goes stale, and its criteri
 
 Missing, stale, failed and inconclusive evidence all count as gaps. `quality.py status` lists every criterion with its state and reason. When you cannot tell which criteria a change touched, record a new check for each one that might be affected; never edit a check to make it pass.
 
+## Acceptance across the goal
+
+A goal can have several runs: a run started with `init --goal <id>` contributes to that goal. `goalAccepted` in `next` speaks for its own run only. `goalWide` in `next` speaks for the goal. It lists every run linked to the goal with one state, and accepts the goal only when every run is accepted or withdrawn and at least one is accepted.
+
+| State | Meaning |
+| --- | --- |
+| `accepted` | The run's own `goalAccepted` is true now. |
+| `open` | Something still keeps the run from acceptance; `blockers` says what, such as a task that has not passed, a stale criterion or an unsettled decision queue. A run that has not started, such as later-phase work, is open. |
+| `unchecked` | The run cannot be checked now, for example because its `plan.json` was edited and not synced. |
+| `withdrawn` | The owner withdrew the run from the goal. It neither blocks nor delivers the goal, and it launches nothing more. |
+
+Each run is judged by its own current evidence. A pass in one run never covers a criterion of another, even when both state the same run criteria. Runs of other goals are not read. The lead reads sibling runs without taking their locks, and a sibling's own view does not look across runs, so the check cannot wait on itself or recurse.
+
+The check reads every run again each time, so a change after integration reopens an earlier run. When a later run's commit moves HEAD past what an earlier run's final verifier checked, that pass and every `--of run` check of that run go stale. Before the goal can be delivered, the earlier run needs a fresh final check and a new check of its criteria.
+
+Three things require `goalWide` to be accepted:
+
+- `record --kind delivery`, which also requires the run's own `goalAccepted`. It stores the latest check of every live criterion of each accepted run, with its state and run name, and the state of every run.
+- A `complete` verdict from `continuation-check`. A run that is accepted while the goal is not gets `blocked`, naming the runs to continue.
+- `readyToConsolidate` in `next`.
+
+A delivered goal whose evidence goes stale keeps its status, and `next` adds a notice that the evidence is no longer current.
+
+To stand down a run, such as one a continuation replaced, the owner must authorize the withdrawal:
+
+```bash
+run.py record <workspace> --writer <you> --seen <token> --kind withdraw --principal owner --source-ref <message> --authenticated --text "<why>"
+```
+
+It refuses while the run has a running or reserved task or an unsettled effect. It applies only to an open goal. A cancelled goal cannot be delivered.
+
 ## When the record is missing
 
 If `quality.json` is gone while a `.bak` sits beside it, or stored briefs quote a criteria digest, the run is in fault. No task launches, `next` shows `quality.fault`, and `freeze` refuses. Restore the record from the backup or from a copy. Do not freeze again: that would trust `plan.json` as it is now instead of the criteria the run started with.

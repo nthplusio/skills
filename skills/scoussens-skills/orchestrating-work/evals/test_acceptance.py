@@ -1,0 +1,272 @@
+"""Goal-wide acceptance: every run that contributes to one goal must be accepted on current evidence before the
+goal is delivered or complete. Unrelated goals and withdrawn runs neither block nor deliver it."""
+
+import json
+import subprocess
+import sys
+from test_run import SCRIPT, Workspace
+
+WORKER = {"model": "anthropic/claude-opus-5-5", "effort": "medium", "state": "idle"}
+HANDOFF = "## Status\nsuccess\n## Branch\n(no branch)\n## Verification\nunit-test-verified\n"
+
+
+class GoalRuns(Workspace):
+    research = {"name": "dates", "type": "worker", "scopedGoal": "Reconcile the two dates",
+                "seat": "worker_judgment", "seatReason": "Two sources disagree"}
+    review = {"name": "review", "type": "verifier", "seat": "verifier", "seatReason": "Check both sources",
+              "scopedGoal": "Review the integrated finding", "dependsOn": ["dates"]}
+
+    def setUp(self):
+        super().setUp()
+        self.env["ORCHESTRATE_STORE"] = self.briefs.name  # closing a worker needs a current recovery store
+        self.archived = set()
+
+    def use(self, slug):
+        self.workspace = self.root / ".orchestrate" / slug
+        self.workspace.mkdir(exist_ok=True)
+
+    def begin(self, slug, goal=None):
+        """A run named slug, continuing goal when given, with the research task and its final check."""
+        self.use(slug)
+        self.plan(self.research, self.review, rootSlug=slug, repoUrl=None, baseBranch=None,
+                  acceptanceCriteria=["Do not invent a date"])
+        return self.ok("init", *(("--goal", goal) if goal else ()))
+
+    def enter(self):
+        done = subprocess.run([sys.executable, "-B", str(SCRIPT), "resume", "--root", self.root, "--handle", "lead"],
+                              env=self.env, capture_output=True, check=True)
+        self.assertFalse(json.loads(done.stdout)["faults"])
+
+    def writer(self):
+        return "--writer", "lead", "--seen", self.ok("next")["token"]
+
+    def handles(self):
+        return list(dict.fromkeys(e["agentId"] for r in self.state()["tasks"] for e in r["history"]))
+
+    def observe(self):
+        """What the host shows of this run's workers now."""
+        path = self.root / "inventory.json"
+        path.write_text(json.dumps([{**WORKER, "handle": h, "archived": h in self.archived} for h in self.handles()]))
+        return self.ok("observe", "--source", "fake host", "--file", path, *self.writer())
+
+    def quality(self, command, *args):
+        return subprocess.run([sys.executable, "-B", SCRIPT.with_name("quality.py"), command, self.workspace,
+                               *self.writer(), *args], capture_output=True, env=self.env, text=True)
+
+    def target(self):
+        return "dates"
+
+    def attempt(self, name):
+        """Brief, launch, observe and complete the next attempt of one task, as the lead would."""
+        number = next(r["attempts"] for r in self.state()["tasks"] if r["name"] == name) + 1
+        handle = f"T-{self.workspace.name}-{name}-{number}"
+        brief = self.root / f"{self.workspace.name}-{name}.md"
+        brief.write_text(self.quality("brief", "--task", name).stdout)
+        self.ok("reserve", "--task", name)
+        self.ok("dispatch", "--task", name, "--handle-id", handle, "--brief", brief, "--route", "transfer",
+                "--collect", "wait")
+        self.observe()
+        report = self.root / f"{self.workspace.name}-{name}-handoff.md"
+        report.write_text(HANDOFF if name != "review" else
+                          f"## Verification\nunit-test-verified\n## Target\n{self.target()}\n")
+        self.ok("complete", "--task", name, "--result", "finished", "--handoff", report, "--attempt", number,
+                "--handle-id", handle)
+        return report
+
+    def accept(self, *result):
+        """Carry the current run to local acceptance; result names what its final verifier checked."""
+        self.enter()
+        self.observe()
+        finding = self.attempt("dates")
+        self.attempt("review")
+        self.check(*(result or ("--result-file", finding)))
+        self.ok("review-decisions", "--impact", "No outstanding choices for this finding",
+                "--area", "R1", "settled", "Neither source provides a reliable date")
+        return self.ok("next")
+
+    def check(self, *result):
+        reviewer = self.handles()[-1]
+        done = self.quality("check", "--criterion", "R1", "--reviewer", reviewer, "--outcome", "pass",
+                            "--method", "compare sources", "--expected", "no date", "--observed", "none invented",
+                            *result)
+        self.assertEqual(done.returncode, 0, done.stderr)
+
+    def close(self):
+        """Archive every finished worker of the current run under the owner's grant, as closeout requires."""
+        for handle in self.handles():
+            self.ok("grant", "--action", "archive", "--target", handle, "--principal", "owner", "--authenticated",
+                    "--source-channel", "owner-direct", "--source-ref", f"grant-{handle}", *self.writer())
+        for handle in self.handles():
+            self.observe()
+            op = self.ok("effect", "--intend", "archive", "--target", handle, *self.writer())["operation"]["id"]
+            self.assertTrue(self.ok("effect", "--check", op, *self.writer())["authorized"])
+            self.archived.add(handle)
+            self.observe()
+            self.ok("effect", "--settle", op, "--outcome", "done", "--evidence", "host listing", *self.writer())
+
+    def deliver(self, call):
+        return call("record", "--kind", "delivery", "--principal", "owner", "--source-ref", "msg-9",
+                    "--authenticated", "--text", "Delivered", *self.writer())
+
+    def withdraw(self, call, source="msg-5"):
+        return call("record", "--kind", "withdraw", "--principal", "owner", "--source-ref", source,
+                    "--authenticated", "--text", "Drop this run", *self.writer())
+
+    def wide(self):
+        return self.ok("next")["goalWide"]
+
+    def verdict(self):
+        """The continuation-check verdict, or the refusal that says the lead must keep working."""
+        done = self.run_cli("continuation-check")
+        return json.loads(done.stdout) if done.returncode == 0 else {"verdict": "continue", "why": done.stderr}
+
+
+class Contributing(GoalRuns):
+    def test_one_runs_evidence_cannot_deliver_an_unfinished_sibling(self):
+        goal = self.begin("first")["goal"]
+        self.begin("second", goal)  # independent later-phase work, not started yet
+        self.use("first")
+        local = self.accept()
+        self.close()
+        self.assertTrue(local["goalAccepted"])
+        wide = self.wide()
+        self.assertFalse(wide["accepted"])
+        self.assertEqual({r["run"]: r["state"] for r in wide["runs"]}, {"first": "accepted", "second": "open"})
+        self.assertTrue(any(b.startswith("second: dates has not passed") for b in wide["blockers"]), wide)
+        self.assertIn("second", self.deliver(self.refused))
+        self.assertEqual(self.ok("next")["delivery"], "open")
+        report = self.verdict()
+        self.assertEqual(report["verdict"], "blocked", report)
+        self.assertIn("second", report["blocked"]["recovery"])
+
+        self.use("second")
+        self.accept()
+        self.close()
+        self.use("first")
+        self.observe()  # entering second began a new epoch
+        self.assertTrue(self.wide()["accepted"])
+        self.ok("report")
+        report = self.verdict()
+        self.assertEqual(report["verdict"], "complete", report)
+        self.deliver(self.ok)
+        goal_record = json.loads((self.root / ".orchestrate" / "goals" / f"{goal}.json").read_text())
+        self.assertEqual(goal_record["status"], "delivered")
+        self.assertEqual(sorted((e["run"], e["state"]) for e in goal_record["evidence"]),
+                         [("first", "pass"), ("second", "pass")])
+        self.assertEqual(goal_record["runs"], [{"run": "first", "state": "accepted"},
+                                               {"run": "second", "state": "accepted"}])
+
+    def test_a_sibling_that_cannot_be_checked_blocks_instead_of_being_skipped(self):
+        goal = self.begin("first")["goal"]
+        self.begin("second", goal)
+        sibling = self.workspace
+        self.use("first")
+        self.accept()
+        plan = json.loads((sibling / "plan.json").read_text())
+        (sibling / "plan.json").write_text(json.dumps({**plan, "goal": "Something else"}))  # edited, never synced
+        wide = self.wide()
+        self.assertEqual([r["state"] for r in wide["runs"] if r["run"] == "second"], ["unchecked"])
+        self.assertIn("second", self.deliver(self.refused))
+        (sibling / "state.json").write_text("{not json")
+        self.assertIn("second/state.json", self.refused("next"))  # a damaged sibling stops the lead outright
+
+    def test_unrelated_goals_and_withdrawn_runs_do_not_block_delivery(self):
+        goal = self.begin("first")["goal"]
+        self.begin("unrelated")  # a goal of its own, never started
+        self.begin("spare", goal)
+        self.withdraw(self.ok)
+        self.assertIn("ended", self.refused("reserve", "--task", "dates"))
+        self.use("first")
+        self.accept()
+        wide = self.wide()
+        self.assertTrue(wide["accepted"], wide)
+        self.assertEqual({r["run"]: r["state"] for r in wide["runs"]}, {"first": "accepted", "spare": "withdrawn"})
+        self.deliver(self.ok)
+        unrelated = json.loads((self.root / ".orchestrate" / "unrelated" / "parent.json").read_text())["goal"]
+        other = json.loads((self.root / ".orchestrate" / "goals" / f"{unrelated}.json").read_text())
+        self.assertEqual(other["status"], "open")
+        self.use("spare")
+        self.assertIn("delivered", self.withdraw(self.refused, "msg-6"))
+
+    def test_withdrawal_refuses_work_in_flight(self):
+        goal = self.begin("first")["goal"]
+        self.begin("second", goal)
+        self.enter()
+        self.observe()
+        brief = self.root / "brief.md"
+        brief.write_text(self.quality("brief", "--task", "dates").stdout)
+        self.ok("reserve", "--task", "dates")
+        self.assertIn("dates", self.withdraw(self.refused))
+        self.ok("dispatch", "--task", "dates", "--handle-id", "T-second-dates", "--brief", brief,
+                "--route", "transfer", "--collect", "wait")
+        self.observe()
+        self.assertIn("in flight", self.withdraw(self.refused))
+        self.use("first")
+        self.assertEqual([r["state"] for r in self.wide()["runs"]], ["open", "open"])
+
+    def test_a_single_run_goal_keeps_its_own_verdict(self):
+        self.begin("only")
+        out = self.accept()
+        self.assertEqual(out["goalWide"]["accepted"], out["goalAccepted"])
+        self.assertEqual(out["goalWide"]["runs"], [{"run": "only", "workspace": str(self.workspace.resolve()),
+                                                    "state": "accepted", "blockers": []}])
+        self.deliver(self.ok)
+        self.assertEqual(self.ok("next")["delivery"], "delivered")
+
+    def test_a_cancelled_goal_cannot_be_delivered(self):
+        self.begin("only")
+        self.accept()
+        self.ok("record", "--kind", "cancel", "--principal", "owner", "--source-ref", "msg-1", "--authenticated",
+                "--text", "Stop", *self.writer())
+        self.assertIn("cancelled", self.deliver(self.refused))
+
+
+class AfterIntegration(GoalRuns):
+    def git(self, *args):
+        return subprocess.run(["git", "-C", self.root, *args], capture_output=True, text=True, check=True,
+                              env={**self.env, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.com",
+                                   "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.com"}).stdout.strip()
+
+    def commit(self, name):
+        (self.root / name).write_text(name)
+        self.git("add", name)
+        self.git("commit", "-qm", name)
+        return self.git("rev-parse", "HEAD")
+
+    def setUp(self):
+        super().setUp()
+        self.git("init", "-q", "-b", "main")
+        (self.root / ".gitignore").write_text(".orchestrate/\n*.md\ninventory.json\n.nthplusio-skills/\n")
+        self.commit("base")
+
+    def target(self):
+        return f"`main` at `{self.git('rev-parse', 'HEAD')}`"
+
+    def test_a_later_integration_reopens_an_earlier_runs_checks(self):
+        goal = self.begin("first")["goal"]
+        self.begin("second", goal)
+        self.use("first")
+        self.accept("--result-revision", self.git("rev-parse", "HEAD"), "--of", "run")
+        head = self.commit("second-result")  # the second run's work lands after the first run was checked
+        self.use("second")
+        self.accept("--result-revision", head, "--of", "run")
+        wide = self.wide()
+        self.assertFalse(wide["accepted"])
+        first = next(r for r in wide["runs"] if r["run"] == "first")
+        self.assertEqual(first["state"], "open")
+        self.assertIn("criterion R1 is stale", " ".join(first["blockers"]))
+        self.assertIn("first", self.deliver(self.refused))
+        self.assertNotEqual(self.ok("next")["repositoryPlan"].get("readyToConsolidate"), True)
+
+        self.use("first")
+        self.observe()
+        self.attempt("review")  # a fresh final check of the new head; the earlier pass no longer covers it
+        self.check("--result-revision", head, "--of", "run")
+        self.use("second")
+        self.observe()
+        self.assertTrue(self.wide()["accepted"])
+        self.deliver(self.ok)
+        self.commit("after-delivery")
+        out = self.ok("next")
+        self.assertFalse(out["goalWide"]["accepted"])
+        self.assertTrue(any("no longer current" in n for n in out["notices"]), out["notices"])

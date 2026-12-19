@@ -20,7 +20,8 @@ One sidecar per run workspace, lifecycle.json, holds what state.json does not:
                 observation settles it
   classified    workers the host shows that no record holds, as related, unrelated or unknown
   exceptions    attempts the lead keeps on a model other than the one recorded, with the reason
-  retained      finished workers kept open on purpose, with the reason and when to review it
+  retained      finished workers kept open on purpose, with the reason and the conditions (task:, decision:,
+                follow-up:) they wait for; once every one clears, the lead looks at the worker again
 
 Only the Python standard library is used, and nothing here calls Git or a host.
 """

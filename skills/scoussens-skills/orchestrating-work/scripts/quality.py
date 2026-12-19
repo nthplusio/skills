@@ -589,6 +589,13 @@ def live_scopes(run):
     return ["run"] + [name for name in run.tasks]
 
 
+def evidence(run):
+    """The latest check behind each live criterion of a run, as a delivered goal keeps them."""
+    cover = coverage(run.quality, observe(run), set(live_scopes(run)))
+    return [{"criterion": ident, "check": c["check"], "state": c["state"], "run": run.workspace.name}
+            for ident, c in cover.items()]
+
+
 def producers(run, record, ids):
     """Every handle that made what these criteria judge: each attempt's agent of a task whose criteria they are,
     and, for a run criterion, every worker and the lead, who integrated the result."""

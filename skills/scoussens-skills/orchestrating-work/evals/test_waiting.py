@@ -1,0 +1,289 @@
+"""Run with python3 -B -m unittest discover -s <this directory> -v.
+
+When a lead may wait. A lead waits only when nothing useful remains until a named condition clears: owed work on a
+finished task, a worker kept open past its reason and a wake nobody set each keep it working. Every case is a
+synthetic run in a scratch repository, driven through the CLI as a lead that lost its context would drive it."""
+
+import json
+import subprocess
+import sys
+import unittest
+
+import test_run as base
+from test_continuation import CLOSES, Checkpoint, SeatedGoal, Watchdog, later
+from test_run import task
+
+
+def progress(case):
+    done = subprocess.run([sys.executable, "-B", str(base.SCRIPT), "leads", "--root", str(case.root), "--handle", "lead",
+                           "--watchdog"], capture_output=True, text=True, check=True, env=case.env)
+    return json.loads(done.stdout)["progress"] if done.stdout.strip() else None
+
+
+class FollowUps(Checkpoint):
+    """A ruling's work linked to a finished task is the lead's to check, whatever else is running."""
+
+    def ruled(self, *links, kind="work", what="Wire the export"):
+        ident = self.ask("a")
+        self.show(ident)
+        self.decide("answer", ident, "--source", "owner", "--where", "owner message", "--ruling", "Export both.")
+        extra = ["--party", "Platform team", "--next", "Approve quota"] if kind == "referral" else []
+        consequence = self.decide("consequence", ident, "--kind", kind, "--what", what,
+                                  *[part for link in links for part in ("--task", link)], *extra)
+        self.ok("review-decisions", "--impact", "Export both")
+        return ident, consequence.split()[0]
+
+    def test_owed_work_on_a_finished_task_is_work_while_another_worker_runs(self):
+        self.plan(task("a", pathsAllowed=[]), task("b"), authority=CLOSES)
+        self.ok("init", "--watchdog")
+        _, owed = self.ruled("demo/a")
+        self.launch("a")
+        self.finish("a")
+        self.ok("close", "--handle-id", "T-a")
+        self.launch("b", "thread", "--collect", "report")
+        self.seen("b")
+        stop = self.check(safe=False)  # before: awaiting_event, a report from b resumes you, and D1.1 is forgotten
+        self.assertEqual(self.kinds_of(stop), ["owed-follow-up"])
+        self.assertIn(owed, stop["refusals"][0]["what"])
+        self.assertIn("a finished", stop["refusals"][0]["what"])
+        self.assertIn(f"implemented {owed}", stop["refusals"][0]["do"])
+        self.assertTrue(Watchdog.wakes(self))
+        obligations = self.ok("next")["obligations"]
+        self.assertEqual([(o["id"], o["state"]) for o in obligations["followUps"]], [(owed, "actionable")])
+        before = progress(self)
+        self.decide("implemented", owed, "--evidence", "export route added in commit abc123")
+        proof = self.check(safe=False)  # implemented is not verified: the lead still owes the check
+        self.assertEqual(self.kinds_of(proof), ["owed-follow-up"])
+        self.assertIn("awaiting proof", proof["refusals"][0]["what"])
+        after = progress(self)  # the watchdog still wakes, and its count of turns without progress starts again
+        self.assertIsNotNone(before)
+        self.assertIsNotNone(after)
+        self.assertNotEqual(after, before)
+        self.decide("verified", owed, "--evidence", "export test passed against the integrated tree")
+        waiting = self.check()
+        self.assertEqual((waiting["verdict"], waiting["return"]["mechanism"]), ("awaiting_event", "report"))
+        self.assertFalse(Watchdog.wakes(self))
+        self.assertEqual(self.ok("next")["obligations"]["followUps"], [])
+
+    def test_unrelated_deferred_referred_and_blocked_work_does_not_keep_the_lead_busy(self):
+        self.start(task("a", pathsAllowed=[]), task("b"), task("c", dependsOn=["b"]), authority=CLOSES)
+        self.ruled("other/a", what="Check the other export")
+        self.ruled("demo/c", what="Build the later phase")
+        self.ruled("demo/a", kind="referral", what="Quota approval")
+        self.launch("a")
+        self.finish("a")
+        self.ok("close", "--handle-id", "T-a")
+        self.launch("b", "thread", "--collect", "report")
+        self.seen("b")
+        self.assertEqual(self.check()["verdict"], "awaiting_event")
+        states = {o["what"]: o["state"] for o in self.ok("next")["obligations"]["followUps"]}
+        self.assertEqual(states, {"Build the later phase": "deferred", "Quota approval": "referred"})
+        _, owed = self.ruled("demo/a", what="Rename the export")
+        self.show(self.ask("a"))  # the owner reopened a; its owed work waits for that answer, not for the lead
+        report = self.check()
+        self.assertEqual(report["verdict"], "awaiting_event")
+        self.assertEqual({o["id"]: o["state"] for o in self.ok("next")["obligations"]["followUps"]}[owed], "blocked")
+
+    def test_a_settled_run_is_not_complete_while_it_owes_work(self):
+        self.start(task("a", pathsAllowed=[]), authority=CLOSES)
+        _, owed = self.ruled("demo/a")
+        self.launch("a")
+        self.finish("a")
+        self.ok("close", "--handle-id", "T-a")
+        self.ok("report")
+        self.assertEqual(self.kinds_of(self.check(safe=False)), ["owed-follow-up"])
+        self.decide("drop", owed, "--reason", "the owner moved the export to the next release")
+        self.ok("report")
+        self.assertEqual(self.check()["verdict"], "complete")
+
+
+class Retention(Checkpoint):
+    """A finished worker kept open names what it waits for; once that clears, the lead looks at it again."""
+
+    def retain(self, *until, review=None):
+        args = ["--handle-id", "T-a", "--as", "retained", "--note", "keeps context for fixes to b"]
+        args += [part for item in until for part in ("--until", item)]
+        args += ["--review", review] if review else []
+        return self.run_cli("classify", *args, "--writer", "lead", "--seen", self.ok("next")["token"])
+
+    def test_a_worker_kept_for_a_running_task_waits_with_it_and_is_revisited_when_it_clears(self):
+        self.start(task("a", pathsAllowed=[]), task("b", pathsAllowed=[]), authority=CLOSES)
+        self.launch("a")
+        self.finish("a")
+        self.assertEqual(self.retain("task:b").returncode, 0, self.last.stderr)
+        self.launch("b", "thread", "--collect", "report")
+        self.seen("b")
+        waiting = self.check()  # before: pending-closure for T-a, a stop the lead could never reach
+        self.assertEqual(waiting["verdict"], "awaiting_event")
+        kept = self.ok("next")["obligations"]["retained"]
+        self.assertEqual([(r["handle"], r["until"], r["cleared"]) for r in kept], [("T-a", ["task:b"], False)])
+        self.finish("b")
+        self.ok("close", "--handle-id", "T-b")
+        revisit = self.check(safe=False)
+        self.assertEqual(self.kinds_of(revisit), ["pending-closure"])
+        self.assertIn("T-a was kept until task:b, which has cleared", revisit["refusals"][0]["what"])
+        self.ok("close", "--handle-id", "T-a")
+        self.ok("report")
+        self.assertEqual(self.check()["verdict"], "complete")
+
+    def test_retention_needs_a_condition_the_run_can_see_clear(self):
+        self.start(task("a", pathsAllowed=[]), task("b", pathsAllowed=[]), authority=CLOSES)
+        self.launch("a")
+        self.finish("a")
+        self.retain()
+        self.assertIn("--until", self.last.stderr)
+        self.retain("2026-12-25T09:00:00+00:00")  # a review time is advisory; nothing wakes the lead then
+        self.assertIn("not a condition", self.last.stderr)
+        self.retain("task:nothing")
+        self.assertIn("names no task", self.last.stderr)
+        self.retain("decision:D9")
+        self.assertIn("D9", self.last.stderr)
+
+    def test_legacy_retention_with_only_a_review_time_is_revisited_not_trusted(self):
+        self.start(task("a", pathsAllowed=[]), task("b"), authority=CLOSES)
+        self.launch("a")
+        self.finish("a")
+        data = {"schemaVersion": 1, "epoch": {"id": 0, "startedAt": None, "by": None, "needsEntry": False},
+                "ownership": {"revision": 1, "fenced": []}, "grants": [], "quoted": [], "observations": [],
+                "operations": [], "classified": {}, "exceptions": [],
+                "retained": [{"handle": "T-a", "reason": "might help", "review": "tomorrow", "at": base.ago(5)}]}
+        (self.workspace / "lifecycle.json").write_text(json.dumps(data))
+        self.launch("b", "thread", "--collect", "report")
+        self.seen("b")
+        report = self.check(safe=False)
+        self.assertEqual(self.kinds_of(report), ["pending-closure"])
+        self.assertIn("no condition", report["refusals"][0]["what"])
+        self.assertIn("--until", report["refusals"][0]["do"])
+
+    def test_a_worker_kept_for_an_owner_answer_is_a_gate_not_work(self):
+        self.start(task("a", pathsAllowed=[]), authority=CLOSES)
+        self.launch("a")
+        self.finish("a")
+        ident = self.ask("elsewhere")
+        self.assertEqual(self.retain(f"decision:{ident}").returncode, 0, self.last.stderr)
+        self.show(ident)
+        report = self.check()
+        self.assertEqual(report["verdict"], "awaiting_owner")
+        self.decide("answer", ident, "--source", "owner", "--where", "reply", "--ruling", "Use main.")
+        self.decide("consequence", ident, "--kind", "none", "--what", "Nothing to do")
+        self.assertIn("which has cleared", self.check(safe=False)["refusals"][0]["what"])
+
+
+class Wakes(Checkpoint):
+    """A report is an event, not a timer: a seated run names how each result reaches the lead, and a wait is bounded."""
+
+    def seated(self, *tasks):
+        self.env["ORCHESTRATE_STORE"] = str(self.root / "store")
+        seated = [{**{k: v for k, v in t.items() if k != "model"}, "seat": "worker", "seatReason": "bounded"} for t in tasks]
+        self.plan(*seated, authority=CLOSES)
+        self.ok("init", "--watchdog")
+        subprocess.run([sys.executable, "-B", base.SCRIPT, "resume", "--root", self.root, "--handle", "lead"],
+                       env=self.env, capture_output=True, check=True)
+        path = self.root / "inventory.json"
+        path.write_text(json.dumps([]))
+        self.ok("observe", "--source", "fake host", "--file", path, "--writer", "lead", "--seen", self.ok("next")["token"])
+        self.ok("review-decisions", "--impact", "Nothing open to decide", "--area", "R1", "settled", "The plan fixes every choice this check needs")
+
+    def test_a_seated_worker_with_no_declared_collection_is_not_a_report_wake(self):
+        self.seated(task("a"))
+        brief = self.root / "a.brief.md"
+        brief.write_text(subprocess.run([sys.executable, "-B", base.SCRIPT.with_name("quality.py"), "brief",
+                                         self.workspace, "--writer", "lead", "--seen", self.ok("next")["token"],
+                                         "--task", "a"], capture_output=True, check=True, env=self.env, text=True).stdout)
+        self.ok("reserve", "--task", "a")
+        self.launch("a", "thread", "--route", "transfer", "--brief", brief)
+        path = self.root / "inventory.json"
+        path.write_text(json.dumps([{"handle": "T-a", "model": base.SONNET, "effort": "high", "state": "working",
+                                     "archived": False}]))
+        self.ok("observe", "--source", "fake host", "--file", path, "--writer", "lead", "--seen", self.ok("next")["token"])
+        self.seen("a")
+        stop = self.check(safe=False)  # before: awaiting_event on a report nobody asked the worker to send
+        self.assertEqual(self.kinds_of(stop), ["unverified-wake"], stop["refusals"])
+        self.assertIn("no collection on record", stop["refusals"][0]["what"])
+        self.assertTrue(Watchdog.wakes(self))
+        waiting = self.check("--wake", "wait", "--until", later(10))
+        self.assertEqual((waiting["verdict"], waiting["canEndTurn"]), ("awaiting_event", False))
+
+    def test_an_undeclared_collection_still_reports_in_an_unseated_run(self):
+        self.start(task("a"))
+        self.launch("a", "thread")
+        self.seen("a")
+        self.assertEqual(self.check()["return"]["mechanism"], "report")
+
+    def test_a_wait_longer_than_the_check_window_is_not_bounded(self):
+        self.start(task("a"))
+        self.launch("a", "thread", "--collect", "wait")
+        self.seen("a")
+        self.assertIn("30 minute", self.refused("continuation-check", "--wake", "wait", "--until", later(45)))
+        self.assertEqual(self.check("--wake", "wait", "--until", later(25))["verdict"], "awaiting_event")
+
+    def test_an_advisory_deadline_is_never_a_wake(self):
+        self.start(task("a"))
+        self.launch("a", "thread", "--collect", "report")
+        self.seen("a")
+        report = self.check()
+        self.assertEqual(report["return"]["mechanism"], "report")
+        self.assertIn("no clock resumes you", report["return"]["deadlineMeans"])
+        self.edit_state(lambda s: s["tasks"][0]["inspected"].update(at=base.ago(40)))
+        self.assertEqual(self.kinds_of(self.check(safe=False)), ["stale-worker"])  # the deadline passed; nothing woke
+
+
+
+class SeatedAcceptance(Checkpoint):
+    """Owed work on a finished task holds the goal open: the overview names it, so any acceptance can read it.
+    The run sits in a repository, so it reads the ledger."""
+    worker = SeatedGoal.worker
+    write, observe, run_task = SeatedGoal.write, SeatedGoal.observe, SeatedGoal.run_task
+
+    def quality(self, command, *args):
+        done = subprocess.run([sys.executable, "-B", base.SCRIPT.with_name("quality.py"), command, self.workspace,
+                               "--writer", "lead", "--seen", self.ok("next")["token"], *args],
+                              capture_output=True, env=self.env, text=True)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        return done.stdout
+
+    def test_owed_work_holds_goal_acceptance_until_settled(self):
+        self.env["ORCHESTRATE_STORE"] = str(self.root / "store")
+        dates = {"name": "dates", "type": "worker", "scopedGoal": "Reconcile the two dates", "seat": "worker_judgment",
+                 "seatReason": "Two sources disagree", "pathsAllowed": []}
+        review = {"name": "review", "type": "verifier", "seat": "verifier", "seatReason": "Check both sources",
+                  "scopedGoal": "Review the finding", "dependsOn": ["dates"]}
+        git = ["git", "-C", str(self.root)]
+        (self.root / ".git/info/exclude").write_text("*.md\n*.json\nstore/\n.orchestrate/\n.nthplusio-skills/\n")
+        subprocess.run(git + ["-c", "user.name=Test", "-c", "user.email=test@example.org", "commit", "-qm", "base",
+                              "--allow-empty"], env=self.env, check=True)
+        head = subprocess.check_output(git + ["rev-parse", "HEAD"], env=self.env, text=True).strip()
+        self.plan(dates, review, repoUrl=None, baseBranch=None, acceptanceCriteria=["Do not invent a date"])
+        self.ok("init", "--watchdog")
+        subprocess.run([sys.executable, "-B", base.SCRIPT, "resume", "--root", self.root, "--handle", "lead"],
+                       env=self.env, capture_output=True, check=True)
+        self.observe()
+        ident = self.ask("dates")
+        self.ok("review-decisions", "--impact", "One choice on dates", "--area", "R1", "decision", ident)
+        self.decide("shown", ident, "--where", "reply 1")
+        self.decide("answer", ident, "--source", "owner", "--where", "owner message", "--ruling", "Note both dates.")
+        owed = self.decide("consequence", ident, "--kind", "work", "--what", "Note both dates",
+                           "--task", "demo/dates").split()[0]
+        self.ok("review-decisions", "--impact", "Both dates are noted", "--area", "R1", "settled",
+                "The ruling fixes how both dates are treated")
+        result = self.run_task("dates", "T-dates", [self.worker], "## Status\nsuccess\n## Branch\n(no branch)\n"
+                               "## Verification\nunit-test-verified\n")
+        self.run_task("review", "T-review", [self.worker, {**self.worker, "handle": "T-review"}],
+                      f"## Verification\nunit-test-verified\n## Target\nmain at {head}\n")
+        self.quality("check", "--criterion", "R1", "--reviewer", "T-review", "--outcome", "pass",
+                     "--method", "compare sources", "--expected", "no date", "--observed", "none",
+                     "--result-file", result)
+        out = self.ok("next")
+        self.assertEqual([(o["id"], o["state"], o["gatesGoal"]) for o in out["obligations"]["followUps"]],
+                         [(owed, "actionable", True)])
+        self.assertFalse(out["goalAccepted"])
+        self.assertIn("owed-follow-up", self.kinds_of(self.check(safe=False)))
+        self.decide("implemented", owed, "--evidence", "handoff records both dates")
+        self.decide("verified", owed, "--evidence", "review compared both sources")
+        out = self.ok("next")
+        self.assertEqual(out["obligations"]["followUps"], [])
+        self.assertTrue(out["goalAccepted"], out.get("quality"))
+
+
+if __name__ == "__main__":
+    unittest.main()
