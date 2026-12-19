@@ -1,0 +1,869 @@
+"""Persistent records for orchestrating-work: the lead, its goals and each run's parent link, written so a crash
+leaves either the old state or a named pending operation, checkpointed to storage that survives losing the
+workspace, and read back as a resume card of at most 4,096 UTF-8 bytes.
+
+Layout, relative to the .orchestrate/ folder that holds the run workspaces (references/recovery.md):
+
+  leads/<id>.json        the lead: handle, status, revisions, epoch, store, host hook capability
+  goals/<id>.json        a goal: its lead, outcome, criteria and accepted evidence
+  <slug>/parent.json     a run's goal; the run's own state.json keeps its schema
+  journal/<op>.json      a write that spans records, applied before anything reads them
+
+Parents are named in one direction only (run to goal to lead); every reverse lookup is derived by scanning.
+With a store (--store or ORCHESTRATE_STORE), every transition writes <store>/checkpoints/<lead>/<generation>.json
+and then, once it reads back intact, <store>/locators/<lead>.json, which says where the latest one is.
+
+For tests only: ORCHESTRATE_CRASH_AT=N ends the process just before its Nth durable replace or removal.
+run.py imports this file; it imports nothing of run.py. Only the Python standard library is used.
+"""
+
+from __future__ import annotations
+
+import base64
+import hashlib
+import json
+import os
+import re
+import shlex
+from contextlib import contextmanager
+from datetime import datetime, timezone
+from pathlib import Path
+
+SCHEMA_VERSION = 1
+RESERVED = ("leads", "goals", "journal")  # folder names under .orchestrate/ that are not run workspaces
+CARD_BYTES = 4096
+PAGE_BYTES = 3000  # what one page of obligations may take, leaving room for the page's own fields
+KEEP_CHECKPOINTS = 3
+STORE_ENV = "ORCHESTRATE_STORE"
+LEDGER = Path(".nthplusio-skills") / "decisions.json"
+HOOKED = {"amp", "claude code", "claude-code", "cursor", "grok build"}  # harnesses assets/hooks/ has a hook for
+
+
+class Refusal(Exception):
+    report = None
+
+
+def now():
+    return datetime.now(timezone.utc).isoformat(timespec="milliseconds")
+
+
+def sha(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def lead_id(handle):
+    """The file-safe ID of the lead whose handle this is."""
+    return re.sub(r"[^A-Za-z0-9_-]", "-", handle).strip("-") or "lead"
+
+
+def encode(record):
+    return (json.dumps(record, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
+
+
+# --------------------------------------------------------------------------
+# Crash-safe files
+# --------------------------------------------------------------------------
+
+_steps = 0
+
+
+def step():
+    """Count one durable change; under ORCHESTRATE_CRASH_AT, end the process just before the chosen one."""
+    global _steps
+    _steps += 1
+    at = os.environ.get("ORCHESTRATE_CRASH_AT")
+    if at and at.isdigit() and _steps == int(at):
+        os._exit(75)
+
+
+def sync_dir(path):
+    try:
+        handle = os.open(path, os.O_RDONLY)
+    except OSError:
+        return
+    try:
+        os.fsync(handle)
+    except OSError:
+        pass
+    finally:
+        os.close(handle)
+
+
+def valid(path, data):
+    """Whether data is what a file at path should hold: JSON for a .json file, anything else otherwise."""
+    if path.suffix != ".json":
+        return True
+    try:
+        json.loads(data.decode("utf-8"))
+        return True
+    except (ValueError, UnicodeDecodeError):
+        return False
+
+
+def scratch(path):
+    return path.with_name(f".{path.name}.{os.getpid()}.tmp")
+
+
+def flushed(path, data):
+    with open(path, "wb") as out:
+        out.write(data)
+        out.flush()
+        os.fsync(out.fileno())
+
+
+def atomic_write(path, data, backup=True):
+    """Replace path with data so a crash at any point leaves the old file or the new one, never part of either.
+    The new bytes are written beside it, flushed and checked first. With backup, a live file that is itself
+    valid is copied to <name>.bak (never moved away) before the replace."""
+    path = Path(path)
+    if not valid(path, data):
+        raise Refusal(f"nothing was saved: the new {path.name} is not valid JSON; report this as a fault")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    new = scratch(path)
+    flushed(new, data)
+    if backup and path.exists():
+        live = path.read_bytes()
+        if valid(path, live):  # a corrupt live file never overwrites the last good backup
+            copy = scratch(path.with_name(path.name + ".bak"))
+            flushed(copy, live)
+            step()
+            os.replace(copy, path.with_name(path.name + ".bak"))
+    step()
+    os.replace(new, path)
+    sync_dir(path.parent)
+
+
+def remove(path):
+    step()
+    Path(path).unlink(missing_ok=True)
+    sync_dir(Path(path).parent)
+
+
+def file_sha(path):
+    try:
+        return sha(Path(path).read_bytes())
+    except FileNotFoundError:
+        return None
+
+
+def alive(pid):
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except OSError:
+        return True
+    return True
+
+
+@contextmanager
+def locked(path):
+    """One process at a time; a lock whose process has exited is cleared."""
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    for _ in range(2):
+        try:
+            handle = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+            break
+        except FileExistsError:
+            try:
+                pid = int(path.read_text().strip())
+            except (OSError, ValueError):
+                pid = None
+            if pid is None or alive(pid):
+                raise Refusal(f"another recorder command holds {path}; wait for it, or delete the file once the "
+                              "process named inside it has exited")
+            path.unlink(missing_ok=True)
+    else:
+        raise Refusal(f"another recorder command took {path} while this one cleared it; repeat this command")
+    os.write(handle, str(os.getpid()).encode())
+    os.close(handle)
+    try:
+        yield
+    finally:
+        path.unlink(missing_ok=True)
+
+
+def cleanup(folder):
+    """Remove scratch files a process that has exited left in folder. Returns how many."""
+    gone = 0
+    for path in Path(folder).glob(".*.tmp"):
+        pid = path.name.rsplit(".", 2)[-2]
+        if pid.isdigit() and not alive(int(pid)):
+            path.unlink(missing_ok=True)
+            gone += 1
+    return gone
+
+
+# --------------------------------------------------------------------------
+# Records
+# --------------------------------------------------------------------------
+
+def records_of(workspace):
+    """The .orchestrate/ folder that holds a run workspace and its lead and goal records."""
+    return Path(workspace).resolve().parent
+
+
+def lead_path(records, lid):
+    return Path(records) / "leads" / f"{lid}.json"
+
+
+def goal_path(records, gid):
+    return Path(records) / "goals" / f"{gid}.json"
+
+
+def parent_path(workspace):
+    return Path(workspace) / "parent.json"
+
+
+def read_record(path):
+    """(record, fault). Both None when the file does not exist."""
+    try:
+        data = json.loads(Path(path).read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return None, None
+    except (OSError, ValueError) as err:
+        return None, f"{path} cannot be read ({err.__class__.__name__}: {err})"
+    if not isinstance(data, dict) or data.get("schemaVersion") != SCHEMA_VERSION:
+        return None, f"{path} is not a record this script wrote"
+    return data, None
+
+
+def new_lead(handle, store):
+    return {"schemaVersion": SCHEMA_VERSION, "kind": "lead", "id": lead_id(handle), "handle": handle,
+            "status": "active", "revision": 1, "ownershipRevision": 1, "createdAt": now(), "store": store,
+            "epoch": {"number": 0, "startedAt": None}, "hosts": {}, "principals": [], "grants": [],
+            "operations": [], "unmatchedWorkers": []}
+
+
+def criteria_of(plan):
+    texts = plan.get("acceptanceCriteria") if isinstance(plan, dict) else None
+    criteria = [{"id": f"c{i}", "text": text, "source": "plan.json"}
+                for i, text in enumerate(texts if isinstance(texts, list) else [], 1) if isinstance(text, str)]
+    return criteria, sha(json.dumps(criteria, sort_keys=True).encode())[:16]
+
+
+def new_goal(gid, lid, plan, imported):
+    criteria, digest = criteria_of(plan)
+    outcome = plan.get("goal") if isinstance(plan, dict) else None
+    return {"schemaVersion": SCHEMA_VERSION, "kind": "goal", "id": gid, "lead": lid, "status": "open",
+            "revision": 1, "createdAt": now(), "outcome": outcome if isinstance(outcome, str) else None,
+            "criteria": criteria, "criteriaDigest": digest, "amendments": [], "decisions": [], "evidence": [],
+            "imported": imported}
+
+
+def run_dirs(records):
+    """Every run workspace under records, in name order: a folder with a state.json that is not reserved."""
+    try:
+        found = sorted(path for path in Path(records).iterdir() if path.is_dir())
+    except OSError:
+        return []
+    return [path for path in found if path.name not in RESERVED and (path / "state.json").exists()]
+
+
+def collisions(records):
+    """Reserved folders under records that hold a run's files instead of records."""
+    return [name for name in RESERVED
+            if any((Path(records) / name / own).exists() for own in ("plan.json", "state.json"))]
+
+
+def goals_of(records, lid):
+    """(goal records whose lead is lid, faults reading the others)."""
+    goals, faults = [], []
+    for path in sorted((Path(records) / "goals").glob("*.json")):
+        record, fault = read_record(path)
+        if fault:
+            faults.append(fault)
+        elif record.get("lead") == lid:
+            goals.append(record)
+    return goals, faults
+
+
+def runs_of(records, goal_ids):
+    """(run workspaces whose parent goal is one of goal_ids, faults reading their parent links)."""
+    runs, faults = [], []
+    for path in run_dirs(records):
+        link, fault = read_record(parent_path(path))
+        if fault:
+            faults.append(fault)
+        elif link and link.get("goal") in goal_ids:
+            runs.append(path)
+    return runs, faults
+
+
+def find_lead(records, handle):
+    """(lead record, its path, fault) for handle: by its ID first, then by the handle each record names."""
+    path = lead_path(records, lead_id(handle))
+    record, fault = read_record(path)
+    if record or fault:
+        return record, path, fault
+    for other in sorted((Path(records) / "leads").glob("*.json")):
+        record, _ = read_record(other)
+        if record and record.get("handle") == handle:
+            return record, other, None
+    return None, path, None
+
+
+# --------------------------------------------------------------------------
+# Writes that span records
+# --------------------------------------------------------------------------
+
+def journal_dir(records):
+    return Path(records) / "journal"
+
+
+def commit(records, label, writes):
+    """Write several files as one operation. writes: (path, the sha256 it must hold now or None for absent,
+    new bytes). The whole intent is saved first, so a crash leaves a pending operation that recover finishes.
+    The caller holds the records lock."""
+    root = Path(records).parent
+    op_id = f"{datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S%f')}-{label}"
+    op = {"schemaVersion": SCHEMA_VERSION, "id": op_id, "createdAt": now(), "label": label,
+          "writes": [{"path": Path(path).resolve().relative_to(root.resolve()).as_posix(), "expect": expect,
+                      "sha": sha(data), "data": base64.b64encode(data).decode()} for path, expect, data in writes]}
+    path = journal_dir(records) / f"{op_id}.json"
+    atomic_write(path, encode(op), backup=False)
+    apply(records, path)
+    return op_id
+
+
+def apply(records, path):
+    """Finish one pending operation. Repeating it changes nothing: a file that already holds its new bytes is
+    skipped. A file that holds neither what the operation expected nor its new bytes is a conflict, and the
+    operation stays pending for the lead to resolve."""
+    op = json.loads(Path(path).read_text(encoding="utf-8"))
+    root = Path(records).parent
+    for write in op["writes"]:
+        target = root / write["path"]
+        current = file_sha(target)
+        if current == write["sha"]:
+            continue
+        if current != write["expect"]:
+            raise Refusal(f"pending operation {op['id']} conflicts at {target}: it holds neither what the operation "
+                          f"expected nor what it would write. Compare the file with {path}, keep what is right, then "
+                          "delete that journal file")
+        atomic_write(target, base64.b64decode(write["data"]))
+    remove(path)
+
+
+def pending(records):
+    return [path.stem for path in sorted(journal_dir(records).glob("*.json"))]
+
+
+def recover(records):
+    """Finish every pending operation and clear scratch files of exited processes. Returns the finished IDs.
+    The caller holds the records lock."""
+    records = Path(records)
+    for folder in [records / name for name in RESERVED] + run_dirs(records):
+        cleanup(folder)
+    done = []
+    for path in sorted(journal_dir(records).glob("*.json")):
+        apply(records, path)
+        done.append(path.stem)
+    return done
+
+
+def records_lock(records):
+    return locked(Path(records) / ".records.lock")
+
+
+# --------------------------------------------------------------------------
+# Durable checkpoint and locator
+# --------------------------------------------------------------------------
+
+def store_dir(store):
+    return Path(store).expanduser().resolve() if store else None
+
+
+def locator_path(store, lid):
+    return store_dir(store) / "locators" / f"{lid}.json"
+
+
+def checkpoint_path(store, lid, generation):
+    return store_dir(store) / "checkpoints" / lid / f"{generation:08d}.json"
+
+
+def files_of(records, lid):
+    """{path relative to the root: bytes} of everything this lead's role needs back after losing the workspace:
+    its lead record, its goals, each of their runs' files and the repository's decision ledger."""
+    records = Path(records)
+    root = records.parent
+    found = {lead_path(records, lid)}
+    goals, _ = goals_of(records, lid)
+    found |= {goal_path(records, goal["id"]) for goal in goals}
+    runs, _ = runs_of(records, {goal["id"] for goal in goals})
+    for run in runs:
+        found |= {run / name for name in ("plan.json", "state.json", "parent.json")}
+        for folder in ("handoffs", "briefs"):
+            found |= {path for path in (run / folder).glob("*") if path.is_file()}
+    found.add(root / LEDGER)
+    out = {}
+    for path in sorted(found):
+        try:
+            out[path.relative_to(root).as_posix()] = path.read_bytes()
+        except OSError:
+            continue
+    return out
+
+
+def content_digest(files):
+    return sha(json.dumps({path: sha(data) for path, data in sorted(files.items())}).encode())
+
+
+def read_locator(store, lid):
+    if not store:
+        return None, None
+    return read_record(locator_path(store, lid))
+
+
+def verified_checkpoint(locator):
+    """(checkpoint, fault): the checkpoint a locator names, once its digest and every file in it match."""
+    try:
+        data = Path(locator["checkpoint"]).read_bytes()
+    except OSError as err:
+        return None, f"checkpoint {locator['checkpoint']} cannot be read ({err})"
+    if sha(data) != locator["digest"]:
+        return None, f"checkpoint {locator['checkpoint']} does not match the digest its locator holds"
+    point = json.loads(data.decode("utf-8"))
+    for entry in point["files"]:
+        if sha(base64.b64decode(entry["data"])) != entry["sha"]:
+            return None, f"checkpoint {locator['checkpoint']} holds a damaged copy of {entry['path']}"
+    return point, None
+
+
+def checkpoint(records, lid):
+    """Checkpoint this lead's records to its store and advance the locator once the copy reads back intact.
+    Returns the locator, or None for a lead without a store. Nothing new is written when the latest verified
+    checkpoint already holds these files."""
+    lead, fault = read_record(lead_path(records, lid))
+    if fault:
+        raise Refusal(f"recovery fault: {fault}; nothing was checkpointed")
+    if not lead or not lead.get("store"):
+        return None
+    store = lead["store"]
+    files = files_of(records, lid)
+    content = content_digest(files)
+    with locked(store_dir(store) / "locators" / f".{lid}.lock"):
+        locator, _ = read_locator(store, lid)
+        if locator and locator.get("content") == content and verified_checkpoint(locator)[0]:
+            return locator
+        made = [int(path.stem) for path in (store_dir(store) / "checkpoints" / lid).glob("*.json")
+                if path.stem.isdigit()]
+        generation = max([locator["generation"] if locator else 0] + made) + 1
+        root = str(Path(records).parent.resolve())
+        point = {"schemaVersion": SCHEMA_VERSION, "lead": lid, "handle": lead["handle"], "generation": generation,
+                 "createdAt": now(), "root": root, "content": content,
+                 "files": [{"path": path, "sha": sha(data), "data": base64.b64encode(data).decode()}
+                           for path, data in files.items()]}
+        data = encode(point)
+        target = checkpoint_path(store, lid, generation)
+        atomic_write(target, data, backup=False)
+        candidate = {"schemaVersion": SCHEMA_VERSION, "lead": lid, "handle": lead["handle"], "root": root,
+                     "generation": generation, "checkpoint": str(target), "digest": sha(data), "content": content,
+                     "verifiedAt": now()}
+        if verified_checkpoint(candidate)[1]:
+            raise Refusal(f"checkpoint {target} did not read back intact; the locator still names generation "
+                          f"{locator['generation'] if locator else 'none'}")
+        atomic_write(locator_path(store, lid), encode(candidate), backup=False)
+        for old in sorted(set(made) | {generation})[:-KEEP_CHECKPOINTS]:
+            remove(checkpoint_path(store, lid, old))
+        return candidate
+
+
+def health(records, lead):
+    """What the lead and the owner need to know of recovery at a yield."""
+    store = lead.get("store")
+    if not store:
+        return {"class": "local-only", "generation": None, "verifiedAt": None, "expiry": None, "current": None,
+                "note": "no durable store: losing this workspace loses the role. Hold any effect whose intent "
+                        "could not be recovered, or set a store (references/recovery.md)"}
+    locator, fault = read_locator(store, lead["id"])
+    current = bool(locator) and locator.get("content") == content_digest(files_of(records, lead["id"]))
+    return {"class": "durable", "store": str(store_dir(store)), "generation": locator and locator["generation"],
+            "verifiedAt": locator and locator["verifiedAt"], "expiry": "unknown", "current": current,
+            "fault": fault or (None if locator else "no checkpoint has been verified yet")}
+
+
+def saved(workspace):
+    """After a run's state changed: checkpoint the lead it belongs to. Never fails the save that called it;
+    a checkpoint that could not be made shows as not current in next and resume."""
+    try:
+        records = records_of(workspace)
+        link, _ = read_record(parent_path(workspace))
+        goal, _ = read_record(goal_path(records, link["goal"])) if link else (None, None)
+        if goal:
+            checkpoint(records, goal["lead"])
+    except Exception:
+        pass
+
+
+def run_health(workspace):
+    """Storage health for the lead a run belongs to, for next. None for a run with no parent link."""
+    records = records_of(workspace)
+    link, _ = read_record(parent_path(workspace))
+    goal, _ = read_record(goal_path(records, link["goal"])) if link else (None, None)
+    lead, fault = read_record(lead_path(records, goal["lead"])) if goal else (None, None)
+    if fault:
+        return {"class": "unknown", "fault": fault}
+    return health(records, lead) if lead else None
+
+
+# --------------------------------------------------------------------------
+# Commands
+# --------------------------------------------------------------------------
+
+def known_run(store, lid, workspace):
+    """Whether the lead's latest verified checkpoint holds this run's state.json."""
+    locator, _ = read_locator(store, lid)
+    point = verified_checkpoint(locator)[0] if locator else None
+    if not point:
+        return False
+    try:
+        rel = Path(workspace).resolve().relative_to(Path(point["root"])).as_posix()
+    except ValueError:
+        return False
+    return any(entry["path"] == f"{rel}/state.json" for entry in point["files"])
+
+
+def init_run(workspace, state_bytes, plan, writer, goal=None, store=None):
+    """Create a run's state.json together with its parent link, and the lead and goal records it needs, as one
+    operation. Returns (lead ID, goal ID)."""
+    workspace = Path(workspace)
+    records = records_of(workspace)
+    if workspace.resolve().name in RESERVED:
+        raise Refusal(f"{workspace} is named {workspace.resolve().name}, which .orchestrate/ keeps for lead, goal "
+                      f"and journal records; use another rootSlug folder")
+    store = store or os.environ.get(STORE_ENV) or None
+    with records_lock(records):
+        recover(records)
+        if (workspace / "state.json").exists():
+            raise Refusal("state.json already exists; this workspace holds a run. Use sync after editing plan.json")
+        lead, path, fault = find_lead(records, writer)
+        if fault:
+            raise Refusal(f"recovery fault: {fault}. A missing or damaged record never starts a new lead: run "
+                          "resume, which says how to restore it")
+        lid = lead["id"] if lead else lead_id(writer)
+        if (lead or {}).get("status") == "released":
+            raise Refusal(f"lead {lid} was released; a new run needs the owner to give the role back first")
+        known_store = (lead or {}).get("store") or store
+        if known_store and known_run(known_store, lid, workspace):
+            raise Refusal(f"the latest checkpoint of lead {lid} holds a run at {workspace} whose state.json is gone; "
+                          "missing files never start a run over. Restore it with restore, then run next")
+        writes = []
+        if lead is None:
+            writes.append((path, None, encode(new_lead(writer, store))))
+        if goal:
+            record, fault = read_record(goal_path(records, goal))
+            if fault or not record or record.get("lead") != lid:
+                raise Refusal(fault or f"goal {goal} is not one of lead {lid}'s goals; leave out --goal for a new one")
+            gid = goal
+        else:
+            gid = f"{workspace.resolve().name}-{datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S')}"
+            writes.append((goal_path(records, gid), None, encode(new_goal(gid, lid, plan, False))))
+        writes.append((parent_path(workspace), None, encode({"schemaVersion": SCHEMA_VERSION, "goal": gid})))
+        writes.append((workspace / "state.json", None, state_bytes))
+        commit(records, "init", writes)
+    checkpoint(records, lid)
+    return lid, gid
+
+
+def import_runs(root, handle=None):
+    """Give every run under root that has no parent link one, with a lead and an imported goal, without moving
+    or changing its files. Importing again changes nothing."""
+    records = Path(root) / ".orchestrate"
+    clash = collisions(records)
+    if clash:
+        raise Refusal(f"{', '.join(str(records / name) for name in clash)} hold(s) a run's files, but .orchestrate/ "
+                      "keeps these names for lead, goal and journal records. Move that run to a folder of another "
+                      "name by hand, then import again; nothing was imported")
+    imported, skipped, faults, leads = [], [], [], set()
+    with records_lock(records):
+        recover(records)
+        for run in run_dirs(records):
+            if parent_path(run).exists():
+                skipped.append(run.name)
+                continue
+            try:
+                state = json.loads((run / "state.json").read_text(encoding="utf-8"))
+                writer = state["run"]["writer"]
+            except (OSError, ValueError, KeyError, TypeError) as err:
+                faults.append(f"{run / 'state.json'} cannot be read ({err}); it was not imported")
+                continue
+            if handle is not None and writer != handle:
+                continue
+            try:
+                plan = json.loads((run / "plan.json").read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                plan = {}
+            lead, path, fault = find_lead(records, writer)
+            if fault:
+                faults.append(f"recovery fault: {fault}; {run.name} was not imported")
+                continue
+            lid = lead["id"] if lead else lead_id(writer)
+            gid = f"imported-{run.name}"
+            writes = [] if lead else [(path, None, encode(new_lead(writer, os.environ.get(STORE_ENV) or None)))]
+            if not goal_path(records, gid).exists():
+                writes.append((goal_path(records, gid), None, encode(new_goal(gid, lid, plan, True))))
+            writes.append((parent_path(run), None, encode({"schemaVersion": SCHEMA_VERSION, "goal": gid})))
+            commit(records, "import", writes)
+            imported.append(run.name)
+            leads.add(lid)
+    for lid in sorted(leads):
+        checkpoint(records, lid)
+    return {"ok": not faults, "imported": imported, "alreadyLinked": skipped, "faults": faults}
+
+
+def restore(root, handle, store=None):
+    """Put back, from the lead's latest verified checkpoint, every file that is missing or damaged. A file that
+    is valid but differs is newer than the checkpoint and is kept. Repeating it changes nothing."""
+    lid = lead_id(handle)
+    store = store or os.environ.get(STORE_ENV)
+    if not store:
+        raise Refusal(f"no store to restore from: pass --store or set {STORE_ENV} to the folder lead {lid} "
+                      "checkpointed to")
+    locator, fault = read_locator(store, lid)
+    if fault or not locator:
+        raise Refusal(fault or f"{locator_path(store, lid)} does not exist; this store has no checkpoint of lead {lid}")
+    point, fault = verified_checkpoint(locator)
+    if fault:
+        raise Refusal(f"recovery fault: {fault}; nothing was restored")
+    root = Path(root) if root else Path(point["root"])
+    records = root / ".orchestrate"
+    restored, unchanged, kept = [], [], []
+    with records_lock(records):
+        for entry in point["files"]:
+            target, data = root / entry["path"], base64.b64decode(entry["data"])
+            try:
+                live = target.read_bytes()
+            except FileNotFoundError:
+                live = None
+            if live is not None and sha(live) == entry["sha"]:
+                unchanged.append(entry["path"])
+            elif live is not None and valid(target, live):
+                kept.append(entry["path"])
+            else:
+                if live is not None:  # keep the damaged copy as evidence
+                    atomic_write(target.with_name(target.name + ".damaged"), live, backup=False)
+                atomic_write(target, data, backup=False)
+                if file_sha(target) != entry["sha"]:
+                    raise Refusal(f"{target} did not read back as restored; check the disk, then restore again")
+                restored.append(entry["path"])
+        recover(records)
+    return {"ok": True, "lead": lid, "generation": locator["generation"], "root": str(root), "restored": restored,
+            "unchanged": len(unchanged), "keptNewer": kept}
+
+
+# --------------------------------------------------------------------------
+# Resume: pointer and card
+# --------------------------------------------------------------------------
+
+def obligations(lead, runs):
+    """Every open obligation of the lead in a stable order: (kind, reference) pairs."""
+    items = [("uncertain-effect", str(op.get("id", op)) if isinstance(op, dict) else str(op))
+             for op in lead.get("operations", [])]
+    items += [("unmatched-worker", str(w.get("handle", w)) if isinstance(w, dict) else str(w))
+              for w in lead.get("unmatchedWorkers", [])]
+    for slug, out in runs:
+        if out is None:
+            continue
+        items += [("attempt-running", f"{slug}/{r['task']}") for r in out["running"]]
+        items += [("launch-uncertain", f"{slug}/{r['task']}") for r in out["reserved"]]
+        items += [("stalled", f"{slug}/{r['task']}") for r in out["stalled"]]
+        items += [("approval", f"{slug}/{name}") for name in out["awaitingDecision"]]
+        items += [("integrate", f"{slug}/{name}") for name in out["toIntegrate"]]
+        items += [("close-worker", f"{slug}/{item['agentId']}") for item in out["toClose"]]
+        items += [("exhausted", f"{slug}/{item['task']}") for item in out["exhausted"]]
+    return sorted(set(items))
+
+
+def pages_of(items):
+    """Split items into pages of at most PAGE_BYTES of JSON each, in order."""
+    pages, page, size = [], [], 2
+    for kind, ref in items:
+        item = [kind, ref]
+        cost = len(json.dumps(item, ensure_ascii=False).encode()) + 1
+        if page and size + cost > PAGE_BYTES:
+            pages.append(page)
+            page, size = [], 2
+        page.append(item)
+        size += cost
+    return pages + [page] if page else pages
+
+
+def fits(card):
+    return len(json.dumps(card, ensure_ascii=False).encode("utf-8")) <= CARD_BYTES
+
+
+def resume(root, handle, overview, cli, skill_text, store=None, hook=None, page=None):
+    """The resume card for the lead with this handle, at most CARD_BYTES. Finishes pending operations, starts
+    a new reconciliation epoch and checkpoints first. overview(workspace) gives a run's next output or raises.
+    With page, prints that page of obligations instead."""
+    records = Path(root) / ".orchestrate"
+    lid = lead_id(handle)
+    store = store or os.environ.get(STORE_ENV) or None
+    q = shlex.quote
+    resume_cmd = f"{cli} resume --root {q(str(root))} --handle {q(handle)}"
+    faults, finished = [], []
+    with records_lock(records):
+        try:
+            finished = recover(records)
+        except Refusal as err:
+            faults.append(str(err))
+        lead, path, fault = find_lead(records, handle)
+        if lead and not faults and page is None:
+            lead["epoch"] = {"number": lead["epoch"]["number"] + 1, "startedAt": now()}
+            if hook:
+                lead["hosts"][hook] = {"hook": "exercised", "at": now()}
+            if store and store != lead.get("store"):
+                lead["store"] = store
+            lead["revision"] += 1
+            atomic_write(path, encode(lead))
+    if lead is None:
+        locator, _ = read_locator(store, lid)
+        if fault or locator:
+            why = fault or f"no lead record for {handle} under {records}, but {locator_path(store, lid)} names " \
+                           f"checkpoint generation {locator['generation']}"
+            step_ = (f"run `{cli} restore --root {q(str(root))} --handle {q(handle)}"
+                     + (f" --store {q(str(store))}`" if store else "`")
+                     + ", then resume again" if locator else
+                     "find the lead record's last good copy (its .bak beside it) and put it back, then resume again")
+            return {"card": 1, "lead": lid, "handle": handle, "role": "unknown until recovered",
+                    "faults": [f"recovery fault: {why}"],
+                    "next": f"Do not start over or initialize anything: {step_}."}
+        return {"card": 1, "lead": lid, "handle": handle, "role": None, "faults": faults,
+                "next": f"{handle} leads no orchestrated work under {root}, and no store names it. If you expected "
+                        f"a lead here, look for its store and pass --store."}
+    goals, goal_faults = goals_of(records, lead["id"])
+    runs, run_faults = runs_of(records, {goal["id"] for goal in goals})
+    faults += goal_faults + run_faults
+    seen = []
+    for run in runs:
+        try:
+            seen.append((run, overview(run)))
+        except Exception as err:  # a run it cannot read is a fault on the card, never a crash
+            faults.append(f"recovery fault: {run / 'state.json'} cannot be read ({err}); its .bak or the store's "
+                          "checkpoint holds the last good copy")
+            seen.append((run, None))
+    unattached = []
+    for run in run_dirs(records):
+        if run in runs or parent_path(run).exists():
+            continue
+        try:
+            if json.loads((run / "state.json").read_text(encoding="utf-8"))["run"]["writer"] == handle:
+                unattached.append(run.name)
+        except (OSError, ValueError, KeyError, TypeError):
+            continue
+    if page is None and not faults:
+        try:
+            checkpoint(records, lead["id"])
+        except Refusal as err:
+            faults.append(str(err))
+    items = obligations(lead, [(run.name, out) for run, out in seen])
+    pages = pages_of(items)
+    listing = sha(json.dumps(items).encode())[:12]
+    if page is not None:
+        if not 1 <= page <= max(1, len(pages)):
+            raise Refusal(f"there are {len(pages)} page(s) of obligations; ask for one from 1 to {len(pages)}")
+        return {"lead": lead["id"], "page": page, "pages": len(pages), "count": len(items), "listDigest": listing,
+                "items": pages[page - 1] if pages else []}
+    by_goal = {}
+    for run, out in seen:
+        link, _ = read_record(parent_path(run))
+        by_goal.setdefault(link["goal"], []).append((run, out))
+    open_runs = [(run, out) for run, out in seen if out is not None and not (out["settled"] and not out["toClose"])]
+    if faults:
+        next_step = "Resolve the recovery faults listed above before any other step; missing or damaged files " \
+                    "never authorize starting over."
+    elif unattached:
+        next_step = f"Run `{cli} import --root {q(str(root))} --handle {q(handle)}` to link {', '.join(unattached)} to a goal."
+    elif open_runs:
+        next_step = f"Run `{cli} next {q(str(open_runs[0][0]))}` and follow doNow."
+    elif items:
+        next_step = f"Read every page with `{resume_cmd} --page N`, then clear each obligation."
+    else:
+        next_step = "Idle: no open run or obligation. Wait for the owner's next request; classify it as " \
+                    "clarification, continuation, new goal or information request before attaching it to a goal."
+    harness_hooks = {name: value["hook"] for name, value in lead["hosts"].items()}
+    card = {
+        "card": 1,
+        "role": f"You are orchestrating lead {lead['id']} ({handle}) and keep the role until the owner releases or "
+                f"transfers it. Load full records before acting. Skill text: {skill_text}",
+        "lead": lead["id"], "status": lead["status"], "revision": lead["revision"],
+        "ownershipRevision": lead["ownershipRevision"], "epoch": lead["epoch"]["number"],
+        "storage": health(records, lead),
+        "hooks": harness_hooks or "none exercised: offer explicit resume where no hook brings you back",
+        "recovered": finished, "pending": pending(records), "faults": faults, "unattached": unattached,
+        "goals": [{"id": goal["id"], "status": goal["status"], "outcome": goal["outcome"],
+                   "criteria": {"count": len(goal["criteria"]), "digest": goal["criteriaDigest"]},
+                   "evidenceGaps": sum(1 for c in goal["criteria"]
+                                       if not any(e.get("criterion") == c["id"] for e in goal["evidence"])),
+                   "record": str(goal_path(records, goal["id"])),
+                   "runs": [run.name for run, _ in by_goal.get(goal["id"], [])]}
+                  for goal in goals if goal["status"] == "open"],
+        "closedGoals": sum(1 for goal in goals if goal["status"] != "open"),
+        "budgets": [{"run": run.name, "settled": out["settled"], "launchesLeft": out["launches"]["left"],
+                     "openWorkers": out["workers"]["running"] + out["workers"]["finishedStillOpen"],
+                     "policyRevision": out.get("settingsRevision")} for run, out in seen if out is not None],
+        "obligations": {"count": len(items), "pages": len(pages), "listDigest": listing,
+                        "items": pages[0] if len(pages) == 1 else [],
+                        "pageCommand": f"{resume_cmd} --page N" if items else None},
+        "next": next_step,
+    }
+    return shrink(card)
+
+
+def shrink(card):
+    """Fit the card in CARD_BYTES without cutting any text short: whole fields give way to counts and record
+    references, least needed first."""
+    if fits(card):
+        return card
+    card["obligations"]["items"] = []  # every one stays on its page
+    for goal in card["goals"]:
+        if not fits(card):
+            goal["outcome"] = {"see": goal["record"]}  # a reference, never a shortened outcome
+    if not fits(card):
+        card["budgets"] = {"runs": len(card["budgets"]), "see": "next on each run"}
+    if not fits(card):
+        card["goals"] = {"open": len(card["goals"]), "see": "goals/ under .orchestrate"}
+    for key in ("recovered", "pending", "unattached", "faults"):
+        if not fits(card) and len(card[key]) > 1:
+            card[key] = {"count": len(card[key]), "first": card[key][0]}
+    return card
+
+
+def pointers(root, handle, cli, skill_text, store=None, hook=None):
+    q = shlex.quote
+    via = f" --hook {q(hook)}" if hook else ""
+    """(text, paths) for harness hooks: one pointer per lead with a record under root (for handle, when given),
+    including an idle one, and a fault for a lead whose record cannot be read or is gone while a store still
+    names it. Never writes."""
+    records = Path(root) / ".orchestrate"
+    texts, paths, seen = [], [], set()
+    for path in sorted((records / "leads").glob("*.json")):
+        record, fault = read_record(path)
+        if fault:
+            if handle is None or path.stem == lead_id(handle):
+                who = handle or path.stem
+                texts.append(f"Orchestrating-work recovery fault: {fault}. Do not start over: run `{cli} resume "
+                             f"--root {q(str(root))} --handle {q(who)}`, which says how to restore it.")
+                paths.append(str(records / "leads"))
+            continue
+        if handle is not None and record["handle"] != handle or record["status"] != "active":
+            continue
+        seen.add(record["handle"])
+        goals, _ = goals_of(records, record["id"])
+        runs, _ = runs_of(records, {goal["id"] for goal in goals if goal["status"] == "open"})
+        waiting = " A pending operation will be finished first." if pending(records) else ""
+        texts.append(f"You lead orchestrated work as {record['handle']}, with {len(runs)} run(s) on open goals.{waiting} "
+                     f"Before anything else run `{cli} resume --root {q(str(root))} --handle {q(record['handle'])}{via}`: it restores "
+                     f"your role, goals, obligations and next step. Read {skill_text} if you no longer hold the "
+                     f"skill's text.")
+        paths.append(str(records / "leads"))
+    store = store or os.environ.get(STORE_ENV)
+    if handle is not None and handle not in seen and not texts and store:
+        locator, _ = read_locator(store, lead_id(handle))
+        if locator:
+            texts.append(f"Orchestrating-work recovery fault: {handle} leads orchestrated work, but its lead record "
+                         f"is gone from {records}. Do not start over: run `{cli} resume --root {q(str(root))} --handle "
+                         f"{q(handle)} --store {q(str(store))}`, which says how to restore it.")
+    return texts, sorted(set(paths)), seen

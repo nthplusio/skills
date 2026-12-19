@@ -22,7 +22,11 @@ Usage:
   run.py adopt <workspace> --writer ID --handle-id ID --note TEXT [--handle-kind KIND]
   run.py close <workspace> --writer ID --handle-id ID [--owner-agreed]
   run.py report <workspace>
-  run.py leads --root DIR [--handle ID] [--paths]
+  run.py leads --root DIR [--handle ID] [--paths] [--store DIR] [--hook HARNESS]
+  run.py resume --root DIR --handle ID [--store DIR] [--hook HARNESS] [--page N]
+  run.py checkpoint --root DIR --handle ID
+  run.py restore --handle ID [--root DIR] [--store DIR]
+  run.py import --root DIR [--handle ID]
 
 The workspace holds plan.json, which the lead writes, and state.json,
 decision-weights.json, handoffs/ and briefs/, which only this script writes. It never launches, messages or stops
@@ -30,10 +34,11 @@ an agent: the lead does that with the harness's own tools and records the
 result here. So a task it shows as running is one the lead dispatched; only
 inspect, which records what the lead saw of the agent, says it is at work. Every writing command but init takes --seen TOKEN, the token the
 latest next printed; a write, or an edit to plan.json, makes the token stale.
-Every command but leads prints JSON that ends with `rules`, the
+Every command but leads, resume, checkpoint, restore and import prints JSON that ends with `rules`, the
 standing rules a lead must keep after losing the skill's text. leads prints
-plain text for a harness hook to put in front of the lead, and nothing when no
-unsettled run is led by the handle. A refusal prints one line starting
+plain text for a harness hook to put in front of the lead: a pointer to resume for
+a lead with a record, idle or not, a recovery fault for one whose record failed,
+and nothing when the handle leads nothing here. A refusal prints one line starting
 "error:" on stderr, says what to do next, and exits 1.
 
 The shape of both files is defined once, in assets/plan.schema.json and
@@ -53,6 +58,11 @@ Every save also writes decision-weights.json: for each task with an attempt
 still to make, whether only an owner decision could keep it from starting and
 which such tasks wait behind it. decisions.py reads it to put open asks in
 priority order, and this script lists them in the order decisions.py gives.
+
+init also writes the run's parent link (parent.json) and the lead and goal records it belongs to, beside
+the workspace in .orchestrate/leads/ and .orchestrate/goals/, and every save checkpoints them to the lead's
+store when it has one; scripts/persistence.py owns those records and references/recovery.md explains them.
+resume prints the lead's card from them, also with no run open; restore and import repair and link them.
 
 Only the Python standard library is used.
 """
@@ -345,12 +355,12 @@ def write_state(workspace, state):
     if found:
         raise Refusal(f"nothing was saved: state.json {found[0]}, which run.py would refuse to read back; "
                       "correct the value you passed, or report this as a fault in run.py")
-    path = Path(workspace) / "state.json"
-    if path.exists():  # the copy before this save, for a file later edited or cut short
-        os.replace(path, path.with_suffix(".json.bak"))
-    scratch = path.with_suffix(".json.tmp")
-    scratch.write_text(json.dumps(state, indent=2) + "\n", encoding="utf-8")
-    os.replace(scratch, path)
+    # Keeps the copy before this save as state.json.bak, for a file later edited or cut short.
+    sibling("persistence").atomic_write(Path(workspace) / "state.json", encode_state(state))
+
+
+def encode_state(state):
+    return (json.dumps(state, indent=2) + "\n").encode("utf-8")
 
 
 # --------------------------------------------------------------------------
@@ -416,7 +426,9 @@ def record_file(top, workspace, path):
         rel = ledger.relative_to(Path(top).resolve()).as_posix()
         names = {rel, rel + ".bak", rel + ".tmp", rel[:-len(".json")] + ".md", rel[:-len(".json")] + "-notes.md"}
         notes = rel[:-len(".json")] + "/"
-    return bool(own and path.startswith(own)) or path in names or bool(notes and path.startswith(notes))
+    records = own and own.rsplit("/", 2)[0] + "/"  # the lead, goal and journal records beside the workspace
+    kept = bool(records) and any(path.startswith(records + name + "/") for name in sibling("persistence").RESERVED)
+    return bool(own and path.startswith(own)) or kept or path in names or bool(notes and path.startswith(notes))
 
 
 def take_baseline(root, workspace):
@@ -1485,6 +1497,7 @@ class Run:
         self.state["tasks"] = list(self.rows.values())
         write_state(self.workspace, self.state)
         self.write_weights()
+        sibling("persistence").saved(self.workspace)
 
     def attention(self, message):
         self.state["attention"].append({"at": now(), "message": message})
@@ -1873,10 +1886,15 @@ def cmd_init(args):
                      "planDigest": plan_digest(plan), "closing": read_closing(root, args.harness),
                      "inspecting": read_inspecting(root, args.harness)},
              "tasks": [new_row(t, plan) for t in plan["tasks"]], "adopted": [], "attention": []}
+    found = state_problems(state)
+    if found:
+        raise Refusal(f"nothing was saved: state.json {found[0]}; report this as a fault in run.py")
     (workspace / "handoffs").mkdir(exist_ok=True)
-    write_state(workspace, state)
+    lead, goal = sibling("persistence").init_run(workspace, encode_state(state), plan, args.writer, args.goal,
+                                                 args.store)
     Run(workspace).write_weights()
-    return {"ok": True, "runId": state["run"]["runId"], "tasks": len(state["tasks"]), "warnings": warnings,
+    return {"ok": True, "runId": state["run"]["runId"], "lead": lead, "goal": goal, "tasks": len(state["tasks"]),
+            "warnings": warnings,
             "limits": settings["limits"], "authority": plan["authority"],
             "handleKinds": [kind["native"] for kind in agents["kinds"]] + ["lead"],
             "baseline": baseline and baseline["head"]}
@@ -1978,7 +1996,7 @@ def cmd_sync(args):
 def cmd_next(args):
     run = Run(args.workspace)
     run.plan_current()
-    return {"token": run.token, **run.overview()}
+    return {"token": run.token, **run.overview(), "storage": sibling("persistence").run_health(run.workspace)}
 
 
 def launch_gate(run, row, task, name, launched, reuse=None):
@@ -2722,8 +2740,11 @@ def cmd_report(args):
 
 
 def cmd_leads(args):
-    """One pointer per unsettled run under root that handle leads. Never writes and never fails."""
-    pointers = []
+    """One pointer per lead with a record under root, idle or not, or a recovery fault for one, then one per
+    unsettled run under root that handle leads and no lead record covers. Never writes and never fails."""
+    texts, paths, leading = sibling("persistence").pointers(args.root, args.handle, CLI, SKILL_TEXT, args.store,
+                                                                args.hook)
+    pointers = paths if args.paths else texts
     try:
         found = sorted((Path(args.root) / ".orchestrate").glob("*/state.json"))
     except OSError:
@@ -2731,7 +2752,7 @@ def cmd_leads(args):
     for path in found:
         try:
             run = Run(path.parent)
-            if args.handle is not None and run.meta["writer"] != args.handle:
+            if args.handle is not None and run.meta["writer"] != args.handle or run.meta["writer"] in leading:
                 continue
             if run.overview()["settled"]:
                 continue
@@ -2745,6 +2766,35 @@ def cmd_leads(args):
         except Exception:  # a workspace it cannot read is skipped, never an error for the hook calling this
             continue
     return ("\n" if args.paths else "\n\n").join(pointers)
+
+
+def run_overview(workspace):
+    """What resume reads of one run: next's overview and the revision of its settings."""
+    run = Run(workspace)
+    return {**run.overview(), "settingsRevision": run.meta["settingsRevision"]}
+
+
+def cmd_resume(args):
+    return sibling("persistence").resume(Path(args.root).resolve(), args.handle, run_overview, CLI, SKILL_TEXT,
+                                         args.store, args.hook, args.page)
+
+
+def cmd_checkpoint(args):
+    store = sibling("persistence")
+    records = Path(args.root).resolve() / ".orchestrate"
+    lead, _, fault = store.find_lead(records, args.handle)
+    if fault or lead is None:
+        raise Refusal(fault or f"{args.handle} has no lead record under {records}")
+    store.checkpoint(records, lead["id"])
+    return {"ok": True, "lead": lead["id"], "storage": store.health(records, lead)}
+
+
+def cmd_restore(args):
+    return sibling("persistence").restore(args.root and Path(args.root).resolve(), args.handle, args.store)
+
+
+def cmd_import(args):
+    return sibling("persistence").import_runs(Path(args.root).resolve(), args.handle)
 
 
 def standing_rules(workspace):
@@ -2910,6 +2960,9 @@ def main(argv=None):
     p.add_argument("--harness", default="unknown", help="the harness's name, as harness-discovery saved it")
     p.add_argument("--root", default=".", help="repository whose orchestrate settings, saved discovery and working tree apply")
     p.add_argument("--depth", type=int, default=1, help="1 for the lead the owner invoked, 2 for a lead it spawned")
+    p.add_argument("--goal", help="an open goal of yours this run continues; without it, init records a new goal")
+    p.add_argument("--store", help="a folder that survives losing this workspace, where every transition is "
+                                   "checkpointed; defaults to ORCHESTRATE_STORE, else recovery is local-only")
     p = command("check", cmd_check)
     p.add_argument("--root", default=".")
     p.add_argument("--depth", type=int, default=1)
@@ -2988,7 +3041,29 @@ def main(argv=None):
     p.add_argument("--root", default=".", help="the repository that holds .orchestrate/")
     p.add_argument("--handle", help="the lead's handle; without it, every unsettled run")
     p.add_argument("--paths", action="store_true", help="print only each run's workspace path, one per line")
+    p.add_argument("--store", help="the lead's store, to report a lead whose record is gone; defaults to ORCHESTRATE_STORE")
+    p.add_argument("--hook", metavar="HARNESS", help="the harness whose hook asks, named in the resume command it prints")
     p.set_defaults(func=cmd_leads)
+    p = sub.add_parser("resume", help="the lead's resume card, also with no run open; run it first after any restart")
+    p.add_argument("--root", default=".", help="the folder that holds .orchestrate/")
+    p.add_argument("--handle", required=True, help="the lead's own handle")
+    p.add_argument("--store", help="the lead's store; defaults to the one its record names, then ORCHESTRATE_STORE")
+    p.add_argument("--hook", metavar="HARNESS", help="set when a hook's pointer brought you here, to record it works")
+    p.add_argument("--page", type=int, help="print this page of obligations instead of the card")
+    p.set_defaults(func=cmd_resume)
+    p = sub.add_parser("checkpoint", help="checkpoint the lead's records to its store now")
+    p.add_argument("--root", default=".")
+    p.add_argument("--handle", required=True)
+    p.set_defaults(func=cmd_checkpoint)
+    p = sub.add_parser("restore", help="put back missing or damaged records from the lead's latest checkpoint")
+    p.add_argument("--root", help="where to restore; defaults to the root the checkpoint was taken at")
+    p.add_argument("--handle", required=True)
+    p.add_argument("--store", help="defaults to ORCHESTRATE_STORE")
+    p.set_defaults(func=cmd_restore)
+    p = sub.add_parser("import", help="link runs from before lead records to a lead and goal, without moving them")
+    p.add_argument("--root", default=".")
+    p.add_argument("--handle", help="only runs this handle writes")
+    p.set_defaults(func=cmd_import)
     p = command("takeover", cmd_takeover, writes=True)
     p.add_argument("--from", dest="from_writer", required=True, help="the run's current writer, which --writer replaces")
 
@@ -2999,17 +3074,23 @@ def main(argv=None):
     if args.command == "leads":
         try:
             text = args.func(args)
-        except Exception:
-            text = ""
+        except Exception as err:  # silence would hide a lead; the hook passes this on
+            text = f"Orchestrating-work recovery fault: run.py leads failed ({err.__class__.__name__}: {err})."
         if text:
             print(text)
         return 0
     try:
         out = args.func(args)
+        if args.command in ("resume", "checkpoint", "restore", "import"):
+            print(json.dumps(out, indent=2 if args.command != "resume" else None, ensure_ascii=False))
+            return 0
         out["rules"] = standing_rules(args.workspace)
         print(json.dumps(out, indent=2))
         return 0
-    except Refusal as err:
+    except (Refusal, sibling("persistence").Refusal) as err:
+        if not hasattr(args, "workspace"):
+            print(f"error: {err}", file=sys.stderr)
+            return 1
         if err.report is not None:
             print(json.dumps({**err.report, "rules": standing_rules(args.workspace)}, indent=2))
         print(f"error: {err}", file=sys.stderr)
