@@ -224,6 +224,11 @@ def plain(text):
     return normalize(text)
 
 
+def label(name):
+    """A label's own name. Trackers that group labels show the group as a path, such as Linear's `Type › feature`."""
+    return normalize(str(name).rsplit("›", 1)[-1]).lower()
+
+
 def same_text(planned, stored):
     """True when the stored text says what the plan wrote, word for word, allowing the tracker's rewrites, such as
     `#12` stored as `owner/repo#12`."""
@@ -256,7 +261,12 @@ def compare(frozen, write_id, readback):
             if wanted is None or field == "body":
                 continue
             got = readback.get(field)
-            same = sorted(map(str, wanted)) == sorted(map(str, got or [])) if isinstance(wanted, list) else \
+            if field == "labels":
+                same = sorted(map(label, wanted)) == sorted(map(label, got or []))
+            elif isinstance(wanted, list):
+                same = sorted(map(str, wanted)) == sorted(map(str, got or []))
+            else:
+                same = \
                 normalize(got).lower() == normalize(wanted).lower()
             if not same:
                 problems.append(f"{field}: planned {wanted!r}, read back {got!r}")

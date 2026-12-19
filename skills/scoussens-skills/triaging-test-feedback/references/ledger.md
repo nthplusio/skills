@@ -49,6 +49,6 @@ Each write's `evidence` lists the recording link at the finding's offset and its
 
 ## Readback
 
-Trackers rewrite Markdown when they store it, so `marked` and `compare` read stored text as a reader sees it: escaped characters unescaped, wrapped links and labelled reference tags reduced to their text, and every bullet mark treated alike. A comment or body still has to match the plan word for word.
+Trackers rewrite Markdown when they store it, so `marked` and `compare` read stored text as a reader sees it: escaped characters unescaped, wrapped links and labelled reference tags reduced to their text, and every bullet mark treated alike. A label read back under its group, such as `Type › feature`, matches the planned `feature`. A comment or body still has to match the plan word for word.
 
 `triage.py compare` reads the JSON you build from the tracker's response: for a create, `title`, `team`, `parent`, `priority`, `status`, `assignee`, `labels`, `related` and the full `body`; for a comment, close or merge, `comments` (full text), `state` and `duplicate_of`; for any write, `attachments` (the names of the files on the ticket). `compare` checks that every evidence link is in the text and every attached file is on the ticket. Use the tracker's display names for team, priority and status, as the plan does.

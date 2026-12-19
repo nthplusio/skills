@@ -175,6 +175,17 @@ class Triage(unittest.TestCase):
         self.assertIn("comment: the planned comment is not on the ticket",
                       triage.compare(frozen, "W1", {"comments": [stored.replace("DataOperations", "DocumentExchange")]}))
 
+    def test_compare_reads_a_grouped_label_by_its_own_name(self):
+        # Prevents: failing a correct ticket because Linear shows the label `feature` as `Type › feature`.
+        verdict = {**LEDGER["findings"][0]["verdict"], "labels": ["feature"]}
+        frozen = self.plan({**LEDGER, "findings": [finding("N1", verdict, frames=LEDGER["findings"][0]["frames"])]})
+        fields = frozen["writes"][0]["fields"]
+        ticket = {"title": fields["title"], "team": "UI", "parent": "UI-757", "priority": "Medium", "status": "Triage",
+                  "body": fields["body"], "attachments": ["N1.png"], "labels": ["Type › feature"]}
+        self.assertEqual(triage.compare(frozen, "W1", ticket), [])
+        self.assertEqual(triage.compare(frozen, "W1", {**ticket, "labels": ["Type › bug"]}),
+                         ["labels: planned ['feature'], read back ['Type › bug']"])
+
     def test_compare_checks_the_evidence(self):
         # Prevents: a readback that passes a ticket whose screenshot was never attached.
         frozen = self.plan()
