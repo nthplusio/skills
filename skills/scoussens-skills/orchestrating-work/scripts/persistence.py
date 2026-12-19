@@ -366,10 +366,17 @@ def pending(records):
     return [path.stem for path in sorted(journal_dir(records).glob("*.json"))]
 
 
+def require_consistent_history(records):
+    marker = Path(records) / ".history-conflict"
+    if marker.exists():
+        raise Refusal(marker.read_text(encoding="utf-8"))
+
+
 def recover(records):
     """Finish every pending operation and clear scratch files of exited processes. Returns the finished IDs.
     The caller holds the records lock."""
     records = Path(records)
+    require_consistent_history(records)
     for folder in [records / name for name in RESERVED] + run_dirs(records):
         cleanup(folder)
         for subdir in ("briefs", "handoffs"):
@@ -453,6 +460,7 @@ def checkpoint(records, lid):
     """Checkpoint this lead's records to its store and advance the locator once the copy reads back intact.
     Returns the locator, or None for a lead without a store. Nothing new is written when the latest verified
     checkpoint already holds these files."""
+    require_consistent_history(records)
     lead, fault = read_record(lead_path(records, lid))
     if fault:
         raise Refusal(f"recovery fault: {fault}; nothing was checkpointed")
@@ -658,7 +666,7 @@ def import_runs(root, handle=None):
     return {"ok": not faults, "imported": imported, "alreadyLinked": skipped, "faults": faults}
 
 
-def check_lineage(point, root):
+def check_lineage(point, root, *, remember=True):
     """A valid file from an accidentally reinitialized workspace is not a newer revision."""
     for entry in point["files"]:
         path = root / entry["path"]
@@ -679,8 +687,11 @@ def check_lineage(point, root):
         else:
             same = live.get("run", {}).get("startedAt") == saved.get("run", {}).get("startedAt")
         if not same:
-            raise Refusal(f"recovery fault: {path} belongs to a different history; restore to an empty root "
-                          "and reconcile the two histories before continuing")
+            message = (f"recovery fault: {path} belongs to a different history; restore to an empty root "
+                       "and reconcile the two histories before continuing")
+            if remember:
+                atomic_write(root / ".orchestrate" / ".history-conflict", message.encode(), backup=False)
+            raise Refusal(message)
 
 
 def restore(root, handle, store=None):
@@ -703,6 +714,7 @@ def restore(root, handle, store=None):
     records = root / ".orchestrate"
     restored, unchanged, kept = [], [], []
     with records_lock(records):
+        require_consistent_history(records)
         check_lineage(point, root)
         for entry in point["files"]:
             target, data = root / entry["path"], base64.b64decode(entry["data"])
@@ -789,6 +801,11 @@ def resume(root, handle, overview, cli, skill_text, store=None, hook=None, page=
         except Refusal as err:
             faults.append(str(err))
         lead, path, fault = find_lead(records, handle)
+        if lead and not faults:
+            try:
+                check_store_history(records, lead, store, remember=True)
+            except Refusal as err:
+                faults.append(str(err))
         if lead and not faults and page is None:
             lead["epoch"] = {"number": lead["epoch"]["number"] + 1, "startedAt": now()}
             if hook:
@@ -928,6 +945,18 @@ def shrink(card):
     return card
 
 
+def check_store_history(records, lead, store, *, remember):
+    require_consistent_history(records)
+    locator, fault = read_locator(store or lead.get("store"), lead["id"])
+    if fault:
+        raise Refusal(f"recovery fault: {fault}")
+    if locator:
+        point, fault = verified_checkpoint(locator)
+        if fault:
+            raise Refusal(f"recovery fault: {fault}")
+        check_lineage(point, records.parent, remember=remember)
+
+
 def pointers(root, handle, cli, skill_text, store=None, hook=None):
     q = shlex.quote
     via = f" --hook {q(hook)}" if hook else ""
@@ -948,6 +977,12 @@ def pointers(root, handle, cli, skill_text, store=None, hook=None):
         if handle is not None and record["handle"] != handle or record["status"] != "active":
             continue
         seen.add(record["handle"])
+        try:
+            check_store_history(records, record, store or os.environ.get(STORE_ENV), remember=False)
+        except Refusal as err:
+            texts.append(f"Orchestrating-work {err}")
+            paths.append(str(records / "leads"))
+            continue
         goals, _ = goals_of(records, record["id"])
         runs, _ = runs_of(records, {goal["id"] for goal in goals if goal["status"] == "open"})
         waiting = " A pending operation will be finished first." if pending(records) else ""

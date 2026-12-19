@@ -2096,9 +2096,11 @@ def cmd_sync(args):
 
 
 def cmd_next(args):
+    store = sibling("persistence")
+    store.require_consistent_history(store.records_of(args.workspace))
     run = Run(args.workspace)
     run.plan_current()
-    return {"token": run.token, **run.overview(), "storage": sibling("persistence").run_health(run.workspace)}
+    return {"token": run.token, **run.overview(), "storage": store.run_health(run.workspace)}
 
 
 def launch_gate(run, row, task, name, launched, reuse=None):
