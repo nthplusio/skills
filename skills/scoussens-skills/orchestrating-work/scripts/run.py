@@ -1058,7 +1058,7 @@ class Run:
         """Why a task that already ran should run again, or None."""
         if row["status"] in ("error", "cancelled"):
             return f"the last attempt ended as {row['status']}"
-        if row["status"] != "handed-off":
+        if handoff_status(row) != "accepted":
             return None
         if row["type"] == "verifier":
             target = self.rows.get(self.tasks.get(row["name"], {}).get("verifies"))
@@ -1066,8 +1066,6 @@ class Run:
                 return f"{target['name']} was reworked after this verdict"
             if row["verification"] in ("verifier-blocked", "not-verified"):
                 return "the verifier could not run its checks"
-            if row["resultStatus"] is None:
-                return "its handoff could not be read"
             if self.final(row) and row["resultStatus"] != "success":
                 return "the integrated result did not pass; run it again once the fixes are integrated"
             late = self.stale(row)
@@ -1078,7 +1076,7 @@ class Run:
         if row["verification"] == "verifier-failed":
             return "its verifier reported verifier-failed"
         if row["resultStatus"] != "success":
-            return f"its handoff reported {row['resultStatus'] or 'no status'}"
+            return f"its handoff reported {row['resultStatus']}"
         return None
 
     def suggested_model(self, row):
@@ -1167,6 +1165,8 @@ class Run:
             return "it is still running"
         if row["status"] in ("pruned", "cancelled"):
             return None
+        if handoff_status(row) == "needs-resend":
+            return "its agent still needs to resend the handoff for this attempt"
         if row["status"] == "handed-off" and self.retry_reason(row) is None:
             if row["type"] == "verifier":
                 return None
@@ -1335,7 +1335,9 @@ class Run:
         to_inspect = [{**look(r), "minutes": unseen(r), "lastInspected": (r["inspected"] or {}).get("at")}
                       for r in running if check_minutes and r["handleTerm"] == "owner"
                       and not (r["inspected"] and r["inspected"]["state"] in STALLED) and unseen(r) >= check_minutes]
-        settled = not (running or reserved or ready or retry or waiting or held or awaiting)
+        resend = [{"task": r["name"], "attempt": r["attempts"], "agentId": r["agentId"], "handoff": r["handoffPath"]}
+                  for r in live if handoff_status(r) == "needs-resend"]
+        settled = not (running or reserved or ready or retry or resend or waiting or held or awaiting)
         left = max(0, limits["dispatches"] - spent)
         if holding:
             notices.append(f"{len(holding)} finished agent(s) are still open ({', '.join(holding)}) and hold "
@@ -1366,6 +1368,7 @@ class Run:
             "launches": {"total": limits["dispatches"], "used": spent, "left": left},
             "free": free, "launchable": launchable, "serialized": serialized, "overlaps": overlaps,
             "ready": ready, "retry": retry, "waiting": waiting, "needsIntegration": needs_integration,
+            "needsResend": resend,
             "held": held, "exhausted": exhausted, "decisions": ledger, "awaitingDecision": awaiting,
             "leadModel": {"tasks": [r["name"] for r in self.rows.values() if any(e["onLeadModel"] for e in r["history"])],
                           "dispatches": sum(1 for entry in attempts if entry["onLeadModel"]), "of": len(attempts)},
@@ -1471,8 +1474,17 @@ class Run:
         if ledger and ledger["fault"]:
             steps.append(f"Repair the decision ledger, which no task may start without: {ledger['fault']}. Once "
                          f"`{self.decisions_cli('check')}` prints ok, run `{cli('next', writes=False)}` again.")
+        for item in out["needsResend"]:
+            assignment = (f" --attempt {item['attempt']} --handle-id {shell_word(item['agentId'])}"
+                          if self.settings.get("seatPlan") else "")
+            steps.append(f"{item['task']} attempt {item['attempt']}: ask {item['agentId']} to resend the handoff "
+                         f"in the required format. Record it without a new launch: "
+                         f"`{cli('complete', '--task', item['task'])}{assignment} --result finished --handoff <file>`.")
         for item in out["reserved"]:
             row = self.rows[item["task"]]
+            if handoff_status(row) == "needs-resend":
+                steps.append(f"Release the unused retry reservation: `{cli('release', '--task', item['task'])}`.")
+                continue
             asks = out["awaitingDecision"].get(item["task"])
             if asks:
                 steps.append(f"{item['task']} is reserved, and open decision {', '.join(asks)} now holds it. If you "
@@ -1751,6 +1763,12 @@ def agent_kind(run, wanted):
 # Handoffs
 # --------------------------------------------------------------------------
 
+def handoff_status(row):
+    if row["status"] != "handed-off":
+        return None
+    return "needs-resend" if row["resultStatus"] is None else "accepted"
+
+
 def values(text, heading):
     """Every value given under a `## heading`: the first non-empty line after each one, without code
     ticks or emphasis around it."""
@@ -1766,6 +1784,8 @@ def read_handoff(text, verifier=False, target=None):
     def one(heading, allowed):
         given = values(text, heading)
         if not given:
+            if heading == "Status" or verifier:
+                problems.append(f"no ## {heading} line")
             return None
         template = next((value for value in given if "|" in value), None)
         if template is not None:
@@ -1791,7 +1811,7 @@ def read_handoff(text, verifier=False, target=None):
             problems.append(f"## Branch appears {len(given)} times with different values ({', '.join(given)})")
         elif re.fullmatch(r"[^\s<>|`*]+", given[0]):
             branch = given[0]
-        elif local and (local.group(3) is None or re.search(r"\bnot pushed\b", local.group(3), re.I)):
+        elif local and (local.group(3) is None or re.fullmatch(r"(?:local only,\s*)?not pushed", local.group(3), re.I)):
             branch, commit, unpushed = local.group(1), local.group(2), local.group(3) is not None
         elif given[0].lower() != "(no branch)":
             problems.append(f"## Branch is `{given[0]}`, not a branch name, `<branch> at <commit> (not pushed)` "
@@ -2114,6 +2134,8 @@ def launch_gate(run, row, task, name, launched, reuse=None):
         raise Refusal(f"{name} is no longer in plan.json; run sync")
     if row["status"] == "running":
         raise Refusal(f"{name} is already running as {row['agentId']}; record its result with complete first")
+    if handoff_status(row) == "needs-resend":
+        raise Refusal(f"{name} needs a resend for attempt {row['attempts']}, not a retry. {RESEND} Record it with complete.")
     if row["status"] != "pending" and run.retry_reason(row) is None:
         raise Refusal(f"{name} finished and passed; add a new task for follow-up work")
     if row["attempts"] >= run.limit(row):
@@ -2422,6 +2444,14 @@ def in_place(run, row):
         (kind.get("workspace") == "shared" and entry["route"] is None)
 
 
+def completion_result(row, advice, **extra):
+    status = handoff_status(row)
+    return {"ok": True, "task": row["name"], "status": row["status"], "resultStatus": row["resultStatus"],
+            "handoffStatus": status, "handoffAccepted": status == "accepted",
+            "verification": row["verification"], "handoff": row["handoffPath"],
+            "whereabouts": row["whereabouts"], "advice": advice, **extra}
+
+
 def cmd_complete(args):
     if args.handoff is None and args.result == "finished":
         raise Refusal("--handoff is required with --result finished: save the agent's final message to a file, "
@@ -2448,8 +2478,8 @@ def cmd_complete(args):
                 raise Refusal("worker model or effort unknown or mismatched; reassign or record an explicit exception")
         if row["status"] != "running" and text is not None and last and last.exists() \
                 and last.read_text(encoding="utf-8") == text:
-            return {"ok": True, "task": args.task, "unchanged": True}
-        resend = row["status"] == "handed-off" and row["resultStatus"] is None and args.result == "finished"
+            return completion_result(row, [RESEND] if handoff_status(row) == "needs-resend" else [], unchanged=True)
+        resend = handoff_status(row) == "needs-resend" and args.result == "finished"
         if row["status"] != "running" and not resend:
             raise Refusal(f"{args.task} is {row['status']}, not running; record a dispatch before a result")
         stored = None
@@ -2465,32 +2495,31 @@ def cmd_complete(args):
         target_name = task.get("verifies") if row["type"] == "verifier" else None
         found = read_handoff(text or "", verifier=row["type"] == "verifier", target=target_name)
         status = {"finished": "handed-off", "error": "error", "cancelled": "cancelled"}[args.result]
+        unreadable = args.result == "finished" and found["problems"]
         row.update(status=status, finishedAt=now(), lastUpdate=now(),
-                   handoffPath=str(stored.relative_to(run.workspace)) if stored else None, prNumber=found["prNumber"])
-        if found["branch"]:
+                   handoffPath=str(stored.relative_to(run.workspace)) if stored else None,
+                   prNumber=None if unreadable else found["prNumber"])
+        if not unreadable and found["branch"]:
             row["branch"] = found["branch"]
-        row["headCommit"] = found["commit"]
+        row["headCommit"] = None if unreadable else found["commit"]
         row["history"][-1].update(finishedAt=row["finishedAt"], result=args.result)
         if row["handoffPath"]:
             row["history"][-1]["handoffPath"] = row["handoffPath"]
         advice = []
-        unreadable = args.result == "finished" and found["problems"]
         if unreadable:
+            row.update(resultStatus=None, verification=None)
             run.attention(f"{args.task}: the handoff cannot be read as written: {'; '.join(found['problems'])}")
             advice.append(f"The handoff cannot be read: {'; '.join(found['problems'])}. Ask the agent to resend it in "
                           "the handoff format, with one allowed value on the line under each heading, and record the "
                           "resend with complete; do not edit it yourself.")
-        if row["type"] == "verifier":
-            verdict = None if unreadable else found["verification"]
+        elif row["type"] == "verifier":
+            verdict = found["verification"]
             row["verification"] = verdict
             row["resultStatus"] = ("success" if verdict in PASSED else
                                    "blocked" if verdict in ("verifier-blocked", "not-verified") else "failed")
             target = run.rows.get(target_name)
-            if args.result != "finished" or verdict is None:
+            if args.result != "finished":
                 row["resultStatus"] = None
-                if args.result == "finished" and not unreadable:
-                    run.attention(f"{args.task}: no verdict under ## Verification; ask the verifier to correct its handoff")
-                    advice.append("The verdict is missing. Ask the verifier to resend its handoff with a ## Verification line.")
             elif verdict in ("verifier-blocked", "not-verified"):
                 advice.append(f"The verifier reported {verdict}: it could not run its checks, and found nothing wrong "
                               f"with the work. Fix the environment problem it names, then dispatch {args.task} again"
@@ -2507,12 +2536,9 @@ def cmd_complete(args):
                 if verdict == "verifier-failed":
                     advice.append(retry_advice(run, target, f"Send the failed checks from {row['handoffPath']} to the worker of {target['name']}"))
         else:
-            row["resultStatus"] = found["status"] if args.result == "finished" and not unreadable else None
-            row["verification"] = None if unreadable else found["verification"]
-            if args.result == "finished" and found["status"] is None and not unreadable:
-                run.attention(f"{args.task}: no success, partial or blocked under ## Status")
-                advice.append("The handoff has no ## Status line. Ask the worker to resend it in the handoff format; do not edit it yourself.")
-            elif args.result == "finished" and not unreadable and row["resultStatus"] != "success":
+            row["resultStatus"] = found["status"] if args.result == "finished" else None
+            row["verification"] = found["verification"]
+            if args.result == "finished" and row["resultStatus"] != "success":
                 advice.append(retry_advice(run, row, f"Give {args.task} the specific failure from {row['handoffPath']}"))
             if row["resultStatus"] == "success" and changes_files(task):
                 if found["branch"] and found["unpushed"] and not in_place(run, row):
@@ -2529,9 +2555,7 @@ def cmd_complete(args):
                                   "workspace, bring the work over, then record it with integrate --commit or "
                                   "--in-place. Until then it stays out of toIntegrate.")
         run.save()
-        return {"ok": True, "task": args.task, "status": row["status"], "resultStatus": row["resultStatus"],
-                "verification": row["verification"], "handoff": row["handoffPath"],
-                "whereabouts": row["whereabouts"], "advice": advice}
+        return completion_result(row, advice)
 
 
 def retry_advice(run, row, lead_in):

@@ -41,7 +41,7 @@ Any other message you send a working agent, such as a question or a side check, 
 Include this in every worker's brief:
 
 ```markdown
-Your final message is your handoff; the lead reads nothing else. Use exactly these headings, each on its own line with its value on the next line.
+Your final message is your handoff; the lead reads nothing else. Use exactly these headings, each on its own line with its value on the next line. Choose one value each for Status, Branch and Verification. Put explanations and file locations under Notes, not on the Branch line.
 
 ## Status
 success | partial | blocked
@@ -71,7 +71,9 @@ The verification labels say what evidence exists for the change itself:
 
 Under `## Branch` a worker that could not push names its branch, `at`, the commit its work ends at and `(not pushed)`, as in `fix-login at 3f2a9c1 (not pushed)`; where a bundle or a file is goes under Notes. `next` then says how to bring that work over.
 
-The recorder takes a value only when the line under its heading is exactly one allowed value. A template line left in place, such as `success | partial | blocked`, or two different values under one heading make the handoff unreadable, and you ask the worker to resend it.
+`complete` returns `ok: true` when it recorded the message. `handoffAccepted: true` means it could read the claim, not that the work passed. Check `resultStatus` for the reported outcome.
+
+Extra prose on the Branch line, a template left in place or conflicting values produce `handoffStatus: "needs-resend"`. For each entry in `next.needsResend`, ask the same agent to resend its handoff and record the unedited correction with `complete` for the same attempt. Do not reserve a retry or change models. The recorder keeps both copies.
 
 ## Verifier brief and handoff
 

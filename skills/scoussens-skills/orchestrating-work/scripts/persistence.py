@@ -756,6 +756,7 @@ def obligations(lead, runs):
         items += [("attempt-running", f"{slug}/{r['task']}") for r in out["running"]]
         items += [("launch-uncertain", f"{slug}/{r['task']}") for r in out["reserved"]]
         items += [("stalled", f"{slug}/{r['task']}") for r in out["stalled"]]
+        items += [("resend-handoff", f"{slug}/{r['task']}") for r in out.get("needsResend", [])]
         items += [("approval", f"{slug}/{name}") for name in out["awaitingDecision"]]
         items += [("integrate", f"{slug}/{name}") for name in out["toIntegrate"]]
         items += [("close-worker", f"{slug}/{item['agentId']}") for item in out["toClose"]]
@@ -923,6 +924,10 @@ def resume(root, handle, overview, cli, skill_text, store=None, hook=None, page=
                         "pageCommand": f"{resume_cmd} --page N" if items else None},
         "next": next_step,
     }
+    if items and not faults and (len(pages) > 1 or not fits(card)):
+        card["obligations"]["items"] = []
+        card["next"] = (f"Read pages 1 through {len(pages)} with `{resume_cmd} --page N` before acting. "
+                        "Use top-level items and match listDigest to obligations.listDigest.")
     return shrink(card)
 
 

@@ -37,7 +37,7 @@ To use a store, pass `--store <folder>` to `init` or set `ORCHESTRATE_STORE`. Th
 
 Run `run.py resume --root <root> --handle <you>` first, whether a hook pointed you here or you only suspect you lead something. It finishes pending operations, starts a new reconciliation epoch, checkpoints, and prints a card of at most 4,096 bytes. The card holds your role, open goals, the ownership revision, each run's launch budget and policy revision, storage health, faults, and `next`, the one step you may take now.
 
-- **Obligations** are counted and paged. When `pages` is more than 1, read every page with `--page N` before you clear any obligation. Every page carries the same `listDigest`; a different one means the list changed while you read it.
+- **Obligations** are counted and paged. If `obligations.count` exceeds the inline item count, read `--page N` from 1 through `obligations.pages`, even for a single page. Read each page's top-level `items` before acting. Restart if `listDigest` differs from the card's `obligations.listDigest`.
 - **A long outcome** is never shortened. The card gives the goal record's path instead. Read the full record before acting on it.
 - **An idle lead** gets a card too. Its `next` says to wait for the owner's next request and classify it before attaching it to a goal.
 - **`unattached`** lists your runs from before lead records. Link them with `run.py import --root <root> --handle <you>`. It writes a lead, an imported goal with no evidence, and each run's `parent.json`. It moves nothing and changes no run file, and repeating it changes nothing. It refuses while a run's files sit in a reserved folder.

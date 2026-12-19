@@ -1268,11 +1268,44 @@ class StrictHandoff(Workspace):
         self.dispatch("a")
         self.assertEqual(self.finish("a", "## Status\n`success`\n## Branch\n**orch/demo/a**\n")["resultStatus"], "success")
 
-    def test_a_resent_handoff_is_recorded_beside_the_one_it_replaces(self):
+    def test_branch_prose_needs_a_resend_not_a_new_attempt(self):
         self.start(task("a"))
         self.dispatch("a")
-        self.finish("a", "## Status\nsuccess | blocked\n")
+        malformed = PASS.replace("`feature/actual`", "`feature/actual` (not pushed; see notes for the bundle)")
+        for unchanged in (False, True):
+            done = self.finish("a", malformed)
+            self.assertTrue(done["ok"])
+            self.assertFalse(done["handoffAccepted"])
+            self.assertEqual(done["handoffStatus"], "needs-resend")
+            self.assertEqual(done.get("unchanged", False), unchanged)
+        found = self.ok("next")
+        self.assertEqual(found["needsResend"], [{"task": "a", "attempt": 1, "agentId": "T-a",
+                                                "handoff": "handoffs/a.1.md"}])
+        self.assertFalse(found["settled"])
+        for key in ("launchable", "retry", "exhausted", "toIntegrate", "toClose"):
+            self.assertEqual(found[key], [])
+        self.assertIn("resend", found["doNow"][0])
+        self.assertIn("complete", found["doNow"][0])
+        self.assertIn("resend", self.refused("reserve", "--task", "a"))
+        self.assertIn("resend", self.refused("dispatch", "--task", "a", "--handle-id", "T-new"))
+        done = self.finish("a", "## Status\npartial\n")
+        self.assertTrue(done["handoffAccepted"])
+        self.assertEqual(done["resultStatus"], "partial")
+        found = self.ok("next")
+        self.assertEqual(found["needsResend"], [])
+        self.assertEqual(found["launches"]["used"], 1)
+        self.assertEqual(found["retry"][0]["suggestedModel"], f"{OPUS}@high")
+
+    def test_a_resent_handoff_is_recorded_beside_the_one_it_replaces(self):
+        self.start(task("a", maxAttempts=1))
+        self.dispatch("a")
+        branch = self.row("a")["branch"]
+        self.finish("a", "## Status\nsuccess | blocked\n## Branch\nwrong at abcdef1 (not pushed)\n")
+        self.assertEqual((self.row("a")["branch"], self.row("a")["headCommit"]), (branch, None))
+        found = self.ok("next")
+        self.assertEqual((found["exhausted"], found["settled"]), ([], False))
         self.assertEqual(self.finish("a")["resultStatus"], "success")
+        self.assertTrue(self.finish("a")["handoffAccepted"])
         self.assertEqual(self.row("a")["handoffPath"], "handoffs/a.1.2.md")
         self.assertTrue((self.workspace / "handoffs" / "a.1.md").exists())
         self.assertIn("not running", self.refused("complete", "--task", "a", "--result", "finished", "--handoff",
@@ -1289,7 +1322,10 @@ class StrictHandoff(Workspace):
         done = self.finish("check", wrong)
         self.assertIsNone(done["resultStatus"])
         self.assertIn("## Target names `other`, but this verifier checks a", done["advice"][0])
-        self.assertEqual(self.ok("next")["toIntegrate"], [])
+        found = self.ok("next")
+        self.assertEqual(found["needsResend"][0]["task"], "check")
+        self.assertEqual((found["retry"], found["toIntegrate"], found["toClose"]), ([], [], []))
+        self.assertIn("resend", self.refused("reserve", "--task", "check"))
         right = "## Verification\nlive-ui-verified\n\n## Target\n`a` at `orch/demo/a`\n"
         self.assertEqual(self.finish("check", right)["resultStatus"], "success")
         self.assertEqual(self.ok("next")["toIntegrate"], ["a"])

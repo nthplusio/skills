@@ -274,6 +274,8 @@ class Paging(Persistent):
         self.assertTrue(goal["outcome"].endswith("spelled out "))
         self.assertEqual(card["obligations"]["count"], 301)
         self.assertGreater(card["obligations"]["pages"], 1)
+        self.assertIn("--page N", card["next"])
+        self.assertIn("listDigest", card["next"])
         seen = []
         for page in range(1, card["obligations"]["pages"] + 1):
             out = self.resume("--page", page)
