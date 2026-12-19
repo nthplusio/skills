@@ -54,7 +54,8 @@ Classify the request as a clarification, continuation, new outcome or status que
 
 Write `plan.json` in `.orchestrate/<rootSlug>/` at the authorized workspace root. In Git exclude private run state locally. Outside Git pass the workspace as `--root` and the explicit decision ledger to every skill. Use a separate root for each confidentiality boundary. Read [references/plan.md](references/plan.md) for fields and seats.
 
-- Prefer few, broad tasks. Each extra task costs a launch, a brief and a handoff to read.
+- Trace each expected outcome to an observable check and the work still needed. Split at real dependencies. If one part needs a worker's result, name that input and start independent work from any phase now. Never invent work to fill slots.
+- Keep planning while slots are full. Revisit unanswered design questions, check assumptions shared across assignments and prepare integration checks. Delegate bounded research through `support` when useful. You decide what changes in the plan and ledger.
 - Write each task as if you will never steer it again: the outcome, why it matters, its paths, its acceptance checks and how they will be checked.
 - Give workers that run at the same time separate paths. The recorder refuses two tasks whose `pathsAllowed` overlap when both work in one checkout, and warns when they work in separate checkouts.
 - Every task needs `seat` and `seatReason`. Use the configured model and effort the reservation prints. If the host cannot launch that seat, hold the assignment. Never substitute the lead.

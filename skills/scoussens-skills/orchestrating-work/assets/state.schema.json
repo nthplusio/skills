@@ -161,6 +161,7 @@
           "properties": {
             "goal": {"type": "string"},
             "inputs": {"type": "object", "additionalProperties": {"type": "string"}},
+            "proposals": {"type": "object", "additionalProperties": {"type": "string"}},
             "coverage": {"type": "object", "additionalProperties": {
               "type": "object", "required": ["kind", "detail"], "additionalProperties": false,
               "properties": {

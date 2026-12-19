@@ -379,6 +379,16 @@ def brief_text(record, plan, ledger, meta, rows, name, report, save_to, candidat
            f"The lead is `{meta['writer']}`. {report}", "",
            "## The run's goal (context; you do not own it)", plan.get("goal", ""), "",
            "## Your task", task["scopedGoal"]]
+    if role := task.get("support"):
+        proposal = {
+            "planning": "Map unmet outcomes to independent later work and name the input each blocked part needs.",
+            "decisions": "List independent choices, prerequisites, affected rulings and work still owed.",
+            "integration": "Compare the combined result against shared assumptions and name conflicting behavior.",
+            "verification": "Propose observable user scenarios, negative controls and missing evidence. Do not approve the result.",
+        }[role]
+        out += ["", f"## Advisory support: {role}", proposal,
+                "Cite evidence and return proposals to the lead. Do not edit the plan, ledger, recorder or deliverable, "
+                "launch agents, ask the owner or act on permissions."]
     if task.get("brief"):
         out += ["", task["brief"]]
     if row.get("history") and (review := row["history"][-1].get("reassessment")):

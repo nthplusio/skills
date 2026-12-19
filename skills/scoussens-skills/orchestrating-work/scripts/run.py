@@ -761,6 +761,9 @@ def check_plan(plan, settings, depth, kinds=None):
         seat = task.get("seat")
         seat = lifecycle().SEATS.get(seat, (seat,))[0]
         model = task.get("model")
+        if task.get("support") and (not seat or task["type"] != "worker" or task.get("pathsAllowed")
+                                    or task.get("openPR") or task.get("agent", "owner") != "owner"):
+            errors.append(f"{label}: support needs a seated, read-only worker without publication rights")
         if seat:
             allowed = {"worker": ("worker", "worker_judgment", "worker_mechanical"),
                        "verifier": ("verifier",), "subplanner": ("sublead",)}
@@ -1143,12 +1146,17 @@ class Run:
         gaps = [key for key in areas if key not in coverage]
         ready = [e["id"] for e in pending if not waiting[e["id"]]]
         shown = [e["id"] for e in pending if e["shown"]]
-        review = review or bool(gaps)
+        proposals = {name: row["handoffPath"] for name, row in self.rows.items()
+                     if self.tasks.get(name, {}).get("support") and not self.superseded(name)
+                     and row["status"] == "handed-off" and row["handoffPath"]}
+        unread = {name: path for name, path in proposals.items() if prior.get("proposals", {}).get(name) != path}
+        review = review or bool(gaps or unread)
         deferred = [] if review else prior.get("deferred", [])
         candidate = next((i for i in ready if i not in shown), None)
         held = sorted({b[len(self.prefix):] for e in entries if e["id"] in affected and e["status"] != "open"
                        for b in e["blocks"] if b.startswith(self.prefix)}) if prior else []
-        return {"snapshot": {"goal": goal, "inputs": inputs}, "reviewRequired": review,
+        return {"snapshot": {"goal": goal, "inputs": inputs, "proposals": proposals}, "reviewRequired": review,
+                "proposals": unread,
                 "areas": areas, "coverage": coverage, "gaps": gaps, "researchTasks": research,
                 "decisions": [i for i, entry in scoped.items() if not entry.get("supersededBy")
                               and entry["status"] in ("open", "answered", "standing")],
@@ -3170,6 +3178,8 @@ def cmd_dispatch(args):
         row, task = run.row(args.task), run.tasks.get(args.task)
         launch_gate(run, row, task, args.task, launched=True, reuse=args.handle_id)
         kind = agent_kind(run, args.handle_kind)
+        if task.get("support") and kind["term"] != "owner":
+            raise Refusal("support requires an owner running the configured seat")
         if run.settings.get("seatPlan") and not row["reserved"]:
             raise Refusal("reserve this attempt before launching it")
         if run.settings.get("seatPlan") and args.handle_id in sibling_handles(run):

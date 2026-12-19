@@ -91,6 +91,35 @@ class Assignment(Workspace):
         self.assertEqual(reserved["model"], "anthropic/claude-opus-5-5@medium")
         self.assertEqual(reserved["seatReason"], "Two sources disagree")
 
+    def test_support_is_advisory_and_returns_to_the_lead_after_resume(self):
+        support = {**self.research, "support": "decisions", "acceptance": ["Cite conflicts"]}
+        for invalid in ({"pathsAllowed": ["docs/**"]}, {"openPR": True}, {"support": "writer"}):
+            self.plan({**support, **invalid})
+            self.assertIn("support", self.refused("init"))
+        self.start(support, baseBranch=None, repoUrl=None)
+        self.enter()
+        self.observe()
+        self.ok("review-decisions", "--area", "R1", "settled", "Use the original sources", "--impact", "No questions")
+        brief = self.root / "support.md"
+        brief.write_text(self.quality("brief", "--task", "dates"))
+        self.assertIn("Do not edit", brief.read_text())
+        self.assertIn("prerequisites", brief.read_text())
+        seat = self.ok("reserve", "--task", "dates")["model"]
+        self.assertIn("support", self.refused("dispatch", "--task", "dates", "--handle-id", "H-dates",
+                                             "--handle-kind", "subagent", "--brief", brief))
+        self.dispatch("dates", "--brief", brief, "--route", "transfer", "--collect", "wait")
+        self.observe({"handle": "T-dates", "model": seat, "state": "idle"})
+        handoff = self.root / "proposal.md"
+        handoff.write_text("## Status\nsuccess\n## Branch\n(no branch)\n## Verification\nunit-test-verified\n")
+        self.ok("complete", "--task", "dates", "--attempt", "1", "--handle-id", "T-dates",
+                "--result", "finished", "--handoff", handoff)
+        self.enter()
+        queue = self.ok("next")["decisionQueue"]
+        self.assertTrue(queue["reviewRequired"])
+        self.assertEqual(queue["proposals"], {"dates": "handoffs/dates.1.md"})
+        self.ok("review-decisions", "--impact", "Checked the proposal against the original sources")
+        self.assertFalse(self.ok("next")["decisionQueue"]["proposals"])
+
     def test_unknown_authority_or_seat_does_not_launch(self):
         for change, reason in (({"seat": "verifier"}, "does not match"),
                                ({"model": "another/model@low"}, "disagrees"),

@@ -78,6 +78,7 @@
       "properties": {
         "seat": {"enum": ["standard", "judgment", "mechanical", "worker", "worker_judgment", "worker_mechanical", "verifier", "sublead"]},
         "seatReason": {"$ref": "#/$defs/text"},
+        "support": {"enum": ["planning", "decisions", "integration", "verification"]},
         "name": {"$ref": "#/$defs/name", "description": "lower-case words joined by hyphens, unique in the plan"},
         "type": {"enum": ["worker", "subplanner", "verifier"]},
         "scopedGoal": {"$ref": "#/$defs/text", "description": "the outcome this task owns, written to stand alone"},
