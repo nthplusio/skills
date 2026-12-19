@@ -2,6 +2,12 @@
 
 A skills.sh pack and Claude Code plugin marketplace. Each skill under `skills/scoussens-skills/<name>/` installs as one directory.
 
+## All skills share one vocabulary
+
+When adding or changing a skill, describe the workflow in the pack's terms, such as `owner` and `helper`. Declare the harness capabilities it uses in `metadata.needs`. Use `harness-discovery` to resolve the current harness's terms, capabilities and adapters. Keep native tool names, hook events and invocation details in the adapter, outside the shared workflow. If a mapping is missing, check the live tools and report the gap rather than assuming another harness's behavior.
+
+Read settings through the `configuring-skills` resolver. Reuse existing sections before declaring new ones. Discovery tells a skill what the harness can do; shared configuration tells it which choices to make.
+
 ## Commands
 
 - Setup from a fresh clone: `bash .agents/setup` (installs locked dependencies and the pre-commit hook).

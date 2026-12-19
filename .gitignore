@@ -30,6 +30,8 @@ plugins/*/.claude-plugin/types/
 # scratch file and the two pages rendered from it and from the notes are not.
 .nthplusio-skills/decisions.json.bak
 .nthplusio-skills/decisions.json.tmp
+.nthplusio-skills/decisions-*.json.bak
+.nthplusio-skills/decisions-*.json.tmp
 .nthplusio-skills/decisions.md
 .nthplusio-skills/decisions-notes.md
 
