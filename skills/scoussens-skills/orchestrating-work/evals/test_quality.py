@@ -239,6 +239,8 @@ class Evidence(Quality):
         path = self.root / "result.txt"
         path.write_text("integrated")
         self.integrate("a")
+        self.candidate = self.commit("integrated result")
+        self.verdict = f"## Verification\nunit-test-verified\n\n## Target\nmain at {self.candidate}\n"
         self.launch("final")
         return path
 
@@ -246,12 +248,13 @@ class Evidence(Quality):
         path = self.launch_final("result.txt")
         self.assertIn(str(path), (Path(self.briefs.name) / "final.quality.md").read_text())
         self.assertEqual(self.check("R1", reviewer="T-final", result=[]).returncode, 1)
-        self.finish("final", "## Verification\nunit-test-verified\n")
-        self.commit("integrated result")
+        self.finish("final", self.verdict)
         self.assertEqual(self.check("R1", reviewer="T-final", result=[]).returncode, 0, self.last.stderr)
+        self.assertTrue(self.next()["allPassed"])
         (self.root / "notes.md").write_text("unrelated")
         self.commit("unrelated bookkeeping")
-        self.assertTrue(self.next()["allPassed"])
+        self.assertTrue(self.next()["quality"]["allCovered"])
+        self.assertFalse(self.next()["allPassed"])  # the file is unchanged, but the candidate moved
         path.write_text("not verified")
         self.assertEqual(self.coverage()["R1"]["state"], "stale")
         self.assertEqual(self.check("R1", reviewer="T-final", result=[]).returncode, 1)
@@ -261,9 +264,8 @@ class Evidence(Quality):
 
     def test_explicit_revision_does_not_hide_a_changed_integrated_file(self):
         path = self.launch_final("result.txt")
-        head = self.commit("integrated result")
-        self.finish("final", "## Verification\nunit-test-verified\n")
-        result = ["--result-revision", head, "--of", "run"]
+        self.finish("final", self.verdict)
+        result = ["--result-revision", self.candidate, "--of", "run"]
         self.assertEqual(self.check("R1", reviewer="T-final", result=result).returncode, 0, self.last.stderr)
         self.assertTrue(self.next()["allPassed"])
         path.write_text("uncommitted change")
@@ -271,7 +273,7 @@ class Evidence(Quality):
 
     def test_default_does_not_guess_a_file_from_a_glob(self):
         self.launch_final("*.txt")
-        self.finish("final", "## Verification\nunit-test-verified\n")
+        self.finish("final", self.verdict)
         self.assertEqual(self.check("R1", reviewer="T-final", result=[]).returncode, 1)
         self.assertIn("--result-file", self.last.stderr)
 

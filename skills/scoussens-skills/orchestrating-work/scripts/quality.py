@@ -369,7 +369,7 @@ def where(row):
     return (row.get("integration") or {}).get("commit") or row.get("headCommit") or row.get("branch")
 
 
-def brief_text(record, plan, ledger, meta, rows, name, report, save_to):
+def brief_text(record, plan, ledger, meta, rows, name, report, save_to, candidate=None):
     """The whole brief for a task's next attempt, generated from the plan and the frozen criteria."""
     scopes, task = task_scopes(plan, name)
     row = rows.get(name, {})
@@ -384,7 +384,9 @@ def brief_text(record, plan, ledger, meta, rows, name, report, save_to):
     out += ["", "## Boundaries"]
     if plan.get("repoUrl"):
         out.append(f"- Repository: {plan['repoUrl']}")
-    if task.get("startingRef") or plan.get("baseBranch"):
+    if candidate:
+        out.append(f"- Check the integrated candidate `{candidate}`.")
+    elif task.get("startingRef") or plan.get("baseBranch"):
         out.append(f"- Start from: {task.get('startingRef') or plan['baseBranch']}")
     if plan.get("baseBranch") and row.get("branch"):
         out.append(f"- Work on branch: {row['branch']}")
@@ -415,7 +417,10 @@ def brief_text(record, plan, ledger, meta, rows, name, report, save_to):
         out += ["", "## Results you build on"]
         out += [f"- {r['name']}: {where(r)}" for r in earlier]
     out += ["", "## Working rules", WORKING_RULES.format(path=save_to).rstrip("\n"), ""]
-    out.append(VERIFIER_HANDOFF if task["type"] == "verifier" else WORKER_HANDOFF)
+    handoff = VERIFIER_HANDOFF if task["type"] == "verifier" else WORKER_HANDOFF
+    if candidate:
+        handoff = handoff.replace("`<task name>` at `<branch or commit>`", f"`<integration branch>` at `{candidate}`")
+    out.append(handoff)
     return "\n".join(out)
 
 
@@ -728,8 +733,9 @@ def cmd_brief(args):
             row = run.rows[args.task]
             if run.final(row) and (result := integrated_file(run, row)):
                 record["briefs"][args.task]["result"] = result
+            candidate = observe(run)["revisions"].get("run") if run.final(row) else None
             text = brief_text(record, run.plan, run.ledger, run.meta, run.rows, args.task,
-                              args.report or "End with the handoff below as your final message.", save_to)
+                              args.report or "End with the handoff below as your final message.", save_to, candidate)
         record["briefs"][args.task].update(digest=sha(text.rstrip().encode()), attempt=run.rows[args.task]["attempts"] + 1,
                                           plan=run.meta["planDigest"], writer=run.meta["writer"])
         save(run.workspace, record)

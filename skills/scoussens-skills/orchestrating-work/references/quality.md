@@ -45,7 +45,9 @@ quality.py check <workspace> --writer <you> --seen <token> --criterion R1 fix-lo
   [--fresh-until <time>] [--depends-on Q3] [--decision D#]...
 ```
 
-When the sole producer has one literal file in `pathsAllowed` and integrates it in place, the final verifier's full brief names the file and its digest. For that verifier's current passing attempt, omit the result flags to check those exact bytes. Unrelated commits do not reopen the check. If the file changes, have the verifier check the new result before recording another pass.
+In Git, commit the integrated work before generating the final brief. The full brief names HEAD and puts its commit in the handoff template. If you dispatch with a different `--candidate-ref`, prepare the brief against that checkout. A change outside the run records can invalidate the overall verdict even when an individual file still passes.
+
+When the sole producer has one literal file in `pathsAllowed` and integrates it in place, the final verifier's full brief names the file and its digest. For that verifier's current passing attempt, omit the result flags to check those exact bytes. If the file changes, have the verifier check the new result before recording another pass.
 
 Otherwise name the exact result checked. Use `--of run` only when the verifier checked the entire checkout at that commit, not as a substitute for an uncommitted file.
 
