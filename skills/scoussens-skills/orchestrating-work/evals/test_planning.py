@@ -92,9 +92,20 @@ class Horizons(Checkpoint):
         self.ok(*settle[:7])
         self.assertEqual(self.ok("next")["decisionQueue"]["gaps"], [])
 
+    def test_ruling_reopens_the_outcome_of_the_task_it_held(self):
+        ident = self.ask("a")
+        self.start(*self.tasks(), decisionAreas=["Import format", "Guide title"],
+                   outcomes=[outcome("Import runs", "A1", tasks=["a"])])
+        self.ok("review-decisions", "--impact", "Review independent choices", "--area", "A1", "settled",
+                "Source fixes the format", "--area", "A2", "settled", "Title matches previous guide")
+        self.show(ident)
+        self.decide("answer", ident, "--source", "owner", "--where", "owner message", "--ruling", "Use main")
+        self.assertEqual(self.ok("next")["decisionQueue"]["gaps"], ["A1"])
+
     def test_work_no_check_covers_is_surfaced_for_verification(self):
         self.start(task("a", pathsAllowed=[]), task("b", pathsAllowed=["packages/b/**"]),
-                   task("check-a", "verifier", verifies="a"), outcomes=[outcome("Import runs", tasks=["a", "b"])])
+                   task("check-a", "verifier", verifies="a", dependsOn=["b"]),
+                   outcomes=[outcome("Import runs", tasks=["a", "b"])])
         self.assertEqual(self.item("O1")["unchecked"], ["b"])
         self.assertTrue(any("O1" in what and "check" in what for what in self.actions(self.check(safe=False))))
 
@@ -113,6 +124,22 @@ class Horizons(Checkpoint):
         self.seen("a")
         self.assertEqual(self.ok("next")["planning"]["outcomes"], [])
         self.assertEqual(self.check()["verdict"], "awaiting_event")
+
+
+class Progress(base.Workspace):
+    def test_handoff_and_integration_each_reopen_the_design(self):
+        self.start(task("a"), task("check", "verifier", dependsOn=["a"]), decisionAreas=["Format"],
+                   outcomes=[outcome("Export data", "A1", tasks=["a"])])
+        review = ("review-decisions", "--impact", "Check export format", "--area", "A1", "settled",
+                  "The contract requires CSV")
+        self.ok(*review)
+        self.dispatch("a")
+        self.assertFalse(self.ok("next")["decisionQueue"]["reviewRequired"])
+        self.finish("a")
+        self.assertEqual(self.ok("next")["decisionQueue"]["gaps"], ["A1"])
+        self.ok(*review)
+        self.ok("integrate", "--task", "a", "--in-place")
+        self.assertEqual(self.ok("next")["decisionQueue"]["gaps"], ["A1"])
 
 
 class SeatedCriteria(base.Workspace):
@@ -180,8 +207,38 @@ class SeatedCriteria(base.Workspace):
         self.assertIn("R1", why)
         self.assertIn("outcomes", why)
 
-    def test_a_narrow_decision_recorded_before_a_reset_does_not_clear_the_wait(self):
+    def test_one_blocked_topic_cannot_cover_two_criteria(self):
+        self.begin(outcomes=[outcome("Pick a calendar", "R1", "R2", after=[self.ident])])
+        self.launch_dates()
+        self.assertIn("R1", self.refused("review-decisions", "--impact", "Wait for calendar",
+                                         "--area", "R1", "decision", self.ident, "--area", "R2", "decision", self.ident))
+        self.assertEqual(self.check()[1]["verdict"], "continue")
+
+    def test_independent_design_dependencies_allow_a_wait(self):
+        self.begin(outcomes=[outcome("Calendar determines date conversion", "R1", after=[self.ident]),
+                             outcome("Calendar determines which source edition to cite", "R2", after=[self.ident])])
+        self.ok("review-decisions", "--impact", "Conversion and edition both need the calendar",
+                "--area", "R1", "decision", self.ident, "--area", "R2", "decision", self.ident)
+        self.launch_dates()
+        self.assertEqual(self.check()[1]["verdict"], "awaiting_event")
+
+    def test_retiring_the_first_criterion_does_not_renumber_the_second(self):
         self.begin()
+        self.decide("answer", self.ident, "--source", "owner", "--where", "owner message", "--ruling", "Drop R1")
+        self.quality("amend", "--decision", self.ident, "--criterion", "R1", "--retire")
+        for ref in ("R1", "R2"):
+            self.plan(self.dates, self.review, repoUrl=None, baseBranch=None, acceptanceCriteria=self.criteria[1:],
+                      decisionIds=[self.ident], outcomes=[outcome("Cite sources", ref, tasks=["dates"])])
+            if ref == "R1":
+                self.assertIn("R1", self.refused("check"))
+                self.assertIn("R1", self.refused("sync", seen=False))
+            else:
+                self.ok("check")
+                self.ok("sync", seen=False)
+                self.assertEqual(self.ok("next")["decisionQueue"]["gaps"], ["R2"])
+
+    def test_a_narrow_decision_recorded_before_a_reset_does_not_clear_the_wait(self):
+        self.begin(outcomes=[outcome("Pick a calendar", "R1", "R2", after=[self.ident])])
         self.ok("review-decisions", "--impact", "Both dates reviewed", "--area", "R1", "settled", "One source only here",
                 "--area", "R2", "settled", "Each date already cites")
         self.launch_dates()
@@ -198,6 +255,8 @@ class SeatedCriteria(base.Workspace):
 
     def test_a_breakdown_lets_a_decision_serve_its_part_and_waits_legitimately(self):
         self.begin(outcomes=[outcome("Pick one date", "R1", "R2", tasks=["dates", "review"])])
+        self.assertIn("R2", self.refused("review-decisions", "--impact", "Pick one calendar",
+                                         "--area", "R1", "decision", self.ident, "--area", "R2", "decision", self.ident))
         self.ok("review-decisions", "--impact", "The calendar fixes one part", "--area", "R1", "decision", self.ident,
                 "--area", "R2", "settled", "The reconciled date carries its source")
         self.launch_dates()

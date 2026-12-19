@@ -724,7 +724,7 @@ def changes_files(task):
     return task.get("type") != "verifier" and bool(task.get("pathsAllowed"))
 
 
-def check_plan(plan, settings, depth, kinds=None):
+def check_plan(plan, settings, depth, kinds=None, quality=None):
     """Return (errors, warnings). An error stops init and sync; a warning does not. The shape comes
     from assets/plan.schema.json; the rules below it are the ones a schema cannot state. kinds are the
     run's agent kinds, or None when none are known yet."""
@@ -825,7 +825,9 @@ def check_plan(plan, settings, depth, kinds=None):
                 warnings.append(f"{label}: agent {wanted} puts {what} on the lead's own model, the run's most expensive "
                                 f"seat, because {how}; keep it to work small enough to be worth that, or remove agent "
                                 "and launch a kind that can be given the seat")
-    errors += sibling("planning").check(plan)
+    if not shape:
+        active_ids = {c["id"] for c in sibling("quality").active(quality, {"run"})} if quality else None
+        errors += sibling("planning").check(plan, active_ids)
     if not errors:
         cycle = find_cycle(by_name)
         if cycle:
@@ -1112,10 +1114,11 @@ class Run:
         goal = plan_digest([self.plan, directives, (self.quality or {}).get("amendments", [])])
         prior = self.meta.get("decisionReview", {})
         planning = sibling("planning")
-        progress, recorded = planning.progress(self), prior.get("inputs", {})
+        progress, recorded = planning.progress(self, plan_digest), prior.get("inputs", {})
         old = {i: v for i, v in recorded.items() if not i.startswith(planning.PROGRESS)}
         # Work an outcome names that passed, was integrated or reopened since the review: its criteria need another look.
-        moved = {key[len(planning.PROGRESS):] for key, value in progress.items() if recorded.get(key, value) != value}
+        moved = {key[len(planning.PROGRESS):] for key, value in progress.items()
+                 if prior and recorded.get(key, "open") != value}
         changed = sorted(i for i in old.keys() | inputs.keys() if old.get(i) != inputs.get(i))
         plan_changed = goal != prior.get("goal")
         review = bool(changed or moved or revisit or (plan_changed and (prior or self.settings.get("seatPlan"))))
@@ -1127,7 +1130,6 @@ class Run:
                     affected.add(child)
                     todo.append(child)
         areas = {f"A{i}": topic for i, topic in enumerate(self.plan.get("decisionAreas", []), 1)}
-        topics = set(areas)
         if self.settings.get("seatPlan"):
             if self.quality:
                 areas.update({c["id"]: c["text"] for c in sibling("quality").active(self.quality, {"run"})})
@@ -1137,16 +1139,14 @@ class Run:
         if len(parents) != len(routes):
             return {"fault": "Use distinct conditional topics; list all prerequisites together for each topic."}
         research = [name for name, row in self.rows.items() if row["status"] in ("pending", "running")]
-        reopened = planning.reopened(self.plan, affected | moved)
-        # One decision or conditional topic cannot plan a whole criterion: it counts only beside a breakdown of it.
-        unbroken = sorted(set(areas) - topics - planning.broken_down(self.plan))
+        affected_tasks = {block[len(self.prefix):] for e in entries if e["id"] in affected
+                          for block in e["blocks"] if block.startswith(self.prefix)}
+        reopened = planning.reopened(self.plan, affected | affected_tasks | moved)
         coverage = {}
         for key, item in prior.get("coverage", {}).items():
             if plan_changed or key not in areas or key in reopened:
                 continue
             kind, detail = item["kind"], item["detail"]
-            if kind in ("decision", "conditional") and key in unbroken:
-                continue
             if kind == "decision" and detail in affected:
                 continue
             if kind == "conditional" and (detail not in parents or affected.intersection(parents[detail])):
@@ -1154,6 +1154,10 @@ class Run:
             if kind == "research" and detail not in research:
                 continue
             coverage[key] = item
+        unbroken = planning.unbroken(self.plan, areas, coverage)
+        for key in unbroken:
+            if key in coverage and coverage[key]["kind"] in ("decision", "conditional"):
+                del coverage[key]
         gaps = [key for key in areas if key not in coverage]
         ready = [e["id"] for e in pending if not waiting[e["id"]]]
         shown = [e["id"] for e in pending if e["shown"]]
@@ -2666,8 +2670,8 @@ def receipt_refusal(report):
 # Commands
 # --------------------------------------------------------------------------
 
-def plan_or_refuse(plan, settings, depth, kinds=None):
-    errors, warnings = check_plan(plan, settings, depth, kinds)
+def plan_or_refuse(plan, settings, depth, kinds=None, quality=None):
+    errors, warnings = check_plan(plan, settings, depth, kinds, quality)
     if errors:
         raise Refusal("plan.json has problems:\n  " + "\n  ".join(errors))
     return warnings
@@ -2726,9 +2730,11 @@ def cmd_check(args):
     if (workspace / "state.json").exists():
         run = Run(workspace)
         settings, depth, kinds = run.settings, run.meta["depth"], run.meta["agents"]["kinds"]
+        quality = run.quality
     else:
         settings, depth, kinds = load_settings(args.root)[0], args.depth, None
-    return {"ok": True, "warnings": plan_or_refuse(plan, settings, depth, kinds)}
+        quality = None
+    return {"ok": True, "warnings": plan_or_refuse(plan, settings, depth, kinds, quality)}
 
 
 def cmd_sync(args):
@@ -2756,7 +2762,7 @@ def cmd_sync(args):
         else:
             warning = (f"discovery.json no longer maps the agents of {run.meta['harness']}; the run keeps the kinds "
                        "it recorded earlier")
-        warnings = plan_or_refuse(run.plan, run.settings, run.meta["depth"], run.meta["agents"]["kinds"])
+        warnings = plan_or_refuse(run.plan, run.settings, run.meta["depth"], run.meta["agents"]["kinds"], run.quality)
         snapshot_policy(run.settings, run.plan, root)
         run.settings["ledgerRequired"] |= required
         run.settings["seatPlan"] = seat_plan
@@ -2886,15 +2892,17 @@ def cmd_review_decisions(args):
             if key not in queue["areas"] or key in seen:
                 raise Refusal(f"unknown or repeated planning area: {key}")
             seen.add(key)
-            if kind in ("decision", "conditional") and key in queue["unbroken"]:
-                raise Refusal(f"{key}: one {kind} cannot plan a whole criterion; cover it with research <task> or "
-                              "settled <reason>, or break it down in plan.outcomes, sync, and cite the decision then")
             if kind == "settled":
                 if len(detail.split()) < 3:
                     raise Refusal(f"{key}: explain why no decision remains")
             elif detail not in links.get(kind, []):
                 raise Refusal(f"{key}: cite a current decision, conditional topic, research task or settled reason")
             coverage[key] = {"kind": kind, "detail": detail}
+        unbroken = sibling("planning").unbroken(run.plan, queue["areas"], coverage)
+        missing_design = [key for key in unbroken if key in coverage and coverage[key]["kind"] in ("decision", "conditional")]
+        if missing_design:
+            raise Refusal(f"{', '.join(missing_design)}: a decision alone cannot plan a criterion; in plan.outcomes "
+                          "describe each criterion's remaining work or why its design waits, then sync and review")
         missing = [key for key in queue["gaps"] if key not in coverage]
         if missing:
             raise Refusal("review each planning area with --area ID KIND DETAIL: " + ", ".join(missing))

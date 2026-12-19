@@ -17,24 +17,21 @@ def items(plan):
     return [{"id": f"O{i}", **item} for i, item in enumerate(plan.get("outcomes", []), 1)]
 
 
-def criteria_ids(plan):
-    """The criteria an outcome may serve: R1, R2, ... from acceptanceCriteria and A1, A2, ... from decisionAreas."""
-    return ({f"R{i}" for i in range(1, len(plan.get("acceptanceCriteria") or []) + 1)}
-            | {f"A{i}" for i in range(1, len(plan.get("decisionAreas") or []) + 1)})
-
-
-def check(plan):
+def check(plan, active_ids=None):
     """The errors in plan.outcomes, for check_plan. Task names are checked against plan.tasks, decision IDs only
     for their form: the ledger is read when the run is."""
     names = {t["name"] for t in plan["tasks"]}
-    known = criteria_ids(plan)
+    known = {f"A{i}" for i, _ in enumerate(plan.get("decisionAreas", []), 1)}
+    if active_ids is None:
+        active_ids = {f"R{i}" for i, _ in enumerate(plan.get("acceptanceCriteria", []), 1)}
+    known.update(active_ids)
     errors = []
     for index, item in enumerate(plan.get("outcomes", []), 1):
         ident = f"plan.outcomes O{index}"
         for ref in item["criteria"]:
             if ref not in known:
-                errors.append(f"{ident}: criteria names {ref}, which is no criterion: use R1, R2, ... for "
-                              "acceptanceCriteria and A1, A2, ... for decisionAreas")
+                errors.append(f"{ident}: {ref} is not active; use a current criterion or decision area from "
+                              f"{', '.join(sorted(known)) or 'the amended plan'}")
         for key in ("tasks", "after"):
             for ref in item.get(key, []):
                 if ref not in names and not (key == "after" and DECISION.fullmatch(ref)):
@@ -46,20 +43,26 @@ def check(plan):
     return errors
 
 
-def references(plan):
-    """For each outcome, the tasks and decisions whose change affects it."""
-    return {item["id"]: set(item.get("tasks", [])) | set(item.get("after", [])) for item in items(plan)}
-
-
 def decision_ids(plan):
     return {ref for item in items(plan) for ref in item.get("after", []) if DECISION.fullmatch(ref)}
 
 
-def progress(run):
-    """What the decision review records of each task an outcome names: whether it has passing, integrated
-    evidence. A launch is not progress; a pass, an integration or a rework is."""
-    names = {name for refs in references(run.plan).values() for name in refs if name in run.tasks}
-    return {PROGRESS + name: "cleared" if not run.uncleared(name) else "open" for name in sorted(names)}
+def progress(run, digest):
+    """Track results separately from integration, including partial results and each replacement's handoff."""
+    names = {name for item in items(run.plan) for name in item.get("tasks", []) + item.get("after", [])
+             if name in run.tasks}
+    if run.settings.get("seatPlan"):
+        names.update(run.tasks)
+    result = {}
+    for name in sorted(names):
+        evidence = []
+        for leaf in run.leaves(name):
+            row = run.rows[leaf]
+            if row["finishedAt"]:
+                evidence.append((leaf, row["finishedAt"], row["handoffPath"], row["verification"],
+                                 run.cleared(leaf), row["integration"]))
+        result[PROGRESS + name] = digest(evidence) if evidence else "open"
+    return result
 
 
 def reopened(plan, moved):
@@ -68,8 +71,29 @@ def reopened(plan, moved):
             for ref in item["criteria"]}
 
 
-def broken_down(plan):
-    return {ref for item in items(plan) for ref in item["criteria"]}
+def unbroken(plan, areas, coverage):
+    """Sharing both a deliverable and its only decision still leaves each criterion's design unexplained."""
+    criteria = {key for key in areas if key.startswith("R")}
+    citations = {}
+    for key in criteria.intersection(coverage):
+        item = coverage[key]
+        if item["kind"] in ("decision", "conditional"):
+            citations.setdefault((item["kind"], item["detail"]), set()).add(key)
+    repeated = {key for refs in citations.values() if len(refs) > 1 for key in refs}
+    producers = {t["name"] for t in plan["tasks"] if t["type"] != "verifier" and not t.get("support")}
+    covered = set()
+    designs = {}
+    for item in items(plan):
+        if producers.intersection(item.get("tasks", [])):
+            covered.update(set(item["criteria"]) - repeated)
+        elif item.get("tasks"):
+            continue
+        topic = " ".join(item["outcome"].casefold().split())
+        designs.setdefault(topic, set()).update(criteria.intersection(item["criteria"]))
+    for refs in designs.values():
+        if len(refs) == 1:
+            covered.update(refs)
+    return sorted(criteria - covered)
 
 
 def checked(run):
@@ -78,7 +102,8 @@ def checked(run):
     for name, task in run.tasks.items():
         if task["type"] != "verifier" or run.superseded(name):
             continue
-        for wanted in ([task["verifies"]] if task.get("verifies") else []) + list(task.get("dependsOn") or []):
+        targets = [task["verifies"]] if task.get("verifies") else task.get("dependsOn", [])
+        for wanted in targets:
             out.update(run.leaves(wanted))
     return out
 

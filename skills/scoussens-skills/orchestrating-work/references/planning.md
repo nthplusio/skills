@@ -7,7 +7,7 @@ Keep a breakdown of every outcome the goal still needs in `plan.outcomes`. The r
 List each outcome the result must have, in the order you would deliver it. The recorder numbers them O1, O2, ... An outcome has four fields:
 
 - `outcome` (required): one line on what the result will have.
-- `criteria` (required): the criteria it serves, `R1`, `R2`, ... for `acceptanceCriteria` and `A1`, `A2`, ... for `decisionAreas`.
+- `criteria` (required): use active run IDs from the frozen criteria and `A1`, `A2`, ... for `decisionAreas`. At kickoff, number `acceptanceCriteria` in order. Retiring R1 leaves R2 named R2. Use that ID in `outcomes` when you update the plan and run `sync`.
 - `tasks`: the plan's tasks that deliver it. Order them with their own `dependsOn`. Split a large outcome into tasks rather than inventing phases.
 - `after`: for an outcome not yet broken into tasks, the decisions (`D7`) or tasks its design truly waits on.
 
@@ -15,9 +15,10 @@ An outcome has `tasks` or `after`, never both. `sync` refuses unknown fields, cr
 
 ```json
 "outcomes": [
-  {"outcome": "Players can dig and roof a trench", "criteria": ["R1"], "tasks": ["trench-build", "trench-check"]},
-  {"outcome": "Night raids test the trench", "criteria": ["R1", "R2"], "after": ["D166", "trench-build"]},
-  {"outcome": "Save and load a session", "criteria": ["R3"]}
+  {"outcome": "Import dated records", "criteria": ["R1"], "tasks": ["import", "check-import"]},
+  {"outcome": "The chosen calendar sets the conversion rule", "criteria": ["R1"], "after": ["D7"]},
+  {"outcome": "The calendar determines which source edition to cite", "criteria": ["R2"], "after": ["D7"]},
+  {"outcome": "Export the original records", "criteria": ["R3"]}
 ]
 ```
 
@@ -49,13 +50,15 @@ A wait is legitimate only when every outcome is done, current or names a real bl
 
 ## Cover each criterion with real planning
 
-In a run with seats, each criterion is a planning area in `decisionQueue.areas`, and `review-decisions --area` accounts for it. A `decision` or `conditional` covers a criterion only when an outcome lists that criterion. Otherwise `review-decisions` refuses it, and `next` drops such coverage recorded before this rule, so the criterion returns to `decisionQueue.gaps`. `decisionQueue.unbroken` lists the criteria no outcome serves. Cover those with `research <task>` or `settled <reason>`, or break them down first.
+In a seated run, account for each `decisionQueue.areas` entry with `review-decisions --area`. Before citing a `decision` or `conditional` for a run criterion, name its producing tasks or give that criterion a distinct design outcome. When several criteria cite the same decision or conditional topic, give each a separate outcome even if they share a task. One blocked topic like “Pick a calendar” cannot explain why both conversion and citation must wait. Split out each dependency as above. If either part can proceed independently, plan it now.
+
+`decisionQueue.unbroken` lists criteria missing this breakdown. The recorder refuses a bare decision for them and reopens old decision-only coverage on resume. Use `research <task>` for a pending investigation or `settled <reason>` when no choice remains. Neither cancels outstanding design work.
 
 Asks named in `after` join the run's decisions, so answering, vetoing or editing one requires a review, as for any scoped decision.
 
 ## Review again on progress
 
-The review records whether each task an outcome names has passing, integrated evidence. When one passes, is integrated or is reworked, `decisionQueue.progressed` names it, `reviewRequired` turns true, and the criteria of every outcome naming it return to `gaps`. Answering an ask in `after` reopens its criteria too. A launch is not progress. A change to the plan, the goal or an owner ruling reopens everything, as before.
+`decisionQueue.progressed` flags new results, rework and integration separately. Review partial and failed handoffs too. A first launch alone changes nothing. Seated runs track every task, including work not yet mapped to an outcome. Legacy runs track the tasks in their breakdown. Each affected outcome's criteria return to `gaps`. A changed ruling reopens linked topics, including outcomes of tasks it held. Changes to the plan, goal, authenticated directions or amendments require a full review.
 
 At each review, read the finished work's handoff for new questions, design later outcomes that just cleared, and record every new choice before you cover the criteria again.
 
@@ -65,4 +68,4 @@ In a run with seats, `goalAccepted` stays false until every outcome is `done` wi
 
 ## Runs without a breakdown
 
-A plan with no `outcomes` keeps its earlier behavior, except that a decision alone no longer covers a criterion. `next.planning.outcomes` is empty and blocks nothing.
+Without `outcomes`, legacy runs keep their earlier behavior. In seated runs, review new results and break down a criterion before citing a decision for it.
