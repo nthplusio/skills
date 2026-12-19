@@ -45,7 +45,7 @@ Each verdict carries exactly these fields; anything else is an error.
 
 The plan appends `[triage-key: <recording id>/<finding id>]` to every body and comment it writes. The closing bracket keeps one marker from matching inside another, such as N2 inside N20. Before writing, filing reads the target ticket's comments, or every ticket under the planned parent, for that line, so a rerun cannot file twice. The filing log stores the marker, so a revised plan resumes by finding.
 
-Each write's `evidence` lists the recording link at the finding's offset and its frames, inside the plan's hash. A frame is `attach` (its `file`) when `evidence.frames` is `attach` and `tracker.capabilities.attachment` is `native`, and otherwise a `link` to its `url`. A frame with no `url` cannot be linked; the plan stops and asks for one. Each link the body or comment does not already hold is written into it as an `Evidence:` line. A field the verdict leaves open takes `tracker.create`'s default and is listed in the write's `defaulted`.
+Each write's `evidence` lists the recording link at the finding's offset and its frames, inside the plan's hash. A frame is `attach` (its `file`) when `evidence.frames` is `attach` and `tracker.capabilities.attachment` is `native`, and otherwise a `link` to its `url`. A frame with no `url` cannot be linked; the plan stops and asks for one. Each link the body or comment does not already hold is written into it as an `Evidence:` line. A field the verdict leaves open takes the default for the write's team from `tracker.create.teams`, else `tracker.create`'s default, and is listed in the write's `defaulted`.
 
 ## Readback
 

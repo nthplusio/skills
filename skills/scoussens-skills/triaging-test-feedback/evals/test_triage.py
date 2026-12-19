@@ -83,6 +83,13 @@ class Triage(unittest.TestCase):
         self.assertEqual((frozen["writes"][0]["fields"]["status"], frozen["writes"][0]["defaulted"]),
                          ("Triage", ["assignee", "status"]))
 
+    def test_a_team_default_wins_over_the_tracker_default(self):
+        # Prevents: filing every team's ticket with one status, as when Linear refused Triage for a team without it.
+        tracker = {"values": {**TRACKER["values"], "create": {"status": "Triage", "teams": {"UI": {"status": "Backlog"}}}}}
+        api = finding("N7", {**LEDGER["findings"][0]["verdict"], "team": "API"})
+        writes = self.plan({**LEDGER, "findings": [LEDGER["findings"][0], api]}, tracker)["writes"]
+        self.assertEqual([(w["fields"]["team"], w["fields"]["status"]) for w in writes], [("UI", "Backlog"), ("API", "Triage")])
+
     def test_approval_covers_one_frozen_plan(self):
         # Prevents: filing something the approved plan did not list, such as an unplanned retitle.
         frozen = self.plan()

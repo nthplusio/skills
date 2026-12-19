@@ -154,7 +154,9 @@ def plan(ledger, tracker, settings=None):
             fields = {k: verdict[k] for k in ("team", "parent", "priority", "title", "labels", "related") if verdict.get(k)}
             # An open field takes the configured default, and the plan says so, so approval covers it.
             defaulted = [k for k in ("assignee", "status") if not verdict.get(k)]
-            fields.update({k: verdict.get(k) or defaults.get(k) for k in ("assignee", "status")})
+            # Statuses often belong to a team, so a team's own default wins over the tracker-wide one.
+            team = {**defaults, **(defaults.get("teams") or {}).get(verdict["team"], {})}
+            fields.update({k: verdict.get(k) or team.get(k) for k in ("assignee", "status")})
             fields["body"] = f"{verdict['body'].rstrip()}\n\n{mark}"
             write.update(fields=fields, defaulted=defaulted)
         elif action == "comment":
