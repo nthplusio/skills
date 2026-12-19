@@ -2729,6 +2729,31 @@ class Decisions(Workspace):
         self.assertEqual(state["decisionQueue"]["waitingOn"], {"D3": ["D1"]})
         self.assertIn("D1", state["awaitingDecision"]["a"])
 
+    def test_one_card_cannot_account_for_nine_topics_and_partial_answers_reopen_only_dependents(self):
+        self.ask("a")
+        self.ask("b", question="Who reviews?")
+        self.start(task("a"), task("b"), task("c"), decisionAreas=[f"Topic {i}" for i in range(1, 10)],
+                   decisionRoutes=[{"topic": "Release timing", "after": ["D1", "D2"]}])
+        review = ("review-decisions", "--impact", "Two independent choices and a conditional schedule")
+        first = ("--area", "A1", "decision", "D1")
+        self.assertIn("A2, A3, A4, A5, A6, A7, A8, A9", self.refused(*review, *first))
+        self.assertIn("A2", self.refused(*review, "--area", "A2", "decision", "D9"))
+        self.assertIsNone(self.ok("next")["decisionQueue"]["askNext"])
+        settled = [arg for i in range(5, 10) for arg in ("--area", f"A{i}", "settled", f"Constraint {i} fixes the outcome")]
+        route = ("--area", "A3", "conditional", "Release timing")
+        self.ok(*review, *first, "--area", "A2", "decision", "D2", *route, "--area", "A4", "research", "c", *settled)
+        self.assertEqual(self.ok("next")["decisionQueue"]["askNext"], "D1")
+        self.decide("render")
+        self.answer("D1", "Use main")
+        queue = self.ok("next")["decisionQueue"]
+        self.assertEqual(queue["gaps"], ["A1", "A3"])
+        self.assertEqual(queue["revisit"], [])
+        self.ok(*review, *first, *route)
+        self.assertEqual(self.ok("next")["decisionQueue"]["askNext"], "D2")
+        self.dispatch("c")
+        self.finish("c")
+        self.assertEqual(self.ok("next")["decisionQueue"]["gaps"], ["A4"])
+
     def test_route_requires_replanning_before_promoting_a_linked_card(self):
         self.ask("a")
         self.decide("add", "--question", "Who reviews?", *FIELDS, "--after", "D1", "--block", "demo/b")

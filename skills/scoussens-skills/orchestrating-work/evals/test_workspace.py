@@ -33,14 +33,15 @@ class Assignment(Workspace):
         self.start(self.research)
         self.enter()
         self.observe()
-        self.ok("review-decisions", "--impact", "Compare both dates")
+        self.assertIn("R1", self.refused("review-decisions", "--impact", "Compare both dates"))
+        self.ok("review-decisions", "--impact", "Compare both dates", "--area", "R1", "research", "dates")
         self.assertNotIn(["review-decisions", "demo"], self.enter()["obligations"]["items"])
         self.observe()
         self.ok("record", "--kind", "correction", "--principal", "owner", "--source-ref", "msg-3",
                 "--authenticated", "--text", "Use publication dates only", "--writer", "lead",
                 "--seen", self.ok("next")["token"])
         self.assertIn(["review-decisions", "demo"], self.enter()["obligations"]["items"])
-        self.assertTrue(self.ok("next")["decisionQueue"]["reviewRequired"])
+        self.assertEqual(self.ok("next")["decisionQueue"]["gaps"], ["R1"])
 
     def test_old_inventory_cannot_be_reused_on_reentry(self):
         self.start(self.research)
@@ -165,7 +166,8 @@ class Assignment(Workspace):
         current = self.ok("next")
         self.assertTrue(current["storage"]["current"])
         self.assertFalse(current["goalAccepted"])
-        self.ok("review-decisions", "--impact", "No outstanding choices for this finding")
+        self.ok("review-decisions", "--impact", "No outstanding choices for this finding",
+                "--area", "R1", "settled", "Neither source provides a reliable date")
         current = self.ok("next")
         self.assertTrue(current["goalAccepted"])
         self.assertFalse(current["closeout"])

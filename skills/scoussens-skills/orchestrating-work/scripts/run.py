@@ -6,7 +6,7 @@ Usage:
   run.py check <workspace> [--root DIR] [--depth N]
   run.py sync <workspace> --writer ID [--refresh-settings] [--root DIR] [--watchdog | --no-watchdog]
   run.py next <workspace>
-  run.py review-decisions <workspace> --writer ID --seen TOKEN --impact TEXT [--defer ID ...]
+  run.py review-decisions <workspace> --writer ID --seen TOKEN --impact TEXT [--area ID KIND DETAIL ...] [--defer ID ...]
   run.py plan-record <workspace> --writer ID --seen TOKEN
   run.py backup <workspace> --writer ID --remote NAME --branch BRANCH --commit SHA
   run.py continuation-check <workspace> [--local-command TEXT]... [--wake report|wait|schedule [--until MOMENT]
@@ -1112,7 +1112,7 @@ class Run:
         for entry in entries:
             for parent in entry["after"]:
                 children.setdefault(parent, []).append(entry["id"])
-        inputs = {e["id"]: plan_digest({k: v for k, v in e.items() if k != "shown"})
+        inputs = {e["id"]: plan_digest({k: v for k, v in e.items() if k not in ("shown", "consequences")})
                   for e in (self.ledger or {}).get("entries", []) if e["id"] in scoped or e["id"] in children}
         missing = children.keys() - inputs.keys()
         if missing:
@@ -1132,13 +1132,40 @@ class Run:
                 if child not in affected:
                     affected.add(child)
                     todo.append(child)
+        areas = {f"A{i}": topic for i, topic in enumerate(self.plan.get("decisionAreas", []), 1)}
+        if self.settings.get("seatPlan"):
+            if self.quality:
+                areas.update({c["id"]: c["text"] for c in sibling("quality").active(self.quality, {"run"})})
+            else:
+                areas.update({f"R{i}": text for i, text in enumerate(self.plan.get("acceptanceCriteria", []), 1)})
+        parents = {r["topic"]: r["after"] for r in routes}
+        if len(parents) != len(routes):
+            return {"fault": "Use distinct conditional topics; list all prerequisites together for each topic."}
+        research = [name for name, row in self.rows.items() if row["status"] in ("pending", "running")]
+        coverage = {}
+        for key, item in prior.get("coverage", {}).items():
+            if plan_changed or key not in areas:
+                continue
+            kind, detail = item["kind"], item["detail"]
+            if kind == "decision" and detail in affected:
+                continue
+            if kind == "conditional" and (detail not in parents or affected.intersection(parents[detail])):
+                continue
+            if kind == "research" and detail not in research:
+                continue
+            coverage[key] = item
+        gaps = [key for key in areas if key not in coverage]
         ready = [e["id"] for e in pending if not waiting[e["id"]]]
         shown = [e["id"] for e in pending if e["shown"]]
+        review = review or bool(gaps)
         deferred = [] if review else prior.get("deferred", [])
         candidate = next((i for i in ready if i not in shown), None)
         held = sorted({b[len(self.prefix):] for e in entries if e["id"] in affected and e["status"] != "open"
                        for b in e["blocks"] if b.startswith(self.prefix)}) if prior else []
         return {"snapshot": {"goal": goal, "inputs": inputs}, "reviewRequired": review,
+                "areas": areas, "coverage": coverage, "gaps": gaps, "researchTasks": research,
+                "decisions": [i for i, entry in scoped.items() if not entry.get("supersededBy")
+                              and entry["status"] in ("open", "answered", "standing")],
                 "heldForReview": held,
                 "planChanged": plan_changed, "changed": changed, "reviewIds": sorted(affected),
                 "lastImpact": prior.get("impact"), "routes": routes, "revisit": revisit,
@@ -2056,7 +2083,8 @@ class Run:
             if queue["reviewRequired"]:
                 steps.append("Before asking or pausing, review the goal and affected rulings, resolve due routes, "
                              "and record every independent choice. Sync edits, then run "
-                             f"`{cli('review-decisions')} --impact <what changed or why nothing remains>`. "
+                             f"`{cli('review-decisions')} --impact <what changed or why nothing remains>` "
+                             "with --area ID KIND DETAIL for every decisionQueue.gaps entry. "
                              "Run next and ask the next question in this reply.")
             else:
                 cards = ([queue["askNext"]] if queue["askNext"] else []) + queue["disclose"]
@@ -2684,7 +2712,26 @@ def cmd_review_decisions(args):
             raise Refusal("describe how the review affects the plan or why no choices remain")
         if set(args.defer) - set(queue["awaitingReply"]):
             raise Refusal("defer only an open question already shown in this run")
-        run.meta["decisionReview"] = {**queue["snapshot"], "impact": impact, "deferred": args.defer}
+        coverage = queue["coverage"]
+        links = {"decision": queue["decisions"], "research": queue["researchTasks"],
+                 "conditional": [r["topic"] for r in queue["routes"]]}
+        seen = set()
+        for key, kind, detail in args.area:
+            detail = detail.strip()
+            if key not in queue["areas"] or key in seen:
+                raise Refusal(f"unknown or repeated planning area: {key}")
+            seen.add(key)
+            if kind == "settled":
+                if len(detail.split()) < 3:
+                    raise Refusal(f"{key}: explain why no decision remains")
+            elif detail not in links.get(kind, []):
+                raise Refusal(f"{key}: cite a current decision, conditional topic, research task or settled reason")
+            coverage[key] = {"kind": kind, "detail": detail}
+        missing = [key for key in queue["gaps"] if key not in coverage]
+        if missing:
+            raise Refusal("review each planning area with --area ID KIND DETAIL: " + ", ".join(missing))
+        run.meta["decisionReview"] = {**queue["snapshot"], "impact": impact, "deferred": args.defer,
+                                      "coverage": coverage}
         run.attention(f"Decision review ({', '.join(queue['changed']) or 'plan'}): {impact}")
         run.save()
         return {"ok": True}
@@ -4830,6 +4877,7 @@ def main(argv=None):
     command("next", cmd_next)
     command("plan-record", cmd_plan_record, writes=True)
     p = command("review-decisions", cmd_review_decisions, writes=True)
+    p.add_argument("--area", nargs=3, action="append", default=[], metavar=("ID", "KIND", "DETAIL"))
     p.add_argument("--impact", required=True)
     p.add_argument("--defer", action="append", default=[])
     p = command("backup", cmd_backup, writes=True)

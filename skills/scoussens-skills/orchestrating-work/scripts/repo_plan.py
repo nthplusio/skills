@@ -65,6 +65,15 @@ def render(run, entries):
         lines += ["", f"[Decision ledger](../../{ledger})"]
     else:
         lines.append("- None recorded.")
+    queue = run.decision_queue()
+    if queue.get("fault"):
+        raise ValueError(queue["fault"])
+    if queue["areas"]:
+        lines += ["", "## Planning coverage", ""]
+        for key, topic in queue["areas"].items():
+            item = queue["coverage"].get(key)
+            status = f"{item['kind']}: {line(item['detail'])}" if item else "review needed"
+            lines.append(f"- {key} · {line(topic)} · {status}")
     if plan.get("decisionRoutes"):
         lines += ["", "## Conditional topics", ""]
         for route in plan["decisionRoutes"]:

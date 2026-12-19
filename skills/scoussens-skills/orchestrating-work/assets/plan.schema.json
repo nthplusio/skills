@@ -6,6 +6,7 @@
   "required": ["goal", "rootSlug", "authority", "tasks"],
   "properties": {
     "determination": {"enum": ["low", "balanced", "high"]},
+    "decisionAreas": {"type": "array", "items": {"$ref": "#/$defs/text"}, "description": "Additional planning topics beyond run criteria, numbered A1, A2, ... in order."},
     "decisionIds": {"type": "array", "items": {"type": "string", "pattern": "^D[1-9][0-9]*$"}, "description": "Shared ledger IDs that apply even without a task block or citation."},
     "decisionRoutes": {"type": "array", "items": {
       "type": "object", "required": ["topic", "after"], "additionalProperties": false,

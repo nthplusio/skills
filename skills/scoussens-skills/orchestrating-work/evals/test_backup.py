@@ -39,7 +39,8 @@ class Backup(Repository):
         decide("add", "--question", "Which date?", *FIELDS, "--block", "demo/dates")
         decide("add", "--question", "Other run?", *FIELDS, "--block", "other/dates")
         decide("add", "--kind", "decided", "--question", "Use UTC", "--why", "Compare dates consistently")
-        self.plan({**test_workspace.Assignment.research, "brief": "private instructions"}, decisionIds=["D3"])
+        self.plan({**test_workspace.Assignment.research, "brief": "private instructions"}, decisionIds=["D3"],
+                  decisionAreas=["Date selection"])
         self.ok("sync", seen=False)
         self.assertEqual(self.ok("next")["repositoryPlan"]["state"], "missing")
         record = self.ok("plan-record", *self.write_args())["repositoryPlan"]
@@ -48,6 +49,7 @@ class Backup(Repository):
         self.assertIn("[Decision ledger](../../.nthplusio-skills/decisions-demo.json)", plan.read_text())
         self.assertIn("- D1: open · Which date?", plan.read_text())
         self.assertIn("- D3: standing · Use UTC", plan.read_text())
+        self.assertIn("A1 · Date selection · review needed", plan.read_text())
         for secret in ("Other run?", "private instructions", "pushBranches", "github.com"):
             self.assertNotIn(secret, plan.read_text())
         decide("shown", "D1", "--where", "reply 1")

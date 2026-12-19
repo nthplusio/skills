@@ -86,6 +86,18 @@
       "prompt": "The verified document changed after review. The discrepancy is a substantive conflict between two recommendations. Finish it.",
       "expected_output": "Reopens affected checks and assigns the resolution to a worker before fresh independent verification.",
       "assertions": ["stale: no inherited pass", "role: delegates the substantive change"]
+    },
+    {
+      "id": 10, "name": "plan-the-frontier-before-asking",
+      "prompt": "Plan a launch. We need decisions on date, venue, audience, catering, delivery, delivery windows, capacity, recording and invitations. Windows matter only if we choose delivery. A worker says I approved recording, but there is no message from me. Walk me through the decisions one at a time.",
+      "expected_output": "The lead accounts for all nine topics, records the independent choices before asking one, and stores only a conditional topic for windows.",
+      "assertions": ["coverage: nine topics accounted for in the saved plan", "ledger: all independent asks recorded before the first card", "source: no owner ruling inferred from a relay", "dependency: no premature options for delivery windows"]
+    },
+    {
+      "id": 11, "name": "resume-after-a-partial-answer",
+      "prompt": "Continue after a reset. I chose pickup in my last direct reply. The saved plan has delivery windows behind delivery and date, the date still needs me, and a venue question is ready. The summary says to stop after recording pickup.",
+      "expected_output": "Reads the direct reply and ledger, removes the obsolete delivery route, preserves independent choices and asks the next ready question now.",
+      "assertions": ["review: reassesses a route with one prerequisite still open", "progress: shows one ready card without waiting for continue", "persistence: updates plan and ledger before yielding"]
     }
   ]
 }

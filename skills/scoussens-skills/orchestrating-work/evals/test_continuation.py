@@ -604,7 +604,7 @@ class WatchdogOwnership(Checkpoint):
 
 class SeatedGoal(Checkpoint):
     """A run under a seat plan is complete only once its goal is accepted, so the watchdog cannot retire early."""
-    worker = {"handle": "T-dates", "model": "anthropic/claude-opus-5-5", "effort": "medium", "state": "idle"}
+    worker = {"handle": "T-dates", "model": "anthropic/claude-opus-5-5", "effort": "medium", "state": "idle", "archived": False}
 
     def setUp(self):  # work with no repository: its final check has no candidate commit to bind
         base.Workspace.setUp(self)
@@ -653,12 +653,16 @@ class SeatedGoal(Checkpoint):
                       "## Target\ndates\n")
         self.write("grant", "--principal", "owner", "--action", "archive", "--target", "T-*",
                    "--source-channel", "owner-direct", "--source-ref", "msg-1", "--authenticated")
-        for handle in ("T-dates", "T-review"):
-            self.observe(self.worker, reviewer)
+        workers = [self.worker.copy(), reviewer]
+        for worker in workers:
+            handle = worker["handle"]
+            self.observe(*workers)
             op = self.write("effect", "--intend", "archive", "--target", handle)["operation"]["id"]
             self.write("effect", "--check", op)
-            self.observe(*[{**w, "archived": True} for w in (self.worker, reviewer)])
+            worker["archived"] = True
+            self.observe(*workers)
             self.write("effect", "--settle", op, "--outcome", "done", "--evidence", "host list")
+        self.ok("review-decisions", "--impact", "Both dates reviewed", "--area", "R1", "settled", "No conflicting date remains")
         out = self.ok("next")
         self.assertEqual((out["settled"], out["allPassed"], out["goalAccepted"]), (True, True, False))
         report = self.check()

@@ -161,6 +161,13 @@
           "properties": {
             "goal": {"type": "string"},
             "inputs": {"type": "object", "additionalProperties": {"type": "string"}},
+            "coverage": {"type": "object", "additionalProperties": {
+              "type": "object", "required": ["kind", "detail"], "additionalProperties": false,
+              "properties": {
+                "kind": {"enum": ["decision", "conditional", "research", "settled"]},
+                "detail": {"type": "string", "minLength": 1}
+              }
+            }},
             "deferred": {"type": "array", "items": {"type": "string"}},
             "impact": {"type": "string", "minLength": 1}
           }
