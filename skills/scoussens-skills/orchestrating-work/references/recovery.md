@@ -13,7 +13,7 @@ Read this when you set up a lead's storage, come back with an empty context, los
 | `<slug>/parent.json` | The goal this run belongs to. `state.json` keeps its own schema. |
 | `journal/<op>.json` | A write that spans records, saved before any of them changes |
 
-Each record names its parent: a run names its goal and a goal names its lead. Nothing records the reverse; `resume` derives it. `leads`, `goals` and `journal` are reserved, so no run workspace may use those names.
+Each run names its goal and each goal names its lead. New goals also list their contributing runs. Joining a goal records the membership and parent link together, including existing links for older goals. If a contributor disappears, restore its records before delivery. `leads`, `goals` and `journal` are reserved, so no run workspace may use those names.
 
 A new run starts a new goal. Pass `--goal <id>` to `init` when the run continues an open goal of yours.
 

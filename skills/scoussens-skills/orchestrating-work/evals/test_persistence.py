@@ -72,6 +72,9 @@ class Records(Persistent):
         stranger = self.cli("init", self.records() / "mine", "--writer", "someone", "--root", self.root, "--goal", goal)
         self.assertIn(f"goal {goal} is not one of lead someone's goals", stranger.stderr)
         self.assertFalse((self.records() / "mine" / "state.json").exists())
+        self.assertFalse(self.resume()["faults"])
+        (other / "parent.json").unlink()
+        self.assertIn("more/parent.json", " ".join(self.resume()["faults"]))
 
     def test_a_run_cannot_take_a_name_the_records_keep(self):
         for name in ("leads", "goals", "journal"):

@@ -271,13 +271,13 @@ def criteria_of(plan):
     return criteria, sha(json.dumps(criteria, sort_keys=True).encode())[:16]
 
 
-def new_goal(gid, lid, plan, imported):
+def new_goal(gid, lid, plan, imported, run):
     criteria, digest = criteria_of(plan)
     outcome = plan.get("goal") if isinstance(plan, dict) else None
     return {"schemaVersion": SCHEMA_VERSION, "kind": "goal", "id": gid, "lead": lid, "status": "open",
             "revision": 1, "createdAt": now(), "outcome": outcome if isinstance(outcome, str) else None,
             "criteria": criteria, "criteriaDigest": digest, "amendments": [], "decisions": [], "evidence": [],
-            "imported": imported}
+            "imported": imported, "members": [run]}
 
 
 def run_dirs(records):
@@ -310,12 +310,22 @@ def goals_of(records, lid):
 def runs_of(records, goal_ids):
     """(run workspaces whose parent goal is one of goal_ids, faults reading their parent links)."""
     runs, faults = [], []
+    expected = set()
+    for gid in goal_ids:
+        goal, fault = read_record(goal_path(records, gid))
+        if not goal:
+            faults.append(fault or f"missing goal {gid}")
+        else:
+            expected.update((gid, name) for name in goal.get("members", []))
     for path in sorted(set(run_dirs(records)) | {p.parent for p in Path(records).glob("*/parent.json")}):
         link, fault = read_record(parent_path(path))
         if fault:
             faults.append(fault)
         elif link and link.get("goal") in goal_ids:
+            expected.discard((link["goal"], path.name))
             runs.append(path)
+    for gid, name in sorted(expected):
+        faults.append(f"{name}/parent.json no longer links to {gid}; restore the missing contributor")
     return runs, faults
 
 
@@ -667,9 +677,16 @@ def init_run(workspace, state_bytes, plan, writer, goal=None, store=None):
             if record["status"] != "open" or record["criteriaDigest"] != criteria_of(plan)[1]:
                 raise Refusal("continuation needs an open goal and its original criteria")
             gid = goal
+            existing, faults = runs_of(records, {gid})
+            if faults:
+                raise Refusal("; ".join(faults))
+            record["members"] = sorted({run.name for run in existing} | {workspace.name})
+            record["revision"] += 1
+            target = goal_path(records, gid)
+            writes.append((target, sha(target.read_bytes()), encode(record)))
         else:
             gid = f"{workspace.resolve().name}-{datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S')}"
-            writes.append((goal_path(records, gid), None, encode(new_goal(gid, lid, plan, False))))
+            writes.append((goal_path(records, gid), None, encode(new_goal(gid, lid, plan, False, workspace.name))))
         writes.append((parent_path(workspace), None, encode({"schemaVersion": SCHEMA_VERSION, "goal": gid})))
         if any(task.get("seat") for task in plan["tasks"]):
             import lifecycle
@@ -719,7 +736,7 @@ def import_runs(root, handle=None):
             gid = f"imported-{run.name}"
             writes = [] if lead else [(path, None, encode(new_lead(writer, os.environ.get(STORE_ENV) or None)))]
             if not goal_path(records, gid).exists():
-                writes.append((goal_path(records, gid), None, encode(new_goal(gid, lid, plan, True))))
+                writes.append((goal_path(records, gid), None, encode(new_goal(gid, lid, plan, True, run.name))))
             writes.append((parent_path(run), None, encode({"schemaVersion": SCHEMA_VERSION, "goal": gid})))
             commit(records, "import", writes)
             imported.append(run.name)
@@ -934,16 +951,20 @@ def obligations(lead, runs):
         items += [("launch-uncertain", f"{slug}/{r['task']}") for r in out["reserved"]]
         items += [("stalled", f"{slug}/{r['task']}") for r in out["stalled"]]
         items += [("resend-handoff", f"{slug}/{r['task']}") for r in out.get("awaitingResend", [])]
-        items += [("approval", f"{slug}/{name}") for name in out["awaitingDecision"]]
         queue = out.get("decisionQueue", {})
-        if out.get("delivery", "open") == "open":
+        if out.get("delivery", "open") == "open" and not out.get("withdrawn"):
+            items += [("approval", f"{slug}/{name}") for name in out["awaitingDecision"]]
+            items += [("evidence", f"{slug}/{key}") for key in out.get("quality", {}).get("gaps", {})]
+            items += [("follow-up", f"{slug}/{item['id']}") for item in out.get("obligations", {}).get("followUps", [])
+                      if item["gatesGoal"]]
+            if out.get("planning", {}).get("actionable"):
+                items.append(("plan", slug))
+            items += [("integrate", f"{slug}/{name}") for name in out["toIntegrate"]]
+            items += [("exhausted", f"{slug}/{item['task']}") for item in out["exhausted"]]
             if queue.get("fault") or queue.get("reviewRequired"):
                 items.append(("review-decisions", slug))
             items += [("decision", f"{slug}/{ident}") for ident in queue.get("open", []) + queue.get("disclose", [])]
-        items += [("integrate", f"{slug}/{name}") for name in out["toIntegrate"]]
         items += [("close-worker", f"{slug}/{item['agentId']}") for item in out["toClose"]]
-        items += [("exhausted", f"{slug}/{item['task']}") for item in out["exhausted"]]
-        items += [("evidence", f"{slug}/{key}") for key in out.get("quality", {}).get("gaps", {})]
         items += [("uncertain-effect", f"{slug}/{key}") for key in out.get("pendingEffects", [])]
         items += [("unmatched-worker", f"{slug}/{key}") for key in out.get("unmatchedWorkers", [])]
         items += [("approval", f"{slug}/{key}") for key in out.get("closureApprovals", [])]
@@ -1067,7 +1088,8 @@ def resume(root, handle, overview, cli, skill_text, store=None, hook=None, page=
     for run, out in seen:
         link, _ = read_record(parent_path(run))
         by_goal.setdefault(link["goal"], []).append((run, out))
-    open_runs = [(run, out) for run, out in seen if out is not None and not (out["settled"] and not out["toClose"])]
+    open_runs = [(run, out) for run, out in seen if out is not None and (out["toClose"] or
+                 (not out["settled"] and not out.get("withdrawn") and out.get("delivery", "open") == "open"))]
     if faults:
         next_step = "Resolve the recovery faults listed above before any other step; missing or damaged files " \
                     "never authorize starting over."
