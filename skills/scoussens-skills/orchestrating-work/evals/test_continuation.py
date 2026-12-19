@@ -619,8 +619,7 @@ class WatchdogOwnership(Checkpoint):
         self.assertEqual((self.wakes("lead"), self.wakes("new"), self.ok("next")["watchdog"]), (False, False, False))
 
 
-class SeatedGoal(Checkpoint):
-    """A run under a seat plan is complete only once its goal is accepted, so the watchdog cannot retire early."""
+class SeatedRun(Checkpoint):
     worker = {"handle": "T-dates", "model": "anthropic/claude-opus-5-5", "effort": "medium", "state": "idle", "archived": False}
 
     def setUp(self):  # work with no repository: its final check has no candidate commit to bind
@@ -652,7 +651,7 @@ class SeatedGoal(Checkpoint):
                 "--handle-id", handle)
         return handoff
 
-    def test_settled_and_passed_is_blocked_until_the_goal_is_accepted(self):
+    def finish_dates(self):
         self.env["ORCHESTRATE_STORE"] = str(self.root / "store")
         dates = {"name": "dates", "type": "worker", "scopedGoal": "Reconcile the two dates", "seat": "worker_judgment",
                  "seatReason": "Two sources disagree"}
@@ -663,9 +662,34 @@ class SeatedGoal(Checkpoint):
         subprocess.run([sys.executable, "-B", base.SCRIPT, "resume", "--root", self.root, "--handle", "lead"],
                        env=self.env, capture_output=True, check=True)
         self.observe()
+        return self.run_task("dates", "T-dates", [self.worker], "## Status\nsuccess\n## Branch\n(no branch)\n"
+                             "## Verification\nunit-test-verified\n")
+
+
+class SeatedGoal(SeatedRun):
+    """A run under a seat plan is complete only once its goal is accepted, so the watchdog cannot retire early."""
+
+    def test_a_retained_worker_cannot_be_archived_even_with_a_grant(self):
+        self.finish_dates()
+        self.observe(self.worker)
+        keep = ("classify", "--handle-id", "T-dates", "--as", "retained", "--note", "Keep source context",
+                "--until", "task:review")
+        self.write(*keep)
+        self.assertEqual(self.ok("reconcile")["pendingApprovals"], [])
+        self.write("grant", "--principal", "owner", "--action", "archive", "--target", "T-*",
+                   "--source-channel", "owner-direct", "--source-ref", "msg-1", "--authenticated")
+        self.assertNotIn("archive", [a["do"] for a in self.ok("reconcile")["actions"]])
+        archive = ("effect", "--intend", "archive", "--target", "T-dates")
+        self.assertIn("task:review", self.refused(*archive, "--writer", "lead", "--seen", self.ok("next")["token"]))
+        self.write("classify", "--handle-id", "T-dates", "--as", "related", "--note", "Evidence saved")
+        op = self.write(*archive)["operation"]["id"]
+        self.write(*keep)
+        self.assertIn("task:review", self.refused("effect", "--check", op, "--writer", "lead", "--seen",
+                                                 self.ok("next")["token"]))
+
+    def test_the_lead_records_available_evidence_before_stopping(self):
+        result = self.finish_dates()
         reviewer = {**self.worker, "handle": "T-review"}
-        result = self.run_task("dates", "T-dates", [self.worker], "## Status\nsuccess\n## Branch\n(no branch)\n"
-                               "## Verification\nunit-test-verified\n")
         self.run_task("review", "T-review", [self.worker, reviewer], "## Verification\nunit-test-verified\n"
                       "## Target\ndates\n")
         self.write("grant", "--principal", "owner", "--action", "archive", "--target", "T-*",
@@ -682,9 +706,9 @@ class SeatedGoal(Checkpoint):
         self.ok("review-decisions", "--impact", "Both dates reviewed", "--area", "R1", "settled", "No conflicting date remains")
         out = self.ok("next")
         self.assertEqual((out["settled"], out["allPassed"], out["goalAccepted"]), (True, True, False))
-        report = self.check()
-        self.assertEqual(report["verdict"], "blocked")
-        self.assertIn("goal is not accepted", report["blocked"]["condition"])
+        report = self.check(safe=False)
+        self.assertIn("R1", report["next"]["do"])
+        self.assertTrue(Watchdog.wakes(self))
         self.ok("report")
         self.assertTrue(self.ok("next")["watchdog"])  # a report of an unaccepted goal does not retire the hook
         self.quality("check", "--criterion", "R1", "--reviewer", "T-review", "--outcome", "pass",
@@ -692,6 +716,23 @@ class SeatedGoal(Checkpoint):
                      "--result-file", result)
         self.assertTrue(self.ok("next")["goalAccepted"])
         self.assertEqual(self.check()["verdict"], "complete")
+
+
+class OneSlot(SeatedRun):
+    settings = {"limits": {"concurrent": 1}}
+
+    def test_a_worker_kept_until_review_cannot_take_the_only_review_slot_forever(self):
+        self.finish_dates()
+        self.observe(self.worker)
+        self.ok("review-decisions", "--impact", "Dates ready", "--area", "R1", "settled", "Review both sources")
+        self.write("classify", "--handle-id", "T-dates", "--as", "retained", "--note", "Keep source context",
+                   "--until", "task:review")
+        out = self.ok("next")
+        self.assertEqual((out["ready"], out["free"], out["toClose"]), (["review"], 0, []))
+        self.assertIn("--as related", self.check(safe=False)["next"]["do"])
+        self.assertTrue(Watchdog.wakes(self))
+        self.write("classify", "--handle-id", "T-dates", "--as", "related", "--note", "Keep evidence in handoff")
+        self.assertEqual([w["handle"] for w in self.ok("reconcile")["pendingApprovals"]], ["T-dates"])
 
 
 if __name__ == "__main__":

@@ -30,7 +30,7 @@ Then run `run.py reconcile <workspace>`. It changes nothing and prints:
 - `holds`: uncertain operations and unknown launches, which must not be retried until a lookup settles them.
 - `pendingApprovals`: closures that need the owner. Ask once, for all of them, through `decision-needed`.
 - `actions`: what you may do now, each with its `command`.
-- `wake`: running attempts that nothing will report. Ask the worker to report, wait on it, or ask the owner once for monitoring. Do not yield while this list has entries.
+- `wake`: running attempts without a report path. In a seated run, permission to monitor does not schedule a check. Use a bounded wait or set an authorized check before yielding.
 - `counts`: open workers, finished workers still open, reservations, pending approvals, retained workers, unknown workers and uncertain operations. They are counted once per handle.
 - `capacity`: worker slots every run under the same `.orchestrate/` directory holds. `reserve` and `dispatch` refuse a launch that would overfill the shared pool.
 - `checkpoint`: the digest of `state.json` as it stands, which `transfer` needs.
@@ -63,12 +63,27 @@ run.py effect <workspace> --writer <you> --seen <token> --settle <op> --outcome 
 
 ## A lead waits only on a named condition
 
-`next` lists the run's obligations under `obligations`, and `continuation-check` reads the same list, so a lead that lost its context finds them again in the run's files.
+`next`, `continuation-check` and the turn-end watchdog read the same obligations. A report does not settle a ruling or record missing evidence. Once the tasks pass, record the independent checks for any remaining criteria before stopping.
 
-- **Owed work.** `obligations.followUps` holds each ledger follow-up that names a task of this run, with a `state`. It is `actionable` once every task it names has finished, `blocked` while an open ask names one of those tasks, `deferred` while one of them still has work to do, and `referred` when an outside party owns it. Follow-ups that name only another run's tasks are left out. An actionable follow-up refuses every stop, including a wait on other running workers, until the ledger records it `verified` or `dropped`. A blocked one is an owner gate. `actionable` and `blocked` follow-ups set `gatesGoal`, and a seated run's `goalAccepted` stays false while any remain.
-- **Retention.** `classify --as retained --until task:<name>|decision:<id>|follow-up:<id>` keeps a finished worker open until every condition clears. A time is refused because it wakes nobody. While a condition is pending, the worker leaves `toClose` and appears under `obligations.retained`. A pending decision makes it an owner gate. Once every condition clears, closing it is work again. A record from before conditions keeps nothing open and asks for a condition or a close. In a run without seats, a `lifecycle.json` that holds only classifications still closes workers with `close`.
-- **Wakes.** A report is an event its agent sends, not a timer. In a seated run, a worker dispatched with no `--collect` has no report on record, so the lead waits on it or keeps working. A `--wake wait` must time out within `limits.check_minutes`. The `deadline` a report wake prints is advisory: nothing resumes the lead then, and once it passes the worker is stale. Only an owner-authorized `--wake schedule` is a timer.
-- **Watchdog.** The turn-end hook resumes the lead on the same refusals. A follow-up recorded `implemented`, `verified`, `resolved` or `dropped` counts as progress, so a lead that settles owed work gets the full continuation count again.
+### Check what a ruling still requires
+
+Read `obligations.followUps`. An explicit task link takes precedence, even when it names another run. If work has no link or an answered decision has no consequence, the recorder uses the tasks that decision blocked in this run. Record the consequence with `decisions.py consequence` or supply the missing link with `decisions.py update <id> --task <rootSlug/task>`.
+
+An outside party's work is `referred`. Work that an unfinished task still carries is `deferred`. Once its local tasks finish, a follow-up is `blocked` if an open owner question holds it, otherwise `actionable`. Both keep `goalAccepted` false. Check actionable work even while another worker runs. Record the change with `implemented`, then the independent check with `verified`, or `drop` it with the owner's reason. A change awaiting proof needs only the check.
+
+### Keep a worker only while a condition holds
+
+For a finished, open worker, use `classify --as retained --until task:<name>|decision:<id>|follow-up:<id>`. Repeat `--until` for multiple pending conditions. A review time alone cannot keep a worker open. While any condition holds, `obligations.retained` lists it, `toClose` and `reconcile` omit it from closures, and even a grant cannot authorize an archive. Once the last condition clears, revisit the worker in `toClose`.
+
+A referral only holds closure when you explicitly retain a worker for it. The lead waits on the named party, records the answer with `decisions.py resolve <id> --outcome <evidence>`, then revisits the worker.
+
+A retained worker still occupies a slot. If it holds the only slot for its own review, preserve the evidence and use `classify --handle-id <id> --as related --note <why>` to end retention. This releases no slot by itself. Follow the usual approval and closure steps, then launch an independent verifier. An unseated run with only classifications in `lifecycle.json` can still use `close`.
+
+### Confirm how the lead will return
+
+After `resume`, observe the workers again. A seated run uses the newest observation by capture time in this epoch, including a single-worker lookup. An inspection after that lookup can confirm a restart. It cannot explain away a missing or archived worker or a model conflict. Resolve `obligations.workerChecks` and recover stalled workers before waiting.
+
+Only a working agent dispatched with `--collect report` on a reporting route can bring the lead back by report in a seated run. Its `deadline` is advisory. No clock resumes the lead then. Otherwise keep the turn open with `--wake wait --until <time>` within `limits.check_minutes`, or set an owner-authorized `--wake schedule`. Run `continuation-check` again when the wait returns.
 
 ## Models and seats
 

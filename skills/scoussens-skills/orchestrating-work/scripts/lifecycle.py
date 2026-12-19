@@ -281,15 +281,18 @@ def record_observation(data, source, workers, at=None, scope="workers", complete
     return obs
 
 
+def observations(data, *scopes):
+    """A slow listing can arrive after a newer one. Break capture-time ties by the last record."""
+    current = (obs for obs in reversed(data["observations"])
+               if obs["epoch"] == data["epoch"]["id"] and obs["scope"] in scopes)
+    return sorted(current, key=lambda obs: moment(obs["at"]), reverse=True)
+
+
 def latest_view(data, handle, at=None, since=None):
     """(the worker as the newest fresh observation of it shows it, the observation, why none counts)."""
     at = at or now()
     why = "no observation of it in this epoch"
-    for obs in reversed(data["observations"]):
-        if obs["epoch"] != data["epoch"]["id"]:
-            continue
-        if obs["scope"] not in ("workers", f"handle:{handle}"):
-            continue
+    for obs in observations(data, "workers", f"handle:{handle}"):
         age = (moment(at) - moment(obs["at"])).total_seconds() / 60
         if age > obs["freshMinutes"]:
             why = f"the last observation of it ({obs['id']}) is {int(age)} minutes old, past its {obs['freshMinutes']}"
@@ -308,9 +311,7 @@ def latest_view(data, handle, at=None, since=None):
 def complete_view(data, at=None):
     """The newest fresh, complete, all-worker observation of this epoch, or (None, why)."""
     at = at or now()
-    for obs in reversed(data["observations"]):
-        if obs["epoch"] != data["epoch"]["id"] or obs["scope"] != "workers":
-            continue
+    for obs in observations(data, "workers"):
         age = (moment(at) - moment(obs["at"])).total_seconds() / 60
         if age > obs["freshMinutes"]:
             return None, f"the last full observation ({obs['id']}) is {int(age)} minutes old, past its {obs['freshMinutes']}"
@@ -380,11 +381,14 @@ def archived_in(worker):
 # --------------------------------------------------------------------------
 
 def wake(records, data, at=None):
-    """Each running attempt with no route that will bring the lead back: no report or wait was asked for and
-    its kind reports nothing. A granted monitor counts as a route."""
+    """A seated run needs an actual report path. Only legacy runs infer one from a grant or agent kind."""
     unsafe = []
     for a in records["attempts"]:
         if not a["running"] or a["term"] == "lead":
+            continue
+        if "reportGap" in a:
+            if a["reportGap"]:
+                unsafe.append({"task": a["task"], "handle": a["handle"], "why": a["reportGap"]})
             continue
         if a.get("collect") in WAKE_COLLECT or a.get("completion") in WAKE_COMPLETION:
             continue
@@ -430,11 +434,13 @@ def reconcile(records, data, at=None):
     # Recorded attempts against the host's view: model, liveness, closure.
     exceptions = {(e["task"], e["attempt"]) for e in data["exceptions"]}
     pending_ops = {op["target"] for op in data["operations"] if op["status"] in ("intended", "uncertain")}
-    unverified = []
+    unverified, inspections = [], {}
     for a in records["attempts"]:
         if a["term"] == "lead" or a["term"] == "helper":
             continue
-        worker, obs, why = latest_view(data, a["handle"], at)
+        worker, obs, why = latest_view(data, a["handle"], at, since=a.get("startedAt"))
+        if a["running"]:
+            inspections[a["task"]] = None
         if worker is None and why is None:  # a fresh complete view that does not list it
             if not a["closed"]:
                 flag("missing", task=a["task"], handle=a["handle"],
@@ -445,6 +451,15 @@ def reconcile(records, data, at=None):
                 unverified.append({"task": a["task"], "handle": a["handle"], "why": why})
             continue
         if a["latest"] and a["running"]:
+            if archived_in(worker):
+                flag("archived", task=a["task"], handle=a["handle"], why="the host shows this running attempt archived")
+                continue
+            # A later direct inspection can show a restart. It cannot clear an identity or model conflict.
+            direct = a.get("inspected")
+            if direct and moment(direct["at"]) > moment(obs["at"]):
+                inspections[a["task"]] = direct
+            elif worker.get("state") in (*OPEN_STATES, "unreachable"):
+                inspections[a["task"]] = {"state": worker["state"], "at": obs["at"], "note": obs["source"]}
             if not worker.get("model") or "@" not in full_model(worker):
                 unverified.append({"task": a["task"], "handle": a["handle"],
                                    "why": "the host did not report its model; unobserved is not compliance"})
@@ -475,7 +490,7 @@ def reconcile(records, data, at=None):
             if op["status"] == "uncertain":
                 actions.append({"do": "settle", "op": op["id"], "outcome": "absent",
                                 "why": f"observation {obs['id']} shows {op['target']} still open; settle it as "
-                                       "absent, then intend and archive again"})
+                                       "absent, then reconcile before considering another archive"})
                 continue
         if op["status"] == "uncertain":
             holds.append({"op": op["id"], "target": op["target"],
@@ -516,7 +531,7 @@ def reconcile(records, data, at=None):
         actions.append({"do": "ask-owner", "handles": [p["handle"] for p in pending_approvals],
                         "why": "one decision-needed card for every closure that needs the owner's leave"})
 
-    retained = {r["handle"] for r in data["retained"]}
+    retained = set(records.get("retained", []))
     running = {a["handle"] for a in records["attempts"] if a["running"]}
     finished_open = sorted(({a["handle"] for a in records["attempts"]
                              if a["latest"] and not a["running"] and not a["closed"] and a["term"] == "owner"
@@ -536,7 +551,7 @@ def reconcile(records, data, at=None):
     return {"epoch": data["epoch"]["id"], "ownershipRevision": data["ownership"]["revision"],
             "observation": {"id": full["id"], "at": full["at"], "source": full["source"]} if full else None,
             "observationGap": full_why, "discrepancies": discrepancies, "unmatched": unmatched,
-            "modelUnverified": unverified, "holds": holds, "pendingApprovals": pending_approvals,
+            "modelUnverified": unverified, "inspections": inspections, "holds": holds, "pendingApprovals": pending_approvals,
             "actions": actions, "wake": wake(records, data, at), "counts": counts}
 
 
