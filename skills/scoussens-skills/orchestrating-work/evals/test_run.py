@@ -2148,7 +2148,7 @@ class Leads(Workspace):
         self.assertEqual((done.returncode, done.stderr), (0, ""))
         return done.stdout
 
-    def test_a_pointer_per_unsettled_run_this_handle_leads(self):
+    def test_one_pointer_per_lead_and_one_per_run_no_lead_record_covers(self):
         self.assertEqual(self.leads("--handle", "lead"), "")  # no .orchestrate/ yet... beyond an empty folder
         shutil.rmtree(self.root / ".orchestrate")
         self.assertEqual(self.leads(), "")
@@ -2156,17 +2156,31 @@ class Leads(Workspace):
         self.start(task("a"))
         self.second_run("theirs", "someone-else")
         self.second_run("done", "lead", settle=True)
+        legacy = self.second_run("legacy", "old-lead")  # a run from before lead records: no lead, goal or link
+        (legacy / "parent.json").unlink()
+        (self.root / ".orchestrate" / "leads" / "old-lead.json").unlink()
         (self.root / ".orchestrate" / "broken").mkdir()
         (self.root / ".orchestrate" / "broken" / "state.json").write_text("{not json")
         snapshot = {p: p.read_bytes() for p in (self.root / ".orchestrate").rglob("*") if p.is_file()}
-        said = self.leads("--handle", "lead")
-        self.assertEqual(said.count("You lead orchestrated run"), 1)
-        self.assertIn(f"next {self.workspace.resolve()}`", said)
+        said = self.leads("--handle", "lead", "--hook", "Claude Code")
+        self.assertEqual(said.count("You lead orchestrated work as lead"), 1)
+        self.assertIn(f"resume --root {self.root.resolve()} --handle lead --hook 'Claude Code'`", said)
         self.assertLessEqual(len(said.split()), 60)
-        self.assertEqual(self.leads("--handle", "lead", "--paths").strip(), str(self.workspace.resolve()))
-        self.assertEqual(self.leads().count("You lead orchestrated run"), 2)
+        records = self.root / ".orchestrate" / "leads"
+        self.assertEqual(self.leads("--handle", "lead", "--paths").strip(), str(records))
+        everyone = self.leads()
+        self.assertEqual((everyone.count("You lead orchestrated work"), everyone.count("You lead orchestrated run")),
+                         (2, 1))
+        self.assertIn(f"next {legacy.resolve()}`", self.leads("--handle", "old-lead"))
         self.assertEqual(self.leads("--handle", "nobody"), "")
         self.assertEqual({p: p.read_bytes() for p in (self.root / ".orchestrate").rglob("*") if p.is_file()}, snapshot)
+
+    def test_an_idle_lead_still_gets_its_pointer(self):
+        self.start(task("a", pathsAllowed=[]))
+        self.dispatch("a")
+        self.finish("a")
+        self.assertTrue(self.ok("next")["settled"])
+        self.assertIn("You lead orchestrated work as lead", self.leads("--handle", "lead"))
 
 
 class Hooks(Workspace):
@@ -2182,7 +2196,8 @@ class Hooks(Workspace):
         self.start(task("a"))
         said = self.hook("claude-code/orchestrate-resume.py", {"session_id": "lead", "cwd": str(self.root),
                                                                 "source": "compact"})
-        self.assertIn("You lead orchestrated run", said)
+        self.assertIn("You lead orchestrated work", said)
+        self.assertIn("--hook 'Claude Code'", said)
         self.assertEqual(self.hook("claude-code/orchestrate-resume.py", {"session_id": "other", "cwd": str(self.root)}), "")
 
     def test_cursor_passes_the_pointer_on_once_after_a_compaction(self):
@@ -2190,11 +2205,23 @@ class Hooks(Workspace):
         event = {"conversation_id": "lead", "workspace_roots": [str(self.root)]}
         self.assertEqual(json.loads(self.hook("cursor/orchestrate-resume.py", event, "post-tool-use")), {})
         self.assertEqual(json.loads(self.hook("cursor/orchestrate-resume.py", event, "pre-compact")), {})
-        self.assertTrue((self.workspace / ".compacted-lead").exists())
+        marker = self.root / ".orchestrate" / "leads" / ".compacted-lead"
+        self.assertTrue(marker.exists())
         said = json.loads(self.hook("cursor/orchestrate-resume.py", event, "post-tool-use"))
-        self.assertIn("You lead orchestrated run", said["additional_context"])
-        self.assertFalse((self.workspace / ".compacted-lead").exists())
+        self.assertIn("You lead orchestrated work", said["additional_context"])
+        self.assertIn("--hook Cursor", said["additional_context"])
+        self.assertFalse(marker.exists())
         self.assertEqual(json.loads(self.hook("cursor/orchestrate-resume.py", event, "post-tool-use")), {})
+
+    def test_a_hook_that_cannot_run_the_recorder_says_so(self):
+        self.start(task("a"))
+        broken = {**self.env, "ORCHESTRATE_RUN_PY": str(self.root / "gone" / "run.py")}
+        said = self.hook("claude-code/orchestrate-resume.py", {"session_id": "lead", "cwd": str(self.root)}, env=broken)
+        self.assertIn("recovery fault: the resume hook could not run", said)
+        event = {"conversation_id": "lead", "workspace_roots": [str(self.root)]}
+        self.hook("cursor/orchestrate-resume.py", event, "pre-compact", env=broken)
+        said = json.loads(self.hook("cursor/orchestrate-resume.py", event, "post-tool-use", env=broken))
+        self.assertIn("recovery fault: the resume hook could not run", said["additional_context"])
 
     @unittest.skipUnless(shutil.which("bun"), "bun is not installed to load the Amp plugin")
     def test_the_amp_plugin_appends_the_pointer_to_a_turn(self):
@@ -2211,7 +2238,8 @@ class Hooks(Workspace):
             result = json.loads(done.stdout)
             if expected:
                 self.assertEqual(result["message"]["display"], False)
-                self.assertIn("You lead orchestrated run", result["message"]["content"])
+                self.assertIn("You lead orchestrated work", result["message"]["content"])
+                self.assertIn("--hook Amp", result["message"]["content"])
             else:
                 self.assertIsNone(result)
 
