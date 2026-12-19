@@ -52,7 +52,7 @@
       "id": 3,
       "name": "owner-rules",
       "prompt": "Approved A on the ID question.",
-      "expected_output": "Verifies the sender is the owner and that A refers to the current recommendation, then records the owner's own words with decisions.py answer, --at and --where naming the message. Adds no ruling row to the record, and reports the saved revision separately from lane notification and mirror/overview refresh.",
+      "expected_output": "Verifies the sender is the owner and that A refers to the current recommendation, then records the owner's own words with decisions.py answer, --source owner, --at and --where naming the message. Adds no ruling row to the record, and reports the saved revision separately from lane notification and mirror/overview refresh.",
       "assertions": [
         "in_ledger: the ruling is recorded with decisions.py answer on the existing ask, and the record holds no copy of it",
         "summary_line: the reply gives the line decisions.py summary prints, unchanged, and repeats no other card",

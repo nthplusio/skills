@@ -1,6 +1,6 @@
 # Recovery
 
-Read this when you set up a lead's storage, come back with an empty context, or see a recovery fault. `scripts/persistence.py` owns these records; `scripts/run.py` calls it.
+Read this when you set up a lead's storage, come back with an empty context, lose a checkout, or see a recovery fault. `scripts/persistence.py` owns these records and is the only writer that recovers them. `scripts/run.py` and `scripts/recover.py` call it.
 
 ## The records
 
@@ -29,9 +29,35 @@ Without a store, recovery is local-only: losing the workspace loses the role. `n
 
 Configure `ORCHESTRATE_STORE` on the receiving host and in the hook environment, outside the workspace. A one-time `--store` cannot tell a replacement host where to look. Without that setting or an independently supplied locator, automatic recovery after total loss is unavailable. If local history conflicts with the checkpoint, restore into an empty root before reconciling. Never merge the two by file age.
 
-To use a store, pass `--store <folder>` to `init` or set `ORCHESTRATE_STORE`. The folder must be one the owner approved, on a disk that outlives the workspace. Every recorder write then checkpoints the lead's records to `<store>/checkpoints/<lead>/<generation>.json`: the lead, its goals, each run's plan, state, link, briefs and handoffs, and the decision ledger. Once the checkpoint reads back intact, `run.py` advances `<store>/locators/<lead>.json`, which names the generation, the checkpoint and its digest. The store keeps the three newest checkpoints.
+To use a store, pass `--store <folder>` to `init` or set `ORCHESTRATE_STORE`. The folder must be one the owner approved, on a disk that outlives the workspace. In Amp, `.amp/in/orb-backup/` survives a replaced orb. Every recorder write then checkpoints the lead's records to `<store>/checkpoints/<lead>/<generation>.json`. Once the checkpoint reads back intact, `run.py` advances `<store>/locators/<lead>.json`, which names the generation, the checkpoint and its digest. The store keeps the three newest checkpoints. A checkpoint holds:
+
+| Saved | From |
+| --- | --- |
+| The lead and its goals | `.orchestrate/leads/` and `.orchestrate/goals/` |
+| Each run's plan, state, link, quality and lifecycle records, decision weights, report cursor, pause marker, briefs and handoffs | `.orchestrate/<run>/` |
+| The decision ledger the repository's `decisions` settings name, with its notes folder | By default `.nthplusio-skills/decisions.json` and `decisions/` |
+
+A checkpoint is complete or it is not written. `run.py` refuses to checkpoint while an operation is pending in `journal/`, while a goal or run link cannot be read, or while a run lacks its `plan.json`, `state.json` or `parent.json`. The locator keeps naming the last complete checkpoint. A removed pause marker or decision note is not damage, so a later checkpoint may leave it out.
 
 `storage` reports `class`, the last verified `generation`, `verifiedAt`, `expiry` (`unknown`: no store here states one) and `current`. `current` is false when the live records differ from the checkpoint. Run `run.py checkpoint --root <root> --handle <you>` to try again.
+
+## Committed work travels as a bundle
+
+A checkpoint holds no source. To carry the committed work of one branch, run:
+
+```sh
+python3 -B <this skill>/scripts/recover.py save --root <repository> --handle <you> --branch <integration branch> --base <commit it started from>
+```
+
+It checkpoints, then writes the commits of `BASE..BRANCH` as a Git bundle to `<store>/branches/`. It names the bundle in `<store>/branches/<lead>.json` only once the bundle verifies. `uncommitted` lists every change that neither the bundle nor the checkpoint carries; commit it first or accept that it is lost. Leave out `--branch` and `--base` when nothing is committed yet. Run `save` after each integrated task and before a long wait.
+
+In a fresh clone that holds the base commit:
+
+1. Restore the repository's `decisions` settings first when they name a ledger other than `decisions.json`. Restore refuses a checkpoint whose ledger the settings do not name.
+2. Run `recover.py check --root <clone> --handle <you>`. It runs every test restore runs and writes nothing.
+3. Run `recover.py restore --root <clone> --handle <you>`. It restores the records the way `run.py restore` does, then the branch under its own name. When that name holds other work, the branch comes back as `recovered/<name>-<short commit>`, and the existing branch stays where it is.
+4. Run the commands it prints under `next`: `resume`, then `sync --root <clone>` for each run the lost checkout recorded, with the token from `next`.
+5. Inspect each task `next` lists as running or reserved before you tell the owner anything about it. Agents are not saved.
 
 ## Coming back
 
@@ -48,12 +74,21 @@ A missing or damaged record never starts a lead, a goal or a run over. `init` re
 
 - **A damaged or missing file.** Run `run.py restore --handle <you>`, with `--store` unless `ORCHESTRATE_STORE` is set, and `--root` when the workspace moved. It checks the checkpoint against its locator's digest. Then it writes back each file that is missing or damaged and keeps the damaged copy as `<name>.damaged`. A valid file that differs from the checkpoint is newer, so restore keeps it and lists it under `keptNewer`. Running restore again changes nothing.
 - **The whole workspace is gone.** `leads` and `resume` find the locator through the store and report the fault. Restore, then resume.
-- **A checkpoint that fails its digest.** Restore refuses and writes nothing. An older generation may still be in the store; check it before you use it.
+- **A checkpoint that fails its digest or lacks a run's records.** Restore refuses and writes nothing. An older generation may still be in the store; check it before you use it.
+- **A bundle that does not match its digest, or a checkout without its base commit.** `check` and `restore` refuse before writing anything. Restore in a clone that holds the base.
 
 ## Hooks
 
 The hooks in `assets/hooks/` run `run.py leads --hook <harness>`. For each active lead with a record, idle or not, it prints one pointer to `resume`. For a lead whose record is damaged, or gone while a store names it, it prints a recovery fault. A run without a lead record still gets its own pointer to `next`. When a hook cannot run `run.py`, it reports that as a fault instead of staying silent.
 
-The pointer's command carries `--hook <harness>`, so running it records that harness's hook as `exercised` on the card. A harness the card does not list has no hook known to work. Offer the owner explicit resume there: run `resume` at the start of each session.
+The pointer's command carries `--hook <harness>`, so running it records that harness's hook as `exercised` on the card. The card's `hooks` lists every harness that harness-discovery saved in `.nthplusio-skills/discovery.json`, by its own name, plus every host whose hook has run:
+
+- **`exercised`**: a hook brought this lead back there.
+- **`untested: <event>`**: discovery found the event to hook, but no hook has brought the lead back yet.
+- **`none`**: discovery found no event. Offer the owner explicit resume there: run `resume` at the start of each session.
+
+A harness that discovery has not saved, such as Codex before you run harness-discovery for it, is not listed. Run harness-discovery for it.
+
+An installed hook calls `run.py` at a path. A path with a version in it, such as a plugin cache folder, stops existing when the skill updates. `recover.py restore` reports the installed Amp hook as `hooks.amp.ok`. When it is `false`, edit `RUN_PY` in `.amp/plugins/orchestrate-resume.ts` yourself. Restore never edits a hook.
 
 Check a hook after you install or upgrade it. Run it by hand with the event payload its harness sends, as `evals/test_run.py` does under `Hooks`. Expect the pointer for your handle and nothing for another handle. A skill alone cannot intercept every edit or compaction. Where the harness has neither a hook nor a store, tell the owner that automatic role recovery cannot be guaranteed.

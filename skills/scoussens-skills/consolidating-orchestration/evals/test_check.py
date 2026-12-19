@@ -92,6 +92,28 @@ class OutcomeCLI(unittest.TestCase):
         self.plan.write_text(OUTCOME + '- None recorded.')
         self.check()
 
+    def test_configured_ledger_and_conflicting_default(self):
+        name = 'decisions-export.json'
+        self.ledger.with_name('config.json').write_text(json.dumps({
+            'schema_version': 1, 'sections': {'decisions': {'ledger': name}}}))
+        self.ledger.rename(self.ledger.with_name(name))
+        self.active(ACTIVE.replace('decisions.json', name))
+        self.plan.write_text(OUTCOME + ROWS)
+        self.check()
+        self.ledger.write_text('{}')
+        self.check('multiple ledger names')
+
+    def test_superseded_answers_and_agent_choices_are_local_only(self):
+        for status in ('answered', 'superseded'):
+            with self.subTest(status=status):
+                self.entries[0].update(status=status, supersededBy={'by': 'D2'})
+                self.ledger.write_text(json.dumps({'entries': self.entries}))
+                rows = ROWS.replace('answered', status)
+                self.plan.write_text(OUTCOME + rows)
+                self.check('not eligible')
+                self.plan.write_text(OUTCOME + rows.replace('ADR [Dates](../adr/dates.md)', 'local'))
+                self.check()
+
     def test_exact_scope_even_when_staged(self):
         self.plan.write_text(OUTCOME + ROWS.replace('D2', 'D9'))
         self.git('add', PLAN)

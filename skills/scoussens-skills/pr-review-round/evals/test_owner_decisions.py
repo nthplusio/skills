@@ -18,7 +18,7 @@ from render_round import render, summary_markdown
 from decision_fixtures import assessment
 from test_report import fixture
 
-WORDS = "Accept ADRs 183, 185 and 186; record it and approve what that unblocks"
+WORDS = "accept adr:183"
 
 
 def adr_gated(number, *others, head="a" * 40, base="b" * 40):
@@ -45,10 +45,33 @@ class OwnerDecisionTests(unittest.TestCase):
             active.start()
             self.addCleanup(active.stop)
         self.files = state.name
+        self.addCleanup(os.chdir, os.getcwd())
+        os.chdir(state.name)
+        Path(".git").mkdir()
+
+    def shared(self, *args):
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output), contextlib.redirect_stderr(output):
+            self.assertEqual(ledger.decisions.main(list(args)), 0, output.getvalue())
+        return output.getvalue().strip()
+
+    def ask(self, words=None, key="adr:183"):
+        ident = self.shared("add", "--kind", "ask", "--question", "Accept ADR 183?", "--recommendation", WORDS,
+                            "--why", "The author needs a ruling.", "--now", "Review is blocked.",
+                            "--block", f"review:{key}", "--option", "accept: unblock", "--option", "reject: keep blocked")
+        self.publish()
+        self.shared("shown", ident, "--where", "thread-1")
+        if words:
+            self.shared("answer", ident, "--source", "owner", "--where", "message-2", "--ruling", words)
+        return ident
+
+    def publish(self):
+        status = json.loads(self.shared("publication"))
+        self.shared("publish", "https://example.test/decisions", "--revision", status["revision"])
 
     def cli(self, *argv):
         out = io.StringIO()
-        with patch.object(sys, "argv", ["ledger.py", *argv]), contextlib.redirect_stdout(out):
+        with patch.object(sys, "argv", ["ledger.py", *argv]), contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
             try:
                 ledger.main()
             except SystemExit as stop:
@@ -62,9 +85,120 @@ class OwnerDecisionTests(unittest.TestCase):
         self.assertEqual(self.cli("record", rid.strip(), str(path))[1], 0)
         return path
 
+    def test_only_the_current_owner_ruling_for_this_key_can_clear_it(self):
+        path = self.save(adr_gated(17))
+        before = path.read_bytes()
+        argv = ("decide", "adr:183", "--answer", "accept", "--assessments", str(path))
+        self.assertNotEqual(self.cli(*argv, "--instruction", WORDS)[1], 0)
+        old = self.ask(WORDS)
+        new = self.ask("reject adr:183")
+        self.shared("supersede", old, "--by", new)
+        referred = self.ask()
+        self.shared("refer", referred, "--party", "Review board", "--where", "message-3")
+        for ident in ("D999", self.ask(), referred, old, new, self.ask("accept adr:184")):
+            with self.subTest(ident=ident):
+                out, code = self.cli(*argv, "--decision-id", ident)
+                self.assertNotEqual(code, 0, out)
+                self.assertEqual(path.read_bytes(), before)
+                self.assertEqual(len(ledger.assessment_history("owner/repo")), 1)
+
+    def test_consultation_cannot_authorize_a_pr_until_a_distinct_owner_reply(self):
+        self.save(adr_gated(17))
+        ident = self.ask()
+        self.shared("refer", ident, "--party", "Reviewer", "--where", "message-3")
+        argv = ("decide", "adr:183", "--answer", "accept", "--decision-id", ident)
+        for source in ("message-3", "owner reply 03", "reviewer reply 4", "the security specialist"):
+            with contextlib.redirect_stderr(io.StringIO()) as err:
+                self.assertNotEqual(ledger.decisions.main(["answer", ident, "--source", "owner", "--where", source,
+                                                          "--ruling", WORDS]), 0)
+            self.assertIn("separate owner message", err.getvalue())
+            self.assertNotEqual(self.cli(*argv)[1], 0)
+        self.shared("answer", ident, "--source", "owner", "--where", "message-5", "--ruling", WORDS)
+        self.publish()
+        page = ledger.decisions.default_path().with_suffix(".md").read_text()
+        self.assertIn("Consulted Reviewer at message-3", page)
+        self.assertIn("Owner message: message-5", page)
+        self.assertEqual(self.cli(*argv)[1], 0)
+        self.assertEqual(ledger.assessments("owner/repo")[17]["decisions"][0]["waiver"]["where"], "message-5")
+
+    def test_letter_matches_the_shown_option_and_only_its_gate(self):
+        self.save(adr_gated(17))
+        argv = ("decide", "adr:183", "--answer", "accept", "--decision-id")
+        ident = self.ask("D1 a")
+        for other in (self.ask("D2 b"), self.ask("D3 a", "adr:1830"), self.ask("D1 a"),
+                      self.ask("D5 a or b"), self.ask("D6 z")):
+            self.assertNotEqual(self.cli(*argv, other)[1], 0)
+        self.assertEqual(len(ledger.assessment_history("owner/repo")), 1)
+        self.assertEqual(self.cli(*argv, ident)[1], 0)
+        waiver = ledger.assessments("owner/repo")[17]["decisions"][0]["waiver"]
+        self.assertEqual((waiver["source"], waiver["where"], waiver["decision_id"]), ("D1 a", "message-2", "D1"))
+        self.assertEqual(waiver["ruled_at"], ledger.decisions.load(ledger.decisions.default_path())["entries"][0]["ruling"]["at"])
+
+    def test_compact_card_reply_keeps_the_exact_excerpt(self):
+        self.save(adr_gated(17))
+        ident = self.ask("D1a")
+        out, code = self.cli("decide", "adr:183", "--answer", "accept", "--decision-id", ident)
+        self.assertEqual(code, 0, out)
+        self.assertEqual(ledger.assessments("owner/repo")[17]["decisions"][0]["waiver"]["source"], "D1a")
+
+    def test_settings_refusal_is_not_an_absent_ledger(self):
+        with patch.object(ledger.decisions, "default_path", side_effect=ledger.decisions.Refusal("invalid settings")):
+            out, code = self.cli("waiting")
+        self.assertNotEqual(code, 0)
+        self.assertIn("invalid settings", out)
+
+    def test_rescope_preserves_the_owners_follow_up(self):
+        self.save(adr_gated(17))
+        ident = self.ask("rescope adr:183 to follow-up #90")
+        argv = ("decide", "adr:183", "--answer", "rescope", "--decision-id", ident)
+        self.assertNotEqual(self.cli(*argv)[1], 0)
+        self.assertNotEqual(self.cli(*argv, "--scope", "something else")[1], 0)
+        self.assertEqual(self.cli(*argv, "--scope", "follow-up #90")[1], 0)
+        waiver = ledger.assessments("owner/repo")[17]["decisions"][0]["waiver"]
+        self.assertEqual(waiver["scope"], "follow-up #90")
+
+    def test_waiting_and_closing_require_the_current_publication(self):
+        rid = self.cli("start", "main")[0].strip()
+        for name in ("scope.json", "scope.related.json", "report.json"):
+            Path(name).write_text("[]")
+        end = ("end", rid, "--scope", "scope.json", "--report", "report.json")
+        self.ask()
+        self.publish()
+        self.ask(WORDS)
+        status = json.loads(self.shared("publication"))
+        for argv in (("waiting",), end):
+            out, code = self.cli(*argv)
+            self.assertNotEqual(code, 0, out)
+            self.assertIn(status["action"], out)
+            self.assertNotIn("Waiting on you", out)
+        self.assertIsNotNone(ledger.open_round("main", "owner/repo"))
+        self.publish()
+        self.assertEqual(self.cli("waiting")[1], 0)
+        self.assertEqual(self.cli(*end)[1], 0)
+
+    def test_replacing_an_applied_waiver_reopens_saved_and_exported_assessments(self):
+        path = self.save(adr_gated(17))
+        old = self.ask(WORDS)
+        argv = ("decide", "adr:183", "--assessments", str(path))
+        self.assertEqual(self.cli(*argv, "--answer", "accept", "--decision-id", old)[1], 0)
+        saved = ledger.assessments("owner/repo")[17]
+        ledger.require_resolved(saved)
+        new = self.ask("reject adr:183")
+        self.shared("supersede", old, "--by", new)
+        self.publish()
+        for item in (saved, json.loads(path.read_text())["assessments"][0]):
+            with self.assertRaisesRegex(ValueError, "unresolved"):
+                ledger.require_resolved(item)
+            self.assertEqual(item["decisions"][0]["waiver"]["decision_id"], old)
+        for extra in ((), ("--assessments", str(path))):
+            self.assertIn("adr:183 · #17", self.cli("waiting", *extra)[0])
+        self.assertEqual(self.cli(*argv, "--answer", "reject", "--decision-id", new)[1], 0)
+        self.assertIn("Waiting on you: nothing", self.cli("waiting")[0])
+        self.assertTrue(ledger.unresolved(ledger.assessments("owner/repo")[17]))
+
     def test_one_answer_clears_every_pr_it_gates_and_names_what_still_blocks(self):
         path = self.save(adr_gated(17), adr_gated(18, evidence_gap()))
-        out, code = self.cli("decide", "adr:183", "--answer", "accept", "--instruction", WORDS,
+        out, code = self.cli("decide", "adr:183", "--answer", "accept", "--decision-id", self.ask(WORDS),
                              "--assessments", str(path))
         self.assertEqual(code, 0, out)
         self.assertIn("#17 clear", out)
@@ -73,10 +207,12 @@ class OwnerDecisionTests(unittest.TestCase):
         saved = ledger.assessments("owner/repo")
         self.assertEqual(ledger.unresolved(saved[17]), [])
         waiver = saved[17]["decisions"][0]["waiver"]
+        self.assertEqual(waiver["decision_id"], "D1")
         self.assertEqual((waiver["source"], waiver["criterion"]), (WORDS, "ADR 183 is accepted"))
         # The round's file carries the answer too, so the write helpers see the same record.
         bundle = json.loads(path.read_text())
         self.assertEqual([len(ledger.unresolved(a)) for a in bundle["assessments"]], [0, 1])
+        self.publish()
         out, _ = self.cli("waiting", "--assessments", str(path))
         self.assertIn("18/staging-run · #18", out)
         self.assertNotIn("adr:183", out)
@@ -84,7 +220,7 @@ class OwnerDecisionTests(unittest.TestCase):
     def test_clear_names_the_head_its_saved_assessment_reviewed(self):
         # Live: "#3582 clear" while #3582's head had moved past its saved assessment.
         self.save(adr_gated(17))
-        out, code = self.cli("decide", "adr:183", "--answer", "accept", "--instruction", WORDS)
+        out, code = self.cli("decide", "adr:183", "--answer", "accept", "--decision-id", self.ask(WORDS))
         self.assertEqual(code, 0, out)
         self.assertIn("#17 clear at aaaaaaaaa: nothing unresolved in its saved assessment of that head", out)
         self.assertIn("if the PR's head has moved, review or carry it first", out)
@@ -99,30 +235,32 @@ class OwnerDecisionTests(unittest.TestCase):
         self.assertIn("run `ledger.py start <base>`", out)
         self.assertEqual(len(ledger.assessment_history("owner/repo")), 1)
         # An owner's answer can come after the round closed; it is saved beside the record it answers.
-        out, code = self.cli("decide", "adr:183", "--answer", "accept", "--instruction", WORDS)
+        out, code = self.cli("decide", "adr:183", "--answer", "accept", "--decision-id", self.ask(WORDS))
         self.assertEqual(code, 0, out)
         self.assertEqual([a["round"] for a in ledger.assessment_history("owner/repo")], [rid, rid])
 
     def test_history_keeps_the_earlier_assessment_beside_the_answered_one(self):
         self.save(adr_gated(17), adr_gated(18))
-        self.cli("decide", "adr:183", "--answer", "waive", "--instruction", WORDS)
+        self.cli("decide", "adr:183", "--answer", "waive", "--decision-id", self.ask("waive adr:183"))
         history = [a for a in ledger.assessment_history("owner/repo") if a["number"] == 17]
         self.assertEqual(len(history), 2)
         self.assertNotIn("waiver", history[0]["decisions"][0])
-        self.assertEqual(history[1]["decisions"][0]["waiver"]["source"], WORDS)
+        self.assertEqual(history[1]["decisions"][0]["waiver"]["source"], "waive adr:183")
         self.assertEqual(history[0]["round"], history[1]["round"])
 
     def test_reject_records_the_answer_and_keeps_both_blocked(self):
         self.save(adr_gated(17), adr_gated(18))
-        out, code = self.cli("decide", "adr:183", "--answer", "reject", "--instruction", "Do not accept ADR 183")
+        out, code = self.cli("decide", "adr:183", "--answer", "reject", "--decision-id", self.ask("reject adr:183"))
         self.assertEqual(code, 0, out)
         self.assertIn("#17 still blocked", out)
         self.assertIn("#18 still blocked", out)
         self.assertIn("rejected", out)
         saved = ledger.assessments("owner/repo")
-        self.assertEqual(saved[17]["decisions"][0]["rejected"]["source"], "Do not accept ADR 183")
+        self.assertEqual(saved[17]["decisions"][0]["rejected"]["source"], "reject adr:183")
+        self.assertEqual(saved[17]["decisions"][0]["rejected"]["decision_id"], "D1")
         self.assertEqual(len(ledger.unresolved(saved[18])), 1)
         # Answered, so it is not asked again.
+        self.publish()
         self.assertIn("Waiting on you: nothing", self.cli("waiting")[0])
 
     def test_an_owner_answer_cannot_waive_code_or_unfinished_review(self):
@@ -130,11 +268,12 @@ class OwnerDecisionTests(unittest.TestCase):
         code_gate["decisions"][0]["subject"] = "adr:183"
         self.save(adr_gated(18), code_gate)
         before = len(ledger.assessment_history("owner/repo"))
-        out, code = self.cli("decide", "adr:183", "--answer", "waive", "--instruction", WORDS)
+        out, code = self.cli("decide", "adr:183", "--answer", "waive", "--decision-id", self.ask("waive adr:183"))
         self.assertNotEqual(code, 0)
         self.assertIn("code decision", out)
         self.assertEqual(len(ledger.assessment_history("owner/repo")), before)
-        out, code = self.cli("decide", "17/criterion-1", "--answer", "accept", "--instruction", WORDS)
+        ident = self.ask("accept 17/criterion-1", "17/criterion-1")
+        out, code = self.cli("decide", "17/criterion-1", "--answer", "accept", "--decision-id", ident)
         self.assertNotEqual(code, 0)
         self.assertEqual(len(ledger.assessment_history("owner/repo")), before)
 
@@ -145,12 +284,15 @@ class OwnerDecisionTests(unittest.TestCase):
         evidence = assessment(3718, kind="evidence", owner="Operator")
         evidence["decisions"][0].update(id="screens", severity="should-fix", subject="ticket:INT-3042")
         path = self.save(signoff, evidence)
-        out, code = self.cli("decide", "3718/screens", "--answer", "reject", "--instruction", "x")
+        ident = self.ask("reject 3718/screens", "3718/screens")
+        out, code = self.cli("decide", "3718/screens", "--answer", "reject", "--decision-id", ident)
         self.assertNotEqual(code, 0, out)  # the key is the subject, not the id
+        self.publish()
         out, _ = self.cli("waiting", "--assessments", str(path))
         self.assertIn("Waiting on you: 1 decision(s)", out)
         self.assertIn("ticket:INT-3042 · #3717, #3718", out)
-        out, code = self.cli("decide", "ticket:INT-3042", "--answer", "reject", "--instruction", "Not signed off")
+        ident = self.ask("reject ticket:INT-3042", "ticket:INT-3042")
+        out, code = self.cli("decide", "ticket:INT-3042", "--answer", "reject", "--decision-id", ident)
         self.assertIn("#3717 still blocked", out)
         self.assertNotIn("clear", out)
 

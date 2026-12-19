@@ -83,12 +83,14 @@ def load(path, label, personal=False):
 
 def load_declaration(path, check_guide=False):
     declared = json.loads(Path(path).read_text())
-    if not isinstance(declared, dict) or declared.keys() - {"section", "version", "guide", "shared", "properties"} \
+    if not isinstance(declared, dict) or declared.keys() - {"section", "version", "guide", "shared", "repositoryOnly", "properties"} \
             or not isinstance(declared.get("section"), str) or type(declared.get("version")) is not int \
             or not isinstance(declared.get("properties"), dict):
         raise ValueError(f"declaration {path}: expected section, version, properties and an optional guide")
     if type(declared.get("shared", False)) is not bool:
         raise ValueError(f"declaration {path}: shared must be true or false")
+    if type(declared.get("repositoryOnly", False)) is not bool:
+        raise ValueError(f"declaration {path}: repositoryOnly must be true or false")
     # The guide is the owning skill's interview guidance, a path from the skill folder that holds config/.
     # Only setup reads it, so only `check` requires it; a missing guide must not stop a skill reading settings.
     skill = Path(path).resolve().parents[1]
@@ -233,7 +235,8 @@ def resolve(root, section, declaration, personal=None, config=None, strict=False
         raise ValueError(f"{declaration}: declares {declared['section']}, not {section}")
     schema = {"type": "object", "properties": declared["properties"]}
     mine, shared_path = personal_path(personal), repository_path(root, config)
-    private, shared = load(mine, "personal config", personal=True), load(shared_path, "repository config")
+    private = None if declared.get("repositoryOnly") else load(mine, "personal config", personal=True)
+    shared = load(shared_path, "repository config")
     # Read the remote only when a personal entry could need it, so resolving runs no command otherwise.
     origin = git(root, "remote", "get-url", "origin") if private and private.get("repositories") else None
     remote = normalize_remote(origin) if origin else None

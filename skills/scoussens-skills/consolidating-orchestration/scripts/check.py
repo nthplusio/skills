@@ -7,6 +7,8 @@ from pathlib import Path
 import re
 import subprocess
 
+import decisions as decision_ledger
+
 
 def require(condition, message):
     if not condition:
@@ -22,13 +24,13 @@ def sections(text):
     return result
 
 
-def decisions(doc):
+def decisions(doc, ledger_link):
     body = doc.get('Decisions', '')
     if body == '- None recorded.':
         return {}
     rows = {}
     for line in body.splitlines():
-        if not line.strip() or line == '[Decision ledger](../../.nthplusio-skills/decisions.json)':
+        if not line.strip() or line == ledger_link:
             continue
         match = re.fullmatch(r'- (D[1-9][0-9]*): (.+)', line)
         require(match, 'expected - D1: ... under ## Decisions')
@@ -65,28 +67,30 @@ def check(plan, directory):
     first, _, body = base.stdout.partition('\n')
     active = f'<!-- orchestration-plan: {plan.stem} {sha256(body.encode()).hexdigest()} -->'
     require(first == active or marker in base.stdout.splitlines(), 'wrong committed plan marker or checksum')
-    original = decisions(sections(base.stdout))
+    ledger_path = decision_ledger.workspace_path(Path.cwd()).relative_to(Path.cwd())
+    ledger_link = f'[Decision ledger](../../{ledger_path.as_posix()})'
+    original = decisions(sections(base.stdout), ledger_link)
     text = plan.read_text(encoding='utf-8')
     require([line for line in text.splitlines() if '<!-- orchestration-' in line] == [marker],
             f'replace the active marker with {marker} on its own line')
     doc = sections(text)
     for heading in ('Outcome', 'Criteria and evidence', 'Delivery', 'Follow-ups'):
         require(doc.get(heading), f'fill in ## {heading}')
-    rows = decisions(doc)
+    rows = decisions(doc, ledger_link)
     require(rows.keys() == original.keys(),
             f'decisions differ from HEAD: missing {sorted(original.keys() - rows.keys())}, '
             f'unrelated {sorted(rows.keys() - original.keys())}')
     if not rows:
         return
 
-    ledger = json.loads(Path('.nthplusio-skills/decisions.json').read_text(encoding='utf-8'))
+    ledger = json.loads(ledger_path.read_text(encoding='utf-8'))
     require(isinstance(ledger, dict) and isinstance(ledger.get('entries'), list), 'expected ledger entries')
     for ident, detail in rows.items():
         matches = [e for e in ledger['entries'] if isinstance(e, dict) and e.get('id') == ident]
         require(len(matches) == 1, f'{ident}: missing or duplicate ledger entry')
         entry = matches[0]
         status = entry.get('status')
-        require(status in ('answered', 'standing', 'withdrawn', 'vetoed', 'open') and detail.startswith(f'{status} '),
+        require(status in decision_ledger.STATUSES and detail.startswith(f'{status} '),
                 f'{ident}: check ledger status ({status})')
         require(status != 'open' or doc['Outcome'].startswith('Cancelled:'), f'{ident}: still open')
         disposition, sep, summary = detail[len(status) + 1:].partition(' · ')
@@ -98,7 +102,8 @@ def check(plan, directory):
         ruling = entry.get('ruling')
         words = ruling.get('text') if isinstance(ruling, dict) else None
         answered = status == 'answered' and isinstance(words, str) and words.strip()
-        require(answered or (status == 'standing' and entry.get('shown')), f'{ident}: not eligible for an ADR')
+        require(not entry.get('supersededBy') and (answered or (status == 'standing' and entry.get('shown'))),
+                f'{ident}: not eligible for an ADR')
         check_adr(plan, directory, link[2])
 
 
@@ -109,6 +114,6 @@ if __name__ == '__main__':
     args = parser.parse_args()
     try:
         check(args.plan, args.adr_dir.resolve())
-    except (OSError, ValueError, RuntimeError) as error:
+    except (OSError, ValueError, RuntimeError, decision_ledger.Refusal) as error:
         parser.error(str(error))
     print(f'{args.plan}: outcome checks passed')

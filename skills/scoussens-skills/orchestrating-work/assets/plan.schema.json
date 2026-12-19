@@ -39,6 +39,12 @@
       "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$",
       "errorMessage": "must be lower-case words joined by hyphens"
     },
+    "names": {
+      "type": "array",
+      "minItems": 1,
+      "items": {"$ref": "#/$defs/name"},
+      "errorMessage": "must list at least one task name, each in lower-case words joined by hyphens"
+    },
     "strings": {
       "type": "array",
       "items": {"type": "string", "minLength": 1},
@@ -89,6 +95,14 @@
         },
         "maxAttempts": {"type": "integer", "minimum": 1, "errorMessage": "must be a whole number of 1 or more"},
         "openPR": {"type": "boolean"},
+        "hold": {
+          "$ref": "#/$defs/text",
+          "description": "why the task may not launch yet: a gate outside the run, such as an external approval or an environment not yet ready. Delete the field and run sync to release it; the task keeps its attempts and history"
+        },
+        "supersededBy": {
+          "$ref": "#/$defs/names",
+          "description": "the replacement task(s). The task never launches again, and what waits on it waits for every replacement to pass and, when it changes files, be integrated. Its attempts and history stay on record"
+        },
         "verifies": {"$ref": "#/$defs/name", "description": "verifier only: the one task it checks"},
         "agent": {
           "enum": ["owner", "helper", "lead"],

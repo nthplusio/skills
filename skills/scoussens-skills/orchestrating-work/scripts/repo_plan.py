@@ -4,6 +4,7 @@ from hashlib import sha256
 from pathlib import Path
 import re
 
+from decisions import LEDGER_NAME, notes_path
 import persistence
 
 
@@ -18,7 +19,15 @@ def decisions(run):
     for check in quality.get("checks", []):
         ids.update(check.get("rulings", {}))
     entries = (run.ledger or {}).get("entries", [])
-    ids.update(e["id"] for e in entries if any(b.startswith(run.prefix) for b in e["blocks"]))
+    blocks = {run.prefix + name for name in run.tasks} if run.prefix else set()
+    ids.update(e["id"] for e in entries if blocks.intersection(e["blocks"]))
+    replacements = {e["id"]: e["supersededBy"]["by"] for e in entries if e.get("supersededBy")}
+    pending = list(ids)
+    while pending:
+        successor = replacements.get(pending.pop())
+        if successor and successor not in ids:
+            ids.add(successor)
+            pending.append(successor)
     missing = ids - {e["id"] for e in entries}
     if missing:
         raise ValueError("missing ledger decisions: " + ", ".join(sorted(missing)))
@@ -49,8 +58,11 @@ def render(run, entries):
             lines.append("  - Commit: " + row["integration"]["commit"])
     lines += ["", "## Decisions", ""]
     if entries:
-        lines.extend(f"- {e['id']}: {e['status']} · {line(e['question'])}" for e in entries)
-        lines += ["", "[Decision ledger](../../.nthplusio-skills/decisions.json)"]
+        for e in entries:
+            replaced = f" (replaced by {e['supersededBy']['by']})" if e.get('supersededBy') else ""
+            lines.append(f"- {e['id']}: {e['status']}{replaced} · {line(e['question'])}")
+        ledger = run.ledger_file.relative_to(run.meta["root"]).as_posix()
+        lines += ["", f"[Decision ledger](../../{ledger})"]
     else:
         lines.append("- None recorded.")
     if plan.get("decisionRoutes"):
@@ -89,9 +101,13 @@ def inspect(run, git, write=False, revision="HEAD"):
             current = path.read_bytes()
         files = [result["path"]]
         if entries:
-            files.append(".nthplusio-skills/decisions.json")
-            files += [f".nthplusio-skills/decisions/{i}.md" for i in ids
-                      if (run.ledger_file.parent / "decisions" / f"{i}.md").exists()]
+            files.append(run.ledger_file.relative_to(root).as_posix())
+            if run.ledger_file.name != LEDGER_NAME:
+                files.append(".nthplusio-skills/config.json")
+            for ident in ids:
+                note = notes_path(run.ledger_file, ident)
+                if note.exists():
+                    files.append(note.relative_to(root).as_posix())
         state = "missing" if current is None else "current" if current == target else "stale"
         if consolidated:
             state = "consolidated"

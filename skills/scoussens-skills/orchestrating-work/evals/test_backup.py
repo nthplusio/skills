@@ -27,9 +27,14 @@ class Backup(Repository):
                     *self.write_args())
 
     def test_plan_and_decisions_are_verified_against_the_backed_up_commit(self):
+        config = self.root / ".nthplusio-skills/config.json"
+        settings = json.loads(config.read_text())
+        settings["sections"]["decisions"]["ledger"] = "decisions-demo.json"
+        config.write_text(json.dumps(settings))
+
         def decide(*args):
-            subprocess.run([sys.executable, "-B", DECISIONS, *args, "--ledger",
-                            self.root / ".nthplusio-skills/decisions.json"], env=self.env, check=True, capture_output=True)
+            subprocess.run([sys.executable, "-B", DECISIONS, *args], cwd=self.root,
+                           env=self.env, check=True, capture_output=True)
 
         decide("add", "--question", "Which date?", *FIELDS, "--block", "demo/dates")
         decide("add", "--question", "Other run?", *FIELDS, "--block", "other/dates")
@@ -40,17 +45,24 @@ class Backup(Repository):
         record = self.ok("plan-record", *self.write_args())["repositoryPlan"]
         self.assertEqual(record["decisionIds"], ["D1", "D3"])
         plan = self.root / record["path"]
+        self.assertIn("[Decision ledger](../../.nthplusio-skills/decisions-demo.json)", plan.read_text())
         self.assertIn("- D1: open · Which date?", plan.read_text())
         self.assertIn("- D3: standing · Use UTC", plan.read_text())
         for secret in ("Other run?", "private instructions", "pushBranches", "github.com"):
             self.assertNotIn(secret, plan.read_text())
         decide("shown", "D1", "--where", "reply 1")
-        decide("answer", "D1", "--ruling", "Use the earlier date")
+        decide("answer", "D1", "--source", "owner", "--where", "reply 2", "--ruling", "Use the earlier date")
         decide("notes", "D1")
+        decide("add", "--question", "Change the date?", *FIELDS)
+        decide("shown", "D4", "--where", "reply 3")
+        decide("answer", "D4", "--source", "owner", "--where", "reply 4", "--ruling", "Use the later date")
+        decide("supersede", "D1", "--by", "D4")
         self.assertEqual(self.ok("next")["repositoryPlan"]["state"], "stale")
         record = self.ok("plan-record", *self.write_args())["repositoryPlan"]
-        self.assertIn("- D1: answered", plan.read_text())
-        self.assertIn(".nthplusio-skills/decisions/D1.md", record["files"])
+        self.assertEqual(record["decisionIds"], ["D1", "D3", "D4"])
+        self.assertIn("- D1: answered (replaced by D4)", plan.read_text())
+        self.assertIn(".nthplusio-skills/decisions-demo.json", record["files"])
+        self.assertIn(".nthplusio-skills/decisions-demo/D1.md", record["files"])
         self.tip = self.commit("plan alone", record["path"])
         self.git("push", "safe", "HEAD:refs/heads/copies/run")
         self.assertFalse(self.backup(self.ok)["backup"]["lastVerified"]["planAndDecisionsIncluded"])

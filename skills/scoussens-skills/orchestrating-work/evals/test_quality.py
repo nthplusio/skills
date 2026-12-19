@@ -65,7 +65,7 @@ class Quality(Workspace):
         ident = f"D{self.ledger()['nextId'] - 1}"
         if ruling:
             self.decide("shown", ident, "--where", "this thread")
-            self.decide("answer", ident, "--ruling", ruling)
+            self.decide("answer", ident, "--ruling", ruling, "--source", "owner", "--where", "reply")
         return ident
 
     def decided(self):
@@ -341,6 +341,20 @@ class Evidence(Quality):
         self.decide("veto", decision, "--ruling", "Keep the constraint.")
         self.assertEqual(self.coverage()["a.1"]["state"], "missing")
         self.assertEqual(self.next()["quality"]["drift"], [])
+
+    def test_replaced_answer_revokes_amendment_and_evidence(self):
+        self.start(task("a", acceptance=["Keep the original date"]))
+        self.q_ok("freeze")
+        old = self.ask(ruling="Drop the date.")
+        amend = ("amend", "--decision", old, "--criterion", "a.1", "--retire")
+        self.q_ok(*amend)
+        self.assertEqual(self.check("R1", extra=["--decision", old]).returncode, 0)
+        self.decide("supersede", old, "--by", self.ask(ruling="Keep the date."))
+        cover = self.coverage()
+        self.assertEqual(cover["a.1"]["state"], "missing")
+        self.assertEqual(cover["R1"]["state"], "stale")
+        self.assertIn("superseded", self.q_refused(*amend))
+        self.assertIn("superseded", self.check("R1", extra=["--decision", old]).stderr)
 
     def test_a_veto_reopens_only_the_evidence_that_relied_on_it(self):
         self.start(task("a", acceptance=["a holds"]), task("b", acceptance=["b holds"]))

@@ -83,7 +83,7 @@ id with that decision in the ledger; and it does not read a Done row of Kind
 Delivery for a ruling. It also fails on any `D<n>` token outside code that is
 not a decision id, such as a part number D2: write that one in a code span.
 
-The ledger is the repository's `.nthplusio-skills/decisions.json`: one per
+The ledger defaults to `.nthplusio-skills/decisions.json`: one per
 repository, the same file `decision-needed` and a run's recorder use. `--ledger`
 has two uses only: naming that file when a command runs from outside the
 repository, and naming the ledger of a project in no Git repository.
@@ -103,7 +103,7 @@ state:
 | Decisions already approved | an ask, status `answered` | `import --question <what was decided>` with the approval's words and date |
 | Vetoed (an answer the owner overturned) | a decided entry, status `vetoed` | `import --kind decided --question <the choice> --ruling-file <words> --at <time>`; `add` a new ask when the question is still open |
 | Stopped | an ask, status `withdrawn`, with the reason | `import --question <what was asked> --withdrawn <why, and what replaced it> --at <its date>` |
-| Ruling row in Done | the `ruling` of the entry it settled | `answer` or `veto` on that entry, or `import` when the ledger lacks the decision |
+| Ruling row in Done | the `ruling` of the entry it settled | `answer <id> --source owner --where <message> --ruling-file <words>` or `veto` on that entry, or `import` when the ledger lacks the decision |
 
 `import` records a decision that is already closed as one row: what was
 decided and how it closed. It takes none of a card's fields, since nobody rules

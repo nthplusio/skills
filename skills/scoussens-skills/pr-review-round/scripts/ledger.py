@@ -18,7 +18,7 @@ this round; otherwise it prints each blocker and exits 1.
 Settle owner decisions in one batch:
 
     python3 ledger.py waiting [--assessments <f>]  # open owner/evidence decisions across PRs, one line each
-    python3 ledger.py decide <key> --answer accept|waive|rescope|reject --instruction "<owner's words>"
+    python3 ledger.py decide <key> --decision-id D<n> --answer accept|waive|rescope|reject
                              [--scope "<what it covers>"] [--actor <who>] [--assessments <f>]
 
 `decide` appends a new assessment for every PR whose latest saved assessment carries
@@ -75,6 +75,7 @@ import shutil
 import subprocess
 import sys
 from datetime import datetime, timezone
+import decisions
 from review_config import KINDS, MODES, resolve as review_config, supports
 
 STATUSES = ("open", "fixed", "overstated", "pre-existing", "withdrawn")
@@ -217,19 +218,38 @@ def _holds(d):
         d["severity"] == "blocking" or d["kind"] == "reviewer-incomplete" or d.get("subject"))
 
 
+def current_decisions(assessment):
+    """Recheck linked owner answers without rewriting the saved assessment or its history."""
+    for decision in assessment["decisions"]:
+        saved = decision.get("waiver") or decision.get("rejected")
+        if saved and saved.get("decision_id"):
+            answer = saved.get("answer", "reject")
+            scope = saved.get("scope") if answer == "rescope" else None
+            try:
+                key = decision_key(assessment["number"], decision)
+                ruling = owner_answer(saved["decision_id"], key, answer, scope)["ruling"]
+            except (decisions.Refusal, OSError, ValueError):
+                ruling = None
+            if not ruling or (ruling["at"], ruling["where"], ruling["text"]) != (
+                    saved.get("ruled_at"), saved.get("where"), saved["source"]):
+                decision = {k: v for k, v in decision.items() if k not in ("waiver", "rejected")}
+        yield decision
+
+
 def unresolved(assessment):
     """Decisions that hold approval: blocking ones, unfinished review, and any unanswered decision with a
     `subject`, whatever its severity, because a shared decision waits on a person."""
     validate_assessment(assessment)
-    return [d for d in assessment["decisions"] if _holds(d)]
+    return [d for d in current_decisions(assessment) if _holds(d)]
 
 
 def reference_results(assessment):
     """[(ref, result, note)] with result in RESULTS. A checked reference fails while a linked finding that is not
     a non-blocking note stands unwaived; a waiver on a linked finding makes it waived."""
     results = []
+    current = list(current_decisions(assessment))
     for ref in assessment.get("references") or []:
-        linked = [d for d in assessment["decisions"] if d.get("reference") == ref["ref"] and d["kind"] != "ready"]
+        linked = [d for d in current if d.get("reference") == ref["ref"] and d["kind"] != "ready"]
         result = ref["status"]
         if result == "checked":
             if any(not d.get("waiver") and (_holds(d) or d["severity"] != "non-blocking") for d in linked):
@@ -362,12 +382,58 @@ def waiting_lines(groups):
         prs = ", ".join(f"#{n}" for n in g["prs"])
         lines.append(f'{g["key"]} · {prs} · {g["owner"]}: {g["question"]} ({g["criterion"]})')
         lines.append(f'    Recommended: {g["recommend"] + " · " if g["recommend"] else ""}{g["unblock"]}')
-        lines.append(f'    Answer: "accept {g["key"]}", "waive {g["key"]}", '
+        lines.append(f'    Answer the review:{g["key"]} card by ID and letter or reply "accept {g["key"]}", "waive {g["key"]}", '
                      f'"rescope {g["key"]} to <follow-up>" or "reject {g["key"]}"')
     return lines
 
 
-def decide(key, answer, instruction, scope=None, actor=None, repo=None, bundle=None):
+def publication_blocker():
+    try:
+        root = decisions.repository()
+        if root is None:
+            return None
+        path = decisions.default_path(root)
+        shared = decisions.load(path)
+        if shared["entries"]:
+            status = decisions.publication_status(shared, path)
+            if not status["ready"]:
+                return f'decision-needed: {status["action"]} ({status["path"]})'
+    except (decisions.Refusal, OSError, ValueError) as error:
+        return f"decision-needed: {error}"
+
+
+def owner_answer(ident, key, answer, scope):
+    path = decisions.default_path(os.getcwd())
+    entry = decisions.find(decisions.load(path), ident, path)
+    if (entry["kind"] != "ask" or entry["status"] != "answered" or entry["supersededBy"]
+            or not entry["shown"] or not entry["ruling"] or not (entry["ruling"]["where"] or "").strip()):
+        raise ValueError(f"{ident} must be a current, shown and answered ask with the owner's message in decision-needed")
+    if [b for b in entry["blocks"] if b.startswith("review:")] != [f"review:{key}"]:
+        raise ValueError(f"{ident} must name exactly one review gate with --block review:{key}")
+    # A letter refers to the option the owner saw, not the recommendation or a fixed option order.
+    reply = entry["ruling"]["text"].strip()
+    choice = re.fullmatch(rf'{entry["id"]}\s*([a-z])', reply, re.IGNORECASE | re.ASCII)
+    expected = f"{answer} {key}"
+    option = answer
+    if answer == "rescope":
+        if not scope or not scope.strip():
+            raise ValueError("rescope needs --scope naming what moves to the follow-up")
+        expected += f" to {scope}"
+        option += f" to {scope}"
+    elif scope:
+        raise ValueError("only rescope takes --scope; other answers apply to the saved criterion and head")
+    if choice:
+        index = ord(choice[1].lower()) - ord("a")
+        selected = entry["options"][index] if index < len(entry["options"]) else ""
+        action, _, effect = selected.partition(": ")
+        if action != option or not effect.strip():
+            raise ValueError(f"{ident}: owner's selected option does not match {option!r}")
+    elif reply != expected:
+        raise ValueError(f"{ident}: owner's ruling does not match {expected!r}; see `ledger.py waiting` for answer forms")
+    return entry
+
+
+def decide(key, answer, instruction, scope=None, actor=None, repo=None, bundle=None, entry=None):
     """Record an owner's answer on every saved assessment carrying the decision `key`, as a new record.
 
     accept, waive and rescope add a waiver whose source is the owner's words; reject records the answer
@@ -378,9 +444,10 @@ def decide(key, answer, instruction, scope=None, actor=None, repo=None, bundle=N
     if answer not in ANSWERS:
         raise ValueError("answer is one of " + ", ".join(ANSWERS))
     if not instruction:
-        raise ValueError("record the owner's exact words with --instruction")
+        raise ValueError("the owner's ruling is empty")
     if answer == "rescope" and not scope:
         raise ValueError("rescope needs --scope naming what moves to the follow-up")
+    decision_id = entry["id"] if entry else None
     at, touched, changed = _now(), [], []
     for number, saved in sorted(assessments(repo).items()):
         if not any(decision_key(number, d) == key for d in saved["decisions"]):
@@ -393,18 +460,19 @@ def decide(key, answer, instruction, scope=None, actor=None, repo=None, bundle=N
             if d["kind"] not in OWNED:
                 raise ValueError(f'#{number} {d["id"]} is a {d["kind"]} decision; an owner answer cannot settle it. '
                                  "Nothing recorded")
-            if (d.get("waiver") or {}).get("answer") == answer or (answer == "reject" and d.get("rejected")):
+            field = "rejected" if answer == "reject" else "waiver"
+            previous = d.get(field)
+            if previous and previous.get("decision_id") == decision_id and previous.get("answer", "reject") == answer:
                 continue
             fresh = True
             d.pop("waiver", None)
             d.pop("rejected", None)
-            who = actor or d["owner"]
-            if answer == "reject":
-                d["rejected"] = {"actor": who, "source": instruction, "at": at}
-            else:
-                d["waiver"] = {"actor": who, "source": instruction, "at": at, "answer": answer,
-                               "scope": scope or f'{answer} {key} on #{number} at {item["head"]}',
-                               "criterion": d["criterion"]}
+            d[field] = {"actor": actor or d["owner"], "source": instruction, "at": at}
+            if entry:
+                d[field].update(decision_id=decision_id, where=entry["ruling"]["where"], ruled_at=entry["ruling"]["at"])
+            if field == "waiver":
+                d[field].update(answer=answer, criterion=d["criterion"],
+                                scope=scope or f'{answer} {key} on #{number} at {item["head"]}')
         validate_assessment(item)
         touched.append(item)
         if fresh:
@@ -840,8 +908,8 @@ def main():
         if cmd == "decide":
             parser.add_argument("key", help='the decision\'s subject, such as "adr:183", or "<pr>/<decision id>"')
             parser.add_argument("--answer", required=True, choices=ANSWERS)
-            parser.add_argument("--instruction", required=True, help="the owner's exact words")
-            parser.add_argument("--scope", help="what the answer covers; required for rescope")
+            parser.add_argument("--decision-id", required=True, help="answered decision-needed ask, e.g. D12")
+            parser.add_argument("--scope", help="follow-up named in the owner's rescope reply")
             parser.add_argument("--actor", help="who answered; defaults to each decision's owner")
         parser.add_argument("--assessments", help="the round's assessments file; decide updates it in place")
         args = parser.parse_args(sys.argv[2:])
@@ -858,6 +926,9 @@ def main():
             if not isinstance(bundle, dict) or bundle.get("repository") != repo:
                 sys.exit(f'expected {{"repository": "{repo}", "assessments": [...]}}')
         if cmd == "waiting":
+            blocker = publication_blocker()
+            if blocker:
+                sys.exit(blocker)
             groups = waiting(bundle["assessments"] if bundle else assessments(repo).values(), me())
             mine, others = [g for g in groups if g["mine"]], [g for g in groups if not g["mine"]]
             print(f"Waiting on you: {len(mine)} decision(s)" if mine else "Waiting on you: nothing")
@@ -869,13 +940,15 @@ def main():
                     print(f'  {g["key"]} · ' + ", ".join(f"#{n}" for n in g["prs"]) + f' · {g["owner"]}: {g["question"]}')
             return
         try:
-            results = decide(args.key, args.answer, args.instruction, args.scope, args.actor, repo, bundle)
-        except ValueError as error:
+            entry = owner_answer(args.decision_id, args.key, args.answer, args.scope)
+            instruction = entry["ruling"]["text"]
+            results = decide(args.key, args.answer, instruction, args.scope, args.actor, repo, bundle, entry)
+        except (decisions.Refusal, OSError, ValueError) as error:
             sys.exit(str(error))
         if bundle is not None:
             with open(args.assessments, "w") as f:
                 json.dump(bundle, f, indent=2)
-        print(f'{args.key}: {args.answer}, from "{args.instruction}"')
+        print(f'{args.key}: {args.answer}, from {entry["id"]} "{instruction}"')
         saved = assessments(repo)  # the head each answer applies to; decide does not read the live head
         for number, blockers in results:
             print(f"  #{number} " + ("still blocked: " + "; ".join(
@@ -946,6 +1019,9 @@ def main():
         else:
             blockers += relation_blockers(pairs, [a for a in assessment_history(repo) if a.get("round") == rid],
                                          scope)
+        blocker = publication_blocker()
+        if blocker:
+            blockers.append(blocker)
         if not blockers:
             try:
                 round_end(rid, scope, repo, reconciliation=[rows[n] for n in scope])

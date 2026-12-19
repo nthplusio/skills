@@ -22,7 +22,7 @@ python3 <this skill>/scripts/skills_config.py get tracker --declaration <this sk
 python3 <this skill>/scripts/skills_config.py get triage --declaration <this skill>/config/triage.section.json --root <repository>
 ```
 
-Save the `tracker` output as `$RUN/tracker.json`. Keep the run folder outside the repository, at `${XDG_STATE_HOME:-~/.local/state}/triage/<repository>/<recording>/`. Read every file `tracker.policy` and `triage.placement` point to. If `tracker.kind` or the intake parents are missing, offer `configuring-skills` before going on; do not guess them. Name any `personal_overrides` and `ignored` keys in the plan.
+Save the outputs as `$RUN/tracker.json` and `$RUN/triage.json`. Keep the run folder outside the repository, at `${XDG_STATE_HOME:-~/.local/state}/triage/<repository>/<recording>/`. Read every file `tracker.policy` and `triage.placement` point to. If `tracker.kind` or the intake parents are missing, offer `configuring-skills` before going on; do not guess them. Name any `personal_overrides` and `ignored` keys in the plan.
 
 ## 1. Settle intake
 
@@ -61,10 +61,10 @@ Then verify by default, before anything is shown. Split the findings by area and
 ## 5. Show one frozen plan
 
 ```bash
-python3 <this skill>/scripts/triage.py plan $RUN/ledger.json --tracker $RUN/tracker.json > $RUN/plan.json
+python3 <this skill>/scripts/triage.py plan $RUN/ledger.json --tracker $RUN/tracker.json --triage $RUN/triage.json > $RUN/plan.json
 ```
 
-Show the owner the plan's hash, each numbered write, the reported-only findings, the decisions with their owners, and the fields that took a default (`defaulted`). Before promising a format, check `tracker.capabilities` and the session's tools; an attachment the tools cannot add becomes a link, and the plan says so. Keep the long analysis in the run folder; the owner reviews the plan.
+Show the owner the plan's hash, each numbered write with its `evidence`, the reported-only findings, the decisions with their owners, and the fields that took a default (`defaulted`). Each write carries the recording link at the finding's offset and the finding's frames, attached when `evidence.frames` is `attach` and `tracker.capabilities.attachment` is `native`, and otherwise linked. Links are written into the body or comment. Before showing the plan, check that the session's tools can add an attachment; if they cannot, set `tracker.capabilities.attachment` to `none` for the run and build the plan again. Keep the long analysis in the run folder; the owner reviews the plan.
 
 Approval names the hash. Any change to the ledger makes a new plan and needs a new approval.
 
@@ -73,17 +73,19 @@ Approval names the hash. Any change to the ledger makes a new plan and needs a n
 Only with an approval of the current hash and `tracker.writes` set to `ask`. First refresh the candidate snapshot and recheck each `new` write for a duplicate filed since step 3; a new match goes back to step 4.
 
 ```bash
-python3 <this skill>/scripts/triage.py pending $RUN/plan.json --approved <hash> --filed $RUN/filed.jsonl
+python3 <this skill>/scripts/triage.py pending $RUN/plan.json --approved <hash> --filed $RUN/filed.jsonl --tracker $RUN/tracker.json
 ```
+
+`pending` refuses unless `tracker.writes` is `ask`.
 
 For each pending write, in order:
 
-1. Search the tracker for the write's `key` marker. If a ticket has it, record `existing` and skip to the readback.
-2. Make exactly the planned write through the configured tracker. Add evidence after the search, never before it.
-3. Record it: `triage.py record $RUN/filed.jsonl --write W1 --status done --ticket <id> --url <url>`. Record `failed` with a note on an error and continue.
+1. Read the exact place the write goes and look for its `key` marker. Do not search for it: tracker search misses text deep in a description, and list results cut descriptions short. For a comment, close or merge, read every comment on the target ticket. For a create, list every ticket under the planned parent and fetch each one in full. If the marker is there, record `existing` and skip to the readback.
+2. Make exactly the planned write through the configured tracker, with every item in its `evidence`: attach each `attach` file to the ticket.
+3. Record it: `triage.py record $RUN/filed.jsonl --plan $RUN/plan.json --write W1 --status done --ticket <id> --url <url>`. Record `failed` with a note on an error and continue.
 4. Read the whole ticket back into JSON and run `triage.py compare $RUN/plan.json --write W1 --readback <file>`. A difference is fixed now or reported, never left for later.
 
-Rerunning `pending` resumes from the log.
+The log stores each write's marker, so rerunning `pending` resumes from it even after a revised plan renumbers the writes.
 
 ## 7. Report
 

@@ -68,7 +68,7 @@
       "additionalProperties": false,
       "properties": {
         "schemaVersion": {
-          "const": 6
+          "const": 7
         },
         "runId": {
           "type": "string",
@@ -78,6 +78,10 @@
           "type": "string",
           "minLength": 1,
           "description": "the lead's handle; the only identity that may change the run"
+        },
+        "watchdog": {
+          "type": "boolean",
+          "description": "Allow the installed turn-end hook to resume this writer's actionable work."
         },
         "harness": {
           "type": "string",
@@ -193,6 +197,10 @@
             }
           }
         },
+        "ownerWait": {
+          "type": ["string", "null"],
+          "description": "monitoring.wait from discovery, including any restrictions on waiting for owners"
+        },
         "inspecting": {
           "type": [
             "string",
@@ -256,6 +264,10 @@
               "minimum": 0
             },
             "check_minutes": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "watchdog_continuations": {
               "type": "integer",
               "minimum": 0
             }
@@ -699,6 +711,9 @@
             "null"
           ],
           "description": "the commit the latest handoff named after its branch, as in `fix-login at 3f2a9c1 (not pushed)`; null when it named none"
+        },
+        "evidence": {
+          "$ref": "#/$defs/evidence"
         }
       },
       "allOf": [
@@ -855,6 +870,57 @@
             "null"
           ],
           "description": "the brief the lead sent for this attempt, as dispatch stored it under briefs/; null for the lead's own work and for an attempt recorded before briefs were kept"
+        }
+      }
+    },
+    "evidence": {
+      "type": "object",
+      "description": "what a final check was given to check and what it said it checked, set by dispatch for the latest attempt of a verifier with no verifies when the run's root is in a Git repository. Optional, so a run written before it still reads: a final check without it is judged by when the work finished, as before. The check counts only while the candidate still stands as it was here",
+      "required": [
+        "candidate",
+        "checked"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "candidate": {
+          "type": "object",
+          "description": "the integration candidate the check was sent to check",
+          "required": [
+            "commit",
+            "ref",
+            "worktree",
+            "at"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "commit": {
+              "type": "string",
+              "minLength": 7,
+              "description": "the full commit the lead named in the check's brief"
+            },
+            "ref": {
+              "type": "string",
+              "minLength": 1,
+              "description": "the ref of the run's checkout that is followed to see whether the candidate moved: HEAD, or the integration branch named with --candidate-ref"
+            },
+            "worktree": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "a digest of the uncommitted files in the checkout when the check was dispatched, so that a later edit to work done in place is seen; null when the checkout was clean"
+            },
+            "at": {
+              "$ref": "#/$defs/moment"
+            }
+          }
+        },
+        "checked": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "the commit the check's handoff named under ## Target, as in `integration at 3f2a9c1`; null until a handoff names one"
         }
       }
     },

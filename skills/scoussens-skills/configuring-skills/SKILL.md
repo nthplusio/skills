@@ -34,6 +34,8 @@ Both files have the same shape. The personal file adds `repositories`, a list of
 
 The resolver applies four layers, lowest first: the skill's declared defaults, personal `sections`, the repository file, then each personal entry whose `match` fits the repository. Objects merge key by key. A string, number, boolean or list replaces the lower value whole. `null` removes the lower values and restores the declared default.
 
+For a declaration with `repositoryOnly: true`, only defaults and the repository file apply. Skip the layer question for these sections. For example, everyone must use the same decisions ledger and publication policy.
+
 Match an entry by `remote`, which the resolver compares as `host/owner/name` in lower case. Use `path` only on a machine where checkouts have stable, distinct paths; every orb clones to the same path. An entry with both needs both to match.
 
 `.nthplusio-skills/` holds other files with other owners. `discovery.json` holds observed facts and belongs to `harness-discovery`. `pstack-sync/` holds install state. Neither is configuration; do not copy their contents into `config.json`.

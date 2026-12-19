@@ -52,6 +52,27 @@ When the owner's process lands each task through its own pull request, the base 
 
 The receipt compares the paths those commits changed with the task's `pathsAllowed` and `pathsForbidden`, and refuses a commit that is not on the base branch or that the task already started from. It cannot show that all of the branch landed, so read the pull request's own state for that. Start dependent tasks from the landed commit.
 
+## Bind the final check to a commit
+
+A final check passes for one commit, not for a branch. When the run's root is in a Git repository, `dispatch` records the commit the check was sent to check, its candidate, and the recorder judges the pass against that commit.
+
+1. Commit everything that is to be released on the integration branch. The check reads the commit, so work left uncommitted in your checkout is not in it.
+2. Write the full commit, from `git rev-parse HEAD` or the ref you pass as `--candidate-ref`, into the final check's brief, and tell the check to write `<integration branch> at <that commit>` under `## Target`. `dispatch` refuses a brief that does not name it, and a candidate that does not contain the commit of every task recorded as integrated with a merge.
+3. A pass counts only while the candidate is still the result. `next` takes the pass away, lists the check under `retry` and keeps `allPassed` false when any of these happens: the ref moves and any path outside the run's own records changed; a file a task may change is edited in your checkout after the check was sent; the handoff names a different commit than the brief did; the handoff names none. A later commit that changes only the run's records or the ledger changes nothing. Run the check again on the new commit.
+4. Do not edit a stale verdict or relabel it. Merging another task moves the ref, so the check runs again on the merged commit.
+
+| What happens | `next` shows |
+|---|---|
+| The ref still names the candidate, and the handoff names it | the pass counts; `acceptance.release` is true once every file-changing task is integrated |
+| You commit one more fix on the integration branch | the final check under `retry`, with the old and new commit; `allPassed` is false |
+| The handoff names an older commit (the check ran on an old head) | the pass is discarded with the two commits named |
+| The handoff names no commit | the handoff is unreadable; its agent resends it, which takes no launch |
+| A Git run recorded before candidates, with no evidence on its final check | `acceptance.legacyFinalCheck` is true. Verify the current candidate before release. |
+
+## Accepted is not the same as every task passing
+
+`next` prints `acceptance`: `state` is `accepted`, `not-accepted` or `investigated`, with `release` true only for `accepted`. A run whose tasks all passed but changed no files is `investigated`: it has findings and nothing to release, and you report it as an investigation. A run that changed files is `accepted` only when every such task is integrated, a final check covers the integrated result, and that check passed on the candidate as it stands now. Report a run as released or ready only when `release` is true; otherwise say what `blockers` lists.
+
 ## Finish
 
 Run the final check on the integration branch (step 7 of the skill). Update the branch against the base under the repository's own policy and rerun what that touched. Opening the pull request, merging it and deleting worker branches are separate actions; do each only with the authority you settled in step 1, and confirm no agent still has work on a branch before you delete it. Close worker agents as `toClose` lists them (step 6 of the skill), after fetching what `closing.retain` names.

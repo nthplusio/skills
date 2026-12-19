@@ -1,0 +1,19 @@
+{
+  "section": "decisions",
+  "version": 1,
+  "shared": true,
+  "repositoryOnly": true,
+  "properties": {
+    "ledger": {
+      "type": "string",
+      "default": "decisions.json",
+      "question": "Which ledger under .nthplusio-skills should all workflows use? Use decisions.json or decisions-<name>.json."
+    },
+    "publication": {
+      "type": "string",
+      "enum": ["auto", "document", "file"],
+      "default": "auto",
+      "question": "Should the owner receive a document when available (auto), require a published document (document), or use the repository Markdown file (file)?"
+    }
+  }
+}

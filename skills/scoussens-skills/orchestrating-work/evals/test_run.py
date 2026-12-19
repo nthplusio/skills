@@ -74,7 +74,8 @@ class Workspace(unittest.TestCase):
         self.workspace.mkdir(parents=True)
         config = self.root / ".nthplusio-skills" / "config.json"
         config.parent.mkdir()
-        config.write_text(json.dumps({"schema_version": 1, "sections": {"orchestrate": self.settings}}))
+        config.write_text(json.dumps({"schema_version": 1, "sections": {
+            "orchestrate": self.settings, "decisions": {"publication": "file"}}}))
         # A personal settings file on this machine must not change the result.
         # Nor must the Git variables of a hook this suite runs under: they would point at another repository.
         self.env = {**{k: v for k, v in os.environ.items() if not k.startswith("GIT_")},
@@ -423,7 +424,7 @@ class TrustedState(Workspace):
         ("run.writer", lambda s: s["run"].pop("writer")),
         ("run.startedAt", lambda s: s["run"].update(startedAt="yesterday")),
         ("run.settings.limits.concurrent", lambda s: s["run"]["settings"]["limits"].update(concurrent="5")),
-        ("run.schemaVersion", lambda s: s["run"].update(schemaVersion=7)),
+        ("run.schemaVersion", lambda s: s["run"].update(schemaVersion=8)),
         ("run.schemaVersion", lambda s: s["run"].update(schemaVersion="2")),
         ("rootSlug", lambda s: s.clear()),
     ]
@@ -544,12 +545,38 @@ class Upgrade(Workspace):
         self.assertEqual(self.ok("sync")["upgradedFrom"], 1)
         state = self.state()
         self.assertEqual((state["run"]["schemaVersion"], state["run"]["root"], state["run"]["authority"]["pushBranches"]),
-                         (6, str(self.root.resolve()), False))
+                         (7, str(self.root.resolve()), False))
         self.assertEqual([(r["handleKind"], r["handleTerm"], [h["term"] for h in r["history"]]) for r in state["tasks"]],
                          [("thread", "owner", ["owner"]), ("subagent", "helper", ["helper"]), ("lead", "lead", ["lead"])])
         self.ok("note", "--message", "x")
         self.assertFalse([n for n in self.ok("next")["notices"] if "schemaVersion" in n])
         self.assertIsNone(self.ok("sync")["upgradedFrom"])
+
+
+    def test_both_recorders_that_wrote_version_6_are_read_and_synced_to_7(self):
+        """Lead records and seat settings came from one recorder, the watchdog and ownerWait from the other."""
+        def records(state):
+            state["run"].pop("ownerWait", None)
+            state["run"]["settings"]["limits"].pop("watchdog_continuations", None)
+
+        def continuity(state):
+            for key in ("policy", "ledgerRequired", "seatPlan", "determinationSource"):
+                state["run"]["settings"].pop(key, None)
+            state["run"].update(watchdog=True, ownerWait=None)
+
+        for variant, watchdog in ((records, False), (continuity, True)):
+            with self.subTest(variant=variant.__name__):
+                self.start(task("a"))
+                self.edit_state(lambda state: (variant(state), state["run"].update(schemaVersion=6)))
+                found = self.ok("next")
+                self.assertIn("written at schemaVersion 6", found["notices"][0])
+                self.assertIn("run sync --writer lead", self.refused("note", "--message", "x"))
+                self.assertEqual(self.ok("sync")["upgradedFrom"], 6)
+                self.assertEqual(self.state()["run"]["schemaVersion"], 7)
+                self.assertEqual(self.ok("next")["watchdog"], watchdog)
+                self.ok("note", "--message", "x")
+                shutil.rmtree(self.root / ".orchestrate")
+                self.workspace.mkdir(parents=True)
 
 
 class Authority(Workspace):
@@ -1279,8 +1306,8 @@ class StrictHandoff(Workspace):
             self.assertEqual(done["handoffStatus"], "needs-resend")
             self.assertEqual(done.get("unchanged", False), unchanged)
         found = self.ok("next")
-        self.assertEqual(found["needsResend"], [{"task": "a", "attempt": 1, "agentId": "T-a",
-                                                "handoff": "handoffs/a.1.md"}])
+        self.assertEqual(found["awaitingResend"][0]["attempt"], 1)
+        self.assertEqual(found["awaitingResend"][0]["handoff"], "handoffs/a.1.md")
         self.assertFalse(found["settled"])
         for key in ("launchable", "retry", "exhausted", "toIntegrate", "toClose"):
             self.assertEqual(found[key], [])
@@ -1292,7 +1319,7 @@ class StrictHandoff(Workspace):
         self.assertTrue(done["handoffAccepted"])
         self.assertEqual(done["resultStatus"], "partial")
         found = self.ok("next")
-        self.assertEqual(found["needsResend"], [])
+        self.assertEqual(found["awaitingResend"], [])
         self.assertEqual(found["launches"]["used"], 1)
         self.assertEqual(found["retry"][0]["suggestedModel"], f"{OPUS}@high")
 
@@ -1323,7 +1350,7 @@ class StrictHandoff(Workspace):
         self.assertIsNone(done["resultStatus"])
         self.assertIn("## Target names `other`, but this verifier checks a", done["advice"][0])
         found = self.ok("next")
-        self.assertEqual(found["needsResend"][0]["task"], "check")
+        self.assertEqual(found["awaitingResend"][0]["task"], "check")
         self.assertEqual((found["retry"], found["toIntegrate"], found["toClose"]), ([], [], []))
         self.assertIn("resend", self.refused("reserve", "--task", "check"))
         right = "## Verification\nlive-ui-verified\n\n## Target\n`a` at `orch/demo/a`\n"
@@ -1720,7 +1747,7 @@ class VersionTwoRun(Workspace):
         self.assertIn("run sync --writer T-lead once", self.refused("note", "--message", "x", writer="T-lead"))
         self.assertEqual(self.ok("sync", writer="T-lead")["upgradedFrom"], 2)
         state = self.state()
-        self.assertEqual((state["run"]["schemaVersion"], state["run"]["planDigest"] is not None), (6, True))
+        self.assertEqual((state["run"]["schemaVersion"], state["run"]["planDigest"] is not None), (7, True))
         self.assertEqual([k["completion"] for k in state["run"]["agents"]["kinds"]], ["each", "together"])
         rows = {r["name"]: r for r in state["tasks"]}
         self.assertEqual((rows["b"]["paths"], rows["c"]["status"], rows["a"]["integration"]["mode"]),
@@ -1973,7 +2000,7 @@ class Reports(Workspace):
         text = self.report()
         self.assertEqual(self.state(), before)  # reading the run changes nothing
         for line in ("# Progress: ", "Goal: Ship it",
-                     "5 task(s): 1 passed, not integrated, 1 running, 2 waiting or ready, 1 in trouble.",
+                     "5 task(s): 1 passed, not integrated, 1 not seen lately, 2 waiting or ready, 1 in trouble.",
                      f"- build: thread T-build on {SONNET}@high, attempt 1, dispatched 0.0 h ago; its agent has not been inspected since "
                      "dispatch",
                      "- docs waits on build", "- flaky: used its 1 attempt(s)",
@@ -2242,6 +2269,33 @@ class Hooks(Workspace):
         self.assertIn("--hook 'Claude Code'", said)
         self.assertEqual(self.hook("claude-code/orchestrate-resume.py", {"session_id": "other", "cwd": str(self.root)}), "")
 
+    def test_stop_hooks_resume_only_the_lead_once(self):
+        stop = {"hook_event_name": "Stop", "session_id": "lead", "stop_hook_active": False}
+        self.plan(task("a"))
+        self.ok("init", "--watchdog")
+        for client in ("claude", "codex"):
+            with self.subTest(client=client):
+                result = json.loads(self.hook("stop.py", stop, client, str(self.root)))
+                if client == "claude":
+                    context = result["hookSpecificOutput"]
+                    self.assertEqual(context["hookEventName"], "Stop")
+                    self.assertIn(str(self.workspace), context["additionalContext"])
+                else:
+                    self.assertEqual(result["decision"], "block")
+                    self.assertIn(str(self.workspace), result["reason"])
+                for change in ({"permission_mode": "plan"}, {"stop_hook_active": True}, {"agent_id": "child"}, {"session_id": "other"},
+                               {"session_id": None}, {"hook_event_name": "StopFailure"}, {"stop_hook_active": None}):
+                    self.assertEqual(self.hook("stop.py", {**stop, **change}, client, str(self.root)), "")
+                for event in ({"hook_event_name": "Interrupt"},
+                              {"hook_event_name": "UserPromptSubmit", "prompt": "Pause the run."}):
+                    before = token(self.workspace)
+                    self.assertEqual(self.hook("stop.py", {**stop, **event}, client, str(self.root)), "")
+                    self.assertEqual(token(self.workspace), before)
+                    self.assertEqual(self.hook("stop.py", stop, client, str(self.root)), "")
+                    self.ok("sync", "--watchdog")
+        self.ok("sync", "--no-watchdog")
+        self.assertEqual(self.hook("stop.py", stop, "codex", str(self.root)), "")
+
     def test_cursor_passes_the_pointer_on_once_after_a_compaction(self):
         self.start(task("a"))
         event = {"conversation_id": "lead", "workspace_roots": [str(self.root)]}
@@ -2268,27 +2322,85 @@ class Hooks(Workspace):
     @unittest.skipUnless(shutil.which("bun"), "bun is not installed to load the Amp plugin")
     def test_the_amp_plugin_appends_the_pointer_to_a_turn(self):
         self.start(task("a"))
+        self.assertIsNone(self.amp_event("other"))
+        result = self.amp_event("lead")
+        self.assertEqual(result["message"]["display"], False)
+        self.assertIn("You lead orchestrated work", result["message"]["content"])
+        self.assertIn("--hook Amp", result["message"]["content"])
+
+    def test_watchdog_uses_discovered_wait_guidance_even_for_an_alias(self):
+        self.harness = "alternate"
+        path = self.root / ".nthplusio-skills" / "discovery.json"
+        wait = "No bounded wait is available for owners."
+        path.write_text(json.dumps({"schema_version": 3, "harnesses": {
+            "Example": {"aliases": [self.harness], "monitoring": {"wait": wait}}}}))
+        self.plan(task("a"))
+        self.ok("init", "--watchdog")
+        view = self.ok("next")
+        self.assertEqual(view["monitoring"]["wait"], wait)
+        self.assertIn("Only if a bounded wait", view["doNow"][0])
+        saved = json.loads(path.read_text())
+        saved["harnesses"]["Other"] = {"aliases": [self.harness], "monitoring": {"wait": "Wait up to 5s"}}
+        path.write_text(json.dumps(saved))
+        self.ok("sync")
+        view = self.ok("next")
+        self.assertIsNone(view["monitoring"]["wait"])
+        self.assertIn("Missing monitoring.wait", view["doNow"][0])
+
+    @unittest.skipUnless(shutil.which("bun"), "bun is not installed to load the Amp plugin")
+    def test_watchdog_limit_is_pinned_until_refresh_and_zero_disables_all_hooks(self):
+        self.plan(task("a"))
+        self.ok("init", "--watchdog")
+        self.edit_state(lambda s: s["run"]["settings"]["limits"].pop("watchdog_continuations"))
+        config = self.root / ".nthplusio-skills" / "config.json"
+        for old, limit in ((3, 2), (2, 0)):
+            config.write_text(json.dumps({"schema_version": 1, "sections": {"orchestrate": {
+                "limits": {"watchdog_continuations": limit}}}}))
+            self.assertEqual(self.amp_event("lead", "done")["maxContinuations"], old)
+            self.ok("sync", "--refresh-settings")
+        self.assertFalse(self.ok("next")["watchdog"])
+        self.assertIsNone(self.amp_event("lead", "done"))
+        stop = {"hook_event_name": "Stop", "session_id": "lead", "stop_hook_active": False}
+        for client in ("claude", "codex"):
+            self.assertEqual(self.hook("stop.py", stop, client, str(self.root)), "")
+
+    @unittest.skipUnless(shutil.which("bun"), "bun is not installed to load the Amp plugin")
+    def test_watchdog_only_continues_an_opted_in_writer_once_per_snapshot(self):
+        self.start(task("a"))
+        self.assertIsNone(self.amp_event("lead", "done"))
+        self.ok("sync", "--watchdog")
+        self.assertIsNone(self.amp_event("lead", "error"))
+        for status, message in (("cancelled", "hello"), ("done", "Pause the run, I will be back tomorrow.")):
+            self.assertIsNone(self.amp_event("lead", status, message))
+            self.assertIsNone(self.amp_event("lead", "done", "What is the status?"))
+            self.ok("sync", "--watchdog")
+        self.assertIsNone(self.amp_event("other", "done"))
+        result = self.amp_event("lead", "done")
+        self.assertEqual(result["action"], "continue")
+        self.assertEqual(result["maxContinuations"], 3)
+        self.assertIn(str(self.workspace.resolve()), result["userMessage"])
+        self.ok("note", "--message", "No change in work")
+        self.assertIsNone(self.amp_event("lead", "done", result["userMessage"]))
+        self.ok("reserve", "--task", "a")
+        self.assertEqual(self.amp_event("lead", "done", result["userMessage"])["action"], "continue")
+        self.ok("sync", "--no-watchdog")
+        self.assertIsNone(self.amp_event("lead", "done"))
+
+    def amp_event(self, thread, *args):
         plugin = self.root / "plugin.ts"
         source = (SKILL / "assets" / "hooks" / "amp" / "orchestrate-resume.ts").read_text()
         plugin.write_text(source.replace("'skills/scoussens-skills/orchestrating-work/scripts/run.py'", repr(str(SCRIPT))))
         driver = self.root / "driver.mjs"
         driver.write_text(AMP_DRIVER)
-        for thread, expected in (("lead", True), ("T-someone-else", False)):
-            done = subprocess.run(["bun", str(driver), str(plugin), str(self.root), thread], capture_output=True,
-                                  text=True, env=self.env)
-            self.assertEqual(done.returncode, 0, done.stderr)
-            result = json.loads(done.stdout)
-            if expected:
-                self.assertEqual(result["message"]["display"], False)
-                self.assertIn("You lead orchestrated work", result["message"]["content"])
-                self.assertIn("--hook Amp", result["message"]["content"])
-            else:
-                self.assertIsNone(result)
+        done = subprocess.run(["bun", str(driver), str(plugin), str(self.root), thread, *args], capture_output=True,
+                              text=True, env=self.env)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        return json.loads(done.stdout)
 
 
 # Loads the plugin with a stand-in for Amp's plugin API: agent.start, ctx.$ and the workspace root.
 AMP_DRIVER = """
-const [plugin, root, thread] = process.argv.slice(2)
+const [plugin, root, thread, status, message = 'hello'] = process.argv.slice(2)
 const handlers = {}
 ;(await import(plugin)).default({ on: (name, handler) => { handlers[name] = handler },
   helpers: { filePathFromURI: (uri) => uri.replace('file://', '') } })
@@ -2298,7 +2410,7 @@ const $ = (strings, ...values) => {
   const done = Bun.spawnSync(argv)
   return Promise.resolve({ exitCode: done.exitCode, stdout: done.stdout.toString(), stderr: done.stderr.toString() })
 }
-const result = await handlers['agent.start']({ thread: { id: thread }, message: 'hello' },
+const result = await handlers[status ? 'agent.end' : 'agent.start']({ thread: { id: thread }, status, message },
   { $, system: { workspaceRoot: 'file://' + root } })
 console.log(JSON.stringify(result ?? null))
 """
@@ -2322,7 +2434,7 @@ class VersionThreeRun(Workspace):
                          (True, ["T-a", "T-check"]))
         self.assertFalse([w for w in self.ok("sync", writer="T-lead")["warnings"] if "closeWorkers" in w])
         state = self.state()
-        self.assertEqual((state["run"]["schemaVersion"], state["run"]["closing"]), (6, {"how": None, "retain": None}))
+        self.assertEqual((state["run"]["schemaVersion"], state["run"]["closing"]), (7, {"how": None, "retain": None}))
         self.assertFalse(self.ok("close", "--handle-id", "T-a", writer="T-lead")["closed"]["ownerAgreed"])
 
 
@@ -2369,7 +2481,7 @@ class Decisions(Workspace):
     def answer(self, ident, words):
         """The owner saw the card, then ruled."""
         self.decide("shown", ident, "--where", "reply 1")
-        self.decide("answer", ident, "--ruling", words)
+        self.decide("answer", ident, "--source", "owner", "--where", "owner message", "--ruling", words)
 
     def shell(self, command):
         done = subprocess.run(command, shell=True, capture_output=True, text=True, env=self.env, cwd=self.cwd)
@@ -2535,7 +2647,8 @@ class Decisions(Workspace):
         self.assertEqual(ledger["summary"], self.decide("summary"))  # the line decisions.py prints, unchanged
         self.assertEqual({k: ledger["counts"][k] for k in ("open", "blocking", "decided")},
                          {"open": 3, "blocking": 2, "decided": 1})
-        self.assertEqual((ledger["ledger"], ledger["details"], ledger["fault"]), (str(self.ledger),) * 2 + (None,))
+        self.assertEqual((ledger["ledger"], ledger["details"], ledger["fault"]),
+                         (str(self.ledger), str(self.ledger.with_suffix(".md")), None))
         self.assertEqual(found["awaitingDecision"], {"b": ["D1", "D5"]})
         self.assertEqual(ledger["outsidePlan"], {})  # "the push to a remote" is not this run's: it holds nothing
         self.assertEqual(found["launchable"], ["a", "c"])  # c's ask is answered
@@ -2625,6 +2738,7 @@ class Decisions(Workspace):
         self.assertEqual(current["decisionQueue"]["waitingOn"], {"D2": ["D1"]})
         self.assertEqual(current["decisionQueue"]["ready"], ["D1"])
         self.assertIn("c", current["launchable"])
+        self.decide("render")
         self.answer("D1", "Use main")
         self.assertIn("Release timing", self.refused("review-decisions", "--impact", "done"))
         state = self.ok("next")
@@ -2677,7 +2791,8 @@ class Decisions(Workspace):
         self.assertFalse(any(step.startswith("Show the owner") for step in steps))
         self.assertTrue(any(step.startswith("Nothing else can start") for step in steps))
         answer = re.findall(r"`([^`]+)`", next(s for s in steps if s.startswith("Nothing")))[0]
-        self.shell(answer.replace("<id>", "D1").replace("<their words>", "'Go ahead.'"))
+        self.shell(answer.replace("<id>", "D1").replace("<message>", "'owner message'")
+                   .replace("<their words>", "'Go ahead.'"))
         self.assertEqual(self.ok("next")["decisionQueue"]["changed"], ["D1"])
         self.ok("review-decisions", "--impact", "Docs still need a ruling")
         self.assertEqual(self.ok("next")["decisionQueue"]["askNext"], "D2")
@@ -2701,7 +2816,7 @@ class Decisions(Workspace):
         self.start(task("a"), task("b"))
         changes = (lambda: self.ask("b"), lambda: self.decide("edit", "D1", "--question", "Which remote?"),
                    lambda: self.decide("shown", "D1", "--where", "reply 2"),
-                   lambda: self.decide("answer", "D1", "--ruling", "origin"),
+                   lambda: self.decide("answer", "D1", "--source", "owner", "--where", "owner message", "--ruling", "origin"),
                    # another skill, writing the repository's ledger from its root with no --ledger
                    lambda: self.decide("add", "--question", "Another skill's?", *FIELDS, cwd=self.root,
                                        ledger=False))
@@ -2788,13 +2903,15 @@ class Decisions(Workspace):
         ruling = self.root / "ruling.md"
         ruling.write_text("Keep them.\n\nBut rename `qty` to `quantity`.\n")
         self.decide("shown", "D1", "--where", "reply 1")
-        self.decide("answer", "D1", "--ruling-file", ruling, "--at", "2026-12-15T09:30:00-06:00")
+        self.decide("answer", "D1", "--source", "owner", "--where", "owner message",
+                    "--ruling-file", ruling, "--at", "2026-12-15T09:30:00-06:00")
         self.decide("add", "--kind", "decided", "--question", "Skip the browser tests.", "--why", "No browser.")
         self.decide("veto", "D2", "--ruling", "No, run them.", "--at", "2026-12-15T10:00:00-06:00")
         self.ask(question="Which remote?")
         long = "Push to origin, " + "and tell me first, " * 12 + "every time."
         self.decide("shown", "D3", "--where", "reply 2")
-        self.decide("answer", "D3", "--ruling", long, "--at", "2026-12-15T11:00:00-06:00")
+        self.decide("answer", "D3", "--source", "owner", "--where", "owner message",
+                    "--ruling", long, "--at", "2026-12-15T11:00:00-06:00")
         text = self.report()
         section = text[text.index("## Decisions"):text.index("## What the recorder cannot know")]
         rulings = [line for line in section.splitlines() if "2026-12-15: " in line]
@@ -2810,6 +2927,8 @@ class Decisions(Workspace):
         self.assertNotIn("still standing", text)  # D2 was vetoed
         # The ledger still holds every word the owner said.
         self.assertEqual(json.loads(self.decide("list", "--json"))[2]["ruling"]["text"], long)
+        self.decide("supersede", "D1", "--by", "D3")
+        self.assertIn("D1: Keep the old names? Superseded by D3", self.report())
 
     def test_the_report_ends_an_open_ask_with_its_notes_file(self):
         self.start(task("a"), task("b"))
@@ -2847,6 +2966,7 @@ class Decisions(Workspace):
         self.assertIn("- D2: Picked a name. (not yet shown to the owner)", text)
         self.assertEqual(self.ledger.read_text(), old)  # the recorder only reads: the file is as it was
         # The lead's next save rewrites the file, and the report names where the earlier card went.
+        self.decide("render")
         self.decide("shown", "D1", "D2", "--where", "reply 1")
         notes = self.ledger.parent / "decisions" / "D1.md"
         self.assertIn("I recommend main.", notes.read_text())
@@ -2938,6 +3058,21 @@ class LedgerInTheCheckout(Repository):
         found = self.ok("receipt", "--task", "a", "--in-place")
         self.assertEqual((found["ok"], found["changed"], found["unowned"]), (True, ["packages/a/new.py"], []))
 
+    def test_receipt_excludes_configured_ledger_notes_and_rendered_pages(self):
+        path = self.root / ".nthplusio-skills" / "config.json"
+        config = json.loads(path.read_text())
+        config["sections"]["decisions"] = {"ledger": "decisions-team.json"}
+        path.write_text(json.dumps(config))
+        self.start(task("a"))
+        self.dispatch("a", "--route", "shared")
+        self.write("packages/a/new.py")
+        self.finish("a", "## Status\nsuccess\n")
+        self.decide(("add", "--question", "Q?", *FIELDS), ("notes", "D1"), ("render", "--notes"))
+        out = self.ok("next")
+        self.assertEqual(out["decisions"]["ledger"], str(path.with_name("decisions-team.json")))
+        found = self.ok("receipt", "--task", "a", "--in-place", seen=out["token"])
+        self.assertEqual(found["changed"], ["packages/a/new.py"])
+
     def test_an_in_place_receipt_leaves_out_the_notes_the_lead_writes_on_a_decision(self):
         self.start(task("a"))
         self.dispatch("a", "--route", "shared")
@@ -3010,14 +3145,16 @@ class LeadText(Workspace):
     def test_the_skill_names_the_commands_that_keep_the_number_of_open_workers_down(self):
         skill = (SKILL / "SKILL.md").read_text(encoding="utf-8")
         for part in ("Reconcile before closure.", '`"closeWorkers": false`',
-                     "Amp requires `archived: true`", "run.py adopt <workspace>", "`--reuse <handle>`",
+                     "run.py adopt <workspace>", "`--reuse <handle>`",
                      "`--merged <the commit it landed as>`", "the total number of launches in the whole run",
                      "It is not the number of workers at once"):
             self.assertIn(part, skill)
         usage = SCRIPT.read_text(encoding="utf-8").split('"""')[1]
         for part in ("run.py adopt <workspace>", "[--reuse HANDLE]", "--merged SHA [--after SHA]"):
             self.assertIn(part, usage)
-        self.assertIn("record it with `run.py adopt`", (SKILL / "references" / "amp.md").read_text(encoding="utf-8"))
+        amp = (SKILL / "references" / "amp.md").read_text(encoding="utf-8")
+        for part in ("record it with `run.py adopt`", "Amp requires `archived: true`"):
+            self.assertIn(part, amp)
 
 
 class Inspecting(Workspace):
@@ -3061,6 +3198,7 @@ class Inspecting(Workspace):
         self.start(task("a"), task("b"))
         self.dispatch("a")
         self.dispatch("b")
+        self.ok("inspect", "--task", "b", "--state", "working")
         done = self.ok("inspect", "--task", "a", "--state", "idle", "--note", "said it would carry on,\n then ended its turn")
         self.assertIn("a: not running, whatever the task's status says", done["advice"][0])
         self.assertIn("stalled, not that it is building", done["advice"][0])
@@ -3267,7 +3405,7 @@ class VersionFourRun(Workspace):
         self.assertIn("run sync --writer lead once", self.refused("inspect", "--task", "a", "--state", "working"))
         self.ok("sync")
         state = self.state()
-        self.assertEqual((state["run"]["schemaVersion"], state["run"]["inspecting"]), (6, None))
+        self.assertEqual((state["run"]["schemaVersion"], state["run"]["inspecting"]), (7, None))
         row = state["tasks"][0]
         self.assertEqual((row["inspected"], row["headCommit"], row["history"][0]["briefPath"]), (None, None, None))
         self.ok("inspect", "--task", "a", "--state", "idle")
@@ -3294,7 +3432,7 @@ class VersionFiveRun(Workspace):
                          ([], ["T-a"], True))
         self.assertIn("run sync --writer lead once", self.refused("adopt", "--handle-id", "T-old", "--note", "x"))
         self.ok("sync")
-        self.assertEqual((self.state()["run"]["schemaVersion"], self.state()["adopted"]), (6, []))
+        self.assertEqual((self.state()["run"]["schemaVersion"], self.state()["adopted"]), (7, []))
         self.ok("adopt", "--handle-id", "T-old", "--note", "From before the run; nothing unsaved.")
         self.assertFalse(self.ok("close", "--handle-id", "T-a")["closed"]["ownerAgreed"])
 
