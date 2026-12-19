@@ -66,6 +66,20 @@ class Recovery(test_run.Repository):
         locator = json.loads((self.store / "locators" / "lead.json").read_text())
         return locator, Path(locator["checkpoint"])
 
+    def test_unsafe_handoff_cannot_advance_the_store(self):
+        self.save()
+        before = self.latest()
+        handoff = self.workspace / "handoffs" / "a.1.md"
+        value = "x" * 32
+        handoff.write_text("password=" + value)
+        error = self.recover("save", "--root", self.root, ok=False)
+        self.assertIn("credential", error)
+        self.assertNotIn(value, error)
+        handoff.unlink()
+        handoff.symlink_to(self.root / "packages/a/old.py")
+        self.assertIn("symbolic link", self.recover("save", "--root", self.root, ok=False))
+        self.assertEqual(self.latest(), before)
+
     def test_a_lead_resumes_with_its_records_ledger_and_branch_in_a_fresh_clone(self):
         saved = self.save()
         # The ledger travels in the checkpoint; the settings file and the uncommitted source do not.

@@ -45,6 +45,12 @@ RUN_FILES = REQUIRED + ("quality.json", "lifecycle.json", "decision-weights.json
 RUN_DIRS = ("handoffs", "briefs")
 TRANSIENT = ("watchdog.paused",)  # removed on purpose when the run resumes, so a later checkpoint may lack it
 DISCOVERY = Path(".nthplusio-skills") / "discovery.json"
+CREDENTIAL = re.compile(
+    rb"-----BEGIN [A-Z ]*PRIVATE KEY-----|\b(?:gh[pousr]_|github_pat_)[A-Za-z0-9_]{30,}|"
+    rb"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b|\bxox[abprs]-[A-Za-z0-9-]{10,}|\bsk-[A-Za-z0-9_-]{20,}|"
+    rb"\bBearer\s+[A-Za-z0-9._~+/=-]{24,}|"
+    rb"(?i:\b(?:api[_-]?key|secret|password|passwd|token)\b[\"']?\s*[:=]\s*[\"']?[A-Za-z0-9+/_=-]{24,})"
+)
 
 
 class Refusal(Exception):
@@ -463,6 +469,8 @@ def files_of(records, lid):
     out = {}
     for path in sorted(found):
         try:
+            if path.resolve() != path:
+                raise Refusal(f"recovery fault: a checkpoint cannot follow a symbolic link at {path}")
             out[path.relative_to(root).as_posix()] = path.read_bytes()
         except OSError as err:
             raise Refusal(f"recovery fault: {path} cannot be read ({err}); a checkpoint without it would be "
@@ -537,6 +545,8 @@ def checkpoint(records, lid):
             if missing:
                 raise Refusal(f"recovery fault: restore {sorted(missing)[0]} before advancing the checkpoint")
         for name, data in files.items():
+            if CREDENTIAL.search(data):
+                raise Refusal(f"recovery fault: {name} looks like it contains a credential; remove it before saving")
             if not valid(Path(name), data):
                 raise Refusal(f"recovery fault: repair {name} before advancing the checkpoint")
         if locator and locator.get("content") == content:
