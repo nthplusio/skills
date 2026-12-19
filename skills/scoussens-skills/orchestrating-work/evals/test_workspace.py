@@ -29,6 +29,19 @@ class Assignment(Workspace):
                                "--writer", "lead", "--seen", self.ok("next")["token"], *args],
                               capture_output=True, check=True, env=self.env, text=True).stdout
 
+    def test_correction_restores_review_obligation_even_with_no_open_cards(self):
+        self.start(self.research)
+        self.enter()
+        self.observe()
+        self.ok("review-decisions", "--impact", "Compare both dates")
+        self.assertNotIn(["review-decisions", "demo"], self.enter()["obligations"]["items"])
+        self.observe()
+        self.ok("record", "--kind", "correction", "--principal", "owner", "--source-ref", "msg-3",
+                "--authenticated", "--text", "Use publication dates only", "--writer", "lead",
+                "--seen", self.ok("next")["token"])
+        self.assertIn(["review-decisions", "demo"], self.enter()["obligations"]["items"])
+        self.assertTrue(self.ok("next")["decisionQueue"]["reviewRequired"])
+
     def test_old_inventory_cannot_be_reused_on_reentry(self):
         self.start(self.research)
         self.enter()
@@ -151,6 +164,9 @@ class Assignment(Workspace):
                      "--result-file", handoff)
         current = self.ok("next")
         self.assertTrue(current["storage"]["current"])
+        self.assertFalse(current["goalAccepted"])
+        self.ok("review-decisions", "--impact", "No outstanding choices for this finding")
+        current = self.ok("next")
         self.assertTrue(current["goalAccepted"])
         self.assertFalse(current["closeout"])
         self.assertEqual(current["lifecycle"]["counts"]["finishedStillOpen"], 2)

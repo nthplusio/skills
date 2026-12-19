@@ -52,7 +52,7 @@ def task(name, kind="worker", **extra):
 
 
 WRITES = ("init", "sync", "dispatch", "complete", "integrate", "note", "reserve", "release", "takeover", "close",
-          "inspect", "adopt")
+          "inspect", "adopt", "review-decisions")
 # What every brief of a task holds for the recorder to take it: the handoff headings it reads, then the task and the lead.
 BRIEF = "## Status\n## Branch\n## Verification\n## Target\nYou are a worker in this run. Your task is {task}. The lead is {writer}.\n"
 
@@ -2496,6 +2496,7 @@ class Decisions(Workspace):
         self.start(task("a"), task("b"))
         self.ask("a")
         self.ask("b", question="Ship the docs?")
+        self.ok("review-decisions", "--impact", "Both questions need the owner")
         found = self.ok("next")
         commands = [c for step in found["doNow"] for c in re.findall(r"`([^`]+)`", step) if str(DECISIONS) in c]
         rule = next(rule for rule in found["rules"] if "summary line" in rule)
@@ -2602,21 +2603,68 @@ class Decisions(Workspace):
         self.ok("report")
         self.ok("status")
 
-    def test_do_now_says_what_the_run_waits_on_and_to_show_unseen_cards(self):
+    def test_deferred_reply_still_blocks_its_task_and_children(self):
         self.start(task("a"), task("b"))
+        self.ask("a")
+        self.ask("b", question="Independent?")
+        self.decide("add", "--question", "Child?", *FIELDS, "--after", "D1", "--block", "demo/a")
+        self.decide("shown", "D1", "--where", "reply 1")
+        self.assertIn("already shown", self.refused("review-decisions", "--impact", "Later", "--defer", "D2"))
+        self.ok("review-decisions", "--impact", "Owner deferred the branch", "--defer", "D1")
+        state = self.ok("next")
+        self.assertEqual(state["decisionQueue"]["askNext"], "D2")
+        self.assertEqual(state["decisionQueue"]["waitingOn"], {"D3": ["D1"]})
+        self.assertIn("D1", state["awaitingDecision"]["a"])
+
+    def test_route_requires_replanning_before_promoting_a_linked_card(self):
+        self.ask("a")
+        self.decide("add", "--question", "Who reviews?", *FIELDS, "--after", "D1", "--block", "demo/b")
+        self.start(task("a"), task("b"), task("c"), decisionRoutes=[{"topic": "Release timing", "after": ["D1"]}])
+        self.ok("review-decisions", "--impact", "Timing depends on the branch")
+        current = self.ok("next")
+        self.assertEqual(current["decisionQueue"]["waitingOn"], {"D2": ["D1"]})
+        self.assertEqual(current["decisionQueue"]["ready"], ["D1"])
+        self.assertIn("c", current["launchable"])
+        self.answer("D1", "Use main")
+        self.assertIn("Release timing", self.refused("review-decisions", "--impact", "done"))
+        state = self.ok("next")
+        self.assertEqual(state["launchable"], ["c"])
+        self.assertIn("review-decisions", self.refused("reserve", "--task", "a"))
+        queue = state["decisionQueue"]
+        self.assertEqual(queue["revisit"], ["Release timing"])
+        self.assertEqual(queue["reviewIds"], ["D1", "D2"])
+        self.plan(task("a"), task("b"), task("c"))
+        self.ok("sync", seen=False)
+        self.decide("edit", "D2", "--question", "Who reviews main?")
+        self.ok("review-decisions", "--impact", "Main has a fixed release window; updated reviewers")
+        self.assertEqual(self.ok("next")["decisionQueue"]["askNext"], "D2")
+        self.plan(task("a"), task("b"), task("c"), goal="Prepare a preview only")
+        self.ok("sync", seen=False)
+        queue = self.ok("next")["decisionQueue"]
+        self.assertTrue(queue["planChanged"])
+        self.assertEqual(queue["reviewIds"], ["D1", "D2"])
+        self.assertIsNone(queue["askNext"])
+        self.assertEqual(json.loads(self.ledger.read_text())["entries"][0]["ruling"]["text"], "Use main")
+
+    def test_do_now_says_what_the_run_waits_on_and_to_show_unseen_cards(self):
+        self.start(task("a"), task("b"), decisionIds=["D3"])
         self.ask("a")
         self.ask("b", question="Ship the docs?")
         self.decide("add", "--kind", "decided", "--question", "Skip the browser tests.", "--why", "No browser.")
+        self.ask(blocks=["other/a"], question="Unrelated?")
+        self.ok("review-decisions", "--impact", "Both questions are independent")
         found = self.ok("next")
+        self.assertEqual(found["decisionQueue"]["ready"], ["D1", "D2"])
         self.assertFalse(found["settled"])  # held tasks still have to run
         steps = found["doNow"]
         self.assertFalse(any(step.startswith("The run is settled") for step in steps))
         show = next(step for step in steps if step.startswith("Show the owner"))
-        self.assertIn("D1, D2, D3", show)
+        self.assertIn("D1, D3", show)
         card, shown = re.findall(r"`([^`]+)`", show)
-        self.assertIn(f"{DECISIONS} card --unshown", card)
+        self.assertIn(f"{DECISIONS} card D1 D3", card)
         printed = self.shell(card).stdout  # the text the lead puts in front of the owner
-        for part in ("**D1. Which branch?**", "**D2. Ship the docs?**", "**Recommendation:** Target main",
+        self.assertNotIn("Ship the docs?", printed)
+        for part in ("**D1. Which branch?**", "**Recommendation:** Target main",
                      "(b) Target a release branch", "`demo/a`", "**D3.** Skip the browser tests. No browser."):
             self.assertIn(part, printed)
         wait = next(step for step in steps if step.startswith("Nothing else can start"))
@@ -2624,12 +2672,17 @@ class Decisions(Workspace):
             self.assertIn(part, wait)
         self.assertFalse(any("Wait for the running agents" in step for step in steps))
         self.shell(shown.replace("<a link to your reply, or this thread's link or id>", "'reply 3'"))
-        self.assertEqual(self.decide("list", "--unshown"), "")
+        self.assertIn("D2", self.decide("list", "--unshown"))
         steps = self.ok("next")["doNow"]
         self.assertFalse(any(step.startswith("Show the owner") for step in steps))
         self.assertTrue(any(step.startswith("Nothing else can start") for step in steps))
         answer = re.findall(r"`([^`]+)`", next(s for s in steps if s.startswith("Nothing")))[0]
         self.shell(answer.replace("<id>", "D1").replace("<their words>", "'Go ahead.'"))
+        self.assertEqual(self.ok("next")["decisionQueue"]["changed"], ["D1"])
+        self.ok("review-decisions", "--impact", "Docs still need a ruling")
+        self.assertEqual(self.ok("next")["decisionQueue"]["askNext"], "D2")
+        self.decide("veto", "D3", "--ruling", "Test in a browser")
+        self.assertEqual(self.ok("next")["decisionQueue"]["changed"], ["D3"])
         steps = self.ok("next")["doNow"]
         self.assertTrue(steps[0].startswith("Launch a:"))
         self.assertFalse(any(step.startswith("Nothing else can start") for step in steps))

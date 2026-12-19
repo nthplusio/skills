@@ -9,6 +9,8 @@ import persistence
 
 def decisions(run):
     ids = set(run.plan.get("decisionIds", []))
+    for route in run.plan.get("decisionRoutes", []):
+        ids.update(route["after"])
     quality = run.quality or {}
     ids.update(a["decision"] for a in quality.get("amendments", []) if a.get("decision"))
     for brief in quality.get("briefs", {}).values():
@@ -51,6 +53,10 @@ def render(run, entries):
         lines += ["", "[Decision ledger](../../.nthplusio-skills/decisions.json)"]
     else:
         lines.append("- None recorded.")
+    if plan.get("decisionRoutes"):
+        lines += ["", "## Conditional topics", ""]
+        for route in plan["decisionRoutes"]:
+            lines.append(f"- After {', '.join(route['after'])}: {line(route['topic'])}")
     body = ("\n".join(lines) + "\n").encode()
     return f"<!-- orchestration-plan: {plan['rootSlug']} {sha256(body).hexdigest()} -->\n".encode() + body
 

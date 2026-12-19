@@ -6,6 +6,7 @@ Usage:
   run.py check <workspace> [--root DIR] [--depth N]
   run.py sync <workspace> --writer ID [--refresh-settings] [--root DIR]
   run.py next <workspace>
+  run.py review-decisions <workspace> --writer ID --seen TOKEN --impact TEXT [--defer ID ...]
   run.py plan-record <workspace> --writer ID --seen TOKEN
   run.py backup <workspace> --writer ID --remote NAME --branch BRANCH --commit SHA
   run.py reserve <workspace> --writer ID --task NAME [--reuse HANDLE]
@@ -968,6 +969,59 @@ class Run:
                 "counts": decisions.counts(self.ledger), "details": self.ledger["published"] or path,
                 "outsidePlan": outside, "holdingThisRun": holding, "priority": [ask["id"] for ask in self.asks]}
 
+    def decision_queue(self):
+        if self.ledger_fault or self.quality_fault:
+            return {"fault": self.ledger_fault or self.quality_fault}
+        try:
+            entries = sibling("repo_plan").decisions(self)
+        except ValueError as err:
+            return {"fault": str(err)}
+        scoped = {e["id"]: e for e in entries}
+        opened = {a["id"] for a in self.asks}
+        pending = [scoped[a["id"]] for a in self.asks if a["id"] in scoped]
+        waiting = {e["id"]: sorted(opened.intersection(e["after"])) for e in pending}
+        routes = self.plan.get("decisionRoutes", [])
+        revisit = [r["topic"] for r in routes if not opened.intersection(r["after"])]
+        # Showing a card changes delivery, not the decision the lead reviewed.
+        children = {}
+        for entry in entries:
+            for parent in entry["after"]:
+                children.setdefault(parent, []).append(entry["id"])
+        inputs = {e["id"]: plan_digest({k: v for k, v in e.items() if k != "shown"})
+                  for e in (self.ledger or {}).get("entries", []) if e["id"] in scoped or e["id"] in children}
+        missing = children.keys() - inputs.keys()
+        if missing:
+            return {"fault": "Missing decision prerequisites: " + ", ".join(sorted(missing))}
+        directives = [d for d in getattr(self, "goal", {}).get("directives", [])
+                      if d["kind"] in ("directive", "correction")]
+        goal = plan_digest([self.plan, directives, (self.quality or {}).get("amendments", [])])
+        prior = self.meta.get("decisionReview", {})
+        old = prior.get("inputs", {})
+        changed = sorted(i for i in old.keys() | inputs.keys() if old.get(i) != inputs.get(i))
+        plan_changed = goal != prior.get("goal")
+        review = bool(changed or revisit or (plan_changed and (prior or self.settings.get("seatPlan"))))
+        affected = set(scoped if plan_changed else changed)
+        todo = list(affected)
+        while todo:
+            for child in children.get(todo.pop(), []):
+                if child not in affected:
+                    affected.add(child)
+                    todo.append(child)
+        ready = [e["id"] for e in pending if not waiting[e["id"]]]
+        shown = [e["id"] for e in pending if e["shown"]]
+        deferred = [] if review else prior.get("deferred", [])
+        candidate = next((i for i in ready if i not in shown), None)
+        held = sorted({b[len(self.prefix):] for e in entries if e["id"] in affected and e["status"] != "open"
+                       for b in e["blocks"] if b.startswith(self.prefix)}) if prior else []
+        return {"snapshot": {"goal": goal, "inputs": inputs}, "reviewRequired": review,
+                "heldForReview": held,
+                "planChanged": plan_changed, "changed": changed, "reviewIds": sorted(affected),
+                "lastImpact": prior.get("impact"), "routes": routes, "revisit": revisit,
+                "open": list(waiting), "waitingOn": {i: ids for i, ids in waiting.items() if ids},
+                "awaitingReply": shown, "deferred": deferred, "ready": ready,
+                "askNext": None if review or set(shown).difference(deferred) else candidate,
+                "disclose": [e["id"] for e in entries if e["status"] == "standing" and not e["shown"]]}
+
     def plan_edited(self):
         """Whether plan.json changed after init or the last sync."""
         recorded = self.meta["planDigest"]
@@ -1233,6 +1287,8 @@ class Run:
         running, reserved = self.running(), self.reserved()
         to_close, holding, spent = self.to_close(), self.holding(), self.spent()
         quality = self.quality_summary()
+        queue = self.decision_queue()
+        queue.pop("snapshot", None)
         free = max(0, min(limits["concurrent"] - len(running) - len(reserved) - len(holding),
                           limits["dispatches"] - spent - len(reserved)))
         if self.settings.get("seatPlan"):
@@ -1263,6 +1319,8 @@ class Run:
                 held[row["name"]] = self.final_hold(row)
             elif asks:
                 continue  # it starts once the owner has answered: awaitingDecision lists it
+            elif row["name"] in queue.get("heldForReview", []):
+                held[row["name"]] = "Review the changed decision before launching"
             elif row["status"] == "pending":
                 ready.append(row["name"])
             else:
@@ -1396,6 +1454,7 @@ class Run:
         }
         if quality is not None:
             out["quality"] = quality
+        out["decisionQueue"] = queue
         if self.settings.get("seatPlan"):
             data = lifecycle_data(self)
             out["storage"] = sibling("persistence").run_health(self.workspace)
@@ -1417,6 +1476,8 @@ class Run:
             out["unmatchedWorkers"] = [w["handle"] for w in host["unmatched"] if w["class"] != "unrelated"]
             out["closureApprovals"] = [w["handle"] for w in host["pendingApprovals"]]
             out["goalAccepted"] = bool(out["allPassed"] and quality.get("allCovered") and not self.ledger_fault
+                                       and not queue.get("fault") and not queue["reviewRequired"]
+                                       and not queue["open"] and not queue["disclose"]
                                        and not out["awaitingDecision"] and not out["toIntegrate"] and not out["unlocated"]
                                        and not host["observationGap"] and not host["discrepancies"]
                                        and not host["modelUnverified"] and not out["pendingEffects"])
@@ -1596,13 +1657,27 @@ class Run:
         for name in out["unlocated"]:
             steps.append(f"Find where {name}'s work is: it reported success with no branch outside your checkout. "
                          "Bring it over, then integrate it.")
-        unshown = [entry["id"] for entry in (self.ledger or {}).get("entries", [])
-                   if entry["status"] in ("open", "standing") and entry["shown"] is None]
-        if unshown:
-            steps.append(f"Show the owner {', '.join(unshown)}, which they have not seen: print the cards with "
-                         f"`{self.decisions_cli('card', '--unshown')}` and put that output in your reply as printed; "
-                         f"then record it with `{self.decisions_cli('shown', ' '.join(unshown))} "
-                         f"--where <a link to your reply, or this thread's link or id>`.")
+        queue = out["decisionQueue"]
+        if queue.get("fault"):
+            if not self.ledger_fault:
+                steps.append(f"Repair decision planning: {queue['fault']}")
+        elif out.get("delivery", "open") == "open":
+            if queue["reviewRequired"]:
+                steps.append("Before asking or pausing, review the goal and affected rulings, resolve due routes, "
+                             "and record every independent choice. Sync edits, then run "
+                             f"`{cli('review-decisions')} --impact <what changed or why nothing remains>`. "
+                             "Run next and ask the next question in this reply.")
+            else:
+                cards = ([queue["askNext"]] if queue["askNext"] else []) + queue["disclose"]
+                if cards:
+                    steps.append(f"Show the owner {', '.join(cards)} now: print "
+                                 f"`{self.decisions_cli('card', *cards)}` and put that output in your reply as printed; "
+                                 f"then record it with `{self.decisions_cli('shown', *cards)} "
+                                 "--where <a link to your reply, or this thread's link or id>`.")
+                elif queue["awaitingReply"]:
+                    steps.append("Await the existing question without repeating it. Continue independent work.")
+                elif queue["waitingOn"]:
+                    steps.append("Check the upstream run for the open prerequisites in decisionQueue.waitingOn.")
         if out["awaitingDecision"] and not (out["running"] or out["reserved"] or out["launchable"]):
             holds = {}
             for name, asks in out["awaitingDecision"].items():
@@ -1617,7 +1692,7 @@ class Run:
                          "that no longer matters.")
         once = (f" --seen {self.token} holds for one write only: after each write, run `{cli('next', writes=False)}` "
                 "again and take the next command, with its new token, from the doNow it prints.")
-        if out["settled"]:
+        if out["settled"] and not (queue.get("fault") or queue["reviewRequired"] or queue["open"] or queue["disclose"]):
             steps.append(f"The run is settled: `{cli('report', writes=False)}` writes the base of your final report."
                          + (once if steps else ""))
         elif steps:
@@ -2161,6 +2236,25 @@ def cmd_next(args):
     return {"token": run.token, **out}
 
 
+def cmd_review_decisions(args):
+    with Lock(args.workspace):
+        run = open_run(args)
+        queue = run.decision_queue()
+        if queue.get("fault"):
+            raise Refusal(queue["fault"])
+        if queue["revisit"]:
+            raise Refusal("resolve or re-link these topics in plan.json and sync: " + ", ".join(queue["revisit"]))
+        impact = args.impact.strip()
+        if not impact:
+            raise Refusal("describe how the review affects the plan or why no choices remain")
+        if set(args.defer) - set(queue["awaitingReply"]):
+            raise Refusal("defer only an open question already shown in this run")
+        run.meta["decisionReview"] = {**queue["snapshot"], "impact": impact, "deferred": args.defer}
+        run.attention(f"Decision review ({', '.join(queue['changed']) or 'plan'}): {impact}")
+        run.save()
+        return {"ok": True}
+
+
 def cmd_plan_record(args):
     with Lock(args.workspace):
         run = open_run(args)
@@ -2208,6 +2302,8 @@ def launch_gate(run, row, task, name, launched, reuse=None):
         which = "; ".join(f"{ask['id']} ({' '.join(ask['question'].split())})" for ask in asks)
         raise Refusal(f"{name} waits on decision {which}, which the owner has to answer first; {stop}see it with "
                       f"`{run.decisions_cli('list', '--status open')}`, and once the owner has answered it, run next")
+    if name in run.decision_queue().get("heldForReview", []):
+        raise Refusal(f"{name} depends on a changed decision; {stop}review-decisions before launching")
     held = run.unintegrated(row)
     unmet = [other for other in run.unmet(row) if other not in held]
     if unmet:
@@ -3748,6 +3844,9 @@ def main(argv=None):
     p.add_argument("--root", help="the repository, when it is not the one this run recorded")
     command("next", cmd_next)
     command("plan-record", cmd_plan_record, writes=True)
+    p = command("review-decisions", cmd_review_decisions, writes=True)
+    p.add_argument("--impact", required=True)
+    p.add_argument("--defer", action="append", default=[])
     p = command("backup", cmd_backup, writes=True)
     p.add_argument("--remote", required=True)
     p.add_argument("--branch", required=True)

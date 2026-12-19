@@ -18,6 +18,7 @@ In a fresh checkout, read the committed working plan, ledger, notes and referenc
 - `determination`: optional owner override for this run only (`low`, `balanced` or `high`). Read `determination` in `next` for the effective level, source and policy version.
 - `ledgerRequired`: set true when the workspace must already have a decision ledger. Losing an expected ledger holds launches.
 - `decisionIds`: shared ledger IDs such as `["D3", "D8"]` for choices without a task block, including autonomous decisions. The recorder also includes this slug's blocks and IDs cited by amendments, briefs and checks. Retain IDs after vetoes and withdrawals so the outcome can explain them.
+- `decisionRoutes`: conditional topics such as `[{"topic":"Delivery windows if delivery is offered","after":["D3"]}]`. Reference open asks. Follow the [decision loop](decisions.md) before drafting dependent questions. Keep the parent ID in scope after removing its route.
 - `baseBranch`: for Git work, where tasks start when they set no `startingRef`.
 - `prBase`: the branch the final pull request targets, when it differs from `baseBranch`.
 - `repoUrl`: the shared repository for Git work. Omit both Git fields for other work. Name the sources, result and checks in the brief instead.

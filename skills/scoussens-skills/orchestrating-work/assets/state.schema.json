@@ -152,6 +152,15 @@
           ],
           "description": "what the working tree held when the run began, or at the first sync that could record it; null while the root is not a Git repository with a commit"
         },
+        "decisionReview": {
+          "type": "object", "required": ["goal", "inputs", "impact"], "additionalProperties": false,
+          "properties": {
+            "goal": {"type": "string"},
+            "inputs": {"type": "object", "additionalProperties": {"type": "string"}},
+            "deferred": {"type": "array", "items": {"type": "string"}},
+            "impact": {"type": "string", "minLength": 1}
+          }
+        },
         "planDigest": {
           "type": [
             "string",

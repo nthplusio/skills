@@ -758,6 +758,11 @@ def obligations(lead, runs):
         items += [("stalled", f"{slug}/{r['task']}") for r in out["stalled"]]
         items += [("resend-handoff", f"{slug}/{r['task']}") for r in out.get("needsResend", [])]
         items += [("approval", f"{slug}/{name}") for name in out["awaitingDecision"]]
+        queue = out.get("decisionQueue", {})
+        if out.get("delivery", "open") == "open":
+            if queue.get("fault") or queue.get("reviewRequired"):
+                items.append(("review-decisions", slug))
+            items += [("decision", f"{slug}/{ident}") for ident in queue.get("open", []) + queue.get("disclose", [])]
         items += [("integrate", f"{slug}/{name}") for name in out["toIntegrate"]]
         items += [("close-worker", f"{slug}/{item['agentId']}") for item in out["toClose"]]
         items += [("exhausted", f"{slug}/{item['task']}") for item in out["exhausted"]]

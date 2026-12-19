@@ -25,7 +25,7 @@ You are the lead: you own the goal, the plan and the final judgment, and you are
 - **Running means dispatched, not working.** The recorder knows that you launched a task, not what its agent is doing now. Before you tell the owner a task is running or building, read its agent's state with the harness's own tool and record it with `run.py inspect`. An agent that is idle with no handoff has stalled, whatever it said it would do next.
 - **Check once, on the whole.** One independent check runs on the integrated result; a single task gets its own verifier only when a mistake there is costly or hard to see.
 - **Close workers promptly.** Confirm retention, authority and host state through [lifecycle](references/lifecycle.md). An idle worker is still open.
-- **Apply determination before asking.** Record autonomous choices and owner questions through `decision-needed` in the [shared ledger](references/decisions.md). Show each choice once for veto.
+- **Plan ahead, ask one at a time.** At kickoff, on resume, after every ruling or change of goal, and before pausing, follow the [decision loop](references/decisions.md). Apply determination to every independent choice and record the whole ready queue before asking. Ask `decisionQueue.askNext` in this reply without waiting for “continue”. Keep independent work moving.
 - **On every entry, run `run.py resume --root <root> --handle <you>` before acting.** Read the full relevant records and all obligation pages.
 
 ## 0. Restore leadership before acting
