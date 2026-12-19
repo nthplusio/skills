@@ -23,6 +23,20 @@ Usage:
   run.py close <workspace> --writer ID --handle-id ID [--owner-agreed]
   run.py report <workspace>
   run.py leads --root DIR [--handle ID] [--paths]
+  run.py reconcile <workspace> [--entry --writer ID]
+  run.py observe <workspace> --writer ID --source TEXT --file FILE [--partial] [--scope workers|handle:ID]
+                 [--fresh-minutes N] [--observed-at TIME] [--pages N]
+  run.py grant <workspace> --writer ID (--principal P --action A --target T --source-channel C --source-ref REF
+               [--authenticated] [--deny] [--until TIME] | --revoke GRANT --source-ref REF)
+  run.py effect <workspace> --writer ID (--intend ACTION --target T [--detail TEXT] |
+                --settle OP --outcome done|absent|failed --evidence TEXT)
+  run.py classify <workspace> --writer ID --handle-id ID --as related|unrelated|unknown|retained --note TEXT
+                  [--review TEXT]
+  run.py except <workspace> --writer ID --task NAME --reason TEXT
+  run.py transfer <workspace> --writer NEW --from OLD --grant GRANT --checkpoint DIGEST
+
+The last seven keep the run's worker lifecycle and authority in lifecycle.json beside state.json, through
+scripts/lifecycle.py: see references/lifecycle.md.
 
 The workspace holds plan.json, which the lead writes, and state.json,
 decision-weights.json, handoffs/ and briefs/, which only this script writes. It never launches, messages or stops
@@ -1588,6 +1602,9 @@ def run_token(workspace, ledger=None):
         except OSError:
             pass
         digest.update(b"\0")
+    sidecar = Path(workspace) / "lifecycle.json"  # grants, observations and operations count once there are any
+    if sidecar.exists():
+        digest.update(sidecar.read_bytes() + b"\0")
     if ledger is not None and os.path.lexists(ledger):
         try:
             digest.update(ledger.read_bytes())
@@ -2075,6 +2092,13 @@ def launch_gate(run, row, task, name, launched, reuse=None):
     if busy >= limits["concurrent"]:
         raise Refusal(f"{limits['concurrent']} tasks are already running or reserved, the configured limit; "
                       f"{stop}run next first")
+    pool, here = shared_capacity(run, limits["concurrent"]), str(run.workspace.resolve())
+    elsewhere = pool["used"] - pool["byRun"].get(here, 0)
+    if elsewhere and busy + len(holding) + elsewhere >= limits["concurrent"]:
+        others = ", ".join(f"{where} ({n})" for where, n in pool["byRun"].items() if where != here and n)
+        raise Refusal(f"runs under this root share one pool of {limits['concurrent']} worker slots, and other runs "
+                      f"hold {elsewhere} of them ({others}) besides this run's {busy + len(holding)}; {stop}close "
+                      "finished workers there, or wait for their tasks to finish")
     if busy + len(holding) >= limits["concurrent"]:
         raise Refusal(f"the run may have {limits['concurrent']} workers open at once: {busy} task(s) are running or "
                       f"reserved, and {', '.join(holding)} finished and is still open, which holds a slot; {stop}"
@@ -2430,6 +2454,9 @@ def cmd_takeover(args):
                           "that writer, so name it to show you mean to")
         if args.writer == old:
             return {"ok": True, "writer": old, "unchanged": True}
+        if args.writer in lifecycle_data(run)["ownership"]["fenced"]:
+            raise Refusal(f"{args.writer} was fenced out when the run was transferred away from it; knowing the "
+                          "writer's handle grants nothing. Ask the owner for a transfer grant to a new handle")
         run.meta["writer"] = args.writer
         run.attention(f"takeover: {args.writer} took the run over from {old}")
         run.save()
@@ -2856,6 +2883,302 @@ def cmd_status(args):
     return {"ok": True, "status": str(out), "tasks": len(record["tasks"])}
 
 
+# --------------------------------------------------------------------------
+# Worker lifecycle and authority: lifecycle.py decides, these commands record (references/lifecycle.md)
+# --------------------------------------------------------------------------
+
+def lifecycle():
+    return sibling("lifecycle")
+
+
+def lifecycle_data(run):
+    return lifecycle().load(run.workspace)
+
+
+def state_digest(run):
+    return hashlib.sha256((run.workspace / "state.json").read_bytes()).hexdigest()
+
+
+def lifecycle_records(run):
+    """The run's records as lifecycle.reconcile reads them: every attempt with its handle, seat and closure."""
+    attempts = []
+    for row in run.rows.values():
+        for entry in row["history"]:
+            latest = entry is row["history"][-1]
+            attempts.append({"task": row["name"], "attempt": entry["attempt"], "handle": entry["agentId"],
+                             "kind": entry["handleKind"], "term": entry["term"], "model": entry["model"],
+                             "running": latest and row["status"] == "running", "latest": latest,
+                             "closed": bool(entry["closed"]), "collect": entry["collect"],
+                             "completion": (run.kind_of(entry["handleKind"]) or {}).get("completion")})
+    return {"runId": run.meta["runId"], "writer": run.meta["writer"], "authority": run.meta["authority"],
+            "attempts": attempts,
+            "reserved": [{"task": r["name"], "title": r["reserved"]["title"]} for r in run.reserved()],
+            "adopted": [{"handle": e["agentId"], "closed": bool(e["closed"])} for e in run.adopted],
+            "toClose": [{"agentId": item["agentId"], "task": item["task"], "askOwner": run.asks_first(item)}
+                        for item in run.to_close()]}
+
+
+def shared_capacity(run, pool):
+    """Worker slots every run under the same .orchestrate/ directory holds, counted once per handle."""
+    runs, unreadable = [], []
+    for path in sorted(run.workspace.parent.glob("*/state.json")):
+        try:
+            other = run if path.parent.resolve() == run.workspace.resolve() else Run(path.parent)
+            # Keyed by workspace: two runs under one root can carry the same run ID.
+            runs.append({"runId": str(other.workspace.resolve()), "running": [r["agentId"] for r in other.running()],
+                         "reserved": [r["name"] for r in other.reserved()], "holding": other.holding()})
+        except Exception:  # a run that cannot be read is reported, never guessed at
+            unreadable.append(str(path.parent))
+    return {**lifecycle().capacity(runs, pool), "unreadable": unreadable}
+
+
+def cmd_reconcile(args):
+    """Compare the run's records with the host's observations of this epoch. With --entry, open a new epoch
+    first: what the host showed before no longer counts, and effects without a receipt turn uncertain."""
+    lc = lifecycle()
+    if args.entry:
+        if not args.writer:
+            raise Refusal("--entry opens a reconciliation epoch for the run's writer; pass --writer")
+        with Lock(args.workspace):
+            run = Run(args.workspace)
+            writer_check(run, args.writer)
+            data = lifecycle_data(run)
+            lc.start_epoch(data, args.writer)
+            lc.save(run.workspace, data)
+    run = Run(args.workspace)
+    data = lifecycle_data(run)
+    report = lc.reconcile(lifecycle_records(run), data)
+    ws = shell_word(run.workspace.resolve())
+    write = f"--writer {shell_word(run.meta['writer'])} --seen {run_token(run.workspace, run.ledger_file)}"
+    commands = {
+        "dispatch": lambda a: f"{CLI} dispatch {ws} {write} --task {a['task']} --handle-id {shell_word(a['handle'])} "
+                              "--brief <the brief you sent>",
+        "release": lambda a: f"{CLI} release {ws} {write} --task {a['task']}",
+        "settle": lambda a: f"{CLI} effect {ws} {write} --settle {a['op']} --outcome {a['outcome']} "
+                            "--evidence <the observation that shows it>",
+        "archive": lambda a: f"{CLI} effect {ws} {write} --intend archive --target {shell_word(a['handle'])}",
+        "record-close": lambda a: f"{CLI} effect {ws} {write} --intend archive --target {shell_word(a['handle'])}",
+        "adopt": lambda a: f"{CLI} adopt {ws} {write} --handle-id {shell_word(a['handle'])} --note <where its work is>",
+    }
+    for action in report["actions"]:
+        if action["do"] in commands:
+            action["command"] = commands[action["do"]](action)
+    entry_needed = data["epoch"]["id"] == 0 or data["epoch"]["needsEntry"]
+    return {"ok": True, "entryNeeded": entry_needed, "checkpoint": state_digest(run),
+            "capacity": shared_capacity(run, run.settings["limits"]["concurrent"]), **report}
+
+
+def cmd_observe(args):
+    with Lock(args.workspace):
+        run = open_run(args, plan=False)
+        try:
+            given = json.loads(Path(args.file).read_text(encoding="utf-8"))
+        except (OSError, ValueError) as err:
+            raise Refusal(f"--file {args.file} cannot be read as JSON ({err}); save the host's listing as "
+                          '{"workers": [{"handle": ..., "title": ..., "model": ..., "state": ..., "archived": ...}]}')
+        workers = given.get("workers") if isinstance(given, dict) else given
+        if not isinstance(workers, list):
+            raise Refusal("--file must hold a list of workers, or an object whose workers field is one")
+        data = lifecycle_data(run)
+        obs = lifecycle().record_observation(data, args.source, workers, at=args.observed_at, scope=args.scope,
+                                             complete=not args.partial, fresh_minutes=args.fresh_minutes,
+                                             pages=args.pages)
+        lifecycle().save(run.workspace, data)
+        return {"ok": True, "observation": {k: v for k, v in obs.items() if k != "workers"},
+                "workers": len(obs["workers"])}
+
+
+def cmd_grant(args):
+    lc = lifecycle()
+    with Lock(args.workspace):
+        run = open_run(args, plan=False)
+        data = lifecycle_data(run)
+        if args.revoke:
+            grant = lc.revoke(data, args.revoke, args.source_ref)
+            lc.save(run.workspace, data)
+            return {"ok": True, "revoked": grant}
+        missing = [flag for flag, value in (("--principal", args.principal), ("--action", args.action),
+                                            ("--target", args.target), ("--source-channel", args.source_channel))
+                   if not value]
+        if missing:
+            raise Refusal(f"a grant needs {', '.join(missing)}")
+        kind, entry = lc.record_grant(data, args.principal, args.action, args.target,
+                                      {"channel": args.source_channel, "ref": args.source_ref},
+                                      until=args.until, effect="deny" if args.deny else "allow",
+                                      authenticated=args.authenticated)
+        lc.save(run.workspace, data)
+        out = {"ok": True, kind: entry}
+        if kind == "quoted":
+            out["warning"] = f"recorded as quoted evidence, not a grant: {entry['why']}"
+        return out
+
+
+def archive_gate(run, data, handle, at=None):
+    """Why an archive of handle may not happen now, or None, with the grant that allows it."""
+    lc = lifecycle()
+    record, why = run.close_check(handle)
+    if record is None:
+        cls = data["classified"].get(handle, {}).get("class", "unknown")
+        return (f"{handle} is not a worker this run dispatched or adopted (classified {cls}); never close an unknown "
+                "worker. Adopt it first when it belongs to this work"), None
+    if why:
+        return f"{handle} is still needed: {why}", None
+    ok, reason, grant = lc.authorize(None, "archive", handle, data["grants"], at,
+                                     None if run.asks_first(record) else run.meta["authority"])
+    if not ok:
+        return reason, None
+    row = run.rows.get(record["task"]) if record["task"] else None
+    worker, obs, stale = lc.latest_view(data, handle, at, since=row["lastUpdate"] if row else None)
+    if obs is None:
+        return f"closing needs a fresh host observation of {handle}: {stale}; observe it, then repeat", None
+    if worker is None:
+        return f"observation {obs['id']} does not list {handle}; a missing observation is not a closure", None
+    return None, grant
+
+
+def close_entries(run, handle, agreed):
+    closed = {"at": now(), "ownerAgreed": agreed}
+    changed = False
+    for entry in [entry for row in run.rows.values() for entry in row["history"]] + run.adopted:
+        if entry["agentId"] == handle and not entry["closed"]:
+            entry["closed"] = dict(closed)
+            changed = True
+    if changed:
+        run.save()
+    return changed
+
+
+def cmd_effect(args):
+    """Intent before an external effect, a check right before it runs, and the observed receipt after."""
+    lc = lifecycle()
+    with Lock(args.workspace):
+        run = open_run(args, plan=False)
+        data = lifecycle_data(run)
+        if data["epoch"]["needsEntry"]:
+            raise Refusal("ownership changed since the last entry; run reconcile --entry as the new writer, observe "
+                          "the workers, then repeat this command")
+        if args.intend or args.check:
+            op = None
+            if args.check:
+                op = next((o for o in data["operations"] if o["id"] == args.check), None)
+                if op is None:
+                    raise Refusal(f"{args.check} is not a recorded operation")
+                if op["status"] != "intended":
+                    raise Refusal(f"{op['id']} is {op['status']}; " + (
+                        "look it up on the host and settle it before running it again" if op["status"] == "uncertain"
+                        else "it needs no execution"))
+            action, target = (op["action"], op["target"]) if op else (args.intend, args.target)
+            if not target:
+                raise Refusal("--intend needs --target")
+            if action == "archive":
+                why, grant = archive_gate(run, data, target)
+                if why:
+                    raise Refusal(why)
+            else:
+                allowed, why, grant = lc.authorize(None, action, target, data["grants"], legacy=run.meta["authority"])
+                if not allowed:
+                    raise Refusal(why)
+            if op:
+                return {"ok": True, "operation": op, "authorized": True,
+                        "next": f"execute it now with the host, then settle {op['id']} with what the host shows"}
+            op, new = lc.intend(data, action, target, grant, detail=args.detail)
+            if not new:
+                if op["status"] == "done" and action == "archive":  # the receipt was saved and the close was not
+                    close_entries(run, target, agreed=op["grant"] is not None)
+                return {"ok": True, "operation": op, "duplicate": True,
+                        "advice": f"{op['id']} is already on record as {op['status']}; do not run the effect again. "
+                                  + ("Settle it with what the host shows." if op["status"] != "done" else "")}
+            lc.save(run.workspace, data)
+            return {"ok": True, "operation": op, "duplicate": False,
+                    "next": f"run effect --check {op['id']} right before you execute it, then settle it"}
+        if not (args.settle and args.outcome and args.evidence):
+            raise Refusal("pass --intend ACTION --target T, --check OP, or --settle OP --outcome O --evidence TEXT")
+        op = next((o for o in data["operations"] if o["id"] == args.settle), None)
+        if op is None:
+            raise Refusal(f"{args.settle} is not a recorded operation")
+        if op["action"] == "archive" and args.outcome == "done":
+            worker, obs, why = lc.latest_view(data, op["target"])
+            if not lc.archived_in(worker):
+                raise Refusal(f"settling an archive as done needs a fresh observation showing {op['target']} "
+                              f"archived: true; {why or 'the latest one shows it open'}. Observe it, then repeat")
+        lc.settle(data, op["id"], args.outcome, args.evidence)
+        lc.save(run.workspace, data)  # the receipt first: a crash before the next line leaves record-close to do
+        closed = op["action"] == "archive" and op["status"] == "done" and \
+            close_entries(run, op["target"], agreed=op["grant"] is not None)
+        return {"ok": True, "operation": op, "recordedClose": bool(closed)}
+
+
+def cmd_classify(args):
+    with Lock(args.workspace):
+        run = open_run(args, plan=False)
+        data = lifecycle_data(run)
+        note = " ".join(args.note.split())
+        if not note:
+            raise Refusal("--note is empty; say why")
+        if args.as_ == "retained":
+            if not args.review:
+                raise Refusal("keeping a finished worker open needs --review: when to look at it again")
+            data["retained"] = [r for r in data["retained"] if r["handle"] != args.handle_id] + \
+                [{"handle": args.handle_id, "reason": note, "review": args.review, "at": now()}]
+        else:
+            data["classified"][args.handle_id] = {"class": args.as_, "note": note, "at": now()}
+        lifecycle().save(run.workspace, data)
+        return {"ok": True, "handle": args.handle_id, "as": args.as_}
+
+
+def cmd_except(args):
+    with Lock(args.workspace):
+        run = open_run(args, plan=False)
+        row = run.row(args.task)
+        if not row["history"]:
+            raise Refusal(f"{args.task} has no attempt to keep on another model")
+        reason = " ".join(args.reason.split())
+        if not reason:
+            raise Refusal("--reason is empty; say why the attempt stays on the model it runs on")
+        data = lifecycle_data(run)
+        entry = {"task": args.task, "attempt": row["attempts"], "recorded": row["model"], "reason": reason,
+                 "at": now()}
+        data["exceptions"] = [e for e in data["exceptions"]
+                              if (e["task"], e["attempt"]) != (args.task, row["attempts"])] + [entry]
+        lifecycle().save(run.workspace, data)
+        return {"ok": True, "exception": entry}
+
+
+def cmd_transfer(args):
+    """Hand the run to a new writer on an owner's grant and a verified checkpoint, fencing the old writer."""
+    lc = lifecycle()
+    with Lock(args.workspace):
+        run = Run(args.workspace)
+        if not run.plan_edited():
+            seen_check(run, args.seen)
+        old = run.meta["writer"]
+        if args.from_writer != old:
+            raise Refusal(f"--from must name the run's current writer, {old}")
+        if args.writer == old:
+            return {"ok": True, "writer": old, "unchanged": True}
+        data = lifecycle_data(run)
+        grant = next((g for g in data["grants"] if g["id"] == args.grant), None)
+        if grant is None:
+            raise Refusal(f"{args.grant} is not a recorded grant; a transfer needs the owner's authenticated grant "
+                          "for transfer on this run, and knowing the writer's handle grants nothing")
+        denies = [g for g in data["grants"] if g["effect"] == "deny"]
+        ok, why, _ = lc.authorize(None, "transfer", run.meta["runId"], [grant] + denies)
+        if not ok:
+            raise Refusal(why)
+        digest = state_digest(run)
+        if len(args.checkpoint) < 12 or not digest.startswith(args.checkpoint):
+            raise Refusal(f"--checkpoint {args.checkpoint} does not match state.json as it is now; run reconcile and "
+                          "pass the checkpoint it prints once you have verified that state")
+        ownership = lc.transfer(data, old, args.writer, grant["id"], digest)
+        lc.save(run.workspace, data)
+        run.meta["writer"] = args.writer
+        run.attention(f"transfer: {args.writer} took the run over from {old} on grant {grant['id']}, ownership "
+                      f"revision {ownership['revision']}")
+        run.save()
+        return {"ok": True, "writer": args.writer, "from": old, "ownership": ownership,
+                "next": f"run reconcile --entry --writer {args.writer} before any effect"}
+
+
 OWNER_STATE = {"pending": "waiting", "running": "active", "handed-off": "complete", "error": "blocked",
                "cancelled": "closed", "pruned": "closed"}
 
@@ -3053,6 +3376,48 @@ def main(argv=None):
     p.set_defaults(func=cmd_leads)
     p = command("takeover", cmd_takeover, writes=True)
     p.add_argument("--from", dest="from_writer", required=True, help="the run's current writer, which --writer replaces")
+    p = command("reconcile", cmd_reconcile)
+    p.add_argument("--entry", action="store_true", help="open a new reconciliation epoch first, on entering the run")
+    p.add_argument("--writer", help="with --entry: the run's writer")
+    p = command("observe", cmd_observe, writes=True)
+    p.add_argument("--source", required=True, help="what showed the workers, such as the host tool that listed them")
+    p.add_argument("--file", required=True, help="JSON: the workers as the host listed them")
+    p.add_argument("--partial", action="store_true", help="the listing missed pages or workers the host could not show")
+    p.add_argument("--scope", default="workers", help="workers for every related worker, or handle:<id> for one")
+    p.add_argument("--fresh-minutes", type=int, default=15, help="how long the observation may be relied on")
+    p.add_argument("--observed-at", help="when the host showed it, when that was not now")
+    p.add_argument("--pages", type=int, default=1, help="how many pages the listing took")
+    p = command("grant", cmd_grant, writes=True)
+    p.add_argument("--principal")
+    p.add_argument("--action", help=f"one of {', '.join(sibling('lifecycle').GUARDED)}, or * for all")
+    p.add_argument("--target", help="a handle, run ID or other target; a trailing * covers a prefix")
+    p.add_argument("--source-channel", help="owner-direct or host-rule carry authority; relay, handoff, summary, "
+                                            "note and copied are quoted as evidence")
+    p.add_argument("--source-ref", required=True, help="the message the grant came from")
+    p.add_argument("--authenticated", action="store_true", help="the host authenticated the message's sender")
+    p.add_argument("--deny", action="store_true", help="a prohibition, which wins over every grant")
+    p.add_argument("--until", help="when the grant expires")
+    p.add_argument("--revoke", metavar="GRANT", help="revoke a recorded grant")
+    p = command("effect", cmd_effect, writes=True)
+    p.add_argument("--intend", metavar="ACTION", help="save the intent of an effect before it runs")
+    p.add_argument("--target")
+    p.add_argument("--detail")
+    p.add_argument("--check", metavar="OP", help="check authority and freshness again right before executing OP")
+    p.add_argument("--settle", metavar="OP", help="record the receipt the host showed after OP")
+    p.add_argument("--outcome", choices=("done", "absent", "failed"))
+    p.add_argument("--evidence", help="where the host showed the outcome")
+    p = command("classify", cmd_classify, writes=True)
+    p.add_argument("--handle-id", required=True)
+    p.add_argument("--as", dest="as_", required=True, choices=("related", "unrelated", "unknown", "retained"))
+    p.add_argument("--note", required=True)
+    p.add_argument("--review", help="with retained: when to look at it again")
+    p = command("except", cmd_except, writes=True)
+    p.add_argument("--task", required=True)
+    p.add_argument("--reason", required=True)
+    p = command("transfer", cmd_transfer, writes=True)
+    p.add_argument("--from", dest="from_writer", required=True)
+    p.add_argument("--grant", required=True, help="the owner's transfer grant on this run")
+    p.add_argument("--checkpoint", required=True, help="the checkpoint reconcile printed, after you verified it")
 
     args = parser.parse_args(argv)
     if not args.command:
@@ -3071,8 +3436,8 @@ def main(argv=None):
         out["rules"] = standing_rules(args.workspace)
         print(json.dumps(out, indent=2))
         return 0
-    except Refusal as err:
-        if err.report is not None:
+    except (Refusal, lifecycle().LifecycleError) as err:
+        if getattr(err, "report", None) is not None:
             print(json.dumps({**err.report, "rules": standing_rules(args.workspace)}, indent=2))
         print(f"error: {err}", file=sys.stderr)
         return 1
