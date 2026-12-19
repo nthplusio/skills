@@ -1,4 +1,4 @@
-<!-- orchestration-plan: outcomes 039a3463d9968453ab1c4d536ecf69358b2947cd8e674ef8844e950be134eb83 -->
+<!-- orchestration-plan: outcomes 837ff682858cc74482c45bee18cb6c769cbc7faf310698dab13d3cacc641238e -->
 # Goal-driven orchestration
 
 Keep the lead advancing every authorized outcome through design, implementation, integration and independent verification. Wait only when no useful work remains until a specific dependency clears.
@@ -15,18 +15,20 @@ Keep the lead advancing every authorized outcome through design, implementation,
 
 - review (success): Review the proposed goal, waiting and acceptance architecture for false stops, endless loops and compatibility. Provide concrete recommendations and behavioral controls. Read only.
   - Identify unsafe transitions and mitigations across compaction and changing inputs.
-- planning (error): Implement continuous outcome decomposition, decision discovery, capacity and later phase planning in the recorder and persistent plan. Include CLI regressions.
+- planning (running): Implement continuous outcome decomposition, decision discovery, capacity and later phase planning in the recorder and persistent plan. Include CLI regressions.
   - A narrow decision cannot substitute for planning all remaining work. Independent later work surfaces, and current blockers permit legitimate waits.
-- waiting (error): Make actionable follow-ups, retained worker prerequisites and bounded wakes govern continuation and watchdog behavior. Reproduce both premature stops in CLI tests.
+- waiting (running): Make actionable follow-ups, retained worker prerequisites and bounded wakes govern continuation and watchdog behavior. Reproduce both premature stops in CLI tests.
   - Outstanding actionable obligations prevent silent waits, legitimate holds clear on progress, and no advisory deadline counts as a scheduled wake.
-- acceptance (error): Implement scope-aware acceptance for the combined result, across contributing runs, including changes after integration. Exercise negative controls and valid completion.
+- acceptance (running): Implement scope-aware acceptance for the combined result, across contributing runs, including changes after integration. Exercise negative controls and valid completion.
   - Evidence for one run cannot deliver unfinished sibling work. Independent acceptance checks reflect current outcomes and integration.
 - check (pending): Exercise the integrated candidate from a clean checkout, including compaction, dependency and evidence negative controls, and report any unmet goal.
   - Depends on: review, planning, waiting, acceptance
 
 ## Decisions
 
-- D68: open · How should I free slots for the remaining GPT‑6.3 Astra workers?
+- D68: withdrawn · How should I free slots for the remaining GPT‑6.3 Astra workers?
+- D69: withdrawn · Can I temporarily raise this run’s five-thread limit to nine to restart work on Astra now?
+- D70: open · May I archive finished workers in this run after preserving their results, starting with the completed Astra review?
 
 [Decision ledger](../../.nthplusio-skills/decisions.json)
 
@@ -34,6 +36,6 @@ Keep the lead advancing every authorized outcome through design, implementation,
 
 - R1 · Reproduce premature waits and distinguish legitimate waits with CLI controls, including after context loss. · settled: Exercise blocked and actionable controls
 - R2 · Track the remaining goal and independent later-phase work, replan on changed inputs and prevent narrow decision references from silently settling broad design. · settled: Split outcomes by dependency, not phase
-- R3 · Reconcile in-scope obligations, capacity, retention and reliable wake paths without forcing busywork or touching unrelated goals. · decision: D68
+- R3 · Reconcile in-scope obligations, capacity, retention and reliable wake paths without forcing busywork or touching unrelated goals. · decision: D70
 - R4 · Require current independent evidence of integrated outcomes and reject premature delivery across contributing runs. · settled: Require integrated independent evidence
 - R5 · Route support responsibilities through configured seats with a single writer. Preserve existing recovery, authorization and distribution contracts. · settled: Enforce proposal-only briefs and verify dispatch identity

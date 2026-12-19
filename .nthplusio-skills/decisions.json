@@ -3,7 +3,7 @@
   "published": "https://ampcode.com/artifacts/skills-decisions-0ea8492d-e084-41ef-83ce-7b7bb6dd58b2",
   "notesPublished": null,
   "links": [],
-  "nextId": 69,
+  "nextId": 71,
   "entries": [
     {
       "consequences": null,
@@ -1966,18 +1966,91 @@
       "consequences": [],
       "supersededBy": null,
       "legacy": false,
-      "status": "open",
+      "status": "withdrawn",
       "ruling": null,
-      "withdrawn": null,
+      "withdrawn": {
+        "at": "2026-12-19T23:37:37.882+00:00",
+        "reason": "Amp accepted in-place GPT-6.3 Astra switches. Reuse existing handles without archiving or raising the slot limit."
+      },
       "shown": {
         "at": "2026-12-19T23:26:16.044+00:00",
         "where": "https://ampcode.com/threads/T-01a28aed-6818-752c-aa1a-ea61ad2dd7e9 D68 capacity card after Astra launch"
       },
       "added": "2026-12-19T23:25:34.591+00:00"
+    },
+    {
+      "id": "D69",
+      "kind": "ask",
+      "question": "Can I temporarily raise this run’s five-thread limit to nine to restart work on Astra now?",
+      "recommendation": "(a) Allow four fresh Astra threads for this run only. Keep the paused threads and their history intact.",
+      "why": "Amp accepted the model changes but rejected all three restart messages until December 21 at 10:01 UTC.",
+      "now": "Four paused threads and one finished reviewer occupy all five slots. I recovered their work locally.",
+      "example": "With (a), planning resumes in a fresh Astra thread now. With (b), its existing thread can receive messages after the pause.",
+      "options": [
+        "Raise this run’s limit to nine for three implementation retries and one independent verifier.",
+        "Keep five slots and resume the paused threads after the provider releases them."
+      ],
+      "steps": [],
+      "ifWait": "",
+      "tradeoff": "Four additional threads remain visible until cleanup. No workspace default changes.",
+      "blocks": [
+        "outcomes/planning",
+        "outcomes/waiting",
+        "outcomes/acceptance",
+        "outcomes/check"
+      ],
+      "after": [],
+      "determination": null,
+      "consequences": [],
+      "supersededBy": null,
+      "legacy": false,
+      "status": "withdrawn",
+      "ruling": null,
+      "withdrawn": {
+        "at": "2026-12-19T23:39:55.453+00:00",
+        "reason": "Direct owner messages resumed the three original Astra threads. Confirmed live activity and delivery of review instructions. No extra slots needed."
+      },
+      "shown": {
+        "at": "2026-12-19T23:39:21.605+00:00",
+        "where": "https://ampcode.com/threads/T-01a28aed-6818-752c-aa1a-ea61ad2dd7e9 D69 card immediately before watchdog ca28cf04"
+      },
+      "added": "2026-12-19T23:38:48.725+00:00"
+    },
+    {
+      "id": "D70",
+      "kind": "ask",
+      "question": "May I archive finished workers in this run after preserving their results, starting with the completed Astra review?",
+      "recommendation": "(a) Archive each finished worker after checking its handoff and recovery copy. This frees a slot for independent verification.",
+      "why": "All five slots are occupied. The recorder excludes every contributor from verifying their own run, including both review attempts.",
+      "now": "The three implementation workers resumed. The Astra reviewer finished and its findings are saved. Nothing needs to be archived while running.",
+      "example": "With (a), the verifier uses the reviewer’s released slot. With (b), the verifier uses a sixth slot.",
+      "options": [
+        "Approve a private checkpoint outside the checkout in this orb and archive only finished, recovered workers in this run.",
+        "Keep the workers open and allow one extra slot for the independent verifier."
+      ],
+      "steps": [],
+      "ifWait": "",
+      "tradeoff": "Archiving removes finished workers from the active list. The checkpoint survives a session restart, not loss of the orb.",
+      "blocks": [
+        "outcomes/check"
+      ],
+      "after": [],
+      "determination": null,
+      "consequences": [],
+      "supersededBy": null,
+      "legacy": false,
+      "status": "open",
+      "ruling": null,
+      "withdrawn": null,
+      "shown": {
+        "at": "2026-12-19T23:42:08.638+00:00",
+        "where": "https://ampcode.com/threads/T-01a28aed-6818-752c-aa1a-ea61ad2dd7e9 D70 archive and verifier capacity card"
+      },
+      "added": "2026-12-19T23:41:44.198+00:00"
     }
   ],
   "documentRequired": true,
-  "publishedRevision": "dfb6c24382d2da0b6d9ead61d042e61c7969e6b31e4144dd0afe1f177390ffce",
+  "publishedRevision": "5846a4587bc229f17a5f120ff53a93cdc15e076e5b662e13b308e804ddd23358",
   "publishedBlockers": [
     "66690c66601ea3d017a021ec6857588a510547bd435c4e94d01561c7744a440f",
     "2e17d4783c76f0c9e17d7060ac1b4af7874d08c275ec8673c84c1d5b925a7661",
@@ -1985,6 +2058,8 @@
     "973a2798a23972e4982ea2714cff63d06f9e56fa75614c3af37640ed0e16180f",
     "29d9c36c180d08826de1889fe70d082081a9a580d5eeb1fdabfb40afa664295a",
     "4f72f3d951ce99895da3c9661e0977459d56717e0a74523f71074e46d217559c",
-    "3f1fa76273508c0a2ef81de484d1d6e8b8d8c0c6e81a59ca920f8faa6d1ae703"
+    "f6fcaf0acad25e2247742220b7fd6d2836ca63f9d8b995eace55d1a2777b6914",
+    "d33be479cf4891c28576fd7c25e4f019a66a44189ad2a657dcd1b9c22e2c8676",
+    "db32593414ca1984148cfcf864f28382b915e1c3dd2cd3181788ed60a9a751fc"
   ]
 }
