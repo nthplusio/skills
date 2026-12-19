@@ -6,7 +6,7 @@ The run keeps these records in `lifecycle.json` beside `state.json`. Only the re
 
 ## Every entry starts an epoch
 
-On each entry (a new session, a compaction, a transfer), run:
+`resume` opens an epoch for each run. When entering one run separately, use:
 
 ```
 run.py reconcile <workspace> --entry --writer <you>
@@ -63,7 +63,7 @@ run.py effect <workspace> --writer <you> --seen <token> --settle <op> --outcome 
 
 ## Transfer needs a grant, a checkpoint and a new epoch
 
-Knowing the writer's handle grants nothing. The owner grants `transfer` on the run ID. The new lead verifies the state, then runs:
+Knowing the writer's handle grants nothing. The owner grants `transfer` with `--target <lead id> --recipient <new handle>` for the whole leadership, including every run. Require a verified durable checkpoint. The new lead verifies the state, then runs:
 
 ```
 run.py transfer <workspace> --writer <new> --seen <token> --from <old> --grant <grant id> --checkpoint <reconcile's checkpoint>

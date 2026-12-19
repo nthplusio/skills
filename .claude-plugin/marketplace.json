@@ -193,7 +193,7 @@
     {
       "name": "orchestrating-work",
       "source": "./skills/scoussens-skills/orchestrating-work",
-      "description": "Runs a large goal as an orchestrated run — a lead agent plans the work, gives every delegated task a named model and effort, dispatches workers and verifiers with the harness's own agent tools, records each handoff in files, and checks the integrated result once. Use only when explicitly asked to orchestrate a goal, fan work out across agents or threads, or run a multi-agent build, or for /orchestrating-work.",
+      "description": "Coordinates any assignment as a persistent lead, from one worker to many runs. Records goals, decisions, configured seats, evidence and worker closure across context resets. Use when explicitly asked to orchestrate work, fan out across agents or threads, or resume an existing orchestration.",
       "version": "0.0.0",
       "category": "productivity",
       "strict": false,

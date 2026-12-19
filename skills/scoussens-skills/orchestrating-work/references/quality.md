@@ -2,11 +2,11 @@
 
 `scripts/quality.py` holds a run to the criteria it started with. It freezes them once, and only a recorded ruling changes them afterward. It generates every brief from the frozen text and says which criteria current evidence covers. Its record is `<workspace>/quality.json`, which only that script writes. `plan.json` and `state.json` keep their shape.
 
-Run `freeze` right after `init`. From then on `run.py` enforces three things:
+`init` freezes the criteria of a seat plan. Use `freeze` after adding tasks. Every quality write takes the latest `next.token` as `--seen`. From then on `run.py` enforces three things:
 
 - No task launches while `plan.json` states criteria the record does not hold, or while the record is lost or unreadable.
 - `dispatch` refuses a brief that lacks the task's current criteria block.
-- `next` reports `quality` and gives `allPassed: true` only when every live criterion has current passing evidence.
+- `next` reports `quality` and gives `goalAccepted: true` only when every live criterion has current passing evidence.
 
 ## Criteria
 
@@ -17,9 +17,9 @@ Running `freeze` again only adds the criteria of tasks that are new in `plan.jso
 To change a criterion, record a ruling in the decision ledger, then:
 
 ```bash
-quality.py amend <workspace> --writer <you> --decision D7 --criterion R2 --text "<new wording>"
-quality.py amend <workspace> --writer <you> --decision D8 --criterion fix-login.1 --retire
-quality.py amend <workspace> --writer <you> --decision D7 --add-to run --text "<new criterion>"
+quality.py amend <workspace> --writer <you> --seen <token> --decision D7 --criterion R2 --text "<new wording>"
+quality.py amend <workspace> --writer <you> --seen <token> --decision D8 --criterion fix-login.1 --retire
+quality.py amend <workspace> --writer <you> --seen <token> --decision D7 --add-to run --text "<new criterion>"
 ```
 
 Only an answered ask, which is the owner's ruling, changes a run criterion. A task criterion also accepts a standing `decided` entry, which the owner can still veto. A missing, open, withdrawn or vetoed decision is refused. After an amendment, edit `plan.json` to match and run `sync`. A task that leaves the plan keeps its criteria until an amendment retires them.
@@ -27,7 +27,7 @@ Only an answered ask, which is the owner's ruling, changes a run criterion. A ta
 ## Briefs
 
 ```bash
-quality.py brief <workspace> --writer <you> --task <name> [--decision D#]... [--report "<how to report>"] > brief.md
+quality.py brief <workspace> --writer <you> --seen <token> --task <name> [--decision D#]... [--report "<how to report>"] > brief.md
 ```
 
 This prints the task's whole brief in the order `briefs.md` gives. It includes the goal, the task, its boundaries and the criteria block, followed by inputs, working rules and the handoff format. The block quotes the run criteria, the task's criteria and, for a verifier, its target's criteria verbatim. Then it lists the rulings that apply. These are the amendments behind those criteria, answered asks that held the task, and any decision you name with `--decision`. Its last line is `Criteria digest:`.
@@ -37,7 +37,7 @@ This prints the task's whole brief in the order `briefs.md` gives. It includes t
 ## Evidence
 
 ```bash
-quality.py check <workspace> --writer <you> --criterion R1 fix-login.1 --outcome pass|fail|inconclusive \
+quality.py check <workspace> --writer <you> --seen <token> --criterion R1 fix-login.1 --outcome pass|fail|inconclusive \
   --expected "<what should hold>" --observed "<what was seen>" --method "<how>" --reviewer <verifier handle> \
   (--result-file <path> | --result-revision <sha> --of run|<task> | --receipt <source> --observed-at <time> [--content <file>]) \
   [--fresh-until <time>] [--depends-on Q3] [--decision D#]...

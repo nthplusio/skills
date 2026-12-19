@@ -53,7 +53,8 @@ def sha(data):
 
 def lead_id(handle):
     """The file-safe ID of the lead whose handle this is."""
-    return re.sub(r"[^A-Za-z0-9_-]", "-", handle).strip("-") or "lead"
+    safe = re.sub(r"[^A-Za-z0-9_-]", "-", handle).strip("-") or "lead"
+    return safe if safe == handle else f"{safe[:80]}-{sha(handle.encode())[:16]}"
 
 
 def encode(record):
@@ -105,7 +106,7 @@ def scratch(path):
 
 
 def flushed(path, data):
-    with open(path, "wb") as out:
+    with os.fdopen(os.open(path, os.O_CREAT | os.O_WRONLY | os.O_TRUNC, 0o600), "wb") as out:
         out.write(data)
         out.flush()
         os.fsync(out.fileno())
@@ -216,6 +217,18 @@ def parent_path(workspace):
     return Path(workspace) / "parent.json"
 
 
+def lineage(workspace):
+    records = records_of(workspace)
+    def required(path):
+        value, fault = read_record(path)
+        if not value:
+            raise Refusal(f"recovery fault: {fault or path}; restore the record before continuing")
+        return value
+    link = required(parent_path(workspace))
+    goal = required(goal_path(records, link["goal"]))
+    return goal, required(lead_path(records, goal["lead"]))
+
+
 def read_record(path):
     """(record, fault). Both None when the file does not exist."""
     try:
@@ -238,7 +251,7 @@ def new_lead(handle, store):
 
 def criteria_of(plan):
     texts = plan.get("acceptanceCriteria") if isinstance(plan, dict) else None
-    criteria = [{"id": f"c{i}", "text": text, "source": "plan.json"}
+    criteria = [{"id": f"R{i}", "text": text, "source": "plan.json"}
                 for i, text in enumerate(texts if isinstance(texts, list) else [], 1) if isinstance(text, str)]
     return criteria, sha(json.dumps(criteria, sort_keys=True).encode())[:16]
 
@@ -282,7 +295,7 @@ def goals_of(records, lid):
 def runs_of(records, goal_ids):
     """(run workspaces whose parent goal is one of goal_ids, faults reading their parent links)."""
     runs, faults = [], []
-    for path in run_dirs(records):
+    for path in sorted(set(run_dirs(records)) | {p.parent for p in Path(records).glob("*/parent.json")}):
         link, fault = read_record(parent_path(path))
         if fault:
             faults.append(fault)
@@ -295,6 +308,8 @@ def find_lead(records, handle):
     """(lead record, its path, fault) for handle: by its ID first, then by the handle each record names."""
     path = lead_path(records, lead_id(handle))
     record, fault = read_record(path)
+    if record and record["handle"] != handle:
+        return None, path, f"{handle} no longer owns this lead; the previous writer is fenced out"
     if record or fault:
         return record, path, fault
     for other in sorted((Path(records) / "leads").glob("*.json")):
@@ -393,7 +408,7 @@ def files_of(records, lid):
     found |= {goal_path(records, goal["id"]) for goal in goals}
     runs, _ = runs_of(records, {goal["id"] for goal in goals})
     for run in runs:
-        found |= {run / name for name in ("plan.json", "state.json", "parent.json")}
+        found |= {run / name for name in ("plan.json", "state.json", "parent.json", "quality.json", "lifecycle.json")}
         for folder in ("handoffs", "briefs"):
             found |= {path for path in (run / folder).glob("*") if path.is_file()}
     found.add(root / LEDGER)
@@ -465,6 +480,8 @@ def checkpoint(records, lid):
             raise Refusal(f"checkpoint {target} did not read back intact; the locator still names generation "
                           f"{locator['generation'] if locator else 'none'}")
         atomic_write(locator_path(store, lid), encode(candidate), backup=False)
+        if lid != lead_id(lead["handle"]):
+            atomic_write(locator_path(store, lead_id(lead["handle"])), encode(candidate), backup=False)
         for old in sorted(set(made) | {generation})[:-KEEP_CHECKPOINTS]:
             remove(checkpoint_path(store, lid, old))
         return candidate
@@ -478,7 +495,9 @@ def health(records, lead):
                 "note": "no durable store: losing this workspace loses the role. Hold any effect whose intent "
                         "could not be recovered, or set a store (references/recovery.md)"}
     locator, fault = read_locator(store, lead["id"])
-    current = bool(locator) and locator.get("content") == content_digest(files_of(records, lead["id"]))
+    if locator:
+        _, fault = verified_checkpoint(locator)
+    current = bool(locator) and not fault and locator.get("content") == content_digest(files_of(records, lead["id"]))
     return {"class": "durable", "store": str(store_dir(store)), "generation": locator and locator["generation"],
             "verifiedAt": locator and locator["verifiedAt"], "expiry": "unknown", "current": current,
             "fault": fault or (None if locator else "no checkpoint has been verified yet")}
@@ -546,6 +565,8 @@ def init_run(workspace, state_bytes, plan, writer, goal=None, store=None):
         if (lead or {}).get("status") == "released":
             raise Refusal(f"lead {lid} was released; a new run needs the owner to give the role back first")
         known_store = (lead or {}).get("store") or store
+        if not lead and read_locator(known_store, lid) != (None, None):
+            raise Refusal("recovery fault: a durable locator already exists; restore this lead before initialization")
         if known_store and known_run(known_store, lid, workspace):
             raise Refusal(f"the latest checkpoint of lead {lid} holds a run at {workspace} whose state.json is gone; "
                           "missing files never start a run over. Restore it with restore, then run next")
@@ -556,11 +577,19 @@ def init_run(workspace, state_bytes, plan, writer, goal=None, store=None):
             record, fault = read_record(goal_path(records, goal))
             if fault or not record or record.get("lead") != lid:
                 raise Refusal(fault or f"goal {goal} is not one of lead {lid}'s goals; leave out --goal for a new one")
+            if record["status"] != "open" or record["criteriaDigest"] != criteria_of(plan)[1]:
+                raise Refusal("continuation needs an open goal and its original criteria")
             gid = goal
         else:
             gid = f"{workspace.resolve().name}-{datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S')}"
             writes.append((goal_path(records, gid), None, encode(new_goal(gid, lid, plan, False))))
         writes.append((parent_path(workspace), None, encode({"schemaVersion": SCHEMA_VERSION, "goal": gid})))
+        if any(task.get("seat") for task in plan["tasks"]):
+            import lifecycle
+            import quality
+            frozen, _ = quality.freeze(None, plan)
+            writes.append((workspace / quality.RECORD, None, encode(frozen)))
+            writes.append((workspace / lifecycle.SIDECAR, None, encode(lifecycle.empty())))
         writes.append((workspace / "state.json", None, state_bytes))
         commit(records, "init", writes)
     checkpoint(records, lid)
@@ -627,12 +656,16 @@ def restore(root, handle, store=None):
     point, fault = verified_checkpoint(locator)
     if fault:
         raise Refusal(f"recovery fault: {fault}; nothing was restored")
+    if point["handle"] != handle:
+        raise Refusal("this checkpoint belongs to another writer; the previous writer is fenced out")
     root = Path(root) if root else Path(point["root"])
     records = root / ".orchestrate"
     restored, unchanged, kept = [], [], []
     with records_lock(records):
         for entry in point["files"]:
             target, data = root / entry["path"], base64.b64decode(entry["data"])
+            if not target.resolve().is_relative_to(root.resolve()):
+                raise Refusal("checkpoint path leaves the authorized root")
             try:
                 live = target.read_bytes()
             except FileNotFoundError:
@@ -673,6 +706,10 @@ def obligations(lead, runs):
         items += [("integrate", f"{slug}/{name}") for name in out["toIntegrate"]]
         items += [("close-worker", f"{slug}/{item['agentId']}") for item in out["toClose"]]
         items += [("exhausted", f"{slug}/{item['task']}") for item in out["exhausted"]]
+        items += [("evidence", f"{slug}/{key}") for key in out.get("quality", {}).get("gaps", {})]
+        items += [("uncertain-effect", f"{slug}/{key}") for key in out.get("pendingEffects", [])]
+        items += [("unmatched-worker", f"{slug}/{key}") for key in out.get("unmatchedWorkers", [])]
+        items += [("approval", f"{slug}/{key}") for key in out.get("closureApprovals", [])]
     return sorted(set(items))
 
 
@@ -717,7 +754,18 @@ def resume(root, handle, overview, cli, skill_text, store=None, hook=None, page=
             if store and store != lead.get("store"):
                 lead["store"] = store
             lead["revision"] += 1
-            atomic_write(path, encode(lead))
+            writes = [(path, file_sha(path), encode(lead))]
+            goals, _ = goals_of(records, lead["id"])
+            runs, _ = runs_of(records, {g["id"] for g in goals})
+            import lifecycle
+            for run in runs:
+                sidecar = run / lifecycle.SIDECAR
+                if sidecar.exists():
+                    before = file_sha(sidecar)
+                    data = lifecycle.load(run)
+                    lifecycle.start_epoch(data, handle)
+                    writes.append((sidecar, before, encode(data)))
+            commit(records, "resume", writes)
     if lead is None:
         locator, _ = read_locator(store, lid)
         if fault or locator:

@@ -29,7 +29,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import os
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -104,31 +103,9 @@ def load(workspace):
 
 
 def save(workspace, data):
-    """Write the new file, flush it, keep the previous file as .bak without moving the live one away, swap
-    the new file in and sync the directory. The file holds observed worker details, so only its owner reads it."""
-    path = Path(workspace) / SIDECAR
-    scratch = path.with_name(path.name + ".tmp")
-    text = json.dumps(data, indent=2, sort_keys=True) + "\n"
-    json.loads(text)  # validate before anything replaces the live file
-    fd = os.open(scratch, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, "w", encoding="utf-8") as handle:
-        handle.write(text)
-        handle.flush()
-        os.fsync(handle.fileno())
-    if path.exists():
-        backup = path.with_name(path.name + ".bak")
-        backup_scratch = path.with_name(path.name + ".bak.tmp")
-        backup_scratch.write_bytes(path.read_bytes())
-        os.replace(backup_scratch, backup)
-    os.replace(scratch, path)
-    try:
-        dirfd = os.open(path.parent, os.O_RDONLY)
-        try:
-            os.fsync(dirfd)
-        finally:
-            os.close(dirfd)
-    except OSError:
-        pass  # some filesystems cannot sync a directory; the replace itself is still atomic
+    import persistence
+    persistence.atomic_write(Path(workspace) / SIDECAR, persistence.encode(data))
+    persistence.saved(workspace)
 
 
 # --------------------------------------------------------------------------
@@ -293,6 +270,8 @@ def record_observation(data, source, workers, at=None, scope="workers", complete
         seen[w["handle"]] = {k: w.get(k) for k in ("handle", "title", "kind", "model", "effort", "state",
                                                    "archived", "parent")}
     at = at or now()
+    if pages < 1 or fresh_minutes < 1 or moment(at) > moment(now()):
+        raise LifecycleError("observations require a positive page count and freshness limit, and cannot be in the future")
     obs = {"id": short_id("o", data["epoch"]["id"], at, source, scope, len(data["observations"])),
            "epoch": data["epoch"]["id"], "source": source, "at": at, "recordedAt": now(), "scope": scope,
            "complete": bool(complete), "pages": pages, "freshMinutes": fresh_minutes,
@@ -460,7 +439,7 @@ def reconcile(records, data, at=None):
                 unverified.append({"task": a["task"], "handle": a["handle"], "why": why})
             continue
         if a["latest"] and a["running"]:
-            if worker.get("model") is None:
+            if not worker.get("model") or "@" not in full_model(worker):
                 unverified.append({"task": a["task"], "handle": a["handle"],
                                    "why": "the host did not report its model; unobserved is not compliance"})
             elif full_model(worker) != a["model"] and (a["task"], a["attempt"]) not in exceptions:

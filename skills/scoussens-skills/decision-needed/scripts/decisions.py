@@ -483,6 +483,8 @@ def write_with_mode(path, data, mode):
         if mode is not None:
             os.chmod(path, mode)
         out.write(data)
+        out.flush()
+        os.fsync(out.fileno())
 
 
 def write_atomically(path, data, keep_previous, like=None):
@@ -499,6 +501,12 @@ def write_atomically(path, data, keep_previous, like=None):
         if keep_previous and path.exists():
             write_with_mode(path.with_name(path.name + ".bak"), path.read_bytes(), mode)
         os.replace(scratch, path)
+        if os.name == "posix":
+            directory = os.open(path.parent, os.O_RDONLY)
+            try:
+                os.fsync(directory)
+            finally:
+                os.close(directory)
     except OSError:
         try:
             scratch.unlink()

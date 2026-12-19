@@ -26,6 +26,10 @@ def token(workspace):
         path = Path(workspace) / name
         digest.update(path.read_bytes() if path.exists() else b"")
         digest.update(b"\0")
+    for name in ("lifecycle.json", "quality.json"):
+        path = Path(workspace) / name
+        if path.exists():
+            digest.update(path.read_bytes() + b"\0")
     # The repository's decision ledger counts once there is one. The scratch root is the run's root; a workspace
     # decisions.json is not read, so it never counts.
     root = Path(workspace).parent.parent
@@ -91,6 +95,8 @@ class Workspace(unittest.TestCase):
         if command == "dispatch" and brief and "--brief" not in args and "--task" in args:
             # As a lead that sent a full brief would: most tests are about something else.
             argv += ["--brief", str(self.brief(args[args.index("--task") + 1], writer))]
+        if seen is True and command in WRITES and command != "init" and (self.workspace / "lifecycle.json").exists():
+            seen = self.ok("next")["token"]
         if command in WRITES:
             argv += ["--writer", writer]
             if seen is not False and command != "init":

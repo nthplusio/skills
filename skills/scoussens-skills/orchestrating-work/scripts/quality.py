@@ -33,9 +33,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
-import os
 import re
-import shutil
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
@@ -118,20 +116,9 @@ def save(workspace, record):
     """Write a scratch file and flush it, keep the live file as .bak once it reads back, replace, sync the folder."""
     path = record_path(workspace)
     record["revision"] = record.get("revision", 0) + 1
-    scratch = path.with_name(RECORD + ".tmp")
-    with open(scratch, "w", encoding="utf-8") as handle:
-        handle.write(json.dumps(record, indent=2, ensure_ascii=False) + "\n")
-        handle.flush()
-        os.fsync(handle.fileno())
-    if path.exists():
-        json.loads(path.read_text(encoding="utf-8"))  # only a copy that reads back is kept as the backup
-        shutil.copyfile(path, path.with_name(RECORD + ".bak"))
-    os.replace(scratch, path)
-    folder = os.open(path.parent, os.O_RDONLY)
-    try:
-        os.fsync(folder)
-    finally:
-        os.close(folder)
+    store = recorder().sibling("persistence")
+    store.atomic_write(path, store.encode(record))
+    store.saved(workspace)
 
 
 def plan_criteria(plan):
@@ -355,23 +342,27 @@ def brief_text(record, plan, ledger, meta, rows, name, report, save_to):
            "## Your task", task["scopedGoal"]]
     if task.get("brief"):
         out += ["", task["brief"]]
-    out += ["", "## Boundaries", f"- Repository: {plan.get('repoUrl')}",
-            f"- Start from: {task.get('startingRef') or plan.get('baseBranch')}"]
-    if row.get("branch"):
+    out += ["", "## Boundaries"]
+    if plan.get("repoUrl"):
+        out.append(f"- Repository: {plan['repoUrl']}")
+    if task.get("startingRef") or plan.get("baseBranch"):
+        out.append(f"- Start from: {task.get('startingRef') or plan['baseBranch']}")
+    if plan.get("baseBranch") and row.get("branch"):
         out.append(f"- Work on branch: {row['branch']}")
     if task.get("pathsAllowed"):
         out.append(f"- You may change only: {', '.join(task['pathsAllowed'])}")
     if task.get("pathsForbidden"):
         out.append(f"- Leave alone: {', '.join(task['pathsForbidden'])}")
-    if not task.get("openPR"):
+    if plan.get("baseBranch") and not task.get("openPR"):
         out.append("- Do not merge, rebase or open a pull request.")
-    out.append(f"- Pushing branches is {'allowed' if authority.get('pushBranches') else 'not allowed'}.")
+    if plan.get("baseBranch"):
+        out.append(f"- Pushing branches is {'allowed' if authority.get('pushBranches') else 'not allowed'}.")
     if authority.get("offLimits"):
         out.append(f"- Do not touch: {', '.join(authority['offLimits'])}")
     if task.get("verifies"):
         target = next(t for t in plan["tasks"] if t["name"] == task["verifies"])
         out += ["", "## What you check", f"Target `{target['name']}`: {target['scopedGoal']}",
-                f"Check it at: {where(rows.get(target['name'], {})) or 'the branch or commit the lead names'}"]
+                f"Check it at: {where(rows.get(target['name'], {})) if plan.get('baseBranch') else 'the exact result named by the lead'}"]
         if target.get("verify"):
             out.append(f"Its recipe: {target['verify']}")
     out += ["", block(record, plan, ledger, name).rstrip("\n")]
@@ -430,7 +421,10 @@ def assess(record, check, seen, by_id, observed):
         return False, "its dependencies loop"
     seen = seen | {check["id"]}
     criteria = {c["id"]: c for c in record["criteria"]}
+    vetoes = observed.get("vetoes", {})
     for ident, digest in check["criteria"].items():
+        if vetoes.get(ident, []) != check.get("vetoes", {}).get(ident, []):
+            return False, f"a veto affected criterion {ident}; check the result again"
         item = criteria.get(ident)
         if item is None or item["status"] != "active" or item["digest"] != digest:
             return False, f"criterion {ident} changed after the check"
@@ -438,9 +432,6 @@ def assess(record, check, seen, by_id, observed):
         if fingerprint(observed["ledger"], ident) != print_:
             found = entry(observed["ledger"], ident)
             return False, f"ruling {ident} changed after the check (now {found['status'] if found else 'missing'})"
-    for task, attempt in check["attempts"].items():
-        if observed["attempts"].get(task) != attempt:
-            return False, f"{task} is at attempt {observed['attempts'].get(task)}, and the check saw attempt {attempt}"
     result = check["result"]
     if result["kind"] == "file":
         if file_digest(result["path"]) != result["digest"]:
@@ -453,6 +444,9 @@ def assess(record, check, seen, by_id, observed):
             return False, f"{result['of']} is now at {current[:12]}, and the check saw {result['ref'][:12]}"
     elif result.get("path") and file_digest(result["path"]) != result["digest"]:
         return False, f"the receipt's content {result['path']} changed since the check"
+    for task, attempt in check["attempts"].items():
+        if observed["attempts"].get(task) != attempt:
+            return False, f"{task} is at attempt {observed['attempts'].get(task)}, and the check saw attempt {attempt}"
     if check["freshUntil"] and moment(check["freshUntil"], "freshUntil") <= observed["at"]:
         return False, f"its observation expired at {check['freshUntil']}"
     for dep in check["dependsOn"]:
@@ -489,7 +483,7 @@ def summary(record, plan, observed, live_scopes):
     return {"record": RECORD, "criteriaDigest": current, "originalDigest": record["originalDigest"],
             "amended": current != record["originalDigest"], "amendments": [a["id"] for a in record["amendments"]],
             "drift": drift(record, plan), "covered": sum(1 for c in cover.values() if c["state"] == "pass"),
-            "of": len(cover), "gaps": gaps, "allCovered": bool(cover) and not gaps}
+            "of": len(cover), "gaps": gaps, "allCovered": bool(cover) and not gaps and not drift(record, plan)}
 
 
 # --------------------------------------------------------------------------
@@ -515,6 +509,7 @@ def observe(run):
     if head:
         revisions["run"] = head
     return {"ledger": run.ledger, "attempts": {n: r["attempts"] for n, r in run.rows.items()},
+            "vetoes": recorder().sibling("decisions").invalidated(run.ledger) if run.ledger else {},
             "revisions": revisions, "at": datetime.now(timezone.utc)}
 
 
@@ -554,7 +549,12 @@ def locked(args, body):
     run_module = recorder()
     try:
         with run_module.Lock(args.workspace):
-            return body(open_run(args, write=True))
+            run = open_run(args, write=True)
+            if run.settings.get("seatPlan"):
+                run_module.seen_check(run, args.seen)
+                if run.ledger_fault:
+                    raise Refusal(run.ledger_fault)
+            return body(run)
     except run_module.Refusal as err:
         raise Refusal(str(err))
 
@@ -652,6 +652,8 @@ def cmd_brief(args):
             save_to = args.save_to or str(run.workspace / "inbox" / f"{args.task}.brief.md")
             text = brief_text(record, run.plan, run.ledger, run.meta, run.rows, args.task,
                               args.report or "End with the handoff below as your final message.", save_to)
+        record["briefs"][args.task].update(digest=sha(text.rstrip().encode()), attempt=run.rows[args.task]["attempts"] + 1,
+                                          plan=run.meta["planDigest"], writer=run.meta["writer"])
         save(run.workspace, record)
         return text
     return locked(args, body)
@@ -712,7 +714,8 @@ def cmd_check(args):
                  "method": args.method, "reviewer": args.reviewer, "producers": sorted(made),
                  "result": result, "freshUntil": args.fresh_until, "dependsOn": args.depends_on or [],
                  "rulings": {ident: fingerprint(run.ledger, ident) for ident in rulings},
-                 "attempts": {name: run.rows[name]["attempts"] for name in scopes if name in run.rows},
+                 "vetoes": observe(run)["vetoes"],
+                 "attempts": {name: run.rows[name]["attempts"] for name in run.rows if name in scopes or "run" in scopes},
                  "at": now()}
         record["checks"].append(check)
         save(run.workspace, record)
@@ -736,9 +739,11 @@ def main(argv=None):
     p = sub.add_parser("freeze")
     p.add_argument("workspace")
     p.add_argument("--writer", required=True)
+    p.add_argument("--seen")
     p = sub.add_parser("amend")
     p.add_argument("workspace")
     p.add_argument("--writer", required=True)
+    p.add_argument("--seen")
     p.add_argument("--decision", required=True)
     p.add_argument("--criterion")
     p.add_argument("--add-to")
@@ -747,6 +752,7 @@ def main(argv=None):
     p = sub.add_parser("brief")
     p.add_argument("workspace")
     p.add_argument("--writer", required=True)
+    p.add_argument("--seen")
     p.add_argument("--task", required=True)
     p.add_argument("--decision", action="append")
     p.add_argument("--report")
@@ -755,6 +761,7 @@ def main(argv=None):
     p = sub.add_parser("check")
     p.add_argument("workspace")
     p.add_argument("--writer", required=True)
+    p.add_argument("--seen")
     p.add_argument("--criterion", nargs="+", required=True)
     p.add_argument("--outcome", choices=OUTCOMES, required=True)
     for name in ("expected", "observed", "method", "reviewer"):

@@ -86,6 +86,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+from contextlib import contextmanager
 import os
 import re
 import shlex
@@ -442,6 +443,7 @@ def record_file(top, workspace, path):
         notes = rel[:-len(".json")] + "/"
     records = own and own.rsplit("/", 2)[0] + "/"  # the lead, goal and journal records beside the workspace
     kept = bool(records) and any(path.startswith(records + name + "/") for name in sibling("persistence").RESERVED)
+    kept = kept or bool(records and path == records + ".records.lock")
     return bool(own and path.startswith(own)) or kept or path in names or bool(notes and path.startswith(notes))
 
 
@@ -696,6 +698,8 @@ def check_plan(plan, settings, depth, kinds=None):
         warnings.append("plan.acceptanceCriteria is empty; the final check has nothing to check against")
     if any(path[:1] == ("tasks",) for path, _ in shape):
         return errors, warnings
+    if any(t.get("seat") for t in tasks) and (not all(t.get("seat") for t in tasks) or not plan.get("acceptanceCriteria")):
+        errors.append("every task needs a configured seat and the goal needs acceptanceCriteria")
     names = [task["name"] for task in tasks]
     by_name = {task["name"]: task for task in tasks}
     for task in tasks:
@@ -878,6 +882,12 @@ class Run:
         if self.ledger is None and not self.ledger_fault and self.settings.get("ledgerRequired"):
             self.ledger_fault = f"expected decision ledger missing at {self.ledger_file}"
         self.quality, self.quality_fault = sibling("quality").load(self.workspace)
+        if self.settings.get("seatPlan"):
+            if not self.quality or not (self.workspace / "lifecycle.json").is_file():
+                raise Refusal("recovery fault: restore quality.json and lifecycle.json before continuing")
+            self.goal, self.lead = sibling("persistence").lineage(self.workspace)
+            if self.lead["handle"] != self.meta["writer"]:
+                raise Refusal("recovery fault: writer and lead disagree; resume to finish any transfer")
         # In the ledger's priority order, which every list of asks below keeps.
         self.asks = sibling("decisions").open_asks(self.ledger, self.ledger_file) if self.ledger else []
         slug = self.plan.get("rootSlug")
@@ -1180,6 +1190,10 @@ class Run:
         """The finished agents the lead may close on its own and has not. Each holds one of the run's
         worker slots, so the number of open workers stays within limits.concurrent. reuse names one the
         next task goes to, which then takes the slot its agent already holds."""
+        if self.settings.get("seatPlan"):
+            active = {r["agentId"] for r in self.running()}
+            owners = {e["agentId"] for r in self.rows.values() for e in r["history"] if e["term"] == "owner"}
+            return sorted((owners | {a["agentId"] for a in self.adopted}) - active - self.closed_handles() - {reuse})
         return [item["agentId"] for item in self.to_close()
                 if not self.asks_first(item) and item["agentId"] != reuse]
 
@@ -1353,11 +1367,31 @@ class Run:
             "settled": settled,
             "allPassed": bool(live) and all(self.passed(r) if r["type"] != "verifier"
                                            else r["resultStatus"] == "success" and not self.stale(r) for r in live)
-            and (quality is None or quality.get("allCovered") is True),
+            and (self.settings.get("seatPlan") or quality is None or quality.get("allCovered") is True),
             "attention": self.state["attention"], "notices": notices,
         }
         if quality is not None:
             out["quality"] = quality
+        if self.settings.get("seatPlan"):
+            data = lifecycle_data(self)
+            host = lifecycle().reconcile(lifecycle_records(self), data)
+            out["lifecycle"] = host
+            out["delivery"] = self.goal["status"]
+            out["goalId"] = self.goal["id"]
+            out["ownershipRevision"] = self.lead["ownershipRevision"]
+            out["workers"]["finishedStillOpen"] = host["counts"]["finishedStillOpen"]
+            out["capacity"] = shared_capacity(self, self.settings["limits"]["concurrent"])
+            out["pendingEffects"] = [op["id"] for op in data["operations"] if op["status"] in ("intended", "uncertain")]
+            out["unmatchedWorkers"] = [w["handle"] for w in host["unmatched"] if w["class"] != "unrelated"]
+            out["closureApprovals"] = [w["handle"] for w in host["pendingApprovals"]]
+            out["goalAccepted"] = bool(out["allPassed"] and quality.get("allCovered") and not self.ledger_fault
+                                       and not out["awaitingDecision"] and not out["toIntegrate"] and not out["unlocated"]
+                                       and not host["observationGap"] and not host["discrepancies"]
+                                       and not host["modelUnverified"] and not out["pendingEffects"])
+            out["closeout"] = bool(settled and not host["counts"]["openWorkers"] and not host["observationGap"]
+                                   and not host["discrepancies"] and not out["pendingEffects"] and not out["unmatchedWorkers"])
+            if host["observationGap"] or self.goal["status"] != "open" or self.lead["status"] != "active":
+                out["launchable"] = []
         since = self.since_report(out)
         out["sinceReport"] = since
         if since:
@@ -1365,6 +1399,8 @@ class Run:
                            f"{'; '.join(item['event'] for item in since)}. Whether the owner hears about it now is "
                            "your judgment; report writes the report.")
         out["doNow"] = self.do_now(out)
+        if self.settings.get("seatPlan") and host["observationGap"]:
+            out["doNow"] = ["Observe all worker pages for this entry, then reconcile and run next again."]
         return out
 
     def quality_summary(self):
@@ -1466,7 +1502,10 @@ class Run:
                          f"work for {item['minutes']} minutes. Read its state with the harness's own tool{how}, then "
                          f"record what you saw with `{cli('inspect', '--task', item['task'], '--state <working|idle|blocked|unreachable>')}`. "
                          "Until then, do not tell the owner it is running.")
-        asked = [item for item in out["toClose"] if item["askOwner"]]
+        if "lifecycle" in out and out["toClose"]:
+            steps.append(f"Retain evidence, then `{cli('reconcile', writes=False)}`. Batch pending approvals. "
+                         "Use effect --intend archive, --check, observe and --settle. Never infer closure from idle.")
+        asked = [item for item in out["toClose"] if item["askOwner"]] if "lifecycle" not in out else []
         if asked:
             why = [reason for reason, some in (
                 ("authority says to ask before you close a worker", any(not item.get("adopted") for item in asked)),
@@ -1476,6 +1515,8 @@ class Run:
                          f"{', '.join(item['agentId'] for item in asked)}: {'; '.join(why)}. Say what each one did "
                          "and where its work is. If that ask is already open, wait for the answer.")
         for item in out["toClose"]:
+            if "lifecycle" in out:
+                break
             what = item["task"] or f"adopted: {item['adopted']}"
             agreed = " --owner-agreed" if item["askOwner"] else ""
             first = "Once the owner has agreed, close" if item["askOwner"] else "Close"
@@ -1557,43 +1598,17 @@ class Run:
         self.state["attention"].append({"at": now(), "message": message})
 
 
-def alive(pid):
+@contextmanager
+def Lock(workspace):
+    """Serialize ownership, reservations and capacity across all runs in this boundary."""
+    store = sibling("persistence")
+    records = store.records_of(workspace)
     try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
-    except OSError:
-        return True
-    return True
-
-
-class Lock:
-    """One writer at a time. A lock whose process has exited is cleared."""
-
-    def __init__(self, workspace):
-        self.path = Path(workspace) / ".run.lock"
-
-    def __enter__(self):
-        for _ in range(2):
-            try:
-                handle = os.open(self.path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
-                break
-            except FileExistsError:
-                try:
-                    pid = int(self.path.read_text().strip())
-                except (OSError, ValueError):
-                    pid = None
-                if pid is None or alive(pid):
-                    raise Refusal(f"another recorder command holds {self.path}; wait for it, "
-                                  "or delete the file once the process named inside it has exited")
-                self.path.unlink(missing_ok=True)  # its process is gone, so nothing holds it
-        else:
-            raise Refusal(f"another recorder command took {self.path} while this one cleared it; repeat this command")
-        os.write(handle, str(os.getpid()).encode())
-        os.close(handle)
-
-    def __exit__(self, *_):
-        self.path.unlink(missing_ok=True)
+        with store.records_lock(records), store.locked(Path(workspace) / ".run.lock"):
+            store.recover(records)
+            yield
+    except store.Refusal as err:
+        raise Refusal(str(err)) from err
 
 
 def writer_check(run, writer):
@@ -1615,9 +1630,13 @@ def run_token(workspace, ledger=None):
         except OSError:
             pass
         digest.update(b"\0")
-    sidecar = Path(workspace) / "lifecycle.json"  # grants, observations and operations count once there are any
-    if sidecar.exists():
-        digest.update(sidecar.read_bytes() + b"\0")
+    for name in ("lifecycle.json", "quality.json"):
+        sidecar = Path(workspace) / name
+        if sidecar.exists():
+            digest.update(sidecar.read_bytes() + b"\0")
+    if (Path(workspace) / "lifecycle.json").exists() and (Path(workspace) / "quality.json").exists():
+        for parent in sibling("persistence").lineage(workspace):
+            digest.update(sibling("persistence").encode(parent))
     if ledger is not None and os.path.lexists(ledger):
         try:
             digest.update(ledger.read_bytes())
@@ -1931,6 +1950,7 @@ def cmd_init(args):
     agents, warning = read_agents(root, args.harness)
     warnings = plan_or_refuse(plan, settings, args.depth, agents["kinds"])
     snapshot_policy(settings, plan, root)
+    settings["seatPlan"] = any(t.get("seat") for t in plan["tasks"])
     if warning:
         warnings.append(warning)
     baseline = take_baseline(root, workspace)
@@ -1981,6 +2001,7 @@ def cmd_sync(args):
         limits = {"before": dict(run.settings["limits"])}
         previous_policy = run.settings.get("policy")
         required = run.settings.get("ledgerRequired", False)
+        seat_plan = run.settings.get("seatPlan", False)
         if args.refresh_settings:
             run.meta["settings"], run.meta["settingsRevision"] = load_settings(root)
             run.settings = run.meta["settings"]
@@ -1997,6 +2018,9 @@ def cmd_sync(args):
         warnings = plan_or_refuse(run.plan, run.settings, run.meta["depth"], run.meta["agents"]["kinds"])
         snapshot_policy(run.settings, run.plan, root)
         run.settings["ledgerRequired"] |= required
+        run.settings["seatPlan"] = seat_plan
+        if seat_plan and not all(t.get("seat") for t in run.plan["tasks"]):
+            raise Refusal("every task needs a configured seat")
         if previous_policy and previous_policy != run.settings["policy"]:
             run.attention(f"Determination changed from {previous_policy} to {run.settings['policy']}; applies to new choices only")
         run.tasks = {t["name"]: resolved_task(t, run.settings) for t in run.plan["tasks"]}
@@ -2069,6 +2093,8 @@ def launch_gate(run, row, task, name, launched, reuse=None):
     """Refuse a launch the run cannot take now. launched says the agent already exists; reuse names
     the open agent the task goes to, whose slot it takes."""
     stop = "stop the agent you launched and " if launched else ""
+    if run.settings.get("seatPlan") and (run.goal["status"] != "open" or run.lead["status"] != "active"):
+        raise Refusal("this goal or leadership has ended; no new launch belongs here")
     limits = run.settings["limits"]
     if task is None:
         raise Refusal(f"{name} is no longer in plan.json; run sync")
@@ -2078,6 +2104,9 @@ def launch_gate(run, row, task, name, launched, reuse=None):
         raise Refusal(f"{name} finished and passed; add a new task for follow-up work")
     if row["attempts"] >= run.limit(row):
         raise Refusal(f"{name} has used its {run.limit(row)} attempts; replan around it or take the blocker to the owner")
+    if run.settings.get("seatPlan") and any(op["status"] in ("uncertain", "intended") and
+            op["target"] in (name, run.meta["runId"]) for op in lifecycle_data(run)["operations"]):
+        raise Refusal("resolve the outstanding effect on this assignment before launching")
     if run.quality_fault:
         raise Refusal(f"no task starts while the run's frozen criteria cannot be read: {run.quality_fault}; "
                       f"{stop}then run next")
@@ -2111,6 +2140,8 @@ def launch_gate(run, row, task, name, launched, reuse=None):
         raise Refusal(f"{limits['concurrent']} tasks are already running or reserved, the configured limit; "
                       f"{stop}run next first")
     pool, here = shared_capacity(run, limits["concurrent"]), str(run.workspace.resolve())
+    if run.settings.get("seatPlan") and pool["unreadable"]:
+        raise Refusal("cannot confirm capacity; restore unreadable runs before launching")
     elsewhere = pool["used"] - pool["byRun"].get(here, 0)
     if elsewhere and busy + len(holding) + elsewhere >= limits["concurrent"]:
         others = ", ".join(f"{where} ({n})" for where, n in pool["byRun"].items() if where != here and n)
@@ -2140,6 +2171,14 @@ def cmd_reserve(args):
             raise Refusal(f"{args.task} was reserved at {row['reserved']['at']} as `{row['reserved']['title']}`; "
                           "record its launch with dispatch, or release it when nothing was launched")
         launch_gate(run, row, task, args.task, launched=False, reuse=args.reuse)
+        if run.settings.get("seatPlan"):
+            data = lifecycle_data(run)
+            full, why = lifecycle().complete_view(data)
+            if not full or not data["epoch"]["id"] or data["epoch"]["needsEntry"]:
+                raise Refusal(f"resume and observe all workers before reserving: {why or 'entry required'}")
+            title = f"{run.meta['runId']} {args.task} a{row['attempts'] + 1}"
+            if any(w.get("title") == title for w in full["workers"]):
+                raise Refusal(f"the host already shows {title}; reconcile instead of launching again")
         mine = task_paths(task)
         for other, theirs, shares in run.busy(skip=args.task):
             glob = path_clash(mine, theirs)
@@ -2162,6 +2201,11 @@ def cmd_release(args):
         row = run.row(args.task)
         if not row["reserved"]:
             raise Refusal(f"{args.task} is not reserved; there is nothing to release")
+        if run.settings.get("seatPlan"):
+            full, _ = lifecycle().complete_view(lifecycle_data(run))
+            if not full or full["at"] <= row["reserved"]["at"] or any(
+                    w.get("title") == row["reserved"]["title"] for w in full["workers"]):
+                raise Refusal("observe all workers after reservation and confirm the title is absent before release")
         row["reserved"] = None
         row["lastUpdate"] = now()
         run.save()
@@ -2174,6 +2218,8 @@ def cmd_dispatch(args):
         row, task = run.row(args.task), run.tasks.get(args.task)
         launch_gate(run, row, task, args.task, launched=True, reuse=args.handle_id)
         kind = agent_kind(run, args.handle_kind)
+        if run.settings.get("seatPlan") and not row["reserved"]:
+            raise Refusal("reserve this attempt before launching it")
         if args.handle_id in run.closed_handles():
             raise Refusal(f"{args.handle_id} is recorded as closed, so it cannot work on {args.task}; stop the agent "
                           "you launched if that handle is not new, and record the handle of an open agent")
@@ -2230,11 +2276,23 @@ def cmd_dispatch(args):
                           "workspace, or get the owner's leave to push, set authority.pushBranches to true in "
                           "plan.json and run sync")
         model = args.model or task["model"]
+        if run.settings.get("seatPlan"):
+            model = (run.suggested_model(row) if row["attempts"] else None) or task["model"]
+            if kind["term"] == "lead":
+                raise Refusal("delegate the assignment to its configured seat")
+            if args.model and args.model != model:
+                raise Refusal(f"expected {model}; stop the mismatched launch and reassign it")
         problem = model_problem(model)
         if problem:
             raise Refusal(f"model {problem}; pass the model the agent actually runs on")
         brief = read_brief(run, row, task, args.brief, kind)
         if run.quality and brief is not None:
+            if run.settings.get("seatPlan"):
+                issued = run.quality["briefs"].get(args.task, {})
+                if (issued.get("digest") != sibling("quality").sha(brief.rstrip().encode()) or
+                        issued.get("attempt") != row["attempts"] + 1 or issued.get("plan") != run.meta["planDigest"] or
+                        issued.get("writer") != run.meta["writer"]):
+                    raise Refusal("generate and send the exact current brief for this attempt before dispatch")
             stale = sibling("quality").brief_problem(run.quality, run.plan, run.ledger, args.task, brief, run.workspace)
             if stale:
                 raise Refusal(f"{stale}; stop the agent you launched, send it that brief, then record the launch")
@@ -2263,7 +2321,7 @@ def cmd_dispatch(args):
         if brief is not None:
             stored = run.workspace / "briefs" / f"{args.task}.{row['attempts']}.md"
             stored.parent.mkdir(exist_ok=True)
-            stored.write_text(brief, encoding="utf-8")
+            sibling("persistence").atomic_write(stored, brief.encode())
         row["history"].append({"attempt": row["attempts"], "agentId": args.handle_id, "handleKind": kind["native"],
                                "term": kind["term"], "model": model, "startedAt": row["startedAt"],
                                "where": args.where, "route": args.route, "collect": args.collect,
@@ -2362,6 +2420,16 @@ def cmd_complete(args):
         run = open_run(args)
         row = run.row(args.task)
         last = run.workspace / row["handoffPath"] if row["handoffPath"] else None
+        if run.settings.get("seatPlan") and (args.attempt != row["attempts"] or args.handle_id != row["agentId"]):
+            raise Refusal("supply --attempt and --handle-id matching the current assignment; preserve late evidence separately")
+        if run.settings.get("seatPlan") and row["status"] == "running" and args.result == "finished":
+            data = lifecycle_data(run)
+            worker, _, why = lifecycle().latest_view(data, row["agentId"], since=row["startedAt"])
+            if not worker or not lifecycle().complete_view(data)[0]:
+                raise Refusal(f"observe the current attempt before accepting it: {why or 'incomplete inventory'}")
+            if lifecycle().full_model(worker) != row["model"] and not any(
+                    e["task"] == args.task and e["attempt"] == row["attempts"] for e in data["exceptions"]):
+                raise Refusal("worker model or effort unknown or mismatched; reassign or record an explicit exception")
         if row["status"] != "running" and text is not None and last and last.exists() \
                 and last.read_text(encoding="utf-8") == text:
             return {"ok": True, "task": args.task, "unchanged": True}
@@ -2376,7 +2444,7 @@ def cmd_complete(args):
                 copy += 1
                 stored = run.workspace / "handoffs" / f"{args.task}.{row['attempts']}.{copy}.md"
             stored.parent.mkdir(exist_ok=True)
-            stored.write_text(text, encoding="utf-8")
+            sibling("persistence").atomic_write(stored, text.encode())
         task = run.tasks.get(args.task, {})
         target_name = task.get("verifies") if row["type"] == "verifier" else None
         found = read_handoff(text or "", verifier=row["type"] == "verifier", target=target_name)
@@ -2472,6 +2540,8 @@ def cmd_takeover(args):
                           "that writer, so name it to show you mean to")
         if args.writer == old:
             return {"ok": True, "writer": old, "unchanged": True}
+        if run.settings.get("seatPlan"):
+            raise Refusal("takeover requires an authenticated grant; use transfer")
         if args.writer in lifecycle_data(run)["ownership"]["fenced"]:
             raise Refusal(f"{args.writer} was fenced out when the run was transferred away from it; knowing the "
                           "writer's handle grants nothing. Ask the owner for a transfer grant to a new handle")
@@ -2545,6 +2615,8 @@ def cmd_integrate(args):
 def cmd_close(args):
     with Lock(args.workspace):
         run = open_run(args)
+        if (run.workspace / "lifecycle.json").exists():
+            raise Refusal("use effect --intend archive and settle with an observed receipt, not close")
         record, why = run.close_check(args.handle_id)
         if record is None:
             raise Refusal(f"{args.handle_id} is not a handle any dispatch recorded; pass the handle next lists under "
@@ -2669,6 +2741,11 @@ def report_text(run, out):
     lines = [f"# {head}: {run.meta['runId']}", "", f"Goal: {goal[0] if goal else '(none on record)'}", "",
              f"As of {now()[:16].replace('T', ' ')} UTC. {len(live)} task(s): {tally or 'none'}"
              f"{f'; {pruned} removed from the plan' if pruned else ''}.", ""]
+    if "lifecycle" in out:
+        inventory = out["lifecycle"]["counts"]
+        lines += [f"Goal accepted: {out['goalAccepted']}. Worker closeout: {out['closeout']}.",
+                  f"Evidence gaps: {len(out['quality']['gaps'])}. Finished workers still open: {inventory['finishedStillOpen']}. "
+                  f"Approvals: {inventory['pendingApprovals']}. Unknown workers: {inventory['unknown']}.", ""]
     if out["settled"]:
         lines += ["## Tasks", "", "| Task | Kind | Model that ran | Attempts | Verification | Integrated | PR |",
                   "|---|---|---|---|---|---|---|"]
@@ -2924,6 +3001,50 @@ def cmd_note(args):
         return {"ok": True}
 
 
+def cmd_record(args):
+    """Record a sourced instruction or a goal disposition, without granting authority for external actions."""
+    store = sibling("persistence")
+    with Lock(args.workspace):
+        run = open_run(args)
+        records = store.records_of(run.workspace)
+        goal, lead = store.lineage(run.workspace)
+        if not args.authenticated or not args.source_ref.strip() or not args.principal.strip():
+            raise Refusal("record requires the authenticated principal and source message")
+        event = {"kind": args.kind, "source": args.source_ref, "principal": args.principal, "text": args.text}
+        path = store.goal_path(records, goal["id"])
+        record = goal
+        if args.kind == "release-lead":
+            record, path = lead, store.lead_path(records, lead["id"])
+        events = record.setdefault("directives", [])
+        if any(all(e[k] == v for k, v in event.items()) for e in events):
+            return {"ok": True, "unchanged": True}
+        if args.kind == "delivery":
+            out = run.overview()
+            if not out.get("goalAccepted"):
+                raise Refusal("delivery requires current, independent coverage of the integrated result")
+            goal["status"] = "delivered"
+            quality = sibling("quality")
+            checks = quality.coverage(run.quality, quality.observe(run), set(quality.live_scopes(run)))
+            goal["evidence"] = [{"criterion": ident, "check": c["check"], "run": run.workspace.name}
+                                for ident, c in checks.items()]
+            goal["amendments"] = run.quality["amendments"]
+            goal["decisions"] = sorted({key for c in run.quality["checks"] for key in c["rulings"]})
+        elif args.kind == "cancel":
+            goal["status"] = "cancelled"
+        elif args.kind == "release-lead":
+            goals, faults = store.goals_of(records, lead["id"])
+            runs, broken = store.runs_of(records, {g["id"] for g in goals})
+            if faults or broken or any(g["status"] == "open" for g in goals) or any(
+                    not Run(ws).overview().get("closeout") for ws in runs):
+                raise Refusal("resolve open goals and worker obligations before release or transfer the lead")
+            lead["status"] = "released"
+        events.append({**event, "at": now()})
+        record["revision"] += 1
+        store.atomic_write(path, store.encode(record))
+        store.saved(run.workspace)
+        return {"ok": True, "record": str(path), "revision": record["revision"], "status": record["status"]}
+
+
 def cmd_status(args):
     run = Run(args.workspace)
     run.plan_current()
@@ -2964,7 +3085,7 @@ def lifecycle_records(run):
             "attempts": attempts,
             "reserved": [{"task": r["name"], "title": r["reserved"]["title"]} for r in run.reserved()],
             "adopted": [{"handle": e["agentId"], "closed": bool(e["closed"])} for e in run.adopted],
-            "toClose": [{"agentId": item["agentId"], "task": item["task"], "askOwner": run.asks_first(item)}
+            "toClose": [{"agentId": item["agentId"], "task": item["task"], "askOwner": run.settings.get("seatPlan") or run.asks_first(item)}
                         for item in run.to_close()]}
 
 
@@ -3043,6 +3164,8 @@ def cmd_grant(args):
     with Lock(args.workspace):
         run = open_run(args, plan=False)
         data = lifecycle_data(run)
+        if args.action == "transfer" and run.settings.get("seatPlan") and not args.recipient:
+            raise Refusal("bind the transfer grant to --recipient and the lead ID as --target")
         if args.revoke:
             grant = lc.revoke(data, args.revoke, args.source_ref)
             lc.save(run.workspace, data)
@@ -3054,7 +3177,7 @@ def cmd_grant(args):
             raise Refusal(f"a grant needs {', '.join(missing)}")
         kind, entry = lc.record_grant(data, args.principal, args.action, args.target,
                                       {"channel": args.source_channel, "ref": args.source_ref},
-                                      until=args.until, effect="deny" if args.deny else "allow",
+                                      until=args.until, scope=args.recipient, effect="deny" if args.deny else "allow",
                                       authenticated=args.authenticated)
         lc.save(run.workspace, data)
         out = {"ok": True, kind: entry}
@@ -3074,7 +3197,7 @@ def archive_gate(run, data, handle, at=None):
     if why:
         return f"{handle} is still needed: {why}", None
     ok, reason, grant = lc.authorize(None, "archive", handle, data["grants"], at,
-                                     None if run.asks_first(record) else run.meta["authority"])
+                                     None if run.settings.get("seatPlan") or run.asks_first(record) else run.meta["authority"])
     if not ok:
         return reason, None
     row = run.rows.get(record["task"]) if record["task"] else None
@@ -3108,6 +3231,8 @@ def cmd_effect(args):
             raise Refusal("ownership changed since the last entry; run reconcile --entry as the new writer, observe "
                           "the workers, then repeat this command")
         if args.intend or args.check:
+            if run.settings.get("seatPlan") and args.check and not sibling("persistence").run_health(run.workspace).get("current"):
+                raise Refusal("hold the effect until its intent has a verified durable checkpoint")
             op = None
             if args.check:
                 op = next((o for o in data["operations"] if o["id"] == args.check), None)
@@ -3125,10 +3250,12 @@ def cmd_effect(args):
                 if why:
                     raise Refusal(why)
             else:
-                allowed, why, grant = lc.authorize(None, action, target, data["grants"], legacy=run.meta["authority"])
+                allowed, why, grant = lc.authorize(None, action, target, data["grants"], legacy=None if run.settings.get("seatPlan") else run.meta["authority"])
                 if not allowed:
                     raise Refusal(why)
             if op:
+                if op["grant"] != grant:
+                    raise Refusal("the original grant no longer applies; reconcile the intent before acting")
                 return {"ok": True, "operation": op, "authorized": True,
                         "next": f"execute it now with the host, then settle {op['id']} with what the host shows"}
             op, new = lc.intend(data, action, target, grant, detail=args.detail)
@@ -3147,7 +3274,7 @@ def cmd_effect(args):
         if op is None:
             raise Refusal(f"{args.settle} is not a recorded operation")
         if op["action"] == "archive" and args.outcome == "done":
-            worker, obs, why = lc.latest_view(data, op["target"])
+            worker, obs, why = lc.latest_view(data, op["target"], since=op["intendedAt"])
             if not lc.archived_in(worker):
                 raise Refusal(f"settling an archive as done needs a fresh observation showing {op['target']} "
                               f"archived: true; {why or 'the latest one shows it open'}. Observe it, then repeat")
@@ -3212,19 +3339,48 @@ def cmd_transfer(args):
             raise Refusal(f"{args.grant} is not a recorded grant; a transfer needs the owner's authenticated grant "
                           "for transfer on this run, and knowing the writer's handle grants nothing")
         denies = [g for g in data["grants"] if g["effect"] == "deny"]
-        ok, why, _ = lc.authorize(None, "transfer", run.meta["runId"], [grant] + denies)
+        target = run.meta["runId"]
+        if run.settings.get("seatPlan"):
+            target = run.lead["id"]
+            if grant.get("scope") != args.writer or grant["target"] != target or grant["action"] != "transfer":
+                raise Refusal("transfer grant must name this lead and the exact new writer")
+            if not sibling("persistence").run_health(run.workspace)["current"]:
+                raise Refusal("transfer requires a current verified durable checkpoint")
+        ok, why, _ = lc.authorize(None, "transfer", target, [grant] + denies)
         if not ok:
             raise Refusal(why)
         digest = state_digest(run)
         if len(args.checkpoint) < 12 or not digest.startswith(args.checkpoint):
             raise Refusal(f"--checkpoint {args.checkpoint} does not match state.json as it is now; run reconcile and "
                           "pass the checkpoint it prints once you have verified that state")
-        ownership = lc.transfer(data, old, args.writer, grant["id"], digest)
-        lc.save(run.workspace, data)
-        run.meta["writer"] = args.writer
-        run.attention(f"transfer: {args.writer} took the run over from {old} on grant {grant['id']}, ownership "
-                      f"revision {ownership['revision']}")
-        run.save()
+        store = sibling("persistence")
+        records = store.records_of(run.workspace)
+        goal, lead = store.lineage(run.workspace)
+        existing, _, fault = store.find_lead(records, args.writer)
+        if existing or fault:
+            raise Refusal("the recipient already owns a lead or has an unresolved recovery fault")
+        goals, faults = store.goals_of(records, lead["id"])
+        runs, broken = store.runs_of(records, {g["id"] for g in goals})
+        if faults or broken or (len(runs) > 1 and not run.settings.get("seatPlan")):
+            raise Refusal("recover all runs and obtain a grant for the whole lead before transfer")
+        lead["handle"] = args.writer
+        lead["ownershipRevision"] += 1
+        lead["revision"] += 1
+        path = store.lead_path(records, lead["id"])
+        writes = [(path, store.file_sha(path), store.encode(lead))]
+        for ws in runs:
+            other = Run(ws)
+            if other.meta["writer"] != old:
+                raise Refusal("the run writers disagree; reconcile ownership before transfer")
+            local = lifecycle_data(other)
+            ownership = lc.transfer(local, old, args.writer, grant["id"], digest)
+            other.meta["writer"] = args.writer
+            other.meta["revision"] += 1
+            other.attention(f"transfer: {args.writer} replaced {old} on grant {grant['id']}")
+            writes += [(ws / lc.SIDECAR, store.file_sha(ws / lc.SIDECAR), store.encode(local)),
+                       (ws / "state.json", store.file_sha(ws / "state.json"), encode_state(other.state))]
+        store.commit(records, "transfer", writes)
+        store.checkpoint(records, lead["id"])
         return {"ok": True, "writer": args.writer, "from": old, "ownership": ownership,
                 "next": f"run reconcile --entry --writer {args.writer} before any effect"}
 
@@ -3355,6 +3511,12 @@ def main(argv=None):
     p.add_argument("--refresh-settings", action="store_true")
     p.add_argument("--root", help="the repository, when it is not the one this run recorded")
     command("next", cmd_next)
+    p = command("record", cmd_record, writes=True)
+    p.add_argument("--kind", choices=("directive", "correction", "delivery", "cancel", "release-lead"), required=True)
+    p.add_argument("--principal", required=True)
+    p.add_argument("--source-ref", required=True)
+    p.add_argument("--authenticated", action="store_true")
+    p.add_argument("--text", required=True)
     for name, func in (("reserve", cmd_reserve), ("release", cmd_release)):
         p = command(name, func, writes=True)
         p.add_argument("--task", required=True)
@@ -3386,6 +3548,8 @@ def main(argv=None):
                         "blocked (waiting on a dialog, an approval or an error) or unreachable")
     p.add_argument("--note", help="what you saw, in a few words; required with blocked and unreachable")
     p = command("complete", cmd_complete, writes=True)
+    p.add_argument("--attempt", type=int)
+    p.add_argument("--handle-id")
     p.add_argument("--task", required=True)
     p.add_argument("--result", required=True, choices=("finished", "error", "cancelled"))
     p.add_argument("--handoff", help="file holding the agent's final message, unedited; required with finished")
@@ -3463,6 +3627,7 @@ def main(argv=None):
     p.add_argument("--observed-at", help="when the host showed it, when that was not now")
     p.add_argument("--pages", type=int, default=1, help="how many pages the listing took")
     p = command("grant", cmd_grant, writes=True)
+    p.add_argument("--recipient", help="the new handle authorized to take over this leadership")
     p.add_argument("--principal")
     p.add_argument("--action", help=f"one of {', '.join(sibling('lifecycle').GUARDED)}, or * for all")
     p.add_argument("--target", help="a handle, run ID or other target; a trailing * covers a prefix")

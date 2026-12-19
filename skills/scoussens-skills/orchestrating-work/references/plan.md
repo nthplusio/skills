@@ -12,7 +12,7 @@
 - `baseBranch`: for Git work, where tasks start when they set no `startingRef`.
 - `prBase`: the branch the final pull request targets, when it differs from `baseBranch`.
 - `repoUrl`: the shared repository for Git work. Omit both Git fields for other work. Name the sources, result and checks in the brief instead.
-- `authority` (required): what the owner allowed, as `{"pushBranches": true|false, "openPullRequest": true|false, "closeWorkers": true|false, "offLimits": ["<system>", ...]}`. `closeWorkers` is optional: you close each finished worker yourself unless it is `false`, which means you ask the owner first. When `pushBranches` is false, the recorder refuses an agent that cannot see unpushed work unless you record that the harness's file transfer reached it (`dispatch --route transfer`).
+- `authority` (required): what the owner allowed, as `{"pushBranches": true|false, "openPullRequest": true|false, "closeWorkers": true|false, "offLimits": ["<system>", ...]}`. Default to `false`. Confirm the authenticated grant and host rules before archiving. When `pushBranches` is false, the recorder refuses an agent that cannot see unpushed work unless you record that the harness's file transfer reached it (`dispatch --route transfer`).
 - `acceptanceCriteria`: the checks the whole run must pass, as a list. The final verifier checks these.
 - `selfAgentId`: your own handle, for a person reading the plan. The recorder knows the lead by the `--writer` that `init` recorded.
 
@@ -21,7 +21,7 @@
 - `name` (required): lower-case words joined by hyphens, unique in the plan. An open question in the repository's decision ledger holds the task when one of its blocks is `<rootSlug>/<name>`, character for character.
 - `type` (required): `worker`, `verifier`, or `subplanner` for a second-level lead.
 - `scopedGoal` (required): the outcome this task owns, written to stand alone.
-- `seat` and `seatReason`: name the configured job class and why it fits. The recorder resolves model and effort. Existing plans with `model` remain readable. If both fields are supplied the model must match the seat.
+- `seat` and `seatReason` (required for every new assignment): name the configured job class and why it fits. The recorder resolves model and effort. Existing plans with `model` remain readable. If both fields are supplied the model must match the seat.
 - `pathsAllowed`: globs the task may change. `**` crosses directories, `*` and `?` stay inside one name, and a bare directory matches only itself, so write `dir/**`. Letter case, a leading `./` and doubled slashes are ignored. A worker with none is treated as changing no files: it has nothing to integrate. Two tasks overlap when one path could match a glob of each, unless either task's `pathsForbidden` covers it. The recorder refuses overlapping tasks that would work in one checkout at the same time, and warns when they work in separate checkouts.
 - `pathsForbidden`: globs it must leave alone, usually a sibling's.
 - `acceptance`: checks for this task, each one observable.
@@ -32,7 +32,7 @@
 - `verifies` (verifier only): the one task it checks. A verifier waits for its target without listing it in `dependsOn`, and its verdict decides whether that task passed. Leave it out for the final verifier, which checks the integrated result and lists every code task in `dependsOn`.
 - `maxAttempts`: overrides the settings' retry rounds for this task.
 - `openPR`: `true` when this task ships as its own draft pull request.
-- `agent`: `owner`, `helper` or `lead`. Set it to `lead` for a file-changing task you do yourself, or `helper` for one you give to a kind that cannot be given a model, when running it on your own model is your choice. Without it the recorder refuses such a dispatch, and a subplanner on your model, because your seat is the most expensive in the run.
+- `agent`: use a host agent that can run the configured model and effort. Never assign substantive work to the lead.
 
 ## Choosing a seat
 
