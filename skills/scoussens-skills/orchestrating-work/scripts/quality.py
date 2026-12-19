@@ -204,13 +204,18 @@ def fingerprint(ledger, ident):
     found = entry(ledger, ident)
     if found is None:
         return "missing"
-    return sha({k: found.get(k) for k in ("id", "kind", "status", "ruling", "question")})[:12]
+    fields = {k: found.get(k) for k in ("id", "kind", "status", "ruling", "question")}
+    if found.get("supersededBy"):
+        fields["supersededBy"] = found["supersededBy"]
+    return sha(fields)[:12]
 
 
 def ruling_line(ledger, ident):
     found = entry(ledger, ident)
     if found is None:
         return f"- {ident} missing [{fingerprint(ledger, ident)}]: not in the ledger; do not rely on it"
+    if found.get("supersededBy"):
+        return f"- {ident} superseded by {found['supersededBy']['by']}; do not rely on it"
     said = found["ruling"]["text"] if found.get("ruling") else found["question"]
     note = "" if found["status"] in ("answered", "standing") else "; do not rely on it"
     return f"- {ident} {found['status']} [{fingerprint(ledger, ident)}]: {one_line(said)}{note}"
@@ -223,7 +228,9 @@ def apply_vetoes(record, ledger):
     by_id = {c["id"]: c for c in record["criteria"]}
     for change in reversed(record["amendments"]):
         ruling = entry(ledger, change["decision"])
-        if not ruling or ruling["status"] != "vetoed" or change.get("void"):
+        if not ruling or change.get("void"):
+            continue
+        if ruling["status"] != "vetoed" and not ruling.get("supersededBy"):
             continue
         item = by_id[change["criterion"]]
         change["void"] = True
@@ -241,6 +248,8 @@ def authorize_amendment(ledger, ident, scope):
         raise Refusal("the repository has no readable decision ledger, so no ruling can authorize an amendment")
     if found is None:
         raise Refusal(f"{ident} is not in the decision ledger; an amendment needs a recorded ruling")
+    if found.get("supersededBy"):
+        raise Refusal(f"{ident} was superseded by {found['supersededBy']['by']}")
     owner = found["kind"] == "ask" and found["status"] == "answered"
     if scope == "run" and not owner:
         raise Refusal(f"{ident} is a {found['kind']} entry with status {found['status']}; a run criterion is the "
@@ -256,7 +265,7 @@ def scope_rulings(record, plan, ledger, scopes, extra=()):
     ids = {a["decision"] for a in record["amendments"] if a["decision"] and not a.get("void") and a["scope"] in scopes}
     prefix = f"{plan.get('rootSlug')}/"
     for found in (ledger or {}).get("entries", []):
-        if found["kind"] == "ask" and found["status"] == "answered" and \
+        if found["kind"] == "ask" and found["status"] == "answered" and not found.get("supersededBy") and \
                 any(prefix + scope in found["blocks"] for scope in scopes if scope != "run"):
             ids.add(found["id"])
     ids.update(extra)
@@ -449,6 +458,8 @@ def assess(record, check, seen, by_id, observed):
     for ident, print_ in check["rulings"].items():
         if fingerprint(observed["ledger"], ident) != print_:
             found = entry(observed["ledger"], ident)
+            if found and found.get("supersededBy"):
+                return False, f"ruling {ident} was superseded by {found['supersededBy']['by']}"
             return False, f"ruling {ident} changed after the check (now {found['status'] if found else 'missing'})"
     result = check["result"]
     if result["kind"] == "file":
@@ -740,6 +751,10 @@ def cmd_check(args):
             raise Refusal(f"--depends-on {', '.join(missing)} is not a recorded check")
         scopes = check_scopes(record, set(args.criterion))
         rulings = scope_rulings(record, run.plan, run.ledger, scopes, args.decision or [])
+        for ident in rulings:
+            found = entry(run.ledger, ident)
+            if found and found.get("supersededBy"):
+                raise Refusal(f"{ident} was superseded by {found['supersededBy']['by']}")
         check = {"id": f"Q{len(record['checks']) + 1}", "criteria": {i: criteria[i]["digest"] for i in args.criterion},
                  "outcome": args.outcome, "expected": args.expected, "observed": args.observed,
                  "method": args.method, "reviewer": args.reviewer, "producers": sorted(made),

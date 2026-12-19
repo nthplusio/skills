@@ -2,15 +2,17 @@
 """Record an orchestrated run: check the plan, say what may launch, record what did.
 
 Usage:
-  run.py init <workspace> --writer ID [--run-id ID] [--harness NAME] [--root DIR] [--depth N]
+  run.py init <workspace> --writer ID [--run-id ID] [--harness NAME] [--root DIR] [--depth N] [--watchdog]
   run.py check <workspace> [--root DIR] [--depth N]
-  run.py sync <workspace> --writer ID [--refresh-settings] [--root DIR]
+  run.py sync <workspace> --writer ID [--refresh-settings] [--root DIR] [--watchdog | --no-watchdog]
   run.py next <workspace>
+  run.py continuation-check <workspace> [--local-command TEXT]... [--wake report|wait|schedule [--until MOMENT]
+                            [--authorized-by TEXT]]
   run.py reserve <workspace> --writer ID --task NAME [--reuse HANDLE]
   run.py release <workspace> --writer ID --task NAME
   run.py dispatch <workspace> --writer ID --task NAME --handle-id ID [--handle-kind KIND] [--model M] [--branch B]
                   [--start-commit SHA] [--where TEXT] [--route shared|push|transfer] [--collect report|wait|check]
-                  [--brief FILE]
+                  [--brief FILE] [--candidate-ref REF]
   run.py inspect <workspace> --writer ID --task NAME... --state working|idle|blocked|unreachable [--note TEXT]
   run.py complete <workspace> --writer ID --task NAME --result finished|error|cancelled [--handoff FILE]
   run.py receipt <workspace> --task NAME [--ref REF | --in-place | --merged SHA [--after SHA]]
@@ -36,19 +38,28 @@ Usage:
 
 The last seven keep the run's worker lifecycle and authority in lifecycle.json beside state.json, through
 scripts/lifecycle.py: see references/lifecycle.md.
-  run.py leads --root DIR [--handle ID] [--paths] [--store DIR] [--hook HARNESS]
+  run.py leads --root DIR [--handle ID] [--paths | --watchdog | --pause-watchdog] [--store DIR] [--hook HARNESS]
   run.py resume --root DIR --handle ID [--store DIR] [--hook HARNESS] [--page N]
   run.py checkpoint --root DIR --handle ID
   run.py restore --handle ID [--root DIR] [--store DIR]
   run.py import --root DIR [--handle ID]
+  run.py handoff check FILE [--verifier] [--target TASK] [--candidate COMMIT]
+  run.py handoff write --out FILE (--status S --branch B | --no-branch) --verification V --did TEXT ...
+                       (or --verifier --target T --at REF --ran TEXT --finding TEXT ...)
 
 The workspace holds plan.json, which the lead writes, and state.json,
-decision-weights.json, handoffs/ and briefs/, which only this script writes. It never launches, messages or stops
+decision-weights.json, report.md, status.json, report-cursor.json, handoffs/ and briefs/, which only this script
+writes. Every save refreshes report.md and status.json, the run's one generated view (references/status.md);
+report-cursor.json keeps the owner's cursor and the link prefix, which a refresh never moves. It never launches, messages or stops
 an agent: the lead does that with the harness's own tools and records the
 result here. So a task it shows as running is one the lead dispatched; only
 inspect, which records what the lead saw of the agent, says it is at work. Every writing command but init takes --seen TOKEN, the token the
 latest next printed; a write, or an edit to plan.json, makes the token stale.
-Every command but leads, resume, checkpoint, restore and import prints JSON that ends with `rules`, the
+continuation-check reads only. Run it before you end a turn, and after each interruption: it says continue,
+awaiting_event, awaiting_owner, blocked or complete, what to do next and, when you wait, how you come back and by
+when. It exits 1, printing its reasons, when ending the turn is unsafe. It cannot keep you running; it only finds
+the unsafe stop. checkpoint is different: it saves the lead's records to its store.
+Every command but leads, resume, checkpoint, restore, import and handoff prints JSON that ends with `rules`, the
 standing rules a lead must keep after losing the skill's text. leads prints
 plain text for a harness hook to put in front of the lead: a pointer to resume for
 a lead with a record, idle or not, a recovery fault for one whose record failed,
@@ -61,7 +72,7 @@ KIND is an agent kind the run's harness has, as harness-discovery saved it in
 <root>/.nthplusio-skills/discovery.json, or `lead` for work the lead does
 itself. Git is called only to read: commits, changed paths and status.
 
-The repository's ledger of owner decisions, .nthplusio-skills/decisions.json
+The repository's ledger of owner decisions (default .nthplusio-skills/decisions.json)
 at the root of the Git repository that holds the run's root, is the one every
 skill there writes with decision-needed's scripts/decisions.py; this skill
 ships a copy. This script only reads it, through that copy: a task of this run
@@ -78,6 +89,12 @@ the workspace in .orchestrate/leads/ and .orchestrate/goals/, and every save che
 store when it has one; scripts/persistence.py owns those records and references/recovery.md explains them.
 resume prints the lead's card from them, also with no run open; restore and import repair and link them.
 
+A final check (a verifier with no verifies) in a Git repository is bound to the integration candidate: dispatch
+records the commit its brief names, and its pass counts only while that commit, followed through --candidate-ref
+(HEAD by default), still holds everything the run changed. `handoff` is for workers: it writes a handoff with
+the recorder's own parser and checks one before it is sent, touching no run. A handoff the recorder cannot read
+is resent, not run again: it takes no launch.
+
 Only the Python standard library is used.
 """
 
@@ -92,7 +109,7 @@ import re
 import shlex
 import subprocess
 import sys
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from fnmatch import fnmatchcase
 from functools import lru_cache
 from pathlib import Path
@@ -100,7 +117,7 @@ from pathlib import Path
 SKILL = Path(__file__).resolve().parent.parent
 DECLARATION = SKILL / "config" / "orchestrate.section.json"
 ASSETS = SKILL / "assets"
-SCHEMA_VERSION = 6
+SCHEMA_VERSION = 7
 EFFORTS = ["low", "medium", "high", "xhigh", "max"]
 PASSED = ("live-ui-verified", "unit-test-verified", "type-check-only")
 VERDICTS = PASSED + ("verifier-blocked", "verifier-failed", "not-verified")
@@ -115,6 +132,7 @@ TERMS = ("owner", "helper")  # the pack's own names for an agent a lead can star
 # Accepted when harness-discovery saved no agents for the run's harness. Nothing is known about them.
 FALLBACK_KINDS = {"thread": "owner", "subagent": "helper"}
 LEDGER = "decisions.json"  # a workspace ledger from before the repository's; next says to move its entries
+CURSOR = "report-cursor.json"  # the owner's cursor and the link prefix; refreshing report.md never moves them
 WEIGHTS = "decision-weights.json"  # what decisions.py reads of this run to order the open asks
 AUTHORITY_HINT = ('add "authority": {"pushBranches": true|false, "openPullRequest": true|false, '
                   '"offLimits": ["<system>", ...]} to plan.json with what the owner allowed')
@@ -342,6 +360,9 @@ def upgrade(state):
     meta.setdefault("closing", {"how": None, "retain": None})
     meta.setdefault("inspecting", None)
     state.setdefault("adopted", [])  # version 5 to 6: agents the run did not dispatch, recorded for closing
+    # Version 6 to 7 fills in nothing. Two recorders wrote version 6: one kept lead, goal, lifecycle and quality
+    # records beside state.json and seat settings in it, the other added the watchdog, ownerWait and a final
+    # check's evidence. Every field either added is optional, so a file from either reads as it is.
     return version
 
 
@@ -435,12 +456,15 @@ def record_file(top, workspace, path):
     rendered page, rendered notes page and notes files (the directory named as the ledger without .json), which
     the lead writes in the checkout while tasks work in it."""
     own = run_files(top, workspace)
-    ledger = ledger_path(top)
+    ledger, _ = ledger_path(top)
     names, notes = set(), None
     if ledger is not None:
-        rel = ledger.relative_to(Path(top).resolve()).as_posix()
-        names = {rel, rel + ".bak", rel + ".tmp", rel[:-len(".json")] + ".md", rel[:-len(".json")] + "-notes.md"}
-        notes = rel[:-len(".json")] + "/"
+        decisions = sibling("decisions")
+        relative = ledger.relative_to(Path(top).resolve())
+        rel = relative.as_posix()
+        names = {rel, rel + ".bak", rel + ".tmp", relative.with_name(decisions.RENDERED_NAME).as_posix(),
+                 relative.with_name(decisions.NOTES_PAGE_NAME).as_posix()}
+        notes = relative.with_suffix("").as_posix() + "/"
     records = own and own.rsplit("/", 2)[0] + "/"  # the lead, goal and journal records beside the workspace
     kept = bool(records) and any(path.startswith(records + name + "/") for name in sibling("persistence").RESERVED)
     kept = kept or bool(records and path == records + ".records.lock")
@@ -470,6 +494,29 @@ def changed_since(top, baseline, workspace):
     return [path for path in sorted(dirty(top) | committed | set(before))
             if not record_file(top, workspace, path)
             and (path not in before or digest(top, path) != before[path])]
+
+
+def changed_paths(top, workspace, old, new):
+    """The paths that differ between two commits, leaving out the run's own records and the ledger, or None
+    when Git cannot compare them."""
+    if old == new:
+        return []
+    found = git(top, "diff", "--name-only", "-z", "--no-renames", old, new)
+    if found is None:
+        return None
+    return sorted(path for path in found.split("\0") if path and not record_file(top, workspace, path))
+
+
+def worktree_digest(top, workspace, globs):
+    """A digest of the uncommitted files a task may change, so an edit made after a check was sent shows; None
+    when there are none. Files no task owns are nobody's work and do not count."""
+    mine = sorted(path for path in dirty(top) if matches(globs, path) and not record_file(top, workspace, path))
+    if not mine:
+        return None
+    both = hashlib.sha256()
+    for path in mine:
+        both.update(f"{path}\0{digest(top, path)}\0".encode("utf-8", "surrogateescape"))
+    return both.hexdigest()[:16]
 
 
 def glob_pattern(glob):
@@ -590,13 +637,19 @@ def harness_entry(saved, harness):
         aliases = harnesses[name].get("aliases") if isinstance(harnesses[name], dict) else None
         return [name] + [alias for alias in (aliases if isinstance(aliases, list) else []) if isinstance(alias, str)]
 
-    key = next((name for name in harnesses if slug(harness) in map(slug, names(name))), None)
-    entry = harnesses.get(key) if key is not None else None
+    matches = [name for name in harnesses if slug(harness) in map(slug, names(name))]
+    if harness in harnesses:
+        key = harness
+    elif len(matches) == 1:
+        key = matches[0]
+    else:
+        return None, None
+    entry = harnesses[key]
     return key, entry if isinstance(entry, dict) else None
 
 
 def saved_facts(root, harness):
-    """fact(group, name): the text harness-discovery saved for this harness under that name, or None."""
+    """Snapshot the owner operations from one harness-discovery entry."""
     try:
         saved = json.loads((Path(root) / ".nthplusio-skills" / "discovery.json").read_text(encoding="utf-8"))
     except (OSError, ValueError):
@@ -606,18 +659,9 @@ def saved_facts(root, harness):
     def fact(group, name):
         value = entry.get(group, {}).get(name) if isinstance(entry.get(group), dict) else None
         return value if isinstance(value, str) and value.strip() else None
-    return fact
 
-
-def read_closing(root, harness):
-    """How this harness closes an agent and what to fetch first, as harness-discovery saved them, or nulls."""
-    fact = saved_facts(root, harness)
-    return {"how": fact("owners", "close"), "retain": fact("evidence", "retain_before_close")}
-
-
-def read_inspecting(root, harness):
-    """How this harness reads the state of an agent the lead started, as harness-discovery saved it, or None."""
-    return saved_facts(root, harness)("owners", "inspect")
+    return {"closing": {"how": fact("owners", "close"), "retain": fact("evidence", "retain_before_close")},
+            "inspecting": fact("owners", "inspect"), "ownerWait": fact("monitoring", "wait")}
 
 
 def read_agents(root, harness):
@@ -744,6 +788,18 @@ def check_plan(plan, settings, depth, kinds=None):
                               "integrated result, lists every task it waits on in dependsOn")
         elif "verifies" in task:
             errors.append(f"{label}: only a verifier may set verifies")
+        for other in task.get("supersededBy") or []:
+            if other == label:
+                errors.append(f"{label}: supersededBy names the task itself")
+            elif other not in by_name:
+                errors.append(f"{label}: supersededBy names {other}, which is not a task")
+            elif (by_name[other]["type"] == "verifier") != (task["type"] == "verifier"):
+                errors.append(f"{label}: supersededBy names {other}, and a check can only replace a check, "
+                              "work only work")
+        if len(set(task.get("supersededBy") or [])) < len(task.get("supersededBy") or []):
+            errors.append(f"{label}: supersededBy names a replacement more than once")
+        if task.get("supersededBy") and "hold" in task:
+            warnings.append(f"{label}: hold has no effect on a superseded task, which never launches again; delete it")
         if task["type"] == "worker" and not task.get("pathsAllowed"):
             warnings.append(f"{label}: no pathsAllowed, so it is treated as writing no code")
         if task["type"] == "subplanner" and depth >= settings["limits"]["depth"]:
@@ -761,15 +817,23 @@ def check_plan(plan, settings, depth, kinds=None):
     if not errors:
         cycle = find_cycle(by_name)
         if cycle:
-            errors.append("tasks depend on each other in a loop: " + " -> ".join(cycle))
-        coded = [task["name"] for task in tasks if changes_files(task)]
+            errors.append("tasks depend on each other in a loop (dependsOn, verifies or supersededBy): "
+                          + " -> ".join(cycle))
+        for task in tasks:
+            target = by_name.get(task.get("verifies"))
+            if task["type"] == "verifier" and target and target.get("supersededBy") and not task.get("supersededBy"):
+                errors.append(f"{task['name']}: verifies {target['name']}, which is superseded by "
+                              f"{', '.join(target['supersededBy'])}; make the check supersededBy the replacement's "
+                              "verifier, or remove it from the plan")
+        coded = [task["name"] for task in tasks if changes_files(task) and not task.get("supersededBy")]
         finals = [task for task in tasks if task["type"] == "verifier" and "verifies" not in task]
         if coded and not finals:
             warnings.append(f"no final check: add a verifier with no verifies whose dependsOn lists {', '.join(coded)}, "
                             "so the integrated result is checked once, on the whole")
         elif coded:
-            gaps = min(([name for name in coded if name not in (final.get("dependsOn") or [])], final["name"])
-                       for final in finals)
+            def covered(final):  # a final that waits on a superseded task covers whatever replaces it
+                return {leaf for wanted in final.get("dependsOn") or [] for leaf in stand_in(by_name, wanted)}
+            gaps = min(([name for name in coded if name not in covered(final)], final["name"]) for final in finals)
             if gaps[0]:
                 warnings.append(f"no final check covers {', '.join(gaps[0])}: add them to {gaps[1]}'s dependsOn")
     return errors, warnings
@@ -783,6 +847,18 @@ def model_problem(model):
     return None
 
 
+def stand_in(tasks, name, seen=()):
+    """The tasks that stand in for name: itself, or, when plan.json supersedes it, the tasks that replace it, down
+    through any replacement that is superseded too. A loop, which check refuses, ends at the task that closes it."""
+    by = tasks.get(name, {}).get("supersededBy")
+    if not by or name in seen:
+        return [name]
+    out = []
+    for other in by:
+        out += [leaf for leaf in stand_in(tasks, other, seen + (name,)) if leaf not in out]
+    return out
+
+
 def find_cycle(by_name):
     seen, stack = set(), []
 
@@ -793,7 +869,7 @@ def find_cycle(by_name):
             return None
         seen.add(name)
         stack.append(name)
-        for wanted in needs(by_name[name]):
+        for wanted in needs(by_name[name]) + list(by_name[name].get("supersededBy") or []):
             found = visit(wanted)
             if found:
                 return found
@@ -877,9 +953,9 @@ class Run:
                       if isinstance(t, dict) and isinstance(t.get("name"), str)}
         self.rows = {r["name"]: r for r in self.state["tasks"]}
         self.adopted = self.state["adopted"]
-        self.ledger_file = ledger_path(self.meta["root"])
+        self.ledger_file, fault = ledger_path(self.meta["root"])
         self.token = run_token(self.workspace, self.ledger_file)
-        self.ledger, self.ledger_fault = read_ledger(self.ledger_file)
+        self.ledger, self.ledger_fault = (None, fault) if fault else read_ledger(self.ledger_file)
         if self.ledger is None and not self.ledger_fault and self.settings.get("ledgerRequired"):
             self.ledger_fault = f"expected decision ledger missing at {self.ledger_file}"
         self.quality, self.quality_fault = sibling("quality").load(self.workspace)
@@ -913,8 +989,53 @@ class Run:
         return self.holds(row["name"]) if self.holdable(row) else []
 
     def holdable(self, row):
-        """Whether row has an attempt still to make, so that an open ask can hold it."""
-        return row["attempts"] < self.limit(row) and (row["status"] == "pending" or self.retry_reason(row) is not None)
+        """Whether row has an attempt still to make, so that an open ask or a plan hold can hold it. A superseded
+        task has none: its replacements do the work."""
+        return (row["attempts"] < self.limit(row) and not self.superseded(row["name"])
+                and (row["status"] == "pending" or self.retry_reason(row) is not None))
+
+    def superseded(self, name):
+        """Whether plan.json names replacements for this task, so it never launches again."""
+        return bool(self.tasks.get(name, {}).get("supersededBy"))
+
+    def leaves(self, name):
+        return stand_in(self.tasks, name)
+
+    def cleared(self, name):
+        """Whether a task that stands in for a superseded one has passing integrated evidence: it passed, and
+        when it changes files, its work is recorded as integrated; a verdict is not stale."""
+        row = self.rows.get(name)
+        if row is None or row["status"] == "pruned" or self.superseded(name):
+            return False
+        return self.passed(row) and not self.stale(row) and \
+            (not changes_files(self.tasks.get(name, {})) or self.integrated(row))
+
+    def uncleared(self, name):
+        """The tasks the replacements of a superseded task still wait on."""
+        return [leaf for leaf in self.leaves(name) if not self.cleared(leaf)]
+
+    def plan_hold(self, row):
+        """The reason plan.json holds row back from launching, or None. It holds only while an attempt is still
+        to make; a running task is not held. Deleting hold and running sync releases it."""
+        reason = self.tasks.get(row["name"], {}).get("hold")
+        return reason.strip() if isinstance(reason, str) and reason.strip() and self.holdable(row) else None
+
+    def owes(self, row):
+        """Whether row has a launch still to make that nothing has counted yet: it is not running, reserved,
+        removed or superseded, and it is not yet started or has a reason to run again, with an attempt left."""
+        return (row["status"] not in ("running", "pruned") and not row["reserved"]
+                and not self.superseded(row["name"]) and row["attempts"] < self.limit(row)
+                and (row["status"] == "pending" or self.retry_reason(row) is not None))
+
+    def final_reserve(self, skip=None):
+        """How many launches the run keeps for the check of the integrated result: one for each final check that
+        still owes a launch. Work that is not a final check may not spend them."""
+        return sum(1 for r in self.rows.values() if self.final(r) and r["name"] != skip and self.owes(r))
+
+    def launches_needed(self):
+        """The fewest launches the run still needs, counting each task that owes one once. A running task needs
+        none; a failure not yet known cannot be counted."""
+        return sum(1 for r in self.rows.values() if self.owes(r))
 
     def decision_weights(self):
         """What decisions.py reads of this run to order the open asks: each task with an attempt still to make,
@@ -924,7 +1045,8 @@ class Run:
         waits = {}
         for row in self.rows.values():
             for need in row["dependsOn"]:
-                waits.setdefault(need, []).append(row["name"])
+                for leaf in self.leaves(need):  # a superseded task's dependents wait on its replacements
+                    waits.setdefault(leaf, []).append(row["name"])
         tasks = {}
         for name in sorted(live):
             row, seen, queue = self.rows[name], set(), [name]
@@ -933,7 +1055,7 @@ class Run:
                     if other != name and other not in seen:
                         seen.add(other)
                         queue.append(other)
-            tasks[name] = {"ready": not (self.unmet(row) or self.final_hold(row)), "behind": sorted(seen & live)}
+            tasks[name] = {"ready": not (self.unmet(row) or self.final_hold(row) or self.plan_hold(row)), "behind": sorted(seen & live)}
         return {"schemaVersion": 1, "rootSlug": self.state["rootSlug"], "runId": self.meta["runId"], "tasks": tasks}
 
     def write_weights(self):
@@ -946,7 +1068,7 @@ class Run:
         """What next says of the ledger: None without one."""
         if self.ledger is None and self.ledger_fault is None:
             return None
-        path = str(self.ledger_file)
+        path = str(self.ledger_file) if self.ledger_file else None
         if self.ledger_fault:
             return {"ledger": path, "fault": self.ledger_fault, "summary": None, "counts": None, "details": path,
                     "outsidePlan": {}, "holdingThisRun": [], "priority": []}
@@ -958,8 +1080,11 @@ class Run:
                     outside.setdefault(name, []).append(ask["id"])
         holding = [ask["id"] for ask in self.asks
                    if self.prefix and any(self.prefix + name in ask["blocks"] for name in self.tasks)]
+        owed, missing = decisions.follow_ups(self.ledger)
+        publication = decisions.publication_status(self.ledger, self.ledger_file)
         return {"ledger": path, "fault": None, "summary": decisions.summary_line(self.ledger, path),
-                "counts": decisions.counts(self.ledger), "details": self.ledger["published"] or path,
+                "followUps": owed, "missingLinks": missing, "publication": publication,
+                "counts": decisions.counts(self.ledger), "details": publication["url"] or publication["path"],
                 "outsidePlan": outside, "holdingThisRun": holding, "priority": [ask["id"] for ask in self.asks]}
 
     def plan_edited(self):
@@ -1011,6 +1136,7 @@ class Run:
             return []
         began = datetime.fromisoformat(row["startedAt"])
         return [r["name"] for r in self.rows.values() if r["type"] != "verifier" and r["status"] != "pruned"
+                and not self.superseded(r["name"])
                 and r["finishedAt"] and datetime.fromisoformat(r["finishedAt"]) > began]
 
     def final_hold(self, row):
@@ -1019,7 +1145,7 @@ class Run:
         if not self.final(row) or row["status"] != "handed-off" or row["resultStatus"] != "failed":
             return None
         ended = datetime.fromisoformat(row["finishedAt"])
-        for name in row["dependsOn"]:
+        for name in dict.fromkeys(leaf for wanted in row["dependsOn"] for leaf in self.leaves(wanted)):
             dep = self.rows.get(name)
             if dep and self.passed(dep) and dep["finishedAt"] and datetime.fromisoformat(dep["finishedAt"]) > ended:
                 return None
@@ -1035,9 +1161,112 @@ class Run:
         tasks it waits on that passed and are not yet recorded as integrated."""
         if not self.final(row):
             return []
-        return [name for name in row["dependsOn"]
+        return [name for name in dict.fromkeys(leaf for wanted in row["dependsOn"] for leaf in self.leaves(wanted))
                 if name in self.rows and changes_files(self.tasks.get(name, {}))
                 and self.passed(self.rows[name]) and not self.integrated(self.rows[name])]
+
+    def unread(self, row):
+        """Handed off, but nothing in the handoff could be read. Its agent resends it; that takes no launch."""
+        return row["status"] == "handed-off" and row["resultStatus"] is None
+
+    def evidence(self, row):
+        """What a final check was sent to check, or None: not a final check, or a run recorded before candidates."""
+        return row.get("evidence") if self.final(row) else None
+
+    def wrong_commit(self, row):
+        """The commit a final check's handoff named when it is not the candidate the check was sent."""
+        ev = self.evidence(row)
+        if not ev or ev["checked"] is None or ev["candidate"]["commit"].startswith(ev["checked"]):
+            return None
+        return ev["checked"]
+
+    def moved(self, row):
+        """Why a final check that passed no longer covers the integration candidate, or None. Its pass belongs to
+        the commit it checked: a commit of the lead's that changed anything outside the run's own records, an
+        edit to a task's files in place, or a handoff that names another commit all take it away."""
+        ev = self.evidence(row)
+        if not self.final(row) or row["status"] != "handed-off" or row["resultStatus"] != "success":
+            return None
+        if ev is None:
+            return "no candidate commit was recorded" if top_of(self.meta["root"]) else None
+        cand, top = ev["candidate"], top_of(self.meta["root"])
+        short, wrong = cand["commit"][:12], self.wrong_commit(row)
+        if wrong:
+            return (f"its handoff names {wrong[:12]}, not the candidate {short} it was sent, so its pass covers "
+                    "another commit")
+        if ev["checked"] is None:
+            return "its handoff names no commit, so its pass belongs to no candidate"
+        if top is None:
+            return "the candidate checkout is unavailable"
+        head = commit_of(top, cand["ref"])
+        if head is None:
+            return f"{cand['ref']}, the ref of the candidate {short}, no longer names a commit"
+        changed = changed_paths(top, self.workspace, cand["commit"], head)
+        if changed is None:
+            return f"candidate {short} cannot be compared with {cand['ref']} at {head[:12]}"
+        if changed:
+            return (f"{cand['ref']} moved from the candidate {short} to {head[:12]} after this check was sent, and "
+                    f"{len(changed)} path(s) changed ({', '.join(changed[:3])}{', ...' if len(changed) > 3 else ''})")
+        if cand["worktree"] != worktree_digest(top, self.workspace, self.candidate_globs()):
+            return f"files a task may change were edited in the checkout after the check of {short} was sent"
+        return None
+
+    def candidate_globs(self):
+        return [glob for task in self.tasks.values() for glob in task.get("pathsAllowed") or []]
+
+    def candidate_for(self, top, name, ref, brief):
+        """What a final check is sent to check, as dispatch records it. Refuses a candidate the brief does not
+        name, and one that lacks work recorded as integrated."""
+        ref = ref or "HEAD"
+        commit = commit_of(top, ref)
+        if commit is None:
+            raise Refusal(f"--candidate-ref {ref} is not a commit in {top}; pass the integration branch the check "
+                          "was sent to check")
+        if brief is not None and commit[:12] not in brief.lower():
+            raise Refusal(f"the brief for {name} does not name the integration candidate {commit}, and a final check's "
+                          "pass belongs to the commit it checked; send it a brief that names the full commit (its "
+                          "first 12 characters are enough here), have it write that commit under ## Target as "
+                          "`<integration branch> at <commit>`, and pass the brief with --brief")
+        behind = [other for other, row in self.rows.items() if self.integrated(row) and row["integration"]["commit"]
+                  and commit_of(top, row["integration"]["commit"])
+                  and git(top, "merge-base", "--is-ancestor", row["integration"]["commit"], commit) is None]
+        if behind:
+            raise Refusal(f"candidate {commit[:12]} ({ref}) does not contain the integration commit of "
+                          f"{', '.join(behind)}, so a pass would not cover that work; pass the integration branch "
+                          "with --candidate-ref")
+        return {"commit": commit, "ref": ref, "worktree": worktree_digest(top, self.workspace, self.candidate_globs()),
+                "at": now()}
+
+    def acceptance(self):
+        """Whether the run's result is accepted for release, which is more than every task having passed. A run of
+        investigations that all passed has findings and nothing to release. Work that changes files is accepted
+        only when it is integrated and a final check passed on the candidate as it stands now."""
+        live = [r for r in self.rows.values() if r["status"] != "pruned" and not self.superseded(r["name"])]
+        files = [r for r in live if changes_files(self.tasks.get(r["name"], {}))]
+        finals = [r for r in live if self.final(r)]
+        blockers = [f"{r['name']} has not passed" for r in live if r["type"] != "verifier" and not self.passed(r)]
+        blockers += [f"{r['name']} passed but is not integrated" for r in files
+                     if self.passed(r) and not self.integrated(r)]
+        if files and not finals:
+            blockers.append("no final check covers the integrated result")
+        legacy = False
+        for r in finals:
+            ev = r.get("evidence")
+            if r["status"] != "handed-off" or r["resultStatus"] != "success":
+                blockers.append(f"the final check {r['name']} has not passed")
+            elif self.stale(r):
+                blockers.append(f"{', '.join(self.stale(r))} finished after the final check {r['name']} started")
+            elif self.moved(r):
+                blockers.append(f"the final check {r['name']} no longer covers the candidate: {self.moved(r)}")
+            legacy = legacy or (ev is None and r["resultStatus"] == "success")
+        candidate = None
+        for r in finals:
+            if r.get("evidence"):
+                candidate = {"commit": r["evidence"]["candidate"]["commit"], "ref": r["evidence"]["candidate"]["ref"],
+                             "checked": r["evidence"]["checked"], "task": r["name"]}
+        state = "not-accepted" if blockers else "accepted" if files else "investigated"
+        return {"state": state, "release": state == "accepted", "blockers": blockers, "candidate": candidate,
+                "legacyFinalCheck": legacy}
 
     def unmet(self, row):
         task = self.tasks.get(row["name"], {})
@@ -1047,29 +1276,32 @@ class Run:
             dep = self.rows.get(wanted)
             if dep is None:
                 out.append(wanted)
+            elif self.superseded(wanted):  # it waits for what replaces it, passed and integrated
+                out += [leaf for leaf in self.uncleared(wanted) if leaf not in out]
             elif wanted == target:
                 if dep["status"] != "handed-off" or dep["resultStatus"] != "success":
                     out.append(wanted)
             elif not self.passed(dep):
                 out.append(wanted)
-        return out + self.unintegrated(row)
+        return list(dict.fromkeys(out + self.unintegrated(row)))
 
     def retry_reason(self, row):
         """Why a task that already ran should run again, or None."""
         if row["status"] in ("error", "cancelled"):
             return f"the last attempt ended as {row['status']}"
-        if row["status"] != "handed-off":
-            return None
+        if row["status"] != "handed-off" or self.unread(row):
+            return None  # an unread handoff is resent, not run again: a resend takes no launch
         if row["type"] == "verifier":
             target = self.rows.get(self.tasks.get(row["name"], {}).get("verifies"))
             if target and row["verifiedAttempt"] is not None and target["attempts"] > row["verifiedAttempt"]:
                 return f"{target['name']} was reworked after this verdict"
             if row["verification"] in ("verifier-blocked", "not-verified"):
                 return "the verifier could not run its checks"
-            if row["resultStatus"] is None:
-                return "its handoff could not be read"
             if self.final(row) and row["resultStatus"] != "success":
                 return "the integrated result did not pass; run it again once the fixes are integrated"
+            moved = self.moved(row)
+            if moved:
+                return f"{moved}; run the check again on the current candidate"
             late = self.stale(row)
             if late:
                 return f"{', '.join(late)} finished after this check started, so its pass does not cover them"
@@ -1095,6 +1327,17 @@ class Run:
 
     def running(self):
         return [r for r in self.rows.values() if r["status"] == "running"]
+
+    def sighting(self, row):
+        """What the lead can say of a running task's agent now. stalled: the lead last saw it not at work.
+        unknown: never inspected or last seen too long ago. Helpers and the lead are not inspectable."""
+        look = row["inspected"]
+        if look and look["state"] in STALLED:
+            return "stalled"
+        check = self.settings["limits"].get("check_minutes", CHECK_MINUTES) or 0
+        if row["handleTerm"] == "owner" and (not look or (check and hours_since(look["at"]) * 60 >= check)):
+            return "unknown"
+        return "working"
 
     def reserved(self, skip=None):
         return [r for r in self.rows.values() if r["reserved"] and r["name"] != skip]
@@ -1165,8 +1408,10 @@ class Run:
         the task again and its work, when it changes files, is in the result."""
         if row["status"] == "running":
             return "it is still running"
-        if row["status"] in ("pruned", "cancelled"):
+        if row["status"] in ("pruned", "cancelled") or self.superseded(row["name"]):
             return None
+        if self.unread(row):
+            return "its handoff cannot be read, so its agent has to resend it"
         if row["status"] == "handed-off" and self.retry_reason(row) is None:
             if row["type"] == "verifier":
                 return None
@@ -1214,7 +1459,8 @@ class Run:
 
     def to_integrate(self):
         return [r["name"] for r in self.rows.values()
-                if r["status"] != "pruned" and changes_files(self.tasks.get(r["name"], {}))
+                if r["status"] != "pruned" and not self.superseded(r["name"])
+                and changes_files(self.tasks.get(r["name"], {}))
                 and self.passed(r) and not self.integrated(r) and self.located(r)]
 
     def hours_left(self):
@@ -1232,12 +1478,19 @@ class Run:
         if self.hours_left() == 0:
             free = 0
         ready, waiting, retry, exhausted, needs_integration, held = [], {}, [], [], {}, {}
-        awaiting = {}
+        awaiting, external, superseded = {}, {}, {}
+        kept, left_now = self.final_reserve(), limits["dispatches"] - spent - len(reserved)
         for row in self.rows.values():
             asks = [ask["id"] for ask in self.decision_hold(row)]
             if asks:
                 awaiting[row["name"]] = asks
-            if row["status"] in ("running", "pruned") or row["reserved"]:
+            why = self.plan_hold(row)
+            if why:
+                external[row["name"]] = why
+            if row["status"] != "pruned" and self.superseded(row["name"]):
+                superseded[row["name"]] = {"by": list(self.tasks[row["name"]]["supersededBy"]),
+                                           "waitingOn": self.uncleared(row["name"])}
+            if row["status"] in ("running", "pruned") or row["reserved"] or self.superseded(row["name"]):
                 continue
             reason = "not started" if row["status"] == "pending" else self.retry_reason(row)
             if reason is None:
@@ -1252,14 +1505,14 @@ class Run:
                     needs_integration[row["name"]] = self.unintegrated(row)
             elif self.final_hold(row):
                 held[row["name"]] = self.final_hold(row)
-            elif asks:
-                continue  # it starts once the owner has answered: awaitingDecision lists it
+            elif asks or why:
+                continue  # it starts once the owner has answered or the hold is released: the maps list it
             elif row["status"] == "pending":
                 ready.append(row["name"])
             else:
                 retry.append({"task": row["name"], "reason": reason, "attempt": row["attempts"] + 1,
                               "of": self.limit(row), "suggestedModel": self.suggested_model(row)})
-        launchable, serialized, overlaps = [], {}, {}
+        launchable, serialized, overlaps, withheld = [], {}, {}, []
         busy = self.busy()
         for name in ready + [r["task"] for r in retry]:
             mine = task_paths(self.tasks.get(name, {}))
@@ -1270,11 +1523,18 @@ class Run:
             if clash:
                 overlaps[name] = clash[0][0]
             if len(launchable) < free and not self.ledger_fault:  # a ledger it cannot read may hold any task
+                # Launches kept for the final check go to it alone: other work waits when it would take one.
+                spare = self.final(self.rows[name]) or \
+                    sum(1 for other in launchable if not self.final(self.rows[other])) + kept < left_now
+                if not spare:
+                    withheld.append(name)
+                    continue
                 launchable.append(name)
                 busy.append((name, mine, True))
         started = datetime.fromisoformat(self.meta["startedAt"])
         elapsed = round((datetime.now(timezone.utc) - started).total_seconds() / 3600, 2)
         live = [r for r in self.rows.values() if r["status"] != "pruned"]
+        active = [r for r in live if not self.superseded(r["name"])]  # a superseded task's replacements carry its work
         notices = []
         if self.upgraded:
             add = "Add authority to plan.json and run" if self.meta["authority"] is None else "Run"
@@ -1297,6 +1557,10 @@ class Run:
             if len(names) > 1:
                 notices.append(f"{', '.join(names)} run as {native}s, whose results arrive together: none reaches "
                                "you until the last of them has finished.")
+        for name, by in superseded.items():
+            if self.rows[name]["status"] == "running":
+                notices.append(f"{name} is running, and plan.json supersedes it with {', '.join(by['by'])}. It will not "
+                               "launch again, and nothing waits on its result; whether to stop it is your call.")
         for r in running:
             asks = [ask["id"] for ask in self.holds(r["name"])]
             if asks:
@@ -1330,13 +1594,15 @@ class Run:
         def look(r):
             return {"task": r["name"], "agentId": r["agentId"], "handleKind": r["handleKind"],
                     "brief": r["history"][-1]["briefPath"] if r["history"] else None}
-        stalled = [{**look(r), **r["inspected"]} for r in running
-                   if r["inspected"] and r["inspected"]["state"] in STALLED]
+        sightings = {r["name"]: self.sighting(r) for r in running}
+        stalled = [{**look(r), **r["inspected"]} for r in running if sightings[r["name"]] == "stalled"]
         to_inspect = [{**look(r), "minutes": unseen(r), "lastInspected": (r["inspected"] or {}).get("at")}
-                      for r in running if check_minutes and r["handleTerm"] == "owner"
-                      and not (r["inspected"] and r["inspected"]["state"] in STALLED) and unseen(r) >= check_minutes]
-        settled = not (running or reserved or ready or retry or waiting or held or awaiting)
+                      for r in running if sightings[r["name"]] == "unknown" and check_minutes and unseen(r) >= check_minutes]
+        resend = [{"task": r["name"], "agentId": r["agentId"], "handleKind": r["handleKind"],
+                   "handoff": r["handoffPath"]} for r in self.rows.values() if self.unread(r)]
+        settled = not (running or reserved or ready or retry or waiting or held or awaiting or external or resend)
         left = max(0, limits["dispatches"] - spent)
+        needed = self.launches_needed()
         if holding:
             notices.append(f"{len(holding)} finished agent(s) are still open ({', '.join(holding)}) and hold "
                            f"{len(holding)} of the run's {limits['concurrent']} worker slots: close each one, as "
@@ -1346,9 +1612,16 @@ class Run:
                            "total over the whole run: every retry and every new task given to an agent you already "
                            f"use spends one. It is not the number of workers at once, which is {limits['concurrent']}. "
                            "If the plan needs more launches, ask the owner in those words.")
+        if needed > left and not settled:
+            notices.append(f"The plan needs at least {needed} more launch(es) and {left} are left, a shortfall of "
+                           f"{needed - left}: {kept} of them are kept for the final check, and a retry would need more. "
+                           "The recorder does not raise limits.dispatches; to go on, ask the owner whether to raise the "
+                           "total, or replan around the work that cannot launch.")
         out = {
             "runId": self.meta["runId"], "writer": self.meta["writer"], "harness": self.meta["harness"],
             "determination": self.settings.get("policy"),
+            "watchdog": self.watchdog_enabled(),
+            "monitoring": {"wait": self.meta.get("ownerWait")},
             "root": self.meta["root"], "depth": self.meta["depth"],
             "authority": self.meta["authority"], "agents": self.meta["agents"],
             "elapsedHours": elapsed, "hoursBudget": limits["hours"] or None, "taskHours": task_hours or None,
@@ -1363,23 +1636,32 @@ class Run:
                          for r in reserved],
             "workers": {"atOnce": limits["concurrent"], "running": len(running), "reserved": len(reserved),
                         "finishedStillOpen": len(holding)},
+            # workers.running is every dispatched task still open, each holding a slot. This splits it by what the
+            # lead has seen: working, unconfirmed, or stalled.
+            "agentStates": {state: list(sightings.values()).count(state) for state in ("working", "unknown", "stalled")},
             "launches": {"total": limits["dispatches"], "used": spent, "left": left},
+            "launchNeeds": {"minimumRemaining": needed, "left": left, "shortfall": max(0, needed - left),
+                            "keptForFinal": kept, "withheld": withheld},
+            "externalHolds": external, "superseded": superseded,
             "free": free, "launchable": launchable, "serialized": serialized, "overlaps": overlaps,
             "ready": ready, "retry": retry, "waiting": waiting, "needsIntegration": needs_integration,
             "held": held, "exhausted": exhausted, "decisions": ledger, "awaitingDecision": awaiting,
+            "awaitingResend": resend,
             "leadModel": {"tasks": [r["name"] for r in self.rows.values() if any(e["onLeadModel"] for e in r["history"])],
                           "dispatches": sum(1 for entry in attempts if entry["onLeadModel"]), "of": len(attempts)},
             "toIntegrate": self.to_integrate(),
             "unlocated": [r["name"] for r in live if changes_files(self.tasks.get(r["name"], {})) and self.passed(r)
-                          and not self.integrated(r) and not self.located(r)],
+                          and not self.superseded(r["name"]) and not self.integrated(r) and not self.located(r)],
             "integrated": {r["name"]: r["integration"]["commit"] or "in-place" for r in live if self.integrated(r)},
             "toClose": [{**item, "askOwner": self.asks_first(item)} for item in to_close],
             "adopted": self.adopted,
             "closing": {**self.meta["closing"], "closeWorkers": self.may_close()},
             "settled": settled,
-            "allPassed": bool(live) and all(self.passed(r) if r["type"] != "verifier"
-                                           else r["resultStatus"] == "success" and not self.stale(r) for r in live)
+            "allPassed": bool(active) and all(self.passed(r) if r["type"] != "verifier"
+                                             else r["resultStatus"] == "success" and not self.stale(r)
+                                             and not self.moved(r) for r in active)
             and (self.settings.get("seatPlan") or quality is None or quality.get("allCovered") is True),
+            "acceptance": self.acceptance(),
             "attention": self.state["attention"], "notices": notices,
         }
         if quality is not None:
@@ -1433,11 +1715,101 @@ class Run:
     def report_path(self):
         return self.workspace / "report.md"
 
+    def status_path(self):
+        return self.workspace / "status.json"
+
+    def watchdog_limit(self):
+        return self.settings["limits"].get("watchdog_continuations", 3) or 0
+
+    def watchdog_enabled(self):
+        return self.watchdog_blocker() is None
+
+    def watchdog_blocker(self):
+        """Why the turn-end hook may not resume this run's writer now, or None. The hook acts with no owner present,
+        so it holds only while the run is opted in and not paused or finished, its writer still owns it (not fenced
+        out by a transfer, and still the active lead of an open goal), and its hours are not spent."""
+        if self.meta.get("watchdog") is not True or self.watchdog_limit() <= 0:
+            return "the run is not opted in"
+        if (self.workspace / "watchdog.paused").exists():
+            return "the watchdog is paused"
+        if "finishedRevision" in self.cursor():
+            return "the owner has the final report"
+        if self.hours_left() == 0:
+            return "the hour budget is spent"
+        writer = self.meta["writer"]
+        try:
+            if (self.workspace / "lifecycle.json").exists():
+                ownership = lifecycle_data(self)
+                if writer in ownership["ownership"]["fenced"] or ownership["epoch"]["needsEntry"]:
+                    return "ownership changed; the writer has to enter the run again"
+            store = sibling("persistence")
+            if store.parent_path(self.workspace).exists():
+                goal, lead = store.lineage(self.workspace)
+                if lead["handle"] != writer or lead["status"] != "active" or goal["status"] != "open":
+                    return "the writer no longer leads an open goal here"
+        except Exception as err:  # an unreadable record proves no ownership, so the hook stays out
+            return f"ownership cannot be confirmed: {err}"
+        return None
+
+    def cursor(self):
+        """The owner's report time, link prefix and optional revision retired by the watchdog.
+        Older workspaces use report.md's own time."""
+        try:
+            saved = json.loads((self.workspace / CURSOR).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            saved = None
+        if not isinstance(saved, dict):
+            path = self.report_path()
+            at = datetime.fromtimestamp(path.stat().st_mtime, timezone.utc).isoformat(timespec="milliseconds") \
+                if path.exists() and not (self.workspace / CURSOR).exists() else None
+            return {"reportedAt": at, "linkPrefix": None}
+        at, prefix = saved.get("reportedAt"), saved.get("linkPrefix")
+        cursor = {"reportedAt": at if isinstance(at, str) and is_moment(at) else None,
+                  "linkPrefix": prefix if isinstance(prefix, str) and prefix else None}
+        if "finishedRevision" in saved:
+            cursor["finishedRevision"] = saved["finishedRevision"]
+        return cursor
+
     def report_time(self):
-        path = self.report_path()
-        if not path.exists():
-            return None
-        return datetime.fromtimestamp(path.stat().st_mtime, timezone.utc).isoformat(timespec="milliseconds")
+        """When the owner was last given the report: the explicit report command, never an automatic refresh."""
+        return self.cursor()["reportedAt"]
+
+    def write_cursor(self, cursor):
+        scratch = self.workspace / (CURSOR + ".tmp")
+        scratch.write_text(json.dumps(cursor, indent=2) + "\n", encoding="utf-8")
+        os.replace(scratch, self.workspace / CURSOR)
+
+    def write_views(self, link_prefix=None, reported=False, status_out=None):
+        """Write report.md and status.json from the run as it is on disk, each atomically, the one view every
+        reader takes. The owner's cursor and the link prefix live in report-cursor.json and are changed only by
+        what the caller passes: a refresh after a write passes nothing, the report command passes reported, the
+        status command passes its --link-prefix. The cursor is read before the files are written, so the report
+        the owner is given still lists what happened since the report before it."""
+        cursor = self.cursor()
+        out = self.overview()
+        texts = ((self.report_path(), report_text(self, out)),
+                 (Path(status_out) if status_out else self.status_path(),
+                  json.dumps(status_record(self, out, link_prefix or cursor["linkPrefix"]), indent=2) + "\n"))
+        changed = {**cursor, **({"linkPrefix": link_prefix} if link_prefix else {}),
+                   **({"reportedAt": now()} if reported else {})}
+        # A later checkout change must not revive a run whose final report the owner already received.
+        if reported and out["watchdog"] and continuation_check(self, {**out, "sinceReport": []})["verdict"] == "complete":
+            changed["finishedRevision"] = self.meta["revision"]
+        if changed != cursor or not (self.workspace / CURSOR).exists():
+            self.write_cursor(changed)  # first, so a report.md from before the file is not read as newer
+        for path, text in texts:
+            scratch = path.with_name(path.name + ".tmp")
+            scratch.write_text(text, encoding="utf-8")
+            os.replace(scratch, path)
+        return out
+
+    def refresh_views(self):
+        """After a save: bring report.md and status.json up to the run as it now is. The write that called it has
+        happened and stays, so a view that cannot be written is a warning, not a refusal."""
+        try:
+            Run(self.workspace).write_views()
+        except (Refusal, OSError, ValueError, KeyError, lifecycle().LifecycleError, sibling("persistence").Refusal) as err:
+            print(f"warning: report.md and status.json were not refreshed ({err}); run report and status", file=sys.stderr)
 
     def since_report(self, out):
         """What the owner would want to hear about that happened after report.md was last written."""
@@ -1468,11 +1840,25 @@ class Run:
                             + list(rest))
         steps = []
         ledger = out["decisions"]
+        if out["watchdog"] and (out["launchable"] or out["reserved"]):
+            if out["monitoring"]["wait"]:
+                steps.append("Check monitoring.wait and the adapter for each new owner. Only if a bounded wait is available, "
+                             "use --collect wait without requesting a report. Otherwise use the owner's discovery "
+                             "collection path. Keep existing collection paths.")
+            else:
+                steps.append("Missing monitoring.wait. Check live tools and report the gap before relying on a wait. "
+                             "Run harness-discovery and sync. Keep existing collection paths.")
         if ledger and ledger["fault"]:
             steps.append(f"Repair the decision ledger, which no task may start without: {ledger['fault']}. Once "
                          f"`{self.decisions_cli('check')}` prints ok, run `{cli('next', writes=False)}` again.")
         for item in out["reserved"]:
             row = self.rows[item["task"]]
+            gate = out["externalHolds"].get(item["task"])
+            if gate or item["task"] in out["superseded"]:
+                what = f"plan.json holds it: {gate}" if gate else "plan.json now supersedes it"
+                steps.append(f"{item['task']} is reserved, and {what}. If you launched an agent titled "
+                             f"`{item['title']}`, stop it; then `{cli('release', '--task', item['task'])}`.")
+                continue
             asks = out["awaitingDecision"].get(item["task"])
             if asks:
                 steps.append(f"{item['task']} is reserved, and open decision {', '.join(asks)} now holds it. If you "
@@ -1514,6 +1900,13 @@ class Run:
                          f"work for {item['minutes']} minutes. Read its state with the harness's own tool{how}, then "
                          f"record what you saw with `{cli('inspect', '--task', item['task'], '--state <working|idle|blocked|unreachable>')}`. "
                          "Until then, do not tell the owner it is running.")
+        for item in out["awaitingResend"]:
+            steps.append(f"{item['task']}'s handoff ({item['handoff']}) cannot be read. Ask its {item['handleKind']} "
+                         f"{item['agentId']} to fix it and resend it, checking the file first with "
+                         f"`{CLI} handoff check <file>`; then record the resend with "
+                         f"`{cli('complete', '--task', item['task'], '--result finished --handoff <the resent file>')}`. "
+                         "A resend takes no launch, so do not dispatch the task again. If its agent is gone, record "
+                         "complete --result error instead, and the task becomes a retry.")
         if "lifecycle" in out and out["toClose"]:
             steps.append(f"Retain evidence, then `{cli('reconcile', writes=False)}`. Batch pending approvals. "
                          "Use effect --intend archive, --check, observe and --settle. Never infer closure from idle.")
@@ -1539,9 +1932,14 @@ class Run:
         for name in out["launchable"]:
             seat = f" --model {shell_word(seats[name])}" if seats.get(name) else ""
             # One write per step: the reserve changes the token, so the dispatch comes from the next that follows.
+            pin = ""
+            if self.final(self.rows[name]) and top_of(self.meta["root"]):
+                pin = (" It checks an integration candidate: write the full commit (`git rev-parse HEAD`, or the one "
+                       "--candidate-ref names) into its brief, and tell it to put `<branch> at <that commit>` under "
+                       "## Target; dispatch refuses a brief that does not name it.")
             steps.append(f"Launch {name}: save its brief to a file, `{cli('reserve', '--task', name)}`, start the "
                          f"agent with that brief under the title it prints, then run `{cli('next', writes=False)}` and record the launch with the dispatch "
-                         f"command its doNow prints" + (f", adding{seat}" if seat else "") + ".")
+                         f"command its doNow prints" + (f", adding{seat}" if seat else "") + "." + pin)
         for name in out["toIntegrate"]:
             row = self.rows[name]
             top = top_of(self.meta["root"])
@@ -1566,6 +1964,9 @@ class Run:
         for name in out["unlocated"]:
             steps.append(f"Find where {name}'s work is: it reported success with no branch outside your checkout. "
                          "Bring it over, then integrate it.")
+        publication = (ledger or {}).get("publication")
+        if publication and not publication["ready"]:
+            steps.append(f"Before showing cards, waiting or ending the turn, use decision-needed: {publication['action']}")
         unshown = [entry["id"] for entry in (self.ledger or {}).get("entries", [])
                    if entry["status"] in ("open", "standing") and entry["shown"] is None]
         if unshown:
@@ -1583,8 +1984,12 @@ class Run:
                               for ident, names in sorted(holds.items(), key=lambda held: order.index(held[0])))
             steps.append(f"Nothing else can start until the owner answers, in priority order: {waits}. Give the owner the summary line "
                          f"({ledger['summary']}) and record each answer in their words with "
-                         f"`{self.decisions_cli('answer', '<id>', '--ruling <their words>')}`, or withdraw an ask "
+                         f"`{self.decisions_cli('answer', '<id>', '--source owner --where <message> --ruling <their words>')}`, or withdraw an ask "
                          "that no longer matters.")
+        if out["externalHolds"] and not (out["running"] or out["reserved"] or out["launchable"]):
+            gates = "; ".join(f"{name}: {why}" for name, why in out["externalHolds"].items())
+            steps.append(f"Nothing else can start until an outside gate clears. Held in plan.json: {gates}. Once a gate "
+                         "clears, delete that task's hold, run sync, and take the next from the doNow that next prints.")
         once = (f" --seen {self.token} holds for one write only: after each write, run `{cli('next', writes=False)}` "
                 "again and take the next command, with its new token, from the doNow it prints.")
         if out["settled"]:
@@ -1595,6 +2000,13 @@ class Run:
         else:
             steps.append(f"Nothing to start now. Wait for the running agents (see notices), record each result with "
                          f"complete, then run `{cli('next', writes=False)}` again.")
+        if out["settled"] and not out["acceptance"]["release"]:
+            accept = out["acceptance"]
+            what = ("an investigation: its tasks passed and nothing changed files, so there is nothing to release"
+                    if accept["state"] == "investigated" else
+                    "not accepted for release: " + "; ".join(accept["blockers"]))
+            steps.append(f"Report this run as {what}. A task passing is not release acceptance, which needs every "
+                         "file-changing task integrated and a final check that passed on the candidate as it stands now.")
         return steps
 
     def save(self):
@@ -1604,7 +2016,8 @@ class Run:
         self.state["tasks"] = list(self.rows.values())
         write_state(self.workspace, self.state)
         self.write_weights()
-        sibling("persistence").saved(self.workspace)
+        self.refresh_views()
+        sibling("persistence").saved(self.workspace)  # after the views, so the checkpoint holds them too
 
     def attention(self, message):
         self.state["attention"].append({"at": now(), "message": message})
@@ -1695,8 +2108,15 @@ def sibling(name):
 
 
 def ledger_path(root):
-    """Never cross an explicit workspace boundary by searching parent repositories."""
-    return Path(root) / ".nthplusio-skills" / "decisions.json" if root else None
+    """(ledger path, resolution fault): the ledger at the run's own root, under the name the decisions settings
+    give. Never crosses an explicit workspace boundary by searching parent repositories."""
+    if not root:
+        return None, None
+    decisions = sibling("decisions")
+    try:
+        return decisions.workspace_path(root), None
+    except decisions.Refusal as err:
+        return None, str(err)
 
 
 def read_ledger(path):
@@ -1724,7 +2144,8 @@ def load_settings(root):
 def snapshot_policy(settings, plan, root):
     settings["policy"] = {"version": 1, "level": plan.get("determination", settings.get("determination", "balanced")),
                           "source": "run" if "determination" in plan else settings.get("determinationSource", "default")}
-    settings["ledgerRequired"] = bool(plan.get("ledgerRequired") or ledger_path(root).exists())
+    ledger, _ = ledger_path(root)
+    settings["ledgerRequired"] = bool(plan.get("ledgerRequired") or (ledger is not None and ledger.exists()))
 
 
 def agent_kind(run, wanted):
@@ -1758,9 +2179,11 @@ def values(text, heading):
     return [found.strip().strip("`*_").strip() for found in re.findall(pattern, text, re.M | re.I)]
 
 
-def read_handoff(text, verifier=False, target=None):
+def read_handoff(text, verifier=False, target=None, bound=False):
     """What a handoff says, and `problems`: each reason its values cannot be taken as written. A value
-    counts only when the whole line is one allowed value and every repeat of its heading agrees."""
+    counts only when the whole line is one allowed value and every repeat of its heading agrees. `checked` is
+    the commit a verifier's ## Target names after `at`; with bound, a passing verdict that names none is a
+    problem, since a final check's pass belongs to the commit it checked."""
     problems = []
 
     def one(heading, allowed):
@@ -1803,9 +2226,17 @@ def read_handoff(text, verifier=False, target=None):
                 problems.append(f"## Target names `{named}`, but this verifier checks {target}")
                 verdict = None
                 break
+    checked = None
+    if verifier:
+        named = re.search(r"\bat\s+[`*_\s]*([0-9a-fA-F]{7,40})\b", (values(text, "Target") or [""])[0])
+        checked = named.group(1).lower() if named else None
+        if bound and verdict in PASSED and checked is None:
+            problems.append("## Target names no commit, and a final check's pass belongs to the commit it checked: "
+                            "write it as `<integration branch> at <full commit>`, the commit the brief named")
+            verdict = None
     pull = re.search(r"/pull/(\d+)", text)
     return {"status": status, "verification": verdict, "branch": branch, "commit": commit, "unpushed": unpushed,
-            "prNumber": int(pull.group(1)) if pull else None, "problems": problems}
+            "checked": checked, "prNumber": int(pull.group(1)) if pull else None, "problems": problems}
 
 
 # --------------------------------------------------------------------------
@@ -1974,16 +2405,19 @@ def cmd_init(args):
                      "writer": args.writer, "harness": args.harness, "depth": args.depth,
                      "startedAt": now(), "revision": 0, "settings": settings, "settingsRevision": revision,
                      "root": str(root), "authority": plan["authority"], "agents": agents, "baseline": baseline,
-                     "planDigest": plan_digest(plan), "closing": read_closing(root, args.harness),
-                     "inspecting": read_inspecting(root, args.harness)},
+                     "planDigest": plan_digest(plan), **saved_facts(root, args.harness)},
              "tasks": [new_row(resolved_task(t, settings), plan) for t in plan["tasks"]], "adopted": [], "attention": []}
+    if args.watchdog:
+        state["run"]["watchdog"] = True
     found = state_problems(state)
     if found:
         raise Refusal(f"nothing was saved: state.json {found[0]}; report this as a fault in run.py")
     (workspace / "handoffs").mkdir(exist_ok=True)
     lead, goal = sibling("persistence").init_run(workspace, encode_state(state), plan, args.writer, args.goal,
                                                  args.store)
-    Run(workspace).write_weights()
+    started = Run(workspace)
+    started.write_weights()
+    started.refresh_views()
     return {"ok": True, "runId": state["run"]["runId"], "lead": lead, "goal": goal, "tasks": len(state["tasks"]),
             "warnings": warnings,
             "limits": settings["limits"], "authority": plan["authority"], "determination": settings["policy"],
@@ -2039,10 +2473,12 @@ def cmd_sync(args):
         if warning:
             warnings.append(warning)
         run.meta["root"] = str(root)
-        closing = read_closing(root, run.meta["harness"])
+        facts = saved_facts(root, run.meta["harness"])
+        closing = facts["closing"]
         if any(closing.values()) or not any(run.meta["closing"].values()):
             run.meta["closing"] = closing
-        run.meta["inspecting"] = read_inspecting(root, run.meta["harness"]) or run.meta["inspecting"]
+        run.meta["inspecting"] = facts["inspecting"] or run.meta["inspecting"]
+        run.meta["ownerWait"] = facts["ownerWait"]
         before, run.meta["authority"] = run.meta["authority"], run.plan["authority"]
         if before is not None and before != run.plan["authority"]:
             run.attention(f"sync: authority changed from {json.dumps(before)} to {json.dumps(run.plan['authority'])}")
@@ -2065,6 +2501,7 @@ def cmd_sync(args):
                 row.update(status="pending", resultStatus=None, verification=None, verifiedAttempt=None,
                            integration=None, whereabouts=None, handoffPath=None, agentId=None, handleKind=None,
                            handleTerm=None, inspected=None, headCommit=None, startedAt=None, finishedAt=None, lastUpdate=now())
+                row.pop("evidence", None)
                 restored.append(name)
             if row["status"] == "pending":
                 row.update(model=task["model"], dependsOn=needs(task), type=task["type"],
@@ -2088,8 +2525,16 @@ def cmd_sync(args):
         if kept:
             run.attention(f"sync kept {', '.join(kept)}: removed from plan.json while running")
         run.meta["planDigest"] = plan_digest(run.plan)
+        if args.watchdog is not None:
+            run.meta["watchdog"] = args.watchdog
         run.save()
+        if args.watchdog:
+            (run.workspace / "watchdog.paused").unlink(missing_ok=True)
+            cursor = run.cursor()
+            if cursor.pop("finishedRevision", None) is not None:
+                run.write_cursor(cursor)
         return {"ok": True, "added": added, "restored": restored, "pruned": pruned, "stillRunning": kept,
+                "externalHolds": {name: run.plan_hold(row) for name, row in run.rows.items() if run.plan_hold(row)},
                 "warnings": warnings, "schemaVersion": SCHEMA_VERSION, "upgradedFrom": run.upgraded_from,
                 "authority": run.meta["authority"], "limits": limits if args.refresh_settings else run.settings["limits"],
                 "handleKinds": [kind["native"] for kind in run.meta["agents"]["kinds"]] + ["lead"]}
@@ -2103,6 +2548,284 @@ def cmd_next(args):
     return {"token": run.token, **run.overview(), "storage": store.run_health(run.workspace)}
 
 
+# --------------------------------------------------------------------------
+# Continuation check: whether the lead may end its turn
+# --------------------------------------------------------------------------
+
+WAKES = ("report", "wait", "schedule")
+
+
+def report_gap(run, row):
+    """Why this running worker's result is not certain to reach a lead that ends its turn, or None. Only a
+    kind that reports by itself, asked to report, brings the lead back; a result the lead must wait for or
+    check never does."""
+    entry = row["history"][-1]
+    completion = (run.kind_of(row["handleKind"]) or {}).get("completion")
+    if entry["collect"] == "wait":
+        return ("it was dispatched to be collected by an explicit wait, which holds your turn open; a lead that ends "
+                "its turn is not woken by it")
+    if entry["collect"] == "check":
+        return "it was dispatched with --collect check, so nothing reports its result"
+    if completion == "pull":
+        return f"a {row['handleKind']} reports nothing when it finishes"
+    if completion is None:
+        return f"nothing on record says a {row['handleKind']} reports when it finishes"
+    return None
+
+
+def continuation_check(run, out, local=(), wake=None, until=None, authorized_by=None, automatic=False):
+    """Whether the lead may end its turn now, from the run's files and what only the lead knows: the local
+    commands it has not collected and how it will be brought back. Reads only: `out` is what next prints, so a
+    map next adds, such as externalHolds, is read from it when present. The verdict is `continue` while the
+    lead has work of its own or nothing certain would bring it back; otherwise it names what the lead waits
+    for, with the mechanism that returns it and the deadline to look again."""
+    ws = shell_word(run.workspace.resolve())
+    window = out["inspecting"]["everyMinutes"]
+    held = out["externalHolds"]
+    actions, gates, notes, workers = [], [], [], []
+
+    def need(kind, what, do):
+        actions.append({"kind": kind, "what": what, "do": do})
+
+    for text in local:
+        need("uncollected-command", text, "Read its result with the harness's own tool for background commands, and "
+             "keep polling it while it is the only active work: nothing wakes you when a local command ends.")
+    ledger = out["decisions"]
+    if ledger and ledger["fault"] and not automatic:
+        need("actionable-work", "the decision ledger cannot be read",
+             f"Repair it ({ledger['fault']}); no task may start without it.")
+    if ledger and ledger.get("followUps"):
+        links = {run.prefix + name for name in run.tasks}
+        for item in ledger["followUps"]:
+            if links.intersection(item["tasks"]):
+                notes.append(f"Outstanding follow-up {item['id']} ({item['stage']}): {item['what']}")
+    for item in out["awaitingResend"]:
+        need("actionable-work", f"{item['task']} needs a corrected handoff",
+             "Request a corrected handoff and record it with complete without another dispatch.")
+    for item in out["reserved"]:
+        need("actionable-work", f"{item['task']} is reserved with no handle on record",
+             f"Find the agent titled `{item['title']}` and dispatch it, or release the task.")
+    for row in run.running():
+        if row["handleTerm"] == "lead":
+            need("actionable-work", f"{row['name']} is recorded as your own work",
+                 "Do it now and record it with complete; nothing else will.")
+    for item in out["stalled"]:
+        if automatic and not out["launches"]["left"]:
+            continue
+        need("stalled-worker", f"{item['task']}: its {item['handleKind']} {item['agentId']} was {item['state']} when "
+             f"you inspected it at {item['at']}", "It is not running and no report is coming from it: restart or "
+             "replace it as doNow says, and say stalled, not running, if you tell the owner.")
+
+    stalled = {item["task"] for item in out["stalled"]}
+    live = [r for r in run.running() if r["handleTerm"] != "lead" and r["name"] not in stalled]
+    waiting = wake == "wait" and bool(live)  # the lead holds its turn in the harness's wait, which reads their state
+    soonest = None
+    for row in live:
+        owner, seen = row["handleTerm"] == "owner", row["inspected"]
+        age = int(hours_since(seen["at"]) * 60) if seen else None
+        gap = report_gap(run, row)
+        workers.append({"task": row["name"], "agentId": row["agentId"], "handleKind": row["handleKind"],
+                        "collect": row["history"][-1]["collect"],
+                        "completion": (run.kind_of(row["handleKind"]) or {}).get("completion"),
+                        "inspected": seen["at"] if seen else None, "minutesSinceSeen": age,
+                        "reports": gap is None})
+        if not waiting and owner:
+            how = " (inspecting.how names it)" if out["inspecting"]["how"] else ""
+            look = (f"Read its state with the harness's own tool{how}, then record it with inspect "
+                    f"--task {row['name']} --state <working|idle|blocked|unreachable>, using the token from next.")
+            if seen is None:
+                need("uninspected-worker", f"{row['name']}: nobody has seen its {row['handleKind']} {row['agentId']} "
+                     "at work", "Dispatched is not working. " + look)
+            elif window and age >= window:
+                need("stale-worker", f"{row['name']}: last seen at work {age} minutes ago, past the {window} minute check",
+                     "It may have ended its turn without reporting, and then nothing comes. " + look)
+            elif window and (soonest is None or seen["at"] < soonest):
+                soonest = seen["at"]
+        if not waiting and wake != "schedule" and gap:
+            need("unverified-wake", f"{row['name']}: {gap}",
+                 "Wait for it explicitly: with --wake wait --until <when the wait times out>, or, when the owner "
+                 "asked for monitoring, a scheduled check with --wake schedule. Otherwise keep working on it "
+                 "yourself, and inspect it.")
+    deadline = None
+    if soonest and window:
+        deadline = (datetime.fromisoformat(soonest) + timedelta(minutes=window)).isoformat(timespec="seconds")
+    together = sorted(r["name"] for r in live if (run.kind_of(r["handleKind"]) or {}).get("completion") == "together")
+    if len(together) > 1:
+        notes.append(f"{', '.join(together)} report together: nothing reaches you until the last has finished.")
+    for item in out["overdue"]:
+        notes.append(f"{item['task']} has run {item['hours']} hours, past limits.task_hours; decide whether to wait on it.")
+
+    if "lifecycle" in out and out["lifecycle"]["observationGap"]:
+        need("actionable-work", "the run's workers have not been observed since you entered it",
+             "Observe all worker pages, then reconcile and run next again.")
+    asked = [item for item in out["toClose"] if item["askOwner"]]
+    for item in out["toClose"]:
+        if "lifecycle" in out:  # lifecycle.json owns closing: an archive needs intent, a grant and a receipt
+            need("pending-closure", f"{item['agentId']} finished and is still open",
+                 "Retain evidence, reconcile, then archive it through effect --intend archive, --check and --settle "
+                 "with an observed receipt, after the owner's grant.")
+        elif not item["askOwner"]:
+            need("pending-closure", f"{item['agentId']} finished and is still open",
+                 "Fetch what closing.retain names, close it with the harness's own tool, then record close.")
+    asked = asked if "lifecycle" not in out else []
+    if asked:
+        names = ", ".join(item["agentId"] for item in asked)
+        if run.asks:
+            gates.append({"kind": "owner", "what": f"leave to close {names}", "asks": [ask["id"] for ask in run.asks]})
+        else:
+            need("pending-closure", f"closing {names} takes the owner's leave",
+                 "Ask once through decision-needed, saying what each did and where its work is.")
+    for name in out["toIntegrate"]:
+        need("pending-integration", f"{name} passed and is not integrated", "Receipt it, merge it, record integrate.")
+    for name in out["unlocated"]:
+        need("pending-integration", f"{name} passed with no branch outside your checkout",
+             "Find its work and bring it over, then integrate it.")
+    for name in out["launchable"]:
+        if name not in held:
+            need("actionable-work", f"{name} can launch now", "Reserve, launch and dispatch it as doNow says.")
+    for item in out["exhausted"]:
+        asks = [ask["id"] for ask in run.holds(item["task"])]
+        if asks:
+            gates.append({"kind": "owner", "what": f"{item['task']} used its attempts", "asks": asks})
+        elif not automatic:
+            need("actionable-work", f"{item['task']} used up its {item['attempts']} attempt(s)",
+                 "Replan around it, or ask the owner through decision-needed with its blocks naming "
+                 f"{run.prefix or '<rootSlug>/'}{item['task']}.")
+    publication = (ledger or {}).get("publication")
+    stale = publication and not publication["ready"]
+    unshown = [entry["id"] for entry in (run.ledger or {}).get("entries", [])
+               if entry["status"] in ("open", "standing") and entry["shown"] is None
+               and (not automatic or entry["id"] in ledger["holdingThisRun"])]
+    if stale and (not automatic or unshown or any(
+            run.prefix and run.prefix + name in publication["pendingBlocks"] for name in run.tasks)):
+        need("pending-closure", "the decision page is not current", f"Use decision-needed: {publication['action']}")
+    if unshown:
+        need("actionable-work", f"the owner has not seen {', '.join(unshown)}",
+             "Print the cards with decisions.py card --unshown, put them in your reply, then record shown.")
+    for name, asks in out["awaitingDecision"].items():
+        gates.append({"kind": "owner", "what": f"{name} waits on the owner's answer", "asks": asks})
+    for name, why in held.items():
+        gates.append({"kind": "external", "what": f"{name} is held: {why}"})
+
+    # A run under a goal is complete only once the goal is accepted: the watchdog retires on this verdict.
+    finished = (out["settled"] and out["allPassed"] and not live and not held and not gates
+                and out["acceptance"]["state"] != "not-accepted" and out.get("goalAccepted", True))
+    if finished and not actions and out["sinceReport"]:
+        need("pending-closure", "the run settled and the report does not cover it",
+             f"Run `{CLI} report {ws}`, and give the owner its summary.")
+
+    ret, blocked, owner_gate = None, None, [g for g in gates if g["kind"] == "owner"]
+    if actions:
+        verdict = "continue"
+        step = actions[0]["do"]
+    elif live:
+        verdict = "awaiting_event"
+        names = ", ".join(r["name"] for r in live)
+        if wake == "wait":
+            ret = {"mechanism": "wait", "deadline": until,
+                   "deadlineMeans": "the explicit wait must time out by then; run continuation-check again when it returns"}
+            step = (f"Do not end your turn: wait on {names} with the harness's explicit wait, timing out by {until}. "
+                    "When it returns, record each result or inspect each worker, then run continuation-check again.")
+        elif wake == "schedule":
+            ret = {"mechanism": "schedule", "deadline": until, "authorizedBy": authorized_by,
+                   "deadlineMeans": "the scheduled check the owner asked for fires then; it inspects the workers"}
+            step = (f"End your turn once the owner-authorized check is set for {until}; reports from {names} and the "
+                    "owner's messages resume you before then.")
+        else:
+            ret = {"mechanism": "report", "deadline": deadline,
+                   "deadlineMeans": ("inspect again by then if nothing has reported; no clock resumes you at that "
+                                     "time, only a report or the owner's message does")}
+            step = f"End your turn: a report from {names} resumes you."
+        if owner_gate:
+            ret["also"] = "owner"
+    elif owner_gate:
+        verdict = "awaiting_owner"
+        ret = {"mechanism": "owner", "deadline": None,
+               "deadlineMeans": "the owner's reply resumes you; none is set"}
+        summary = (ledger or {}).get("summary")
+        step = ("Give the owner" + (f" the summary line ({summary})" if summary else " the open asks") +
+                ", then end your turn. Record each answer in their words with decisions.py answer <id> "
+                "--source owner --where <message> --ruling <their words>.")
+    elif held:
+        if wake == "schedule":
+            verdict = "awaiting_event"
+            ret = {"mechanism": "schedule", "deadline": until, "authorizedBy": authorized_by,
+                   "deadlineMeans": "the scheduled check the owner asked for fires then; ask whether the hold is released"}
+            step = f"End your turn once the owner-authorized check is set for {until}."
+        else:
+            verdict = "blocked"
+            why = "; ".join(f"{name}: {why}" for name, why in held.items())
+            blocked = {"condition": f"external hold: {why}", "party": "whoever controls the gate",
+                       "recovery": "When the gate clears, remove the hold in plan.json and run sync."}
+    elif out["ready"] or out["retry"] or out["waiting"]:
+        verdict = "blocked"
+        what = ", ".join(out["ready"] + [item["task"] for item in out["retry"]] + list(out["waiting"]))
+        if out["launchNeeds"]["withheld"] or (out["free"] == 0 and (out["launches"]["left"] == 0 or run.hours_left() == 0)):
+            reason = "launches reserved for final checks" if out["launchNeeds"]["withheld"] else "no launch or hour budget left"
+            blocked = {"condition": f"{what} cannot start: {reason}", "party": "the owner",
+                       "recovery": "Ask through decision-needed, calling limits.dispatches the total number of "
+                                   "launches in the run; then run sync --refresh-settings."}
+        else:
+            blocked = {"condition": f"{what} cannot start, and nothing is running", "party": "you, the lead",
+                       "recovery": f"Run `{CLI} next {ws}`, read its notices and replan."}
+    elif finished:
+        verdict = "complete"
+    elif out["settled"] and out["allPassed"] and not out.get("goalAccepted", True):
+        verdict = "blocked"
+        gaps = len((out.get("quality") or {}).get("gaps") or [])
+        blocked = {"condition": f"every task passed, and the goal is not accepted: {gaps} criterion gap(s) in quality, "
+                                "or a ledger, inventory or effect that next still reports",
+                   "party": "you, the lead",
+                   "recovery": f"Run `{CLI} next {ws}`, record independent checks of the uncovered criteria and "
+                               "settle what it lists; the goal is complete only once goalAccepted is true."}
+    else:
+        verdict = "blocked"
+        blocked = {"condition": "nothing is running or startable, and the run's checks have not all passed",
+                   "party": "you, the lead", "recovery": f"Run `{CLI} next {ws}`, read its notices and replan."}
+    if verdict == "blocked":
+        step = (f"Tell the owner what blocks the run, who can clear it and how: {blocked['condition']}; "
+                f"{blocked['party']}; {blocked['recovery']} Then end your turn.")
+    elif verdict == "complete":
+        step = "Give the owner the final report; the work is delivered only as far as it says."
+        notes.append("A status question, a research handoff or one worker's success does not make a run complete; "
+                     "this one is, because its checks passed on the integrated result and the report covers it.")
+    if until and not (live or held):
+        notes.append("--wake and --until were ignored: nothing is running or held that a wait or a scheduled check could return on.")
+    return {"ok": True, "verdict": verdict, "canEndTurn": verdict != "continue" and not (verdict == "awaiting_event" and wake == "wait"),
+            "next": {"action": actions[0]["kind"] if actions else verdict, "do": step},
+            "return": ret, "blocked": blocked, "refusals": actions, "gates": gates, "workers": workers,
+            "notes": notes, "then": f"Run `{CLI} next {ws}` and follow doNow for exact commands."}
+
+
+def cmd_continuation_check(args):
+    if args.wake in ("wait", "schedule"):
+        if not args.until:
+            raise Refusal(f"--wake {args.wake} needs --until, the moment the {'wait times out' if args.wake == 'wait' else 'scheduled check fires'}, "
+                          "such as 2026-01-31T09:00:00+00:00")
+    elif args.until:
+        raise Refusal("--until goes with --wake wait or --wake schedule")
+    if args.until:
+        if not is_moment(args.until):
+            raise Refusal(f"--until {args.until} is not a time with its offset, such as 2026-01-31T09:00:00+00:00")
+        if datetime.fromisoformat(args.until) <= datetime.now(timezone.utc):
+            raise Refusal(f"--until {args.until} has passed; give the deadline of the wait you are about to make")
+    if args.wake == "schedule" and not (args.authorized_by or "").strip():
+        raise Refusal("--wake schedule needs --authorized-by, the owner's words asking for monitoring or a scheduled "
+                      "check: without that request, rely on reports, an explicit wait or the owner")
+    if args.authorized_by and args.wake != "schedule":
+        raise Refusal("--authorized-by goes with --wake schedule")
+    run = Run(args.workspace)
+    run.plan_current()
+    out = run.overview()
+    if args.wake == "schedule" and out["watchdog"]:
+        raise Refusal("run sync --no-watchdog before using a scheduled wake; only one mechanism may resume the lead")
+    report = continuation_check(run, out, local=[" ".join(text.split()) for text in args.local_command if text.strip()],
+                                wake=args.wake, until=args.until, authorized_by=(args.authorized_by or None))
+    if report["verdict"] == "continue":
+        raise Refusal(f"do not end your turn: {report['next']['do']} ({len(report['refusals'])} reason(s) in refusals)", report)
+    return report
+
+
 def launch_gate(run, row, task, name, launched, reuse=None):
     """Refuse a launch the run cannot take now. launched says the agent already exists; reuse names
     the open agent the task goes to, whose slot it takes."""
@@ -2114,6 +2837,10 @@ def launch_gate(run, row, task, name, launched, reuse=None):
         raise Refusal(f"{name} is no longer in plan.json; run sync")
     if row["status"] == "running":
         raise Refusal(f"{name} is already running as {row['agentId']}; record its result with complete first")
+    if run.unread(row):
+        raise Refusal(f"{name}'s handoff could not be read, and its agent can resend it without a launch: {stop}ask it to "
+                      f"check the file with `{CLI} handoff check <file>` and resend it, then record the resend with "
+                      "complete. If its agent is gone, record complete --result error, and the task can be run again")
     if row["status"] != "pending" and run.retry_reason(row) is None:
         raise Refusal(f"{name} finished and passed; add a new task for follow-up work")
     if row["attempts"] >= run.limit(row):
@@ -2132,6 +2859,13 @@ def launch_gate(run, row, task, name, launched, reuse=None):
         raise Refusal(f"no task starts while the decision ledger cannot be read, since it may hold this one: "
                       f"{run.ledger_fault}; {stop}repair it until `{run.decisions_cli('check')}` prints ok, "
                       "then run next")
+    if run.superseded(name):
+        raise Refusal(f"{name} is superseded by {', '.join(task['supersededBy'])} in plan.json and never launches "
+                      f"again; {stop}launch a replacement instead")
+    why = run.plan_hold(row)
+    if why:
+        raise Refusal(f"{name} is on hold in plan.json: {why}; {stop}once the gate clears, delete its hold, run sync "
+                      "and then next")
     asks = run.decision_hold(row)
     if asks:
         which = "; ".join(f"{ask['id']} ({' '.join(ask['question'].split())})" for ask in asks)
@@ -2172,6 +2906,11 @@ def launch_gate(run, row, task, name, launched, reuse=None):
                       "over the whole run, retries and new tasks on a reused agent included, not the number of "
                       f"workers at once, which stays {limits['concurrent']}; {stop}ask the owner in those words "
                       "whether to raise the total, then run sync --refresh-settings")
+    kept = 0 if run.final(row) else run.final_reserve(skip=name)
+    if kept and run.spent() + others + kept >= limits["dispatches"]:
+        raise Refusal(f"the {limits['dispatches'] - run.spent() - others} launch(es) left are kept for the final "
+                      f"check of the integrated result, which {name} may not take; {stop}ask the owner whether to raise "
+                      "limits.dispatches, or replan around this work, then run sync --refresh-settings")
     if run.hours_left() == 0:
         raise Refusal(f"the run has used its {limits['hours']}-hour budget; {stop}ask the owner before raising "
                       "limits.hours and running sync --refresh-settings")
@@ -2313,6 +3052,12 @@ def cmd_dispatch(args):
             if stale:
                 raise Refusal(f"{stale}; stop the agent you launched, send it that brief, then record the launch")
         top = top_of(run.meta["root"])
+        evidence = None
+        if run.final(row) and top:  # a final check is bound to the candidate commit it was sent to check
+            evidence = {"candidate": run.candidate_for(top, args.task, args.candidate_ref, brief), "checked": None}
+        elif args.candidate_ref:
+            raise Refusal("--candidate-ref goes with a final check (a verifier with no verifies) in a Git repository; "
+                          f"{args.task} is not one")
         if args.start_commit:
             start = commit_of(top, args.start_commit) if top else args.start_commit
             if start is None:
@@ -2331,6 +3076,9 @@ def cmd_dispatch(args):
                    model=model, attempts=row["attempts"] + 1, startedAt=now(), finishedAt=None, lastUpdate=now(),
                    resultStatus=None, handoffPath=None, reserved=None, inspected=None, headCommit=None,
                    paths={"allowed": mine[0], "forbidden": mine[1]})
+        row.pop("evidence", None)  # evidence belongs to one attempt: an earlier attempt's no longer says anything
+        if evidence:
+            row["evidence"] = evidence
         if args.branch:
             row["branch"] = args.branch
         stored = None
@@ -2348,6 +3096,7 @@ def cmd_dispatch(args):
                 "brief": str(stored) if stored else None,
                 "handleKind": kind["native"], "term": kind["term"], "onLeadModel": on_lead_model(kind),
                 "completion": kind.get("completion"), "startCommit": row["startCommit"],
+                "candidate": evidence["candidate"]["commit"] if evidence else None,
                 "running": len(run.running()), "dispatchesLeft": run.settings["limits"]["dispatches"] - run.spent(),
                 "warnings": warnings}
 
@@ -2449,7 +3198,7 @@ def cmd_complete(args):
         if row["status"] != "running" and text is not None and last and last.exists() \
                 and last.read_text(encoding="utf-8") == text:
             return {"ok": True, "task": args.task, "unchanged": True}
-        resend = row["status"] == "handed-off" and row["resultStatus"] is None and args.result == "finished"
+        resend = run.unread(row)  # any result: its agent resends, or is gone and the task ends as an error
         if row["status"] != "running" and not resend:
             raise Refusal(f"{args.task} is {row['status']}, not running; record a dispatch before a result")
         stored = None
@@ -2463,7 +3212,8 @@ def cmd_complete(args):
             sibling("persistence").atomic_write(stored, text.encode())
         task = run.tasks.get(args.task, {})
         target_name = task.get("verifies") if row["type"] == "verifier" else None
-        found = read_handoff(text or "", verifier=row["type"] == "verifier", target=target_name)
+        found = read_handoff(text or "", verifier=row["type"] == "verifier", target=target_name,
+                             bound=run.evidence(row) is not None)
         status = {"finished": "handed-off", "error": "error", "cancelled": "cancelled"}[args.result]
         row.update(status=status, finishedAt=now(), lastUpdate=now(),
                    handoffPath=str(stored.relative_to(run.workspace)) if stored else None, prNumber=found["prNumber"])
@@ -2506,6 +3256,15 @@ def cmd_complete(args):
                 target["verification"] = verdict
                 if verdict == "verifier-failed":
                     advice.append(retry_advice(run, target, f"Send the failed checks from {row['handoffPath']} to the worker of {target['name']}"))
+            evidence = run.evidence(row)
+            if evidence is not None:
+                evidence["checked"] = found["checked"] if args.result == "finished" and not unreadable else None
+                if run.wrong_commit(row) and verdict in PASSED:
+                    run.attention(f"{args.task}: the check named {found['checked']}, not the candidate "
+                                  f"{evidence['candidate']['commit'][:12]} it was sent")
+                    advice.append(f"The check names {found['checked'][:12]} under ## Target, not the candidate "
+                                  f"{evidence['candidate']['commit']} it was sent, so its pass covers another commit and does "
+                                  f"not count. Dispatch {args.task} again with a brief that names the candidate.")
         else:
             row["resultStatus"] = found["status"] if args.result == "finished" and not unreadable else None
             row["verification"] = None if unreadable else found["verification"]
@@ -2562,6 +3321,7 @@ def cmd_takeover(args):
             raise Refusal(f"{args.writer} was fenced out when the run was transferred away from it; knowing the "
                           "writer's handle grants nothing. Ask the owner for a transfer grant to a new handle")
         run.meta["writer"] = args.writer
+        run.meta.pop("watchdog", None)
         run.attention(f"takeover: {args.writer} took the run over from {old}")
         run.save()
         return {"ok": True, "writer": args.writer, "from": old}
@@ -2736,13 +3496,16 @@ def report_text(run, out):
         trouble.setdefault(name, "passed with no branch outside your checkout, so where its work is is unknown")
     stalled = {item["task"] for item in out["stalled"]}  # dispatched, and its agent was not at work when last seen
     running = [r for r in live if r["status"] == "running" and r["name"] not in stalled]
+    unseen = {row["name"] for row in running if run.sighting(row) == "unknown"}
     removed = [r for r in run.rows.values() if r["status"] in ("pruned", "cancelled")]
     retrying = {item["task"] for item in out["retry"]}
     counts = {}
     for r in live:
         files = changes_files(run.tasks.get(r["name"], {}))
-        verdict = r["type"] == "verifier" and r["resultStatus"] == "success" and not run.stale(r)
-        group = ("stalled" if r["name"] in stalled else
+        verdict = r["type"] == "verifier" and r["resultStatus"] == "success" and not run.stale(r) \
+            and not run.moved(r)
+        group = ("superseded" if r["name"] in out["superseded"] else "on hold" if r["name"] in out["externalHolds"] else
+                 "stalled" if r["name"] in stalled else "not seen lately" if r["name"] in unseen else
                  "running" if r["status"] == "running" else "removed" if r["status"] == "cancelled" else
                  "in trouble" if r["name"] in trouble else "integrated" if run.integrated(r) else
                  "passed, not integrated" if files and run.passed(r) else
@@ -2750,8 +3513,9 @@ def report_text(run, out):
                  "awaiting its check" if r["status"] == "handed-off" and r["resultStatus"] == "success" else
                  "held by a decision" if r["name"] in out["awaitingDecision"] else "waiting or ready")
         counts[group] = counts.get(group, 0) + 1
-    order = ("integrated", "passed, not integrated", "done", "running", "stalled", "awaiting its check", "to retry",
-             "held by a decision", "waiting or ready", "in trouble", "removed")
+    order = ("integrated", "passed, not integrated", "done", "running", "not seen lately", "stalled",
+             "awaiting its check", "to retry",
+             "held by a decision", "waiting or ready", "in trouble", "on hold", "superseded", "removed")
     tally = ", ".join(f"{counts[group]} {group}" for group in order if counts.get(group))
     limits = run.settings["limits"]
     lead = out["leadModel"]
@@ -2786,10 +3550,13 @@ def report_text(run, out):
         finals = [r for r in live if run.final(r)]
         lines += ["", "## Final check", ""]
         for r in finals:
-            stale = " (stale: later work finished after it started)" if run.stale(r) else ""
+            stale = (" (stale: later work finished after it started)" if run.stale(r) else
+                     f" (stale: {run.moved(r)})" if run.moved(r) else "")
             where = f", {r['handoffPath']}" if r["handoffPath"] else ""
             lines.append(f"- {r['name']}: {r['verification'] or 'no verdict'}{stale}{where}")
         lines += [] if finals else ["- The plan has no final check."]
+        accept = out["acceptance"]
+        lines.append(f"- Release acceptance: {accept['state']}" + (f" ({'; '.join(accept['blockers'])})" if accept["blockers"] else ""))
         lines += ["", "## Failed or removed", ""]
         gone = [f"- {name}: {why}" for name, why in trouble.items()] + \
                [f"- {r['name']}: {r['status']}" for r in removed]
@@ -2807,7 +3574,7 @@ def report_text(run, out):
         lines += ["", "## Authority on record", "", authority_line(run.meta["authority"])]
     else:
         if running:
-            lines += ["## Running", ""]
+            lines += ["## Dispatched", ""]
             def seen(r):
                 look = r["inspected"]
                 if r["handleTerm"] == "lead":
@@ -2815,8 +3582,11 @@ def report_text(run, out):
                 if look is None:
                     return "; its agent has not been inspected since dispatch"
                 return f"; its agent was {look['state']} when inspected at {look['at'][:16].replace('T', ' ')} UTC"
+            def late(r):
+                over = {item["task"]: item["hours"] for item in out["overdue"]}
+                return (f"; overdue, running {over[r['name']]} h" if r["name"] in over else "")
             lines += [f"- {r['name']}: {r['handleKind']} {r['agentId']} on {r['model']}, attempt {r['attempts']}, "
-                      f"dispatched {hours_since(r['startedAt']):.1f} h ago{seen(r)}" for r in running]
+                      f"dispatched {hours_since(r['startedAt']):.1f} h ago{seen(r)}{late(r)}" for r in running]
             lines.append("")
         if out["waiting"]:
             lines += ["## Waiting", ""]
@@ -2829,6 +3599,8 @@ def report_text(run, out):
         needs += [f"- {item['task']}: nothing has shown its agent at work for {item['minutes']} minutes; inspect it"
                   for item in out["toInspect"]]
         needs += [f"- {item['task']} is overdue: running {item['hours']} h" for item in out["overdue"]]
+        needs += [f"- the final check {r['name']} passed but no longer counts: {run.moved(r) or ', '.join(run.stale(r))}"
+                  for r in live if run.final(r) and (run.moved(r) or run.stale(r))]
         unowned = unowned_paths(run)
         if unowned:
             needs.append(f"- {len(unowned)} changed path(s) no task may change: {', '.join(unowned[:5])}"
@@ -2838,18 +3610,32 @@ def report_text(run, out):
                          f"{', '.join(item['agentId'] for item in out['toClose'])}")
         lines += ["## Needs you or the owner", ""] + (needs or ["- Nothing."])
     spent = out["launches"]["used"]
+    workers = {**out["workers"], **out["agentStates"]}
     hours = f" of {limits['hours']}" if limits["hours"] else " (no budget set)"
+    changes = recent_changes(run)
+    if changes:
+        lines += ["", "## Recent changes", ""] + [f"- {at[:16].replace('T', ' ')} UTC: {what}" for at, what in changes]
     on_lead = f" ({', '.join(lead['tasks'])})" if lead["tasks"] else ""
     lines += ["", "## Totals", "",
               f"- Launches: {spent} of {limits['dispatches']} over the whole run, retries included.",
-              f"- Workers at once: at most {limits['concurrent']}.",
+              f"- Workers at once: at most {limits['concurrent']}. Open now: {workers['running']} dispatched "
+              f"({workers['working']} working, {workers['unknown']} unconfirmed, "
+              f"{workers['stalled']} stalled) and {workers['finishedStillOpen']} finished but not closed.",
               f"- Hours: {out['elapsedHours']}{hours}.",
               f"- On the lead's model: {lead['dispatches']} of {lead['of']} dispatch(es){on_lead}."]
+    lines += [f"- {name} on hold: {why}" for name, why in out["externalHolds"].items()]
+    lines += [f"- {name} replaced by {', '.join(info['by'])}." for name, info in out["superseded"].items()]
+    if out["launchNeeds"]["shortfall"]:
+        lines.append(f"- The plan needs at least {out['launchNeeds']['shortfall']} more launches. Replan or seek approval.")
     if not out["settled"]:
         lines += ["", "## Next, as the recorder sees it", "",
                   f"- Launch: {', '.join(out['launchable']) or 'nothing'}.",
                   f"- Integrate: {', '.join(out['toIntegrate']) or 'nothing'}.",
                   f"- Close: {', '.join(item['agentId'] for item in out['toClose']) or 'nothing'}."]
+        lines += [f"- Inspect: {', '.join(item['task'] for item in out['toInspect'])}."] if out["toInspect"] else []
+        lines += [f"- Restart or replace: {', '.join(item['task'] for item in out['stalled'])}."] if out["stalled"] else []
+        again = [f"{item['task']} (attempt {item['attempt']} of {item['of']})" for item in out["retry"]]
+        lines += [f"- Retry: {', '.join(again)}."] if again else []
     decided = decisions_section(run, out)
     lines += decided
     lines += ["", "## What the recorder cannot know", "",
@@ -2857,6 +3643,30 @@ def report_text(run, out):
     if not decided:
         lines += ["- What you decided without asking the owner.", "- What the owner still has to decide."]
     return "\n".join(lines) + "\n"
+
+
+RECENT = 4  # the most changes the report lists; state.json holds the full account
+
+
+def recent_changes(run, limit=RECENT):
+    """The latest moments in the run, newest first, as (time, what): each dispatch, finished attempt, integration
+    and close, and the lead's own attention log. All of it comes from state.json."""
+    found = []
+    for r in run.rows.values():
+        for entry in r["history"]:
+            who = f"{r['name']} attempt {entry['attempt']}"
+            found.append((entry["startedAt"], f"{who} was dispatched to {entry['handleKind']} {entry['agentId']}"))
+            if entry.get("finishedAt"):
+                found.append((entry["finishedAt"], f"{who} {entry.get('result', 'ended')}"
+                              + (f" ({r['resultStatus']}, {r['verification'] or 'no verification'})"
+                                 if entry["attempt"] == r["attempts"] and r["resultStatus"] else "")))
+            if entry["closed"]:
+                found.append((entry["closed"]["at"], f"{entry['agentId']} was closed"))
+        if r["integration"]:
+            found.append((r["integration"]["at"], f"{r['name']} was integrated"))
+    found += [(item["at"], item["message"]) for item in run.state["attention"]]
+    newest = sorted(found, key=lambda item: datetime.fromisoformat(item[0]), reverse=True)
+    return newest[:limit]
 
 
 RULING_WIDTH = 160  # the most characters of a ruling the report prints; the ledger holds the owner's full words
@@ -2873,6 +3683,7 @@ def decisions_section(run, out):
     if not entries:
         return []
     lines = ["", "## Decisions", "", out["decisions"]["summary"]]
+    lines.extend(sibling("decisions").owed_lines(run.ledger))
 
     def shown(entry):
         seen = entry["shown"]
@@ -2911,26 +3722,86 @@ def decisions_section(run, out):
     if ruled:
         lines += ["", "Rulings, each cut to one line (the ledger holds the owner's full words):", ""]
         for e in sorted(ruled, key=lambda e: datetime.fromisoformat(e["ruling"]["at"].replace("Z", "+00:00"))):
-            verb = "Answered" if e["status"] == "answered" else "Vetoed"
+            verb = sibling("decisions").ruling_label(e)
             lines.append(f"- {e['id']}: {question(e)} {verb} {e['ruling']['at'][:10]}: \"{one_line(e['ruling']['text'], RULING_WIDTH)}\"")
     return lines
 
 
 def cmd_report(args):
+    """The report for the owner: it writes the same two files every save refreshes, and moves the owner's cursor,
+    so next's sinceReport counts from now."""
     run = Run(args.workspace)
     run.plan_current()
-    out = run.overview()
-    path = run.report_path()
-    path.write_text(report_text(run, out), encoding="utf-8")
-    return {"ok": True, "report": str(path), "settled": out["settled"]}
+    out = run.write_views(reported=True)
+    return {"ok": True, "report": str(run.report_path()), "status": str(run.status_path()), "settled": out["settled"]}
+
+
+def handoff_problems(text, verifier=False, target=None, candidate=None):
+    """Every reason the recorder would not take this handoff as written, by the recorder's own parser: its
+    problems, then each heading it reads that is missing. candidate is the full commit a final check was sent;
+    the handoff must then name it under ## Target."""
+    found = read_handoff(text, verifier=verifier, target=target, bound=bool(candidate))
+    missing = [heading for heading in READ_HEADINGS[verifier] if not values(text, heading)]
+    problems = list(found["problems"]) + [f"no line `## {heading}` with a value under it" for heading in missing]
+    if candidate and verifier and found["checked"] and not candidate.lower().startswith(found["checked"]):
+        problems.append(f"## Target names commit {found['checked']}, not the candidate {candidate} the brief named")
+    return found, problems
+
+
+def cmd_handoff(args):
+    """Worker-side: write a handoff the recorder reads, or check one before sending it. Nothing here touches a run."""
+    if args.handoff_command == "check":
+        try:
+            text = Path(args.file).read_text(encoding="utf-8")
+        except OSError as err:
+            raise Refusal(f"cannot read the handoff file: {err}")
+        found, problems = handoff_problems(text, args.verifier, args.target, args.candidate)
+        report = {"ok": not problems, "file": args.file, "kind": "verifier" if args.verifier else "worker",
+                  "status": found["status"], "verification": found["verification"], "branch": found["branch"],
+                  "commit": found["commit"], "checked": found["checked"], "problems": problems}
+        if problems:
+            raise Refusal(f"the lead's recorder would not read {args.file}: {'; '.join(problems)}. Correct it and check "
+                          "it again before you send it, so the lead does not have to ask for a resend", report)
+        return report
+    if args.verifier:
+        if not (args.target and args.verification and args.ran and args.finding):
+            raise Refusal("a verifier's handoff needs --target, --verification, at least one --ran and at least one "
+                          "--finding")
+        where = f"`{args.target}`" + (f" at `{args.at}`" if args.at else "")
+        parts = [("Verification", [args.verification]), ("Target", [where]),
+                 ("What I ran", [f"- {item}" for item in args.ran]),
+                 ("Findings", [f"- {item}" for item in args.finding]),
+                 ("Notes", [f"- {item}" for item in args.note] or ["- None."])]
+    else:
+        if not (args.status and args.verification and args.did) or not (args.branch or args.no_branch):
+            raise Refusal("a worker's handoff needs --status, --verification, --branch or --no-branch, and at least "
+                          "one --did")
+        branch = "(no branch)" if args.no_branch else args.branch
+        if args.commit and not args.no_branch:
+            branch += f" at {args.commit}" + (" (not pushed)" if args.not_pushed else "")
+        parts = [("Status", [args.status]), ("Branch", [branch]), ("What I did", [f"- {item}" for item in args.did]),
+                 ("Verification", [args.verification]), ("Notes", [f"- {item}" for item in args.note] or ["- None."]),
+                 ("Suggested follow-ups", [f"- {item}" for item in args.follow_up] or ["- None."])]
+    text = "\n\n".join("\n".join([f"## {heading}", *lines]) for heading, lines in parts) + "\n"
+    found, problems = handoff_problems(text, bool(args.verifier), None, args.candidate)
+    if problems:
+        raise Refusal(f"nothing was written: the handoff would not read: {'; '.join(problems)}", {"ok": False,
+                      "problems": problems})
+    Path(args.out).write_text(text, encoding="utf-8")
+    return {"ok": True, "written": args.out, "status": found["status"], "verification": found["verification"],
+            "branch": found["branch"], "commit": found["commit"], "checked": found["checked"], "problems": []}
 
 
 def cmd_leads(args):
     """One pointer per lead with a record under root, idle or not, or a recovery fault for one, then one per
-    unsettled run under root that handle leads and no lead record covers. Never writes and never fails."""
-    texts, paths, leading = sibling("persistence").pointers(args.root, args.handle, CLI, SKILL_TEXT, args.store,
+    unsettled run under root that handle leads and no lead record covers. With --watchdog, only the opted-in runs
+    of handle that need continuing, as JSON for a turn-end hook; with --pause-watchdog, pause those runs. Writes
+    only that explicit pause, which never changes a run's token, and never fails."""
+    pointers, limits, leading = [], [], set()
+    if not (args.watchdog or args.pause_watchdog):
+        texts, paths, leading = sibling("persistence").pointers(args.root, args.handle, CLI, SKILL_TEXT, args.store,
                                                                 args.hook)
-    pointers = paths if args.paths else texts
+        pointers = paths if args.paths else texts
     try:
         found = sorted((Path(args.root) / ".orchestrate").glob("*/state.json"))
     except OSError:
@@ -2938,7 +3809,30 @@ def cmd_leads(args):
     for path in found:
         try:
             run = Run(path.parent)
-            if args.handle is not None and run.meta["writer"] != args.handle or run.meta["writer"] in leading:
+            if args.handle is not None and run.meta["writer"] != args.handle:
+                continue
+            if args.pause_watchdog:
+                if args.handle and run.meta.get("watchdog") is True and not path.parent.is_symlink():
+                    (path.parent / "watchdog.paused").touch(exist_ok=False)
+                continue
+            if args.watchdog:
+                if not args.handle or not run.watchdog_enabled() or run.hours_left() == 0:
+                    continue
+                ws = shell_word(run.workspace.resolve())
+                if run.plan_edited():
+                    pointers.append(f"{ws} (review unsynced plan before continuing)")
+                else:
+                    out = run.overview()
+                    report = continuation_check(run, out, automatic=True)
+                    if report["verdict"] != "continue":
+                        continue
+                    kinds = sorted({item["kind"] for item in report["refusals"]})
+                    if out["reserved"]:
+                        kinds.append("reserved")
+                    pointers.append(f"{ws} ({', '.join(kinds)})")
+                limits.append(run.watchdog_limit())
+                continue
+            if run.meta["writer"] in leading or (path.parent / "watchdog.paused").exists():
                 continue
             if run.overview()["settled"]:
                 continue
@@ -2951,6 +3845,11 @@ def cmd_leads(args):
                             f"state, rules and next steps. Read {SKILL_TEXT} if you no longer hold the skill's text.")
         except Exception:  # a workspace it cannot read is skipped, never an error for the hook calling this
             continue
+    if limits:
+        message = ("Orchestration watchdog: respect any pause or stop request. Read next and continuation-check for "
+                   "these runs. Reconcile existing launches and collect results before retrying. Continue within the "
+                   "original authority and limits, or report the blocker.\n" + "\n".join(pointers))
+        return json.dumps({"message": message, "limit": min(limits)})
     return ("\n" if args.paths else "\n\n").join(pointers)
 
 
@@ -2998,7 +3897,7 @@ def standing_rules(workspace):
     if not (isinstance(authority, dict) and isinstance(authority.get("offLimits"), list)):
         authority = None
     writer = meta.get("writer") if isinstance(meta.get("writer"), str) else None
-    ledger = ledger_path(meta.get("root") if isinstance(meta.get("root"), str) else None)
+    ledger, _ = ledger_path(meta.get("root") if isinstance(meta.get("root"), str) else None)
     record = f"{DECISIONS_CLI} <command>" + (f" --ledger {shell_word(ledger)}" if ledger else "")
     return [f"Only you, the lead{f' {writer}' if writer else ''}, record in this run; agents report to you.",
             "Record each launch at once: reserve, launch, then dispatch with the handle the launch returned.",
@@ -3066,12 +3965,13 @@ def cmd_record(args):
 
 
 def cmd_status(args):
+    """status.json for the dashboard skill: the same file every save refreshes. --link-prefix is kept in
+    report-cursor.json, so a refresh after it keeps the links."""
     run = Run(args.workspace)
     run.plan_current()
-    record = status_record(run, args.link_prefix)
-    out = Path(args.out) if args.out else run.workspace / "status.json"
-    out.write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
-    return {"ok": True, "status": str(out), "tasks": len(record["tasks"])}
+    run.write_views(link_prefix=args.link_prefix, status_out=args.out)
+    path = Path(args.out) if args.out else run.status_path()
+    return {"ok": True, "status": str(path), "tasks": len(run.rows)}
 
 
 # --------------------------------------------------------------------------
@@ -3411,6 +4311,7 @@ def cmd_transfer(args):
             local = lifecycle_data(other)
             ownership = lc.transfer(local, old, args.writer, grant["id"], digest)
             other.meta["writer"] = args.writer
+            other.meta.pop("watchdog", None)  # the new writer opts in again with sync --watchdog
             other.meta["revision"] += 1
             other.attention(f"transfer: {args.writer} replaced {old} on grant {grant['id']}")
             writes += [(ws / lc.SIDECAR, store.file_sha(ws / lc.SIDECAR), store.encode(local)),
@@ -3425,8 +4326,10 @@ OWNER_STATE = {"pending": "waiting", "running": "active", "handed-off": "complet
                "cancelled": "closed", "pruned": "closed"}
 
 
-def status_record(run, link_prefix=None):
-    """One row per task, in the shape the dashboard skill's status contract reads."""
+def status_record(run, out, link_prefix=None):
+    """One row per task, in the shape the dashboard skill's status contract reads (schema_version 2). out is the
+    run's overview, so a row and the report count a task the same way. Beyond the minimum a row carries `blocker`
+    and `next_action`, an agent's `last_checked_at`, and the record carries `history`, the latest changes."""
     rows = []
     for row in run.rows.values():
         task = run.tasks.get(row["name"], {})
@@ -3443,16 +4346,29 @@ def status_record(run, link_prefix=None):
             owner["href"] = link_prefix.rstrip("/") + "/" + row["agentId"]
         if row["status"] == "running":
             look = row["inspected"]
-            owner["activity"] = f"Dispatched {row['startedAt']} on {row['model']}, attempt {row['attempts']}."
+            owner["activity"] = (f"Dispatched {row['startedAt']} ({hours_since(row['startedAt']):.1f} h ago) on "
+                                 f"{row['model']}, attempt {row['attempts']}.")
             if look:
                 owner["activity"] += f" Its agent was {look['state']} when the lead inspected it at {look['at']}."
+                owner["last_checked_at"] = look["at"]
                 owner["state"] = {"working": "active", "idle": "waiting", "blocked": "blocked",
                                   "unreachable": "unreachable"}[look["state"]]
+            if run.sighting(row) == "unknown":
+                owner["state"] = "unreachable"
+                owner["activity"] += " Nothing has shown it at work lately, so the lead has to inspect it."
+        elif row["status"] == "handed-off" and "activity" not in owner:
+            owner["activity"] = (f"Handed off attempt {row['attempts']} at {row['finishedAt']}; "
+                                 f"{'accepted' if run.passed(row) else 'not accepted yet'}.")
         if row["handoffPath"]:
             owner["handoff"] = row["handoffPath"]
         title = (task.get("scopedGoal") or row["name"]).strip().splitlines()[0]
+        work, next_action = work_status(run, row, out)
         entry = {"id": row["name"], "title": title if len(title) <= 90 else title[:87] + "...",
-                 "owner": owner, "work": work_status(run, row)}
+                 "owner": owner, "work": work}
+        if work["state"] in ("blocked", "needs_decision", "unknown"):
+            entry["blocker"] = work["reason"]
+        if next_action:
+            entry["next_action"] = next_action
         unmet = run.unmet(row) if row["status"] == "pending" else []
         if unmet:
             entry["blocked_by"] = unmet
@@ -3460,60 +4376,132 @@ def status_record(run, link_prefix=None):
     record = {"schema_version": 2, "run_id": run.meta["runId"],
               "title": run.plan.get("summary") or run.plan["rootSlug"], "presentation": {},
               "updated_at": now(), "tasks": rows}
+    needs = out["launchNeeds"]
+    notice = [f"Result: {out['acceptance']['state']}. {needs['left']} launches left, {needs['keptForFinal']} reserved for final checks."]
+    if needs["shortfall"]:
+        notice.append(f"Shortfall: {needs['shortfall']} launches.")
+    if out["decisions"]:
+        counts = out["decisions"]["counts"]
+        notice.append(f"Repository: {counts['open']} open decisions, {counts['followUps']} follow-ups, "
+                      f"{counts['missingLinks']} missing action links." if counts else "Decision ledger unavailable.")
+        publication = out["decisions"].get("publication")
+        if publication and not publication["ready"]:
+            notice.append(f"Decision page not current. {publication['action']}")
+    record["notice"] = " ".join(notice)
+    history = [f"{at[:16].replace('T', ' ')} UTC: {what}" for at, what in recent_changes(run)]
+    if history:
+        record["history"] = history
     if run.plan.get("summary"):
         record["goal"] = run.plan["goal"].strip().splitlines()[0]
     return record
 
 
-def work_status(run, row):
-    status = row["status"]
+def work_status(run, row, out):
+    """(work, next_action) for one row: where the task stands and what moves it. Separate questions get separate
+    states: a task whose agent was seen at work is working, one nothing has confirmed is unknown, one seen not at
+    work is blocked (stalled) until it is seen working again, and one the lead will send back is waiting to be
+    retried. needs_decision is for the owner or a replan: an open ask holds the task, or its attempts are used up.
+    A task its worker handed off as finished is not accepted until its checks pass and its work is integrated."""
+    status, name = row["status"], row["name"]
+    if name in out["superseded"]:
+        by = ", ".join(out["superseded"][name]["by"])
+        return ({"state": "cancelled", "summary": f"Replaced by {by}.", "reason": "Work moved to replacement tasks.",
+                 "receipt": f"plan.json supersededBy: {by}"}, None)
+    if name in out["externalHolds"]:
+        return ({"state": "blocked", "summary": "On hold.", "reason": out["externalHolds"][name]},
+                "Clear the hold and sync the plan once the condition is met.")
+    if name in out["launchNeeds"]["withheld"]:
+        return ({"state": "blocked", "summary": "Launch reserved for final verification.",
+                 "reason": "Not enough launches remain."}, "Replan or seek approval for more launches.")
     asks = run.decision_hold(row)
     if asks:
-        return {"state": "needs_decision", "summary": "Waiting for the owner's decision.",
-                "reason": "; ".join(f"{ask['id']}: {' '.join(ask['question'].split())}" for ask in asks)}
+        return ({"state": "needs_decision", "summary": "Waiting for the owner's decision.",
+                 "reason": "; ".join(f"{ask['id']}: {' '.join(ask['question'].split())}" for ask in asks)},
+                "The owner rules in the decisions ledger; the task starts once the ask is answered or withdrawn.")
+    left = run.limit(row) - row["attempts"]
+    replan = "The lead replans around it or takes the blocker to the owner."
     if status == "pending":
         unmet = run.unmet(row)
         if unmet:
-            return {"state": "waiting", "summary": "Waiting for earlier work to finish.",
-                    "reason": f"Not started; waits on {', '.join(unmet)}"}
-        return {"state": "ready", "summary": "Ready to start.", "reason": "Not started; nothing blocks it"}
+            return ({"state": "waiting", "summary": "Waiting for earlier work to finish.",
+                     "reason": f"Not started; waits on {', '.join(unmet)}"}, f"It starts after {', '.join(unmet)}.")
+        return ({"state": "ready", "summary": "Ready to start.", "reason": "Not started; nothing blocks it"},
+                "The lead launches it.")
     if status == "running":
-        look = row["inspected"]
-        if look and look["state"] in STALLED:
-            return {"state": "blocked", "summary": "Its agent stopped before finishing; the lead is restarting it.",
-                    "reason": f"Attempt {row['attempts']}: the agent was {look['state']} when inspected at {look['at']}"
-                              + (f" ({look['note']})" if look["note"] else "")}
-        return {"state": "working", "summary": "In progress.", "reason": f"Attempt {row['attempts']} running since {row['startedAt']}"}
-    if status == "error":
-        return {"state": "blocked", "summary": "The agent stopped before finishing.", "reason": "Last attempt ended in an error"}
+        look, seen = row["inspected"], run.sighting(row)
+        since = f"Attempt {row['attempts']} running since {row['startedAt']}"
+        if seen == "stalled":
+            return ({"state": "blocked", "summary": "Its agent stopped before finishing and has not been restarted.",
+                     "reason": f"Attempt {row['attempts']}: the agent was {look['state']} when inspected at {look['at']}"
+                               + (f" ({look['note']})" if look["note"] else "")},
+                    "The lead restarts it or replaces it; it counts as working only once seen at work.")
+        if seen == "unknown":
+            if not look and not any(item["task"] == name for item in out["toInspect"]):
+                return ({"state": "unknown", "summary": "Dispatched, awaiting first inspection.",
+                         "reason": f"Dispatched at {row['startedAt']}; no observation yet."}, "Inspect the agent.")
+            last = look["at"] if look else row["startedAt"]
+            return ({"state": "unknown", "summary": "Started, but nothing has confirmed it is at work.",
+                     "reason": f"{since}; last sign {int(hours_since(last) * 60)} min ago, past limits.check_minutes"},
+                    "The lead inspects its agent and records what it sees.")
+        task_hours = run.settings["limits"].get("task_hours") or 0
+        if task_hours and hours_since(row["startedAt"]) > task_hours:
+            return ({"state": "working", "summary": f"In progress, but past its planned {task_hours} h.",
+                     "reason": f"{since}; overdue"}, "The lead checks on it: it is overdue.")
+        if row["attempts"] > 1:
+            return ({"state": "working", "summary": f"Restarted: attempt {row['attempts']} is in progress.",
+                     "reason": since}, None)
+        return {"state": "working", "summary": "In progress.", "reason": since}, None
     if status in ("cancelled", "pruned"):
-        return {"state": "cancelled", "summary": "Removed from the run.", "reason": f"state.json status {status}",
-                "receipt": f"state.json status={status}"}
+        return ({"state": "cancelled", "summary": "Removed from the run.", "reason": f"state.json status {status}",
+                 "receipt": f"state.json status={status}"}, None)
+    if status == "error":
+        if left > 0:
+            return ({"state": "waiting", "summary": "The agent stopped; the lead is sending the task back.",
+                     "reason": f"Attempt {row['attempts']} ended in an error; attempt {row['attempts'] + 1} of "
+                               f"{run.limit(row)} is next"}, "The lead dispatches it again.")
+        return ({"state": "blocked", "summary": "It used all its attempts; the work needs replanning.",
+                 "reason": f"Attempt {row['attempts']} of {run.limit(row)} ended in an error"}, replan)
     reason = f"{row['handoffPath']}: status {row['resultStatus'] or 'missing'}, verification {row['verification'] or 'none'}"
-    if row["verification"] == "verifier-failed" or row["resultStatus"] == "failed":
-        return {"state": "needs_decision", "summary": "The independent check found the change does not work yet.", "reason": reason}
-    if row["verification"] == "verifier-blocked" or row["resultStatus"] == "blocked":
-        return {"state": "blocked", "summary": "Stopped on a blocker.", "reason": reason}
-    if row["resultStatus"] == "partial":
-        return {"state": "needs_decision", "summary": "Partly done; the lead decides whether to retry.", "reason": reason}
+    if row["verification"] == "verifier-failed" or row["resultStatus"] in ("failed", "blocked", "partial"):
+        if left <= 0:
+            return ({"state": "blocked", "summary": "It used all its attempts; the work needs replanning.",
+                     "reason": reason}, replan)
+        retry = f"attempt {row['attempts'] + 1} of {run.limit(row)} is next"
+        if row["resultStatus"] == "blocked":
+            return ({"state": "blocked", "summary": "Stopped on a blocker.", "reason": f"{reason}; {retry}"},
+                    "The lead clears the blocker, then sends it back.")
+        if run.final(row) and run.final_hold(row):
+            return ({"state": "waiting", "summary": "Failed the check of the whole result; it runs again after a fix.",
+                     "reason": f"{reason}; {run.final_hold(row)}"}, "A fix task passes and is integrated first.")
+        summary = ("Partly done; the lead is sending it back." if row["resultStatus"] == "partial" else
+                   "The independent check found the change does not work yet; the lead is sending it back.")
+        return ({"state": "waiting", "summary": summary, "reason": f"{reason}; {retry}"}, "The lead dispatches it again.")
+    if row["verification"] == "verifier-blocked":
+        return ({"state": "blocked", "summary": "Stopped on a blocker.", "reason": reason},
+                "The lead clears the blocker, then sends it back.")
     if row["resultStatus"] != "success":
-        return {"state": "unknown", "summary": "Confirming how this item ended.", "reason": reason}
+        return ({"state": "unknown", "summary": "Confirming how this item ended.", "reason": reason},
+                "The lead asks its agent to resend the handoff.")
     if row["type"] != "verifier" and not run.passed(row):
-        return {"state": "awaiting_acceptance", "summary": "Finished; waiting for its independent check.", "reason": reason}
-    if row["type"] == "verifier" and run.stale(row):
-        return {"state": "awaiting_acceptance", "summary": "Passed, but later work needs checking again.",
-                "reason": f"{reason}; {', '.join(run.stale(row))} finished after this check started"}
-    if changes_files(run.tasks.get(row["name"], {})):
+        return ({"state": "awaiting_acceptance", "summary": "Finished; waiting for its independent check.",
+                 "reason": reason}, "Its independent check runs next.")
+    if row["type"] == "verifier" and (run.stale(row) or run.moved(row)):
+        why = (f"{', '.join(run.stale(row))} finished after this check started" if run.stale(row) else run.moved(row))
+        return ({"state": "awaiting_acceptance", "summary": "Passed, but later work needs checking again.",
+                 "reason": f"{reason}; {why}"},
+                "The check runs again on the integrated result.")
+    if changes_files(run.tasks.get(name, {})):
         if run.integrated(row):
             where = row["integration"]["commit"] or "in place"
-            return {"state": "delivered", "summary": "Passed and brought into the result.",
-                    "reason": f"{reason}; integrated at {where}"}
+            return ({"state": "delivered", "summary": "Passed and brought into the result.",
+                     "reason": f"{reason}; integrated at {where}"}, None)
         if not run.located(row):
-            return {"state": "needs_decision", "summary": "Passed, but where its work is has not been found yet.",
-                    "reason": f"{reason}; no branch, and it did not work in the lead's checkout"}
-        return {"state": "awaiting_acceptance", "summary": "Passed; not yet brought into the result.",
-                "reason": f"{reason}; not integrated"}
-    return {"state": "delivered", "summary": "Finished.", "reason": reason}
+            return ({"state": "needs_decision", "summary": "Passed, but where its work is has not been found yet.",
+                     "reason": f"{reason}; no branch, and it did not work in the lead's checkout"},
+                    "The lead finds its work and brings it over.")
+        return ({"state": "awaiting_acceptance", "summary": "Passed; not yet brought into the result.",
+                 "reason": f"{reason}; not integrated"}, "The lead merges it and records the integration.")
+    return {"state": "delivered", "summary": "Finished.", "reason": reason}, None
 
 
 def main(argv=None):
@@ -3533,6 +4521,7 @@ def main(argv=None):
         return p
 
     p = command("init", cmd_init, writes=True)
+    p.add_argument("--watchdog", action="store_true", help="allow this run's installed turn-end hook to resume work")
     p.add_argument("--run-id")
     p.add_argument("--harness", default="unknown", help="the harness's name, as harness-discovery saved it")
     p.add_argument("--root", default=".", help="repository whose orchestrate settings, saved discovery and working tree apply")
@@ -3544,6 +4533,7 @@ def main(argv=None):
     p.add_argument("--root", default=".")
     p.add_argument("--depth", type=int, default=1)
     p = command("sync", cmd_sync, writes=True)
+    p.add_argument("--watchdog", action=argparse.BooleanOptionalAction, help="enable or disable the turn-end hook for this run")
     p.add_argument("--refresh-settings", action="store_true")
     p.add_argument("--root", help="the repository, when it is not the one this run recorded")
     command("next", cmd_next)
@@ -3553,6 +4543,14 @@ def main(argv=None):
     p.add_argument("--source-ref", required=True)
     p.add_argument("--authenticated", action="store_true")
     p.add_argument("--text", required=True)
+    p = command("continuation-check", cmd_continuation_check)
+    p.add_argument("--local-command", action="append", default=[], metavar="TEXT",
+                   help="a command you started on this machine whose result you have not read; repeat for each")
+    p.add_argument("--wake", choices=WAKES,
+                   help="how you will be brought back: report (a worker's message), wait (you hold your turn in the "
+                        "harness's explicit wait) or schedule (a check the owner asked for); without it, reports")
+    p.add_argument("--until", metavar="MOMENT", help="with --wake wait or schedule: when the wait times out or the check fires")
+    p.add_argument("--authorized-by", metavar="TEXT", help="with --wake schedule: the owner's words asking for monitoring")
     for name, func in (("reserve", cmd_reserve), ("release", cmd_release)):
         p = command(name, func, writes=True)
         p.add_argument("--task", required=True)
@@ -3576,6 +4574,9 @@ def main(argv=None):
                    help="how you learn its result: it reports back, you wait on the call, or you must check it")
     p.add_argument("--brief", metavar="FILE",
                    help="the file holding the brief you sent the agent, unedited; required unless --handle-kind lead")
+    p.add_argument("--candidate-ref", metavar="REF",
+                   help="a final check only: the ref of your checkout that holds the integration candidate, as the "
+                        "brief names its commit; defaults to HEAD. The check's pass stops counting when this ref moves")
     p = command("inspect", cmd_inspect, writes=True)
     p.add_argument("--task", required=True, action="append",
                    help="a running task whose agent you just inspected; repeat for each one you saw in the same state")
@@ -3622,10 +4623,39 @@ def main(argv=None):
     p.add_argument("--owner-agreed", action="store_true",
                    help="the owner agreed to closing it: needed when authority says to ask, and for an adopted agent")
     command("report", cmd_report)
+    p = sub.add_parser("handoff", help="for workers: write a handoff the recorder reads, or check one before sending it")
+    hand = p.add_subparsers(dest="handoff_command", required=True)
+    q = hand.add_parser("check", help="read FILE as the recorder would; exit 1 and say why when it would not take it")
+    q.add_argument("file")
+    q.add_argument("--verifier", action="store_true", help="a verifier's handoff, not a worker's")
+    q.add_argument("--target", help="a verifier's task: ## Target must name it")
+    q.add_argument("--candidate", metavar="COMMIT",
+                   help="a final check's brief named this full commit: ## Target must write `<branch> at <commit>` for it")
+    q = hand.add_parser("write", help="write the handoff from its values, reading it back before saving it")
+    q.add_argument("--out", required=True)
+    q.add_argument("--verifier", action="store_true")
+    q.add_argument("--status", choices=STATUSES)
+    q.add_argument("--verification", choices=VERDICTS)
+    q.add_argument("--branch")
+    q.add_argument("--no-branch", action="store_true")
+    q.add_argument("--commit", help="the commit your work ends at, written after the branch")
+    q.add_argument("--not-pushed", action="store_true", help="with --commit: the branch is not pushed")
+    q.add_argument("--did", action="append", default=[], help="a line for What I did; repeat")
+    q.add_argument("--note", action="append", default=[], help="a line for Notes; repeat")
+    q.add_argument("--follow-up", action="append", default=[], help="a line for Suggested follow-ups; repeat")
+    q.add_argument("--target", help="a verifier's task, or a final check's integration branch")
+    q.add_argument("--at", help="a verifier: the branch or commit it checked; a final check: the full candidate commit")
+    q.add_argument("--candidate", metavar="COMMIT", help="a final check: the full commit its brief named")
+    q.add_argument("--ran", action="append", default=[], help="a line for What I ran; repeat")
+    q.add_argument("--finding", action="append", default=[], help="a line for Findings; repeat")
+    p.set_defaults(func=cmd_handoff)
     p = sub.add_parser("leads", help="for harness hooks: a pointer to each unsettled run this handle leads")
     p.add_argument("--root", default=".", help="the repository that holds .orchestrate/")
     p.add_argument("--handle", help="the lead's handle; without it, every unsettled run")
-    p.add_argument("--paths", action="store_true", help="print only each run's workspace path, one per line")
+    mode = p.add_mutually_exclusive_group()
+    mode.add_argument("--paths", action="store_true", help="print only each run's workspace path, one per line")
+    mode.add_argument("--watchdog", action="store_true", help="only opted-in runs needing continuation for --handle")
+    mode.add_argument("--pause-watchdog", action="store_true", help="suspend automatic recovery for --handle until sync --watchdog")
     p.add_argument("--store", help="the lead's store, to report a lead whose record is gone; defaults to ORCHESTRATE_STORE")
     p.add_argument("--hook", metavar="HARNESS", help="the harness whose hook asks, named in the resume command it prints")
     p.set_defaults(func=cmd_leads)
@@ -3712,11 +4742,14 @@ def main(argv=None):
         if args.command in ("resume", "checkpoint", "restore", "import"):
             print(json.dumps(out, indent=2 if args.command != "resume" else None, ensure_ascii=False))
             return 0
-        out["rules"] = standing_rules(args.workspace)
+        if args.command != "handoff":  # a worker's command belongs to no run
+            out["rules"] = standing_rules(args.workspace)
         print(json.dumps(out, indent=2))
         return 0
     except (Refusal, lifecycle().LifecycleError, sibling("persistence").Refusal) as err:
         if not hasattr(args, "workspace"):
+            if getattr(err, "report", None) is not None:  # handoff: a worker's report, with no run's rules
+                print(json.dumps(err.report, indent=2))
             print(f"error: {err}", file=sys.stderr)
             return 1
         if getattr(err, "report", None) is not None:

@@ -629,6 +629,7 @@ class HandoffTests(unittest.TestCase):
         code = 0
         with patch.object(sys, "argv", ["ledger.py", *argv]), \
                 patch.object(ledger, "repo_slug", return_value="sample/product"), \
+                patch.object(ledger.decisions, "repository", return_value=None), \
                 contextlib.redirect_stdout(output), contextlib.redirect_stderr(output):
             try:
                 ledger.main()

@@ -59,7 +59,7 @@ give only the line `decisions.py summary` prints.
 
 ```bash
 python3 -B $D answer D4 --ruling "A, as recommended. Lane 5 builds saving and loading on it." \
-  --at 2026-11-05T14:10:00-06:00 --where https://example.org/threads/T-orchestrator/12
+  --source owner --at 2026-11-05T14:10:00-06:00 --where https://example.org/threads/T-orchestrator/12
 ```
 
 The overview moves D4 to Owner ruled as one row, with the owner's words cut to
@@ -68,7 +68,7 @@ one line, and adds the ruling to History. The record gets no ruling row.
 ## A ruling that changes the recommendation
 
 The owner's words carry it:
-`answer D5 --ruling "Yes: books will be reused, so a book gets its own definition. This replaces the 'not yet' recommendation."`
+`answer D5 --source owner --where 'owner message' --ruling "Yes: books will be reused, so a book gets its own definition. This replaces the 'not yet' recommendation."`
 
 ## An answer open to veto
 

@@ -5,13 +5,18 @@ Usage:
   record.py check <record.md> [--ledger PATH]               exit 1 and name each problem
   record.py parse <record.md> [--ledger PATH]               print the record and its decisions as JSON
   record.py overview <record.md> <out.html> [--ledger PATH] write the overview page
+  record.py run <status.json> [--format json|markdown] [--ledger PATH]  read an orchestrated run's generated view
 
 The record is the Markdown described in references/document.md. It holds no owner decisions: they are entries in
 the decisions ledger, which decisions.py beside this script keeps. --ledger names the ledger; without it the ledger
-is the one decisions.py uses, .nthplusio-skills/decisions.json at the root of the Git repository the command runs in.
+is the one decisions.py uses (default .nthplusio-skills/decisions.json at the Git root).
 --ledger has two uses: naming that file when the command runs outside its repository, and naming the ledger of a
 project in no Git repository. A ledger inside a Git repository that is not that repository's file is refused.
-The ledger is read only through decisions.py. Only the Python standard library is used.
+The ledger is read only through decisions.py. `run` uses the status file's repository unless given --ledger.
+It takes the status.json that
+orchestrating-work's `run.py` refreshes after every write, and prints what the editor copies into the record: the
+Lanes table rows, the counts, each blocker and next action, and the latest changes. Only the Python standard library
+is used.
 """
 
 from __future__ import annotations
@@ -85,23 +90,16 @@ def read_ledger(path: str | None = None) -> dict:
     decisions.py ranks them, each with its place and the reason for it.
     Raises decisions.Refusal when there is no ledger to read or it is not one."""
     decisions = decisions_module()
-    where = Path(path) if path else decisions.default_path()
-    if path:
-        try:
-            own = decisions.default_path(where.resolve().parent)
-        except decisions.Refusal:
-            own = None  # a project in no Git repository keeps its ledger where --ledger says
-        if own is not None and where.resolve() != own.resolve():
-            raise decisions.Refusal(f"{where} lies inside the Git repository {own.parent.parent}, whose decisions "
-                                    f"live in {own}; pass that file with --ledger, or leave --ledger out when you "
-                                    "run inside the repository")
+    where = decisions.ledger_path(argparse.Namespace(ledger=path))
     ledger = decisions.load(where)
     notes = {}
     for e in ledger["entries"]:
         file = decisions.notes_path(where, e["id"])
         if file.is_file():  # from the repository's root, as decisions.py card names it
             notes[e["id"]] = decisions.shown_from_root(file, where)
+    owed, missing = decisions.follow_ups(ledger)
     return {"path": str(where), "published": ledger["published"], "entries": ledger["entries"],
+            "publication": decisions.publication_status(ledger, where), "followUps": owed, "missingLinks": missing,
             "counts": decisions.counts(ledger), "summary": decisions.summary_line(ledger, where),
             "open": decisions.open_asks(ledger, where), "notes": notes, "notesPublished": ledger["notesPublished"],
             "links": ledger["links"],
@@ -329,7 +327,8 @@ def legacy_problems(record: dict, record_name: str = "<this record>") -> list[st
             date = plain(row.get("date", ""))
             at = f"--at {date}T12:00:00+00:00" if re.fullmatch(DATE, date) else "--at <when>"
             out.append(f'Done row "{plain(row.get("what", ""))[:50]}": rulings are in the ledger; record it on the '
-                       f"decision it settled with decisions.py answer <id> {at} or veto <id> {at} (if the ledger "
+                       f"decision it settled with decisions.py answer <id> {at} --source owner --where <message> "
+                       f"--ruling <their words> or veto <id> {at} (if the ledger "
                        f"lacks the decision, record it closed with decisions.py import --question \"<what was "
                        f"decided>\" --ruling \"<the owner's own words>\" {at}), then delete this row")
     return out
@@ -468,7 +467,7 @@ def line_problems(record: dict, ledger: dict | None = None) -> list[str]:
     sections = [s for s in record["sections"] if s["kind"] == "decisions"]
     if sections and not any(re.search(r"ledger|decisions\.json", l, re.I) for l in paragraph):
         out.append(f"line {sections[0]['line']} heading \"{sections[0]['heading']}\": write one paragraph under it "
-                   "naming the decisions ledger, .nthplusio-skills/decisions.json (references/document.md#decisions)")
+                   "naming the decisions ledger (references/document.md#decisions)")
     return out
 
 
@@ -616,7 +615,8 @@ def ledger_history(ledger: dict) -> list[dict]:
     rows = []
     for e in ledger["entries"]:
         if e["ruling"]:
-            word = "answered" if e["status"] == "answered" else "vetoed"
+            label = decisions_module().ruling_label(e)
+            word = label[0].lower() + label[1:]
             rows.append({"date": e["ruling"]["at"][:10], "kind": "Ruling",
                          "what": f"{e['id']} {word}: {sentence(e['question'])} The owner: \u201c{one_line(e['ruling']['text'], RULING_WIDTH)}\u201d",
                          "where": e["ruling"]["where"] or e["id"]})
@@ -629,6 +629,13 @@ def ledger_history(ledger: dict) -> list[dict]:
 
 def overview(record: dict, ledger: dict | None = None) -> str:
     ledger = ledger or empty_ledger()
+    publication = ledger.get("publication")
+    warning = ""
+    summary = ledger["summary"]
+    if publication and (not publication["ready"] or not web_address(publication["url"] or "")):
+        summary = summary.rsplit(" Details: ", 1)[0]
+    if publication and not publication["ready"]:
+        warning = '<p><strong>The separate decisions page is out of date.</strong> Use the decisions below.</p>'
     items = record["items"]
     entries = ledger["entries"]
     of = lambda status: [e for e in entries if e["status"] == status]
@@ -670,14 +677,13 @@ def overview(record: dict, ledger: dict | None = None) -> str:
         return "Card as first shown" if e["legacy"] else "Detail"
 
     def notes_file(e):
-        """Where an entry's notes are, when it has a notes file: a link when the ledger records the web address
-        they are published at, otherwise the file's path as text. The page never prints the notes."""
+        """Link published notes; otherwise show just the filename, never the editor's path."""
         if e["id"] not in notes:
             return ""
         address = (ledger.get("notesPublished") or "").replace("{id}", e["id"])
         if web_address(address):
             return f'<a href="{html.escape(address, quote=True)}">{e["id"]} notes</a>'
-        return f'<code>{html.escape(notes[e["id"]])}</code>'
+        return f'<code>{html.escape(Path(notes[e["id"]]).name)}</code>'
 
     see_also = ", ".join(f'<a href="{html.escape(link["url"], quote=True)}">{html.escape(one_line(link["label"]))}</a>'
                          for link in ledger.get("links", []) if web_address(link["url"]))
@@ -755,7 +761,7 @@ def overview(record: dict, ledger: dict | None = None) -> str:
         rows = []
         for e in sorted(selected, key=lambda e: (e["ruling"] or e["withdrawn"])["at"][:10], reverse=True):
             if e["ruling"]:
-                said = (f'{"Answered" if e["status"] == "answered" else "Vetoed"}: '
+                said = (f'{decisions_module().ruling_label(e)}: '
                         f'\u201c{inline(one_line(e["ruling"]["text"], RULING_WIDTH))}\u201d')
             else:
                 said = f'Withdrawn: {inline(one_line(e["withdrawn"]["reason"], RULING_WIDTH))}'
@@ -810,7 +816,7 @@ def overview(record: dict, ledger: dict | None = None) -> str:
     history_note = (f'<p class="meta">{unclassified} unclassified history entries are not counted as deliveries. '
                     '<button type="button" data-target="history">Review history</button></p>') if unclassified else ""
     sections = [
-        ("overview", "Overview", f'<p class="summary">{html.escape(ledger["summary"])}</p><ul class="standing">{standing}</ul>'
+        ("overview", "Overview", f'<p class="summary">{html.escape(summary)}</p><ul class="standing">{standing}</ul>'
          f'<div class="tiles">{tile_html}</div>{history_note}'
          f'<h2>Waiting on the owner, and what each decision holds up</h2><ol class="queue">{queue}</ol>'
          f'<h2>Lanes</h2><div class="lanes">{lane_html}</div>'
@@ -877,7 +883,8 @@ dd ul.options{{list-style:none;padding-inline-start:0;margin:0}}dd ol{{margin:0;
 .table-scroll{{overflow:auto}}th{{text-align:start;padding:8px 6px;white-space:nowrap}}td:nth-child(2){{white-space:nowrap}}td:last-child{{min-inline-size:9ch}}body{{overflow-wrap:anywhere}}
 </style></head><body><main>
 <h1>{html.escape(record['title'])}</h1>
-<p class="meta">Last updated {html.escape(record['last_updated'] or 'unknown')}. Drawn from the record and its decisions ledger, {html.escape(ledger['published'] or ledger['path'] or 'none')}; each is the source of truth for its part.{see_also}</p>
+{warning}
+<p class="meta">Last updated {html.escape(record['last_updated'] or 'unknown')}. Drawn from the project record and its decisions ledger.{see_also}</p>
 <nav class="tabs" aria-label="Project sections">{tabs}</nav>
 {panels}
 </main>
@@ -929,6 +936,52 @@ navigate();
 """
 
 
+# How a run's work state reads as a lane's State word in the record: Working, Held, Idle, Watching or Ended.
+LANE_STATE = {"working": "Working", "waiting": "Held", "blocked": "Held", "needs_decision": "Held", "unknown": "Held",
+              "ready": "Idle", "awaiting_acceptance": "Idle", "delivered": "Ended", "no_change_needed": "Ended",
+              "cancelled": "Ended", "deferred": "Ended"}
+
+
+def cell(text: str) -> str:
+    """Text for one cell of a Lanes row: one line, no pipe, and no question mark, which check reads as an ask."""
+    return " ".join(str(text).replace("|", "/").replace("?", ".").split())
+
+
+def run_view(status: dict) -> dict:
+    """What an orchestrated run's status.json gives the record: one lane per task, the count of tasks in each work
+    state, and each blocker, next action and recent change the run states. Raises ValueError for a file that is
+    not a schema 2 status record."""
+    if not isinstance(status, dict) or status.get("schema_version") != 2 or not isinstance(status.get("tasks"), list):
+        raise ValueError("not a schema_version 2 status record with a tasks list; refresh it with "
+                         "`run.py status <workspace>`")
+    lanes, counts, blockers, actions = [], {}, [], []
+    for n, task in enumerate(status["tasks"], 1):
+        if not (isinstance(task, dict) and isinstance(task.get("id"), str) and isinstance(task.get("owner"), dict)):
+            raise ValueError(f"tasks[{n - 1}] has no id and owner")
+        owner, work = task["owner"], task.get("work") or {}
+        state = work.get("state") or "unknown"
+        counts[state] = counts.get(state, 0) + 1
+        label = cell(owner.get("label") or owner.get("id") or "")
+        who = f"[{label}]({owner['href']})" if owner.get("href") else label
+        lanes.append({"lane": f"{n}, {cell(task['id'])}", "owner": who, "branch": cell(owner.get("location") or "—"),
+                      "state": LANE_STATE.get(state, "Held"),
+                      "now": cell(work.get("summary") or work.get("reason") or task.get("title") or "")})
+        if task.get("blocker"):
+            blockers.append({"task": task["id"], "reason": " ".join(task["blocker"].split())})
+        if task.get("next_action"):
+            actions.append({"task": task["id"], "action": " ".join(task["next_action"].split())})
+    return {"runId": status.get("run_id"), "title": status.get("title"), "updatedAt": status.get("updated_at"),
+            "counts": counts, "lanes": lanes, "blockers": blockers, "nextActions": actions,
+            "notice": status.get("notice", ""),
+            "recent": [str(item) for item in status.get("history") or []]}
+
+
+def lanes_table(view: dict) -> str:
+    rows = ["| Lane | Owner | Branch | State | Now |", "| --- | --- | --- | --- | --- |"]
+    rows += [f"| {l['lane']} | {l['owner']} | {l['branch']} | {l['state']} | {l['now']} |" for l in view["lanes"]]
+    return "\n".join(rows)
+
+
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(prog="record.py", description=__doc__.split("\n\n")[0], allow_abbrev=False)
     sub = parser.add_subparsers(dest="command", required=True)
@@ -937,9 +990,31 @@ def main(argv: list[str]) -> int:
         command.add_argument("record", help="the record's Markdown file")
         if name == "overview":
             command.add_argument("out", help="where to write the overview page")
-        command.add_argument("--ledger", metavar="PATH", help="the decisions ledger; by default "
-                             ".nthplusio-skills/decisions.json at the root of the Git repository")
+        command.add_argument("--ledger", metavar="PATH", help="the repository's configured decisions ledger")
+    command = sub.add_parser("run", allow_abbrev=False)
+    command.add_argument("status", help="the status.json an orchestrated run keeps")
+    command.add_argument("--ledger", help="the decisions ledger, by default the status file's repository ledger")
+    command.add_argument("--format", choices=("json", "markdown"), default="json",
+                         help="json prints the whole view; markdown prints the Lanes table to paste into the record")
     args = parser.parse_args(argv)
+    if args.command == "run":
+        decisions = decisions_module()
+        try:
+            status = Path(args.status).resolve()
+            view = run_view(json.loads(status.read_text(encoding="utf-8")))
+            where = args.ledger
+            if not where and decisions.repository(status.parent):
+                configured = decisions.default_path(status.parent)
+                if configured.exists():
+                    where = str(configured)
+            if where:
+                ledger = read_ledger(where)
+                view.update({key: ledger[key] for key in ("publication", "followUps", "missingLinks")})
+        except (OSError, ValueError, decisions.Refusal) as err:
+            print(f"error: {args.status}: {err}", file=sys.stderr)
+            return 1
+        print(lanes_table(view) if args.format == "markdown" else json.dumps(view, indent=2, ensure_ascii=False))
+        return 0
     record = parse(Path(args.record).read_text(encoding="utf-8"))
     decisions = decisions_module()
     try:
@@ -953,8 +1028,13 @@ def main(argv: list[str]) -> int:
         record["decisions"] = ledger
         print(json.dumps(record, indent=2, ensure_ascii=False))
         return 0
+    publication = ledger["publication"]
+    if not publication["ready"]:
+        print(f"Decision page not current. Use decision-needed: {publication['action']}", file=sys.stderr)
     if args.command == "check":
         found = problems(record, ledger, args.record)
+        if not publication["ready"] and (publication["document"] or publication.get("needsDestination")):
+            found.append("the required decision page is not current")
         for p in found:
             print(f"FAIL {p}")
         if found:

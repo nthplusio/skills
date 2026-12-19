@@ -1,0 +1,174 @@
+{
+  "schemaVersion": 4,
+  "published": null,
+  "notesPublished": null,
+  "links": [],
+  "nextId": 7,
+  "entries": [
+    {
+      "id": "D1",
+      "kind": "ask",
+      "question": "Which branch does the final pull request target?",
+      "recommendation": "Target main.",
+      "why": "The run's pull request needs a base branch, and two branches are active.",
+      "now": "The work is on an integration branch and no pull request is open.",
+      "example": "",
+      "options": [
+        "main",
+        "release"
+      ],
+      "steps": [],
+      "ifWait": "",
+      "tradeoff": "Waiting for the next release to ship.",
+      "blocks": [
+        "final-check",
+        "open-pr"
+      ],
+      "after": [],
+      "legacy": false,
+      "status": "open",
+      "ruling": null,
+      "withdrawn": null,
+      "shown": {
+        "at": "2026-12-14T15:00:00.000+00:00",
+        "where": "reply 12"
+      },
+      "added": "2026-12-14T14:00:00.000+00:00"
+    },
+    {
+      "id": "D2",
+      "kind": "ask",
+      "question": "Should the report name the owner?",
+      "recommendation": "Name the owner, so a reader knows whom to ask.",
+      "why": "The report template has an owner line, and the brief does not say whether to fill it.",
+      "now": "The draft leaves the line empty.",
+      "example": "",
+      "options": [
+        "Name the owner.",
+        "Leave the line out."
+      ],
+      "steps": [],
+      "ifWait": "",
+      "tradeoff": "",
+      "blocks": [],
+      "after": [],
+      "legacy": false,
+      "status": "open",
+      "ruling": null,
+      "withdrawn": null,
+      "shown": null,
+      "added": "2026-12-14T14:10:00.000+00:00"
+    },
+    {
+      "id": "D3",
+      "kind": "ask",
+      "question": "Keep the old column names?",
+      "recommendation": "Keep them.",
+      "why": "Two columns were renamed in the draft and the reports still read the old names.",
+      "now": "The draft keeps both names.",
+      "example": "",
+      "options": [
+        "keep",
+        "rename"
+      ],
+      "steps": [],
+      "ifWait": "",
+      "tradeoff": "",
+      "blocks": [
+        "migrate"
+      ],
+      "after": [],
+      "legacy": false,
+      "status": "answered",
+      "ruling": {
+        "text": "Keep them.\nBut rename `qty` to `quantity`.",
+        "at": "2026-12-14T16:00:00-06:00",
+        "where": "thread message 40"
+      },
+      "withdrawn": null,
+      "shown": {
+        "at": "2026-12-14T14:30:00.000+00:00",
+        "where": "reply 9"
+      },
+      "added": "2026-12-14T14:20:00.000+00:00"
+    },
+    {
+      "id": "D4",
+      "kind": "ask",
+      "question": "Use the staging database?",
+      "recommendation": "Yes.",
+      "why": "The task first planned to read from a database.",
+      "now": "No database is set up.",
+      "example": "",
+      "options": [
+        "Leave it as it is.",
+        "Change it now."
+      ],
+      "steps": [],
+      "ifWait": "",
+      "tradeoff": "",
+      "blocks": [
+        "seed-data"
+      ],
+      "after": [],
+      "legacy": false,
+      "status": "withdrawn",
+      "ruling": null,
+      "withdrawn": {
+        "at": "2026-12-14T15:30:00.000+00:00",
+        "reason": "The task no longer needs a database."
+      },
+      "shown": null,
+      "added": "2026-12-14T14:40:00.000+00:00"
+    },
+    {
+      "id": "D5",
+      "kind": "decided",
+      "question": "Name the file decisions.json.",
+      "recommendation": "",
+      "why": "Chosen by the lead, because the skill's other files use plain names.",
+      "now": "",
+      "example": "",
+      "options": [],
+      "steps": [],
+      "ifWait": "",
+      "tradeoff": "",
+      "blocks": [],
+      "after": [],
+      "legacy": false,
+      "status": "standing",
+      "ruling": null,
+      "withdrawn": null,
+      "shown": null,
+      "added": "2026-12-14T14:50:00.000+00:00"
+    },
+    {
+      "id": "D6",
+      "kind": "decided",
+      "question": "Skip the browser tests.",
+      "recommendation": "",
+      "why": "Chosen by the lead, to save about ten minutes a run.",
+      "now": "",
+      "example": "",
+      "options": [],
+      "steps": [],
+      "ifWait": "",
+      "tradeoff": "",
+      "blocks": [],
+      "after": [],
+      "legacy": false,
+      "status": "vetoed",
+      "ruling": {
+        "text": "No, run them.",
+        "at": "2026-12-14T17:00:00Z",
+        "where": null
+      },
+      "withdrawn": null,
+      "shown": {
+        "at": "2026-12-14T14:55:00.000+00:00",
+        "where": "reply 10"
+      },
+      "added": "2026-12-14T14:52:00.000+00:00"
+    }
+  ]
+}

@@ -165,6 +165,8 @@ def ruling_from(ident, ledger_path):
         raise Refusal(str(err))
     for entry in ledger["entries"]:
         if entry["id"] == ident.strip().upper():
+            if entry.get("supersededBy"):
+                raise Refusal(f"{entry['id']} was superseded by {entry['supersededBy']['by']}; assess the later ruling")
             return {"id": entry["id"], "kind": entry["kind"], "status": entry["status"]}
     raise Refusal(f"{ledger_path} holds no entry {ident}; list them with decisions.py list --ledger {ledger_path}")
 

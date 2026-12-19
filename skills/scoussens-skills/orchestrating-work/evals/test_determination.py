@@ -143,7 +143,7 @@ class Rulings(CliTest):
         self.decisions("add", "--question", "Which date wins?", *ASK_FIELDS)  # D1 stays open
         self.decisions("add", "--question", "Which title?", *ASK_FIELDS)  # D2 is answered
         self.decisions("shown", "D2", "--where", "reply")
-        self.decisions("answer", "D2", "--ruling", "The short one.")
+        self.decisions("answer", "D2", "--ruling", "The short one.", "--source", "owner", "--where", "reply")
         self.decisions("add", "--kind", "decided", "--question", "Kept the newer date", "--why", "Lead chose.")  # D3
         self.decisions("add", "--kind", "decided", "--question", "Dropped the appendix", "--why", "Lead chose.")  # D4
         self.decisions("veto", "D4", "--ruling", "Keep it.")
@@ -167,6 +167,11 @@ class Rulings(CliTest):
     def test_a_withdrawn_ask_rules_nothing(self):
         out = self.assess("D5")
         self.assertEqual((out["actor"], out["row"], out["follows"]), ("lead", "minor-one", None))
+
+    def test_superseded_answer_no_longer_rules(self):
+        self.decisions("supersede", "D2", "--by", "D4")
+        self.refused("assess", "--level", "high", *CHOICES["minor-one"], "--ruling", "D2", "--ledger",
+                     str(self.ledger), needles=("superseded by D4",))
 
     def test_a_ruling_needs_an_explicit_ledger_that_holds_it(self):
         self.refused("assess", "--level", "high", *CHOICES["minor-one"], "--ruling", "D1", needles=("--ledger",))

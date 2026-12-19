@@ -24,6 +24,7 @@ SCRIPT = SKILL / "scripts" / "decisions.py"
 SCHEMA = SKILL / "assets" / "decisions.schema.json"
 FIXTURE = SKILL / "evals" / "fixtures" / "ledger-all-statuses.json"
 VERSION_1 = SKILL / "evals" / "fixtures" / "ledger-version-1.json"  # the shape that held a free-form card
+VERSION_4 = SKILL / "evals" / "fixtures" / "ledger-version-4.json"  # before follow-ups and supersession
 # The fields every ask needs, for a test that is about something else.
 ASK = ("--recommendation", "Take the first.", "--why", "The owner asked.", "--now", "Nothing has started.",
        "--option", "first", "--option", "second")
@@ -65,6 +66,10 @@ class CliTest(unittest.TestCase):
         return Result(done)
 
     def ok(self, *args, **kwargs):
+        if args and args[0] == "answer":
+            args = (*args, "--source", "owner")
+            if "--where" not in args:
+                args = (*args, "--where", "owner message")
         result = self.run_cli(*args, **kwargs)
         self.assertEqual((result.code, result.err), (0, ""), f"{args}")
         return result
@@ -128,16 +133,16 @@ class SummaryLine(CliTest):
         # 3 open; D1 and D3 block; 2 standing choices; D2, D3 and D5 were never shown. D3 holds up more, so it
         # is named first.
         self.assertEqual(self.summary(), "Decisions: 3 open, 2 blocking (D3 blocks lint, D3 blocks docs, "
-                                         f"D1 blocks final-check); 2 decided without you, 3 not yet shown. Details: {self.ledger}")
+                                         f"D1 blocks final-check); 2 decided without you, 3 not yet shown. Details: {self.ledger.with_suffix('.md')}")
 
     def test_a_published_url_replaces_the_path_until_it_is_cleared(self):
         self.add("A?", blocks=["x"])
-        self.ok("publish", "https://example.test/decisions")
+        self.ok("publish", "https://example.test/decisions", "--revision", json.loads(self.ok("publication").out)["revision"])
         line = self.summary()
         self.assertTrue(line.endswith("Details: https://example.test/decisions"), line)
         self.assertNotIn(str(self.ledger), line)
         self.ok("publish", "--clear")
-        self.assertTrue(self.summary().endswith(f"Details: {self.ledger}"))
+        self.assertTrue(self.summary().endswith(f"Details: {self.ledger.with_suffix('.md')}"))
 
     def test_only_open_asks_and_standing_choices_count(self):
         self.add("A?", blocks=["a"])  # D1, answered
@@ -147,16 +152,17 @@ class SummaryLine(CliTest):
         self.add("E", kind="decided")  # D5, stays standing
         self.ok("shown", "D1", "--where", "reply 1")
         self.ok("answer", "D1", "--ruling", "yes")
+        self.ok("consequence", "D1", "--kind", "none", "--what", "The answer needs no follow-up.")
         self.ok("withdraw", "D3", "--reason", "not needed")
         self.ok("veto", "D4", "--ruling", "no")
         # An answered, withdrawn or vetoed entry is neither open, nor blocking, nor standing, nor waiting to be shown.
         self.assertEqual(self.summary(), "Decisions: 1 open, 0 blocking; 1 decided without you, 2 not yet shown. "
-                                         f"Details: {self.ledger}")
+                                         f"Details: {self.ledger.with_suffix('.md')}")
 
     def test_names_three_blocked_things_then_counts_the_rest(self):
         self.add("A?", blocks=["a", "b", "c", "d", "e"])
         self.assertEqual(self.summary(), "Decisions: 1 open, 1 blocking (D1 blocks a, D1 blocks b, D1 blocks c, and 2 more); "
-                                         f"0 decided without you, 1 not yet shown. Details: {self.ledger}")
+                                         f"0 decided without you, 1 not yet shown. Details: {self.ledger.with_suffix('.md')}")
 
     def test_exactly_three_names_are_not_followed_by_a_count(self):
         self.add("A?", blocks=["a", "b"])
@@ -173,16 +179,18 @@ class SummaryLine(CliTest):
         self.ok("answer", "D1", "--ruling", "yes")
         # The owner's ruling: the standing count stays in the line, even with nothing open and everything shown.
         self.assertEqual(self.summary(), "Decisions: none open; 1 decided without you, 0 not yet shown. "
-                                         f"Details: {self.ledger}")
-        self.ok("publish", "https://example.test/d")
+                                         f"Details: {self.ledger.with_suffix('.md')}")
+        self.ok("publish", "https://example.test/d", "--revision", json.loads(self.ok("publication").out)["revision"])
         self.assertTrue(self.summary().endswith("Details: https://example.test/d"))
         self.ok("veto", "D2", "--ruling", "no")
+        self.refused(self.run_cli("summary"), "Publish")
+        self.ok("publish", "https://example.test/d", "--revision", json.loads(self.ok("publication").out)["revision"])
         self.assertEqual(self.summary(), "Decisions: none open.")
 
     def test_nothing_open_but_a_choice_not_yet_shown_still_reports_it(self):
         self.add("B", kind="decided")
         self.assertEqual(self.summary(), "Decisions: none open; 1 decided without you, 1 not yet shown. "
-                                         f"Details: {self.ledger}")
+                                         f"Details: {self.ledger.with_suffix('.md')}")
 
     def test_stays_one_short_line_whatever_the_blocked_names_hold(self):
         long_name = "x" * 100
@@ -199,7 +207,7 @@ class SummaryLine(CliTest):
         self.use_fixture()
         # D1 and D2 are open and D1 blocks two things; D5 stands; D2 and D5 were never shown.
         self.assertEqual(self.summary(), "Decisions: 2 open, 1 blocking (D1 blocks final-check, D1 blocks open-pr); "
-                                         f"1 decided without you, 2 not yet shown. Details: {self.ledger}")
+                                         f"1 decided without you, 2 not yet shown. Details: {self.ledger.with_suffix('.md')}")
 
 
 class Lifecycle(CliTest):
@@ -490,7 +498,7 @@ class Faults(CliTest):
         self.refused(self.run_cli("check"), "entries[0].status", "and 1 more")
 
     def test_an_unknown_schema_version_is_refused(self):
-        for version in (6, 0, "1", "5", 1.5, None, True):
+        for version in (7, 0, "1", "6", 1.5, None, True):
             with self.subTest(version=version):
                 self.fresh(f"version-{type(version).__name__}-{version}")
                 data = self.fixture_data()
@@ -545,8 +553,8 @@ class Files(CliTest):
 
     def test_the_first_save_creates_the_directory_and_leaves_no_scratch_file(self):
         self.add("A?")
-        self.assertEqual(sorted(p.name for p in self.ledger.parent.iterdir()), ["decisions.json"])
-        self.assertEqual(self.data()["schemaVersion"], 5)
+        self.assertEqual(sorted(p.name for p in self.ledger.parent.iterdir()), ["decisions.json", "decisions.md"])
+        self.assertEqual(self.data()["schemaVersion"], 6)
         self.assertEqual(list(self.data()), ["schemaVersion", "published", "notesPublished", "links", "nextId", "entries"])
         self.assertTrue(self.ledger.read_bytes().endswith(b"\n"))
 
@@ -558,7 +566,7 @@ class Files(CliTest):
         self.assertEqual(Path(str(self.ledger) + ".bak").read_bytes(), first)
         self.ok("shown", "D1", "--where", "reply 1")
         self.assertEqual(Path(str(self.ledger) + ".bak").read_bytes(), second)
-        self.assertEqual(sorted(p.name for p in self.ledger.parent.iterdir()), ["decisions.json", "decisions.json.bak"])
+        self.assertEqual(sorted(p.name for p in self.ledger.parent.iterdir()), ["decisions.json", "decisions.json.bak", "decisions.md"])
 
     def test_reading_never_writes(self):
         self.use_fixture()
@@ -603,6 +611,52 @@ class Files(CliTest):
 
 
 class Where(CliTest):
+    def test_unknown_delivery_and_cross_repository_ledgers_do_not_bypass_the_owner_page(self):
+        repo, nested = self.make_repository()
+        self.ok("add", "--question", "Ship?", *ASK, ledger=False, cwd=repo)
+        for command in (("publication", "--check"), ("publication", "--file"), ("card", "--unshown"),
+                        ("shown", "D1", "--where", "thread")):
+            self.refused(self.run_cli(*command, ledger=False, cwd=nested), "harness-discovery")
+        self.refused(self.run_cli("summary", cwd=repo), "shared ledger")
+        (self.work / ".git").write_text("gitdir: ../repo/.git/worktrees/work\n")
+        target = repo / ".nthplusio-skills/decisions.json"
+        self.refused(self.run_cli("summary", "--ledger", str(target), cwd=self.work, ledger=False), "harness-discovery")
+        self.ok("add", "--question", "Next?", *ASK, "--ledger", str(target), cwd=self.work, ledger=False)
+        self.assertEqual(len(json.loads(target.read_text())["entries"]), 2)
+        self.assertFalse((self.work / ".nthplusio-skills").exists())
+
+    def test_discovery_requires_a_destination_and_config_owns_the_only_path(self):
+        repo, nested = self.make_repository()
+        directory = repo / ".nthplusio-skills"
+        directory.mkdir()
+        (directory / "discovery.json").write_text(json.dumps(
+            {"schema_version": 1, "harnesses": {"Example": {"artifacts": [{"id": "page"}]}}}))
+        config = directory / "config.json"
+        values = {"ledger": "decisions-release.json"}
+        config.write_text(json.dumps({"schema_version": 1, "sections": {"decisions": values}}))
+        self.ok("add", "--question", "Ship?", *ASK, ledger=False, cwd=nested)
+        self.assertTrue((directory / values["ledger"]).is_file())
+        self.refused(self.run_cli("add", "--question", "Split?", *ASK, "--ledger", ".amp/private.json",
+                                  ledger=False, cwd=repo), "shared ledger")
+        self.refused(self.run_cli("publication", "--check", ledger=False, cwd=repo), "harness-discovery")
+        self.refused(self.run_cli("publication", "--file", ledger=False, cwd=repo), "harness-discovery")
+        discovery = directory / "discovery.json"
+        original = discovery.read_bytes()
+        discovery.write_text(json.dumps({"schema_version": 1, "harnesses": {
+            "Example": {"artifacts": []}, "Desktop": {"artifacts": [{"id": "local-file"}]}}}))
+        self.ok("publication", "--file", "--check", ledger=False, cwd=repo)
+        discovery.write_bytes(original)
+        self.refused(self.run_cli("card", "D1", ledger=False, cwd=repo), "harness-discovery")
+        values["publication"] = "document"
+        config.write_text(json.dumps({"schema_version": 1, "sections": {"decisions": values}}))
+        personal = self.root / ".config/nthplusio-skills/config.json"
+        personal.parent.mkdir(parents=True)
+        overrides = {"decisions": {"ledger": "decisions-private.json", "publication": "file"}}
+        personal.write_text(json.dumps({"schema_version": 1, "sections": overrides, "repositories": [
+            {"match": {"path": str(repo)}, "sections": overrides}]}))
+        self.refused(self.run_cli("publication", "--check", ledger=False, cwd=repo), "Publish")
+        self.refused(self.run_cli("publication", "--file", ledger=False, cwd=repo), "already required")
+
     def make_repository(self, *, as_file=False):
         repository = self.root / "repo"
         nested = repository / "src" / "deep"
@@ -624,9 +678,11 @@ class Where(CliTest):
                 self.assertEqual([e["question"] for e in json.loads(expected.read_text())["entries"]],
                                  ["From repo?", "From deep?"])
                 self.assertFalse((nested / ".nthplusio-skills").exists())
+                (expected.parent / "config.json").write_text(json.dumps(
+                    {"schema_version": 1, "sections": {"decisions": {"publication": "file"}}}))
                 self.assertEqual(self.ok("summary", ledger=False, cwd=nested).out,
                                  self.ok("summary", ledger=False, cwd=repository).out)
-                self.assertTrue(self.ok("summary", ledger=False, cwd=nested).out.startswith("Decisions: 2 open"))
+                self.assertIn("From deep?", expected.with_suffix(".md").read_text())
 
     def test_outside_a_repository_the_default_is_refused_and_a_path_still_works(self):
         for command in (["summary"], ["add", "--question", "A?", *ASK], ["check"]):
@@ -652,6 +708,48 @@ class Where(CliTest):
 
 
 class Render(CliTest):
+    def test_first_card_and_last_ruling_need_their_own_publication_receipts(self):
+        url = "https://example.test/page"
+        self.ok("publication", "--document")
+        self.add("Ship?")
+        page = self.ledger.with_suffix(".md")
+        self.assertIn("### D1. Ship?", page.read_text())
+        self.ok("publish", url)
+        for selection in ("D1", "--unshown"):
+            self.refused(self.run_cli("card", selection), "Publish")
+        self.refused(self.run_cli("shown", "--all", "--where", url), "Publish")
+        revision = json.loads(self.ok("publication").out)["revision"]
+        self.refused(self.run_cli("publish", str(page), "--revision", revision), "published URL")
+        self.ok("publish", url, "--revision", revision)
+        self.ok("publication", "--check")
+        self.ok("shown", "--all", "--where", url)
+        self.assertEqual(json.loads(self.ok("publication", "--check").out)["revision"], revision)
+        saved = self.run_cli("answer", "D1", "--ruling", "Yes, ship.", "--source", "owner", "--where", "reply 2")
+        self.assertEqual(saved.code, 0)
+        self.assertIn(url, saved.err)
+        self.assertIn("Yes, ship.", page.read_text())
+        self.refused(self.run_cli("publication", "--check"), url)
+        self.refused(self.run_cli("publish", url, "--revision", revision), "current rendered revision")
+        status = json.loads(self.ok("publication").out)
+        self.assertEqual(status["publishedRevision"], revision)
+        self.ok("publish", url, "--revision", status["revision"])
+        self.ok("publication", "--check")
+        page.unlink()
+        self.refused(self.run_cli("publication", "--check"), "render")
+
+    def test_advice_does_not_settle_an_owner_gate(self):
+        self.add("Ship?", blocks=["release"])
+        self.ok("shown", "D1", "--where", "reply 1")
+        self.ok("refer", "D1", "--party", "reviewer", "--where", "message 2")
+        self.assertIn("Consulting reviewer", self.ledger.with_suffix(".md").read_text())
+        self.refused(self.run_cli("answer", "D1", "--source", "owner", "--where", "the security specialist",
+                                  "--ruling", "Reviewer recommends shipping"), "separate owner message")
+        for source in ([], ["--source", "helper"], ["--source", "owner", "--where", " "]):
+            self.refused(self.run_cli("answer", "D1", "--ruling", "I recommend shipping", *source), "--source owner")
+        self.assertIn("1 open, 1 blocking", self.summary())
+        self.ok("answer", "D1", "--where", "owner reply 4", "--ruling", "Ship it.")
+        self.assertEqual(self.entry("D1")["ruling"]["where"], "owner reply 4")
+
     def render(self):
         path = Path(self.ok("render").out.strip())
         self.assertEqual(path, self.ledger.with_name("decisions.md"))
@@ -686,13 +784,13 @@ class Render(CliTest):
                       "use plain names.", text)
         d3, d6, d4 = self.rows(text)
         self.assertEqual(d3, "| D3 | Keep the old column names? | Answered: \u201cKeep them. But rename `qty` to "
-                             "`quantity`.\u201d | 2026-12-14 |")
+                             "`quantity`.\u201d Owner message: thread message 40. | 2026-12-14 |")
         self.assertEqual(d6, "| D6 | Skip the browser tests. | Vetoed: \u201cNo, run them.\u201d | 2026-12-14 |")
         self.assertEqual(d4, "| D4 | Use the staging database? | Withdrawn: The task no longer needs a database. | "
                              "2026-12-14 |")
         for closed in ("D3", "D4", "D6"):  # what a closed entry's card said is not printed again
             self.assertNotIn(self.entry(closed)["why"], text)
-        self.assertIn("2 open (1 blocking), 1 decided without you, 2 not yet shown.", text)
+        self.assertIn("2 open (1 blocking), 1 decided without you.", text)
 
     def test_a_long_ruling_stays_one_short_row(self):
         self.add("A?")
@@ -761,7 +859,7 @@ class Render(CliTest):
         self.assertIn("publish-notes", done.err)
         self.assertEqual(done.err.count("\n"), 1)
         text = page.read_text(encoding="utf-8")
-        self.assertFalse(self.ledger.with_name("decisions.md").exists())
+        self.assertNotIn("5 h 48 m", self.ledger.with_name("decisions.md").read_text())
         order = [text.index(part) for part in (
             "# Decision notes\n", "## D1. Which base branch?\n", "### Evidence\n", "The dry run took 5 h 48 m.",
             "# not a heading\n", "### Ruled out\n", "## D3. Workers push branches.\n\nOnly this line.\n")]
@@ -806,7 +904,7 @@ class Render(CliTest):
         self.ok("link", "The run (report)", "https://example.test/a_(b)")
         self.run_cli("render")  # it notes on stderr that the published page is now stale
         lines = self.ledger.with_name("decisions.md").read_text(encoding="utf-8").splitlines()
-        self.assertEqual(lines[4:7], ["Published at https://example.test/decisions.", "", "See also: [Decisions 1 to 59, "
+        self.assertEqual(lines[4:5], ["See also: [Decisions 1 to 59, "
                                       "archive](https://example.test/archive), [The run (report)]"
                                       "(https://example.test/a_%28b%29)."])
         self.assertIsNotNone(self.entry("D1")["shown"])  # a link is no change to a card
@@ -875,7 +973,7 @@ class Render(CliTest):
                      "never edited by hand"):
             self.assertIn(part, done.err)
         first = self.ledger.with_name("decisions.md").read_text(encoding="utf-8")
-        self.assertIn("Published at https://example.test/decisions.", first)
+        self.assertNotIn("Published at", first)  # recording a URL cannot change the uploaded bytes
         self.run_cli("render")
         self.assertEqual(self.ledger.with_name("decisions.md").read_text(encoding="utf-8"), first)
 
@@ -952,7 +1050,7 @@ class Card(CliTest):
         self.refused(self.run_cli("card", "D9"), "D9", "D1")
         self.ok("card", "D1")
         self.assertEqual(self.ledger.read_bytes(), before)
-        self.assertEqual(sorted(p.name for p in self.ledger.parent.iterdir()), ["decisions.json"])
+        self.assertEqual(sorted(p.name for p in self.ledger.parent.iterdir()), ["decisions.json", "decisions.md"])
 
 
 def sentence(count, end="."):
@@ -1191,6 +1289,8 @@ class Determination(CliTest):
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
         self.assertEqual(module.invalidated(module.load(self.ledger)), {"C1": [first], "C2": [first]})
+        self.ok("supersede", second, "--by", third)
+        self.assertEqual(module.invalidated(module.load(self.ledger)), {"C1": [first], "C2": [first], "C3": [second]})
 
     @unittest.skipUnless(os.name == "posix", "permission bits are POSIX")
     def test_nothing_written_is_more_open_than_the_ledger(self):
@@ -1205,22 +1305,58 @@ class Determination(CliTest):
                 self.assertEqual(os.stat(path).st_mode & 0o777, 0o640)
 
 
-class Version4(CliTest):
-    """A ledger from before entries recorded their determination (schemaVersion 4)."""
+class Version4And5(CliTest):
+    """A ledger from before entries recorded their determination and their follow-ups (schemaVersion 4), and the
+    two shapes of schemaVersion 5: one recorded the determination, the other the follow-ups and supersession."""
 
-    def test_it_is_read_and_the_first_save_gives_each_entry_a_null_determination(self):
+    LEAD = {"actor": "lead", "level": "high", "policyVersion": 1, "row": "minor-one", "criteria": ["C1"],
+            "evidence": ["Reverting is one edit."]}
+    WORK = {"id": "D3.1", "kind": "work", "what": "Migrate the data", "tasks": ["demo/migrate"], "party": "",
+            "next": "", "state": "open", "added": "2026-12-15T09:00:00Z", "implemented": None, "verified": None,
+            "resolved": None, "dropped": None}
+
+    def rewritten(self, version, missing, change=lambda entries: None):
+        """Writes the fixture as `version` held it, without the entry fields in missing and with change applied,
+        reads it, saves it once and returns (what was saved, today's fixture with the same change)."""
         today = json.loads(FIXTURE.read_text(encoding="utf-8"))
+        change(today["entries"])
         data = copy.deepcopy(today)
-        data["schemaVersion"] = 4
+        data["schemaVersion"] = version
         for entry in data["entries"]:
-            del entry["determination"]
+            for name in missing:
+                del entry[name]
         self.write_ledger(data)
         before = self.ledger.read_bytes()
         self.ok("check")
         self.assertEqual(self.ledger.read_bytes(), before)  # reading changes nothing
-        self.assertIn("decisions.json.bak holds the file as it was", self.run_cli("link", "Archive", "https://example.test/a").err)
-        data = self.data()
-        self.assertEqual((data["schemaVersion"], data["entries"]), (5, today["entries"]))
+        self.assertIn("decisions.json.bak holds the file as it was",
+                      self.run_cli("link", "Archive", "https://example.test/a").err)
+        return self.data(), today
+
+    def test_version_4_gains_all_three_fields_and_a_ruling_from_before_is_not_flagged(self):
+        data, today = self.rewritten(4, ("determination", "consequences", "supersededBy"))
+        self.assertEqual((data["schemaVersion"], data["entries"]), (6, today["entries"]))
+        self.assertIsNone(self.entry("D3")["consequences"])  # answered while holding up migrate, before follow-ups
+        self.assertNotIn("missing an action link", self.ok("check").out)
+
+    def test_version_5_with_determinations_keeps_them_and_gains_follow_ups(self):
+        def routed(entries):
+            entries[4]["determination"] = dict(self.LEAD)  # D5, a choice that stands
+        data, today = self.rewritten(5, ("consequences", "supersededBy"), routed)
+        self.assertEqual((data["schemaVersion"], data["entries"]), (6, today["entries"]))
+        self.assertEqual(self.entry("D5")["determination"], self.LEAD)
+        self.assertNotIn("missing an action link", self.ok("check").out)
+        self.assertEqual(self.ok("veto", "D5", "--ruling", "No.").out,
+                         "D5 vetoed; work resting on C1 is invalid until checked again\n")
+
+    def test_version_5_with_follow_ups_keeps_them_and_gains_a_null_determination(self):
+        def followed(entries):
+            entries[2]["consequences"] = [dict(self.WORK)]  # D3, answered
+        data, today = self.rewritten(5, ("determination",), followed)
+        self.assertEqual((data["schemaVersion"], data["entries"]), (6, today["entries"]))
+        self.assertEqual([item["id"] for item in json.loads(self.ok("obligations", "--json").out)["followUps"]],
+                         ["D3.1"])
+        self.assertTrue(all(entry["determination"] is None for entry in data["entries"]))
 
 
 class Version2(CliTest):
@@ -1233,7 +1369,7 @@ class Version2(CliTest):
         data["schemaVersion"] = 2
         del data["links"], data["notesPublished"]
         for entry in data["entries"]:
-            del entry["after"]
+            del entry["after"], entry["determination"], entry["consequences"], entry["supersededBy"]
         self.write_ledger(data)
         return today
 
@@ -1251,7 +1387,7 @@ class Version2(CliTest):
         self.assertIn("decisions.json.bak holds the file as it was", done.err)
         self.assertNotIn("card", done.err)  # only a version 1 file holds cards to move
         data = self.data()
-        self.assertEqual((data["schemaVersion"], data["notesPublished"], data["entries"]), (5, None, old["entries"]))
+        self.assertEqual((data["schemaVersion"], data["notesPublished"], data["entries"]), (6, None, old["entries"]))
         self.assertEqual(self.ledger.with_name("decisions.json.bak").read_bytes(), before)
         self.assertFalse(self.ledger.with_name("decisions").exists())
         self.ok("publish-notes", "https://example.test/notes")  # the file is in today's shape: nothing more is said
@@ -1265,7 +1401,7 @@ class Version3(CliTest):
         data = copy.deepcopy(today)
         data["schemaVersion"] = 3
         for entry in data["entries"]:
-            del entry["after"]
+            del entry["after"], entry["determination"], entry["consequences"], entry["supersededBy"]
         self.write_ledger(data)
         before = self.ledger.read_bytes()
         self.assertEqual([line.split()[0] for line in self.ok("list", "--status", "open").out.splitlines()], ["D1", "D2"])
@@ -1275,7 +1411,7 @@ class Version3(CliTest):
         self.assertIn("decisions.json.bak holds the file as it was", done.err)
         data = self.data()
         today["entries"][1]["after"] = ["D1"]
-        self.assertEqual((data["schemaVersion"], data["entries"]), (5, today["entries"]))
+        self.assertEqual((data["schemaVersion"], data["entries"]), (6, today["entries"]))
 
 
 class Priority(CliTest):
@@ -1293,6 +1429,7 @@ class Priority(CliTest):
         return [line.split()[0] for line in self.ok("list", "--status", "open").out.splitlines()]
 
     def priority(self, ident):
+        self.ok("render")  # the recorder's weights may have changed since the last save
         return next(line for line in self.ok("card", ident).out.splitlines() if line.startswith("- **Priority:**"))
 
     def test_without_a_run_more_blocks_come_first_then_the_oldest_then_the_lowest_id(self):
@@ -1463,7 +1600,7 @@ class EarlierShape(CliTest):
         self.use_version_1()
         before = self.ledger.read_bytes()
         self.assertEqual(self.summary(), "Decisions: 2 open, 1 blocking (D1 blocks final-check, D1 blocks open-pr); "
-                                         f"1 decided without you, 2 not yet shown. Details: {self.ledger}")
+                                         f"1 decided without you, 2 not yet shown. Details: {self.ledger.with_suffix('.md')}")
         self.assertEqual(len(self.ok("list").out.splitlines()), 6)
         self.assertIn("### D1. Which branch does the final pull request target?", Path(
             self.ok("render", "--out", str(self.root / "page.md")).out.strip()).read_text(encoding="utf-8"))
@@ -1481,13 +1618,14 @@ class EarlierShape(CliTest):
     def test_the_first_save_rewrites_the_file_and_keeps_every_card_in_its_notes_file(self):
         old = self.use_version_1()
         before = self.ledger.read_bytes()
+        self.ok("render")
         result = self.run_cli("shown", "D2", "--where", "reply 20")
         self.assertEqual((result.code, result.out), (0, "marked shown: D2\n"))
         self.assertEqual(result.err.count("\n"), 1)
         self.assertTrue(result.err.startswith("note: "), result.err)
         self.assertIn("6 earlier card(s)", result.err)
         data = self.data()
-        self.assertEqual((data["schemaVersion"], data["links"], data["notesPublished"]), (5, [], None))
+        self.assertEqual((data["schemaVersion"], data["links"], data["notesPublished"]), (6, [], None))
         self.assertTrue(all("card" not in entry and entry["legacy"] and entry["after"] == [] for entry in data["entries"]))
         for entry in old["entries"]:
             notes = (self.ledger.parent / "decisions" / f"{entry['id']}.md").read_text(encoding="utf-8")
@@ -1514,6 +1652,7 @@ class EarlierShape(CliTest):
         notes = kept.read_text(encoding="utf-8")
         self.assertTrue(notes.startswith("already here\n"), notes)
         self.assertIn(old["entries"][0]["card"].rstrip(), notes)
+        self.ok("publish", "https://example.test/d", "--revision", json.loads(self.ok("publication").out)["revision"])
         self.assertIn(f"- **D5.** Name the file decisions.json. {d5['why']}", self.ok("card", "D5").out)
 
     def test_an_earlier_ask_is_answered_as_it_stands_and_an_edit_to_its_card_passes_every_field(self):
@@ -1585,7 +1724,7 @@ class Importing(unittest.TestCase):
 
     def test_uses_only_the_standard_library_and_syntax_python_3_9_reads(self):
         tree = ast.parse(SCRIPT.read_text(encoding="utf-8"), feature_version=(3, 9))
-        fallback = {"__future__", "argparse", "datetime", "functools", "json", "os", "pathlib", "re", "shutil", "sys"}
+        fallback = {"__future__", "argparse", "datetime", "functools", "hashlib", "importlib", "json", "os", "pathlib", "re", "shutil", "stat", "sys"}
         known = getattr(sys, "stdlib_module_names", fallback)
         used = {alias.name.split(".")[0] for node in ast.walk(tree) if isinstance(node, ast.Import) for alias in node.names}
         used |= {node.module.split(".")[0] for node in ast.walk(tree) if isinstance(node, ast.ImportFrom)}
@@ -1623,7 +1762,7 @@ class Importing(unittest.TestCase):
                          [("D1", 1, 2, 0, 0, 2, "holds up 2 things"), ("D2", 2, 2, 0, 0, 0, "holds nothing up")])
         self.assertEqual(self.module.summary_line(ledger, "/some/decisions.json"),
                          "Decisions: 2 open, 1 blocking (D1 blocks final-check, D1 blocks open-pr); "
-                         "1 decided without you, 2 not yet shown. Details: /some/decisions.json")
+                         "1 decided without you, 2 not yet shown. Details: /some/decisions.md")
 
     def test_open_asks_hands_out_copies(self):
         ledger = self.module.load(FIXTURE)
@@ -1714,8 +1853,9 @@ class ShowAndAnswer(CliTest):
         page = "https://example.test/decisions"
         for question in ("A?", "B?", "C?"):
             self.add(question)
-        self.ok("publish", page)
+        self.ok("publish", page, "--revision", json.loads(self.ok("publication").out)["revision"])
         self.ok("shown", "D1", "D2", "--where", page)  # shown on the page, the owner's document
+        self.ok("publish", page, "--revision", json.loads(self.ok("publication").out)["revision"])
         self.ok("shown", "D3", "--where", "https://example.test/threads/T-old#3")
         ids = lambda: [line.split()[0] for line in self.ok("list", "--not-shown-in", "T-new").out.splitlines()]
         self.assertEqual(ids(), ["D3"])
@@ -1854,12 +1994,264 @@ class Text(unittest.TestCase):
         self.assertEqual(done.stdout.split(), paths[2:])  # the ledger and the notes files are tracked
 
 
+STAMP = {"at": "2026-12-16T09:00:00Z", "evidence": "PR 14 merged to main"}
+
+
+class FollowUps(CliTest):
+    """What a ruling set in motion is recorded apart from the ruling, so an answered ask stays answered while its
+    work or referral is owed, and the summary says what is still owed."""
+
+    def ruled(self, question="Ship the export?", blocks=("demo/export",), at="2026-12-15T09:00:00-06:00"):
+        ident = self.add(question, blocks=blocks)
+        self.ok("shown", ident, "--where", "reply 1")
+        self.ok("answer", ident, "--ruling", "Yes, ship it.", "--at", at)
+        return ident
+
+    def follow_ups(self):
+        return json.loads(self.ok("obligations", "--json").out)
+
+    def test_a_referral_stays_open_after_the_answer_and_the_owner_counts_stay_exact(self):
+        ident = self.ruled(blocks=())
+        self.assertEqual(self.ok("consequence", ident, "--kind", "referral", "--what", "Confirm the export rate limit",
+                                 "--party", "Vendor support", "--next", "Support replies to ticket").out, "D1.1\n")
+        self.assertEqual(self.entry("D1")["status"], "answered")
+        data = self.follow_ups()
+        self.assertEqual({k: data["counts"][k] for k in ("open", "answered", "followUps", "referred", "toDo")},
+                         {"open": 0, "answered": 1, "followUps": 1, "referred": 1, "toDo": 0})
+        self.assertEqual((data["followUps"][0]["stage"], data["followUps"][0]["party"], data["followUps"][0]["next"]),
+                         ("referred", "Vendor support", "Support replies to ticket"))
+        self.assertEqual(self.summary(), "Decisions: none open; 0 decided without you, 0 not yet shown; "
+                                         f"1 follow-up open (1 with an outside party). Details: {self.ledger.with_suffix('.md')}")
+        self.assertEqual(self.ok("obligations").out,
+                         "- **D1.1** with an outside party. Confirm the export rate limit. Responsible: Vendor support. "
+                         "Next: Support replies to ticket. From D1, ruled 2026-12-15.\n")
+        self.refused(self.run_cli("implemented", "D1.1", "--evidence", "PR 14 merged to main"), "referral", "resolve")
+        self.refused(self.run_cli("resolve", "D1.1", "--outcome", "ok"), "only claims the result")
+        self.ok("resolve", "D1.1", "--outcome", "Vendor confirmed 60 requests a minute")
+        self.assertEqual((self.entry("D1")["status"], self.entry("D1")["consequences"][0]["state"]),
+                         ("answered", "resolved"))
+        self.assertEqual(self.summary(), "Decisions: none open.")
+        self.assertEqual(self.ok("obligations").out, "Nothing is owed after a ruling.\n")
+
+    def test_work_is_implemented_then_verified_and_each_step_needs_evidence(self):
+        self.ruled()
+        self.ok("consequence", "D1", "--kind", "work", "--what", "Ship the export", "--task", "demo/export")
+        self.assertIn("1 follow-up open (1 to do). ", self.summary())
+        self.refused(self.run_cli("verified", "D1.1", "--evidence", "ran npm test, 41 passed"), "implemented D1.1")
+        for claim in ("done", "all done and fixed", "tested ok"):
+            with self.subTest(claim=claim):
+                self.refused(self.run_cli("implemented", "D1.1", "--evidence", claim), "only claims the result")
+        self.assertEqual(self.entry("D1")["consequences"][0]["state"], "open")
+        self.ok("implemented", "D1.1", "--evidence", "PR 14 merged to main", "--at", "2026-12-16T10:00:00-06:00")
+        self.assertIn("1 follow-up open (1 awaiting proof). ", self.summary())
+        self.assertEqual(self.follow_ups()["followUps"][0]["implemented"]["evidence"], "PR 14 merged to main")
+        self.refused(self.run_cli("verified", "D1.1", "--evidence", "pr 14 merged to MAIN"), "repeats the evidence")
+        self.refused(self.run_cli("implemented", "D1.1", "--evidence", "PR 15 merged to main"), "implemented")
+        self.ok("verified", "D1.1", "--evidence", "ran npm test on main, 41 passed")
+        self.assertEqual(self.summary(), "Decisions: none open.")
+        done = self.entry("D1")["consequences"][0]
+        self.assertEqual((done["state"], done["implemented"]["evidence"], done["verified"]["evidence"]),
+                         ("verified", "PR 14 merged to main", "ran npm test on main, 41 passed"))
+
+    def test_an_answered_ask_that_held_work_up_and_records_nothing_is_flagged_until_a_follow_up_is_recorded(self):
+        self.ruled()
+        self.ruled("Rename the file?", blocks=())
+        self.assertTrue(self.summary().endswith(f"; 1 missing an action link. Details: {self.ledger.with_suffix('.md')}"), self.summary())
+        self.assertIn("D1 is missing an action link", self.ok("check").out)
+        self.assertEqual(self.ok("obligations").out,
+                         "- **D1** missing an action link: answered while holding up work, and no follow-up is "
+                         "recorded (held up `demo/export`); record one with consequence D1.\n")
+        self.assertEqual(self.follow_ups()["missingLinks"][0]["decision"], "D1")  # D2 held nothing up
+        self.ok("consequence", "D1", "--kind", "none", "--what", "The answer needs no follow-up.")
+        self.assertEqual(self.summary(), "Decisions: none open.")
+        self.assertEqual(self.entry("D1")["consequences"][0]["state"], "resolved")
+
+    def test_work_with_no_task_link_is_flagged_until_one_is_linked(self):
+        self.ruled(blocks=())
+        self.ok("consequence", "D1", "--kind", "work", "--what", "Ship the export")
+        self.assertIn("1 follow-up open (1 to do), 1 missing an action link. ", self.summary())
+        self.assertIn("No task link.", self.ok("obligations").out)
+        self.ok("update", "D1.1", "--task", "demo/export", "--task", "https://example.test/pull/14")
+        self.assertIn("1 follow-up open (1 to do). ", self.summary())
+        self.assertEqual(self.entry("D1")["consequences"][0]["tasks"], ["demo/export", "https://example.test/pull/14"])
+        self.ok("update", "D1.1", "--no-tasks")
+        self.assertIn("missing an action link", self.summary())
+
+    def test_a_follow_up_must_say_what_kind_it_is(self):
+        open_ask = self.add("Still open?")
+        self.refused(self.run_cli("consequence", open_ask, "--kind", "none", "--what", "Nothing."), "answer it first")
+        self.ruled("Ruled?", blocks=())  # D2
+        before = self.ledger.read_bytes()
+        for args, needles in (
+                (["--kind", "work", "--what", "Ship", "--party", "Vendor"], ["--party and --next belong to a referral"]),
+                (["--kind", "referral", "--what", "Ask", "--party", "Vendor"], ["a referral needs --next"]),
+                (["--kind", "referral", "--what", "Ask", "--next", "Reply"], ["a referral needs --party"]),
+                (["--kind", "none", "--what", "Nothing", "--task", "demo/x"], ["--task links work"]),
+                (["--kind", "work", "--what", " "], ["needs --what"]),
+                (["--kind", "work", "--what", " ".join(["word"] * 31)], ["--what is 31 words", "notes"])):
+            with self.subTest(args=args):
+                self.refused(self.run_cli("consequence", "D2", *args), *needles)
+        self.assertEqual(self.ledger.read_bytes(), before)
+        self.ok("consequence", "D2", "--kind", "work", "--what", "Ship", "--task", "demo/x")
+        self.refused(self.run_cli("consequence", "D2", "--kind", "none", "--what", "Nothing."), "already has D2.1")
+        self.ok("drop", "D2.1", "--reason", "The owner cancelled the export")
+        self.ok("consequence", "D2", "--kind", "none", "--what", "Nothing follows from this.")
+        self.refused(self.run_cli("consequence", "D2", "--kind", "work", "--what", "Ship", "--task", "x"),
+                     "says nothing follows")
+        self.refused(self.run_cli("drop", "D2.1", "--reason", "Again"), "already dropped")
+        self.refused(self.run_cli("implemented", "D2.9", "--evidence", "PR 14 merged"), "holds no follow-up D2.9")
+        self.refused(self.run_cli("update", "D2"), "not a follow-up id")
+
+    def test_a_standing_choice_is_superseded_by_a_later_ruling_and_stops_counting(self):
+        self.add("Name the file decisions.json.", kind="decided", at="2026-12-14T10:00:00-06:00")
+        self.ruled("Use the shorter name?", blocks=())  # D2, ruled 12-15
+        self.assertIn("1 decided without you", self.summary())
+        self.ok("supersede", "D1", "--by", "D2", "--reason", "The owner chose the shorter name",
+                "--at", "2026-12-15T09:05:00-06:00")
+        self.assertEqual((self.entry("D1")["status"], self.entry("D1")["supersededBy"]["by"]), ("superseded", "D2"))
+        self.assertEqual(self.summary(), "Decisions: none open.")
+        page = Path(self.ok("render").out.strip()).read_text(encoding="utf-8")
+        self.assertNotIn("## Decided without you", page)
+        self.assertIn("| D1 | Name the file decisions.json. | Superseded by D2: The owner chose the shorter name | 2026-12-15 |",
+                      page)
+        self.refused(self.run_cli("veto", "D1", "--ruling", "No."), "superseded by D2")
+        self.refused(self.run_cli("supersede", "D1", "--by", "D2"), "only a decision in force")
+        self.refused(self.run_cli("edit", "D1", "--why", "Changed"), "superseded")
+
+    def test_only_a_later_ruling_supersedes(self):
+        self.ruled("Early?", blocks=(), at="2026-12-10T09:00:00-06:00")  # D1
+        self.add("Name it.", kind="decided", at="2026-12-14T10:00:00-06:00")  # D2
+        open_ask = self.add("Not yet?")  # D3
+        for args, needles in ((["D2", "--by", "D1"], ["not the later ruling", "D1", "D2"]),
+                              (["D2", "--by", "D2"], ["cannot supersede itself"]),
+                              (["D2", "--by", open_ask], ["only a ruling the owner has made", "answer or veto"]),
+                              ([open_ask, "--by", "D1"], ["only a decision in force"]),
+                              (["D2", "--by", "D9"], ["holds no entry D9"])):
+            with self.subTest(args=args):
+                self.refused(self.run_cli("supersede", *args), *needles)
+        self.assertEqual(self.entry("D2")["supersededBy"], None)
+
+    def test_superseding_an_answered_ask_keeps_it_answered_and_settles_what_it_owed(self):
+        self.ruled("Ship the export?", blocks=())  # D1, ruled 12-15
+        self.ok("consequence", "D1", "--kind", "work", "--what", "Ship the export", "--task", "demo/export")
+        self.ruled("Hold the export?", blocks=(), at="2026-12-16T09:00:00-06:00")  # D2
+        self.refused(self.run_cli("supersede", "D1", "--by", "D2"), "still owes D1.1", "--drop-open")
+        self.assertEqual(self.entry("D1")["supersededBy"], None)
+        self.assertEqual(self.ok("supersede", "D1", "--by", "D2", "--drop-open").out,
+                         "D1 superseded by D2; dropped D1.1\n")
+        old = self.entry("D1")
+        self.assertEqual((old["status"], old["supersededBy"]["by"], old["consequences"][0]["state"],
+                          old["consequences"][0]["dropped"]["reason"]), ("answered", "D2", "dropped", "Replaced by D2."))
+        self.assertEqual(self.summary(), "Decisions: none open.")  # nothing owed, and D1 still counts as answered
+        self.refused(self.run_cli("consequence", "D1", "--kind", "none", "--what", "Nothing."), "D2 replaced it")
+        self.assertIn("superseded by D2", self.ok("list").out)
+        self.ruled("New date?", blocks=(), at="2026-12-17T09:00:00-06:00")
+        for old, new in (("D1", "D3"), ("D2", "D1")):
+            self.refused(self.run_cli("supersede", old, "--by", new), "D1 was superseded by D2")
+
+    def test_a_superseded_ruling_is_not_flagged_for_lacking_a_follow_up(self):
+        self.ruled()  # D1 holds work up and records nothing
+        self.ruled("Replace it?", blocks=(), at="2026-12-16T09:00:00-06:00")
+        self.assertIn("1 missing an action link", self.summary())
+        self.ok("supersede", "D1", "--by", "D2")
+        self.assertEqual(self.summary(), "Decisions: none open.")
+
+    def test_obligations_json_lists_the_oldest_ruling_first_with_the_fields_a_report_reads(self):
+        self.ruled("Second?", blocks=(), at="2026-12-16T09:00:00-06:00")  # D1
+        self.ruled("First?", blocks=(), at="2026-12-14T09:00:00-06:00")  # D2
+        self.ok("consequence", "D1", "--kind", "work", "--what", "Do the second", "--task", "demo/second")
+        self.ok("consequence", "D2", "--kind", "referral", "--what", "Ask the vendor", "--party", "Vendor",
+                "--next", "Vendor replies")
+        data = self.follow_ups()
+        self.assertEqual(list(data), ["counts", "followUps", "missingLinks"])
+        self.assertEqual([item["id"] for item in data["followUps"]], ["D2.1", "D1.1"])
+        self.assertEqual(sorted(data["followUps"][1]), sorted(
+            ["id", "decision", "question", "kind", "stage", "state", "what", "tasks", "party", "next", "ruled", "where",
+             "added", "implemented", "flags", "superseded"]))
+        self.assertEqual(data["counts"], {"open": 0, "answered": 2, "decided": 0, "unshown": 0, "followUps": 2,
+                                          "toDo": 1, "awaitingProof": 0, "referred": 1, "missingLinks": 0,
+                                          "superseded": 0})
+
+    def test_a_ledger_from_before_follow_ups_is_read_unflagged_and_the_first_save_upgrades_it(self):
+        self.ledger.parent.mkdir(parents=True)
+        shutil.copyfile(VERSION_4, self.ledger)
+        before = self.ledger.read_bytes()
+        self.assertEqual(self.summary(), "Decisions: 2 open, 1 blocking (D1 blocks final-check, D1 blocks open-pr); "
+                                         f"1 decided without you, 2 not yet shown. Details: {self.ledger.with_suffix('.md')}")
+        self.assertEqual(self.ok("obligations").out, "Nothing is owed after a ruling.\n")
+        self.assertEqual(self.ok("check").out.count("\n"), 1)  # D3 held work up, and it was ruled before follow-ups
+        self.assertEqual(self.ledger.read_bytes(), before)
+        done = self.run_cli("consequence", "D3", "--kind", "work", "--what", "Migrate the data", "--task", "demo/migrate")
+        self.assertEqual((done.code, done.out), (0, "D3.1\n"))
+        self.assertIn("decisions.json.bak holds the file as it was", done.err)
+        data = self.data()
+        self.assertEqual(data["schemaVersion"], 6)
+        self.assertEqual([(e["id"], e["supersededBy"], None if e["consequences"] is None else len(e["consequences"]))
+                          for e in data["entries"]],
+                         [("D1", None, 0), ("D2", None, 0), ("D3", None, 1), ("D4", None, 0), ("D5", None, 0),
+                          ("D6", None, None)])  # D6 is vetoed, ruled before follow-ups
+        self.assertEqual(self.ledger.with_name("decisions.json.bak").read_bytes(), before)
+
+    def test_import_records_a_closed_decision_as_ruled_before_follow_ups(self):
+        self.ok("import", "--question", "Use the shorter name.", "--ruling", "Yes.", "--at", "2026-11-02T09:00:00-06:00",
+                "--id", "D19")
+        self.assertIsNone(self.entry("D19")["consequences"])
+        self.assertEqual(self.summary(), "Decisions: none open.")
+        self.ok("consequence", "D19", "--kind", "none", "--what", "Nothing follows from this.")
+        self.assertEqual(len(self.entry("D19")["consequences"]), 1)
+
+    def test_a_ledger_whose_follow_ups_break_the_rules_is_refused_naming_the_field(self):
+        self.ruled(blocks=())
+        self.ok("consequence", "D1", "--kind", "work", "--what", "Ship", "--task", "demo/x")
+        self.ok("consequence", "D1", "--kind", "referral", "--what", "Ask", "--party", "Vendor", "--next", "Reply")
+
+        base = self.data()
+
+        def edit(mutate):
+            data = copy.deepcopy(base)
+            mutate(data)
+            return data
+
+        cases = {
+            "entries[0].consequences[0].id": lambda d: d["entries"][0]["consequences"][0].update(id="D9.1"),
+            "entries[0].consequences[1].id": lambda d: d["entries"][0]["consequences"][1].update(id="D1.1"),
+            "entries[0].consequences[0].implemented": lambda d: d["entries"][0]["consequences"][0].update(state="implemented"),
+            "entries[0].consequences[1].state": lambda d: d["entries"][0]["consequences"][1].update(
+                state="verified", implemented=STAMP, verified=STAMP),
+            "entries[0].consequences[0].state": lambda d: d["entries"][0]["consequences"][0].update(
+                state="resolved", resolved={"at": "2026-12-16T09:00:00Z", "outcome": "Settled."}),
+            "entries[0].consequences[1]": lambda d: d["entries"][0]["consequences"][1].update(party=""),
+            "entries[0].supersededBy.by": lambda d: d["entries"][0].update(
+                supersededBy={"by": "D7", "at": "2026-12-16T09:00:00Z", "reason": ""}),
+            "entries[0].status": lambda d: d["entries"][0].update(status="superseded"),
+        }
+        for fault, mutate in cases.items():
+            with self.subTest(fault=fault):
+                self.fresh("fault-" + re.sub(r"\W+", "-", fault))
+                self.write_ledger(edit(mutate))
+                self.refused(self.run_cli("check"), str(self.ledger), fault)
+
+    def test_the_page_lists_what_is_owed_and_is_unchanged_without_follow_ups(self):
+        self.use_fixture()
+        page = Path(self.ok("render").out.strip()).read_text(encoding="utf-8")
+        self.assertNotIn("Still owed", page)
+        self.ok("consequence", "D3", "--kind", "work", "--what", "Migrate the data", "--task", "demo/migrate")
+        self.ok("implemented", "D3.1", "--evidence", "PR 22 merged to main", "--at", "2026-12-16T10:00:00-06:00")
+        page = Path(self.ok("render").out.strip()).read_text(encoding="utf-8")
+        self.assertIn("Still owed: 1 follow-up open (1 awaiting proof).", page)
+        self.assertIn("## Still owed after a ruling", page)
+        self.assertIn("- **D3.1** implemented, awaiting proof. Migrate the data. Tracked in `demo/migrate`. "
+                      "Implemented 2026-12-16: PR 22 merged to main. From D3, ruled 2026-12-14.", page)
+        self.assertLess(page.index("## Still owed"), page.index("## Rulings"))
+
+
 class SharedCopies(unittest.TestCase):
     """The skills CLI installs each skill folder alone, so a skill that uses decisions.py carries a copy of it
     and of the schema; this skill owns both and tests the copies."""
 
     def test_every_copy_matches_this_skill(self):
         owned = {"scripts/decisions.py": (SKILL / "scripts/decisions.py").read_bytes(),
+                 "config/decisions.section.json": (SKILL / "config/decisions.section.json").read_bytes(),
                  "assets/decisions.schema.json": (SKILL / "assets/decisions.schema.json").read_bytes()}
         for skill in sorted(SKILL.parent.iterdir()):
             for path, content in owned.items():

@@ -74,16 +74,4 @@ The ownership revision goes up by one, and the old handle is fenced: `takeover` 
 
 ## Host commands
 
-**Amp.** To list workers, call `find_thread` with the query `parent:<your thread>`, which returns archived children too. Follow `nextCursor` until `hasMore` is false, and pass the page count to `--pages`. Each result gives `agentState`, and `get_thread_status` gives one thread's live state. Search a reserved launch by its title, such as `"<run> <task> a1" parent:<your thread>`. Record `archived: true` only for a thread that `find_thread ... archived:true` returns. To archive a thread, use `update_thread` with `archived: true`, then observe again before you settle. For a wake route, ask for a `send_thread_message` report or use `wait_for_threads`. A schedule needs a `monitor` grant.
-
-```
-code_exec: import { find_thread } from "amp"; text(await find_thread({ query: "parent:<your thread>", limit: 100 }))
-```
-
-When neither tool reports a thread's model, record `model: null`. `reconcile` then lists the thread under `modelUnverified` instead of treating it as compliant.
-
-**Claude Code.** Subagents end by themselves and are helpers, so nothing needs archiving. Background sessions you started are listed with `claude --resume` or by their `session_id` files. Record their state as `working`, `idle` or ended. A session ended when it no longer appears is still `missing`, not closed, until you confirm it terminated.
-
-**Cursor.** Background agents are listed in the Background Agents panel or through its API. Record each agent's ID, model and status. Stopping one is the archive effect, and its receipt is the status the listing shows afterwards.
-
-Check each tool's own parameters before you rely on these names. When a host cannot list workers or report models, say so to the owner and treat its workers as unverified.
+How to list workers, read their models, archive or stop them and wake yourself depends on the harness. Use the "Worker lifecycle" entry in your harness's adapter ([Amp](amp.md), [Claude Code](claude-code.md), [Codex](codex.md) or [Cursor](cursor.md)). Check each tool's own parameters before you rely on those names. When a host cannot list workers or report models, say so to the owner and treat its workers as unverified.

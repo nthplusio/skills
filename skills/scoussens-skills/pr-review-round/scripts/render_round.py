@@ -16,8 +16,8 @@ from string import Template
 
 from md_to_html import render as markdown
 from pr_history import format_time, render as history_html
-from ledger import (DECISIONS, RELATIONS, RESULTS, assessment_current, marker_current, reference_results, unresolved,
-                    validate_assessment, waiting as waiting_on_owner)
+from ledger import (DECISIONS, RELATIONS, RESULTS, assessment_current, current_decisions, marker_current,
+                    reference_results, unresolved, validate_assessment, waiting as waiting_on_owner)
 from stacks import label as stack_label
 
 REPORT_BUDGET = 100_000
@@ -275,7 +275,7 @@ def render(records, base, timezone="UTC", assessments=None, compact=False, fold=
             for relation in proposal.get("relations", []):
                 current += (f'<p>{escape(RELATIONS[relation["kind"]])} #{relation["pr"]} · '
                             f'{escape(relation["evidence"])}</p>')
-            for item in proposal["decisions"]:
+            for item in current_decisions(proposal):
                 current += (f'<p>{escape(DECISIONS[item["kind"]])} · {escape(item["axis"])} · '
                             f'{escape(item["severity"])} · {escape(item["criterion"])}<br>'
                             f'{escape(item["owner"])}: {escape(item["unblock"])} · {escape(item["effort"])}<br>'

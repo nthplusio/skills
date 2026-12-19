@@ -23,6 +23,7 @@ Read this only when the lead runs in Cursor, whose documentation now calls the p
     "postToolUse": [{"command": "python3 -B <this skill>/assets/hooks/cursor/orchestrate-resume.py post-tool-use"}]}}
   ```
 
-  `preCompact` cannot add context, so it leaves a marker in each run you lead, and the next tool result carries the pointer to `next` once. The pairing follows the documented events and has not been run in Cursor. Set `ORCHESTRATE_RUN_PY` when the hook file is copied out of the skill.
-- **After a compaction.** Run `next` and follow `doNow`. When you no longer hold this skill's text, restore it as `compaction.restore` says.
+  `preCompact` cannot add context, so it leaves a marker in each folder `run.py leads --paths` names for your conversation, and the next tool result carries the pointer to `resume` once, or a recovery fault when `run.py` cannot run. Both calls pass `--hook Cursor`, so running the pointer records the Cursor hook as `exercised`. This skill installs no turn-end hook for Cursor, so recovery is not automatic; run `resume` explicitly. The pairing follows the documented events and has not been run in Cursor. Set `ORCHESTRATE_RUN_PY` when the hook file is copied out of the skill.
+- **After a compaction.** Run `resume --root <root> --handle <your conversation_id>`, restore this skill's text as `compaction.restore` says if you no longer hold it, then follow `next`.
+- **Worker lifecycle.** Background agents are listed in the Background Agents panel or through its API. Record each agent's ID, model and status. Stopping one is the archive effect, and its receipt is the status the listing shows afterwards.
 - **Before you rely on this.** A `workflow agent` that is not read-only asks the user for approval. The saved harness facts answer to both `Cursor` and `Grok Build`, so name the harness either way.

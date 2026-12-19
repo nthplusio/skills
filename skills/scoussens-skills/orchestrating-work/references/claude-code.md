@@ -1,6 +1,6 @@
 # Claude Code
 
-Read this only when the lead runs in Claude Code. It maps the skill's steps to Claude Code's agents as the saved harness facts read on 2026-12-14. Those facts were written from documentation; nothing was exercised inside Claude Code. When a tool's own description or schema differs, the tool is right.
+Read this only when the lead runs in Claude Code. When a tool's own description or schema differs, the tool is right. For automatic recovery, use the [Stop hook](stop.md) in addition to the compaction hook.
 
 - **Kinds on a cheaper seat.** An owner: `background session` (`claude --bg` in a shell, research preview) or `non-interactive session` (`claude -p`). Both take `--model` and `--effort`, so split `provider/name@effort` into those two. The entry does not say which model values `--model` accepts and no command lists them; try one before the first dispatch. A helper: `subagent` (`Agent`) takes `model` as an alias only (sonnet, opus, haiku, fable); a full model ID needs a definition. `effort` on the call needs v2.1.292 or later. A `teammate` has a model fixed at spawn and no established effort.
 - **Check the model that ran.** An alias in your own family runs your version, `CLAUDE_CODE_SUBAGENT_MODEL_FORCE=1` overrides the call, and an `availableModels` allowlist can substitute another model. Record the model each agent really used.
@@ -25,6 +25,7 @@ Read this only when the lead runs in Claude Code. It maps the skill's steps to C
     "command": "python3 -B <this skill>/assets/hooks/claude-code/orchestrate-resume.py"}]}]}}
   ```
 
-  After a compaction it adds a pointer to `next` for each unfinished run you lead. Set `ORCHESTRATE_RUN_PY` when the hook file is copied out of the skill.
-- **After a compaction.** Run `next` and follow `doNow`. When you no longer hold this skill's text, restore it as `compaction.restore` says.
+  After a compaction it runs `run.py leads --hook "Claude Code"` and adds the pointer to `resume` it prints, so running that command records the Claude Code hook as `exercised` on the resume card. When `run.py` cannot run, the hook prints a recovery fault instead of staying silent. Set `ORCHESTRATE_RUN_PY` when the hook file is copied out of the skill. For automatic recovery at a turn end, also install the Stop, UserPromptSubmit and Interrupt entries from [stop.md](stop.md); they live in the same `hooks` object as this one.
+- **After a compaction.** Run `resume --root <root> --handle <your session_id>`, restore this skill's text as `compaction.restore` says if you no longer hold it, then follow `next`.
+- **Worker lifecycle.** Subagents end by themselves and are helpers, so nothing needs archiving. Background sessions you started are listed with `claude --resume` or by their `session_id` files. Record their state as `working`, `idle` or ended. A session ended when it no longer appears is still `missing`, not closed, until you confirm it terminated.
 - **Not established.** Input names for `Agent`, `Workflow` and `SendMessage` come from the Agent SDK reference, and `SendMessage` has no input reference beyond `to`, `summary` and `notify_when_idle`. Read each tool's own schema in the session before the first dispatch.
