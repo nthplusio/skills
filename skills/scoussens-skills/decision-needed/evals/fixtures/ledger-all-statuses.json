@@ -1,5 +1,5 @@
 {
-  "schemaVersion": 4,
+  "schemaVersion": 5,
   "published": null,
   "notesPublished": null,
   "links": [],
@@ -25,6 +25,7 @@
         "open-pr"
       ],
       "after": [],
+      "determination": null,
       "legacy": false,
       "status": "open",
       "ruling": null,
@@ -52,6 +53,7 @@
       "tradeoff": "",
       "blocks": [],
       "after": [],
+      "determination": null,
       "legacy": false,
       "status": "open",
       "ruling": null,
@@ -78,6 +80,7 @@
         "migrate"
       ],
       "after": [],
+      "determination": null,
       "legacy": false,
       "status": "answered",
       "ruling": {
@@ -111,6 +114,7 @@
         "seed-data"
       ],
       "after": [],
+      "determination": null,
       "legacy": false,
       "status": "withdrawn",
       "ruling": null,
@@ -135,6 +139,7 @@
       "tradeoff": "",
       "blocks": [],
       "after": [],
+      "determination": null,
       "legacy": false,
       "status": "standing",
       "ruling": null,
@@ -156,6 +161,7 @@
       "tradeoff": "",
       "blocks": [],
       "after": [],
+      "determination": null,
       "legacy": false,
       "status": "vetoed",
       "ruling": {
