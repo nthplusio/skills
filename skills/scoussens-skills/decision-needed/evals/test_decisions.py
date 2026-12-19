@@ -1289,6 +1289,8 @@ class Determination(CliTest):
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
         self.assertEqual(module.invalidated(module.load(self.ledger)), {"C1": [first], "C2": [first]})
+        self.ok("supersede", second, "--by", third)
+        self.assertEqual(module.invalidated(module.load(self.ledger)), {"C1": [first], "C2": [first], "C3": [second]})
 
     @unittest.skipUnless(os.name == "posix", "permission bits are POSIX")
     def test_nothing_written_is_more_open_than_the_ledger(self):
@@ -2143,6 +2145,9 @@ class FollowUps(CliTest):
         self.assertEqual(self.summary(), "Decisions: none open.")  # nothing owed, and D1 still counts as answered
         self.refused(self.run_cli("consequence", "D1", "--kind", "none", "--what", "Nothing."), "D2 replaced it")
         self.assertIn("superseded by D2", self.ok("list").out)
+        self.ruled("New date?", blocks=(), at="2026-12-17T09:00:00-06:00")
+        for old, new in (("D1", "D3"), ("D2", "D1")):
+            self.refused(self.run_cli("supersede", old, "--by", new), "D1 was superseded by D2")
 
     def test_a_superseded_ruling_is_not_flagged_for_lacking_a_follow_up(self):
         self.ruled()  # D1 holds work up and records nothing

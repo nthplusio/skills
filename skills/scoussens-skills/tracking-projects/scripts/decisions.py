@@ -702,12 +702,10 @@ def counts(ledger):
 
 
 def invalidated(ledger):
-    """{criterion: [ids of the vetoed entries that affected it]}, from each vetoed entry's determination: work
-    resting on these criteria is invalid until checked again. Every other entry, and the evidence it holds, is
-    untouched by a veto."""
+    """Map criteria to vetoed or replaced rulings that require a fresh check."""
     out = {}
     for entry in ledger["entries"]:
-        if entry["status"] == "vetoed" and entry["determination"]:
+        if (entry["status"] == "vetoed" or entry["supersededBy"]) and entry["determination"]:
             for criterion in entry["determination"]["criteria"]:
                 out.setdefault(criterion, []).append(entry["id"])
     return out
@@ -1746,6 +1744,9 @@ def cmd_supersede(args):
     if old["status"] not in ("answered", "standing"):
         raise Refusal(f"{old['id']} is {old['status']}, and only a decision in force is superseded: an answered ask "
                       "or a choice that stands")
+    for entry in (old, new):
+        if entry["supersededBy"]:
+            raise Refusal(f"{entry['id']} was superseded by {entry['supersededBy']['by']}; use the current ruling")
     if new["status"] not in ("answered", "vetoed"):
         raise Refusal(f"{new['id']} is {new['status']}, and only a ruling the owner has made supersedes a decision; "
                       "record the owner's words with answer or veto first")
