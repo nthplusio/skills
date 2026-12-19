@@ -29,6 +29,44 @@ class Assignment(Workspace):
                                "--writer", "lead", "--seen", self.ok("next")["token"], *args],
                               capture_output=True, check=True, env=self.env, text=True).stdout
 
+    def test_old_inventory_cannot_be_reused_on_reentry(self):
+        self.start(self.research)
+        self.enter()
+        self.observe()
+        self.enter()
+        path = self.root / "inventory.json"
+        for rewrite in (False, True):
+            if rewrite:
+                path.write_text(json.dumps({"observedAt": "2001-01-01T00:00:00+00:00", "workers": []}))
+            why = self.refused("observe", "--writer", "lead", "--seen", self.ok("next")["token"],
+                               "--source", "host", "--file", path)
+            self.assertIn("predates this epoch", why)
+        self.assertTrue(self.ok("next")["lifecycle"]["observationGap"])
+
+    def test_closeout_requires_recovery_and_rechecks_worker_before_archive(self):
+        self.start(self.research)
+        self.enter()
+        self.ok("adopt", "--handle-id", "T-old", "--note", "Work retained in the report")
+        def write(call, command, *args):
+            return call(command, *args, "--writer", "lead", "--seen", self.ok("next")["token"])
+        write(self.ok, "grant", "--action", "archive", "--target", "T-old", "--principal", "owner",
+              "--authenticated", "--source-channel", "owner-direct", "--source-ref", "msg-1")
+        worker = {"handle": "T-old", "state": "idle", "archived": False}
+        self.observe(worker)
+        self.assertIn("durable checkpoint", self.ok("reconcile")["holds"][0]["why"])
+        self.env["ORCHESTRATE_STORE"] = self.briefs.name
+        self.enter()
+        self.observe(worker)
+        op = write(self.ok, "effect", "--intend", "archive", "--target", "T-old")["operation"]["id"]
+        self.observe({**worker, "state": "working"})
+        self.assertIn("idle", write(self.refused, "effect", "--check", op))
+        self.observe(worker)
+        self.assertTrue(write(self.ok, "effect", "--check", op)["authorized"])
+        self.observe({**worker, "archived": True})
+        self.assertIn("already archived", write(self.refused, "effect", "--check", op))
+        write(self.ok, "effect", "--settle", op, "--outcome", "done", "--evidence", "host listing")
+        self.assertEqual(self.ok("next")["capacity"]["used"], 0)
+
     def test_seat_and_determination_survive_new_processes(self):
         self.start({**self.research, "seat": "judgment"}, repoUrl=None, baseBranch=None, determination="high")
         self.assertEqual(self.ok("next")["determination"], {"level": "high", "version": 1, "source": "run"})

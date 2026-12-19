@@ -6,6 +6,7 @@ Usage:
   run.py check <workspace> [--root DIR] [--depth N]
   run.py sync <workspace> --writer ID [--refresh-settings] [--root DIR]
   run.py next <workspace>
+  run.py backup <workspace> --writer ID --remote NAME --branch BRANCH --commit SHA
   run.py reserve <workspace> --writer ID --task NAME [--reuse HANDLE]
   run.py release <workspace> --writer ID --task NAME
   run.py dispatch <workspace> --writer ID --task NAME --handle-id ID [--handle-kind KIND] [--model M] [--branch B]
@@ -1229,6 +1230,9 @@ class Run:
         quality = self.quality_summary()
         free = max(0, min(limits["concurrent"] - len(running) - len(reserved) - len(holding),
                           limits["dispatches"] - spent - len(reserved)))
+        if self.settings.get("seatPlan"):
+            pool = shared_capacity(self, limits["concurrent"])
+            free = 0 if pool["unreadable"] else min(free, pool["free"])
         if self.hours_left() == 0:
             free = 0
         ready, waiting, retry, exhausted, needs_integration, held = [], {}, [], [], {}, {}
@@ -1389,13 +1393,21 @@ class Run:
             out["quality"] = quality
         if self.settings.get("seatPlan"):
             data = lifecycle_data(self)
-            host = lifecycle().reconcile(lifecycle_records(self), data)
+            out["storage"] = sibling("persistence").run_health(self.workspace)
+            host = reconcile_host(self, data, out["storage"])
             out["lifecycle"] = host
             out["delivery"] = self.goal["status"]
             out["goalId"] = self.goal["id"]
             out["ownershipRevision"] = self.lead["ownershipRevision"]
             out["workers"]["finishedStillOpen"] = host["counts"]["finishedStillOpen"]
-            out["capacity"] = shared_capacity(self, self.settings["limits"]["concurrent"])
+            out["capacity"] = pool
+            out["backup"] = backup_status(self, data)
+            if not out["storage"].get("current"):
+                notices.append("Private recovery is not current. Check intent recovery before filling the worker pool; "
+                               "a Git backup alone cannot recover grants or pending effects.")
+            if out["capacity"]["free"] <= 1:
+                notices.append("At most one shared slot remains. Review archive grants, retained evidence and "
+                               "recovery across runs now; idle workers still hold slots.")
             out["pendingEffects"] = [op["id"] for op in data["operations"] if op["status"] in ("intended", "uncertain")]
             out["unmatchedWorkers"] = [w["handle"] for w in host["unmatched"] if w["class"] != "unrelated"]
             out["closureApprovals"] = [w["handle"] for w in host["pendingApprovals"]]
@@ -1528,7 +1540,8 @@ class Run:
                          "Until then, do not tell the owner it is running.")
         if "lifecycle" in out and out["toClose"]:
             steps.append(f"Retain evidence, then `{cli('reconcile', writes=False)}`. Batch pending approvals. "
-                         "Use effect --intend archive, --check, observe and --settle. Never infer closure from idle.")
+                         + ("Use effect --intend archive, --check, observe and --settle. Never infer closure from idle."
+                            if out["storage"].get("current") else RECOVERY_HOLD))
         asked = [item for item in out["toClose"] if item["askOwner"]] if "lifecycle" not in out else []
         if asked:
             why = [reason for reason, some in (
@@ -2120,7 +2133,10 @@ def cmd_next(args):
     store.require_consistent_history(store.records_of(args.workspace))
     run = Run(args.workspace)
     run.plan_current()
-    return {"token": run.token, **run.overview(), "storage": store.run_health(run.workspace)}
+    out = run.overview()
+    if "storage" not in out:
+        out["storage"] = store.run_health(run.workspace)
+    return {"token": run.token, **out}
 
 
 def launch_gate(run, row, task, name, launched, reuse=None):
@@ -2605,6 +2621,68 @@ def cmd_receipt(args):
     return report
 
 
+def remote_digest(top, remote):
+    url = git(top, "remote", "get-url", "--all", remote)
+    if url and len(url.splitlines()) == 1 and git(top, "remote", "get-url", "--push", "--all", remote) == url:
+        return hashlib.sha256(url.encode("utf-8", "surrogateescape")).hexdigest()
+
+
+def backup_status(run, data):
+    """Local comparison only. A remote read belongs to an explicit backup command, never to resume."""
+    top = top_of(run.meta["root"])
+    if not top:
+        return None
+    head = commit_of(top, "HEAD")
+    changes = git(top, "status", "--porcelain=v1", "--untracked-files=normal", "--", ".", ":(exclude).orchestrate")
+    receipt = data.get("backup")
+    return {"head": head, "uncommitted": bool(changes) if changes is not None else None,
+            "lastVerified": receipt, "headMatches": bool(receipt and head and head == receipt["commit"]),
+            "destinationMatches": bool(receipt and remote_digest(top, receipt["remote"]) == receipt["destinationDigest"])}
+
+
+def check_product_commit(top, commit):
+    if not top or not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", commit) or commit_of(top, commit) != commit:
+        raise Refusal("pass the full ID of an existing local commit")
+    if git(top, "rev-list", "--full-history", "-1", commit, "--", ".orchestrate") != "":
+        raise Refusal("private .orchestrate records must stay out of the repository backup history")
+
+
+def verify_remote(run, remote, branch, commit):
+    top = top_of(run.meta["root"])
+    check_product_commit(top, commit)
+    if commit_of(top, "HEAD") != commit:
+        raise Refusal("backup needs the full commit ID of the checked out integration HEAD")
+    if not re.fullmatch(r"[a-zA-Z0-9_][a-zA-Z0-9_.-]*", remote):
+        raise Refusal("pass a configured remote name, never a URL")
+    ref = f"refs/heads/{branch}"
+    if git(top, "check-ref-format", ref) is None:
+        raise Refusal("pass an exact branch name")
+    destination = remote_digest(top, remote)
+    if not destination:
+        raise Refusal("backup requires one configured remote with the same fetch and push destination")
+    for name, row in run.rows.items():
+        if run.integrated(row):
+            merged = row["integration"]["commit"]
+            if merged and git(top, "merge-base", "--is-ancestor", merged, commit) is None:
+                raise Refusal(f"HEAD does not contain the recorded integration of {name}")
+    if git(top, "ls-remote", "--refs", "--exit-code", remote, ref) != f"{commit}\t{ref}\n":
+        raise Refusal(f"could not verify {remote} {ref} at {commit}; check the remote before retrying any push")
+    return {"remote": remote, "destinationDigest": destination, "branch": branch, "commit": commit}
+
+
+def cmd_backup(args):
+    with Lock(args.workspace):
+        run = open_run(args)
+        if not run.settings.get("seatPlan"):
+            raise Refusal("backup receipts require a persistent seat plan")
+        data = lifecycle_data(run)
+        receipt = verify_remote(run, args.remote, args.branch, args.commit)
+        data["backup"] = {**receipt, "verifiedAt": now()}
+        lifecycle().save(run.workspace, data)
+        return {"ok": True, "backup": backup_status(run, data), "delivery": run.goal["status"],
+                "storage": sibling("persistence").run_health(run.workspace)}
+
+
 def cmd_integrate(args):
     if args.ref and not args.commit:
         raise Refusal("--ref names the task's branch and goes with --commit; work done in place or landed by a pull "
@@ -2787,6 +2865,15 @@ def report_text(run, out):
              f"{f'; {pruned} removed from the plan' if pruned else ''}.", ""]
     if "lifecycle" in out:
         inventory = out["lifecycle"]["counts"]
+        backup = out["backup"]
+        if backup:
+            saved = backup["lastVerified"]
+            last = (f"{saved['remote']}/{saved['branch']} at {saved['commit']} on {saved['verifiedAt']}"
+                    if saved else "none verified")
+            lines += [f"Last Git backup: {last}. HEAD matches: {backup['headMatches']}. "
+                      f"Destination matches: {backup['destinationMatches']}. "
+                      f"Uncommitted changes: {backup['uncommitted']}.", ""]
+        lines += [f"Private recovery: {out['storage']['class']}. Goal status: {out['delivery']}.", ""]
         lines += [f"Goal accepted: {out['goalAccepted']}. Worker closeout: {out['closeout']}.",
                   f"Evidence gaps: {len(out['quality']['gaps'])}. Finished workers still open: {inventory['finishedStillOpen']}. "
                   f"Approvals: {inventory['pendingApprovals']}. Unknown workers: {inventory['unknown']}.", ""]
@@ -3159,6 +3246,26 @@ def shared_capacity(run, pool):
     return {**lifecycle().capacity(runs, pool), "unreadable": unreadable}
 
 
+RECOVERY_HOLD = ("Hold external effects until a verified durable checkpoint exists. Resume with an owner-approved "
+                 "--store outside the workspace or repair the existing store and run checkpoint.")
+
+
+def reconcile_host(run, data, storage):
+    lc = lifecycle()
+    report = lc.reconcile(lifecycle_records(run), data)
+    if run.settings.get("seatPlan"):
+        for action in report["actions"][:]:
+            if action["do"] != "archive":
+                continue
+            handle = action["handle"]
+            why, _ = archive_gate(run, data, handle)
+            reason = why or (not storage.get("current") and RECOVERY_HOLD)
+            if reason:
+                report["actions"].remove(action)
+                report["holds"].append({"handle": handle, "why": reason})
+    return report
+
+
 def cmd_reconcile(args):
     """Compare the run's records with the host's observations of this epoch. With --entry, open a new epoch
     first: what the host showed before no longer counts, and effects without a receipt turn uncertain."""
@@ -3174,7 +3281,7 @@ def cmd_reconcile(args):
             lc.save(run.workspace, data)
     run = Run(args.workspace)
     data = lifecycle_data(run)
-    report = lc.reconcile(lifecycle_records(run), data)
+    report = reconcile_host(run, data, sibling("persistence").run_health(run.workspace))
     ws = shell_word(run.workspace.resolve())
     write = f"--writer {shell_word(run.meta['writer'])} --seen {run_token(run.workspace, run.ledger_file)}"
     commands = {
@@ -3199,7 +3306,9 @@ def cmd_observe(args):
     with Lock(args.workspace):
         run = open_run(args, plan=False)
         try:
-            given = json.loads(Path(args.file).read_text(encoding="utf-8"))
+            path = Path(args.file)
+            given = json.loads(path.read_text(encoding="utf-8"))
+            saved_at = datetime.fromtimestamp(path.stat().st_mtime, timezone.utc).isoformat(timespec="milliseconds")
         except (OSError, ValueError) as err:
             raise Refusal(f"--file {args.file} cannot be read as JSON ({err}); save the host's listing as "
                           '{"workers": [{"handle": ..., "title": ..., "model": ..., "state": ..., "archived": ...}]}')
@@ -3207,7 +3316,19 @@ def cmd_observe(args):
         if not isinstance(workers, list):
             raise Refusal("--file must hold a list of workers, or an object whose workers field is one")
         data = lifecycle_data(run)
-        obs = lifecycle().record_observation(data, args.source, workers, at=args.observed_at, scope=args.scope,
+        at = args.observed_at
+        if run.settings.get("seatPlan") and data["epoch"]["startedAt"]:
+            captured = given.get("observedAt") if isinstance(given, dict) else None
+            try:
+                times = [datetime.fromisoformat(t) for t in (captured, at, saved_at) if t is not None]
+                if any(t.tzinfo is None or t > datetime.now(timezone.utc) for t in times):
+                    raise ValueError
+            except (ValueError, TypeError):
+                raise Refusal("use an ISO observation time with timezone, not in the future")
+            at = min(times).isoformat()
+            if min(times) < lifecycle().moment(data["epoch"]["startedAt"]):
+                raise Refusal("listing predates this epoch; fetch a new host observation")
+        obs = lifecycle().record_observation(data, args.source, workers, at=at, scope=args.scope,
                                              complete=not args.partial, fresh_minutes=args.fresh_minutes,
                                              pages=args.pages)
         lifecycle().save(run.workspace, data)
@@ -3264,6 +3385,9 @@ def archive_gate(run, data, handle, at=None):
         return f"closing needs a fresh host observation of {handle}: {stale}; observe it, then repeat", None
     if worker is None:
         return f"observation {obs['id']} does not list {handle}; a missing observation is not a closure", None
+    if run.settings.get("seatPlan") and not lc.archived_in(worker) and (
+            not obs["complete"] or worker.get("state") != "idle" or worker.get("archived") is not False):
+        return "archive needs a complete observation showing the worker idle and unarchived", None
     return None, grant
 
 
@@ -3307,6 +3431,8 @@ def cmd_effect(args):
                 why, grant = archive_gate(run, data, target)
                 if why:
                     raise Refusal(why)
+                if op and lc.archived_in(lc.latest_view(data, target)[0]):
+                    raise Refusal("already archived; settle the receipt without executing the effect again")
             else:
                 allowed, why, grant = lc.authorize(None, action, target, data["grants"], legacy=None if run.settings.get("seatPlan") else run.meta["authority"])
                 if not allowed:
@@ -3316,13 +3442,19 @@ def cmd_effect(args):
                     raise Refusal("the original grant no longer applies; reconcile the intent before acting")
                 return {"ok": True, "operation": op, "authorized": True,
                         "next": f"execute it now with the host, then settle {op['id']} with what the host shows"}
-            op, new = lc.intend(data, action, target, grant, detail=args.detail)
+            if args.commit:
+                if action != "push":
+                    raise Refusal("--commit only applies to a push")
+                check_product_commit(top_of(run.meta["root"]), args.commit)
+            op, new = lc.intend(data, action, target, grant, detail=args.detail, commit=args.commit)
             if not new:
                 if op["status"] == "done" and action == "archive":  # the receipt was saved and the close was not
                     close_entries(run, target, agreed=op["grant"] is not None)
                 return {"ok": True, "operation": op, "duplicate": True,
                         "advice": f"{op['id']} is already on record as {op['status']}; do not run the effect again. "
                                   + ("Settle it with what the host shows." if op["status"] != "done" else "")}
+            if run.settings.get("seatPlan") and not sibling("persistence").run_health(run.workspace).get("current"):
+                raise Refusal(RECOVERY_HOLD)
             lc.save(run.workspace, data)
             return {"ok": True, "operation": op, "duplicate": False,
                     "next": f"run effect --check {op['id']} right before you execute it, then settle it"}
@@ -3571,6 +3703,10 @@ def main(argv=None):
     p.add_argument("--refresh-settings", action="store_true")
     p.add_argument("--root", help="the repository, when it is not the one this run recorded")
     command("next", cmd_next)
+    p = command("backup", cmd_backup, writes=True)
+    p.add_argument("--remote", required=True)
+    p.add_argument("--branch", required=True)
+    p.add_argument("--commit", required=True)
     p = command("record", cmd_record, writes=True)
     p.add_argument("--kind", choices=("directive", "correction", "delivery", "cancel", "release-lead"), required=True)
     p.add_argument("--principal", required=True)
@@ -3700,6 +3836,7 @@ def main(argv=None):
     p.add_argument("--revoke", metavar="GRANT", help="revoke a recorded grant")
     p = command("effect", cmd_effect, writes=True)
     p.add_argument("--intend", metavar="ACTION", help="save the intent of an effect before it runs")
+    p.add_argument("--commit", help="full local commit ID for a push to a named target")
     p.add_argument("--target")
     p.add_argument("--detail")
     p.add_argument("--check", metavar="OP", help="check authority and freshness again right before executing OP")

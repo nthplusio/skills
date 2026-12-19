@@ -323,17 +323,21 @@ def complete_view(data, at=None):
 # Operations and receipts
 # --------------------------------------------------------------------------
 
-def intend(data, action, target, grant, at=None, detail=None):
+def intend(data, action, target, grant, at=None, detail=None, commit=None):
     """Save the intent of an external effect before it runs. (operation, new). An open operation on the same
     action and target is returned instead of a second one, so a repeated intent never duplicates the effect."""
     if data["epoch"]["needsEntry"]:
         raise LifecycleError("ownership changed since the last entry; run reconcile --entry as the new writer first")
-    for op in data["operations"]:
+    for op in reversed(data["operations"]):
         if op["action"] == action and op["target"] == target and op["status"] in ("intended", "uncertain", "done"):
+            if op["status"] == "done" and commit and op.get("commit") and commit != op["commit"]:
+                continue
             return op, False
     op = {"id": short_id("op", action, target, len(data["operations"])), "action": action, "target": target,
           "grant": grant, "detail": detail, "epoch": data["epoch"]["id"], "intendedAt": at or now(),
           "status": "intended", "receipt": None, "note": None}
+    if commit:
+        op["commit"] = commit
     data["operations"].append(op)
     return op, True
 

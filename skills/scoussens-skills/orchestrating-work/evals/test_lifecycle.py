@@ -41,6 +41,21 @@ class Seats(unittest.TestCase):
 
 
 class Authority(unittest.TestCase):
+    def test_pushes_to_one_target_serialize_and_deduplicate_by_commit(self):
+        data = lc.empty()
+        def push(commit):
+            return lc.intend(data, "push", "origin/work", "grant", commit=commit)
+        first, new = push("a" * 40)
+        self.assertTrue(new)
+        self.assertEqual(push("b" * 40), (first, False))
+        lc.settle(data, first["id"], "done", "remote shows first commit")
+        self.assertEqual(push("a" * 40), (first, False))
+        second, new = push("b" * 40)
+        self.assertTrue(new)
+        lc.start_epoch(data, "lead")
+        self.assertEqual(push("c" * 40), (second, False))
+        self.assertEqual(second["status"], "uncertain")
+
     def grant(self, data, channel="owner-direct", authenticated=True, **extra):
         return lc.record_grant(data, "owner", "archive", "T-1", {"channel": channel, "ref": "msg-1"},
                                authenticated=authenticated, **extra)

@@ -6,6 +6,18 @@ Workers produce branches. You bring them together in one integration branch that
 
 Create the integration branch from the observed commit of `baseBranch` before the first dispatch, such as `orch/<rootSlug>/integration`. Start every worker from an exact commit, the base or a commit of the integration branch that already holds what it depends on, and name that commit in its brief.
 
+## Back up committed work separately from private recovery
+
+Commit each checked integration on the lead branch. Before pushing, inspect the outgoing history for private records, credentials and unrelated changes. Confirm the owner's grant covers the destination, branch and frequency. A backup request alone does not select `main`. Without permission, report the local commit and what remains uncommitted.
+
+For an authorized backup, follow [the effect protocol](lifecycle.md) with `--intend push --target <remote>/<branch> --commit <full SHA>`. Push only that SHA after `--check`. A pending push blocks another to the same target. After settlement, a different SHA can have its own intent if permission still applies. After a push or an interrupted attempt, read back the branch before settling:
+
+```
+run.py backup <workspace> --writer <you> --seen <token> --remote <name> --branch <branch> --commit <full SHA>
+```
+
+This reads the remote and records the time and exact branch tip only when it matches local HEAD and contains the recorded integration commits. A mismatch needs investigation, never an automatic repush. `next.backup` compares the last receipt with local HEAD and the configured destination without contacting the remote. Recheck before claiming the remote still matches. Report uncommitted changes separately. A branch receipt cannot restore private run state, grant permission, accept the result or mark delivery.
+
 ## Where the code lives
 
 Decide this from what the harness facts say about workspaces, not from the harness's name.
