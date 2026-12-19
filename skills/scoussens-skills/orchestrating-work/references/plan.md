@@ -32,7 +32,26 @@
 - `verifies` (verifier only): the one task it checks. A verifier waits for its target without listing it in `dependsOn`, and its verdict decides whether that task passed. Leave it out for the final verifier, which checks the integrated result and lists every code task in `dependsOn`.
 - `maxAttempts`: overrides the settings' retry rounds for this task.
 - `openPR`: `true` when this task ships as its own draft pull request.
+- `hold`: a plain reason the task may not launch yet, for a gate outside the run, such as an approval someone else must give or an environment that is not ready. It must be a non-empty string. It holds only a launch still to make: a running task runs on, and a task that is done stays done. Delete the field and run `sync` to release it. The task keeps its attempts and history, and a hold never spends an attempt. `next` lists each held task and its reason under `externalHolds`, and the run is not settled while one is held.
+- `supersededBy`: the replacement task or tasks, as a list of names. The task never launches again and no longer counts toward `exhausted`, `settled` or `allPassed`; its attempts, handoffs and history stay on record. Whatever waited on it (`dependsOn`, or the final check's coverage) waits for every replacement, following a replacement that is itself superseded. A replacement counts only with passing integrated evidence: it passed, its verdict is not stale, and, when it changes files, its work is recorded as integrated. A task may be replaced only by the same kind of task (work by work, a check by a check), a replacement may not point back at the task or at anything that depends on it, and a verifier whose `verifies` names a superseded task must itself be superseded by the check of the replacement. `check` refuses a loop through `dependsOn`, `verifies` and `supersededBy`. `next` lists each superseded task under `superseded`, with its replacements and the ones still to pass.
 - `agent`: use a host agent that can run the configured model and effort. Never assign substantive work to the lead.
+
+## Eligibility
+
+A task launches only when all of these hold. `next`, `reserve` and `dispatch` apply the same rules.
+
+1. It has an attempt left, and it is not yet started or has a reason to run again.
+2. It is not superseded, and plan.json sets no `hold` on it.
+3. No open decision in the ledger names it, and everything it waits on has passed. A task that waits on a superseded task waits on that task's replacements, passed and integrated.
+4. A final check that failed waits for a fix; nothing else keeps it from running again.
+
+Decision weights follow the same rules: a held task is not ready, and a task that waits on a superseded one is ordered behind its replacements.
+
+### Launches kept for the final check
+
+`limits.dispatches` is the total for the whole run. Every final check (a verifier with no `verifies`) that still owes a launch keeps one of them: no other task may take it, and `reserve` and `dispatch` refuse a launch that would. `next` reports `launchNeeds`: `minimumRemaining`, the fewest launches the plan still needs (one for each task with a launch to make); `left`; `shortfall`, the part of `minimumRemaining` that `left` does not cover; `keptForFinal`; and `withheld`, the tasks that wait because the final check's launch would otherwise be spent. A shortfall comes with a notice. The recorder never raises a limit: raise it only when the owner agrees, then run `sync --refresh-settings`. The count cannot include a failure that has not happened, so a retry makes the shortfall larger.
+
+For example, with four launches, tasks `a` and `b` that each failed once, and a final check that waits on both: two launches are left, the plan needs three (two retries and the final check), so `shortfall` is 1. One retry may launch; the second waits so the final check keeps its launch.
 
 ## Choosing a seat
 

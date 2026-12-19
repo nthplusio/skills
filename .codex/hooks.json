@@ -1,0 +1,17 @@
+{
+  "hooks": {
+    "Interrupt": [
+      { "hooks": [{ "type": "command", "command": "root=$(git rev-parse --show-toplevel) && python3 -B \"$root/skills/scoussens-skills/orchestrating-work/assets/hooks/stop.py\" codex \"$root\"", "timeout": 3 }] }
+    ],
+    "UserPromptSubmit": [
+      { "hooks": [{ "type": "command", "command": "root=$(git rev-parse --show-toplevel) && python3 -B \"$root/skills/scoussens-skills/orchestrating-work/assets/hooks/stop.py\" codex \"$root\"", "timeout": 3 }] }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          { "type": "command", "command": "root=$(git rev-parse --show-toplevel) && python3 -B \"$root/skills/scoussens-skills/orchestrating-work/assets/hooks/stop.py\" codex \"$root\"", "timeout": 15 }
+        ]
+      }
+    ]
+  }
+}

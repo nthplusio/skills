@@ -73,6 +73,16 @@ Under `## Branch` a worker that could not push names its branch, `at`, the commi
 
 The recorder takes a value only when the line under its heading is exactly one allowed value. A template line left in place, such as `success | partial | blocked`, or two different values under one heading make the handoff unreadable, and you ask the worker to resend it.
 
+## Check the handoff before you send it
+
+Give every worker this line with the handoff format. It runs the recorder's own parser on the file, touches no run, and exits 1 with each reason when the lead would not be able to read it:
+
+```markdown
+Before you send your handoff, save it to a file and run `python3 -B <run.py> handoff check <file>`; correct what it names and check again. `handoff write --out <file> --status ... --branch ... --verification ... --did ...` writes one for you from its values.
+```
+
+A handoff the recorder cannot read waits for a resend and costs no launch: the lead sends the worker's agent the failure and records the resend with `complete`. When the agent is gone, `complete --result error` makes the task a retry, which does take a launch.
+
 ## Verifier brief and handoff
 
 A verifier's brief adds the target task's `scopedGoal`, `acceptance` and `verify` word for word, the exact branch or commit to check, and these rules:
@@ -80,6 +90,8 @@ A verifier's brief adds the target task's `scopedGoal`, `acceptance` and `verify
 - Run the code. Reading the diff is not a check.
 - Do not change the target's source files. Commit only your own scripts and notes.
 - If the environment stops you, report `verifier-blocked`. Do not report a weaker pass for a check you could not run.
+
+A final check's brief also names the integration candidate: the full commit it must check, and the instruction to run against exactly that commit and write it under `## Target`. Its `--candidate COMMIT` option makes `handoff check --verifier` refuse a handoff that names another commit.
 
 Do not tell a verifier what you expect it to find. Its handoff:
 
@@ -101,7 +113,7 @@ live-ui-verified | unit-test-verified | type-check-only | verifier-blocked | ver
 - <flaky tests, nearby problems, suggested follow-ups>
 ```
 
-`verifier-failed` means the check ran and the change does not do what the task asked. Quote the failing check and its output so the worker can act on it. The first word under `## Target` must be the name of the task it checks; when it names another, the recorder discards the verdict. A final check's `## Target` names the integration branch and is not checked. The recorder reads `not-verified` from a verifier as `verifier-blocked`.
+`verifier-failed` means the check ran and the change does not do what the task asked. Quote the failing check and its output so the worker can act on it. The first word under `## Target` must be the name of the task it checks; when it names another, the recorder discards the verdict. A final check's `## Target` names the integration branch and the commit, as `<integration branch> at <full commit>`: the brief gives that commit, and the verifier writes it back. In a Git repository the recorder keeps the commit and reads the pass as a pass for that commit only; a pass naming none, or naming another, is not taken (see [integration.md](integration.md)). A final check's `## Target` branch is not checked. The recorder reads `not-verified` from a verifier as `verifier-blocked`.
 
 ## Second-level lead
 

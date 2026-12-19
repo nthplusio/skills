@@ -18,6 +18,19 @@
         ]
       }
     ],
+    "Interrupt": [
+      { "hooks": [{ "type": "command", "command": "python3 -B \"$CLAUDE_PROJECT_DIR/skills/scoussens-skills/orchestrating-work/assets/hooks/stop.py\" claude \"$CLAUDE_PROJECT_DIR\"", "timeout": 3 }] }
+    ],
+    "UserPromptSubmit": [
+      { "hooks": [{ "type": "command", "command": "python3 -B \"$CLAUDE_PROJECT_DIR/skills/scoussens-skills/orchestrating-work/assets/hooks/stop.py\" claude \"$CLAUDE_PROJECT_DIR\"", "timeout": 3 }] }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          { "type": "command", "command": "python3 -B \"$CLAUDE_PROJECT_DIR/skills/scoussens-skills/orchestrating-work/assets/hooks/stop.py\" claude \"$CLAUDE_PROJECT_DIR\"", "timeout": 15 }
+        ]
+      }
+    ],
     "SessionStart": [
       {
         "matcher": "compact",
