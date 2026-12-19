@@ -1910,13 +1910,16 @@
           ],
           "party": "",
           "next": "",
-          "state": "implemented",
+          "state": "verified",
           "added": "2026-12-19T22:31:48.097+00:00",
           "implemented": {
             "at": "2026-12-19T22:36:01.296+00:00",
             "evidence": "7493478 and 9f47bd4: hook conflict fencing and imported closeout with independent evidence."
           },
-          "verified": null,
+          "verified": {
+            "at": "2026-12-19T22:46:08.218+00:00",
+            "evidence": "9f47bd4 passed independent recheck and 25 suites. Archive confirmed, no workers open. Outcome and three ADRs checked against 02478b1."
+          },
           "resolved": null,
           "dropped": null
         }
@@ -1938,13 +1941,13 @@
     }
   ],
   "documentRequired": true,
-  "publishedRevision": "5e69d307ae758f654aafb934a4650b8e423eee80ab937df139acc4085469e092",
+  "publishedRevision": "7b3a1a5b40e93db01877964be55cb251d5715fb76d31c1ebe3f234b58913f633",
   "publishedBlockers": [
     "66690c66601ea3d017a021ec6857588a510547bd435c4e94d01561c7744a440f",
     "2e17d4783c76f0c9e17d7060ac1b4af7874d08c275ec8673c84c1d5b925a7661",
     "2ca9bf75cbcd1a8805ce87326e5ce2a24ab02633939df9ec65b950da148cf759",
     "973a2798a23972e4982ea2714cff63d06f9e56fa75614c3af37640ed0e16180f",
     "29d9c36c180d08826de1889fe70d082081a9a580d5eeb1fdabfb40afa664295a",
-    "3ae250186741dff9d0cc228054726321452b7ce24c3bc53e1ceb1ef702c0d049"
+    "4f72f3d951ce99895da3c9661e0977459d56717e0a74523f71074e46d217559c"
   ]
 }

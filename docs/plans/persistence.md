@@ -1,59 +1,38 @@
-<!-- orchestration-plan: persistence 88b59b4fd2ff3a2de5a90870484b16afc03f247f6676a7ae9ce0d8ed61a8c466 -->
+<!-- orchestration-outcome: persistence -->
 # Persistent orchestration
 
-Implement the complete plan using Poteto mode and orchestrating work
+## Outcome
 
-## Acceptance criteria
+One lead can carry a goal across short assignments, interruptions and successor runs. The recorder keeps decisions, verification and worker closure separate. An imported run can now prove completion without rewriting its historical assignments.
 
-- Recover leadership without conversation or Git, even after settlement and interrupted writes
-- Enforce determination and evidence quality independent of domain
-- Reconcile seats, effects and closure across runs without granting authority from summaries
-- Exercise deterministic release checks and retain existing contracts
+## Criteria and evidence
 
-## Work
+The independent verifier checked `9f47bd4`. All four goal criteria and eight task criteria passed.
 
-- storage (integrated): Own A and storage parts of D. Implement persistent lead and goal records by default, parent links, import, durable checkpoint and independent locator, crash safe writes, resume incl idle, cleanup and faults, bounded paged card, hooks. Integrate into run.py. Keep run state schema compatible via sidecars. Expose recovery reference.
-  - Recovery, migration, disk loss, hooks, paging and fault injection
-  - Verify: Run focused recovery tests
-  - Commit: d0f5e63f9c4c6309900a955e51508f75f9f934b2
-- policy (integrated): Own B determination and shared decision ledger. Add config default, pure classifier, CLI assessment, structured ledger support and synchronized copies, vetoes, explicit ledger paths outside Git, reference/determination docs. Do not edit run.py. Lead wires settings snapshot, ledger path and plan override into run.py.
-  - Every determination cell, ledger roundtrips, vetoes, confidentiality and non git
-  - Verify: Run decision and focused policy suites
-  - Commit: 8d4fd13bb54dda1c62ff6f820a330f5f481d2e63
-- lifecycle (integrated): Own C and authority. Implement reconciliation, epochs, grant provenance, transfer, operations and receipts, seats, cross-run capacity, closure, wake checks and truthful counts in lifecycle.py with focused run.py integration and lifecycle reference. Include anonymized incident replay. Lead owns plan schema (seat and seatReason, model optional with seat), storage owner owns state save, resume, leads, hooks. Use sidecar for observations and grants. Preserve old run fixtures. Provide host command examples.
-  - Exercise permission refusal, freshness, duplicate effects, model mismatch and reconciliation
-  - Verify: Run targeted lifecycle tests
-  - Commit: 90a15ae8d99087ac8638aef84d45bcabce3c4fee
-- quality (integrated): Own B criterion versioning and quality gates plus generated canonical briefs, verification coverage, independent evidence, changed results and stale rulings. Implement quality.py plus focused integration into run.py, quality.md usage. Preserve existing plan schema via sidecars and use acceptanceCriteria. Lead handles generic non-Git plans. Do not edit other files.
-  - Exercise changing evidence, incomplete coverage, misleading resets and stale briefs
-  - Verify: Run focused quality suite
-  - Commit: f008fe13b84ee8a84f2bc9460ab26960ff664144
-- check (success): Independently exercise integrated recorder against reviewed release gates
-  - Depends on: storage, policy, lifecycle, quality, connect, repairs, fence, closeout
-  - Verify: Run integrated CLI scenarios
-- closeout (integrated): Fix the hook conflict window and restore imported closeout without assigning retroactive seats
-  - Reject pre-resume writes and require independent evidence and observed closure for imported runs
-  - Verify: Run both CLI regressions and the repository suite
-  - Commit: 9f47bd445f90e8ba48167da15298f92a316553de
-- fence (integrated): Block writes after discovering a conflicting durable history
-  - Conflicting histories block reserve and alert hooks
-  - Verify: Exercise recovery CLI
-- connect (integrated): Integrate plan schemas, non-Git interfaces, instructions, seat and policy snapshots, distribution artifacts and cross-module acceptance tests
-  - Targeted recorder tests and regenerated distribution
-  - Verify: Run cross-module tests and validators
-- repairs (integrated): Resolve independent verification findings across the integrated recorder, ledger, recovery and tests
-  - Targeted recorder tests and regenerated distribution
-  - Verify: Run cross-module tests and validators
+| Criterion | Evidence |
+| --- | --- |
+| Recover leadership after interruption or loss of the checkout | Pass. The recovery scenario restored the run from a separate store. The hook alone blocked writes on conflicting histories before resume. |
+| Apply determination and require independent evidence across domains | Pass. Policy tests exercised the routing rules. Imported runs rejected unverified evidence, failed reviewers and moved candidates. |
+| Reconcile assignments, permissions and closure | Pass. Incomplete observations failed the independent probes. The host confirmed the verifier archive and reconciliation found no open workers, approvals or uncertain effects. |
+| Keep release checks deterministic and preserve existing contracts | Pass. `npm run verify` passed all 25 suites, including 398 orchestration tests. The verifier passed 28 scenario checks, 12 probes and 26 distribution checks. Both regressions failed against `5ac792e`. |
+
+## Delivery
+
+The earlier work reached `origin/main` at `5ac792e`. The recovery and closeout fixes were integrated and verified on local `main` only. No push or installation followed. Git preserves the working plan at `02478b1`. Private run evidence remains local to the workspace.
+
+## Follow-ups
+
+The lead should test whether a broad criterion linked to one narrow decision can mask unfinished planning before a worker wait. The checks above establish recorded coverage, not that the lead discovered every design question.
 
 ## Decisions
 
-- D60: answered · Should short assignments use a separate one-shot mode?
-- D61: answered · Who decides which questions the owner must answer?
-- D62: answered · Should the workflow depend on a particular domain?
-- D63: answered · Archive the original four implementation workers and their verifier?
-- D64: answered · Where do the plan and decisions live, and what should remain after closeout?
-- D65: answered · Remove the lifetime launch cap in favor of goal-driven progress and audit the remaining limits?
-- D66: answered · How should the lead maintain the queue as decisions change?
-- D67: answered · Should I extend cleanup to fix the two recorder gaps, recheck the result and archive the new verifier?
+- D60: answered ADR [Persistent goals](../adr/0001-persistent-goals.md) · Use one operating model regardless of expected duration.
+- D61: answered ADR [Decision routing](../adr/0002-decision-routing.md) · Configure when the lead decides and when the owner must answer.
+- D62: answered ADR [Persistent goals](../adr/0001-persistent-goals.md) · Keep the workflow independent of the product or domain.
+- D63: answered local · The owner authorized archiving the five original workers for this run only.
+- D64: answered ADR [Repository outcomes](../adr/0003-repository-outcomes.md) · Preserve the plan and decision ledger in Git and condense the plan after closure.
+- D65: answered ADR [Persistent goals](../adr/0001-persistent-goals.md) · Reassess stalled work instead of capping lifetime launches.
+- D66: answered ADR [Decision routing](../adr/0002-decision-routing.md) · Record independent questions early and revisit dependent choices after rulings.
+- D67: answered local · The owner authorized both recorder fixes, a recheck and the additional verifier archive for this closeout.
 
 [Decision ledger](../../.nthplusio-skills/decisions.json)
