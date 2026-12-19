@@ -1,12 +1,15 @@
 {
-  "schemaVersion": 4,
-  "published": null,
+  "schemaVersion": 6,
+  "published": "https://ampcode.com/artifacts/skills-decisions-0ea8492d-e084-41ef-83ce-7b7bb6dd58b2",
   "notesPublished": null,
   "links": [],
-  "nextId": 60,
+  "nextId": 68,
   "entries": [
     {
+      "consequences": null,
+      "supersededBy": null,
       "after": [],
+      "determination": null,
       "id": "D1",
       "kind": "ask",
       "question": "Where does the ledger of owner decisions live, in decision-needed or in the run recorder?",
@@ -37,7 +40,10 @@
       "legacy": true
     },
     {
+      "consequences": null,
+      "supersededBy": null,
       "after": [],
+      "determination": null,
       "id": "D2",
       "kind": "ask",
       "question": "Does the summary line keep the count of choices made without the owner when nothing is open?",
@@ -68,7 +74,10 @@
       "legacy": true
     },
     {
+      "consequences": null,
+      "supersededBy": null,
       "after": [],
+      "determination": null,
       "id": "D3",
       "kind": "ask",
       "question": "Is the repository's default ledger tracked in Git or ignored?",
@@ -99,7 +108,10 @@
       "legacy": true
     },
     {
+      "consequences": null,
+      "supersededBy": null,
       "after": [],
+      "determination": null,
       "id": "D4",
       "kind": "ask",
       "question": "Do a tracking-projects record and an orchestrated run each keep decisions of their own, or does every skill use one file?",
@@ -130,7 +142,10 @@
       "legacy": true
     },
     {
+      "consequences": [],
+      "supersededBy": null,
       "after": [],
+      "determination": null,
       "id": "D5",
       "kind": "decided",
       "question": "Choices an agent makes without asking go in the same ledger as decided entries.",
@@ -154,7 +169,10 @@
       "legacy": false
     },
     {
+      "consequences": [],
+      "supersededBy": null,
       "after": [],
+      "determination": null,
       "id": "D6",
       "kind": "decided",
       "question": "Each skill that reads the ledger ships a byte-identical copy of decisions.py and its schema.",
@@ -178,7 +196,10 @@
       "legacy": false
     },
     {
+      "consequences": [],
+      "supersededBy": null,
       "after": [],
+      "determination": null,
       "id": "D7",
       "kind": "decided",
       "question": "One file for every skill means one ledger per repository, and a block names a run's task as <rootSlug>/<task>.",
@@ -202,7 +223,10 @@
       "legacy": false
     },
     {
+      "consequences": [],
+      "supersededBy": null,
       "after": [],
+      "determination": null,
       "id": "D8",
       "kind": "decided",
       "question": "The rendered decisions.md stays ignored by Git, with the ledger's backup and scratch files.",
@@ -226,7 +250,10 @@
       "legacy": false
     },
     {
+      "consequences": [],
+      "supersededBy": null,
       "after": [],
+      "determination": null,
       "id": "D9",
       "kind": "decided",
       "question": "A ledger the recorder cannot read holds every launch and refuses nothing else.",
@@ -250,7 +277,10 @@
       "legacy": false
     },
     {
+      "consequences": [],
+      "supersededBy": null,
       "after": [],
+      "determination": null,
       "id": "D10",
       "kind": "decided",
       "question": "answer refuses an ask whose current card is not recorded as shown; veto is unchanged.",
@@ -274,7 +304,10 @@
       "legacy": false
     },
     {
+      "consequences": [],
+      "supersededBy": null,
       "after": [],
+      "determination": null,
       "id": "D11",
       "kind": "decided",
       "question": "A ledger with a repeated id after a Git merge is refused and repaired by hand; there is no automatic merge.",
@@ -298,7 +331,10 @@
       "legacy": false
     },
     {
+      "consequences": [],
+      "supersededBy": null,
       "after": [],
+      "determination": null,
       "id": "D12",
       "kind": "decided",
       "question": "A tracking-projects record holds no decisions, and an older record is moved by the commands check prints, with no import command.",
@@ -322,7 +358,10 @@
       "legacy": true
     },
     {
+      "consequences": [],
+      "supersededBy": null,
       "after": [],
+      "determination": null,
       "id": "D13",
       "kind": "decided",
       "question": "In a new thread, list --not-shown-in WHERE returns the cards to show again, matching WHERE as a substring.",
@@ -346,7 +385,10 @@
       "legacy": false
     },
     {
+      "consequences": [],
+      "supersededBy": null,
       "after": [],
+      "determination": null,
       "id": "D14",
       "kind": "decided",
       "question": "The recorder's in-place receipts leave out the ledger, its backup and scratch files, and decisions.md.",
@@ -370,7 +412,10 @@
       "legacy": false
     },
     {
+      "consequences": [],
+      "supersededBy": null,
       "after": [],
+      "determination": null,
       "id": "D15",
       "kind": "decided",
       "question": "shown refuses without --where, the place the owner saw the cards.",
@@ -394,7 +439,10 @@
       "legacy": true
     },
     {
+      "consequences": [],
+      "supersededBy": null,
       "after": [],
+      "determination": null,
       "id": "D16",
       "kind": "decided",
       "question": "record.py check does not try to catch a decision told in plain prose outside the record's Decisions section.",
@@ -418,7 +466,10 @@
       "legacy": true
     },
     {
+      "consequences": [],
+      "supersededBy": null,
       "after": [],
+      "determination": null,
       "id": "D17",
       "kind": "decided",
       "question": "A card names what it holds up in backticks, and record.py check fails unless those names are exactly the ask's blocks.",
@@ -442,7 +493,10 @@
       "legacy": false
     },
     {
+      "consequences": [],
+      "supersededBy": null,
       "after": [],
+      "determination": null,
       "id": "D18",
       "kind": "decided",
       "question": "record.py refuses a --ledger inside a Git repository that is not that repository's own ledger.",
@@ -466,7 +520,10 @@
       "legacy": false
     },
     {
+      "consequences": null,
+      "supersededBy": null,
       "after": [],
+      "determination": null,
       "id": "D19",
       "kind": "ask",
       "question": "record.py check still passes some decisions written into a project record. Commit with that limit stated, or widen the check first?",
@@ -500,7 +557,10 @@
       "legacy": true
     },
     {
+      "consequences": [],
+      "supersededBy": null,
       "after": [],
+      "determination": null,
       "id": "D20",
       "kind": "decided",
       "question": "Acceptance check 15 now lists the forms record.py check fails on, in place of \"any decision written in the record\".",
@@ -524,7 +584,10 @@
       "legacy": true
     },
     {
+      "consequences": [],
+      "supersededBy": null,
       "after": [],
+      "determination": null,
       "id": "D21",
       "kind": "decided",
       "question": "The final check gets a fourth attempt, by maxAttempts 4 on that task alone; the run's retry setting stays at three.",
@@ -548,7 +611,10 @@
       "legacy": false
     },
     {
+      "consequences": [],
+      "supersededBy": null,
       "after": [],
+      "determination": null,
       "id": "D22",
       "kind": "decided",
       "question": "record.py check exempts three lines of the record's own format, and a heading that only says rule or rules is not read as naming a ruling.",
@@ -572,7 +638,10 @@
       "legacy": true
     },
     {
+      "consequences": null,
+      "supersededBy": null,
       "after": [],
+      "determination": null,
       "id": "D23",
       "kind": "ask",
       "question": "The fourth and last check failed only on missing tests, since added. Commit on the lead's own proof, or get an independent fifth check first?",
@@ -606,7 +675,10 @@
       "legacy": true
     },
     {
+      "consequences": null,
+      "supersededBy": null,
       "after": [],
+      "determination": null,
       "id": "D24",
       "kind": "ask",
       "question": "The fifth check failed on one rule with no test and found one gap in the script. Fix both and commit on the lead's own proof, or have the fixes checked independently first?",
@@ -640,7 +712,10 @@
       "legacy": true
     },
     {
+      "consequences": [],
+      "supersededBy": null,
       "after": [],
+      "determination": null,
       "id": "D25",
       "kind": "decided",
       "question": "This run's dispatch limit is 21 and its final check has a sixth attempt; no setting in the repository changes.",
@@ -664,7 +739,10 @@
       "legacy": true
     },
     {
+      "consequences": [],
+      "supersededBy": null,
       "after": [],
+      "determination": null,
       "id": "D26",
       "kind": "decided",
       "question": "Every label, ruling verb and heading name of record.py check has its own test case, and a line that opens with Needs fails whatever follows it.",
@@ -688,7 +766,10 @@
       "legacy": true
     },
     {
+      "consequences": [],
+      "supersededBy": null,
       "after": [],
+      "determination": null,
       "id": "D27",
       "kind": "decided",
       "question": "The sixth check runs again after its orb failed, on a seventh attempt and a 22nd dispatch, for this run only.",
@@ -712,7 +793,10 @@
       "legacy": true
     },
     {
+      "consequences": null,
+      "supersededBy": null,
       "after": [],
+      "determination": null,
       "id": "D28",
       "kind": "ask",
       "question": "The sixth check failed on two more rules with no test. Add the two tests and commit, or check again first, and does the next check hunt for new gaps or only repeat the ones found?",
@@ -747,7 +831,10 @@
       "legacy": true
     },
     {
+      "consequences": [],
+      "supersededBy": null,
       "after": [],
+      "determination": null,
       "id": "D29",
       "kind": "decided",
       "question": "This run's dispatch limit is 24 and its final check has an eighth attempt, for the seventh check the owner chose in D28; no setting in the repository changes.",
@@ -771,7 +858,10 @@
       "legacy": true
     },
     {
+      "consequences": null,
+      "supersededBy": null,
       "after": [],
+      "determination": null,
       "id": "D30",
       "kind": "ask",
       "question": "Ship the ledger work now without the seventh check chosen in D28, or wait for it?",
@@ -804,7 +894,10 @@
       "legacy": true
     },
     {
+      "consequences": [],
+      "supersededBy": null,
       "after": [],
+      "determination": null,
       "id": "D31",
       "kind": "decided",
       "question": "With the orchestrate set dropped, remove everything only that set used, and keep sync.py's port, extension and plugin-publishing features.",
@@ -828,7 +921,10 @@
       "legacy": true
     },
     {
+      "consequences": [],
+      "supersededBy": null,
       "after": [],
+      "determination": null,
       "id": "D32",
       "kind": "decided",
       "question": "Point the poteto-mode pointer from its SKILL.md, because upstream no longer ships playbooks/orchestrate.md.",
@@ -852,7 +948,10 @@
       "legacy": true
     },
     {
+      "consequences": [],
+      "supersededBy": null,
       "after": [],
+      "determination": null,
       "id": "D33",
       "kind": "decided",
       "question": "Replace the 80-line orchestration workflow reference with a short router to orchestrating-work.",
@@ -876,7 +975,10 @@
       "legacy": true
     },
     {
+      "consequences": [],
+      "supersededBy": null,
       "after": [],
+      "determination": null,
       "id": "D34",
       "kind": "decided",
       "question": "Remove the dashboard contract's Amp publication receipt subsection along with the producer that read it.",
@@ -900,7 +1002,10 @@
       "legacy": false
     },
     {
+      "consequences": [],
+      "supersededBy": null,
       "after": [],
+      "determination": null,
       "id": "D35",
       "kind": "decided",
       "question": "In the shipped Amp profile, drop the slack-signal row and the run-naming section, and rewrite the cursor-sdk and cursor-tools rows.",
@@ -924,7 +1029,10 @@
       "legacy": true
     },
     {
+      "consequences": [],
+      "supersededBy": null,
       "after": [],
+      "determination": null,
       "id": "D36",
       "kind": "decided",
       "question": "For the workspace refresh, run the pstack sync against cursor/plugins at 0a7e681 and drop the slack-signal row from the saved Amp profile.",
@@ -948,7 +1056,10 @@
       "legacy": true
     },
     {
+      "consequences": [],
+      "supersededBy": null,
       "after": [],
+      "determination": null,
       "id": "D37",
       "kind": "decided",
       "question": "A ledger written before cards had fields is rewritten on its first save, and each earlier card moves into that decision's notes file.",
@@ -972,7 +1083,10 @@
       "added": "2026-12-15T15:54:50.936+00:00"
     },
     {
+      "consequences": [],
+      "supersededBy": null,
       "after": [],
+      "determination": null,
       "id": "D38",
       "kind": "decided",
       "question": "A card's word caps are fixed in decisions.py and are not a setting: 30 for the question, 35 to 60 per field, 170 for the card, 210 with an example.",
@@ -996,7 +1110,10 @@
       "added": "2026-12-15T15:54:50.971+00:00"
     },
     {
+      "consequences": [],
+      "supersededBy": null,
       "after": [],
+      "determination": null,
       "id": "D39",
       "kind": "decided",
       "question": "The decisions page and an orchestrated run's report give each ruling one line, cut at 160 characters; the ledger keeps your full words.",
@@ -1020,7 +1137,10 @@
       "added": "2026-12-15T15:54:51.008+00:00"
     },
     {
+      "consequences": [],
+      "supersededBy": null,
       "after": [],
+      "determination": null,
       "id": "D40",
       "kind": "decided",
       "question": "tracking-projects no longer has its own card template or card checks; its overview page draws each open decision from the ledger's fields and gives each ruling one line.",
@@ -1044,7 +1164,10 @@
       "added": "2026-12-15T16:19:16.529+00:00"
     },
     {
+      "consequences": [],
+      "supersededBy": null,
       "after": [],
+      "determination": null,
       "id": "D41",
       "kind": "decided",
       "question": "decisions.py gains import, which records a decision closed before the ledger held it as one row, and tracking-projects prints it for closed items in an older record.",
@@ -1068,7 +1191,10 @@
       "added": "2026-12-15T21:06:31.857+00:00"
     },
     {
+      "consequences": [],
+      "supersededBy": null,
       "after": [],
+      "determination": null,
       "id": "D42",
       "kind": "decided",
       "question": "The rendered page says it is never edited by hand, and render names the published page to replace; no script checks what is at that address.",
@@ -1092,7 +1218,10 @@
       "added": "2026-12-15T21:06:31.893+00:00"
     },
     {
+      "consequences": [],
+      "supersededBy": null,
       "after": [],
+      "determination": null,
       "id": "D43",
       "kind": "decided",
       "question": "The ledger file is now version 3 and holds, for the whole page, an address of published notes and up to five named links.",
@@ -1116,7 +1245,10 @@
       "added": "2026-12-16T00:11:38.644+00:00"
     },
     {
+      "consequences": [],
+      "supersededBy": null,
       "after": [],
+      "determination": null,
       "id": "D44",
       "kind": "decided",
       "question": "A card and the page give a notes file's path as text until publish-notes records an address, and link the notes after that.",
@@ -1140,7 +1272,10 @@
       "added": "2026-12-16T00:11:38.680+00:00"
     },
     {
+      "consequences": [],
+      "supersededBy": null,
       "after": [],
+      "determination": null,
       "id": "D45",
       "kind": "decided",
       "question": "render --notes writes every notes file as one page, each under its decision's id and question.",
@@ -1164,7 +1299,10 @@
       "added": "2026-12-16T00:11:38.717+00:00"
     },
     {
+      "consequences": [],
+      "supersededBy": null,
       "after": [],
+      "determination": null,
       "id": "D46",
       "kind": "decided",
       "question": "The run report and the project overview follow the page, and the overview links only web addresses.",
@@ -1188,7 +1326,10 @@
       "added": "2026-12-16T00:11:38.753+00:00"
     },
     {
+      "consequences": [],
+      "supersededBy": null,
       "after": [],
+      "determination": null,
       "id": "D47",
       "kind": "decided",
       "question": "The lead inspects each running worker thread every 30 minutes by default, set by limits.check_minutes, with 0 turning it off.",
@@ -1212,7 +1353,10 @@
       "added": "2026-12-16T05:08:34.143+00:00"
     },
     {
+      "consequences": [],
+      "supersededBy": null,
       "after": [],
+      "determination": null,
       "id": "D48",
       "kind": "decided",
       "question": "dispatch refuses a launch with no brief file, except the lead's own work, and keeps each brief in the run's workspace.",
@@ -1236,7 +1380,10 @@
       "added": "2026-12-16T05:08:34.178+00:00"
     },
     {
+      "consequences": [],
+      "supersededBy": null,
       "after": [],
+      "determination": null,
       "id": "D49",
       "kind": "decided",
       "question": "The run's state file moves to version 5, so a run started on the older skill needs one sync before its next write.",
@@ -1260,7 +1407,10 @@
       "added": "2026-12-16T05:08:34.212+00:00"
     },
     {
+      "consequences": [],
+      "supersededBy": null,
       "after": [],
+      "determination": null,
       "id": "D50",
       "kind": "decided",
       "question": "The standing rules every recorder command prints may now hold 150 words, up from 130.",
@@ -1284,7 +1434,10 @@
       "added": "2026-12-16T05:08:34.248+00:00"
     },
     {
+      "consequences": [],
+      "supersededBy": null,
       "after": [],
+      "determination": null,
       "id": "D51",
       "kind": "decided",
       "question": "A finished worker the lead may close holds one of the run's worker slots until it is closed, and a launch past the limit is refused.",
@@ -1308,7 +1461,10 @@
       "added": "2026-12-16T16:51:50.030+00:00"
     },
     {
+      "consequences": [],
+      "supersededBy": null,
       "after": [],
+      "determination": null,
       "id": "D52",
       "kind": "decided",
       "question": "An agent the run did not dispatch, recorded with the new adopt command, is closed only after you agree, whatever authority says.",
@@ -1332,7 +1488,10 @@
       "added": "2026-12-16T16:51:50.066+00:00"
     },
     {
+      "consequences": [],
+      "supersededBy": null,
       "after": [],
+      "determination": null,
       "id": "D53",
       "kind": "decided",
       "question": "A plan that does not name closeWorkers now lets the lead close finished workers without asking, also in a run already under way.",
@@ -1356,7 +1515,10 @@
       "added": "2026-12-16T16:51:50.101+00:00"
     },
     {
+      "consequences": [],
+      "supersededBy": null,
       "after": [],
+      "determination": null,
       "id": "D54",
       "kind": "decided",
       "question": "integrate --merged checks only the paths the landed commit changed, and does not prove that all of the task's branch landed.",
@@ -1380,7 +1542,10 @@
       "added": "2026-12-16T16:51:50.136+00:00"
     },
     {
+      "consequences": null,
+      "supersededBy": null,
       "after": [],
+      "determination": null,
       "id": "D55",
       "kind": "ask",
       "question": "Which facts should set the priority order of open decisions?",
@@ -1412,6 +1577,10 @@
       "added": "2026-12-16T17:51:13.570+00:00"
     },
     {
+      "consequences": [],
+      "supersededBy": null,
+      "after": [],
+      "determination": null,
       "id": "D56",
       "kind": "decided",
       "question": "Among decisions that each let work start now, the one with more work waiting on its answer comes first, as the card's example had it.",
@@ -1424,7 +1593,6 @@
       "ifWait": "",
       "tradeoff": "",
       "blocks": [],
-      "after": [],
       "legacy": false,
       "status": "standing",
       "ruling": null,
@@ -1436,6 +1604,10 @@
       "added": "2026-12-16T22:17:09.603+00:00"
     },
     {
+      "consequences": [],
+      "supersededBy": null,
+      "after": [],
+      "determination": null,
       "id": "D57",
       "kind": "decided",
       "question": "The recorder saves each run's task counts to a file in its workspace on every write, and the ledger script reads that file.",
@@ -1448,7 +1620,6 @@
       "ifWait": "",
       "tradeoff": "",
       "blocks": [],
-      "after": [],
       "legacy": false,
       "status": "standing",
       "ruling": null,
@@ -1460,6 +1631,10 @@
       "added": "2026-12-16T22:17:09.646+00:00"
     },
     {
+      "consequences": [],
+      "supersededBy": null,
+      "after": [],
+      "determination": null,
       "id": "D58",
       "kind": "decided",
       "question": "An ask can name the open asks to answer first with --after, and the ledger file moved to schemaVersion 4 to hold it.",
@@ -1472,7 +1647,6 @@
       "ifWait": "",
       "tradeoff": "",
       "blocks": [],
-      "after": [],
       "legacy": false,
       "status": "standing",
       "ruling": null,
@@ -1484,6 +1658,10 @@
       "added": "2026-12-16T22:17:09.689+00:00"
     },
     {
+      "consequences": [],
+      "supersededBy": null,
+      "after": [],
+      "determination": null,
       "id": "D59",
       "kind": "decided",
       "question": "With more than one decision open, each card and page entry carries a Priority line with its place and the counts behind it.",
@@ -1496,7 +1674,6 @@
       "ifWait": "",
       "tradeoff": "",
       "blocks": [],
-      "after": [],
       "legacy": false,
       "status": "standing",
       "ruling": null,
@@ -1506,6 +1683,268 @@
         "where": "https://ampcode.com/threads/T-01a27550-22bf-77e6-8cf1-833637208b4f"
       },
       "added": "2026-12-16T22:17:09.731+00:00"
+    },
+    {
+      "id": "D60",
+      "kind": "ask",
+      "question": "Should short assignments use a separate one-shot mode?",
+      "recommendation": "",
+      "why": "",
+      "now": "",
+      "example": "",
+      "options": [],
+      "steps": [],
+      "ifWait": "",
+      "tradeoff": "",
+      "blocks": [],
+      "after": [],
+      "determination": null,
+      "consequences": null,
+      "supersededBy": null,
+      "legacy": false,
+      "status": "answered",
+      "ruling": {
+        "text": "this should really be the only mode as it could be used for a single orchestration as well as continue on. you dont know when you start how long you might have to go",
+        "at": "2026-12-19T01:15:31+00:00",
+        "where": "Owner instruction in the persistent orchestration design thread"
+      },
+      "withdrawn": null,
+      "shown": null,
+      "added": "2026-12-19T01:15:31+00:00"
+    },
+    {
+      "id": "D61",
+      "kind": "ask",
+      "question": "Who decides which questions the owner must answer?",
+      "recommendation": "",
+      "why": "",
+      "now": "",
+      "example": "",
+      "options": [],
+      "steps": [],
+      "ifWait": "",
+      "tradeoff": "",
+      "blocks": [],
+      "after": [],
+      "determination": null,
+      "consequences": null,
+      "supersededBy": null,
+      "legacy": false,
+      "status": "answered",
+      "ruling": {
+        "text": "Architect the complete solution around this single persistent operating model including the level of determination as a part of configuration for a run, where this determines the questions a user must answer vs the orchestrator answering itself based on importance to overall outcome or complexity.",
+        "at": "2026-12-19T01:20:17+00:00",
+        "where": "Owner instruction in the persistent orchestration design thread"
+      },
+      "withdrawn": null,
+      "shown": null,
+      "added": "2026-12-19T01:20:17+00:00"
+    },
+    {
+      "id": "D62",
+      "kind": "ask",
+      "question": "Should the workflow depend on a particular domain?",
+      "recommendation": "",
+      "why": "",
+      "now": "",
+      "example": "",
+      "options": [],
+      "steps": [],
+      "ifWait": "",
+      "tradeoff": "",
+      "blocks": [],
+      "after": [],
+      "determination": null,
+      "consequences": null,
+      "supersededBy": null,
+      "legacy": false,
+      "status": "answered",
+      "ruling": {
+        "text": "Don't get confused by the current example thread. This orchestrator is agnostic to the type of work or future work",
+        "at": "2026-12-19T01:22:29+00:00",
+        "where": "Owner instruction in the persistent orchestration design thread"
+      },
+      "withdrawn": null,
+      "shown": null,
+      "added": "2026-12-19T01:22:29+00:00"
+    },
+    {
+      "id": "D63",
+      "kind": "ask",
+      "question": "Archive the original four implementation workers and their verifier?",
+      "recommendation": "",
+      "why": "",
+      "now": "",
+      "example": "",
+      "options": [],
+      "steps": [],
+      "ifWait": "",
+      "tradeoff": "",
+      "blocks": [],
+      "after": [],
+      "determination": null,
+      "consequences": null,
+      "supersededBy": null,
+      "legacy": false,
+      "status": "answered",
+      "ruling": {
+        "text": "Archive all five workers.",
+        "at": "2026-12-19T03:32:59+00:00",
+        "where": "Owner instruction in the persistent orchestration design thread"
+      },
+      "withdrawn": null,
+      "shown": null,
+      "added": "2026-12-19T03:32:59+00:00"
+    },
+    {
+      "id": "D64",
+      "kind": "ask",
+      "question": "Where do the plan and decisions live, and what should remain after closeout?",
+      "recommendation": "",
+      "why": "",
+      "now": "",
+      "example": "",
+      "options": [],
+      "steps": [],
+      "ifWait": "",
+      "tradeoff": "",
+      "blocks": [],
+      "after": [],
+      "determination": null,
+      "consequences": null,
+      "supersededBy": null,
+      "legacy": false,
+      "status": "answered",
+      "ruling": {
+        "text": "It needs to keep working in the repo including plans and decisions. It also needs a cleanup and consolidation skill for when orchestration is finished to condense the plan and decisions into a clean outcome and adr record",
+        "at": "2026-12-19T14:36:30+00:00",
+        "where": "Owner instruction in the persistent orchestration design thread"
+      },
+      "withdrawn": null,
+      "shown": null,
+      "added": "2026-12-19T14:36:30+00:00"
+    },
+    {
+      "id": "D65",
+      "kind": "ask",
+      "question": "Remove the lifetime launch cap in favor of goal-driven progress and audit the remaining limits?",
+      "recommendation": "",
+      "why": "",
+      "now": "",
+      "example": "",
+      "options": [],
+      "steps": [],
+      "ifWait": "",
+      "tradeoff": "",
+      "blocks": [],
+      "after": [],
+      "determination": null,
+      "consequences": null,
+      "supersededBy": null,
+      "legacy": false,
+      "status": "answered",
+      "ruling": {
+        "text": "Implement this throughout the orchestrator, including the audit of every other limit",
+        "at": "2026-12-19T19:09:25+00:00",
+        "where": "Owner instruction in the persistent orchestration design thread"
+      },
+      "withdrawn": null,
+      "shown": null,
+      "added": "2026-12-19T19:09:25+00:00"
+    },
+    {
+      "id": "D66",
+      "kind": "ask",
+      "question": "How should the lead maintain the queue as decisions change?",
+      "recommendation": "",
+      "why": "",
+      "now": "",
+      "example": "",
+      "options": [],
+      "steps": [],
+      "ifWait": "",
+      "tradeoff": "",
+      "blocks": [],
+      "after": [],
+      "determination": null,
+      "consequences": null,
+      "supersededBy": null,
+      "legacy": false,
+      "status": "answered",
+      "ruling": {
+        "text": "So what we want to do is make sure that it is going through and thinking through and planning out the decisions that are needed and putting them into the decision queue as it goes, so that we can continue working through the decision queue together to make the decisions that are needed. We already have the idea of it making decisions, tracking those decisions, etc. Based off of the level of autonomy that we're providing it, is changing those things. Those sort of things are in place and just need to be worked out and tested. But this is a different layer on top of that. There's also the idea that decisions should be refactored each time a decision is made if it affects other decisions.",
+        "at": "2026-12-19T15:46:29+00:00",
+        "where": "Owner instruction on decision planning and dependencies"
+      },
+      "withdrawn": null,
+      "shown": null,
+      "added": "2026-12-19T15:46:29+00:00"
+    },
+    {
+      "id": "D67",
+      "kind": "ask",
+      "question": "Should I extend cleanup to fix the two recorder gaps, recheck the result and archive the new verifier?",
+      "recommendation": "(a) Fix both locally, then archive the verifier once its evidence is saved and consolidate the run.",
+      "why": "I reproduced a reservation on conflicting history after the warning. The recorder also never evaluates closeout for this older run.",
+      "now": "Ten of eleven criteria passed. The original archive approval covered five workers, not the new verifier.",
+      "example": "After a recovery warning, (a) prevents a worker reservation immediately. With (b), the lead must run recovery first.",
+      "options": [
+        "Repair both gaps, recheck, and archive the verifier after retaining its work. Keep changes local.",
+        "Leave the run active and the verifier available. Defer both repairs."
+      ],
+      "steps": [],
+      "ifWait": "",
+      "tradeoff": "This expands cleanup into a recorder change, but preserves the same evidence requirements for old and new runs.",
+      "blocks": [
+        "persistence/check"
+      ],
+      "after": [],
+      "determination": null,
+      "consequences": [
+        {
+          "id": "D67.1",
+          "kind": "work",
+          "what": "Fence conflicting histories, verify imported closeout and consolidate locally after archiving the verifier.",
+          "tasks": [
+            "persistence/check"
+          ],
+          "party": "",
+          "next": "",
+          "state": "implemented",
+          "added": "2026-12-19T22:31:48.097+00:00",
+          "implemented": {
+            "at": "2026-12-19T22:36:01.296+00:00",
+            "evidence": "7493478 and 9f47bd4: hook conflict fencing and imported closeout with independent evidence."
+          },
+          "verified": null,
+          "resolved": null,
+          "dropped": null
+        }
+      ],
+      "supersededBy": null,
+      "legacy": false,
+      "status": "answered",
+      "ruling": {
+        "text": "D67a. Fix both and finish consolidation.",
+        "at": "2026-12-19T22:31:47.888+00:00",
+        "where": "https://ampcode.com/threads/T-01a28aed-6818-752c-aa1a-ea61ad2dd7e9 message 1667"
+      },
+      "withdrawn": null,
+      "shown": {
+        "at": "2026-12-19T22:20:02.839+00:00",
+        "where": "https://ampcode.com/artifacts/skills-decisions-0ea8492d-e084-41ef-83ce-7b7bb6dd58b2?version=1"
+      },
+      "added": "2026-12-19T22:19:21.738+00:00"
     }
+  ],
+  "documentRequired": true,
+  "publishedRevision": "5e69d307ae758f654aafb934a4650b8e423eee80ab937df139acc4085469e092",
+  "publishedBlockers": [
+    "66690c66601ea3d017a021ec6857588a510547bd435c4e94d01561c7744a440f",
+    "2e17d4783c76f0c9e17d7060ac1b4af7874d08c275ec8673c84c1d5b925a7661",
+    "2ca9bf75cbcd1a8805ce87326e5ce2a24ab02633939df9ec65b950da148cf759",
+    "973a2798a23972e4982ea2714cff63d06f9e56fa75614c3af37640ed0e16180f",
+    "29d9c36c180d08826de1889fe70d082081a9a580d5eeb1fdabfb40afa664295a",
+    "3ae250186741dff9d0cc228054726321452b7ce24c3bc53e1ceb1ef702c0d049"
   ]
 }
