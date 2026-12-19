@@ -152,6 +152,29 @@ class Triage(unittest.TestCase):
         self.assertEqual(self.plan(settings={"values": {"evidence": {"frames": "none"}}})["writes"][0]["evidence"],
                          [{"link": "https://thenact.com/recordings/rec-1", "at": "1:02:03"}])
 
+    def test_a_marker_the_tracker_escaped_is_still_found(self):
+        # Prevents: a rerun missing a filed comment because Linear stored the marker as \\[triage-key: …\\].
+        frozen = self.plan()
+        comment = frozen["writes"][1]
+        stored = comment["body"].replace("[triage-key", "\\[triage-key").replace("N2]", "N2\\]")
+        other = {"identifier": "UI-2", "comments": [stored.replace("N2\\]", "N20\\]")]}
+        self.assertEqual(triage.marked(frozen, "W2", [{"identifier": "UI-985", "comments": [{"body": stored}]}, other]),
+                         ["UI-985"])
+
+    def test_compare_accepts_the_trackers_rewrites_of_a_correct_write(self):
+        # Prevents: a readback that fails every Linear write, because Linear rewrites links, references and bullets.
+        frozen = self.plan({**LEDGER, "findings": [finding("N2", {
+            "type": "fold_into", "ticket": "UI-985",
+            "comment": "Open PR #3745 still leaves:\n- DataOperations\n\nSeen at https://thenact.com/recordings/rec-1, 0:02:44."})]})
+        planned = frozen["writes"][0]["body"]
+        url = "https://thenact.com/recordings/rec-1"
+        stored = (planned.replace("PR #3745", 'PR <pull-request id="9" label="org/platform#3745" href="https://x" />')
+                  .replace(f"at {url},", f"at [{url}](<{url}>),").replace(f"Evidence: {url}", f"Evidence: [{url}](<{url}>)")
+                  .replace("- DataOperations", "* DataOperations").replace("[triage-key", "\\[triage-key").replace("N2]", "N2\\]"))
+        self.assertEqual(triage.compare(frozen, "W1", {"comments": ["older", stored]}), [])
+        self.assertIn("comment: the planned comment is not on the ticket",
+                      triage.compare(frozen, "W1", {"comments": [stored.replace("DataOperations", "DocumentExchange")]}))
+
     def test_compare_checks_the_evidence(self):
         # Prevents: a readback that passes a ticket whose screenshot was never attached.
         frozen = self.plan()

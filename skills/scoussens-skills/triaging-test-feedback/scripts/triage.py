@@ -7,6 +7,7 @@
   triage.py pending PLAN --approved HASH --filed LOG --tracker TRACKER.json
                                                       writes the approval covers and the log has not finished
   triage.py record LOG --plan PLAN --write W1 --status done|existing|failed [--ticket ID] [--url URL] [--note TEXT]
+  triage.py marked PLAN --write W1 --readback TICKETS.json   tickets read back that already hold the write's marker
   triage.py compare PLAN --write W1 --readback TICKET.json
 
 TRACKER.json and TRIAGE.json are `skills_config.py get` output. LOG is a JSON Lines filing log keyed by each
@@ -213,6 +214,37 @@ def normalize(text):
     return re.sub(r"\s+", " ", str(text or "")).strip()
 
 
+def plain(text):
+    """Stored Markdown as a reader sees it. Trackers rewrite what they store: Linear escapes brackets, wraps bare
+    links as [url](<url>), turns references such as PR #12 into tags with a label, and changes bullet marks."""
+    text = re.sub(r'<[a-z][\w-]*\b[^>]*?\blabel="([^"]*)"[^>]*?/>', r"\1", str(text or ""))
+    text = re.sub(r"\[([^\]\n]*)\]\(<?[^)\s>]*>?\)", r"\1", text)
+    text = re.sub(r"\\([\\`*_{}\[\]()#+\-.!<>|~])", r"\1", text)
+    text = re.sub(r"(?m)^(\s*)[-*+](?=\s)", r"\1*", text)
+    return normalize(text)
+
+
+def same_text(planned, stored):
+    """True when the stored text says what the plan wrote, word for word, allowing the tracker's rewrites, such as
+    `#12` stored as `owner/repo#12`."""
+    want, got = plain(planned).split(), plain(stored).split()
+    return len(want) == len(got) and all(w == g or w in g for w, g in zip(want, got))
+
+
+def texts(ticket):
+    return [str(ticket.get("body") or ticket.get("description") or "")] + [
+        str(c.get("body") if isinstance(c, dict) else c) for c in ticket.get("comments") or []]
+
+
+def marked(frozen, write_id, tickets):
+    """Tickets read back from the tracker that already hold this write's marker, in the form the tracker stored."""
+    write = next((w for w in frozen["writes"] if w["id"] == write_id), None)
+    if write is None:
+        fail(f"plan has no write {write_id}")
+    tickets = tickets if isinstance(tickets, list) else [tickets]
+    return [t.get("identifier") or t.get("id") for t in tickets if any(write["key"] in plain(x) for x in texts(t))]
+
+
 def compare(frozen, write_id, readback):
     """Differences between a whole ticket read back from the tracker and what the plan said to write."""
     write = next((w for w in frozen["writes"] if w["id"] == write_id), None)
@@ -228,17 +260,16 @@ def compare(frozen, write_id, readback):
                 normalize(got).lower() == normalize(wanted).lower()
             if not same:
                 problems.append(f"{field}: planned {wanted!r}, read back {got!r}")
-        if normalize(write["fields"]["body"]) != normalize(readback.get("body")):
+        if not same_text(write["fields"]["body"], readback.get("body")):
             problems.append("body: read back differs from the planned body")
     else:
-        comments = [normalize(c) for c in readback.get("comments", [])]
-        if normalize(write["body"]) not in comments:
+        if not any(same_text(write["body"], c) for c in texts(readback)[1:]):
             problems.append("comment: the planned comment is not on the ticket")
         if write["action"] == "close" and normalize(readback.get("state")).lower() not in ("closed", "done", "canceled", "cancelled"):
             problems.append(f"state: planned closed, read back {readback.get('state')!r}")
         if write["action"] == "mark_duplicate" and write["keep"] not in readback.get("duplicate_of", []):
             problems.append(f"duplicate_of: planned {write['keep']}, read back {readback.get('duplicate_of')!r}")
-    text = str(readback.get("body", "")) + " ".join(map(str, readback.get("comments", [])))
+    text = " ".join(plain(x) for x in texts(readback))
     if write["key"] not in text:
         problems.append(f"marker: {write['key']} is missing, so a rerun could file this again")
     attached = " ".join(map(str, readback.get("attachments", [])))
@@ -273,6 +304,10 @@ def main():
     log.add_argument("--status", required=True, choices=("done", "existing", "failed"))
     for name in ("--ticket", "--url", "--note"):
         log.add_argument(name)
+    seen_key = sub.add_parser("marked")
+    seen_key.add_argument("plan")
+    seen_key.add_argument("--write", required=True)
+    seen_key.add_argument("--readback", required=True)
     same = sub.add_parser("compare")
     same.add_argument("plan")
     same.add_argument("--write", required=True)
@@ -289,6 +324,8 @@ def main():
             result = pending(read(args.plan), args.approved, args.filed, read(args.tracker))
         elif args.command == "record":
             result = record(args.log, read(args.plan), args.write, args.status, args.ticket, args.url, args.note)
+        elif args.command == "marked":
+            result = marked(read(args.plan), args.write, read(args.readback))
         else:
             result = compare(read(args.plan), args.write, read(args.readback))
             print(json.dumps(result, indent=2))
