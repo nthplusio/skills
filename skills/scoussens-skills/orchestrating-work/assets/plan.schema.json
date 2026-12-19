@@ -6,6 +6,7 @@
   "required": ["goal", "rootSlug", "authority", "tasks"],
   "properties": {
     "determination": {"enum": ["low", "balanced", "high"]},
+    "decisionIds": {"type": "array", "items": {"type": "string", "pattern": "^D[1-9][0-9]*$"}, "description": "Shared ledger IDs that apply even without a task block or citation."},
     "ledgerRequired": {"type": "boolean", "description": "Hold launches until this workspace's decision ledger is available."},
     "$schema": {"type": "string"},
     "goal": {"$ref": "#/$defs/text", "description": "the owner's goal, in their words"},

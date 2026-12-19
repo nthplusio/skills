@@ -77,6 +77,15 @@
       "homepage": "https://github.com/nthplusio/skills/tree/main/skills/scoussens-skills/configuring-skills"
     },
     {
+      "name": "consolidating-orchestration",
+      "source": "./skills/scoussens-skills/consolidating-orchestration",
+      "description": "Cleans up the repository when orchestration finishes. Use to condense a finished plan in place, record what shipped and what remains, and turn lasting decisions into linked architecture decision records (ADRs). Not for live progress reports, deciding open questions or deleting run state.",
+      "version": "0.0.0",
+      "category": "productivity",
+      "strict": false,
+      "homepage": "https://github.com/nthplusio/skills/tree/main/skills/scoussens-skills/consolidating-orchestration"
+    },
+    {
       "name": "dashboard",
       "source": "./skills/scoussens-skills/dashboard",
       "description": "Renders a producer-owned status file as a self-contained HTML page for non-technical readers and refreshes it at the user's chosen destination. Use for a run dashboard, thread status page, subagent progress view, or a coordinating skill's report. The producer determines status; this skill renders the record rather than judging it.",

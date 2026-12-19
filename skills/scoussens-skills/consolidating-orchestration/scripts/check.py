@@ -1,0 +1,114 @@
+"""Check an orchestration outcome against its committed scope, ledger and ADRs."""
+
+import argparse
+from hashlib import sha256
+import json
+from pathlib import Path
+import re
+import subprocess
+
+
+def require(condition, message):
+    if not condition:
+        raise ValueError(message)
+
+
+def sections(text):
+    parts = re.split(r'^## (.+?) *$', text, flags=re.M)
+    result = {}
+    for heading, body in zip(parts[1::2], parts[2::2]):
+        require(heading not in result, f'duplicate ## {heading}')
+        result[heading] = body.strip()
+    return result
+
+
+def decisions(doc):
+    body = doc.get('Decisions', '')
+    if body == '- None recorded.':
+        return {}
+    rows = {}
+    for line in body.splitlines():
+        if not line.strip() or line == '[Decision ledger](../../.nthplusio-skills/decisions.json)':
+            continue
+        match = re.fullmatch(r'- (D[1-9][0-9]*): (.+)', line)
+        require(match, 'expected - D1: ... under ## Decisions')
+        ident, detail = match.groups()
+        require(ident not in rows, f'duplicate decision {ident}')
+        rows[ident] = detail
+    require(rows, 'include ## Decisions with rows or - None recorded.')
+    return rows
+
+
+def check_adr(plan, directory, link):
+    target = Path(link)
+    adr = (plan.parent / target).resolve()
+    require(not target.is_absolute() and adr.is_relative_to(directory) and adr.suffix == '.md',
+            f'use a relative Markdown link into {directory}: {link}')
+    text = adr.read_text(encoding='utf-8')
+    doc = sections(text)
+    statuses = re.findall(r'^Status: *(.*)$', text, re.M)
+    if 'Status' in doc:
+        statuses.append(doc['Status'])
+    require(statuses == ['Accepted'], f'{link}: expected Accepted status')
+    for heading in ('Context', 'Consequences'):
+        require(doc.get(heading), f'{link}: fill in ## {heading}')
+    require(doc.get('Decision') or doc.get('Choice'), f'{link}: fill in ## Decision or ## Choice')
+
+
+def check(plan, directory):
+    require(plan.parent == Path('docs/plans') and plan.suffix == '.md' and plan.resolve() == plan.absolute(),
+            'run from repository root with docs/plans/<slug>.md')
+    require(directory.is_relative_to(Path.cwd()), 'ADR directory must be inside the repository')
+    base = subprocess.run(['git', 'show', f'HEAD:{plan}'], capture_output=True, encoding='utf-8')
+    require(base.returncode == 0, f'cannot read committed plan HEAD:{plan}')
+    marker = f'<!-- orchestration-outcome: {plan.stem} -->'
+    first, _, body = base.stdout.partition('\n')
+    active = f'<!-- orchestration-plan: {plan.stem} {sha256(body.encode()).hexdigest()} -->'
+    require(first == active or marker in base.stdout.splitlines(), 'wrong committed plan marker or checksum')
+    original = decisions(sections(base.stdout))
+    text = plan.read_text(encoding='utf-8')
+    require([line for line in text.splitlines() if '<!-- orchestration-' in line] == [marker],
+            f'replace the active marker with {marker} on its own line')
+    doc = sections(text)
+    for heading in ('Outcome', 'Criteria and evidence', 'Delivery', 'Follow-ups'):
+        require(doc.get(heading), f'fill in ## {heading}')
+    rows = decisions(doc)
+    require(rows.keys() == original.keys(),
+            f'decisions differ from HEAD: missing {sorted(original.keys() - rows.keys())}, '
+            f'unrelated {sorted(rows.keys() - original.keys())}')
+    if not rows:
+        return
+
+    ledger = json.loads(Path('.nthplusio-skills/decisions.json').read_text(encoding='utf-8'))
+    require(isinstance(ledger, dict) and isinstance(ledger.get('entries'), list), 'expected ledger entries')
+    for ident, detail in rows.items():
+        matches = [e for e in ledger['entries'] if isinstance(e, dict) and e.get('id') == ident]
+        require(len(matches) == 1, f'{ident}: missing or duplicate ledger entry')
+        entry = matches[0]
+        status = entry.get('status')
+        require(status in ('answered', 'standing', 'withdrawn', 'vetoed', 'open') and detail.startswith(f'{status} '),
+                f'{ident}: check ledger status ({status})')
+        require(status != 'open' or doc['Outcome'].startswith('Cancelled:'), f'{ident}: still open')
+        disposition, sep, summary = detail[len(status) + 1:].partition(' · ')
+        require(sep and summary.strip() and '](' not in summary, f'{ident}: expected · summary without links')
+        if disposition == 'local':
+            continue
+        link = re.fullmatch(r'ADR \[([^\]]+)\]\(([^()\s]+)\)', disposition)
+        require(link, f'{ident}: use local or ADR with a relative link')
+        ruling = entry.get('ruling')
+        words = ruling.get('text') if isinstance(ruling, dict) else None
+        answered = status == 'answered' and isinstance(words, str) and words.strip()
+        require(answered or (status == 'standing' and entry.get('shown')), f'{ident}: not eligible for an ADR')
+        check_adr(plan, directory, link[2])
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('plan', type=Path, help='docs/plans/<slug>.md, from the repository root')
+    parser.add_argument('--adr-dir', type=Path, default=Path('docs/adr'), help='repository ADR directory')
+    args = parser.parse_args()
+    try:
+        check(args.plan, args.adr_dir.resolve())
+    except (OSError, ValueError, RuntimeError) as error:
+        parser.error(str(error))
+    print(f'{args.plan}: outcome checks passed')

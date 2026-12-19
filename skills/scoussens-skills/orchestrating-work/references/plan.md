@@ -2,6 +2,14 @@
 
 `plan.json` holds what the run will do. You write it; `scripts/run.py` reads it and refuses a plan it cannot run. `state.json` and `handoffs/` belong to the script.
 
+## Keep the plan in the repository
+
+Use `docs/plans/<rootSlug>.md` as the working record. `plan-record` refreshes it from the synced plan, task results and shared ledger. It never stages or pushes. Keep the slug stable. Reconcile edits if `next.repositoryPlan.state` is `blocked`; the recorder protects human changes and refuses to replace a consolidated outcome. Start follow-up work under a new slug and link the earlier outcome.
+
+Keep repository-safe goals, checks and verification instructions in the plan. Review the generated Markdown, `.nthplusio-skills/decisions.json` and relevant decision notes together. Commit them with the corresponding work. Check the whole diff for unrelated or private content before sharing, especially when several runs use the ledger. Keep credentials, grants, raw handoffs, worker handles and `.orchestrate/` out of the commit. Report any files held back. `committed` compares the plan and decision files with HEAD; `backup.lastVerified.planAndDecisionsIncluded` checks them against the verified remote commit.
+
+In a fresh checkout, read the committed working plan, ledger, notes and referenced integrations before continuing. Reconcile against actual results and outstanding work. Restore private state before acting on old assignments or permissions. A plan records intent and progress, never authority or proof of acceptance.
+
 ## Run fields
 
 - `goal` (required): the owner's goal, in their words. Every brief quotes it.
@@ -9,6 +17,7 @@
 - `rootSlug` (required): lower-case words joined by hyphens. It names the workspace and prefixes branch names.
 - `determination`: optional owner override for this run only (`low`, `balanced` or `high`). Read `determination` in `next` for the effective level, source and policy version.
 - `ledgerRequired`: set true when the workspace must already have a decision ledger. Losing an expected ledger holds launches.
+- `decisionIds`: shared ledger IDs such as `["D3", "D8"]` for choices without a task block, including autonomous decisions. The recorder also includes this slug's blocks and IDs cited by amendments, briefs and checks. Retain IDs after vetoes and withdrawals so the outcome can explain them.
 - `baseBranch`: for Git work, where tasks start when they set no `startingRef`.
 - `prBase`: the branch the final pull request targets, when it differs from `baseBranch`.
 - `repoUrl`: the shared repository for Git work. Omit both Git fields for other work. Name the sources, result and checks in the brief instead.

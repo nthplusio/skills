@@ -62,6 +62,8 @@ Then run `python3 -B <this skill>/scripts/run.py init <workspace> --writer <your
 
 After `init`, resume, then observe every worker page. Record authenticated directions and corrections before dependent work with `run.py record <workspace> --writer <you> --seen <token> --kind directive|correction --principal <owner> --authenticated --source-ref <message> --text <words>`. Never pass `--authenticated` for relays.
 
+In Git, keep the [working plan and decisions](references/plan.md) with the work. Run `run.py plan-record <workspace> --writer <you> --seen <token>` after initialization, replans, rulings and integrations. Review `next.repositoryPlan.files` before committing. Keep working locally if private recovery or a push is blocked. Hold only actions requiring the missing permission or checkpoint.
+
 **Done when** `init` or `sync` prints `"ok": true` and every warning is either fixed or one you chose to accept.
 
 ## 3. Dispatch
@@ -129,7 +131,9 @@ If it fails, add a fix task for the owner of each failing contribution, add thos
 
 ## 9. Deliver
 
-Deliver only within verified grants. Record the receipt with `record --kind delivery` and the same source fields as a directive. Use `cancel` for an authenticated cancellation or `release-lead` for explicit release after closeout. Report accepted results, pending approvals, unarchived workers, delivery and storage health separately. Go idle without polling.
+Deliver only within verified grants. Record the receipt with `record --kind delivery` and the same source fields as a directive. Use `cancel` for an authenticated cancellation or `release-lead` for explicit release after closeout. Report accepted results, pending approvals, unarchived workers, delivery and storage health separately.
+
+When the whole orchestration finishes in a repository, load `consolidating-orchestration`. Check all contributing runs and commit the current plan and decisions before condensing them. Replace the working plan with the verified outcome and link lasting decisions to ADRs. Keep the ledger and private recovery intact. If the skill is unavailable, leave the active plan in place and report consolidation pending. Go idle without polling.
 
 ## Resuming
 

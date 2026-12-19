@@ -1,7 +1,10 @@
 """A remote branch protects only the commits it actually contains."""
 
+import json
+import subprocess
+import sys
 import tempfile
-from test_run import Repository
+from test_run import DECISIONS, FIELDS, SCRIPT, Repository
 import test_workspace
 
 
@@ -22,6 +25,66 @@ class Backup(Repository):
     def backup(self, call, commit=None):
         return call("backup", "--remote", "safe", "--branch", "copies/run", "--commit", commit or self.tip,
                     *self.write_args())
+
+    def test_plan_and_decisions_are_verified_against_the_backed_up_commit(self):
+        def decide(*args):
+            subprocess.run([sys.executable, "-B", DECISIONS, *args, "--ledger",
+                            self.root / ".nthplusio-skills/decisions.json"], env=self.env, check=True, capture_output=True)
+
+        decide("add", "--question", "Which date?", *FIELDS, "--block", "demo/dates")
+        decide("add", "--question", "Other run?", *FIELDS, "--block", "other/dates")
+        decide("add", "--kind", "decided", "--question", "Use UTC", "--why", "Compare dates consistently")
+        self.plan({**test_workspace.Assignment.research, "brief": "private instructions"}, decisionIds=["D3"])
+        self.ok("sync", seen=False)
+        self.assertEqual(self.ok("next")["repositoryPlan"]["state"], "missing")
+        record = self.ok("plan-record", *self.write_args())["repositoryPlan"]
+        self.assertEqual(record["decisionIds"], ["D1", "D3"])
+        plan = self.root / record["path"]
+        self.assertIn("- D1: open · Which date?", plan.read_text())
+        self.assertIn("- D3: standing · Use UTC", plan.read_text())
+        for secret in ("Other run?", "private instructions", "pushBranches", "github.com"):
+            self.assertNotIn(secret, plan.read_text())
+        decide("shown", "D1", "--where", "reply 1")
+        decide("answer", "D1", "--ruling", "Use the earlier date")
+        decide("notes", "D1")
+        self.assertEqual(self.ok("next")["repositoryPlan"]["state"], "stale")
+        record = self.ok("plan-record", *self.write_args())["repositoryPlan"]
+        self.assertIn("- D1: answered", plan.read_text())
+        self.assertIn(".nthplusio-skills/decisions/D1.md", record["files"])
+        self.tip = self.commit("plan alone", record["path"])
+        self.git("push", "safe", "HEAD:refs/heads/copies/run")
+        self.assertFalse(self.backup(self.ok)["backup"]["lastVerified"]["planAndDecisionsIncluded"])
+        self.tip = self.commit("rulings and notes", *record["files"])
+        self.git("push", "safe", "HEAD:refs/heads/copies/run")
+        self.assertTrue(self.backup(self.ok)["backup"]["lastVerified"]["planAndDecisionsIncluded"])
+        self.ok("plan-record", *self.write_args())
+        current = self.ok("next")["repositoryPlan"]
+        self.assertTrue(current["committed"])
+        self.assertFalse(current["readyToConsolidate"])
+
+    def test_refresh_preserves_human_edits_and_consolidated_outcomes(self):
+        path = self.root / "docs/plans/demo.md"
+        self.ok("plan-record", *self.write_args())
+        for text in (path.read_text() + "Owner correction\n", "<!-- orchestration-outcome: demo -->\n# Final\n"):
+            path.write_text(text)
+            self.refused("plan-record", *self.write_args())
+            self.assertEqual(path.read_text(), text)
+        self.assertEqual(self.ok("next")["repositoryPlan"]["state"], "consolidated")
+
+    def test_new_checkout_finds_the_plan_without_granting_leadership(self):
+        record = self.ok("plan-record", *self.write_args())["repositoryPlan"]
+        self.commit("active plan", record["path"])
+        self.assertEqual(self.ok("receipt", "--in-place", "--task", "dates")["unowned"], [])
+        self.write(record["path"], "unrecognized edit")
+        self.refused("receipt", "--in-place", "--task", "dates")
+        self.assertEqual(self.report()["unowned"], [record["path"]])
+        with tempfile.TemporaryDirectory() as clone:
+            self.git("clone", "-q", str(self.root), clone)
+            result = subprocess.run([sys.executable, "-B", SCRIPT, "resume", "--root", clone, "--handle", "new"],
+                                    check=True, capture_output=True, env=self.env)
+            card = json.loads(result.stdout)
+            self.assertEqual(card["repositoryPlans"], 1)
+            self.assertIsNone(card["role"])
 
     def test_readback_is_exact_and_never_pushes(self):
         self.assertIn("could not verify", self.backup(self.refused))

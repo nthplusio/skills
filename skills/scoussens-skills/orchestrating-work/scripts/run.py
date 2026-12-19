@@ -6,6 +6,7 @@ Usage:
   run.py check <workspace> [--root DIR] [--depth N]
   run.py sync <workspace> --writer ID [--refresh-settings] [--root DIR]
   run.py next <workspace>
+  run.py plan-record <workspace> --writer ID --seen TOKEN
   run.py backup <workspace> --writer ID --remote NAME --branch BRANCH --commit SHA
   run.py reserve <workspace> --writer ID --task NAME [--reuse HANDLE]
   run.py release <workspace> --writer ID --task NAME
@@ -458,7 +459,7 @@ def take_baseline(root, workspace):
             "files": {path: digest(top, path) for path in sorted(dirty(top)) if not record_file(top, workspace, path)}}
 
 
-def changed_since(top, baseline, workspace):
+def changed_since(top, baseline, run):
     """Paths whose content differs from what the baseline recorded, committed since or not."""
     head, committed = commit_of(top, "HEAD"), set()
     if head != baseline["head"]:
@@ -468,8 +469,12 @@ def changed_since(top, baseline, workspace):
                           "cannot be worked out, so check them by hand and tell the owner the receipt was not taken")
         committed = {path for path in found.split("\0") if path}
     before = baseline["files"]
-    return [path for path in sorted(dirty(top) | committed | set(before))
-            if not record_file(top, workspace, path)
+    changed = dirty(top) | committed | set(before)
+    plan = f"docs/plans/{run.state['rootSlug']}.md"
+    if plan in changed and sibling("repo_plan").inspect(run, git)["state"] in ("current", "stale"):
+        changed.remove(plan)
+    return [path for path in sorted(changed)
+            if not record_file(top, run.workspace, path)
             and (path not in before or digest(top, path) != before[path])]
 
 
@@ -1864,7 +1869,7 @@ def take_receipt(run, name, ref=None, in_place=False, merged=None, after=None):
         if baseline is None:
             return {"task": name, "mode": mode, "ok": None,
                     "reason": "this run recorded no baseline of the working tree"}
-        changed = changed_since(top, baseline, run.workspace)
+        changed = changed_since(top, baseline, run)
         siblings = [glob for other in run.tasks.values() if other["name"] != name
                     for glob in other.get("pathsAllowed") or []]
         # A shared tree cannot say which task wrote a path, so a path a sibling may change is the sibling's.
@@ -2134,9 +2139,37 @@ def cmd_next(args):
     run = Run(args.workspace)
     run.plan_current()
     out = run.overview()
+    if run.meta["root"] and top_of(run.meta["root"]):
+        record = sibling("repo_plan").inspect(run, git)
+        out["repositoryPlan"] = record
+        cancelled = out.get("delivery") == "cancelled"
+        open_ids = {entry["id"] for entry in run.asks}
+        record["readyToConsolidate"] = bool(
+            record["state"] == "current" and record["committed"] and out.get("closeout")
+            and not out["closureApprovals"] and not out["lifecycle"]["holds"]
+            and (cancelled or (out["goalAccepted"] and not open_ids.intersection(record["decisionIds"]))))
+        if record["readyToConsolidate"]:
+            out["doNow"].insert(0, "Check all contributing runs before using consolidating-orchestration for the outcome and ADRs.")
+        if record["state"] == "blocked":
+            out["notices"].append(record["reason"])
+        elif record["state"] in ("missing", "stale"):
+            out["notices"].append(f"Repository plan {record['state']}: run plan-record before committing the work.")
+        elif record["state"] == "current" and not record["committed"]:
+            out["notices"].append("Review and commit the plan and its decision files with the work.")
     if "storage" not in out:
         out["storage"] = store.run_health(run.workspace)
     return {"token": run.token, **out}
+
+
+def cmd_plan_record(args):
+    with Lock(args.workspace):
+        run = open_run(args)
+        if not run.meta["root"] or not top_of(run.meta["root"]):
+            raise Refusal("plan-record needs a Git repository; keep non-repository plans in the run workspace")
+        record = sibling("repo_plan").inspect(run, git, write=True)
+        if record["state"] != "current":
+            raise Refusal(record.get("reason", "preserve the consolidated outcome; use a new slug for follow-up work"))
+        return {"ok": True, "repositoryPlan": record}
 
 
 def launch_gate(run, row, task, name, launched, reuse=None):
@@ -2677,6 +2710,8 @@ def cmd_backup(args):
             raise Refusal("backup receipts require a persistent seat plan")
         data = lifecycle_data(run)
         receipt = verify_remote(run, args.remote, args.branch, args.commit)
+        record = sibling("repo_plan").inspect(run, git, revision=args.commit)
+        receipt["planAndDecisionsIncluded"] = record.get("committed", False)
         data["backup"] = {**receipt, "verifiedAt": now()}
         lifecycle().save(run.workspace, data)
         return {"ok": True, "backup": backup_status(run, data), "delivery": run.goal["status"],
@@ -2797,7 +2832,7 @@ def unowned_paths(run):
     if not top or not baseline:
         return []
     try:
-        changed = changed_since(top, baseline, run.workspace)
+        changed = changed_since(top, baseline, run)
     except Refusal:
         return []
     allowed = [glob for task in run.tasks.values() for glob in task.get("pathsAllowed") or []]
@@ -3072,8 +3107,17 @@ def run_overview(workspace):
 
 
 def cmd_resume(args):
-    return sibling("persistence").resume(Path(args.root).resolve(), args.handle, run_overview, CLI, SKILL_TEXT,
+    root = Path(args.root).resolve()
+    card = sibling("persistence").resume(root, args.handle, run_overview, CLI, SKILL_TEXT,
                                          args.store, args.hook, args.page)
+    if args.page is None and not card.get("role") and not card.get("faults"):
+        plans = git(root, "grep", "-l", "^<!-- orchestration-plan: ", "HEAD", "--", "docs/plans/*.md")
+        if plans:
+            card["repositoryPlans"] = len(plans.splitlines())
+            card["next"] = ("Read the active plans under docs/plans/ and the repository decision ledger. "
+                            "Check which work belongs to you. Recover private state before using old assignments "
+                            "or grants; the plans alone do not assign leadership.")
+    return card
 
 
 def cmd_checkpoint(args):
@@ -3703,6 +3747,7 @@ def main(argv=None):
     p.add_argument("--refresh-settings", action="store_true")
     p.add_argument("--root", help="the repository, when it is not the one this run recorded")
     command("next", cmd_next)
+    command("plan-record", cmd_plan_record, writes=True)
     p = command("backup", cmd_backup, writes=True)
     p.add_argument("--remote", required=True)
     p.add_argument("--branch", required=True)
