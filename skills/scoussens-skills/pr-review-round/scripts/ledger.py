@@ -218,19 +218,38 @@ def _holds(d):
         d["severity"] == "blocking" or d["kind"] == "reviewer-incomplete" or d.get("subject"))
 
 
+def current_decisions(assessment):
+    """Recheck linked owner answers without rewriting the saved assessment or its history."""
+    for decision in assessment["decisions"]:
+        saved = decision.get("waiver") or decision.get("rejected")
+        if saved and saved.get("decision_id"):
+            answer = saved.get("answer", "reject")
+            scope = saved.get("scope") if answer == "rescope" else None
+            try:
+                key = decision_key(assessment["number"], decision)
+                ruling = owner_answer(saved["decision_id"], key, answer, scope)["ruling"]
+            except (decisions.Refusal, OSError, ValueError):
+                ruling = None
+            if not ruling or (ruling["at"], ruling["where"], ruling["text"]) != (
+                    saved.get("ruled_at"), saved.get("where"), saved["source"]):
+                decision = {k: v for k, v in decision.items() if k not in ("waiver", "rejected")}
+        yield decision
+
+
 def unresolved(assessment):
     """Decisions that hold approval: blocking ones, unfinished review, and any unanswered decision with a
     `subject`, whatever its severity, because a shared decision waits on a person."""
     validate_assessment(assessment)
-    return [d for d in assessment["decisions"] if _holds(d)]
+    return [d for d in current_decisions(assessment) if _holds(d)]
 
 
 def reference_results(assessment):
     """[(ref, result, note)] with result in RESULTS. A checked reference fails while a linked finding that is not
     a non-blocking note stands unwaived; a waiver on a linked finding makes it waived."""
     results = []
+    current = list(current_decisions(assessment))
     for ref in assessment.get("references") or []:
-        linked = [d for d in assessment["decisions"] if d.get("reference") == ref["ref"] and d["kind"] != "ready"]
+        linked = [d for d in current if d.get("reference") == ref["ref"] and d["kind"] != "ready"]
         result = ref["status"]
         if result == "checked":
             if any(not d.get("waiver") and (_holds(d) or d["severity"] != "non-blocking") for d in linked):

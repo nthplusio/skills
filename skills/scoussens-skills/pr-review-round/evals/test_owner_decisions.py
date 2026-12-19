@@ -176,6 +176,26 @@ class OwnerDecisionTests(unittest.TestCase):
         self.assertEqual(self.cli("waiting")[1], 0)
         self.assertEqual(self.cli(*end)[1], 0)
 
+    def test_replacing_an_applied_waiver_reopens_saved_and_exported_assessments(self):
+        path = self.save(adr_gated(17))
+        old = self.ask(WORDS)
+        argv = ("decide", "adr:183", "--assessments", str(path))
+        self.assertEqual(self.cli(*argv, "--answer", "accept", "--decision-id", old)[1], 0)
+        saved = ledger.assessments("owner/repo")[17]
+        ledger.require_resolved(saved)
+        new = self.ask("reject adr:183")
+        self.shared("supersede", old, "--by", new)
+        self.publish()
+        for item in (saved, json.loads(path.read_text())["assessments"][0]):
+            with self.assertRaisesRegex(ValueError, "unresolved"):
+                ledger.require_resolved(item)
+            self.assertEqual(item["decisions"][0]["waiver"]["decision_id"], old)
+        for extra in ((), ("--assessments", str(path))):
+            self.assertIn("adr:183 · #17", self.cli("waiting", *extra)[0])
+        self.assertEqual(self.cli(*argv, "--answer", "reject", "--decision-id", new)[1], 0)
+        self.assertIn("Waiting on you: nothing", self.cli("waiting")[0])
+        self.assertTrue(ledger.unresolved(ledger.assessments("owner/repo")[17]))
+
     def test_one_answer_clears_every_pr_it_gates_and_names_what_still_blocks(self):
         path = self.save(adr_gated(17), adr_gated(18, evidence_gap()))
         out, code = self.cli("decide", "adr:183", "--answer", "accept", "--decision-id", self.ask(WORDS),
