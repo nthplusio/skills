@@ -12,7 +12,7 @@ Layout, relative to the .orchestrate/ folder that holds the run workspaces (refe
 Parents are named in one direction only (run to goal to lead); every reverse lookup is derived by scanning.
 With a store (--store or ORCHESTRATE_STORE), every transition writes <store>/checkpoints/<lead>/<generation>.json
 and then, once it reads back intact, <store>/locators/<lead>.json, which says where the latest one is. A checkpoint
-holds the lead's records, each of its runs' files and the decision ledger that decisions.default_path configures,
+holds the lead's records, each of its runs' files and the decision ledger that decisions.workspace_path configures,
 with its notes. export_branch adds the committed work of one branch as a Git bundle under <store>/branches/, and
 restore brings it back without moving any branch. This file is the only writer of recovered run records.
 
@@ -423,20 +423,14 @@ def checkpoint_path(store, lid, generation):
 
 
 def ledger_files(root):
-    """(the decision ledger decisions.default_path configures for root, relative to root, or None; the ledger
-    and every file in its notes folder that exist). Outside a Git repository the ledger is the default one."""
+    """The configured ledger relative to the run root, and the files to checkpoint alongside it."""
     root = Path(root).resolve()
     import decisions
-    if any((folder / ".git").exists() for folder in (root, *root.parents)):
-        try:
-            ledger = Path(decisions.default_path(root))
-        except decisions.Refusal as err:
-            raise Refusal(f"recovery fault: the decision ledger cannot be found ({err}); a checkpoint without it "
-                          "would be incomplete") from err
-    else:
-        ledger = root / decisions.DEFAULT_LEDGER
-    if not ledger.resolve().is_relative_to(root):
-        return None, []
+    try:
+        ledger = decisions.workspace_path(root)
+    except decisions.Refusal as err:
+        raise Refusal(f"recovery fault: the decision ledger cannot be found ({err}); a checkpoint without it "
+                      "would be incomplete") from err
     notes = ledger.with_name(ledger.stem)
     found = [ledger] if ledger.is_file() else []
     found += sorted(path for path in notes.rglob("*") if path.is_file() or path.is_symlink()) if notes.is_dir() else []

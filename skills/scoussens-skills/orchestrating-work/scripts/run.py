@@ -2114,19 +2114,9 @@ def ledger_path(root):
         return None, None
     decisions = sibling("decisions")
     try:
-        name = decisions.settings(root)["ledger"]
+        return decisions.workspace_path(root), None
     except decisions.Refusal as err:
         return None, str(err)
-    if not re.fullmatch(r"decisions(?:-[a-zA-Z0-9_-]+)?\.json", name):
-        return None, "decisions.ledger must be decisions.json or decisions-<name>.json"
-    target = Path(root).resolve() / ".nthplusio-skills" / name
-    if target.resolve() != target:
-        return None, f"the shared ledger must stay in the workspace, not a symlink: {target}"
-    for existing in sorted(target.parent.glob("decisions*.json")):
-        if existing != target and (existing.name == "decisions.json" or existing.name.startswith("decisions-")):
-            return None, (f"multiple ledger names: {existing} conflicts with {target}. Move archives outside the "
-                          "decisions-*.json pattern or migrate the ledger and its notes together")
-    return target, None
 
 
 def read_ledger(path):

@@ -174,7 +174,6 @@ class Recovery(test_run.Repository):
         self.assertIn("incomplete: it lacks .orchestrate/demo/plan.json",
                       self.recover("check", "--root", self.root, ok=False))
 
-    @unittest.skipUnless(hasattr(decisions, "settings"), "decisions.py here has no configurable ledger")
     def test_recovery_follows_the_configured_ledger_and_its_notes(self):
         folder = self.root / ".nthplusio-skills"
         config = json.loads((folder / "config.json").read_text())
@@ -204,6 +203,20 @@ class HookCoverage(test_run.Workspace):
                                "--handle", "lead", *extra], capture_output=True, text=True, env=self.env)
         self.assertEqual(done.returncode, 0, done.stderr)
         return json.loads(done.stdout)
+
+    def test_recorder_and_checkpoint_use_the_same_non_git_ledger(self):
+        folder = self.root / ".nthplusio-skills"
+        config = json.loads((folder / "config.json").read_text())
+        config["sections"]["decisions"] = {"ledger": "decisions-team.json"}
+        (folder / "config.json").write_text(json.dumps(config))
+        ledger = folder / "decisions-team.json"
+        ledger.write_text(json.dumps(decisions.empty()))
+        self.env["ORCHESTRATE_STORE"] = str(self.root / "store")
+        self.start(task("a"))
+        self.assertEqual(self.ok("next")["decisions"]["ledger"], str(ledger))
+        locator = json.loads((self.root / "store/locators/lead.json").read_text())
+        point = json.loads(Path(locator["checkpoint"]).read_text())
+        self.assertIn(".nthplusio-skills/decisions-team.json", {e["path"] for e in point["files"]})
 
     def test_every_discovered_harness_is_listed_with_how_a_hook_reaches_it(self):
         saved = {"schema_version": 3, "harnesses": {

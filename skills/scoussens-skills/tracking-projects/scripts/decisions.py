@@ -659,6 +659,12 @@ def default_path(start=None):
     if root is None:
         raise Refusal(f"{start or Path.cwd()} is not inside a Git repository, so there is no default ledger; "
                       "pass the ledger's own path with --ledger")
+    return workspace_path(root)
+
+
+def workspace_path(root):
+    """Resolve the shared ledger at an explicit workspace boundary, even outside Git."""
+    root = Path(root).resolve()
     name = settings(root)["ledger"]
     if not re.fullmatch(r"decisions(?:-[a-zA-Z0-9_-]+)?\.json", name):
         raise Refusal("decisions.ledger must be decisions.json or decisions-<name>.json")
