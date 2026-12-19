@@ -118,6 +118,9 @@ class FollowUps(Checkpoint):
         self.ok("close", "--handle-id", "T-a")
         self.ok("report")
         self.assertEqual(self.kinds_of(self.check(safe=False)), ["owed-follow-up"])
+        resumed = subprocess.run([sys.executable, "-B", base.SCRIPT, "resume", "--root", self.root, "--handle", "lead"],
+                                 env=self.env, capture_output=True, check=True)
+        self.assertIn(["follow-up", f"demo/{owed}"], json.loads(resumed.stdout)["obligations"]["items"])
         self.decide("drop", owed, "--reason", "the owner moved the export to the next release")
         self.ok("report")
         self.assertEqual(self.check()["verdict"], "complete")

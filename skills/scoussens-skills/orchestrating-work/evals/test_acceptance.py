@@ -255,6 +255,14 @@ class Contributing(GoalRuns):
         sibling = self.workspace
         self.use("first")
         self.accept()
+        link = sibling / "parent.json"
+        saved = link.read_bytes()
+        writer = self.writer()
+        link.unlink()
+        self.assertIn("second/parent.json", self.refused("next"))
+        self.refused("record", "--kind", "delivery", "--principal", "owner", "--source-ref", "msg-9",
+                     "--authenticated", "--text", "Delivered", *writer)
+        link.write_bytes(saved)
         plan = json.loads((sibling / "plan.json").read_text())
         (sibling / "plan.json").write_text(json.dumps({**plan, "goal": "Something else"}))  # edited, never synced
         wide = self.wide()
