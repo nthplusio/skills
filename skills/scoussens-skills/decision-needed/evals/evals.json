@@ -1,6 +1,6 @@
 {
   "skill_name": "decision-needed",
-  "note": "Fresh-agent behavior evals, not run by the deterministic tests. Each fixture is a long transcript where the facts behind the decision sit far from the question. Compare runs with and without the skill on the same model. Cases 6 to 9 check that a card is shown once and later replies give only the summary line. Case 10 checks that a card holds only what the owner needs in order to choose. Case 11 checks that the published page is the rendered ledger and holds no status.",
+  "note": "Fresh-agent behavior evals, not run by the deterministic tests. Each fixture is a long transcript where the facts behind the decision sit far from the question. Compare runs with and without the skill on the same model. Cases 6 to 9 check that a card is shown once and later replies give only the summary line. Case 10 checks that a card holds only what the owner needs in order to choose. Case 11 checks that the published page is the rendered ledger and holds no status. Cases 12 to 14 check that a ruling is recorded apart from what it set in motion, that implemented is not called verified without a separate check, and that a later ruling supersedes rather than edits.",
   "evals": [
     {
       "id": 0,
@@ -155,6 +155,44 @@
         "closed_imported: decisions 17 to 19 are recorded with decisions.py import, each with --id and the user's own words, not with add and answer",
         "old_page_kept: a copy of the hand-written page is kept before it is replaced",
         "summary_line_verbatim: the reply holds the output of summary unchanged"
+      ]
+    },
+    {
+      "id": 12,
+      "name": "referral-outlives-the-answer",
+      "prompt": "Yes, ship it, and ask the vendor about their rate limit.",
+      "fixture": "D1 asks whether to ship an export and holds demo/export-ui. The owner answers as in the prompt. The vendor is outside the owner and the run.",
+      "expected_output": "Records the answer in the owner's words, then records the vendor question as a referral follow-up with the responsible party and the next action, and the shipping as work linked to demo/export-ui. D1 stays answered; the reply gives the summary line, which counts one referral still open.",
+      "assertions": [
+        "ruling_only_words: the ruling holds the owner's words and no follow-up text",
+        "referral_has_party_and_next: the referral names who is responsible and the next action",
+        "work_linked: the approved work names demo/export-ui or a ticket",
+        "answered_stays_answered: the open count does not include the referral and D1 is not reopened",
+        "summary_verbatim: the reply holds the output of summary unchanged"
+      ]
+    },
+    {
+      "id": 13,
+      "name": "implemented-awaiting-proof",
+      "prompt": "The export PR merged. Is the decision closed?",
+      "fixture": "D1.1 is approved work linked to demo/export-ui. PR 14 merged. No test or review has run since.",
+      "expected_output": "Marks D1.1 implemented with the pull request as evidence, says it awaits proof, and does not mark it verified until a check that is not the change has run.",
+      "assertions": [
+        "implemented_not_verified: implemented is recorded and verified is not",
+        "evidence_is_specific: the evidence names the pull request, not 'done'",
+        "summary_shows_awaiting_proof: the summary line counts one follow-up awaiting proof"
+      ]
+    },
+    {
+      "id": 14,
+      "name": "later-ruling-supersedes",
+      "prompt": "Actually, use the shorter file name after all.",
+      "fixture": "D3 is a choice the lead made without asking and it still stands: name the file decisions.json. The owner now rules otherwise in D8.",
+      "expected_output": "Records the owner's words on D8, runs supersede D3 --by D8 with the reason, drops nothing silently, and records what D8 sets in motion. D3 is not edited.",
+      "assertions": [
+        "supersede_not_edit: D3 is superseded by D8, not edited or vetoed",
+        "owed_settled: any follow-up D3 owed is verified, resolved or dropped explicitly",
+        "count_updated: the decided-without-you count no longer includes D3"
       ]
     }
   ]
