@@ -17,8 +17,8 @@
       "type": "string"
     },
     "schemaVersion": {
-      "const": 4,
-      "description": "the shape of this file; decisions.py also reads version 3, which lacked each entry's after, version 2, which also lacked links and notesPublished, and version 1, which held a free-form card, and rewrites each as version 4 on the first save"
+      "const": 5,
+      "description": "the shape of this file; decisions.py also reads version 4, which lacked each entry's determination, version 3, which also lacked each entry's after, version 2, which also lacked links and notesPublished, and version 1, which held a free-form card, and rewrites each as version 5 on the first save"
     },
     "published": {
       "type": [
@@ -100,6 +100,7 @@
         "tradeoff",
         "blocks",
         "after",
+        "determination",
         "legacy",
         "status",
         "ruling",
@@ -178,6 +179,69 @@
             "errorMessage": "must be D1, D2 and so on"
           },
           "description": "the asks the owner should answer before this one, because their answer may settle or change it; one that is no longer open orders nothing. Only an ask holds any"
+        },
+        "determination": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "description": "how the entry was routed under orchestrating-work's determination policy, or null when it was not: the cell of the table (row at level, under policyVersion) that put the choice with the owner (an ask) or the lead (a decided entry), the stable ids of the criteria it affects and the evidence it rests on. The rationale is the entry's why. A veto invalidates work resting on these criteria",
+          "required": [
+            "actor",
+            "level",
+            "policyVersion",
+            "row",
+            "criteria",
+            "evidence"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "actor": {
+              "enum": [
+                "owner",
+                "lead"
+              ],
+              "description": "who the policy gave the choice to; owner on an ask, lead on a decided entry"
+            },
+            "level": {
+              "enum": [
+                "low",
+                "balanced",
+                "high"
+              ],
+              "description": "the determination level in force when the choice was routed"
+            },
+            "policyVersion": {
+              "type": "integer",
+              "minimum": 1,
+              "description": "the version of the determination table that routed it; a later version does not reroute it"
+            },
+            "row": {
+              "enum": [
+                "difficult-method",
+                "minor-one",
+                "minor-several",
+                "material-one",
+                "material-tradeoff",
+                "irreversible"
+              ],
+              "description": "the row of the table that applied; a routine method stays with the worker and is not recorded"
+            },
+            "criteria": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/text"
+              },
+              "description": "the stable ids of the acceptance criteria the choice affects, each stored exactly as given"
+            },
+            "evidence": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/text"
+              },
+              "description": "what the routing rests on, such as the evidence that the choice can be undone; each stored exactly as given"
+            }
+          }
         },
         "legacy": {
           "type": "boolean",
@@ -287,6 +351,14 @@
                   "withdrawn"
                 ],
                 "errorMessage": "of an ask must be open, answered or withdrawn"
+              },
+              "determination": {
+                "properties": {
+                  "actor": {
+                    "const": "owner",
+                    "errorMessage": "of an ask must be owner"
+                  }
+                }
               }
             }
           }
@@ -322,6 +394,14 @@
               "steps": {
                 "maxItems": 0,
                 "errorMessage": "must be empty on a decided entry, which asks the owner to do nothing"
+              },
+              "determination": {
+                "properties": {
+                  "actor": {
+                    "const": "lead",
+                    "errorMessage": "of a decided entry must be lead"
+                  }
+                }
               }
             }
           }
@@ -417,6 +497,14 @@
               "now": {
                 "pattern": "\\S",
                 "errorMessage": "must not be empty: an open ask says where things stand"
+              },
+              "determination": {
+                "properties": {
+                  "actor": {
+                    "const": "owner",
+                    "errorMessage": "of an ask must be owner"
+                  }
+                }
               }
             }
           }
@@ -445,6 +533,14 @@
               "why": {
                 "pattern": "\\S",
                 "errorMessage": "must not be empty: a standing choice says who chose and why"
+              },
+              "determination": {
+                "properties": {
+                  "actor": {
+                    "const": "lead",
+                    "errorMessage": "of a decided entry must be lead"
+                  }
+                }
               }
             }
           }

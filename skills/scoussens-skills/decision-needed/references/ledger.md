@@ -17,6 +17,8 @@ A repository has one ledger: `.nthplusio-skills/decisions.json` at the root of i
 
 Every command takes `--ledger PATH`, for a ledger outside a Git repository, where there is no default and every command refuses until you pass it. A ledger that does not exist yet holds no decisions; the first save creates it and its directory. Each save keeps the previous file as `decisions.json.bak` beside it.
 
+One ledger serves every skill inside one access boundary. Confidentiality comes before sharing across the repository: decisions that not everyone with the repository may read get their own ledger, at a path outside the repository when needed, passed with `--ledger` every time. Restrict that file once, as with `chmod 600`. No file the script writes is more open than the ledger: each save keeps the ledger's permissions, and the backup, a new notes file and the rendered pages take them too.
+
 Each decision can have a notes file, `decisions/<id>.md` beside the ledger, so `.nthplusio-skills/decisions/D4.md` for the default ledger. The directory takes the ledger file's name without `.json`, so a ledger passed as `--ledger release.json` keeps its notes in `release/`. It holds what the card leaves out. The script creates it and the card names it; what goes in it is yours to write.
 
 Commit the ledger with the work it belongs to: the repository tracks `decisions.json` and the notes files in Git, and ignores `decisions.json.bak`, `decisions.json.tmp` and the two rendered pages, `decisions.md` and `decisions-notes.md`, which `render` writes from them.
@@ -38,6 +40,7 @@ A flag value that starts with `-` needs the `--flag=VALUE` form. Ids are `D1`, `
   - A `decided` entry, a choice you made without asking, takes `--question`, holding the choice as one sentence, and `--why`, and no other field and no `--block`.
   - Repeat `--block` for each piece of work that waits on the answer. Write a task of an orchestrated run as `<rootSlug>/<task>`, such as `decision-ledger/final-check`, since every run in the repository has a `final-check`.
   - Repeat `--after` for each open ask the owner should answer before this one, because its answer may settle or change this one. It names another open ask, and two asks cannot wait on each other.
+  - `--level LEVEL --row ROW --policy-version N [--criterion ID]... [--evidence TEXT]...` record how `orchestrating-work`'s determination policy routed the choice; its `determination.py assess` prints exactly these flags, with `--kind`. The first three go together. The entry's `determination` holds them with the actor, `owner` for an ask and `lead` for a decided entry, and `--why` holds the rationale. `list --json` shows it. An entry added without them has a `determination` of null.
   - An entry that breaks one of these rules or a [word cap](#word-caps) is refused, and the message names the flag.
 - `import --question TEXT (--ruling TEXT | --ruling-file FILE | --withdrawn REASON) --at TIME [--kind ask|decided] [--id ID] [--where TEXT]` records a decision that was closed before the ledger held it, such as one on a page kept by hand, and prints its id. It takes none of a card's fields, since nobody rules on it again; the page shows it as one row under Rulings.
   - `--question` is what was decided, as one sentence of at most 30 words. `--ruling` holds the owner's own words, and the entry is `answered`, or `vetoed` with `--kind decided`. `--withdrawn` holds the reason an ask was dropped unanswered.
@@ -49,7 +52,7 @@ A flag value that starts with `-` needs the `--flag=VALUE` form. Ids are `D1`, `
 - `notes ID` creates the entry's notes file with the headings Evidence, Ruled out, and What each answer sets in motion, and prints its path. A file that exists is left as it is. It does not change the ledger, so the card stays shown.
 - `shown (ID... | --all) --where TEXT [--at TIME]` marks cards as put in front of the owner, now or at `--at`. `--where` is required and names the place: a link to the reply, the thread's link or id, or the published page's address. `--all` marks every open ask and standing choice not yet shown.
 - `answer ID (--ruling TEXT | --ruling-file FILE) [--at TIME] [--where TEXT]` records the owner's ruling on an open ask, in their words. It refuses an ask whose current card is not recorded as shown, since the owner would be ruling on a card they did not see: show the card, record it with `shown`, then answer. `veto` has no such check. `--at` must carry an offset, such as `2026-12-14T09:30:00-06:00`; the default is now.
-- `veto ID (--ruling TEXT | --ruling-file FILE) [--at TIME] [--where TEXT]` records the owner's veto of a choice you made, in their words.
+- `veto ID (--ruling TEXT | --ruling-file FILE) [--at TIME] [--where TEXT]` records the owner's veto of a choice you made, in their words. When the choice recorded the criteria it affects, the command names them, as in `D3 vetoed; work resting on C1, C2 is invalid until checked again`: reopen every check that covers them. No other entry changes, and neither does the evidence it holds.
 - `withdraw ID --reason TEXT [--at TIME]` closes an open ask that no longer matters.
 
 `--at` on `add`, `shown`, `answer`, `veto` and `withdraw` records when it happened, such as when you move an older record's decisions into the ledger. It must carry an offset, such as `2026-12-14T09:30:00-06:00` or `2026-12-14T15:30:00Z`, and defaults to now.
@@ -99,9 +102,9 @@ All the fields of an ask together hold at most 170 words, or 210 with an example
 
 ## A ledger from an earlier version
 
-Today's file is `schemaVersion` 4. Version 3 lacked each entry's `after`, and version 2 also lacked the page's links and the address of published notes: every command still reads either, and the first command that saves rewrites it as version 4, changes nothing an entry held, and prints one `note:` line on standard error.
+Today's file is `schemaVersion` 5. Version 4 lacked each entry's `determination`, version 3 also lacked each entry's `after`, and version 2 also lacked the page's links and the address of published notes: every command still reads each of them, and the first command that saves rewrites it as version 5, gives each entry a `determination` of null, changes nothing an entry held, and prints one `note:` line on standard error.
 
-Version 1 stored each card as free text. Every command still reads such a file. The first command that saves rewrites it as version 4, moves each earlier card into that entry's notes file under "Card as first shown", and prints one `note:` line on standard error; `decisions.json.bak` holds the file as it was. Commit the rewritten ledger and the new notes files together.
+Version 1 stored each card as free text. Every command still reads such a file. The first command that saves rewrites it as version 5, moves each earlier card into that entry's notes file under "Card as first shown", and prints one `note:` line on standard error; `decisions.json.bak` holds the file as it was. Commit the rewritten ledger and the new notes files together.
 
 The earlier entries keep their question, options, status and rulings, and an ask the owner already saw is answered as it stands. An open ask among them has no `--why` or `--now`, so its card is incomplete: `check` names each one. Give it its fields with one `edit` that passes every field an ask needs, then print the new card and show it.
 

@@ -4,8 +4,9 @@
 Usage:
   decisions.py add --question TEXT --recommendation TEXT --why TEXT --now TEXT (--option TEXT... | --step TEXT...
                    [--if-wait TEXT]) [--example TEXT] [--tradeoff TEXT] [--block NAME]... [--after ID]... [--at TIME]
-                   [--ledger PATH]
-  decisions.py add --kind decided --question TEXT --why TEXT [--at TIME] [--ledger PATH]
+                   [DETERMINATION] [--ledger PATH]
+  decisions.py add --kind decided --question TEXT --why TEXT [--at TIME] [DETERMINATION] [--ledger PATH]
+    where DETERMINATION is --level LEVEL --row ROW --policy-version N [--criterion ID]... [--evidence TEXT]...
   decisions.py import --question TEXT (--ruling TEXT | --ruling-file FILE | --withdrawn REASON) --at TIME
                    [--kind ask|decided] [--id ID] [--where TEXT] [--ledger PATH]
   decisions.py card (ID... | --unshown) [--ledger PATH]
@@ -27,13 +28,19 @@ Usage:
 
 The ledger is one JSON file, described by ../assets/decisions.schema.json, which this script reads to check the
 file every time it loads or saves it. With no --ledger it is .nthplusio-skills/decisions.json at the root of the
-Git repository the command runs in. A ledger that does not exist yet holds no decisions. A save writes a scratch
-file, keeps the previous file as <ledger>.bak and replaces.
+Git repository the command runs in; outside Git, or for a confidential boundary kept apart from the repository's,
+pass the ledger's own path. A ledger that does not exist yet holds no decisions. A save writes a scratch file, keeps
+the previous file as <ledger>.bak and replaces. No file it writes is more open than the ledger: chmod the ledger
+once, and its backup, notes and rendered pages keep the same permissions.
 
 An entry is an `ask` (the owner must answer; status open, answered or withdrawn) or a `decided` choice (the agent
 made it and the owner may veto it; status standing or vetoed). Ids are D1, D2 and so on, and are never reused.
-`blocks` lists what waits on an ask, each string stored exactly as given; every run and skill in the repository
-shares the one ledger, so a task of an orchestrated run is written <rootSlug>/<task>. `after` lists the open asks
+An entry routed by orchestrating-work's determination policy holds a `determination`: the level, row and policy
+version that put it with the owner (an ask) or the lead (a decided entry), the criteria it affects and the evidence
+it rests on; determination.py assess prints the flags. `veto` names the criteria whose work the veto invalidates,
+and leaves every other entry as it was. `blocks` lists what waits on an ask, each string stored exactly as given;
+every run and skill in the repository shares the one ledger, so a task of an orchestrated run is written
+<rootSlug>/<task>. `after` lists the open asks
 the owner should answer before this one, because their answer may settle or change it.
 
 Open asks have one priority order, which `card`, `list`, `render`, `summary` and every script that imports this
@@ -73,14 +80,14 @@ writes from every notes file. Without it the page gives the file's path as text,
 nothing on a published page. `link` puts a named link, such as an archive of older decisions, at the top of the
 page. `import` records a decision closed before the ledger held it, such as one
 on a page kept by hand, as one row: what was decided and the owner's words, with --id when the owner already
-knows it by a number. A ledger of schemaVersion 3, from before `after`, or 2, from before links and a notes
-address, is read and rewritten on the first save.
+knows it by a number. A ledger of schemaVersion 4, from before `determination`, 3, from before `after`, or 2,
+from before links and a notes address, is read and rewritten on the first save.
 A ledger written before cards had fields (schemaVersion 1) is still read. Its entries are marked `legacy`,
 and the first save rewrites the file in today's shape and moves each earlier card, as the owner saw it, into that
 entry's notes file. `check` names the open legacy asks; give each its fields with `edit`.
 
-Another script imports the functions load, counts, summary_line, open_asks, ranked, default_path, card_lines,
-notes_path, shown_from_root, notes_shown, linked, one_line, render and Refusal. Importing this file does nothing else. A refusal prints one line starting `error: ` on stderr, says
+Another script imports the functions load, counts, summary_line, open_asks, ranked, invalidated, default_path,
+card_lines, notes_path, shown_from_root, notes_shown, linked, one_line, render and Refusal. Importing this file does nothing else. A refusal prints one line starting `error: ` on stderr, says
 what to do next and exits 1. Only the Python standard library is used.
 """
 
@@ -91,14 +98,14 @@ import functools
 import json
 import os
 import re
-import shutil
+import stat
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
 SCHEMA_FILE = Path(__file__).resolve().parent.parent / "assets" / "decisions.schema.json"
-SCHEMA_VERSION = 4
-OLDER_VERSIONS = (1, 2, 3)  # shapes this script still reads; the first save rewrites one as SCHEMA_VERSION
+SCHEMA_VERSION = 5
+OLDER_VERSIONS = (1, 2, 3, 4)  # shapes this script still reads; the first save rewrites one as SCHEMA_VERSION
 FIELD_ORDER = ("$schema", "schemaVersion", "published", "notesPublished", "links", "nextId", "entries")
 LEDGER_NAME = "decisions.json"
 DEFAULT_LEDGER = Path(".nthplusio-skills") / LEDGER_NAME
@@ -373,7 +380,8 @@ def carried(old):
 
 
 def upgraded(ledger):
-    """An older ledger in today's shape, in memory only. Version 3 lacked only each entry's `after`. Version 2
+    """An older ledger in today's shape, in memory only. Version 4 lacked only each entry's `determination`, which
+    is null on an entry routed before it was recorded. Version 3 also lacked each entry's `after`. Version 2
     also lacked the page's links and the address of published notes. Version 1 also held a free-form card and
     none of the fields a card is now built from, so each entry is marked legacy; a short card of a choice made
     without asking becomes its `why`. Nothing is written here: the first save moves the other cards to their
@@ -385,7 +393,8 @@ def upgraded(ledger):
     if not isinstance(entries, list):
         return out
     if ledger.get("schemaVersion") != 1:
-        out["entries"] = [{"after": [], **entry} if isinstance(entry, dict) else entry for entry in entries]
+        out["entries"] = [{"after": [], "determination": None, **entry} if isinstance(entry, dict) else entry
+                          for entry in entries]
         return out
     out["entries"] = []
     for old in entries:
@@ -395,7 +404,7 @@ def upgraded(ledger):
         keep, ask = carried(old), old.get("kind") == "ask"
         entry = {key: value for key, value in old.items() if key != "card"}
         entry.update(why=one_line(without_title(old)) if keep else "", now="", example="", tradeoff="", ifWait="", steps=[],
-                     after=[], legacy=not keep)
+                     after=[], determination=None, legacy=not keep)
         if isinstance(old.get("options"), list):
             entry["options"] = [LETTERED.sub("", option) if isinstance(option, str) else option
                                 for option in old["options"]] if ask else []
@@ -448,7 +457,7 @@ def save(path, ledger):
         if EARLIER_CARD not in before:  # a save that stopped part way has already moved this one
             text = (f"{before.rstrip()}\n\n{EARLIER_CARD}\n\nThis decision was recorded before cards were built "
                     f"from fields. Its card, as the owner saw it:\n\n{card.rstrip()}\n")
-            write_atomically(target, text.encode("utf-8"), keep_previous=False)
+            write_atomically(target, text.encode("utf-8"), keep_previous=False, like=path)
     ledger = {**{key: ledger[key] for key in FIELD_ORDER if key in ledger}, **ledger}  # one order in every file
     data = (json.dumps(ledger, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
     write_atomically(path, data, keep_previous=True)
@@ -458,13 +467,37 @@ def save(path, ledger):
               file=sys.stderr)
 
 
-def write_atomically(path, data, keep_previous):
+def file_mode(path):
+    """The permission bits of the file at path; None when there is none."""
+    try:
+        return stat.S_IMODE(os.stat(path).st_mode)
+    except OSError:
+        return None
+
+
+def write_with_mode(path, data, mode):
+    """data at path, which takes mode before any byte is written, even when it was there before; mode None leaves
+    a new file the default permissions and an existing file its own."""
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o666 if mode is None else mode)
+    with os.fdopen(fd, "wb") as out:
+        if mode is not None:
+            os.chmod(path, mode)
+        out.write(data)
+
+
+def write_atomically(path, data, keep_previous, like=None):
+    """Write data to a scratch file, keep the previous file as <path>.bak when asked and replace. Nothing written
+    is more open than the file it replaces or, for a new file, than like, the ledger it sits beside: a ledger
+    kept private, as one inside a confidential boundary, stays private, and so do its backup, notes and pages."""
     path.parent.mkdir(parents=True, exist_ok=True)
+    mode = file_mode(path)
+    if mode is None and like is not None:
+        mode = file_mode(like)
     scratch = path.with_name(path.name + ".tmp")
     try:
-        scratch.write_bytes(data)
+        write_with_mode(scratch, data, mode)
         if keep_previous and path.exists():
-            shutil.copyfile(path, path.with_name(path.name + ".bak"))
+            write_with_mode(path.with_name(path.name + ".bak"), path.read_bytes(), mode)
         os.replace(scratch, path)
     except OSError:
         try:
@@ -505,6 +538,18 @@ def counts(ledger):
             "decided": of("standing"), "vetoed": of("vetoed"),
             "blocking": sum(1 for entry in entries if entry["status"] == "open" and entry["blocks"]),
             "unshown": sum(1 for entry in entries if entry["status"] in ACTIVE and entry["shown"] is None)}
+
+
+def invalidated(ledger):
+    """{criterion: [ids of the vetoed entries that affected it]}, from each vetoed entry's determination: work
+    resting on these criteria is invalid until checked again. Every other entry, and the evidence it holds, is
+    untouched by a veto."""
+    out = {}
+    for entry in ledger["entries"]:
+        if entry["status"] == "vetoed" and entry["determination"]:
+            for criterion in entry["determination"]["criteria"]:
+                out.setdefault(criterion, []).append(entry["id"])
+    return out
 
 
 def open_asks(ledger, path=None):
@@ -935,6 +980,22 @@ def refuse_card_flag(args, verb):
                       "card <id> prints the card to show the owner")
 
 
+def determination_from(args):
+    """The entry's determination from --level, --row, --policy-version, --criterion and --evidence, or None when
+    none was passed. The actor follows the kind: the policy put an ask with the owner and a decided entry with the
+    lead. The schema checks each value when the ledger is saved."""
+    together = {"--level": args.level, "--row": args.row, "--policy-version": args.policy_version}
+    if all(value is None for value in together.values()) and not args.criteria and not args.evidence:
+        return None
+    missing = [flag for flag, value in together.items() if value is None]
+    if missing:
+        raise Refusal(f"a determination needs --level, --row and --policy-version together, and {', '.join(missing)} "
+                      f"{'was' if len(missing) == 1 else 'were'} not passed; orchestrating-work's determination.py assess prints every flag to pass")
+    return {"actor": "owner" if args.kind == "ask" else "lead", "level": args.level,
+            "policyVersion": args.policy_version, "row": args.row,
+            "criteria": list(dict.fromkeys(args.criteria or [])), "evidence": list(args.evidence or [])}
+
+
 def cmd_add(args):
     path = ledger_path(args)
     ledger = load(path)
@@ -946,7 +1007,7 @@ def cmd_add(args):
              "recommendation": args.recommendation or "", "why": args.why or "", "now": args.now or "",
              "example": args.example or "", "options": args.options or [], "steps": args.steps or [],
              "ifWait": args.if_wait or "", "tradeoff": args.tradeoff or "", "blocks": args.blocks or [],
-             "after": list(dict.fromkeys(args.after or [])),
+             "after": list(dict.fromkeys(args.after or [])), "determination": determination_from(args),
              "legacy": False, "status": "open" if args.kind == "ask" else "standing", "ruling": None,
              "withdrawn": None, "shown": None, "added": moment_from(args)}
     found = entry_problems(entry) + after_problems(ledger, entry)
@@ -994,7 +1055,7 @@ def cmd_import(args):
     at = moment_from(args)
     entry = {"id": f"D{number}", "kind": args.kind, "question": args.question, "recommendation": "", "why": "",
              "now": "", "example": "", "options": [], "steps": [], "ifWait": "", "tradeoff": "", "blocks": [],
-             "after": [], "legacy": False, "status": "withdrawn", "ruling": None, "withdrawn": None, "shown": None, "added": at}
+             "after": [], "determination": None, "legacy": False, "status": "withdrawn", "ruling": None, "withdrawn": None, "shown": None, "added": at}
     if ruled:
         text = text_from(args, "ruling", "ruling")
         if text is None or not text.strip():
@@ -1052,7 +1113,7 @@ def cmd_notes(args):
         text = (f"# {entry['id']} notes: {one_line(entry['question'])}\n\nThe owner's page does not show this file. "
                 "Keep here what the owner does not need in order to choose.\n\n## Evidence\n\n\n## Ruled out\n\n\n"
                 "## What each answer sets in motion\n\n")
-        write_atomically(target, text.encode("utf-8"), keep_previous=False)
+        write_atomically(target, text.encode("utf-8"), keep_previous=False, like=path)
     print(target)
 
 
@@ -1112,7 +1173,9 @@ def cmd_veto(args):
     entry["ruling"] = ruling_from(args, "veto", entry["id"])
     entry["status"] = "vetoed"
     save(path, ledger)
-    print(f"{entry['id']} vetoed")
+    criteria = (entry["determination"] or {}).get("criteria")
+    print(f"{entry['id']} vetoed" + (f"; work resting on {', '.join(criteria)} is invalid until checked again"
+                                     if criteria else ""))
 
 
 def cmd_withdraw(args):
@@ -1242,7 +1305,7 @@ def cmd_render(args):
     address = ledger["notesPublished"]
     if args.notes:
         out = Path(args.out) if args.out else path.with_name(NOTES_PAGE_NAME)
-        write_atomically(out, notes_page(ledger, path).encode("utf-8"), keep_previous=False)
+        write_atomically(out, notes_page(ledger, path).encode("utf-8"), keep_previous=False, like=path)
         print(out)
         if address and EACH not in address:
             print(f"note: replace the whole content of {one_line(address)} with this file; that page is never "
@@ -1252,7 +1315,7 @@ def cmd_render(args):
                   "<URL>, so the decisions page links each decision's notes", file=sys.stderr)
         return
     out = Path(args.out) if args.out else path.with_name(RENDERED_NAME)
-    write_atomically(out, render(ledger, path).encode("utf-8"), keep_previous=False)
+    write_atomically(out, render(ledger, path).encode("utf-8"), keep_previous=False, like=path)
     print(out)
     if ledger["published"]:  # said where the file is written, since that is when the page falls behind
         noted = sum(1 for entry in ledger["entries"] if notes_path(path, entry["id"]).is_file())
@@ -1377,6 +1440,13 @@ def build_parser():
                    help="an open ask the owner should answer before this one, because its answer may settle or "
                         "change this one; repeat for each")
     card_flags(p)
+    p.add_argument("--level", help="the determination level that routed the choice: low, balanced or high")
+    p.add_argument("--row", help="the row of the determination table that applied, as determination.py names it")
+    p.add_argument("--policy-version", type=int, help="the version of the determination table that applied")
+    p.add_argument("--criterion", dest="criteria", action="append", metavar="ID",
+                   help="the stable id of an acceptance criterion the choice affects; repeat for each")
+    p.add_argument("--evidence", action="append", metavar="TEXT",
+                   help="what the routing rests on, such as why the choice can be undone; repeat for each")
     p = command("import", cmd_import)
     p.add_argument("--kind", choices=("ask", "decided"), default="ask", help="ask for a question the owner answered "
                    "or that was dropped; decided for a choice of the agent's that the owner vetoed")

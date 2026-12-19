@@ -490,7 +490,7 @@ class Faults(CliTest):
         self.refused(self.run_cli("check"), "entries[0].status", "and 1 more")
 
     def test_an_unknown_schema_version_is_refused(self):
-        for version in (5, 0, "1", "4", 1.5, None, True):
+        for version in (6, 0, "1", "5", 1.5, None, True):
             with self.subTest(version=version):
                 self.fresh(f"version-{type(version).__name__}-{version}")
                 data = self.fixture_data()
@@ -546,7 +546,7 @@ class Files(CliTest):
     def test_the_first_save_creates_the_directory_and_leaves_no_scratch_file(self):
         self.add("A?")
         self.assertEqual(sorted(p.name for p in self.ledger.parent.iterdir()), ["decisions.json"])
-        self.assertEqual(self.data()["schemaVersion"], 4)
+        self.assertEqual(self.data()["schemaVersion"], 5)
         self.assertEqual(list(self.data()), ["schemaVersion", "published", "notesPublished", "links", "nextId", "entries"])
         self.assertTrue(self.ledger.read_bytes().endswith(b"\n"))
 
@@ -1124,6 +1124,100 @@ class Import(CliTest):
         self.assertEqual(self.ledger.read_bytes(), before)
 
 
+class Determination(CliTest):
+    """An entry routed by orchestrating-work's determination policy records the cell that routed it, and a veto
+    names the criteria whose work it invalidates without touching any other entry."""
+
+    def routed(self, question, kind, level, row, criteria=(), evidence=()):
+        more = {"level": level, "row": row, "policy_version": "1"}
+        if criteria:
+            more["criterion"] = list(criteria)
+        if evidence:
+            more["evidence"] = list(evidence)
+        return self.add(question, kind=kind, **more)
+
+    def test_the_determination_round_trips_and_its_actor_follows_the_kind(self):
+        ask = self.routed("Which date wins?", "ask", "balanced", "minor-several", ["C2", "C1", "C2"],
+                          ["Both dates are in the brief."])
+        choice = self.routed("Kept the newer date", "decided", "high", "material-one", ["C4"],
+                             ["Reverting is one edit to the plan."])
+        plain = self.add("Plain?")
+        self.assertEqual(self.entry(ask)["determination"],
+                         {"actor": "owner", "level": "balanced", "policyVersion": 1, "row": "minor-several",
+                          "criteria": ["C2", "C1"], "evidence": ["Both dates are in the brief."]})
+        self.assertEqual(self.entry(choice)["determination"],
+                         {"actor": "lead", "level": "high", "policyVersion": 1, "row": "material-one",
+                          "criteria": ["C4"], "evidence": ["Reverting is one edit to the plan."]})
+        self.assertIsNone(self.entry(plain)["determination"])
+        listed = {e["id"]: e["determination"] for e in json.loads(self.ok("list", "--json").out)}
+        self.assertEqual(listed, {e["id"]: e["determination"] for e in self.data()["entries"]})
+
+    def test_a_partial_or_unknown_determination_is_refused_and_nothing_is_saved(self):
+        self.add("A?")
+        before = self.ledger.read_bytes()
+        for flags, needles in (
+                (["--level", "balanced"], ["--row", "--policy-version"]),
+                (["--criterion", "C1"], ["--level", "--row", "--policy-version"]),
+                (["--level", "balanced", "--row", "routine-method", "--policy-version", "1"], ["determination.row"]),
+                (["--level", "extreme", "--row", "minor-one", "--policy-version", "1"], ["determination.level"]),
+                (["--level", "low", "--row", "minor-one", "--policy-version", "0"], ["determination.policyVersion"])):
+            with self.subTest(flags=flags):
+                self.refused(self.run_cli("add", "--question", "B?", *ASK, *flags), *needles)
+                self.assertEqual(self.ledger.read_bytes(), before)
+
+    def test_a_hand_edit_that_gives_an_ask_to_the_lead_is_refused(self):
+        self.routed("Which date wins?", "ask", "low", "minor-one", ["C1"])
+        data = self.data()
+        data["entries"][0]["determination"]["actor"] = "lead"
+        self.write_ledger(data)
+        self.refused(self.run_cli("check"), "entries[0].determination.actor", "owner")
+
+    def test_a_veto_names_the_invalidated_criteria_and_leaves_other_evidence_alone(self):
+        first = self.routed("Kept the newer date", "decided", "high", "material-one", ["C1", "C2"], ["E1"])
+        second = self.routed("Used the short title", "decided", "balanced", "minor-one", ["C3"], ["E2"])
+        third = self.add("Plain choice", kind="decided")
+        kept = self.entry(second)
+        result = self.ok("veto", first, "--ruling", "Use the older date.")
+        self.assertEqual(result.out, f"{first} vetoed; work resting on C1, C2 is invalid until checked again\n")
+        self.assertEqual(self.entry(second), kept)
+        self.assertEqual(self.entry(first)["determination"]["evidence"], ["E1"])
+        self.assertEqual(self.ok("veto", third, "--ruling", "No.").out, f"{third} vetoed\n")
+        spec = importlib.util.spec_from_file_location("decisions_under_test", SCRIPT)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        self.assertEqual(module.invalidated(module.load(self.ledger)), {"C1": [first], "C2": [first]})
+
+    @unittest.skipUnless(os.name == "posix", "permission bits are POSIX")
+    def test_nothing_written_is_more_open_than_the_ledger(self):
+        self.add("A?")
+        os.chmod(self.ledger, 0o640)  # neither the default nor owner-only, so a hard-coded mode cannot pass
+        self.add("B?")
+        notes = Path(self.ok("notes", "D1").out.strip())
+        page = Path(self.ok("render").out.strip())
+        backup = Path(str(self.ledger) + ".bak")
+        for path in (self.ledger, backup, notes, page):
+            with self.subTest(path=path.name):
+                self.assertEqual(os.stat(path).st_mode & 0o777, 0o640)
+
+
+class Version4(CliTest):
+    """A ledger from before entries recorded their determination (schemaVersion 4)."""
+
+    def test_it_is_read_and_the_first_save_gives_each_entry_a_null_determination(self):
+        today = json.loads(FIXTURE.read_text(encoding="utf-8"))
+        data = copy.deepcopy(today)
+        data["schemaVersion"] = 4
+        for entry in data["entries"]:
+            del entry["determination"]
+        self.write_ledger(data)
+        before = self.ledger.read_bytes()
+        self.ok("check")
+        self.assertEqual(self.ledger.read_bytes(), before)  # reading changes nothing
+        self.assertIn("decisions.json.bak holds the file as it was", self.run_cli("link", "Archive", "https://example.test/a").err)
+        data = self.data()
+        self.assertEqual((data["schemaVersion"], data["entries"]), (5, today["entries"]))
+
+
 class Version2(CliTest):
     """A ledger from before the page's links and the address of published notes (schemaVersion 2)."""
 
@@ -1152,7 +1246,7 @@ class Version2(CliTest):
         self.assertIn("decisions.json.bak holds the file as it was", done.err)
         self.assertNotIn("card", done.err)  # only a version 1 file holds cards to move
         data = self.data()
-        self.assertEqual((data["schemaVersion"], data["notesPublished"], data["entries"]), (4, None, old["entries"]))
+        self.assertEqual((data["schemaVersion"], data["notesPublished"], data["entries"]), (5, None, old["entries"]))
         self.assertEqual(self.ledger.with_name("decisions.json.bak").read_bytes(), before)
         self.assertFalse(self.ledger.with_name("decisions").exists())
         self.ok("publish-notes", "https://example.test/notes")  # the file is in today's shape: nothing more is said
@@ -1176,7 +1270,7 @@ class Version3(CliTest):
         self.assertIn("decisions.json.bak holds the file as it was", done.err)
         data = self.data()
         today["entries"][1]["after"] = ["D1"]
-        self.assertEqual((data["schemaVersion"], data["entries"]), (4, today["entries"]))
+        self.assertEqual((data["schemaVersion"], data["entries"]), (5, today["entries"]))
 
 
 class Priority(CliTest):
@@ -1388,7 +1482,7 @@ class EarlierShape(CliTest):
         self.assertTrue(result.err.startswith("note: "), result.err)
         self.assertIn("6 earlier card(s)", result.err)
         data = self.data()
-        self.assertEqual((data["schemaVersion"], data["links"], data["notesPublished"]), (4, [], None))
+        self.assertEqual((data["schemaVersion"], data["links"], data["notesPublished"]), (5, [], None))
         self.assertTrue(all("card" not in entry and entry["legacy"] and entry["after"] == [] for entry in data["entries"]))
         for entry in old["entries"]:
             notes = (self.ledger.parent / "decisions" / f"{entry['id']}.md").read_text(encoding="utf-8")
