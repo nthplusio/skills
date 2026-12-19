@@ -2,6 +2,16 @@
   "section": "orchestrate",
   "version": 1,
   "properties": {
+    "determination": {
+      "type": "string",
+      "question": "How many choices should the lead settle without asking you: low (you decide every choice that touches an acceptance criterion), balanced (the lead also settles a minor reversible detail that touches one criterion) or high (the lead also settles a minor reversible choice across several criteria and a material reversible choice within one)? Material tradeoffs, goal changes and hard-to-reverse choices always come to you.",
+      "enum": [
+        "low",
+        "balanced",
+        "high"
+      ],
+      "default": "balanced"
+    },
     "seats": {
       "type": "object",
       "question": "Which model and effort should each seat use, written the way this harness selects a model, such as provider/name@effort?",
