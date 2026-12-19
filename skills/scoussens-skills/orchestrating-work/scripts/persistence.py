@@ -729,7 +729,7 @@ def import_runs(root, handle=None):
     return {"ok": not faults, "imported": imported, "alreadyLinked": skipped, "faults": faults}
 
 
-def check_lineage(point, root, *, remember=True):
+def check_lineage(point, root):
     """A valid file from an accidentally reinitialized workspace is not a newer revision."""
     for entry in point["files"]:
         path = root / entry["path"]
@@ -752,8 +752,7 @@ def check_lineage(point, root, *, remember=True):
         if not same:
             message = (f"recovery fault: {path} belongs to a different history; restore to an empty root "
                        "and reconcile the two histories before continuing")
-            if remember:
-                atomic_write(root / ".orchestrate" / ".history-conflict", message.encode(), backup=False)
+            atomic_write(root / ".orchestrate" / ".history-conflict", message.encode(), backup=False)
             raise Refusal(message)
 
 
@@ -987,7 +986,7 @@ def resume(root, handle, overview, cli, skill_text, store=None, hook=None, page=
         lead, path, fault = find_lead(records, handle)
         if lead and not faults:
             try:
-                check_store_history(records, lead, store, remember=True)
+                check_store_history(records, lead, store)
             except Refusal as err:
                 faults.append(str(err))
         if lead and not faults and page is None:
@@ -1170,7 +1169,7 @@ def hook_coverage(root, lead):
     return out
 
 
-def check_store_history(records, lead, store, *, remember):
+def check_store_history(records, lead, store):
     require_consistent_history(records)
     locator, fault = read_locator(store or lead.get("store"), lead["id"])
     if fault:
@@ -1179,7 +1178,7 @@ def check_store_history(records, lead, store, *, remember):
         point, fault = verified_checkpoint(locator)
         if fault:
             raise Refusal(f"recovery fault: {fault}")
-        check_lineage(point, records.parent, remember=remember)
+        check_lineage(point, records.parent)
 
 
 def pointers(root, handle, cli, skill_text, store=None, hook=None):
@@ -1187,7 +1186,7 @@ def pointers(root, handle, cli, skill_text, store=None, hook=None):
     via = f" --hook {q(hook)}" if hook else ""
     """(text, paths) for harness hooks: one pointer per lead with a record under root (for handle, when given),
     including an idle one, and a fault for a lead whose record cannot be read or is gone while a store still
-    names it. Never writes."""
+    names it. Only a proven history conflict writes a fence, before the hook reports it."""
     records = Path(root) / ".orchestrate"
     texts, paths, seen = [], [], set()
     for path in sorted((records / "leads").glob("*.json")):
@@ -1203,7 +1202,7 @@ def pointers(root, handle, cli, skill_text, store=None, hook=None):
             continue
         seen.add(record["handle"])
         try:
-            check_store_history(records, record, store or os.environ.get(STORE_ENV), remember=False)
+            check_store_history(records, record, store or os.environ.get(STORE_ENV))
         except Refusal as err:
             texts.append(f"Orchestrating-work {err}")
             paths.append(str(records / "leads"))

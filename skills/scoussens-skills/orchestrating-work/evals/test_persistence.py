@@ -228,6 +228,8 @@ class DiskLoss(Persistent):
         token = self.ok("next")["token"]
         pointer = self.cli("leads", "--root", self.root, "--handle", "lead", "--store", self.store)
         self.assertIn("different history", pointer.stdout)
+        self.assertIn("different history", self.refused("next"))
+        self.assertIn("different history", self.refused("reserve", "--task", "a", seen=token))
         restore = self.cli("restore", "--store", self.store, "--handle", "lead")
         self.assertIn("different history", restore.stderr)
         self.assertIn("different history", str(self.resume("--store", self.store)["faults"]))
