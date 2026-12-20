@@ -65,9 +65,13 @@ run.py effect <workspace> --writer <you> --seen <token> --settle <op> --outcome 
 
 `next`, `continuation-check` and the turn-end watchdog read the same obligations. A report does not settle a ruling or record missing evidence. Once the tasks pass, record the independent checks for any remaining criteria before stopping.
 
+If `resume` lists `plan-fix`, read the failed final check's handoff in `next.obligations.fixes`. Add a fix task for each failure, add those tasks to the verifier's `dependsOn` and run `sync`. The verifier waits for the fixes to pass and for you to integrate them.
+
 ### Check what a ruling still requires
 
 Read `obligations.followUps`. An explicit task link takes precedence, even when it names another run. If work has no link or an answered decision has no consequence, the recorder uses the tasks that decision blocked in this run. Record the consequence with `decisions.py consequence` or supply the missing link with `decisions.py update <id> --task <rootSlug/task>`.
+
+If a follow-up names `unplanned` local tasks, add them to `plan.json` and run `sync`, or correct the task links. The work still blocks delivery from every run of the same goal.
 
 An outside party's work is `referred`. Work that an unfinished task still carries is `deferred`. Once its local tasks finish, a follow-up is `blocked` if an open owner question holds it, otherwise `actionable`. Both keep `goalAccepted` false. Check actionable work even while another worker runs. Record the change with `implemented`, then the independent check with `verified`, or `drop` it with the owner's reason. A change awaiting proof needs only the check.
 
@@ -78,6 +82,8 @@ For a finished, open worker, use `classify --as retained --until task:<name>|dec
 A referral only holds closure when you explicitly retain a worker for it. The lead waits on the named party, records the answer with `decisions.py resolve <id> --outcome <evidence>`, then revisits the worker.
 
 A retained worker still occupies a slot. If it holds the only slot for its own review, preserve the evidence and use `classify --handle-id <id> --as related --note <why>` to end retention. This releases no slot by itself. Follow the usual approval and closure steps, then launch an independent verifier. An unseated run with only classifications in `lifecycle.json` can still use `close`.
+
+For legacy `close`, use one owner question with `--block` for each `closureBlock` in `toClose` that still needs a question. For example, `--block close:demo/look/1` identifies the first attempt of `look` without putting its worker handle in the ledger. Only a shown, open question with that exact block lets you wait for the answer. Wait for the owner's agreement before closing.
 
 ### Confirm how the lead will return
 

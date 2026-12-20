@@ -1609,12 +1609,13 @@ class Run:
             return not self.uncleared(name)
         return row["status"] == "pruned" or self.cleared(name)
 
+    def local_tasks(self, links):
+        """A task belongs to this run by its prefix, even before the lead puts it in the plan."""
+        return [link[len(self.prefix):] for link in links if self.prefix and link.startswith(self.prefix)]
+
     def owed_work(self):
         """This run's share of what the ledger still owes after a ruling, each with what it asks of the lead:
-        `actionable` when every task of this run it names has finished, so nothing but the lead will see to it,
-        whatever else is running; `blocked` when an open ask names one of those tasks; `deferred` while one of them
-        still has work to finish and carries it; `referred` when an outside party owns it. Only a missing action
-        link inherits the ruling's blocks. An explicit link to another run always wins."""
+        only a missing action link inherits the ruling's blocks. An explicit link to another run always wins."""
         if not self.ledger or not self.prefix:
             return []
         out = []
@@ -1625,20 +1626,22 @@ class Run:
                 owed.append({"id": m["decision"], "decision": m["decision"], "kind": "ruling", "stage": "missing-action",
                              "tasks": m["blocks"], "what": m["question"], "party": None})
         for item in owed:
-            mine = [link[len(self.prefix):] for link in links.get(item["id"], item["tasks"])
-                    if link.startswith(self.prefix) and link[len(self.prefix):] in self.tasks]
+            mine = self.local_tasks(links.get(item["id"], item["tasks"]))
             if not mine or item["kind"] == "none":
                 continue
+            unplanned = [name for name in mine if name not in self.tasks]
             asks = sorted({ask["id"] for name in mine for ask in self.holds(name)})
             if item["kind"] == "referral":
                 state = "referred"
+            elif unplanned:
+                state = "actionable"
             elif not all(self.finished(name) for name in mine):
                 state = "deferred"
             else:
                 state = "blocked" if asks else "actionable"
             out.append({"id": item["id"], "decision": item["decision"], "kind": item["kind"], "stage": item["stage"],
                         "what": item["what"], "tasks": mine, "party": item["party"], "state": state, "asks": asks,
-                        "missingLink": item["id"] in links or item["kind"] == "ruling",
+                        "unplanned": unplanned, "missingLink": item["id"] in links or item["kind"] == "ruling",
                         "gatesGoal": state in ("actionable", "blocked")})
         return out
 
@@ -1650,6 +1653,9 @@ class Run:
         if item["missingLink"]:
             return ("Link the ruling to the work it actually requires with "
                     f"`{self.decisions_cli('update', ident, '--task <rootSlug/task>')}`, then check the result.")
+        if item["unplanned"]:
+            return (f"Add {', '.join(item['unplanned'])} to plan.json and run sync. If the link is wrong, correct it "
+                    f"with `{self.decisions_cli('update', ident, '--task <rootSlug/task>')}` for all applicable tasks.")
         step = "Check the integrated result and record "
         if item["stage"] != "awaiting-proof":
             step = ("Check whether the finished work covers it. If not, add a task for it and sync. Otherwise record "
@@ -1691,6 +1697,15 @@ class Run:
         """Whether closing this agent takes the owner's leave: authority says to ask, or the run never
         dispatched it, so nothing here shows that its work is saved."""
         return not self.may_close() or record.get("adopted") is not None
+
+    def closure_block(self, item):
+        """Identify one worker in the shared ledger without publishing its private handle."""
+        if item["task"]:
+            target = f"{item['task']}/{item['attempt']}"
+        else:
+            index = next(i for i, entry in enumerate(self.adopted, 1) if entry["agentId"] == item["agentId"])
+            target = f"adopted-{index}"
+        return f"close:{self.state['rootSlug']}/{target}"
 
     def holding(self, reuse=None):
         """The finished agents the lead may close on its own and has not. Each holds one of the run's
@@ -1740,6 +1755,7 @@ class Run:
         if self.hours_left() == 0:
             free = 0
         ready, waiting, retry, exhausted, needs_integration, held = [], {}, [], [], {}, {}
+        fixes = {}
         awaiting, external, superseded = {}, {}, {}
         for row in self.rows.values():
             asks = [ask["id"] for ask in self.decision_hold(row)]
@@ -1756,7 +1772,8 @@ class Run:
             reason = "not started" if row["status"] == "pending" else self.retry_reason(row)
             if reason is None:
                 continue
-            if row["attempts"] >= self.limit(row):
+            hold = self.final_hold(row)
+            if not hold and row["attempts"] >= self.limit(row):
                 if not (asks or why):
                     exhausted.append({"task": row["name"], "reason": reason, "attempts": row["attempts"]})
                 continue
@@ -1765,10 +1782,12 @@ class Run:
                 waiting[row["name"]] = unmet
                 if self.unintegrated(row):
                     needs_integration[row["name"]] = self.unintegrated(row)
-            elif self.final_hold(row):
-                held[row["name"]] = self.final_hold(row)
             elif asks or why:
                 continue
+            elif hold:
+                held[row["name"]] = hold
+                if not self.withdrawn() and getattr(self, "goal", {}).get("status", "open") == "open":
+                    fixes[row["name"]] = final_fix_advice(row)
             elif row["name"] in queue.get("heldForReview", []):
                 held[row["name"]] = "Review the changed decision before launching"
             elif row["status"] == "pending":
@@ -1916,7 +1935,7 @@ class Run:
             "toClose": [{**item, "askOwner": self.asks_first(item),
                          **({"retained": kept[item["agentId"]]} if item["agentId"] in kept else {})}
                         for item in to_close],
-            "obligations": {"followUps": owed, "retained": list(kept.values())},
+            "obligations": {"followUps": owed, "retained": list(kept.values()), "fixes": fixes},
             "adopted": self.adopted,
             "closing": {**self.meta["closing"], "closeWorkers": self.may_close()},
             "settled": settled,
@@ -1927,6 +1946,12 @@ class Run:
             "acceptance": self.acceptance(),
             "attention": self.state["attention"], "notices": notices,
         }
+        if not self.tracks_closeout:
+            for item in out["toClose"]:
+                if item["askOwner"]:
+                    block = item["closureBlock"] = self.closure_block(item)
+                    item["closureAsks"] = [e["id"] for e in (self.ledger or {}).get("entries", [])
+                                           if e["status"] == "open" and e["shown"] and block in e["blocks"]]
         if quality is not None:
             out["quality"] = quality
         out["decisionQueue"] = queue
@@ -2089,7 +2114,6 @@ class Run:
         """Milestones, excluding dispatches, timestamps, plan edits and repeated failures."""
         queue = out["decisionQueue"]
         scoped = set(queue.get("decisions", []))
-        local = {self.prefix + name for name in self.tasks if self.prefix}
         return {
             "accepted": sorted(name for name, row in self.rows.items() if self.cleared(name) and not self.moved(row)),
             "integrated": sorted((name, row["integration"]["commit"]) for name, row in self.rows.items()
@@ -2101,7 +2125,7 @@ class Run:
             "closed": sorted(self.closed_handles()),
             "followUps": sorted([c["id"], c["state"]] for e in (self.ledger or {}).get("entries", [])
                                 for c in e.get("consequences") or [] if c["state"] != "open"
-                                and local.intersection(c["tasks"] or (e["blocks"] if c["kind"] == "work" else []))),
+                                and self.local_tasks(c["tasks"] or (e["blocks"] if c["kind"] == "work" else []))),
         }
 
     def watchdog_limit(self):
@@ -2262,6 +2286,7 @@ class Run:
                          f"`{cli('dispatch', '--task', item['task'], '--handle-id <its handle> --handle-kind <kind>')}"
                          f"{seat} --brief <the file holding the brief you sent it>`"
                          f", or `{cli('release', '--task', item['task'])}` when nothing was launched.")
+        steps.extend(out["obligations"]["fixes"].values())
         for item in out["exhausted"]:
             name = item["task"]
             steps.append(f"Reassess {name}: {item['reason']}. Compare the failed attempts. Record a different "
@@ -2311,15 +2336,16 @@ class Run:
             steps.append(f"Retain evidence, then `{cli('reconcile', writes=False)}`. Batch pending approvals. "
                          + ("Use effect --intend archive, --check, observe and --settle. Never infer closure from idle."
                             if out["storage"].get("current") else RECOVERY_HOLD))
-        asked = [item for item in out["toClose"] if item["askOwner"]] if "lifecycle" not in out else []
+        asked = [item for item in out["toClose"] if "closureBlock" in item and not item["closureAsks"]]
         if asked:
             why = [reason for reason, some in (
                 ("authority says to ask before you close a worker", any(not item.get("adopted") for item in asked)),
                 ("the run did not dispatch an adopted agent, so nothing here shows its work is saved",
                  any(item.get("adopted") for item in asked))) if some]
+            blocks = " ".join(f"--block {shell_word(item['closureBlock'])}" for item in asked)
             steps.append(f"Ask the owner, in one decision-needed card, whether you may close "
                          f"{', '.join(item['agentId'] for item in asked)}: {'; '.join(why)}. Say what each one did "
-                         "and where its work is. If that ask is already open, wait for the answer.")
+                         f"and where its work is. Use `{blocks}`. Show the card once and record shown.")
         for item in out["toClose"]:
             if "lifecycle" in out:
                 break
@@ -2331,8 +2357,7 @@ class Run:
                          f"`{cli('close', '--handle-id', shell_word(item['agentId']) + agreed)}`.")
         for item in out["obligations"]["followUps"]:
             if item["state"] == "actionable":
-                steps.append(f"Follow-up {item['id']} ({item['what']}) is owed and {', '.join(item['tasks'])} finished: "
-                             + self.follow_up_step(item))
+                steps.append(f"Follow-up {item['id']} ({item['what']}): " + self.follow_up_step(item))
         for kept in out["obligations"]["retained"]:
             if kept.get("reconsider"):
                 steps.append(kept["reconsider"])
@@ -2424,7 +2449,8 @@ class Run:
                          + (MODEL_RECOVERY if out["modelHolds"] else "When the gate clears, remove the hold in plan.json and run sync."))
         once = (f" --seen {self.token} holds for one write only: after each write, run `{cli('next', writes=False)}` "
                 "again and take the next command, with its new token, from the doNow it prints.")
-        if out["settled"] and not (queue.get("fault") or queue["reviewRequired"] or queue["open"] or queue["disclose"]):
+        if (out["settled"] and not any(item["gatesGoal"] for item in out["obligations"]["followUps"])
+                and not (queue.get("fault") or queue["reviewRequired"] or queue["open"] or queue["disclose"])):
             steps.append(f"The run is settled: `{cli('report', writes=False)}` writes the base of your final report."
                          + (once if steps else ""))
         elif steps:
@@ -3141,14 +3167,18 @@ def continuation_check(run, out, local=(), wake=None, until=None, authorized_by=
         need("actionable-work", "the decision ledger cannot be read",
              f"Repair it ({ledger['fault']}); no task may start without it.")
     obligations = out["obligations"]
+    for name, advice in obligations["fixes"].items():
+        need("actionable-work", f"{name} failed and needs a fix plan", advice)
     pending = {condition for record in obligations["retained"] for condition in record["pending"]}
     referrals = []
     for item in obligations["followUps"]:
         tasks = ", ".join(item["tasks"])
         if item["state"] == "actionable":
             proof = item["stage"] == "awaiting-proof"
-            need("owed-follow-up", f"{item['id']} ({'implemented, awaiting proof' if proof else 'work to do'}) is owed "
-                 f"and {tasks} finished without settling it: {item['what']}", run.follow_up_step(item))
+            why = (f"{', '.join(item['unplanned'])} missing from plan.json" if item["unplanned"] else
+                   f"{tasks} finished without settling it")
+            need("owed-follow-up", f"{item['id']} ({'implemented, awaiting proof' if proof else 'work to do'}) is owed: "
+                 f"{why}: {item['what']}", run.follow_up_step(item))
         elif item["state"] == "blocked":
             gates.append({"kind": "owner", "what": f"follow-up {item['id']} on {tasks} waits on the owner's answer",
                           "asks": item["asks"]})
@@ -3234,7 +3264,7 @@ def continuation_check(run, out, local=(), wake=None, until=None, authorized_by=
                               "asks": [ident]})
     revisit = ("Look at it again: close it as the closing steps say, or keep it with `classify --as retained --until "
                "task:<name>|decision:<id>|follow-up:<id>` naming what it still waits for.")
-    asked = [item for item in out["toClose"] if item["askOwner"] and "retained" not in item]
+    unasked = []
     for item in out["toClose"]:
         kept = item.get("retained")
         if kept:
@@ -3250,14 +3280,13 @@ def continuation_check(run, out, local=(), wake=None, until=None, authorized_by=
         elif not item["askOwner"]:
             need("pending-closure", f"{item['agentId']} finished and is still open",
                  "Fetch what closing.retain names, close it with the harness's own tool, then record close.")
-    asked = asked if "lifecycle" not in out else []
-    if asked:
-        names = ", ".join(item["agentId"] for item in asked)
-        if run.asks:
-            gates.append({"kind": "owner", "what": f"leave to close {names}", "asks": [ask["id"] for ask in run.asks]})
+        elif item["closureAsks"]:
+            gates.append({"kind": "owner", "what": f"leave to close {item['agentId']}", "asks": item["closureAsks"]})
         else:
-            need("pending-closure", f"closing {names} takes the owner's leave",
-                 "Ask once through decision-needed, saying what each did and where its work is.")
+            unasked.append(item["agentId"])
+    if unasked:
+        need("pending-closure", f"closing {', '.join(unasked)} takes the owner's leave",
+             "Ask once through decision-needed with each worker's closureBlock from toClose as --block. Record shown.")
     for name in out["toIntegrate"]:
         need("pending-integration", f"{name} passed and is not integrated", "Receipt it, merge it, record integrate.")
     for name in out["unlocated"]:
@@ -3839,6 +3868,12 @@ def completion_result(row, advice, **extra):
             "whereabouts": row["whereabouts"], "advice": advice, **extra}
 
 
+def final_fix_advice(row):
+    return (f"The integrated result failed. For each failed check in {row['handoffPath']}, add a fix task "
+            f"for the code's owner, add those tasks to {row['name']}'s dependsOn, and run sync. "
+            f"{row['name']} runs again once they pass and you have integrated them.")
+
+
 def cmd_complete(args):
     if args.handoff is None and args.result == "finished":
         raise Refusal("--handoff is required with --result finished: save the agent's final message to a file, "
@@ -3914,9 +3949,7 @@ def cmd_complete(args):
                               + (f"; do not send {target['name']} back." if target else "."))
             elif target is None:
                 if verdict == "verifier-failed":
-                    advice.append(f"The integrated result failed. For each failed check in {row['handoffPath']}, add a fix task "
-                                  f"for the code's owner, add those tasks to {args.task}'s dependsOn, and run sync. "
-                                  f"{args.task} runs again once they pass and you have integrated them.")
+                    advice.append(final_fix_advice(row))
             elif row["verifiedAttempt"] != target["attempts"]:
                 run.attention(f"{args.task}: verdict is for attempt {row['verifiedAttempt']} of {target['name']}, now at {target['attempts']}")
             else:

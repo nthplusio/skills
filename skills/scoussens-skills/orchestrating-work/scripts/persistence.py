@@ -955,6 +955,7 @@ def obligations(lead, runs):
         if out.get("delivery", "open") == "open" and not out.get("withdrawn"):
             items += [("approval", f"{slug}/{name}") for name in out["awaitingDecision"]]
             items += [("evidence", f"{slug}/{key}") for key in out.get("quality", {}).get("gaps", {})]
+            items += [("plan-fix", f"{slug}/{name}") for name in out.get("obligations", {}).get("fixes", {})]
             items += [("follow-up", f"{slug}/{item['id']}") for item in out.get("obligations", {}).get("followUps", [])
                       if item["gatesGoal"]]
             if out.get("planning", {}).get("actionable"):
