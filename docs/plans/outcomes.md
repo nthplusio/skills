@@ -1,72 +1,35 @@
-<!-- orchestration-plan: outcomes bb7f4513a3a53810c32465aad6d0cf4af35acde4cb2fdd60ab1c9c5ba92d3a0d -->
+<!-- orchestration-outcome: outcomes -->
 # Goal-driven orchestration
 
-Keep the lead advancing every authorized outcome through design, implementation, integration and independent verification. Wait only when no useful work remains until a specific dependency clears.
+## Outcome
 
-## Acceptance criteria
+The lead keeps planning while workers run. It can wait when a named dependency blocks the remaining work and a reliable event will bring it back. A failed final check puts a repair plan on the lead’s list, even after a restart.
 
-- Reproduce premature waits and distinguish legitimate waits with CLI controls, including after context loss.
-- Track the remaining goal and independent later-phase work, replan on changed inputs and prevent narrow decision references from silently settling broad design.
-- Reconcile in-scope obligations, capacity, retention and reliable wake paths without forcing busywork or touching unrelated goals.
-- Require current independent evidence of integrated outcomes and reject premature delivery across contributing runs.
-- Route support responsibilities through configured seats with a single writer. Preserve existing recovery, authorization and distribution contracts.
+## Criteria and evidence
 
-## Work
+The independent verifier replayed six failures in a clean checkout of `c93fe9b`. All five goal criteria and nine task criteria passed. `npm run verify` passed all 25 suites, including 458 orchestration tests.
 
-- review (success): Review the proposed goal, waiting and acceptance architecture for false stops, endless loops and compatibility. Provide concrete recommendations and behavioral controls. Read only.
-  - Identify unsafe transitions and mitigations across compaction and changing inputs.
-- planning (integrated): Implement continuous outcome decomposition, decision discovery, capacity and later phase planning in the recorder and persistent plan. Include CLI regressions.
-  - A narrow decision cannot substitute for planning all remaining work. Independent later work surfaces, and current blockers permit legitimate waits.
-  - Commit: 506c9148c29e515d3c0e30e1dcf10c9497f6fe56
-- waiting (integrated): Make actionable follow-ups, retained worker prerequisites and bounded wakes govern continuation and watchdog behavior. Reproduce both premature stops in CLI tests.
-  - Outstanding actionable obligations prevent silent waits, legitimate holds clear on progress, and no advisory deadline counts as a scheduled wake.
-  - Commit: 0c6e756cfbe0953d3d2877694099646176add6b4
-- acceptance (integrated): Implement scope-aware acceptance for the combined result, across contributing runs, including changes after integration. Exercise negative controls and valid completion.
-  - Evidence for one run cannot deliver unfinished sibling work. Independent acceptance checks reflect current outcomes and integration.
-  - Commit: c2ac433db4efb771244606ada5e507bed133c977
-- recovery (integrated): Fix recover.py save dropping the first path character for an unstaged tracked modification in the first git status row. The checkpoint included .nthplusio-skills/decisions.json while save reported nthplusio-skills/decisions.json at risk. Cover both a carried ledger and an uncarried modified source file.
-  - Report exact uncommitted paths and exclude checkpointed files when the first Git status row is an unstaged tracked edit.
-  - Commit: 6d0ce03ec58dac770d91928e459596b3908a5e0c
-- obligations (integrated): Fix the failed final silent stop, unrelated closure question and missing local task follow-up failures in check-result.md. Cover resume, continuation, watchdog and sibling delivery. Preserve legitimate waits and unrelated goals. Own only these logic sections of run.py.
-  - Failed finals require action, closure asks match the worker and unplanned local work prevents delivery across runs.
-  - Commit: 4391fbfe077cb2e7eaa95077b29754eb2a3b3b76
-- evidence (integrated): Bind in-place multi-file results before verification and reject subsequent edits before first check, after resume and on delivery. Preserve single-file, Git and non-file workflows. Own only evidence binding in run.py. Use check-files.py and check-result.md.
-  - A post-review edit to any declared file blocks acceptance even before the first recorded check, while unchanged results pass.
-  - Commit: 4391fbfe077cb2e7eaa95077b29754eb2a3b3b76
-- routes (integrated): Close the indirect D1 planning bypass in check-goals.py design and check-result.md. Count actual decision prerequisites when determining whether an outcome has independent coverage. Preserve legitimate conditional topics.
-  - A conditional route cannot count its sole upstream decision twice to cover an otherwise unplanned outcome.
-  - Commit: e49318c5e0329ac7efb44ec885a179cb5c1816c5
-- paths (integrated): Fix Git quoted filenames in recover.py save: parse NUL-delimited status correctly, including renamed paths, and filter checkpointed paths. Reproduce the spaces cases in check-result.md.
-  - Report uncommitted filenames with spaces exactly and omit checkpointed notes with spaces.
-  - Commit: e49318c5e0329ac7efb44ec885a179cb5c1816c5
-- check (success): Exercise the integrated candidate from a clean checkout, including compaction, dependency and evidence negative controls. Check that quota recovery preserves role assignments, attempts and worker capacity, and that a queued model change alone cannot restart a worker. Report any unmet goal.
-  - Depends on: review, planning, waiting, acceptance, recovery, obligations, evidence, routes, paths
+| Criterion | Result |
+| --- | --- |
+| R1. Distinguish premature and legitimate waits after context loss | Pass. Missing worker observations and failed verification required action. Fresh evidence of a working reporter allowed a bounded wait. |
+| R2. Plan independent work and revisit affected decisions | Pass. Independent design forced continuation even at full capacity. Citing the same decision directly and through a conditional topic could not settle two designs. |
+| R3. Track obligations, capacity and wake paths | Pass. Unplanned work survived resume, an unrelated question could not excuse worker closure, and a deadline alone could not wake the lead. |
+| R4. Verify the integrated result across runs | Pass. An unfinished sibling, stale evidence or an edit to either declared file before the first check blocked delivery. Restoring the reviewed files allowed acceptance. |
+| R5. Preserve role, recovery and authorization boundaries | Pass. Simulated quota changes preserved worker slots and history. An idle model switch did not count as a retry. Recovery preserved filenames with spaces and excluded checkpointed notes. A second writer could not reserve work. |
 
-## Outcomes
+## Delivery
 
-- O1 · done (planned) · R1 · Distinguish stalled leads from genuine waits after context loss · review, waiting
-- O2 · done (planned) · R2 · Keep independent design, decisions and work moving across phases · planning
-- O3 · done (planned) · R3 · Account for every open worker and wake path, including reuse after a usage limit · waiting, check
-- O4 · done (planned) · R4 · Require independent acceptance of the integrated candidate · acceptance, check
-- O5 · done (planned) · R5 · Verify role-based routing across primary and backup profiles without extra authority · planning, check
-- O6 · done (planned) · R5 · Distinguish checkpointed files from uncommitted work at risk · recovery, paths, check
-- O7 · done (planned) · R1, R3, R4 · Reopen failed verification and keep every scoped obligation visible · obligations, check
-- O8 · done (planned) · R4 · Pin multi-file results before review · evidence, check
-- O9 · done (planned) · R2 · Reject duplicate design coverage through indirect decision routes · routes, check
+The changes are integrated on local `main`. Git preserves the working plan at `0bf837c`. The lead restored the candidate from a private backup in the same orb and confirmed all 11 worker threads were archived. No push, release or skill installation followed.
+
+## Follow-ups
+
+None required for this run. For file deliverables, declare the files and integrate them before review. The recorder cannot detect an earlier edit to an undeclared external copy supplied for the first time after review.
 
 ## Decisions
 
-- D68: withdrawn · How should I free slots for the remaining GPT‑6.3 Astra workers?
-- D69: withdrawn · Can I temporarily raise this run’s five-thread limit to nine to restart work on Astra now?
-- D70: answered · May I archive finished workers in this run after preserving their results, starting with the completed Astra review?
-- D71: standing · When the primary hits its limit, only roles with a configured backup can start new work.
+- D68: withdrawn local · Switching existing workers avoided closing interrupted threads to free slots.
+- D69: withdrawn local · The owner resumed the original threads without increasing the five-worker limit.
+- D70: answered local · The owner approved a private checkpoint outside the checkout in this orb and archiving only finished, recovered workers in this run.
+- D71: standing ADR [Require a configured backup for each role](../adr/0004-explicit-backup-seats.md) · The lead kept backup roles opt-in so a quota limit cannot silently select a provider.
 
 [Decision ledger](../../.nthplusio-skills/decisions.json)
-
-## Planning coverage
-
-- R1 · Reproduce premature waits and distinguish legitimate waits with CLI controls, including after context loss. · settled: A failed final forces a repair plan after resume.
-- R2 · Track the remaining goal and independent later-phase work, replan on changed inputs and prevent narrow decision references from silently settling broad design. · settled: Design coverage must distinguish indirect references to the same prerequisites.
-- R3 · Reconcile in-scope obligations, capacity, retention and reliable wake paths without forcing busywork or touching unrelated goals. · decision: D70
-- R4 · Require current independent evidence of integrated outcomes and reject premature delivery across contributing runs. · settled: Bind every reviewed literal file and block delivery on outstanding sibling work.
-- R5 · Route support responsibilities through configured seats with a single writer. Preserve existing recovery, authorization and distribution contracts. · decision: D71
