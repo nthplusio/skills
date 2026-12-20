@@ -845,7 +845,7 @@ def git(cwd, *args):
     if done.returncode:
         lines = (done.stderr or done.stdout).strip().splitlines()
         raise Refusal(f"git {args[0]} failed in {cwd}: {lines[-1] if lines else 'no output'}")
-    return done.stdout.strip()
+    return done.stdout.rstrip("\n")
 
 
 def branch_record_path(store, lid):
