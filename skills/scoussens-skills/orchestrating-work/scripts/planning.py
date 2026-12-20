@@ -72,13 +72,15 @@ def reopened(plan, moved):
 
 
 def unbroken(plan, areas, coverage):
-    """Sharing both a deliverable and its only decision still leaves each criterion's design unexplained."""
+    """Criteria that share a deliverable and the same decision prerequisites need distinct designs."""
     criteria = {key for key in areas if key.startswith("R")}
+    routes = {route["topic"]: route["after"] for route in plan.get("decisionRoutes", [])}
     citations = {}
     for key in criteria.intersection(coverage):
         item = coverage[key]
         if item["kind"] in ("decision", "conditional"):
-            citations.setdefault((item["kind"], item["detail"]), set()).add(key)
+            ids = [item["detail"]] if item["kind"] == "decision" else routes[item["detail"]]
+            citations.setdefault(frozenset(ids), set()).add(key)
     repeated = {key for refs in citations.values() if len(refs) > 1 for key in refs}
     producers = {t["name"] for t in plan["tasks"] if t["type"] != "verifier" and not t.get("support")}
     covered = set()

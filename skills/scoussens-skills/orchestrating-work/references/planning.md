@@ -50,7 +50,9 @@ A wait is legitimate only when every outcome is done, current or names a real bl
 
 ## Cover each criterion with real planning
 
-In a seated run, account for each `decisionQueue.areas` entry with `review-decisions --area`. Before citing a `decision` or `conditional` for a run criterion, name its producing tasks or give that criterion a distinct design outcome. When several criteria cite the same decision or conditional topic, give each a separate outcome even if they share a task. One blocked topic like “Pick a calendar” cannot explain why both conversion and citation must wait. Split out each dependency as above. If either part can proceed independently, plan it now.
+In a seated run, account for each `decisionQueue.areas` entry with `review-decisions --area`. Before citing a `decision` or `conditional` for a run criterion, name its producing tasks or give that criterion a distinct design outcome.
+
+When criteria rely on the same set of decisions, give each a separate outcome even if they share a task. A conditional topic counts as the IDs in `decisionRoutes[].after`. For example, `decision D7` and `conditional Calendar` with `"after": ["D7"]` both cite D7. Explain separately why conversion and citation must wait, as above. If either part can proceed independently, plan it now.
 
 `decisionQueue.unbroken` lists criteria missing this breakdown. The recorder refuses a bare decision for them and reopens old decision-only coverage on resume. Use `research <task>` for a pending investigation or `settled <reason>` when no choice remains. Neither cancels outstanding design work.
 
