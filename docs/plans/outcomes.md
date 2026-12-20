@@ -1,4 +1,4 @@
-<!-- orchestration-plan: outcomes 837ff682858cc74482c45bee18cb6c769cbc7faf310698dab13d3cacc641238e -->
+<!-- orchestration-plan: outcomes 2c3036b3c8f639a13357774c67553100a8eded474e48076f7444b1e1651e3722 -->
 # Goal-driven orchestration
 
 Keep the lead advancing every authorized outcome through design, implementation, integration and independent verification. Wait only when no useful work remains until a specific dependency clears.
@@ -15,12 +15,15 @@ Keep the lead advancing every authorized outcome through design, implementation,
 
 - review (success): Review the proposed goal, waiting and acceptance architecture for false stops, endless loops and compatibility. Provide concrete recommendations and behavioral controls. Read only.
   - Identify unsafe transitions and mitigations across compaction and changing inputs.
-- planning (running): Implement continuous outcome decomposition, decision discovery, capacity and later phase planning in the recorder and persistent plan. Include CLI regressions.
+- planning (integrated): Implement continuous outcome decomposition, decision discovery, capacity and later phase planning in the recorder and persistent plan. Include CLI regressions.
   - A narrow decision cannot substitute for planning all remaining work. Independent later work surfaces, and current blockers permit legitimate waits.
-- waiting (running): Make actionable follow-ups, retained worker prerequisites and bounded wakes govern continuation and watchdog behavior. Reproduce both premature stops in CLI tests.
+  - Commit: 506c9148c29e515d3c0e30e1dcf10c9497f6fe56
+- waiting (integrated): Make actionable follow-ups, retained worker prerequisites and bounded wakes govern continuation and watchdog behavior. Reproduce both premature stops in CLI tests.
   - Outstanding actionable obligations prevent silent waits, legitimate holds clear on progress, and no advisory deadline counts as a scheduled wake.
-- acceptance (running): Implement scope-aware acceptance for the combined result, across contributing runs, including changes after integration. Exercise negative controls and valid completion.
+  - Commit: 0c6e756cfbe0953d3d2877694099646176add6b4
+- acceptance (integrated): Implement scope-aware acceptance for the combined result, across contributing runs, including changes after integration. Exercise negative controls and valid completion.
   - Evidence for one run cannot deliver unfinished sibling work. Independent acceptance checks reflect current outcomes and integration.
+  - Commit: c2ac433db4efb771244606ada5e507bed133c977
 - check (pending): Exercise the integrated candidate from a clean checkout, including compaction, dependency and evidence negative controls, and report any unmet goal.
   - Depends on: review, planning, waiting, acceptance
 
