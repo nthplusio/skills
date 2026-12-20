@@ -230,8 +230,8 @@ class Briefs(Quality):
 
 class Evidence(Quality):
 
-    def launch_final(self, allowed):
-        self.start(task("a", pathsAllowed=[allowed]), task("final", "verifier", dependsOn=["a"]))
+    def launch_final(self, *allowed):
+        self.start(task("a", pathsAllowed=allowed), task("final", "verifier", dependsOn=["a"]))
         self.q_ok("freeze")
         self.launch("a")
         self.finish("a")
@@ -290,6 +290,19 @@ class Evidence(Quality):
         self.assertEqual(self.check("R1", reviewer="T-final", result=result).returncode, 0, self.last.stderr)
         self.assertTrue(self.next()["allPassed"])
         path.write_text("uncommitted change")
+        self.assertEqual(self.coverage()["R1"]["state"], "stale")
+
+    def test_explicit_revision_still_requires_every_file_in_the_final_brief(self):
+        other = self.root / "source.txt"
+        other.write_text("source")
+        path = self.launch_final("result.txt", "source.txt")
+        self.finish("final", self.verdict)
+        result = ["--result-revision", self.candidate, "--of", "run"]
+        path.write_text("not reviewed")
+        self.assertEqual(self.check("R1", reviewer="T-final", result=result).returncode, 1)
+        path.write_text("integrated")
+        self.assertEqual(self.check("R1", reviewer="T-final", result=result).returncode, 0, self.last.stderr)
+        other.write_text("edited source")
         self.assertEqual(self.coverage()["R1"]["state"], "stale")
 
     def test_default_does_not_guess_a_file_from_a_glob(self):

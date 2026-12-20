@@ -159,6 +159,39 @@ class Contributing(GoalRuns):
         return self.quality("check", "--criterion", "R1", "--reviewer", reviewer, "--outcome", "pass",
                             "--method", "compare", "--expected", "no date", "--observed", "none", "--result-file", path)
 
+    def test_every_in_place_file_is_bound_before_the_first_check(self):
+        self.research = {**self.research, "pathsAllowed": ["files/date.txt", "files/source.txt"]}
+        self.begin("one")
+        self.enter()
+        self.observe()
+        folder = self.root / "files"
+        folder.mkdir()
+        date, source = folder / "date.txt", folder / "source.txt"
+        date.write_text("Date unknown")
+        source.write_text("No date given")
+        self.attempt("dates")
+        self.integrate("dates")
+        self.attempt("review")
+        self.ok("review-decisions", "--impact", "Both sources agree", "--area", "R1", "settled", "No date given")
+
+        source.write_text("Invented date: 2199-01-01")
+        self.enter()
+        self.observe()
+        self.assertEqual(self.check_as("T-one-review-1", folder).returncode, 1)
+        self.assertEqual(self.quality("brief", "--task", "review").returncode, 0)
+        self.assertEqual(self.check_as("T-one-review-1", date).returncode, 1)
+        self.deliver(self.refused)
+
+        source.write_text("No date given")
+        (folder / "notes.txt").write_text("Unrelated")
+        self.check("--result-file", source)
+        self.assertTrue(self.wide()["accepted"])
+        date.unlink()
+        self.assertIn("stale", self.ok("next")["quality"]["gaps"]["R1"])
+        self.deliver(self.refused)
+        date.write_text("Date unknown")
+        self.deliver(self.ok)
+
     def test_changed_bytes_need_a_new_verifier_attempt(self):
         self.begin("first")
         self.accept()
