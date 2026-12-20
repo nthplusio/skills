@@ -47,9 +47,9 @@ quality.py check <workspace> --writer <you> --seen <token> --criterion R1 fix-lo
 
 In Git, commit the integrated work before generating the final brief. The full brief names HEAD and puts its commit in the handoff template. If you dispatch with a different `--candidate-ref`, prepare the brief against that checkout. A change outside the run records can invalidate the overall verdict even when an individual file still passes.
 
-When the sole producer has one literal file in `pathsAllowed` and integrates it in place, the final verifier's full brief names the file and its digest. For that verifier's current passing attempt, omit the result flags to check those exact bytes. If the file changes, have the verifier check the new result before recording another pass.
+For work integrated in place, the final verifier's full brief lists each literal file in its dependencies' `pathsAllowed` and the digest of its bytes. If any listed file changes or disappears, send a fresh verifier attempt before recording a pass or delivering the goal. This applies even before the first `check`, after `resume`, and when the check names a different file, folder or revision.
 
-Otherwise name the exact result checked. Use `--of run` only when the verifier checked the entire checkout at that commit, not as a substitute for an uncommitted file.
+If the sole producer declares one literal file and the brief lists it, omit the result flags to check those exact bytes. Otherwise name the exact result checked. Use `--of run` only when the verifier checked the entire checkout at that commit, not as a substitute for an uncommitted file.
 
 - `--result-file` takes a file's or a folder's bytes.
 - `--result-revision` takes a commit. For `--of run` the result is the HEAD of the run's root. For `--of <task>` it is the task's integrated commit, or its head commit when it is not integrated yet.

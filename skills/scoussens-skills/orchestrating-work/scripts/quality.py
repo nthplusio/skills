@@ -425,8 +425,9 @@ def brief_text(record, plan, ledger, meta, rows, name, report, save_to, candidat
     earlier = [rows[d] for d in task.get("dependsOn") or [] if d in rows]
     result = record["briefs"][name].get("result")
     if result:
-        out += ["", "## Integrated result", f"Check `{result['path']}` (SHA-256 `{result['digest']}`)."]
-    elif earlier:
+        out += ["", "## Integrated result"]
+        out += [f"Check `{item['path']}` (SHA-256 `{item['digest']}`)." for item in result.get("files", [result])]
+    if earlier and (not result or result["kind"] == "files"):
         out += ["", "## Results you build on"]
         out += [f"- {r['name']}: {where(r)}" for r in earlier]
     out += ["", "## Working rules", WORKING_RULES.format(path=save_to).rstrip("\n"), ""]
@@ -495,8 +496,10 @@ def assess(record, check, seen, by_id, observed):
                 return False, f"ruling {ident} was superseded by {found['supersededBy']['by']}"
             return False, f"ruling {ident} changed after the check (now {found['status'] if found else 'missing'})"
     integrated = check.get("integratedFile")
-    if integrated and file_digest(integrated["path"]) != integrated["digest"]:
-        return False, f"{integrated['path']} changed or cannot be read since final verification"
+    if integrated:
+        for item in integrated.get("files", [integrated]):
+            if file_digest(item["path"]) != item["digest"]:
+                return False, f"{item['path']} changed or cannot be read since final verification"
     result = check["result"]
     if result["kind"] == "file":
         if file_digest(result["path"]) != result["digest"]:
@@ -589,16 +592,22 @@ def final_inputs(run):
     return sha([run.plan.get("goal"), run.plan.get("outcomes"), directives, inputs, criteria_digest(run.quality)])
 
 
-def verifier_change(run, row):
-    """A fresh attempt is needed before the same reviewer can attest to changed evidence."""
-    record = run.quality
+def attempt_brief(record, row):
+    """Generating the next brief does not replace the one the current verifier received."""
     brief = record["briefs"].get(row["name"], {})
     if brief.get("attempt") != row["attempts"]:
         brief = brief.get("previous", {})
-    if brief.get("attempt") == row["attempts"]:
+    return brief if brief.get("attempt") == row["attempts"] else {}
+
+
+def verifier_change(run, row):
+    """A fresh attempt is needed before the same reviewer can attest to changed evidence."""
+    record = run.quality
+    brief = attempt_brief(record, row)
+    if brief:
         if brief.get("inputs") and brief["inputs"] != final_inputs(run):
             return "the goal or integrated result changed since the final brief"
-        if brief.get("result") and brief["result"] != integrated_file(run, row):
+        if brief.get("result") != integrated_result(run, row):
             return "the integrated file changed since the final brief"
     by_id = {c["id"]: c for c in record["checks"]}
     observed = None
@@ -760,24 +769,27 @@ def cmd_amend(args):
     return locked(args, body)
 
 
-def integrated_file(run, verifier):
-    """Only one literal file, integrated in this checkout and checked as a whole."""
-    producers = [t for t in run.tasks.values() if t["type"] != "verifier"]
-    if len(producers) != 1 or not run.meta["root"]:
-        return None
-    task = producers[0]
-    paths = task.get("pathsAllowed") or []
-    row = run.rows.get(task["name"])
-    if (not row or task["name"] not in verifier["dependsOn"] or not run.integrated(row)
-            or row["integration"]["mode"] != "in-place" or len(paths) != 1 or "*" in paths[0] or "?" in paths[0]):
+def integrated_result(run, verifier):
+    """Bind each literal file integrated in place. Only a sole producer's one file is an implicit result."""
+    if not run.meta["root"]:
         return None
     root = Path(run.meta["root"]).resolve()
-    path = root / paths[0]
-    if not path.is_file() or path.resolve() != path or root not in path.parents:
-        return None
-    digest = file_digest(path)
-    if digest:
-        return {"kind": "file", "path": str(path), "digest": digest}
+    covered = {leaf for wanted in verifier["dependsOn"] for leaf in run.leaves(wanted)}
+    producers = [t for t in run.tasks.values() if t["type"] != "verifier"]
+    paths = set()
+    for task in producers:
+        row = run.rows.get(task["name"])
+        if task["name"] in covered and row and run.integrated(row) and row["integration"]["mode"] == "in-place":
+            paths.update(task.get("pathsAllowed") or [])
+    files = []
+    for name in sorted(paths):
+        path = root / name
+        if "*" in name or "?" in name or root not in path.parents or not path.is_file() or path.resolve() != path:
+            continue
+        if digest := file_digest(path):
+            files.append({"kind": "file", "path": str(path), "digest": digest})
+    if files:
+        return files[0] if len(producers) == 1 and len(paths) == 1 else {"kind": "files", "files": files}
 
 
 def cmd_brief(args):
@@ -792,24 +804,24 @@ def cmd_brief(args):
                 raise Refusal(f"{ident} is not in the decision ledger")
         previous = record["briefs"].get(args.task, {})
         cited = sorted(set(args.decision or []) | set(previous.get("decisions", [])))
-        record["briefs"][args.task] = {"decisions": cited, "at": now()}
-        if run.tracks_closeout and run.final(run.rows[args.task]):
-            record["briefs"][args.task]["inputs"] = final_inputs(run)
-            if previous.get("attempt") != run.rows[args.task]["attempts"]:
-                previous = previous.get("previous", {})
-            if previous:
-                record["briefs"][args.task]["previous"] = {k: previous.get(k) for k in ("attempt", "inputs", "result")}
+        brief = {"decisions": cited, "at": now()}
+        row = run.rows[args.task]
+        if run.final(row):
+            if run.tracks_closeout:
+                brief["inputs"] = final_inputs(run)
+            if current := attempt_brief(record, row):
+                brief["previous"] = {k: current.get(k) for k in ("attempt", "inputs", "result")}
+            if result := integrated_result(run, row):
+                brief["result"] = result
+        record["briefs"][args.task] = brief
         text = block(record, run.plan, run.ledger, args.task)
         if not args.block_only:
             save_to = args.save_to or str(run.workspace / "inbox" / f"{args.task}.brief.md")
-            row = run.rows[args.task]
-            if run.final(row) and (result := integrated_file(run, row)):
-                record["briefs"][args.task]["result"] = result
             candidate = observations(run)["revisions"].get("run") if run.final(row) else None
             text = brief_text(record, run.plan, run.ledger, run.meta, run.rows, args.task,
                               args.report or "End with the handoff below as your final message.", save_to, candidate)
-        record["briefs"][args.task].update(digest=sha(text.rstrip().encode()), attempt=run.rows[args.task]["attempts"] + 1,
-                                          plan=run.meta["planDigest"], writer=run.meta["writer"])
+        brief.update(digest=sha(text.rstrip().encode()), attempt=row["attempts"] + 1,
+                     plan=run.meta["planDigest"], writer=run.meta["writer"])
         save(run.workspace, record)
         return text
     return locked(args, body)
@@ -817,7 +829,8 @@ def cmd_brief(args):
 
 def parse_result(args, run, integrated):
     given = [bool(args.result_file), bool(args.result_revision), bool(args.receipt)]
-    if integrated and not any(given) and not (args.of or args.content or args.observed_at):
+    if (integrated and integrated["kind"] == "file" and not any(given)
+            and not (args.of or args.content or args.observed_at)):
         return integrated
     if sum(given) != 1:
         raise Refusal("name the result checked with exactly one of --result-file, --result-revision or --receipt")
@@ -858,11 +871,10 @@ def cmd_check(args):
                          and run.passed(r) and not run.stale(r)), None)
         integrated = None
         if reviewer and args.outcome == "pass":
-            brief = record["briefs"].get(reviewer["name"], {})
-            if brief.get("attempt") == reviewer["attempts"]:
-                integrated = brief.get("result")
-                if integrated and integrated != integrated_file(run, reviewer):
-                    raise Refusal("the integrated file changed since the final brief; verify the new result again")
+            brief = attempt_brief(record, reviewer)
+            integrated = brief.get("result")
+            if brief and integrated != integrated_result(run, reviewer):
+                raise Refusal("the integrated file changed since the final brief; verify the new result again")
         result = parse_result(args, run, integrated)
         if args.fresh_until:
             moment(args.fresh_until, "--fresh-until")
