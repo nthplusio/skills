@@ -66,6 +66,19 @@ class Recovery(test_run.Repository):
         locator = json.loads((self.store / "locators" / "lead.json").read_text())
         return locator, Path(locator["checkpoint"])
 
+    def test_save_excludes_an_unstaged_ledger_in_the_first_status_row(self):
+        ledger = ".nthplusio-skills/decisions.json"
+        self.commit("track ledger", ledger)
+        self.write(ledger, json.dumps(decisions.empty(), indent=2))
+        saved = self.save()
+        self.assertIn(ledger, {e["path"] for e in json.loads(self.latest()[1].read_text())["files"]})
+        self.assertEqual(saved["uncommitted"], [".nthplusio-skills/config.json", "packages/a/old.py"])
+
+    def test_save_preserves_an_unstaged_source_path_in_the_first_status_row(self):
+        self.write("packages/a/keep.py", "changed\n")
+        self.assertEqual(self.save()["uncommitted"],
+                         ["packages/a/keep.py", ".nthplusio-skills/config.json", "packages/a/old.py"])
+
     def test_unsafe_handoff_cannot_advance_the_store(self):
         self.save()
         before = self.latest()
