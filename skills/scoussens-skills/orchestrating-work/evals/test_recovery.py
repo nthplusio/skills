@@ -79,6 +79,24 @@ class Recovery(test_run.Repository):
         self.assertEqual(self.save()["uncommitted"],
                          ["packages/a/keep.py", ".nthplusio-skills/config.json", "packages/a/old.py"])
 
+    def test_save_reports_a_source_but_not_a_checkpointed_note_with_spaces(self):
+        source = "packages/a/keep both.py"
+        note = ".nthplusio-skills/decisions/D1 notes.md"
+        self.write(source)
+        self.write(note)
+        self.commit("track source and note", source, note)
+        self.write(source, "edited\n")
+        self.write(note, "edited\n")
+        saved = self.save()
+        self.assertIn(note, {e["path"] for e in json.loads(self.latest()[1].read_text())["files"]})
+        self.assertEqual(saved["uncommitted"], [source, ".nthplusio-skills/config.json", "packages/a/old.py"])
+
+    def test_save_reports_both_paths_of_a_rename_verbatim(self):
+        old, new = "packages/a/keep.py", "packages/a/moved\rfile.py"
+        self.git("mv", old, new)
+        self.assertCountEqual(self.save()["uncommitted"],
+                              [old, new, ".nthplusio-skills/config.json", "packages/a/old.py"])
+
     def test_unsafe_handoff_cannot_advance_the_store(self):
         self.save()
         before = self.latest()
