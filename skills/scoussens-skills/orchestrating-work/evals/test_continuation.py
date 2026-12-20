@@ -50,6 +50,11 @@ class Checkpoint(base.Workspace):
     def kinds_of(self, report):
         return [item["kind"] for item in report["refusals"]]
 
+    def resumed_items(self):
+        result = subprocess.run([sys.executable, "-B", base.SCRIPT, "resume", "--root", self.root, "--handle", "lead"],
+                                env=self.env, capture_output=True, check=True)
+        return json.loads(result.stdout)["obligations"]["items"]
+
     def launch(self, name, handle="thread", *args):
         self.dispatch(name, "--handle-kind", handle, *args)
 
@@ -97,6 +102,39 @@ class Watchdog(Checkpoint):
         self.ok("report")
         self.assertFalse(self.ok("next")["watchdog"])
         self.assertFalse(self.wakes())
+
+    def test_failed_final_requires_a_fix_plan_until_a_dependency_carries_it(self):
+        (self.root / ".git").rename(self.root / "repo-marker")
+        work = task("a", pathsAllowed=[])
+        final = task("final", "verifier", dependsOn=["a"], maxAttempts=3)
+        self.plan(work, final, authority=CLOSES)
+        self.ok("init", "--watchdog")
+        self.launch("a", "subagent", "--model", work["model"])
+        self.finish("a")
+        self.launch("final", "subagent", "--model", final["model"])
+        self.finish("final", "## Verification\nverifier-failed\n## Target\na\n")
+        self.ok("report")
+        self.assertIn(["plan-fix", "demo/final"], self.resumed_items())
+        report = self.check(safe=False)
+        self.assertFalse(report["canEndTurn"])
+        self.assertIn("dependsOn", report["next"]["do"])
+        self.assertIn("handoffs/final.1.md", " ".join(self.ok("next")["doNow"]))
+        self.assertTrue(self.wakes())
+
+        self.plan(work, {**final, "hold": "owner paused the investigation"}, authority=CLOSES)
+        self.ok("sync")
+        self.assertEqual(self.check()["verdict"], "blocked")
+        self.assertFalse(self.wakes())
+        self.plan(work, task("fix", pathsAllowed=[]), {**final, "dependsOn": ["a", "fix"]}, authority=CLOSES)
+        self.ok("sync")
+        self.launch("fix", "thread", "--collect", "report")
+        self.seen("fix")
+        self.assertNotIn(["plan-fix", "demo/final"], self.resumed_items())
+        self.assertEqual(self.check()["verdict"], "awaiting_event")
+        self.assertFalse(self.wakes())
+        self.finish("fix")
+        self.assertEqual(self.ok("next")["launchable"], ["final"])
+        self.assertTrue(self.wakes())
 
     def test_watchdog_wakes_for_an_unshown_blocker_even_when_publication_is_stale(self):
         self.plan(task("a"), task("b"))
@@ -556,14 +594,30 @@ class Gates(Checkpoint):
                          ("awaiting_owner", [{"kind": "owner", "what": "a waits on the owner's answer", "asks": [ident]}]))
 
     def test_closing_a_worker_the_owner_must_agree_to_is_work_until_asked_then_a_gate(self):
-        self.start(task("look", pathsAllowed=[]))  # the plan's own authority says to ask before closing
+        self.plan(task("look", pathsAllowed=[]))
+        self.ok("init", "--watchdog")
         self.launch("look")
         self.finish("look")
         report = self.check(safe=False)
         self.assertEqual(self.kinds_of(report), ["pending-closure"])
         self.assertIn("takes the owner's leave", report["refusals"][0]["what"])
-        self.show(self.ask("elsewhere"))  # any open ask the owner has seen is where the leave is asked
-        self.assertEqual(self.check()["verdict"], "awaiting_owner")
+        other = self.decide("add", "--question", "Which tone?", *base.FIELDS, "--block", "other/copy").split()[0]
+        self.show(other)
+        self.assertIn(["close-worker", "demo/T-look"], self.resumed_items())
+        self.assertEqual(self.kinds_of(self.check(safe=False)), ["pending-closure"])
+        self.assertTrue(Watchdog.wakes(self))
+        block = self.ok("next")["toClose"][0]["closureBlock"]
+        ident = self.decide("add", "--question", "Close the research worker?", *base.FIELDS, "--block", block).split()[0]
+        self.check(safe=False)  # the owner has not seen the question yet
+        self.show(ident)
+        wait = self.check()
+        self.assertEqual(wait["verdict"], "awaiting_owner")
+        self.assertEqual(wait["gates"], [{"kind": "owner", "what": "leave to close T-look", "asks": [ident]}])
+        self.assertFalse(Watchdog.wakes(self))
+        self.ok("adopt", "--handle-id", "T-old", "--note", "Earlier research")
+        self.assertEqual([item["what"] for item in self.check(safe=False)["refusals"]],
+                         ["closing T-old takes the owner's leave"])
+        self.assertTrue(Watchdog.wakes(self))
 
 
 class Budget(Checkpoint):

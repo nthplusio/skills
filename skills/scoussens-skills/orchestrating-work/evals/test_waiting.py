@@ -9,6 +9,7 @@ import subprocess
 import sys
 import unittest
 
+import test_acceptance as acceptance
 import test_continuation as continuation
 import test_run as base
 from test_continuation import CLOSES, Checkpoint, later
@@ -91,6 +92,27 @@ class FollowUps(Checkpoint):
         self.ok("report")
         self.assertEqual(self.check()["verdict"], "complete")
 
+    def test_a_local_task_missing_from_the_plan_needs_action_even_after_resume(self):
+        self.plan(task("a", pathsAllowed=[]), authority=CLOSES)
+        self.ok("init", "--watchdog")
+        _, owed = self.ruled("demo/a", "demo/export", "other/copy")
+        self.launch("a", "thread", "--collect", "report")
+        self.seen("a")
+        self.assertEqual(self.kinds_of(self.check(safe=False)), ["owed-follow-up"])
+        self.finish("a")
+        self.ok("close", "--handle-id", "T-a")
+        self.decide("update", owed, "--task", "demo/export")
+        self.ok("report")
+        self.assertIn(["follow-up", f"demo/{owed}"], self.resumed_items())
+        action = self.check(safe=False)["next"]["do"]
+        self.assertIn("export", action)
+        self.assertIn("sync", action)
+        self.assertTrue(continuation.Watchdog.wakes(self))
+        self.decide("update", owed, "--task", "other/export")
+        self.ok("report")
+        self.assertEqual(self.check()["verdict"], "complete")
+        self.assertFalse(continuation.Watchdog.wakes(self))
+
     def test_unrelated_deferred_referred_and_blocked_work_does_not_keep_the_lead_busy(self):
         self.start(task("a", pathsAllowed=[]), task("b"), task("c", dependsOn=["b"]), authority=CLOSES)
         self.ruled("other/a", what="Check the other export")
@@ -118,12 +140,37 @@ class FollowUps(Checkpoint):
         self.ok("close", "--handle-id", "T-a")
         self.ok("report")
         self.assertEqual(self.kinds_of(self.check(safe=False)), ["owed-follow-up"])
-        resumed = subprocess.run([sys.executable, "-B", base.SCRIPT, "resume", "--root", self.root, "--handle", "lead"],
-                                 env=self.env, capture_output=True, check=True)
-        self.assertIn(["follow-up", f"demo/{owed}"], json.loads(resumed.stdout)["obligations"]["items"])
+        self.assertIn(["follow-up", f"demo/{owed}"], self.resumed_items())
         self.decide("drop", owed, "--reason", "the owner moved the export to the next release")
         self.ok("report")
         self.assertEqual(self.check()["verdict"], "complete")
+
+
+class SiblingFollowUps(acceptance.GoalRuns):
+    decide = Checkpoint.decide
+
+    def test_a_siblings_unplanned_work_blocks_delivery_only_for_its_goal(self):
+        goal = self.begin("first")["goal"]
+        self.begin("second", goal)
+        self.accept()
+        self.use("first")
+        self.accept()
+        self.use("second")
+        self.observe()
+        self.use("first")
+        self.assertTrue(self.wide()["accepted"])
+        self.ledger = self.root / ".nthplusio-skills/decisions.json"
+        ident = self.decide("add", "--question", "Export both dates?", *base.FIELDS).split()[0]
+        self.decide("shown", ident, "--where", "reply 1")
+        self.decide("answer", ident, "--source", "owner", "--where", "reply 2", "--ruling", "Export both.")
+        owed = self.decide("consequence", ident, "--kind", "work", "--what", "Export both dates",
+                           "--task", "second/export").split()[0]
+        self.assertFalse(self.wide()["accepted"])
+        self.assertIn(f"second: follow-up {owed}", self.deliver(self.refused))
+        self.assertEqual(self.ok("next")["delivery"], "open")
+        self.decide("update", owed, "--task", "other/export")
+        self.assertTrue(self.wide()["accepted"])
+        self.deliver(self.ok)
 
 
 class Retention(Checkpoint):
