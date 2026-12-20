@@ -1,4 +1,4 @@
-<!-- orchestration-plan: outcomes 8cf94f44ba943f506def0c6e89864841192b7eee790e05ec4c3db18ec015c557 -->
+<!-- orchestration-plan: outcomes bb7f4513a3a53810c32465aad6d0cf4af35acde4cb2fdd60ab1c9c5ba92d3a0d -->
 # Goal-driven orchestration
 
 Keep the lead advancing every authorized outcome through design, implementation, integration and independent verification. Wait only when no useful work remains until a specific dependency clears.
@@ -39,20 +39,20 @@ Keep the lead advancing every authorized outcome through design, implementation,
 - paths (integrated): Fix Git quoted filenames in recover.py save: parse NUL-delimited status correctly, including renamed paths, and filter checkpointed paths. Reproduce the spaces cases in check-result.md.
   - Report uncommitted filenames with spaces exactly and omit checkpointed notes with spaces.
   - Commit: e49318c5e0329ac7efb44ec885a179cb5c1816c5
-- check (failed): Exercise the integrated candidate from a clean checkout, including compaction, dependency and evidence negative controls. Check that quota recovery preserves role assignments, attempts and worker capacity, and that a queued model change alone cannot restart a worker. Report any unmet goal.
+- check (success): Exercise the integrated candidate from a clean checkout, including compaction, dependency and evidence negative controls. Check that quota recovery preserves role assignments, attempts and worker capacity, and that a queued model change alone cannot restart a worker. Report any unmet goal.
   - Depends on: review, planning, waiting, acceptance, recovery, obligations, evidence, routes, paths
 
 ## Outcomes
 
 - O1 · done (planned) · R1 · Distinguish stalled leads from genuine waits after context loss · review, waiting
 - O2 · done (planned) · R2 · Keep independent design, decisions and work moving across phases · planning
-- O3 · current (planned) · R3 · Account for every open worker and wake path, including reuse after a usage limit · waiting, check
-- O4 · current (planned) · R4 · Require independent acceptance of the integrated candidate · acceptance, check
-- O5 · current (planned) · R5 · Verify role-based routing across primary and backup profiles without extra authority · planning, check
-- O6 · current (planned) · R5 · Distinguish checkpointed files from uncommitted work at risk · recovery, paths, check
-- O7 · current (planned) · R1, R3, R4 · Reopen failed verification and keep every scoped obligation visible · obligations, check
-- O8 · current (planned) · R4 · Pin multi-file results before review · evidence, check
-- O9 · current (planned) · R2 · Reject duplicate design coverage through indirect decision routes · routes, check
+- O3 · done (planned) · R3 · Account for every open worker and wake path, including reuse after a usage limit · waiting, check
+- O4 · done (planned) · R4 · Require independent acceptance of the integrated candidate · acceptance, check
+- O5 · done (planned) · R5 · Verify role-based routing across primary and backup profiles without extra authority · planning, check
+- O6 · done (planned) · R5 · Distinguish checkpointed files from uncommitted work at risk · recovery, paths, check
+- O7 · done (planned) · R1, R3, R4 · Reopen failed verification and keep every scoped obligation visible · obligations, check
+- O8 · done (planned) · R4 · Pin multi-file results before review · evidence, check
+- O9 · done (planned) · R2 · Reject duplicate design coverage through indirect decision routes · routes, check
 
 ## Decisions
 
