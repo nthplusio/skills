@@ -2036,11 +2036,38 @@
       ],
       "after": [],
       "determination": null,
-      "consequences": [],
+      "consequences": [
+        {
+          "id": "D70.1",
+          "kind": "work",
+          "what": "Keep a private checkpoint outside this checkout in the orb and archive only finished, recovered workers in this run to free capacity for verification.",
+          "tasks": [
+            "outcomes/check"
+          ],
+          "party": "",
+          "next": "",
+          "state": "verified",
+          "added": "2026-12-20T00:28:05.842+00:00",
+          "implemented": {
+            "at": "2026-12-20T00:29:16.803+00:00",
+            "evidence": "Verified private recovery generation 15, bundled main at 5926471, and archived both reviewers and all three integrated producers."
+          },
+          "verified": {
+            "at": "2026-12-20T00:29:16.889+00:00",
+            "evidence": "Amp returned all five handles idle and archived. Observation o-76c52009bb cleared five slots with no pending operations."
+          },
+          "resolved": null,
+          "dropped": null
+        }
+      ],
       "supersededBy": null,
       "legacy": false,
-      "status": "open",
-      "ruling": null,
+      "status": "answered",
+      "ruling": {
+        "text": "70a",
+        "at": "2026-12-20T00:28:05.659+00:00",
+        "where": "https://ampcode.com/threads/T-01a28aed-6818-752c-aa1a-ea61ad2dd7e9 owner reply 70a following backup configuration"
+      },
       "withdrawn": null,
       "shown": {
         "at": "2026-12-19T23:42:08.638+00:00",
@@ -2089,7 +2116,7 @@
     }
   ],
   "documentRequired": true,
-  "publishedRevision": "854cf0bd28d7d34aa02da9ffeebd4f646e2d56ce902679b2b42e34a46369bf13",
+  "publishedRevision": "9f89c555ddaa2c4620d4af70114280cc159c95c5a8b2025a0656bc193ba13be9",
   "publishedBlockers": [
     "66690c66601ea3d017a021ec6857588a510547bd435c4e94d01561c7744a440f",
     "2e17d4783c76f0c9e17d7060ac1b4af7874d08c275ec8673c84c1d5b925a7661",
@@ -2099,6 +2126,6 @@
     "4f72f3d951ce99895da3c9661e0977459d56717e0a74523f71074e46d217559c",
     "f6fcaf0acad25e2247742220b7fd6d2836ca63f9d8b995eace55d1a2777b6914",
     "d33be479cf4891c28576fd7c25e4f019a66a44189ad2a657dcd1b9c22e2c8676",
-    "db32593414ca1984148cfcf864f28382b915e1c3dd2cd3181788ed60a9a751fc"
+    "0663fa2478df8f4b75bef3e3c57f718f2e4d3ff286e8b6edb48680ed8a9a09b0"
   ]
 }

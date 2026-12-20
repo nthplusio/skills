@@ -1,4 +1,4 @@
-<!-- orchestration-plan: outcomes 91ac273c059501da59d24515fb504895b8a33b3440614d70eb98cea1523f6717 -->
+<!-- orchestration-plan: outcomes df0b382e1728773ce2f2767aeb448bf1764c5a1b372de411262a18372e637dcc -->
 # Goal-driven orchestration
 
 Keep the lead advancing every authorized outcome through design, implementation, integration and independent verification. Wait only when no useful work remains until a specific dependency clears.
@@ -31,15 +31,15 @@ Keep the lead advancing every authorized outcome through design, implementation,
 
 - O1 · done (planned) · R1 · Distinguish stalled leads from genuine waits after context loss · review, waiting
 - O2 · done (planned) · R2 · Keep independent design, decisions and work moving across phases · planning
-- O3 · upcoming (planned) · R3 · Account for every open worker and wake path, including reuse after a usage limit · waiting, check · waits on D70
-- O4 · upcoming (planned) · R4 · Require independent acceptance of the integrated candidate · acceptance, check · waits on D70
-- O5 · upcoming (planned) · R5 · Verify role-based routing across primary and backup profiles without extra authority · planning, check · waits on D70
+- O3 · current (planned) · R3 · Account for every open worker and wake path, including reuse after a usage limit · waiting, check
+- O4 · current (planned) · R4 · Require independent acceptance of the integrated candidate · acceptance, check
+- O5 · current (planned) · R5 · Verify role-based routing across primary and backup profiles without extra authority · planning, check
 
 ## Decisions
 
 - D68: withdrawn · How should I free slots for the remaining GPT‑6.3 Astra workers?
 - D69: withdrawn · Can I temporarily raise this run’s five-thread limit to nine to restart work on Astra now?
-- D70: open · May I archive finished workers in this run after preserving their results, starting with the completed Astra review?
+- D70: answered · May I archive finished workers in this run after preserving their results, starting with the completed Astra review?
 - D71: standing · When the primary hits its limit, only roles with a configured backup can start new work.
 
 [Decision ledger](../../.nthplusio-skills/decisions.json)
