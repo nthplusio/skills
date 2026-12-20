@@ -34,6 +34,7 @@ SCRIPTS = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPTS))
 sys.dont_write_bytecode = True
 import persistence  # noqa: E402
+import run  # noqa: E402
 
 RUN_PY = SCRIPTS / "run.py"
 AMP_HOOK = Path(".amp") / "plugins" / "orchestrate-resume.ts"
@@ -59,15 +60,13 @@ def save(args):
                                   "--store <folder>, then save again (references/recovery.md)")
     locator = persistence.checkpoint(records, lead["id"])
     branch = args.branch and persistence.export_branch(records, lead["id"], args.branch, args.base)
-    try:
-        dirty = persistence.git(root, "status", "--porcelain", "--untracked-files=all").splitlines()
-    except persistence.Refusal:
-        dirty = []  # not a Git checkout: there is no committed work to tell apart
+    status = run.git(root, "status", "--porcelain=v1", "-z", "--no-renames", "--untracked-files=all") or ""
+    dirty = (entry[3:] for entry in status.split("\0") if entry)
     carried = {entry["path"] for entry in persistence.verified_checkpoint(locator)[0]["files"]}
     return {"ok": True, "lead": lead["id"], "store": str(persistence.store_dir(lead["store"])),
             "generation": locator["generation"], "branch": branch or None,
-            "uncommitted": [line[3:] for line in dirty if line[3:] not in carried
-                            and not line[3:].startswith((".orchestrate/", ".amp/"))]}
+            "uncommitted": [path for path in dirty if path not in carried
+                            and not path.startswith((".orchestrate/", ".amp/"))]}
 
 
 def check(args):
