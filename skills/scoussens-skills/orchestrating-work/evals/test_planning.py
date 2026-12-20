@@ -214,6 +214,23 @@ class SeatedCriteria(base.Workspace):
                                          "--area", "R1", "decision", self.ident, "--area", "R2", "decision", self.ident))
         self.assertEqual(self.check()[1]["verdict"], "continue")
 
+    def test_a_conditional_topic_cannot_count_the_same_decision_twice(self):
+        source = self.decide("add", "--question", "Which edition?", *FIELDS).split()[0]
+        self.decide("shown", source, "--where", "reply 2")
+        self.begin(outcomes=[outcome("Pick one date", "R1", "R2", tasks=["dates"])],
+                   decisionRoutes=[{"topic": "Conversion", "after": [self.ident]},
+                                   {"topic": "Calendar", "after": [self.ident]},
+                                   {"topic": "Citation", "after": [self.ident, source]}])
+        self.launch_dates()
+        review = ("review-decisions", "--impact", "Wait for calendar", "--area", "R1")
+        for kind, detail in (("decision", self.ident), ("conditional", "Conversion")):
+            with self.subTest(kind=kind):
+                why = self.refused(*review, kind, detail, "--area", "R2", "conditional", "Calendar")
+                self.assertIn("R1, R2", why)
+                self.assertEqual(self.check()[1]["verdict"], "continue")
+        self.ok(*review, "decision", self.ident, "--area", "R2", "conditional", "Citation")
+        self.assertEqual(self.check()[1]["verdict"], "awaiting_event")
+
     def test_independent_design_dependencies_allow_a_wait(self):
         self.begin(outcomes=[outcome("Calendar determines date conversion", "R1", after=[self.ident]),
                              outcome("Calendar determines which source edition to cite", "R2", after=[self.ident])])
