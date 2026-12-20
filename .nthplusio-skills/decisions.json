@@ -3,7 +3,7 @@
   "published": "https://ampcode.com/artifacts/skills-decisions-0ea8492d-e084-41ef-83ce-7b7bb6dd58b2",
   "notesPublished": null,
   "links": [],
-  "nextId": 71,
+  "nextId": 72,
   "entries": [
     {
       "consequences": null,
@@ -2047,10 +2047,49 @@
         "where": "https://ampcode.com/threads/T-01a28aed-6818-752c-aa1a-ea61ad2dd7e9 D70 archive and verifier capacity card"
       },
       "added": "2026-12-19T23:41:44.198+00:00"
+    },
+    {
+      "id": "D71",
+      "kind": "decided",
+      "question": "When the primary hits its limit, only roles with a configured backup can start new work.",
+      "recommendation": "",
+      "why": "I kept backups opt-in so a quota error cannot silently choose another provider.",
+      "now": "",
+      "example": "",
+      "options": [],
+      "steps": [],
+      "ifWait": "",
+      "tradeoff": "",
+      "blocks": [],
+      "after": [],
+      "determination": {
+        "actor": "lead",
+        "level": "balanced",
+        "policyVersion": 1,
+        "row": "minor-one",
+        "criteria": [
+          "R5"
+        ],
+        "evidence": [
+          "A settings refresh can add or remove a backup for a role without changing the primary or past attempts.",
+          "A switch request did not restart work on held agents. No alternate model was named for the current primary."
+        ]
+      },
+      "consequences": [],
+      "supersededBy": null,
+      "legacy": false,
+      "status": "standing",
+      "ruling": null,
+      "withdrawn": null,
+      "shown": {
+        "at": "2026-12-20T00:18:52.404+00:00",
+        "where": "https://ampcode.com/threads/T-01a28aed-6818-752c-aa1a-ea61ad2dd7e9 D71 backup profile disclosure"
+      },
+      "added": "2026-12-20T00:18:38.347+00:00"
     }
   ],
   "documentRequired": true,
-  "publishedRevision": "5846a4587bc229f17a5f120ff53a93cdc15e076e5b662e13b308e804ddd23358",
+  "publishedRevision": "854cf0bd28d7d34aa02da9ffeebd4f646e2d56ce902679b2b42e34a46369bf13",
   "publishedBlockers": [
     "66690c66601ea3d017a021ec6857588a510547bd435c4e94d01561c7744a440f",
     "2e17d4783c76f0c9e17d7060ac1b4af7874d08c275ec8673c84c1d5b925a7661",

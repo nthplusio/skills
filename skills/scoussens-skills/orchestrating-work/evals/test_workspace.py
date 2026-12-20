@@ -91,6 +91,95 @@ class Assignment(Workspace):
         self.assertEqual(reserved["model"], "anthropic/claude-opus-5-5@medium")
         self.assertEqual(reserved["seatReason"], "Two sources disagree")
 
+    def test_usage_limit_routes_future_attempts_without_rewriting_live_work(self):
+        config = self.root / ".nthplusio-skills" / "config.json"
+        settings = json.loads(config.read_text())
+        backup = {"worker_judgment": "other/research@high", "worker_mechanical": "other/copy@medium",
+                  "step_up": "other/hard@xhigh", "lead": "other/lead@high"}
+        settings["sections"]["orchestrate"] = {"backup_seats": backup}
+        config.write_text(json.dumps(settings))
+        self.start({**self.research, "seat": "judgment"}, {**self.research, "name": "copy", "seat": "mechanical"},
+                   {**self.research, "name": "unmapped", "seat": "standard"}, baseBranch=None, repoUrl=None)
+        self.enter()
+        self.observe()
+        brief = self.root / "dates.md"
+        brief.write_text(self.quality("brief", "--task", "dates"))
+        primary = self.ok("reserve", "--task", "dates")["model"]
+        limited = ("sync", "--model-event", "primary-limited", "--evidence", "host: weekly quota reached")
+        self.assertIn("reservation", self.refused(*limited))
+        self.dispatch("dates", "--brief", brief, "--route", "transfer", "--collect", "wait")
+        self.assertEqual(self.ok(*limited)["activeSeats"], backup)
+        self.assertEqual(self.row("dates")["model"], primary)
+        self.assertIn("weekly quota", self.state()["attention"][-1]["message"])
+        self.assertIn("does not apply", self.refused(*limited))
+        self.enter()
+        worker = {"handle": "T-dates", "state": "blocked", "model": primary, "archived": False}
+        self.observe(worker)
+        self.ok("sync", "--refresh-settings")
+        self.assertEqual(self.ok("next")["modelProfile"], "backup")
+        self.assertIn("backup_seats.worker", self.refused("reserve", "--task", "unmapped"))
+        self.assertEqual(self.ok("reserve", "--task", "copy")["model"], "other/copy@medium")
+        self.observe(worker)
+        self.ok("release", "--task", "copy")
+        self.ok("complete", "--task", "dates", "--attempt", "1", "--handle-id", "T-dates", "--result", "error")
+        self.assertEqual(self.ok("next")["retry"][0]["suggestedModel"], "other/research@high")
+        brief.write_text(self.quality("brief", "--task", "dates"))
+        reserved = self.ok("reserve", "--task", "dates", "--reuse", "T-dates")
+        self.assertEqual((reserved["attempt"], reserved["model"]), (2, "other/research@high"))
+        self.enter()
+        self.assertEqual(self.ok("next")["reserved"][0]["reuse"], "T-dates")
+        self.observe(worker)
+        self.assertEqual(self.ok("next")["capacity"]["used"], 1)
+        self.assertIn("non-delivery", self.refused("release", "--task", "dates"))
+        self.ok("release", "--task", "dates", "--evidence", "host rejected brief while provider paused")
+        self.assertEqual(self.ok("reserve", "--task", "dates", "--reuse", "T-dates")["attempt"], 2)
+        dispatch = ("dispatch", "--task", "dates", "--handle-id", "T-dates", "--brief", brief,
+                    "--route", "transfer", "--collect", "wait")
+        for observation in (worker, {**worker, "model": reserved["model"]}, {**worker, "state": "working"},
+                            {**worker, "state": "idle", "model": reserved["model"]}):
+            self.observe(observation)
+            self.assertIn("queued switch", self.refused(*dispatch))
+        self.assertEqual(self.row("dates")["attempts"], 1)
+        self.observe({**worker, "state": "working", "model": reserved["model"]})
+        self.assertIn("expected other/research@high", self.refused(*dispatch, "--model", primary))
+        self.assertEqual(self.ok(*dispatch)["model"], reserved["model"])
+        self.ok("complete", "--task", "dates", "--attempt", "2", "--handle-id", "T-dates", "--result", "error")
+        self.assertEqual(self.ok("next")["retry"][0]["suggestedModel"], "other/hard@xhigh")
+        backup["worker_judgment"] = "other/replacement@medium"
+        config.write_text(json.dumps(settings))
+        self.ok("sync", "--refresh-settings")
+        self.assertEqual(self.ok("next")["retry"][0]["suggestedModel"], "other/replacement@medium")
+        self.ok("sync", "--model-event", "primary-restored", "--evidence", "host: allowance available")
+        self.assertEqual(self.ok("next")["retry"][0]["suggestedModel"], primary)
+        self.assertEqual([(h["modelProfile"], h["model"]) for h in self.row("dates")["history"]],
+                         [("primary", primary), ("backup", "other/research@high")])
+
+    def test_missing_and_exhausted_backups_hold_launches_until_recovery(self):
+        self.start(self.research)
+        self.enter()
+        self.observe()
+        self.assertIn("--evidence", self.refused("sync", "--model-event", "primary-limited"))
+        self.ok("sync", "--model-event", "primary-limited", "--evidence", "host quota exhausted")
+        self.assertIn("dates", self.ok("next")["modelHolds"])
+        self.assertIn("backup_seats", self.refused("reserve", "--task", "dates"))
+        config = self.root / ".nthplusio-skills" / "config.json"
+        settings = json.loads(config.read_text())
+        for model in ("inherit@max", "other/model", "other/model@high"):
+            settings["sections"]["orchestrate"] = {"backup_seats": {"worker_judgment": model}}
+            config.write_text(json.dumps(settings))
+            if model != "other/model@high":
+                self.assertIn("model@effort", self.refused("sync", "--refresh-settings"))
+        self.assertFalse(self.ok("sync", "--refresh-settings")["externalHolds"])
+        self.ok("sync", "--model-event", "backup-limited", "--evidence", "backup quota exhausted")
+        self.assertFalse(self.ok("next")["launchable"])
+        self.assertIn("Both model profiles", self.refused("reserve", "--task", "dates"))
+        self.ok("sync", "--model-event", "primary-restored", "--evidence", "host primary recovered")
+        self.assertEqual(self.ok("next")["modelLimits"], {"backup": "backup quota exhausted"})
+        self.ok("sync", "--model-event", "primary-limited", "--evidence", "new quota exhausted")
+        self.assertEqual(self.ok("next")["modelProfile"], "blocked")
+        self.ok("sync", "--model-event", "backup-restored", "--evidence", "host quota restored")
+        self.assertEqual(self.ok("reserve", "--task", "dates")["model"], "other/model@high")
+
     def test_support_is_advisory_and_returns_to_the_lead_after_resume(self):
         support = {**self.research, "support": "decisions", "acceptance": ["Cite conflicts"]}
         for invalid in ({"pathsAllowed": ["docs/**"]}, {"openPR": True}, {"support": "writer"}):

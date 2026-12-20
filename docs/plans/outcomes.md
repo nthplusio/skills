@@ -1,4 +1,4 @@
-<!-- orchestration-plan: outcomes 2c3036b3c8f639a13357774c67553100a8eded474e48076f7444b1e1651e3722 -->
+<!-- orchestration-plan: outcomes 91ac273c059501da59d24515fb504895b8a33b3440614d70eb98cea1523f6717 -->
 # Goal-driven orchestration
 
 Keep the lead advancing every authorized outcome through design, implementation, integration and independent verification. Wait only when no useful work remains until a specific dependency clears.
@@ -24,21 +24,30 @@ Keep the lead advancing every authorized outcome through design, implementation,
 - acceptance (integrated): Implement scope-aware acceptance for the combined result, across contributing runs, including changes after integration. Exercise negative controls and valid completion.
   - Evidence for one run cannot deliver unfinished sibling work. Independent acceptance checks reflect current outcomes and integration.
   - Commit: c2ac433db4efb771244606ada5e507bed133c977
-- check (pending): Exercise the integrated candidate from a clean checkout, including compaction, dependency and evidence negative controls, and report any unmet goal.
+- check (pending): Exercise the integrated candidate from a clean checkout, including compaction, dependency and evidence negative controls. Check that quota recovery preserves role assignments, attempts and worker capacity, and that a queued model change alone cannot restart a worker. Report any unmet goal.
   - Depends on: review, planning, waiting, acceptance
+
+## Outcomes
+
+- O1 · done (planned) · R1 · Distinguish stalled leads from genuine waits after context loss · review, waiting
+- O2 · done (planned) · R2 · Keep independent design, decisions and work moving across phases · planning
+- O3 · upcoming (planned) · R3 · Account for every open worker and wake path, including reuse after a usage limit · waiting, check · waits on D70
+- O4 · upcoming (planned) · R4 · Require independent acceptance of the integrated candidate · acceptance, check · waits on D70
+- O5 · upcoming (planned) · R5 · Verify role-based routing across primary and backup profiles without extra authority · planning, check · waits on D70
 
 ## Decisions
 
 - D68: withdrawn · How should I free slots for the remaining GPT‑6.3 Astra workers?
 - D69: withdrawn · Can I temporarily raise this run’s five-thread limit to nine to restart work on Astra now?
 - D70: open · May I archive finished workers in this run after preserving their results, starting with the completed Astra review?
+- D71: standing · When the primary hits its limit, only roles with a configured backup can start new work.
 
 [Decision ledger](../../.nthplusio-skills/decisions.json)
 
 ## Planning coverage
 
-- R1 · Reproduce premature waits and distinguish legitimate waits with CLI controls, including after context loss. · settled: Exercise blocked and actionable controls
+- R1 · Reproduce premature waits and distinguish legitimate waits with CLI controls, including after context loss. · settled: Exercise blocked and actionable controls, including queued switches after compaction
 - R2 · Track the remaining goal and independent later-phase work, replan on changed inputs and prevent narrow decision references from silently settling broad design. · settled: Split outcomes by dependency, not phase
 - R3 · Reconcile in-scope obligations, capacity, retention and reliable wake paths without forcing busywork or touching unrelated goals. · decision: D70
 - R4 · Require current independent evidence of integrated outcomes and reject premature delivery across contributing runs. · settled: Require integrated independent evidence
-- R5 · Route support responsibilities through configured seats with a single writer. Preserve existing recovery, authorization and distribution contracts. · settled: Enforce proposal-only briefs and verify dispatch identity
+- R5 · Route support responsibilities through configured seats with a single writer. Preserve existing recovery, authorization and distribution contracts. · decision: D71

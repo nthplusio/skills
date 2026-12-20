@@ -113,6 +113,20 @@ def save(workspace, data):
 # Seats
 # --------------------------------------------------------------------------
 
+def model_profile(settings):
+    limited = settings.get("modelLimits", {})
+    if "primary" not in limited:
+        return "primary"
+    return "blocked" if "backup" in limited else "backup"
+
+
+def active_seats(settings):
+    profile = model_profile(settings)
+    if profile == "blocked":
+        return {}
+    return settings.get("backup_seats" if profile == "backup" else "seats", {})
+
+
 def resolve_seat(task, settings):
     """Launch parameters for a task from the run's frozen seat settings: seat class, settings key, model,
     effort and why. A task names its seat class (or a settings key) in `seat` and may say why in
@@ -145,7 +159,10 @@ def resolve_seat(task, settings):
         raise LifecycleError(f"{task.get('name')} names seat {seat}, which is {model}, and model "
                              f"{task['model']}; drop model or change the seat")
     reason = task.get("seatReason") or (SEATS[cls][1] if cls in SEATS else f"settings seat {key}")
-    return split({"seat": cls, "key": key, "model": model, "reason": reason})
+    selected = active_seats(settings).get(key)
+    if not selected:
+        return {"seat": cls, "key": key, "model": None, "modelName": None, "effort": None, "reason": reason}
+    return split({"seat": cls, "key": key, "model": selected, "reason": reason})
 
 
 def split(seat):
@@ -420,6 +437,10 @@ def reconcile(records, data, at=None):
 
     # Launches the lead may not have recorded: search by attempt title before any retry.
     for item in records["reserved"]:
+        if item.get("reuse"):
+            actions.append({"do": "inspect", "task": item["task"], "handle": item["reuse"],
+                            "why": "verify delivery on the original handle; a reused agent keeps its old title"})
+            continue
         match = [w for w in observed.values() if w.get("title") == item["title"]]
         if match:
             flag("unrecorded-launch", task=item["task"], handle=match[0]["handle"], title=item["title"])

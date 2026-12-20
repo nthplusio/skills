@@ -50,6 +50,20 @@
         }
       }
     },
+    "backup_seats": {
+      "type": "object",
+      "question": "Which model@effort may each seat use when the primary profile hits its usage limit? Omit a seat to hold that work until the primary recovers.",
+      "properties": {
+        "lead": {"type": "string"},
+        "lead_hard": {"type": "string"},
+        "worker": {"type": "string"},
+        "worker_judgment": {"type": "string"},
+        "worker_mechanical": {"type": "string"},
+        "verifier": {"type": "string"},
+        "sublead": {"type": "string"},
+        "step_up": {"type": "string"}
+      }
+    },
     "limits": {
       "type": "object",
       "question": "How many workers may be open at once (concurrent), and how many levels of leads (depth)? Set hours only for an explicit owner deadline (0 for none). When should the lead inspect a running agent: after how many hours on a task (task_hours) or minutes without activity (check_minutes)? Zero disables that reminder.",

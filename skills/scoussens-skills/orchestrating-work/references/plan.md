@@ -85,7 +85,23 @@ Pick the cheapest seat that will pass the task's checks, from `seats` in the set
 
 Use the `verifier` seat from another vendor's model when the settings name one and the slice is risky; a different model misses different things.
 
-You cannot change your own model. The settings name `lead` as the recommended one and `lead_hard` for a goal that is ambiguous or whose decomposition is the hard part. When you know your model is weaker than the one the goal calls for, tell the owner in one line before you plan.
+Use `lead` for ordinary planning and `lead_hard` when decomposition is the hard part. Compare the recommendation with the actual lead. If the host requires the owner to change it, name the model and effort they need to select. A stopped lead cannot switch itself. After recovery, resume the same run and check the effective model.
+
+## Switching model profiles
+
+`sections.orchestrate.seats` is primary. `backup_seats` is optional and uses the same keys, including `lead`, `lead_hard` and `step_up`. Choose models whose allowance is independent of the exhausted one. Check model and effort support with the host. A profile is a routing rule for the run, never a grant to spend, disclose work to a new provider or change an existing agent. Confirm the owner's authorization for those actions separately.
+
+For example, this partial backup lets standard work and independent checks continue. Other roles wait. For a mixed-provider primary, explicitly repeat any unaffected seats you want to keep using.
+
+```json
+{"backup_seats": {"worker": "other/general@high", "verifier": "other/review@high", "step_up": "other/general@xhigh"}}
+```
+
+1. Check the host's own error, quota scope and retry time. Use a profile change for a confirmed usage cap. An ordinary failure, temporary throttling, a context limit, a worker's claim or an idle turn is insufficient. Respect pauses and pending automatic retries. Preserve partial edits and handoffs, reconcile reservations and leave healthy workers alone.
+2. On primary exhaustion run `run.py sync <workspace> --writer <you> --seen <token> --model-event primary-limited --evidence "<host signal, affected allowance and reset if known>"`. Record no credentials. `next.modelProfile` and `activeSeats` persist through resume and settings refresh. `modelHolds` blocks missing roles. Add approved mappings through `sync --refresh-settings`; never substitute an unlisted provider. Legacy model-only runs require a seated plan before using profiles.
+3. Collect finished work first. For a confirmed ended attempt with no handoff or pending retry, record `complete --result error`. Generate a fresh brief. The first retry across profiles uses the corresponding role, including the verifier. Later retries use the active profile's effort ladder and `step_up`. Switching spends no attempt, resets no review window and adds no capacity.
+4. To reuse an open inactive worker, `reserve --reuse <handle>` before changing it. Follow the host adapter. Send the brief once, then `observe` the effective model, effort and activity. `dispatch` needs a fresh working observation or, if already idle, `--evidence <new result reference>`. If delivery was refused, confirm inactivity and `release --evidence <non-delivery reference>`. If uncertain, keep the reservation and inspect that handle. Never infer non-delivery from the absence of a new title. Hold work that needs owner intervention and continue independent tasks.
+5. If the backup also runs out, record `backup-limited` the same way. Both profiles now hold new launches. On host-confirmed recovery, use `primary-restored` to return to primary or `backup-restored` to resume the backup while primary remains unavailable. A predicted reset time is a reason to check, not proof. Never cycle between exhausted profiles.
 
 ## Choosing the kind of agent
 
