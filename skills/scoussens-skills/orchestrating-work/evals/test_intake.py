@@ -37,6 +37,10 @@ class Intake(GoalRuns):
         self.assertFalse(self.ok("next")["goalAccepted"])
         host = self.original("m17", "ruling", words, conversation="planner", intent="design", outcome=words)
         receipt = self.write(*route)["receipt"]
+        changes = self.ok("next")["decisionQueue"]["changes"]
+        self.assertIn("request:" + key, [change["id"] for change in changes])
+        self.ok("review-decisions", "--impact", "The calendar cannot establish a missing date",
+                "--area", "R1", "settled", "The source dates remain unknown")
         ack = ("acknowledge", "--request", key, "--presenter", "lead")
         self.assertIn("unconfirmed", self.write(*ack, reject=True))
         self.enter()
@@ -104,6 +108,7 @@ class Intake(GoalRuns):
         self.assertIn("Pending design request", self.deliver(self.refused))
         route = self.write("route", "--request", key, "--role", "lead", "--disposition", "decline",
                            "--reason", "No date to convert")["receipt"]
+        self.ok("review-decisions", "--impact", "No conversion is needed for an unknown date")
         host["deliveries"] = [{"id": "sent", "route": route["id"], "to": "planner", "presenter": "lead",
                                "state": "delivered"}]
         self.host_file.write_text(json.dumps(host))

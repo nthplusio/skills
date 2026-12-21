@@ -152,6 +152,12 @@ class Delivery(GoalRuns):
                               "formatting outside date accuracy", "--dependency", "style guide", "--party", "editor",
                               "--trigger", "style guide approved")
         self.assertEqual(result.returncode, 0, result.stderr)
+        out = self.ok("next")
+        self.assertEqual(out["quality"]["findingBlockers"], [])
+        self.assertTrue(out["decisionQueue"]["reviewRequired"])
+        self.assertFalse(out["goalWide"]["accepted"])
+        self.ok("review-decisions", "--impact", "The source label does not change either date",
+                "--area", "R1", "settled", "Both dated source extracts agree")
         self.assertTrue(self.wide()["accepted"])
         self.deliver(self.ok)
 
