@@ -70,7 +70,12 @@ Approval names the hash. Any change to the ledger makes a new plan and needs a n
 
 ## 6. File the approved plan
 
-Only with an approval of the current hash and `tracker.writes` set to `ask`. First refresh the candidate snapshot and recheck each `new` write for a duplicate filed since step 3; a new match goes back to step 4.
+Only with an approval of the current hash and `tracker.writes` set to `ask`. First refresh what step 3 collected, because a plan can wait days for approval:
+
+- Refresh the candidate snapshot and recheck each `new` write for a duplicate filed since step 3.
+- List the changes merged since step 3, such as `git log <snapshot commit>..origin/<branch>` and the forge's PR search, and check each write's finding against them in the code as it is now, not by title. A fix merged since the snapshot makes a comment or a new ticket stale.
+
+A match goes back to step 4, usually as `fixed_not_deployed`, and the new plan needs a new approval. Record the commit you checked against in the run folder so the next refresh starts there.
 
 ```bash
 python3 <this skill>/scripts/triage.py pending $RUN/plan.json --approved <hash> --filed $RUN/filed.jsonl --tracker $RUN/tracker.json
@@ -81,7 +86,7 @@ python3 <this skill>/scripts/triage.py pending $RUN/plan.json --approved <hash> 
 For each pending write, in order:
 
 1. Read the exact place the write goes into JSON and run `triage.py marked $RUN/plan.json --write W1 --readback <file>`. Do not search the tracker for the marker: search misses text deep in a description, list results cut descriptions short, and trackers escape the marker's brackets when they store it, which `marked` allows for. For a comment, close or merge, read the target ticket with every comment. For a create, list every ticket under the planned parent and fetch each one in full. If `marked` names a ticket, record `existing` and skip to the readback.
-2. For a comment, close or merge, read the target's comments posted since the step 3 snapshot. If one already says what the write says, or contradicts it (such as a fix that now covers what the comment calls missing), do not write: record `failed` with a note and take the finding back to step 4.
+2. For a comment, close or merge, read the target's comments posted since the step 3 snapshot. If one already says what the write says, or contradicts it (such as a fix that now covers what the comment calls missing), do not write: record `failed` with a note and take the finding back to step 4. Do the same for any write when a change merged since the refresh touches the code its finding names.
 3. Make exactly the planned write through the configured tracker, with every item in its `evidence`: attach each `attach` file to the ticket.
 4. Record it: `triage.py record $RUN/filed.jsonl --plan $RUN/plan.json --write W1 --status done --ticket <id> --url <url>`. Record `failed` with a note on an error and continue.
 5. Read the whole ticket back into JSON and run `triage.py compare $RUN/plan.json --write W1 --readback <file>`. A difference is fixed now or reported, never left for later.
