@@ -1,4 +1,4 @@
-<!-- orchestration-plan: coord 2b639c892f5cf7d0bbab1b8d6b0daaf47adf3f5bcbf7db37c9af1406a1be05a8 -->
+<!-- orchestration-plan: coord 7ec886b8ac08bd8f1582f8fe019440cf14bb78384eac05e3868184a4aa16c9de -->
 # Continuous coordination across seven phases
 
 Start the orchestration and implement all seven phases through verified completion
@@ -85,9 +85,10 @@ Start the orchestration and implement all seven phases through verified completi
   - Depends on: sources, controls
   - Withdrawal and disputed releases prevent affected work across restart, without blocking unrelated work or a new valid release.
   - Commit: f195bf79b922e17130c634c2d44931ea4cf6fd13
-- denials (running): Apply explicit effective owner denials to ordinary task launches even without a launchRule, through the shared preflight and all start paths including existing reservations and reuse. Keep evidence collection, unrelated work and absent-denial defaults intact. Include reservation guidance in run.py and coordination.py as well as launch grant handling, tests and relevant references. Show authority holds instead of advising dispatch, while preserving inspection of uncertain sends first. Other workers own request and pause logic and budget.
+- denials (integrated): Apply explicit effective owner denials to ordinary task launches even without a launchRule, through the shared preflight and all start paths including existing reservations and reuse. Keep evidence collection, unrelated work and absent-denial defaults intact. Include reservation guidance in run.py and coordination.py as well as launch grant handling, tests and relevant references. Show authority holds instead of advising dispatch, while preserving inspection of uncertain sends first. Other workers own request and pause logic and budget.
   - Depends on: permissions, limits
   - An explicit applicable launch denial prevents recommendation and start through every route while unrelated allowed tasks can start.
+  - Commit: 1df46f0705142cc07902c833314b389f98ea19db
 - chronology (integrated): Ensure launch limits and releases reflect current owner chronology regardless of arrival order. An older authorization recorded later must not relax or replace a newer instruction. Cover ambiguity, explicit release, stale originals, replay and recovery. Focus on launch_policy.py, separate CLI tests and relevant documentation. Preserve consumption and reservation accounting.
   - Depends on: ceilings
   - Older permissions cannot override a newer owner ceiling; a valid later ruling can still change it.
@@ -96,7 +97,7 @@ Start the orchestration and implement all seven phases through verified completi
   - Depends on: reviews, findings, claims
   - Uncited but applicable changed answers block old and fresh acceptance until resolved; independent proof remains usable.
   - Commit: 5242a67e97a4a0b0ebc5a5b482de5cc71344fba8
-- acceptance (failed): Independently check all seven phases against docs/plans/continuous-coordination.md on the exact integrated revision. Exercise the public CLI, including normal and negative controls, edited answers and replaced directives, with disposable fixtures. Report each requirement in plain language. Keep detailed diagnostics and reproduction steps in your own thread.
+- acceptance (running): Independently check all seven phases against docs/plans/continuous-coordination.md on the exact integrated revision. Exercise the public CLI, including normal and negative controls, edited answers and replaced directives, with disposable fixtures. Report each requirement in plain language. Keep detailed diagnostics and reproduction steps in your own thread.
   - Depends on: core, gates, health, upgrade, intake, reviews, findings, operations, replay, routing, requests, controls, limits, permissions, sources, ceilings, claims, withdrawals, denials, chronology, dependencies
   - A changed answer reopens only affected proof, and a replaced directive no longer permits new starts or excuses an unresolved finding.
 
@@ -108,7 +109,7 @@ Start the orchestration and implement all seven phases through verified completi
 - O4 · done (planned) · R4 · Decision flow · reviews
 - O5 · done (planned) · R5 · Evidence and findings · findings
 - O6 · done (planned) · R6 · Worker fit and cleanup · operations
-- O7 · upcoming (planned) · R7 · Behavioral evidence · replay, acceptance · waits on denials
+- O7 · current (planned) · R7 · Behavioral evidence · replay, acceptance
 
 ## Decisions
 
@@ -118,10 +119,10 @@ Start the orchestration and implement all seven phases through verified completi
 
 ## Planning coverage
 
-- R1 · All work views, reservations, pause controls and wake routes distinguish actionable repairs from genuine waits without loops. · research: denials
+- R1 · All work views, reservations, pause controls and wake routes distinguish actionable repairs from genuine waits without loops. · settled: The plan requires pending effects to be inspected before any retry.
 - R2 · Runtime binding and staged upgrades protect current and fallback generations through interrupted recovery. · settled: The reviewed design requires recoverable migration before any live change.
 - R3 · Scoped specialist intake, original authority and changed requirements govern goal-wide acceptance. · settled: Withdrawn requests cannot authorize work, and edited releases cannot lift a pause.
 - R4 · Decision planning tracks changed inputs, presentation, independent choices and affected descendants. · settled: Proof follows the decision regardless of whether its ID was typed.
 - R5 · Findings survive reruns and legacy delivery remains intact. · settled: Open findings survive a rerun without a disposition.
-- R6 · Operational checks guard configured seats, reuse, resources and worker closure. · research: denials
+- R6 · Operational checks guard configured seats, reuse, resources and worker closure. · settled: The owner denial holds both a new launch and a reservation; recording an earlier delivery is not a new send.
 - R7 · Deterministic public-interface replays and independent integrated verification cover the seven phases and controls. · decision: D72
