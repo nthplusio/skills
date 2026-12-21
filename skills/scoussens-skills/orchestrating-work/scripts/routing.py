@@ -248,11 +248,17 @@ def source_digest(message, part):
                          [parts.get(part) if isinstance(parts, dict) else None])
 
 
+def superseded(run, route):
+    proof = route.get("answer") or route.get("observation")
+    return (proof is not None and route["disposition"] != "decline" and proof["permission"]["kind"] in ("directive", "correction")
+            and not intake.recorded_instruction(run.goal, proof))
+
+
 def current(run, route, host):
     """The cursor says which messages were seen, not whether their words still match."""
     try:
         old = route.get("answer") or route.get("observation")
-        if not old:
+        if not old or superseded(run, route):
             return False
         if route.get("answer"):
             request = run.lead["intake"][route["request"]]
@@ -301,9 +307,7 @@ def resolve(run, args, request, previous, result, host):
     check_answer(request, previous, source, answer)
     if args.disposition == "decline":
         intake.require(answer, kind="ruling")
-    elif args.disposition != "amend" or args.link != answer["id"] or not any(
-            d["kind"] in ("directive", "correction") and d.get("id") == answer["id"]
-            and intake.same(d["observation"], answer) for d in run.goal.get("directives", [])):
+    elif args.disposition != "amend" or args.link != answer["id"] or not intake.recorded_instruction(run.goal, answer):
         raise Refusal("record the owner's new directive and amend with its ID, or cite an explicit no-change ruling")
     intake.remember(run, answer)
     result.update(answer=answer, sourceDigest=source_digest(source, request["part"]))
@@ -318,6 +322,8 @@ def route(run, args):
     result = {"request": args.request, "disposition": args.disposition, "role": args.role, "reason": args.reason,
               "link": args.link, "ownershipRevision": run.lead["ownershipRevision"], "to": request["conversation"]}
     if previous and all(previous[k] == v for k, v in result.items()):
+        if superseded(run, previous):
+            raise Refusal("the instruction was superseded; reconcile this route with the owner's replacement")
         answer = previous.get("answer")
         if not answer and not args.answer_ref:
             return previous
@@ -348,10 +354,9 @@ def route(run, args):
             raise Refusal("the original does not match this request's source and revision")
         intake.require(proof, intent=request["intent"], outcome=request["outcome"], scope=request["scope"])
         intake.remember(run, proof)
-        instruction = any(d.get("id") == args.request and d["kind"] in ("directive", "correction")
-                          for d in run.goal.get("directives", []))
+        instruction = intake.recorded_instruction(run.goal, proof, decline=args.disposition == "decline")
         if (request["intent"] == "implement" or proof["permission"]["kind"] in ("directive", "correction")) and not instruction:
-            raise Refusal("record the authenticated work directive before routing implementation")
+            raise Refusal("record the current work directive before routing implementation; never reuse a superseded request")
         if args.disposition == "attach" and args.link not in run.tasks:
             raise Refusal("attach to an existing task")
         if args.disposition == "amend" and (not instruction or args.link != args.request):
@@ -415,9 +420,14 @@ def pending(run, pages):
         if not result:
             step = "Verify the original, then route the proposal. If verification is unavailable, clarify once."
         elif result["disposition"] != "clarify" and (not host or not current(run, result, host)):
-            entry["what"] += ": original or answer changed or unavailable"
-            step = (f"Inspect the source of {item['id']}. Restore the observation, clarify once or use route "
-                    f"--answer-ref with an owner response to {result['id']}.")
+            if superseded(run, result):
+                entry["what"] += ": the owner superseded the instruction"
+                step = (f"Use route --request {item['id']} --answer-ref with the owner's replacement for {result['id']} "
+                        "or clarify once. Acknowledge the new disposition.")
+            else:
+                entry["what"] += ": original or answer changed or unavailable"
+                step = (f"Inspect the source of {item['id']}. Restore the observation, clarify once or use route "
+                        f"--answer-ref with an owner response to {result['id']}.")
         elif not result.get("ack"):
             step = f"Inspect delivery to {result['to']} before resending. Record the receipt with acknowledge."
         elif result["disposition"] == "clarify":

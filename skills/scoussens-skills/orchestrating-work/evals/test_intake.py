@@ -521,6 +521,75 @@ class Intake(GoalRuns):
         self.host_file.write_text(json.dumps(host))
         self.assertIn("request changed", self.refused("reserve", "--task", "dates"))
 
+    def test_withdrawal_reopens_the_attachment_and_holds_only_dependent_work(self):
+        self.begin("one")
+        self.enter()
+        self.observe()
+        words = "Check a third source"
+        self.original("m1", "directive", words, conversation="old", intent="implement", outcome=words)
+        key = self.forward()
+        self.record("directive", "m1", words, "--conversation", "old")
+        route = ("route", "--request", key, "--role", "lead", "--principal", "owner", "--disposition")
+        attach = (*route, "attach", "--link", "dates", "--reason", "One producer")
+        first = self.write(*attach)["receipt"]
+        self.ack(first)
+        calendar = {**self.research, "name": "calendar", "acceptance": ["Name the calendar"]}
+        self.plan({**self.research, "request": key}, calendar, self.review,
+                  rootSlug="one", repoUrl=None, baseBranch=None, acceptanceCriteria=["Do not invent a date"])
+        self.ok("sync", seen=False)
+        self.quality("freeze").check_returncode()
+        self.ok("reserve", "--task", "dates")
+        self.permission("start", "launch", "dates")
+        self.write("grant", "--action", "launch", "--target", "dates", "--principal", "owner", "--authenticated",
+                   "--source-channel", "owner-direct", "--source-ref", "start")
+        op = self.write("effect", "--intend", "launch", "--target", "dates")["operation"]["id"]
+        self.original("stop", "directive", "Drop the third source", changed=False, supersedes=key, sourceRevision="v1",
+                      resolves=key, route=first["id"])
+        replacement = self.record("directive", "stop", "Drop the third source")["id"]
+        self.assertIn("supersed", self.write("effect", "--check", op, reject=True))
+        self.write("effect", "--settle", op, "--outcome", "absent", "--evidence", "host listing")
+        self.enter()
+        self.observe()
+        self.assertIn("supersed", self.refused("dispatch", "--prepare", "--task", "dates", "--handle-id", "worker"))
+        self.ok("release", "--task", "dates")
+        out = self.ok("next")
+        self.assertEqual(out["launchable"], ["calendar"])
+        self.assertEqual([r["id"] for r in out["intake"]], [key])
+        self.assertIn("supersed", self.refused("reserve", "--task", "dates"))
+        self.write(*attach, reject=True)
+        self.write(*route, "amend", "--link", key, "--reason", "Restore the old task", "--answer-ref", "stop", reject=True)
+        updated = self.write(*route, "amend", "--link", replacement, "--reason", "Withdrawn", "--answer-ref", "stop")["receipt"]
+        self.assertTrue(self.ok("next")["intake"])
+        self.ack(updated)
+        self.assertFalse(self.ok("next")["intake"])
+        self.refused("reserve", "--task", "dates")
+        self.ok("reserve", "--task", "calendar")
+
+    def test_superseded_instruction_cannot_be_attached_but_its_replacement_can(self):
+        self.begin("one")
+        self.enter()
+        self.observe()
+        words = "Check a third source"
+        self.original("m1", "directive", words, conversation="old", intent="implement", outcome=words)
+        key = self.forward()
+        self.record("directive", "m1", words, "--conversation", "old")
+        revised = "Check a fourth source instead"
+        self.original("m2", "correction", revised, conversation="old", intent="implement", outcome=revised,
+                      supersedes=key, sourceRevision="v1")
+        new = self.record("correction", "m2", revised, "--conversation", "old")["id"]
+        self.write("intake", "--host", "fixture", "--conversation", "old", "--source-ref", "m2", "--revision", "v1",
+                   "--scope", "goal", "--intent", "implement", "--outcome", revised)
+        route = ("route", "--role", "lead", "--principal", "owner", "--reason", "One producer", "--request")
+        self.write(*route, key, "--disposition", "attach", "--link", "dates", reject=True)
+        self.write(*route, key, "--disposition", "amend", "--link", key, reject=True)
+        self.ack(self.write(*route, key, "--disposition", "decline")["receipt"])
+        self.ack(self.write(*route, new, "--disposition", "attach", "--link", "dates")["receipt"])
+        self.assertFalse(self.ok("next")["intake"])
+        self.plan({**self.research, "request": new}, self.review, rootSlug="one", repoUrl=None, baseBranch=None,
+                  acceptanceCriteria=["Do not invent a date"])
+        self.ok("sync", seen=False)
+        self.ok("reserve", "--task", "dates")
+
     def test_transferred_work_cannot_disappear_when_a_member_withdraws(self):
         goal = self.begin("one")["goal"]
         self.begin("two", goal)
@@ -612,6 +681,68 @@ class Intake(GoalRuns):
         self.original("go", "resume", "Go", scope="one", pauseRef="hold")
         self.record("resume", "go", "Go", "--scope", "one", "--pause-ref", "hold")
         self.assertEqual(self.ok("next")["launchable"], ["dates"])
+
+    def test_disputed_release_reinstates_only_its_pause_until_a_fresh_release(self):
+        goal = self.begin("one")["goal"]
+        self.begin("two", goal)
+        self.enter()
+        self.observe()
+        self.use("one")
+        self.observe()
+        self.original("hold", "pause", "Hold one", scope="one", release="Owner confirms sources")
+        self.record("pause", "hold", "Hold one", "--scope", "one")
+        release = ("--scope", "one", "--pause-ref", "hold")
+        self.original("go", "resume", "Go", scope="one", pauseRef="hold")
+        self.record("resume", "go", "Go", *release)
+        token = self.ok("next")["token"]
+        self.original("go", "resume", "Keep waiting", scope="one", pauseRef="hold")
+        self.assertIn("pause", self.refused("reserve", "--task", "dates", seen=token))
+        self.enter()
+        self.observe()
+        held = self.ok("next")
+        self.assertEqual(held["pause"]["source"], "hold")
+        self.assertIn("go", held["pause"]["recovery"])
+        self.assertFalse(held["launchable"])
+        self.use("two")
+        self.observe()
+        self.ok("reserve", "--task", "dates")
+        self.use("one")
+        self.record("resume", "go", "Keep waiting", *release, reject=True)
+        self.original("confirm", "resume", "Sources confirmed", scope="one", pauseRef="hold")
+        self.record("resume", "confirm", "Sources confirmed", *release)
+        self.enter()
+        self.observe()
+        self.assertEqual(self.ok("next")["launchable"], ["dates"])
+        original = self.host_file.read_bytes()
+        self.host_file.unlink()
+        self.assertIn("pause", self.refused("reserve", "--task", "dates"))
+        self.host_file.write_bytes(original)
+        self.ok("reserve", "--task", "dates")
+
+    def test_delivery_rechecks_a_siblings_release_and_accepts_the_restored_original(self):
+        goal = self.begin("one")["goal"]
+        self.accept()
+        self.close()
+        self.original("hold", "pause", "Hold one", scope="one", release="Owner confirms sources")
+        self.record("pause", "hold", "Hold one", "--scope", "one")
+        self.original("go", "resume", "Go", scope="one", pauseRef="hold")
+        self.record("resume", "go", "Go", "--scope", "one", "--pause-ref", "hold")
+        self.begin("two", goal)
+        self.accept()
+        host = json.loads(self.host_file.read_text())
+        host["messages"] = [m for m in host["messages"] if m["id"] != "go"]
+        self.host_file.write_text(json.dumps(host))
+        self.enter()
+        self.use("one")
+        self.observe()
+        self.use("two")
+        self.observe()
+        self.assertTrue(self.wide()["accepted"])
+        self.assertIn("pause", self.deliver(self.refused))
+        self.original("go", "resume", "Go", scope="one", pauseRef="hold", revision="v2")
+        self.assertIn("pause", self.deliver(self.refused))
+        self.original("go", "resume", "Go", scope="one", pauseRef="hold")
+        self.deliver(self.ok)
 
     def test_changed_result_needs_a_linked_amendment_check_and_each_members_disposition(self):
         goal = self.begin("one")["goal"]

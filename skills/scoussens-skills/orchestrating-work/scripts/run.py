@@ -1022,7 +1022,7 @@ class Run:
                 store.require_binding(records, self.lead, None if self.upgraded else self.meta)
             if self.upgraded_from == 7:
                 raise Refusal("schema 7 requires recover.py migrate for the whole lead; do not sync a single run")
-        self.pauses = sibling("intake").pauses(getattr(self, "goal", {}))
+        self.pauses = sibling("intake").pauses(self) if hasattr(self, "goal") else {}
         self.pause = self.pauses.get("goal") or self.pauses.get(self.workspace.name)
         # In the ledger's priority order, which every list of asks below keeps.
         self.asks = sibling("decisions").open_asks(self.ledger, self.ledger_file) if self.ledger else []
@@ -2085,10 +2085,13 @@ class Run:
         if self.pause:
             ref = self.pause["source"]
             scope = self.pause.get("scope", "goal")
+            recovery = "After the owner releases this pause, record the authenticated message"
+            if disputed := self.pause.get("disputedRelease"):
+                recovery = f"Restore the original release {disputed} or record a fresh owner release"
             out["pause"] = {"kind": "pause", "source": ref, "party": "the owner", "scope": scope,
                             "condition": f"the owner paused this {scope} in {ref}: " + self.pause.get("release", "until released"),
-                            "recovery": "After the owner releases this pause, record the authenticated message "
-                                        f"with record --kind resume --pause-ref {shell_word(ref)} --scope {shell_word(scope)}."}
+                            "recovery": f"{recovery} with record --kind resume --pause-ref {shell_word(ref)} "
+                                        f"--scope {shell_word(scope)}."}
         if hasattr(self, "goal"):
             out["delivery"] = self.goal["status"]
             out["directiveGaps"] = sibling("directives").pending(self, quality)

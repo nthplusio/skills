@@ -136,6 +136,13 @@ def current_grants(run, data):
             yield grant
 
 
+def recorded_instruction(goal, proof, *, decline=False):
+    """A withdrawn proposal may still be declined, but it no longer authorizes work."""
+    import directives
+    events = directives.instructions(goal).values() if decline else directives.obligations(goal)
+    return any(d["id"] == proof["id"] and same(d["observation"], proof) for d in events)
+
+
 def launch_holds(run, data):
     """Only hold the dependent assignment. A discussion or a quotation never authorizes production."""
     held = {}
@@ -156,6 +163,10 @@ def launch_holds(run, data):
                     or run.lead.get("intake", {}).get(request, {}).get("run") != run.workspace.name):
                 held[name] = f"Verify and route implementation request {request} before launching {name}."
                 continue
+            if not recorded_instruction(run.goal, proof):
+                held[name] = (f"The instruction for {request} is missing or superseded. Retire {name} or attach "
+                              "a current implementation request and sync the plan.")
+                continue
             try:
                 fresh = observe(run, proof["source"], proof["conversation"], proof["part"], proof["author"])
                 if not same(proof, fresh):
@@ -169,16 +180,28 @@ def control_time(event):
     return moment((event.get("observation") or event)["at"])
 
 
-def pauses(goal):
+def pauses(run):
     """Replay the owner's order, keeping record order only for equal timestamps."""
     held = {}
-    controls = (e for e in goal.get("directives", []) if e["kind"] in ("pause", "resume"))
+    host = None
+    controls = (e for e in run.goal.get("directives", []) if e["kind"] in ("pause", "resume"))
     for event in sorted(controls, key=control_time):
         scope = event.get("scope", "goal")
         if event["kind"] == "pause":
             held[scope] = event
         elif held.get(scope, {}).get("source") == event["pauseRef"]:
-            held.pop(scope)
+            held[scope] = {**held[scope], "disputedRelease": event["source"]}
+            if not (old := event.get("observation")):
+                continue
+            try:
+                host = host or adapter(run)
+                fresh = observe(run, event["source"], old["conversation"], old["part"], event["principal"],
+                                host=host, member=scope)
+                require(fresh, kind="resume", scope=scope, pauseRef=event["pauseRef"])
+            except Refusal:
+                continue
+            if same(old, fresh):
+                held.pop(scope)
     return held
 
 
