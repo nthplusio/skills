@@ -215,12 +215,43 @@ def record_grant(data, principal, action, target, source, at=None, until=None, s
     return "grant", entry
 
 
-def revoke(data, grant_id, source_ref, at=None):
+def check_revocation(grant, proof):
+    """A release speaks for the issuer of one grant, not every owner or policy with the same name."""
+    source = grant["source"]
+    original = source.get("observation")
+    channel = "host-rule" if proof["restrictions"] is not None else "owner-direct"
+    if (channel != source["channel"] or proof["author"] != grant["principal"]
+            or (original and proof["host"] != original["host"])):
+        raise LifecycleError("only the issuer can revoke this grant through its original authority channel")
+    part = proof["permission"]
+    targets = {"action": grant["action"], "target": grant["target"], "recipient": grant["scope"]}
+    if (part["kind"] != "revoke" or part.get("grant") != grant["id"]
+            or (original and any(part[k] != original["permission"][k] for k in ("goal", "scope")))
+            or any(k in part and part[k] != value for k, value in targets.items())):
+        raise LifecycleError("the release must name this grant and match its scope, action, target and recipient")
+    if moment(proof["at"]) < moment(original["at"] if original else grant["validFrom"]):
+        raise LifecycleError("the release predates the grant it names")
+
+
+def revoke(data, grant_id, source_ref, at=None, *, observation=None):
     grant = next((g for g in data["grants"] if g["id"] == grant_id), None)
     if grant is None:
         raise LifecycleError(f"{grant_id} is not a recorded grant")
-    if grant["revoked"] is None:
-        grant["revoked"] = {"at": at or now(), "source": source_ref}
+    previous = grant["revoked"]
+    release = {"at": at or now(), "source": source_ref}
+    if observation:
+        check_revocation(grant, observation)
+        release["observation"] = observation
+    elif grant["effect"] == "deny":
+        raise LifecycleError("lifting a prohibition needs the issuer's observed release")
+    if previous:
+        old = previous.get("observation")
+        if grant["effect"] == "allow" or (old and old["id"] == observation["id"]):
+            return grant
+        if old and moment(observation["at"]) <= moment(old["at"]):
+            raise LifecycleError("use a newer release to replace the recorded one")
+        grant.setdefault("priorRevocations", []).append(previous)
+    grant["revoked"] = release
     return grant
 
 
