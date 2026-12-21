@@ -5,7 +5,10 @@ deliver it, ordered by their own dependsOn; its `after` names what its design wa
 From these and the run's state, `evaluate` says where each outcome stands (done, current, upcoming or remaining),
 what blocks it, and what the lead must plan now. run.py reads it; nothing here writes."""
 
+import hashlib
+import json
 import re
+from collections import Counter
 
 DECISION = re.compile(r"D[1-9][0-9]*")
 PROGRESS = "task:"  # prefix of a task's progress in the decision review's inputs
@@ -15,6 +18,47 @@ PLAN_IT = ("Design it now, while workers run: split it into tasks in plan.json, 
 
 def items(plan):
     return [{"id": f"O{i}", **item} for i, item in enumerate(plan.get("outcomes", []), 1)]
+
+
+def assign_keys(meta, plan):
+    """Bind labels at sync, never at read time. Match only exact, unique subjects across edits."""
+    prior = meta.get("planKeys", {})
+    if prior.get("revision") == meta["planDigest"]:
+        return
+    revision = meta["planDigest"]
+    keys = {"revision": revision, "labels": {}, "subjects": {}, "references": {}, "ambiguous": []}
+    for prefix, subjects in (("A", plan.get("decisionAreas", [])), ("O", [i["outcome"] for i in items(plan)])):
+        previous = {}
+        for key, text in prior.get("subjects", {}).items():
+            if key.startswith(prefix):
+                previous.setdefault(text, []).append(key)
+        counts = Counter(subjects)
+        for index, text in enumerate(subjects, 1):
+            label = f"{prefix}{index}"
+            matches = previous.get(text, [])
+            if counts[text] == 1 and len(matches) == 1:
+                key = matches[0]
+            else:
+                seed = [meta["runId"], meta["startedAt"], meta["revision"], revision, label]
+                key = prefix + "-" + hashlib.sha256(json.dumps(seed).encode()).hexdigest()[:20]
+                if counts[text] > 1 or len(matches) > 1:
+                    keys["ambiguous"].append(label)
+            keys["labels"][label] = key
+            keys["subjects"][key] = text
+    reopen = set(keys["ambiguous"])
+    for item in items(plan):
+        keys["references"][keys["labels"][item["id"]]] = [keys["labels"].get(ref, ref) for ref in item["criteria"]]
+        if item["id"] in reopen:
+            reopen.update(item["criteria"])
+    if not prior:
+        keys["original"] = {"revision": revision, "labels": dict(keys["labels"]), "references": keys["references"]}
+        review = meta.get("decisionReview")
+        if review and "coverage" in review:
+            review["coverage"] = {keys["labels"].get(k, k): v for k, v in review["coverage"].items()
+                                  if k not in reopen and (not k.startswith("A") or k in keys["labels"])}
+    else:
+        keys["original"] = prior["original"]
+    meta["planKeys"] = keys
 
 
 def check(plan, active_ids=None):
@@ -164,7 +208,8 @@ def evaluate(run):
             actionable.append({"what": f"{ident} ({criteria}): no check covers {', '.join(unchecked)}",
                                "do": "Add them to the final check's dependsOn or give them a verifier, then sync, "
                                      "so their result is checked before the goal is accepted."})
-        outcomes.append({"id": ident, "outcome": item["outcome"], "criteria": item["criteria"], "horizon": horizon,
+        key = run.meta.get("planKeys", {}).get("labels", {}).get(ident)
+        outcomes.append({"id": ident, "key": key, "outcome": item["outcome"], "criteria": item["criteria"], "horizon": horizon,
                          "state": state, "tasks": tasks, "blockers": blockers, "unchecked": unchecked})
     for fault in faults:
         actionable.append({"what": f"the outcome breakdown is inconsistent: {fault}",

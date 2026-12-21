@@ -38,11 +38,13 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
+import binding
+
 RECORD = "quality.json"
 SCHEMA_VERSION = 1
 OUTCOMES = ("pass", "fail", "inconclusive")
 MARKER = "Criteria digest:"  # the line every criteria block ends with; dispatch finds stale briefs by it
-CLI = f"python3 {Path(__file__).resolve()}"
+CLI = binding.invocation()["quality"]
 
 
 class Refusal(Exception):
@@ -96,8 +98,8 @@ def load(workspace):
     path = record_path(workspace)
     if not path.exists():
         if path.with_name(RECORD + ".bak").exists():
-            return None, (f"{path} is gone but its backup {path.name}.bak is beside it; copy the backup back to "
-                          f"{path.name} and check it with `{CLI} status {workspace}`")
+            return None, (f"{path} is gone but its backup {path.name}.bak is beside it; restore the verified "
+                          f"generation and check it with `{CLI} status {workspace}`")
         if carried_digests(workspace):
             return None, (f"{path} is gone, and stored briefs quote frozen criteria, so this run had a quality "
                           f"record; restore it from a copy. Do not freeze again: that would trust plan.json as it is "
@@ -106,9 +108,9 @@ def load(workspace):
     try:
         record = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError) as err:
-        return None, f"{path} cannot be read ({err}); restore it from {path.name}.bak"
+        return None, f"{path} cannot be read ({err}); restore the verified generation"
     if not isinstance(record, dict) or record.get("schemaVersion") != SCHEMA_VERSION:
-        return None, f"{path} is not a version {SCHEMA_VERSION} quality record; restore it from {path.name}.bak"
+        return None, f"{path} has an unsupported version; use the matching runtime and whole-generation recovery"
     return record, None
 
 

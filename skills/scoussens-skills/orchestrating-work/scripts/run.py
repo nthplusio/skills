@@ -122,9 +122,13 @@ from functools import lru_cache
 from pathlib import Path
 
 SKILL = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(SKILL / "scripts"))
+sys.dont_write_bytecode = True
+import binding  # noqa: E402
+
 DECLARATION = SKILL / "config" / "orchestrate.section.json"
 ASSETS = SKILL / "assets"
-SCHEMA_VERSION = 7
+SCHEMA_VERSION = 8
 EFFORTS = ["low", "medium", "high", "xhigh", "max"]
 PASSED = ("live-ui-verified", "unit-test-verified", "type-check-only")
 VERDICTS = PASSED + ("verifier-blocked", "verifier-failed", "not-verified")
@@ -317,7 +321,7 @@ def upgrade(state):
         return None
     if not any(same(version, old) for old in range(1, SCHEMA_VERSION)):
         raise Refusal(f"state.json run.schemaVersion is {json.dumps(version)}, and this script reads 1 to "
-                      f"{SCHEMA_VERSION}; use the version of the skill that wrote this run")
+                      f"{SCHEMA_VERSION}; unsupported version: use the matching runtime and whole-generation recovery")
     rows = state.get("tasks")
     rows = [row for row in rows if isinstance(row, dict)] if isinstance(rows, list) else []
     if same(version, 1):
@@ -382,8 +386,7 @@ def read_state(workspace):
         raise Refusal(f"state.json not found at {path}; run init first")
     except (json.JSONDecodeError, UnicodeDecodeError) as err:
         raise Refusal(f"state.json at {path} is not valid JSON ({err}); only run.py writes this file, so restore "
-                      "the copy from before it was edited or cut short: state.json.bak beside it holds the one "
-                      "before the last save")
+                      "the verified generation with the matching runtime")
     upgraded = upgrade(state)
     found = state_problems(state)
     if found:
@@ -908,8 +911,9 @@ LEAD_KIND = {"native": "lead", "term": "lead", "tool": None, "model": False, "ef
              "completion": None, "follow_up": None, "launch": None}
 
 
-CLI = "python3 -B " + shlex.quote(str(Path(__file__).resolve()))
-DECISIONS_CLI = "python3 -B " + shlex.quote(str(Path(__file__).resolve().parent / "decisions.py"))
+COMMANDS = binding.invocation()
+CLI = COMMANDS["run"]
+DECISIONS_CLI = COMMANDS["decisions"]
 SKILL_TEXT = SKILL / "SKILL.md"
 
 
@@ -962,7 +966,7 @@ def new_row(task, plan):
 class Run:
     """plan.json and state.json of one workspace, with the rules that read them."""
 
-    def __init__(self, workspace):
+    def __init__(self, workspace, *, migrating=False):
         self.workspace = Path(workspace)
         self.plan = read_json(self.workspace / "plan.json", "plan.json")
         if not isinstance(self.plan, dict):
@@ -993,6 +997,14 @@ class Run:
             raise Refusal("recovery fault: restore quality.json and lifecycle.json before continuing")
         elif (self.workspace / "parent.json").is_file():
             self.goal, self.lead = sibling("persistence").lineage(self.workspace)
+        if not migrating:
+            store = sibling("persistence")
+            records = store.records_of(self.workspace)
+            store.require_consistent_history(records)
+            if hasattr(self, "lead"):
+                store.require_binding(records, self.lead, None if self.upgraded else self.meta)
+            if self.upgraded_from == 7:
+                raise Refusal("schema 7 requires recover.py migrate for the whole lead; do not sync a single run")
         # In the ledger's priority order, which every list of asks below keeps.
         self.asks = sibling("decisions").open_asks(self.ledger, self.ledger_file) if self.ledger else []
         slug = self.plan.get("rootSlug")
@@ -1153,8 +1165,11 @@ class Run:
         affected_tasks = {block[len(self.prefix):] for e in entries if e["id"] in affected
                           for block in e["blocks"] if block.startswith(self.prefix)}
         reopened = planning.reopened(self.plan, affected | affected_tasks | moved)
+        labels = self.meta.get("planKeys", {}).get("labels", {})
+        display = {value: key for key, value in labels.items()}
         coverage = {}
-        for key, item in prior.get("coverage", {}).items():
+        for stored, item in prior.get("coverage", {}).items():
+            key = display.get(stored, stored)
             if plan_changed or key not in areas or key in reopened:
                 continue
             kind, detail = item["kind"], item["detail"]
@@ -1183,7 +1198,8 @@ class Run:
                        for b in e["blocks"] if b.startswith(self.prefix)}) if prior else []
         return {"snapshot": {"goal": goal, "inputs": {**inputs, **progress}, "proposals": proposals},
                 "reviewRequired": review, "proposals": unread,
-                "areas": areas, "coverage": coverage, "gaps": gaps, "researchTasks": research,
+                "areas": areas, "areaKeys": {k: labels.get(k, k) for k in areas},
+                "coverage": coverage, "gaps": gaps, "researchTasks": research,
                 "progressed": sorted(moved), "unbroken": unbroken,
                 "decisions": [i for i, entry in scoped.items() if not entry.get("supersededBy")
                               and entry["status"] in ("open", "answered", "standing")],
@@ -1736,6 +1752,9 @@ class Run:
         budget = self.settings["limits"]["hours"]
         return max(0.0, budget - hours_since(self.meta["startedAt"], at)) if budget else None
 
+    def launch_budget(self):
+        return sibling("launch_policy").budget(getattr(self, "goal", {}), self.workspace.resolve().parent, self.ledger)
+
     def overview(self, across=True):
         """What next prints. across=False leaves out goalWide: a sibling's view never reads its own siblings."""
         limits = self.settings["limits"]
@@ -1753,6 +1772,7 @@ class Run:
         queue = self.decision_queue()
         queue.pop("snapshot", None)
         snapshot = launch_snapshot(self, at, queue, (quality or {}).get("drift", []), data)
+        budget = snapshot["launchBudget"]
         holding, pool = snapshot["holding"], snapshot["pool"]
         lc = lifecycle()
         free, _ = lc.launch_slots(snapshot)
@@ -1825,6 +1845,8 @@ class Run:
         live = [r for r in self.rows.values() if r["status"] != "pruned"]
         active = [r for r in live if not self.superseded(r["name"])]  # a superseded task's replacements carry its work
         notices = []
+        if budget and budget["reason"]:
+            notices.append(budget["reason"] + " Record the owner's ruling with budget --decision D#.")
         if self.upgraded:
             add = "Add authority to plan.json and run" if self.meta["authority"] is None else "Run"
             notices.append(f"state.json was written at schemaVersion {self.upgraded_from}. {add} sync --writer "
@@ -1933,6 +1955,8 @@ class Run:
             # lead has seen: working, unconfirmed, or stalled.
             "agentStates": {state: list(sightings.values()).count(state) for state in ("working", "unknown", "stalled")},
             "launches": {"used": spent},
+            "launchBudget": budget,
+            "policyRevision": self.meta.get("policyRevision"),
             "externalHolds": external, "superseded": superseded,
             "preflight": preflight,
             "free": free, "launchable": launchable, "serialized": serialized, "overlaps": overlaps,
@@ -2452,6 +2476,8 @@ class Run:
                          f"({ledger['summary']}) and record each answer in their words with "
                          f"`{self.decisions_cli('answer', '<id>', '--source owner --where <message> --ruling <their words>')}`, or withdraw an ask "
                          "that no longer matters.")
+        if (out.get("launchBudget") or {}).get("reason") and (out["ready"] or out["retry"]):
+            steps.append(out["launchBudget"]["reason"] + f" Use `{cli('budget')} --decision D#` with --ceiling N or --unlimited.")
         if out["externalHolds"] and not (out["running"] or out["reserved"] or out["launchable"]):
             gates = "; ".join(f"{name}: {why}" for name, why in out["externalHolds"].items())
             steps.append(f"Nothing else can start until an outside gate clears: {gates}. "
@@ -2526,6 +2552,10 @@ def run_token(workspace, ledger=None):
         sidecar = Path(workspace) / name
         if sidecar.exists():
             digest.update(sidecar.read_bytes() + b"\0")
+    if (Path(workspace) / "parent.json").exists():
+        goal, _ = sibling("persistence").lineage(workspace)
+        if goal.get("launchPolicy"):
+            digest.update(sibling("persistence").encode(goal["launchPolicy"]))
     if (Path(workspace) / "lifecycle.json").exists() and (Path(workspace) / "quality.json").exists():
         for parent in sibling("persistence").lineage(workspace):
             digest.update(sibling("persistence").encode(parent))
@@ -2608,6 +2638,8 @@ def load_settings(root):
         if not re.fullmatch(r"[^@\s]+@[^@\s]+", value) or model_problem(value.partition("@")[0]):
             raise Refusal(f"configure backup_seats.{key} with a concrete model@effort")
     settings["determinationSource"] = found["sources"].get("determination", "default")
+    settings["sources"] = found["sources"]
+    settings["context"] = {"root": str(Path(root).resolve()), "layers": [item["layer"] for item in found["layers"]]}
     return settings, found["revision"]
 
 
@@ -2864,8 +2896,8 @@ def cmd_init(args):
     kept = sorted(path.name for path in (workspace / "handoffs").glob("*")) if (workspace / "handoffs").is_dir() else []
     if kept:
         raise Refusal(f"{workspace / 'handoffs'} already holds {len(kept)} handoff(s) ({', '.join(kept[:3])}), so this "
-                      "workspace held a run whose state.json is gone; restore state.json from state.json.bak beside it "
-                      "and run next, or move handoffs/ aside to start a new run here")
+                      "workspace held a run whose state.json is gone; do not restore state.json from state.json.bak "
+                      "alone. Restore the verified generation before continuing")
     settings, revision = load_settings(args.root)
     root = Path(args.root).resolve()
     agents, warning = read_agents(root, args.harness)
@@ -2885,6 +2917,8 @@ def cmd_init(args):
                      "root": str(root), "authority": plan["authority"], "agents": agents, "baseline": baseline,
                      "planDigest": plan_digest(plan), **saved_facts(root, args.harness)},
              "tasks": [new_row(resolved_task(t, settings), plan) for t in plan["tasks"]], "adopted": [], "attention": []}
+    sibling("planning").assign_keys(state["run"], plan)
+    state["run"]["policyRevision"] = binding.policy_revision(state["run"])
     if args.watchdog:
         state["run"]["watchdog"] = True
     found = state_problems(state)
@@ -2930,6 +2964,8 @@ def cmd_sync(args):
             seen_check(run, args.seen)
         root = Path(args.root or run.meta["root"] or ".").resolve()
         limits = {"before": dict(run.settings["limits"])}
+        frozen = {"settings": json.loads(json.dumps(run.settings)), "revision": run.meta["settingsRevision"],
+                  "plan": run.meta["planDigest"]}
         previous_policy = run.settings.get("policy")
         required = run.settings.get("ledgerRequired", False)
         seat_plan = run.settings.get("seatPlan", False)
@@ -3028,6 +3064,11 @@ def cmd_sync(args):
         if kept:
             run.attention(f"sync kept {', '.join(kept)}: removed from plan.json while running")
         run.meta["planDigest"] = plan_digest(run.plan)
+        sibling("planning").assign_keys(run.meta, run.plan)
+        revision = binding.policy_revision(run.meta)
+        if revision != run.meta.get("policyRevision"):
+            run.meta.setdefault("policyHistory", []).append(frozen)
+            run.meta["policyRevision"] = revision
         if args.watchdog is not None:
             run.meta["watchdog"] = args.watchdog
         run.save()
@@ -3109,7 +3150,7 @@ def cmd_review_decisions(args):
         if missing:
             raise Refusal("review each planning area with --area ID KIND DETAIL: " + ", ".join(missing))
         run.meta["decisionReview"] = {**queue["snapshot"], "impact": impact, "deferred": args.defer,
-                                      "coverage": coverage}
+                                      "coverage": {queue["areaKeys"][k]: v for k, v in coverage.items()}}
         run.attention(f"Decision review ({', '.join(queue['changed']) or 'plan'}): {impact}")
         run.save()
         return {"ok": True}
@@ -3402,6 +3443,9 @@ def continuation_check(run, out, local=(), wake=None, until=None, authorized_by=
         if run.hours_left() == 0:
             blocked = {"condition": f"{what} cannot start: the explicit time budget is spent", "party": "the owner",
                        "recovery": "Ask before extending limits.hours, then run sync --refresh-settings."}
+        elif (out.get("launchBudget") or {}).get("reason"):
+            blocked = {"condition": out["launchBudget"]["reason"], "party": "the owner",
+                       "recovery": "Record the owner's ruling with budget --decision D# and --ceiling N or --unlimited."}
         else:
             blocked = {"condition": f"{what} cannot start, and nothing is running", "party": "you, the lead",
                        "recovery": f"Run `{CLI} next {ws}`, read its notices and replan."}
@@ -3501,6 +3545,7 @@ def launch_snapshot(run, at, queue, drift, data):
     here = str(run.workspace.resolve())
     pool = shared_capacity(run, limits["concurrent"])
     return {"runId": run.meta["runId"], "here": here, "pool": pool,
+            "launchBudget": run.launch_budget(),
             "elsewhere": pool["used"] - pool["byRun"].get(here, 0),
             "ended": run.withdrawn() or (run.tracks_closeout and
                       (run.goal["status"] != "open" or run.lead["status"] != "active")),
@@ -3544,6 +3589,12 @@ def launch_gate(run, row, handle, *, kind=None, route=None, evidence=None):
         raise Refusal(reason["message"], {"ok": False, "task": row["name"], "handle": handle,
                                           "stage": stage, "reason": reason})
     return assignment
+
+
+def cmd_budget(args):
+    with Lock(args.workspace):
+        run = open_run(args)
+        return sibling("launch_policy").record(run, args.decision, args.ceiling)
 
 
 def cmd_reserve(args):
@@ -4424,9 +4475,11 @@ def decisions_section(run, out):
 def cmd_report(args):
     """The report for the owner: it writes the same two files every save refreshes, and moves the owner's cursor,
     so next's sinceReport counts from now."""
-    run = Run(args.workspace)
-    run.plan_current()
-    out = run.write_views(reported=True)
+    with Lock(args.workspace):
+        run = Run(args.workspace)
+        run.plan_current()
+        out = run.write_views(reported=True)
+        sibling("persistence").saved(run.workspace)
     return {"ok": True, "report": str(run.report_path()), "status": str(run.status_path()), "settled": out["settled"]}
 
 
@@ -4640,7 +4693,8 @@ def run_overview(workspace):
 def cmd_resume(args):
     root = Path(args.root).resolve()
     card = sibling("persistence").resume(root, args.handle, run_overview, CLI, SKILL_TEXT,
-                                         args.store, args.hook, args.page)
+                                         args.store, args.hook, args.page,
+                                         getattr(args, "hook_protocol", None), getattr(args, "hook_skill", None))
     if args.page is None and not card.get("role") and not card.get("faults"):
         plans = git(root, "grep", "-l", "^<!-- orchestration-plan: ", "HEAD", "--", "docs/plans/*.md")
         if plans:
@@ -4654,10 +4708,11 @@ def cmd_resume(args):
 def cmd_checkpoint(args):
     store = sibling("persistence")
     records = Path(args.root).resolve() / ".orchestrate"
-    lead, _, fault = store.find_lead(records, args.handle)
-    if fault or lead is None:
-        raise Refusal(fault or f"{args.handle} has no lead record under {records}")
-    store.checkpoint(records, lead["id"])
+    with store.records_lock(records):
+        lead, _, fault = store.find_lead(records, args.handle)
+        if fault or lead is None:
+            raise Refusal(fault or f"{args.handle} has no lead record under {records}")
+        store.checkpoint(records, lead["id"])
     return {"ok": True, "lead": lead["id"], "storage": store.health(records, lead)}
 
 
@@ -4798,9 +4853,11 @@ def cmd_record(args):
 def cmd_status(args):
     """status.json for the dashboard skill: the same file every save refreshes. --link-prefix is kept in
     report-cursor.json, so a refresh after it keeps the links."""
-    run = Run(args.workspace)
-    run.plan_current()
-    run.write_views(link_prefix=args.link_prefix, status_out=args.out)
+    with Lock(args.workspace):
+        run = Run(args.workspace)
+        run.plan_current()
+        run.write_views(link_prefix=args.link_prefix, status_out=args.out)
+        sibling("persistence").saved(run.workspace)
     path = Path(args.out) if args.out else run.status_path()
     return {"ok": True, "status": str(path), "tasks": len(run.rows)}
 
@@ -5436,6 +5493,11 @@ def main(argv=None):
     p = command("check", cmd_check)
     p.add_argument("--root", default=".")
     p.add_argument("--depth", type=int, default=1)
+    p = command("budget", cmd_budget, writes=True)
+    p.add_argument("--decision", required=True, help="answered owner decision for this goal's launch ceiling")
+    amount = p.add_mutually_exclusive_group(required=True)
+    amount.add_argument("--ceiling", type=int)
+    amount.add_argument("--unlimited", action="store_true")
     p = command("sync", cmd_sync, writes=True)
     p.add_argument("--watchdog", action=argparse.BooleanOptionalAction, help="enable or disable the turn-end hook for this run")
     p.add_argument("--refresh-settings", action="store_true")

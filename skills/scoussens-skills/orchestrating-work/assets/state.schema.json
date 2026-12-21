@@ -68,7 +68,20 @@
       "additionalProperties": false,
       "properties": {
         "schemaVersion": {
-          "const": 7
+          "const": 8
+        },
+        "policyRevision": {"type": "string"},
+        "policyHistory": {"type": "array", "items": {"type": "object"}},
+        "planKeys": {
+          "type": "object", "required": ["revision", "labels", "subjects", "references", "original", "ambiguous"],
+          "properties": {
+            "revision": {"type": "string"},
+            "labels": {"type": "object", "additionalProperties": {"type": "string"}},
+            "subjects": {"type": "object", "additionalProperties": {"type": "string"}},
+            "references": {"type": "object", "additionalProperties": {"type": "array", "items": {"type": "string"}}},
+            "original": {"type": "object"},
+            "ambiguous": {"type": "array", "items": {"type": "string"}}
+          }
         },
         "runId": {
           "type": "string",

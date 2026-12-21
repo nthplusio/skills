@@ -88,15 +88,16 @@ def load(workspace):
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
     except FileNotFoundError:
+        if path.with_name(path.name + ".bak").exists():
+            raise LifecycleError(f"missing {path}; recover the verified generation before continuing")
         return empty()
     except (OSError, ValueError) as err:
-        raise LifecycleError(f"{path} cannot be read ({err}); restore {path.name}.bak beside it, which holds the "
-                             "copy before the last save. Missing or broken lifecycle records never authorize "
-                             "starting them again")
+        raise LifecycleError(f"{path} cannot be read ({err}); restore the verified generation. "
+                             "Missing or broken lifecycle records never authorize starting them again")
     if not isinstance(data, dict) or data.get("schemaVersion") != VERSION:
-        raise LifecycleError(f"{path} is not a lifecycle record this script wrote (schemaVersion "
-                             f"{data.get('schemaVersion') if isinstance(data, dict) else None}); restore "
-                             f"{path.name}.bak")
+        raise LifecycleError(f"{path} has unsupported schemaVersion "
+                             f"{data.get('schemaVersion') if isinstance(data, dict) else None}; "
+                             "use the matching runtime and whole-generation recovery")
     base = empty()
     for key, value in base.items():
         data.setdefault(key, value)

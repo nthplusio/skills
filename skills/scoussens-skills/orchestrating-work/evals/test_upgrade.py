@@ -1,0 +1,345 @@
+"""Lead-wide upgrades exercised through fresh CLI processes, including the old reader when available."""
+
+import io
+import json
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+import zipfile
+from pathlib import Path
+
+import test_run as base
+
+
+class Upgrade(base.Workspace):
+    settings = {"limits": {"dispatches": 2, "concurrent": 4}}
+
+    @classmethod
+    def setUpClass(cls):
+        tmp = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(tmp.cleanup)
+        cls.old = Path(tmp.name) / "previous skill"
+        archive = subprocess.run(["git", "archive", "--format=zip",
+                                  "3a5537a246aca6f7114d1f9366d131ce809e1912:skills/scoussens-skills/orchestrating-work"],
+                                 cwd=base.SKILL.parents[2], capture_output=True)
+        cls.legacy = not archive.returncode
+        if cls.legacy:
+            with zipfile.ZipFile(io.BytesIO(archive.stdout)) as source:
+                source.extractall(cls.old)
+        else:
+            # Installed packs and shallow checkouts still exercise the full cutover with a prior instruction bundle.
+            shutil.copytree(base.SKILL, cls.old)
+            (cls.old / "SKILL.md").write_text("Earlier instructions\n")
+
+    def setUp(self):
+        super().setUp()
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.store = Path(tmp.name) / "store"
+        self.records = self.workspace.parent
+        self.env["ORCHESTRATE_STORE"] = str(self.store)
+        self.ledger = self.root / ".nthplusio-skills/decisions.json"
+        self.common = ("--root", self.root, "--handle", "lead")
+        self.apply = ("--cutover", "--apply", "--previous-skill", self.old)
+        self.plan(base.task("a", acceptance=["First"], pathsAllowed=[]), base.task("b", acceptance=["Second"]),
+                  decisionAreas=["Medium", "Timing"], decisionIds=["D1"],
+                  outcomes=[{"outcome": "Write", "tasks": ["a"], "criteria": ["A1"]},
+                            {"outcome": "Send", "tasks": ["b"], "criteria": ["A2"]}])
+        self.decision("add", "--question", "When should it ship?", *base.FIELDS)
+        self.cli("init", self.workspace, "--writer", "lead", "--root", self.root, "--watchdog", skill=self.old)
+        self.write("review-decisions", "--impact", "Record the basis", "--area", "A1", "settled", "Use the same format",
+                   "--area", "A2", "decision", "D1", skill=self.old)
+        self.write("dispatch", "--task", "a", "--handle-id", "T-a", "--brief", self.brief("a"), skill=self.old)
+        self.write("reserve", "--task", "b", skill=self.old)
+        self.write("grant", "--action", "archive", "--target", "T-a", "--principal", "owner", "--authenticated",
+                   "--source-channel", "owner-direct", "--source-ref", "message-17", skill=self.old)
+        self.cli("freeze", self.workspace, "--writer", "lead", script="quality", skill=self.old)
+        self.before = self.cli("next", self.workspace, skill=self.old)
+        self.lead = self.records / "leads/lead.json"
+        self.goal = next((self.records / "goals").glob("*.json"))
+        self.owned = [self.lead, self.goal, *[self.workspace / name for name in
+                       ("parent.json", "state.json", "quality.json", "lifecycle.json")]]
+        self.initial = self.live()
+
+    def cli(self, *argv, script="run", skill=base.SKILL, code=0, env=None):
+        proc = subprocess.run([sys.executable, "-B", skill / f"scripts/{script}.py", *map(str, argv)],
+                              capture_output=True, text=True, env={**self.env, **(env or {})}, cwd=self.root)
+        if code is None:
+            return proc
+        self.assertEqual(proc.returncode, code, f"{argv}: {proc.stderr or proc.stdout[:500]}")
+        return proc.stderr if code else json.loads(proc.stdout)
+
+    def decision(self, *args):
+        done = self.cli(*args, "--ledger", self.ledger, script="decisions", code=None)
+        self.assertEqual(done.returncode, 0, done.stderr)
+
+    def write(self, command, *argv, skill=base.SKILL, code=0):
+        token = self.cli("next", self.workspace, skill=skill)["token"]
+        return self.cli(command, self.workspace, "--writer", "lead", "--seen", token, *argv, skill=skill, code=code)
+
+    def recover(self, *args, **kwargs):
+        return self.cli(*args, *self.common, script="recover", **kwargs)
+
+    def live(self):
+        return {p: p.read_bytes() for p in self.owned + [self.ledger]}
+
+    def backups(self):
+        for path in self.owned:
+            self.assertEqual(Path(str(path) + ".bak").read_bytes(), path.read_bytes(), path)
+
+    def test_binding_diagnoses_real_but_old_paths_before_any_epoch_change(self):
+        self.recover("migrate", *self.apply)
+        current = self.live()
+        hook = self.root / ".amp/plugins/orchestrate-resume.ts"
+        hook.parent.mkdir(parents=True)
+        old = self.old / "scripts/run.py"
+        hook.write_text(f"const RUN_PY = '{old}'\nconst HOOK_PROTOCOL = 1\n")
+        inspected = self.recover("binding", "--recorder", old, "--quality", self.old / "scripts/quality.py")
+        self.assertFalse(inspected["ok"])
+        self.assertEqual(len(inspected["mismatches"]), 2)
+        self.assertFalse(inspected["amp"]["ok"])
+        faults = self.cli("resume", *self.common, env={"ORCHESTRATE_RUN_PY": str(old)})["faults"]
+        self.assertIn("run helper", str(faults))
+        self.assertIn("Amp hook", str(faults))
+        hook.unlink()
+        self.assertTrue(self.recover("binding")["ok"])
+        self.assertFalse(self.recover("migrate")["migrationRequired"])
+        self.assertTrue(self.recover("migrate", *self.apply)["unchanged"])
+        self.assertEqual(self.live(), current)
+        self.recover("hooks", "--host", "test", "--entry", "installed", "--turn-end", "disabled", "--reason", "manual only")
+        self.cli("resume", *self.common, "--hook", "test")
+        status = self.recover("binding")["hosts"]["test"]
+        self.assertEqual((status["entry"]["status"], status["turnEnd"]["reason"]), ("exercised", "manual only"))
+
+    def test_preview_and_migration_preserve_history_and_reopen_only_unbound_limit(self):
+        preview = self.recover("migrate")
+        self.assertTrue(preview["migrationRequired"])
+        self.assertEqual(len(preview["runs"][0]["active"]), 2)
+        self.assertEqual(len(preview["runs"][0]["grants"]), 1)
+        self.assertTrue(self.cli("resume", *self.common)["faults"])
+        self.assertEqual(self.live(), self.initial)
+        self.assertIn("stale", self.recover("migrate", *self.apply, "--source", "old", code=1))
+        self.recover("migrate", *self.apply, "--source", preview["source"])
+        self.backups()
+        self.assertIn("--seen", self.refused("note", "--message", "old token", seen=self.before["token"]))
+        self.assertFalse(self.ok("next")["watchdog"])
+        self.assertTrue(self.cli("reconcile", self.workspace)["entryNeeded"])
+        if self.legacy:
+            self.assertEqual(preview["runs"][0]["clarify"]["value"], 2)
+            self.assertIn("owner", self.ok("next")["launchBudget"]["reason"])
+        first, second = [self.cli("resume", *self.common) for _ in range(2)]
+        self.assertEqual(first["obligations"], second["obligations"])
+        self.assertEqual(second["faults"], [])
+        self.assertEqual(self.row("a")["history"], json.loads(self.initial[self.workspace / "state.json"])["tasks"][0]["history"])
+        self.assertEqual(self.ledger.read_bytes(), self.initial[self.ledger])
+        self.assertEqual(self.ok("next")["decisionQueue"]["gaps"], [])
+        self.assertEqual(self.ok("next")["decisionQueue"]["open"], ["D1"])
+        self.assertIn("closed", self.recover("rollback", *self.apply, code=1))
+
+    def test_ceiling_counts_starts_and_reservations_in_successor_runs(self):
+        self.recover("migrate", *self.apply)
+        self.decision("import", "--kind", "ask", "--question", "How many launches?", "--where", "owner message",
+                      "--ruling", "Two across the goal", "--at", "2026-12-15T12:00:00Z")
+        self.assertIn("answered", self.write("budget", "--decision", "D1", "--unlimited", code=1))
+        budget = self.write("budget", "--decision", "D2", "--ceiling", 2)["launchBudget"]
+        self.assertEqual((budget["used"], budget["reserved"], budget["remaining"]), (1, 1, 0))
+        self.write("sync", "--refresh-settings")
+        successor = self.records / "more"
+        successor.mkdir()
+        plan = json.loads((self.workspace / "plan.json").read_bytes())
+        plan["rootSlug"] = "more"
+        (successor / "plan.json").write_text(json.dumps(plan))
+        self.cli("init", successor, "--writer", "lead", "--goal", self.goal.stem, "--root", self.root)
+        out = self.cli("next", successor)
+        self.assertFalse(out["launchable"])
+        self.assertIn("ceiling", self.cli("reserve", successor, "--writer", "lead", "--seen", out["token"], "--task", "a", code=1))
+        self.write("release", "--task", "b")
+        out = self.cli("next", successor)
+        self.assertEqual(out["launchBudget"]["remaining"], 1)
+        self.cli("reserve", successor, "--writer", "lead", "--seen", out["token"], "--task", "a")
+        self.assertIn("ceiling", self.write("reserve", "--task", "b", code=1))
+
+    def test_refresh_retains_the_previous_context_and_superseding_ruling(self):
+        self.recover("migrate", *self.apply)
+        frozen = self.state()["run"]
+        config = self.root / ".nthplusio-skills/config.json"
+        settings = json.loads(config.read_bytes())
+        settings["sections"]["orchestrate"]["limits"]["dispatches"] = 12
+        config.write_text(json.dumps(settings))
+        self.assertIn("limits", self.recover("migrate")["runs"][0]["changedDefaults"])
+        self.write("sync", "--refresh-settings")
+        refreshed = self.state()["run"]
+        self.assertEqual(refreshed["policyHistory"][-1]["settings"], frozen["settings"])
+        self.assertEqual(refreshed["settings"]["sources"]["limits.dispatches"], "repository")
+        for day, answer in ((15, "Up to three"), (16, "Remove the limit")):
+            self.decision("import", "--kind", "ask", "--question", "Launch ceiling?", "--where", "owner message",
+                          "--ruling", answer, "--at", f"2026-12-{day}T12:00:00Z")
+        self.write("budget", "--decision", "D2", "--ceiling", 3)
+        self.assertIn("new ruling", self.write("budget", "--decision", "D2", "--unlimited", code=1))
+        self.decision("supersede", "D2", "--by", "D3")
+        self.assertIn("replaced", self.ok("next")["launchBudget"]["reason"])
+        self.write("budget", "--decision", "D3", "--unlimited")
+        self.assertIsNone(self.ok("next")["launchBudget"]["reason"])
+        history = json.loads(self.goal.read_bytes())["launchPolicy"]
+        self.assertEqual([e["decision"] for e in history[-2:]], ["D2", "D3"])
+
+    def test_keys_survive_reordering_without_giving_a_different_area_coverage(self):
+        self.recover("migrate", *self.apply)
+        before = self.state()["run"]["planKeys"]
+        plan = json.loads((self.workspace / "plan.json").read_bytes())
+        plan["decisionAreas"].reverse()
+        plan["outcomes"].reverse()
+        for item, ref in zip(plan["outcomes"], ("A1", "A2")):
+            item["criteria"] = [ref]
+        (self.workspace / "plan.json").write_text(json.dumps(plan))
+        self.cli("sync", self.workspace, "--writer", "lead")
+        after = self.state()["run"]["planKeys"]
+        self.assertEqual(after["labels"]["A2"], before["labels"]["A1"])
+        self.assertEqual(after["labels"]["O1"], before["labels"]["O2"])
+        self.assertEqual(after["references"], before["references"])
+        self.assertEqual(after["original"], before["original"])
+        self.assertTrue(self.ok("next")["decisionQueue"]["reviewRequired"])
+        plan["decisionAreas"] = ["Timings", "Timings"]
+        (self.workspace / "plan.json").write_text(json.dumps(plan))
+        self.cli("sync", self.workspace, "--writer", "lead")
+        keys = self.state()["run"]["planKeys"]
+        self.assertEqual(keys["ambiguous"], ["A1", "A2"])
+        self.assertNotIn(before["labels"]["A2"], keys["labels"].values())
+        self.assertEqual(self.ok("next")["decisionQueue"]["gaps"], ["A1", "A2"])
+
+    def test_four_rotations_cannot_evict_the_rollback_generation(self):
+        self.recover("migrate", *self.apply)
+        preview = self.recover("rollback")
+        self.assertTrue(preview["ok"])
+        self.assertEqual(preview["rollback"]["runtime"], str(self.old))
+        for _ in range(4):
+            self.recover("save", "--rotate")
+        self.recover("rollback", *self.apply, "--source", preview["source"])
+        self.assertEqual(self.live(), self.initial)
+        self.backups()
+        self.assertEqual(self.cli("next", self.workspace, skill=self.old)["token"], self.before["token"])
+
+    def test_old_backup_remedies_cannot_downgrade_the_records(self):
+        self.recover("migrate", *self.apply)
+        current = self.live()
+        for path in self.owned:
+            shutil.copyfile(str(path) + ".bak", path)
+        self.assertTrue(self.cli("resume", *self.common, skill=self.old)["faults"])
+        self.cli("note", self.workspace, "--writer", "lead", "--seen", self.before["token"], "--message", "stale",
+                 skill=self.old, code=1)
+        self.cli("freeze", self.workspace, "--writer", "lead", script="quality", skill=self.old, code=1)
+        self.assertEqual(self.live(), current)
+        self.backups()
+
+    def test_a_pending_effect_has_to_be_settled_by_the_original_writer(self):
+        self.write("grant", "--action", "push", "--target", "work", "--principal", "owner", "--authenticated",
+                   "--source-channel", "owner-direct", "--source-ref", "msg-18", skill=self.old)
+        op = self.write("effect", "--intend", "push", "--target", "work", skill=self.old)["operation"]["id"]
+        self.cli("reconcile", self.workspace, "--entry", "--writer", "lead", skill=self.old)
+        current = self.live()
+        self.assertIn(op, self.recover("migrate")["unreconciled"])
+        self.assertIn(op, self.recover("migrate", *self.apply, code=1))
+        self.assertEqual(self.live(), current)
+        self.write("effect", "--settle", op, "--outcome", "absent", "--evidence", "no remote branch", skill=self.old)
+        self.recover("migrate", *self.apply)
+        self.cli("reconcile", self.workspace, "--entry", "--writer", "lead")
+        self.write("effect", "--intend", "push", "--target", "work")
+        self.assertIn("reconcile effects", self.recover("rollback", *self.apply, code=1))
+        self.assertFalse((self.store / "migrations/lead.rollback").exists())
+
+    def test_policy_drift_and_unsupported_versions_cannot_start_an_epoch_or_restore(self):
+        self.recover("migrate", *self.apply)
+        path = self.workspace / "state.json"
+        state = self.state()
+        state["run"]["settings"]["limits"]["hours"] = 123
+        path.write_text(json.dumps(state))
+        current = self.live()
+        self.assertIn("policy revision", str(self.cli("resume", *self.common)["faults"]))
+        self.assertFalse(self.recover("binding")["ok"])
+        self.assertEqual(self.live(), current)
+        state["run"]["schemaVersion"] = 99
+        path.write_text(json.dumps(state))
+        current = self.live()
+        self.assertIn("whole-generation", self.recover("restore", code=1))
+        self.assertIn("unsupported version", self.recover("rollback", *self.apply, code=1))
+        self.assertEqual(self.live(), current)
+
+    def test_bad_fallback_or_lost_history_never_authorizes_a_cutover(self):
+        path = self.workspace / "state.json.bak"
+        old = path.read_bytes()
+        path.write_bytes(b'{"run":{"schemaVersion":99}}')
+        self.assertFalse(self.recover("migrate")["ok"])
+        self.assertIn("backup", self.recover("migrate", *self.apply, code=1))
+        self.assertEqual(self.live(), self.initial)
+        path.write_bytes(old)
+        self.recover("migrate", *self.apply)
+        current = self.live()
+        (self.store / "locators/lead.json").unlink()
+        self.assertFalse(self.recover("rollback")["ok"])
+        self.assertIn("lost", self.recover("rollback", *self.apply, code=1))
+        self.assertEqual(self.live(), current)
+
+    def test_interrupt_each_replacement_in_both_directions(self):
+        grant = self.write("grant", "--action", "transfer", "--target", self.before["runId"], "--principal", "owner",
+                           "--authenticated", "--source-channel", "owner-direct", "--source-ref", "msg-20", skill=self.old)
+        checkpoint = self.cli("reconcile", self.workspace, skill=self.old)["checkpoint"]
+        token = self.cli("next", self.workspace, skill=self.old)["token"]
+        self.cli("transfer", self.workspace, "--writer", "successor", "--from", "lead", "--seen", token,
+                 "--grant", grant["grant"]["id"], "--checkpoint", checkpoint, skill=self.old)
+        self.common = ("--root", self.root, "--handle", "successor")
+        self.initial = self.live()
+        for direction in ("migrate", "rollback"):
+            with tempfile.TemporaryDirectory() as tmp:
+                for folder in (self.records, self.store):
+                    shutil.copytree(folder, Path(tmp) / folder.name)
+                fenced = 0
+                for step in range(1, 60):
+                    for folder in (self.records, self.store):
+                        shutil.rmtree(folder)
+                        shutil.copytree(Path(tmp) / folder.name, folder)
+                    result = self.recover(direction, *self.apply, code=None, env={"ORCHESTRATE_CRASH_AT": str(step)})
+                    if result.returncode != 75:
+                        self.assertEqual(result.returncode, 0, result.stderr)
+                        break
+                    if (self.records / ".history-conflict").exists():
+                        fenced += 1
+                        self.assertFalse(list((self.records / "journal").glob("*.json")))
+                        interrupted = self.live()
+                        self.assertTrue(self.cli("resume", *self.common, skill=self.old)["faults"])
+                        self.assertTrue(self.cli("resume", *self.common)["faults"])
+                        self.assertEqual(self.live(), interrupted)
+                    self.recover(direction, *self.apply)
+                    self.backups()
+                    locators = self.store / "locators"
+                    self.assertEqual((locators / "lead.json").read_bytes(), (locators / "successor.json").read_bytes(),
+                                     (direction, step))
+                    if direction == "migrate":
+                        copy = self.live()
+                        # Schema 7 omits an unreadable lead when looking it up by its transferred handle.
+                        stale = self.cli("resume", *self.common, skill=self.old)
+                        self.assertNotIn("epoch", stale)
+                        self.assertTrue(stale["faults"] or stale["role"] is None)
+                        self.assertEqual(self.live(), copy)
+                        self.assertTrue(self.recover(direction, *self.apply)["unchanged"])
+                    else:
+                        self.assertEqual(self.live(), self.initial)
+                else:
+                    self.fail(f"{direction} did not converge")
+                self.assertGreaterEqual(fenced, 8)
+
+    def test_changed_fallback_conflicts_instead_of_rotating_it(self):
+        for step in range(1, 12):
+            self.recover("migrate", *self.apply, code=None, env={"ORCHESTRATE_CRASH_AT": str(step)})
+            if (self.records / "migrations/pending.json").exists():
+                break
+        backup = self.workspace / "state.json.bak"
+        backup.write_text("conflicting bytes")
+        self.assertIn("conflicts", self.recover("migrate", *self.apply, code=1))
+        self.assertEqual(backup.read_text(), "conflicting bytes")
+        self.assertTrue((self.records / ".history-conflict").exists())
+
+
+if __name__ == "__main__":
+    unittest.main()

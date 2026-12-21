@@ -14,6 +14,7 @@ from datetime import datetime, timedelta, timezone
 
 SKILL = Path(__file__).resolve().parent.parent
 SCRIPT = SKILL / "scripts" / "run.py"
+CURRENT_SCHEMA = 8
 RENDERER = SKILL.parent / "dashboard" / "scripts" / "render_dashboard.py"
 SONNET, OPUS = "anthropic/claude-sonnet-5-5", "anthropic/claude-opus-5-5"
 PASS = "## Status\nsuccess\n## Branch\n`feature/actual`\n## Verification\nunit-test-verified\n"
@@ -448,7 +449,7 @@ class TrustedState(Workspace):
         ("run.writer", lambda s: s["run"].pop("writer")),
         ("run.startedAt", lambda s: s["run"].update(startedAt="yesterday")),
         ("run.settings.limits.concurrent", lambda s: s["run"]["settings"]["limits"].update(concurrent="5")),
-        ("run.schemaVersion", lambda s: s["run"].update(schemaVersion=8)),
+        ("run.schemaVersion", lambda s: s["run"].update(schemaVersion=CURRENT_SCHEMA + 1)),
         ("run.schemaVersion", lambda s: s["run"].update(schemaVersion="2")),
         ("rootSlug", lambda s: s.clear()),
     ]
@@ -510,14 +511,20 @@ class TrustedState(Workspace):
         self.edit_state(lambda s: s["tasks"][0].update(resultStatus="paused"))
         self.assertIn("tasks[0].resultStatus", self.refused("next"))
         copy = self.root / "skill"
-        for folder in ("scripts", "assets", "config"):
-            shutil.copytree(SKILL / folder, copy / folder, ignore=shutil.ignore_patterns("__pycache__"))
+        shutil.copytree(SKILL, copy, ignore=shutil.ignore_patterns("__pycache__"))
         path = copy / "assets" / "state.schema.json"
         rules = json.loads(path.read_text())
         rules["$defs"]["row"]["properties"]["resultStatus"]["enum"].append("paused")
         path.write_text(json.dumps(rules))
-        done = subprocess.run([sys.executable, "-B", str(copy / "scripts" / "run.py"), "next", str(self.workspace)],
-                              capture_output=True, text=True, env=self.env)
+        other = self.root / "other"
+        self.workspace = other / ".orchestrate" / "demo"
+        self.workspace.mkdir(parents=True)
+        self.plan(task("a"))
+        cli = [sys.executable, "-B", copy / "scripts" / "run.py"]
+        subprocess.run([*cli, "init", self.workspace, "--root", other, "--writer", "lead"],
+                       capture_output=True, check=True, env=self.env)
+        self.edit_state(lambda s: s["tasks"][0].update(resultStatus="paused"))
+        done = subprocess.run([*cli, "next", self.workspace], capture_output=True, text=True, env=self.env)
         self.assertEqual(done.returncode, 0, done.stderr)
 
     def test_the_state_schema_takes_authority_from_the_plan_schema(self):
@@ -569,7 +576,7 @@ class Upgrade(Workspace):
         self.assertEqual(self.ok("sync")["upgradedFrom"], 1)
         state = self.state()
         self.assertEqual((state["run"]["schemaVersion"], state["run"]["root"], state["run"]["authority"]["pushBranches"]),
-                         (7, str(self.root.resolve()), False))
+                         (CURRENT_SCHEMA, str(self.root.resolve()), False))
         self.assertEqual([(r["handleKind"], r["handleTerm"], [h["term"] for h in r["history"]]) for r in state["tasks"]],
                          [("thread", "owner", ["owner"]), ("subagent", "helper", ["helper"]), ("lead", "lead", ["lead"])])
         self.ok("note", "--message", "x")
@@ -577,7 +584,7 @@ class Upgrade(Workspace):
         self.assertIsNone(self.ok("sync")["upgradedFrom"])
 
 
-    def test_both_recorders_that_wrote_version_6_are_read_and_synced_to_7(self):
+    def test_both_recorders_that_wrote_version_6_are_read_and_synced_to_current(self):
         """Lead records and seat settings came from one recorder, the watchdog and ownerWait from the other."""
         def records(state):
             state["run"].pop("ownerWait", None)
@@ -596,7 +603,7 @@ class Upgrade(Workspace):
                 self.assertIn("written at schemaVersion 6", found["notices"][0])
                 self.assertIn("run sync --writer lead", self.refused("note", "--message", "x"))
                 self.assertEqual(self.ok("sync")["upgradedFrom"], 6)
-                self.assertEqual(self.state()["run"]["schemaVersion"], 7)
+                self.assertEqual(self.state()["run"]["schemaVersion"], CURRENT_SCHEMA)
                 self.assertEqual(self.ok("next")["watchdog"], watchdog)
                 self.ok("note", "--message", "x")
                 shutil.rmtree(self.root / ".orchestrate")
@@ -1772,7 +1779,7 @@ class VersionTwoRun(Workspace):
         self.assertIn("run sync --writer T-lead once", self.refused("note", "--message", "x", writer="T-lead"))
         self.assertEqual(self.ok("sync", writer="T-lead")["upgradedFrom"], 2)
         state = self.state()
-        self.assertEqual((state["run"]["schemaVersion"], state["run"]["planDigest"] is not None), (7, True))
+        self.assertEqual((state["run"]["schemaVersion"], state["run"]["planDigest"] is not None), (CURRENT_SCHEMA, True))
         self.assertEqual([k["completion"] for k in state["run"]["agents"]["kinds"]], ["each", "together"])
         rows = {r["name"]: r for r in state["tasks"]}
         self.assertEqual((rows["b"]["paths"], rows["c"]["status"], rows["a"]["integration"]["mode"]),
@@ -2488,7 +2495,7 @@ class VersionThreeRun(Workspace):
                          (True, ["T-a", "T-check"]))
         self.assertFalse([w for w in self.ok("sync", writer="T-lead")["warnings"] if "closeWorkers" in w])
         state = self.state()
-        self.assertEqual((state["run"]["schemaVersion"], state["run"]["closing"]), (7, {"how": None, "retain": None}))
+        self.assertEqual((state["run"]["schemaVersion"], state["run"]["closing"]), (CURRENT_SCHEMA, {"how": None, "retain": None}))
         self.assertFalse(self.ok("close", "--handle-id", "T-a", writer="T-lead")["closed"]["ownerAgreed"])
 
 
@@ -3484,7 +3491,7 @@ class VersionFourRun(Workspace):
         self.assertIn("run sync --writer lead once", self.refused("inspect", "--task", "a", "--state", "working"))
         self.ok("sync")
         state = self.state()
-        self.assertEqual((state["run"]["schemaVersion"], state["run"]["inspecting"]), (7, None))
+        self.assertEqual((state["run"]["schemaVersion"], state["run"]["inspecting"]), (CURRENT_SCHEMA, None))
         row = state["tasks"][0]
         self.assertEqual((row["inspected"], row["headCommit"], row["history"][0]["briefPath"]), (None, None, None))
         self.ok("inspect", "--task", "a", "--state", "idle")
@@ -3511,7 +3518,7 @@ class VersionFiveRun(Workspace):
                          ([], ["T-a"], True))
         self.assertIn("run sync --writer lead once", self.refused("adopt", "--handle-id", "T-old", "--note", "x"))
         self.ok("sync")
-        self.assertEqual((self.state()["run"]["schemaVersion"], self.state()["adopted"]), (7, []))
+        self.assertEqual((self.state()["run"]["schemaVersion"], self.state()["adopted"]), (CURRENT_SCHEMA, []))
         self.ok("adopt", "--handle-id", "T-old", "--note", "From before the run; nothing unsaved.")
         self.assertFalse(self.ok("close", "--handle-id", "T-a")["closed"]["ownerAgreed"])
 
