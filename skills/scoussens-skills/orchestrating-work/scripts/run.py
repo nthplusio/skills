@@ -1926,7 +1926,8 @@ class Run:
             if send := r["reserved"].get("send"):
                 notices.append(f"Inspect {send['handle']} for {send['id']} before dispatch or release. Do not resend.")
                 continue
-            if (reason := preflight[r["name"]]["fresh"]) and reason["kind"] == "pending-effect":
+            reason = preflight[r["name"]]["fresh"]
+            if reason["kind"] in ("pending-effect", "authority"):
                 notices.append(reason["message"])
                 continue
             if budget and budget["reservationHold"]:
@@ -2414,7 +2415,9 @@ class Run:
             steps.append(f"Repair the decision ledger, which no task may start without: {ledger['fault']}. Once "
                          f"`{self.decisions_cli('check')}` prints ok, run `{cli('next', writes=False)}` again.")
         for item in out["reserved"]:
-            if self.settings.get("seatPlan") or (out.get("launchBudget") or {}).get("reservationHold"):
+            reason = out["preflight"][item["task"]]["fresh"]
+            if (self.settings.get("seatPlan") or reason["kind"] in ("authority", "pending-effect")
+                    or (out.get("launchBudget") or {}).get("reservationHold")):
                 steps.extend(a["do"] for a in actions if a["type"] == "reservation" and a["subject"] == item["task"]
                              and a["run"] == self.workspace.name)
                 continue
