@@ -2,6 +2,9 @@
 """Recovery checkpoint for a lead whose orb or checkout may be lost, with the committed work of one branch.
 
 Usage:
+  recover.py binding --handle ID [--root DIR] [--skill DIR --recorder PATH --quality PATH]
+  recover.py migrate --handle ID [--root DIR] [--apply --cutover --previous-skill DIR --source DIGEST]
+  recover.py rollback --handle ID [--root DIR] [--apply --cutover]
   recover.py save --handle ID [--root DIR] [--branch REF --base REF]
   recover.py check --handle ID [--root DIR] [--store DIR]
   recover.py restore --handle ID [--root DIR] [--store DIR]
@@ -25,7 +28,6 @@ from __future__ import annotations
 import argparse
 import json
 import os
-import re
 import shlex
 import sys
 from pathlib import Path
@@ -33,11 +35,11 @@ from pathlib import Path
 SCRIPTS = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPTS))
 sys.dont_write_bytecode = True
+import binding  # noqa: E402
+import lifecycle  # noqa: E402
+import migration  # noqa: E402
 import persistence  # noqa: E402
 import run  # noqa: E402
-
-RUN_PY = SCRIPTS / "run.py"
-AMP_HOOK = Path(".amp") / "plugins" / "orchestrate-resume.ts"
 
 
 def lead_of(root, handle):
@@ -58,7 +60,8 @@ def save(args):
         raise persistence.Refusal(f"lead {lead['id']} has no store, so a checkpoint would not outlive this checkout. "
                                   f"Set {persistence.STORE_ENV} outside the checkout, or run run.py resume with "
                                   "--store <folder>, then save again (references/recovery.md)")
-    locator = persistence.checkpoint(records, lead["id"])
+    with persistence.records_lock(records):
+        locator = persistence.checkpoint(records, lead["id"], rotate=args.rotate)
     branch = args.branch and persistence.export_branch(records, lead["id"], args.branch, args.base)
     status = run.git(root, "status", "--porcelain=v1", "-z", "--no-renames", "--untracked-files=all") or ""
     dirty = (entry[3:] for entry in status.split("\0") if entry)
@@ -76,17 +79,48 @@ def check(args):
             "branch": branch and {key: branch[key] for key in ("branch", "commit", "base")}}
 
 
-def amp_hook(top):
-    """Whether the installed Amp hook names a run.py that exists: a path with a version in it goes stale when the
-    skill updates. Reads the hook; never writes it."""
-    path = Path(top) / AMP_HOOK
-    if not path.is_file():
-        return None
-    found = re.search(r"const RUN_PY = '([^']+)'", path.read_text(encoding="utf-8"))
-    if not found:
-        return {"runPy": None, "ok": False}
-    target = Path(found.group(1))
-    return {"runPy": found.group(1), "ok": (target if target.is_absolute() else Path(top) / target).is_file()}
+def runtime(args):
+    root = Path(args.root).resolve()
+    records = root / ".orchestrate"
+    lead, _, fault = persistence.find_lead(records, args.handle)
+    report = binding.inspect(root, lead, skill=args.skill, recorder=args.recorder, quality=args.quality,
+                             hook_protocol=args.hook_protocol, hook_skill=args.hook_skill)
+    if fault:
+        report["mismatches"].append(fault)
+    if lead:
+        report["hosts"] = lead["hosts"]
+        goals, _ = persistence.goals_of(records, lead["id"])
+        runs, _ = persistence.runs_of(records, {g["id"] for g in goals})
+        report["policies"] = {}
+        for ws in runs:
+            meta = json.loads((ws / "state.json").read_bytes())["run"]
+            observed = binding.policy_revision(meta)
+            report["policies"][ws.name] = {"expected": meta.get("policyRevision"), "observed": observed}
+            if meta.get("policyRevision") != observed:
+                report["mismatches"].append(f"{ws.name}: unbound or incompatible policy revision")
+    return {"ok": not (report["mismatches"] or report["hookMismatches"]), **report}
+
+
+def hooks(args):
+    root = Path(args.root).resolve()
+    with persistence.records_lock(root / ".orchestrate"):
+        records, lead = lead_of(root, args.handle)
+        persistence.require_consistent_history(records)
+        persistence.require_binding(records, lead)
+        persistence.check_members(records, lead)
+        if persistence.pending(records):
+            raise persistence.Refusal("finish the ordinary journal with resume before recording hooks")
+        path = persistence.lead_path(records, lead["id"])
+        host = lead["hosts"].setdefault(args.host, {})
+        for key, status in (("entry", args.entry), ("turnEnd", args.turn_end)):
+            if status == "disabled" and not (args.reason or "").strip():
+                raise persistence.Refusal("give --reason for disabling a hook")
+            host[key] = {"status": status, **({"reason": args.reason} if status == "disabled" else {})}
+        host.update(hook=args.entry, at=persistence.now())
+        lead["revision"] += 1
+        persistence.commit(records, "hooks", [(path, persistence.file_sha(path), persistence.encode(lead))])
+        persistence.checkpoint(records, lead["id"])
+        return {"ok": True, "host": args.host, **host}
 
 
 def restore(args):
@@ -94,7 +128,7 @@ def restore(args):
     root = Path(out["root"])
     records = root / ".orchestrate"
     store = args.store or os.environ.get(persistence.STORE_ENV)
-    cli, q = f"python3 -B {shlex.quote(str(RUN_PY))}", shlex.quote
+    cli, q = binding.invocation()["run"], shlex.quote
     lead = persistence.read_record(persistence.lead_path(records, out["lead"]))[0]
     out["next"] = [f"{cli} resume --root {q(str(root))} --handle {q(args.handle)}"
                    + (f" --store {q(str(store))}" if store else "")]
@@ -118,14 +152,36 @@ def restore(args):
             exclude.parent.mkdir(parents=True, exist_ok=True)
             with exclude.open("a") as handle:
                 handle.write(".orchestrate/\n")
-    out["hooks"] = {"coverage": persistence.hook_coverage(root, lead or {}), "amp": top and amp_hook(top)}
+    out["hooks"] = {"coverage": persistence.hook_coverage(root, lead or {}), "amp": top and binding.installed_amp(top)}
     return out
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     sub = parser.add_subparsers(dest="command", required=True)
+    for name, func in (("binding", runtime), ("hooks", hooks), ("migrate", migration.transition), ("rollback", migration.transition)):
+        p = sub.add_parser(name)
+        p.add_argument("--root", default=".")
+        p.add_argument("--handle", required=True)
+        p.set_defaults(func=func)
+        if name == "binding":
+            p.add_argument("--skill")
+            p.add_argument("--recorder")
+            p.add_argument("--quality")
+            p.add_argument("--hook-protocol", type=int)
+            p.add_argument("--hook-skill")
+        elif name == "hooks":
+            p.add_argument("--host", required=True)
+            for stage in ("--entry", "--turn-end"):
+                p.add_argument(stage, choices=("installed", "exercised", "disabled", "unavailable"), required=True)
+            p.add_argument("--reason")
+        else:
+            p.add_argument("--apply", action="store_true", help="without this flag the preview writes nothing")
+            p.add_argument("--cutover", action="store_true", help="confirm old writers and hooks stopped and isolated")
+            p.add_argument("--source", help="the reviewed preview's generation digest")
+            p.add_argument("--previous-skill", help="separate installation retained for rollback")
     p = sub.add_parser("save", help="checkpoint the lead's records and bundle one branch into its store")
+    p.add_argument("--rotate", action="store_true", help="verify a separate generation even without changed records")
     p.add_argument("--root", default=".", help="the repository that holds .orchestrate/")
     p.add_argument("--handle", required=True, help="the lead's own handle")
     p.add_argument("--branch", help="the local branch to bundle; needs --base")
@@ -142,7 +198,7 @@ def main(argv=None):
     try:
         print(json.dumps(args.func(args), indent=2))
         return 0
-    except persistence.Refusal as err:
+    except (persistence.Refusal, lifecycle.LifecycleError, run.Refusal, OSError, ValueError, KeyError, TypeError) as err:
         print(f"error: {err}", file=sys.stderr)
         return 1
 
