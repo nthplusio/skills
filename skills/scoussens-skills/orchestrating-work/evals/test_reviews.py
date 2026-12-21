@@ -73,32 +73,91 @@ class Cards(goals.GoalRuns):
         self.reply(lead, "choice", "Use the solar calendar", conversation="specialist")
         self.assertEqual(json.loads(self.ledger.read_bytes())["entries"][0]["ruling"]["text"], "Use the solar calendar")
 
-    def sibling_cards(self):
-        goal = self.begin("one")["goal"]
-        self.begin("two", goal)
-        for name in ("one", "two"):
+    def sibling_cards(self, names=("one", "two")):
+        goal = self.begin(names[0])["goal"]
+        for name in names[1:]:
+            self.begin(name, goal)
+        for name in names:
             self.decide("add", "--question", f"Calendar for {name}?", *FIELDS, "--block", f"{name}/dates")
-        for name in ("two", "one"):
+        for name in reversed(names):
             self.use(name)
             self.ok("review-decisions", "--impact", "Confirm dates in order", "--area", "R1", "research", "dates")
 
-    def test_paused_first_card_yields_to_a_ready_sibling_until_release(self):
-        self.sibling_cards()
-        self.assertEqual([a["subject"] for a in self.ok("next")["actions"] if a["type"] == "present"], ["D1"])
-        self.original("hold", "pause", "Hold one", scope="one", release="Owner releases one")
-        self.write("record", "--kind", "pause", "--principal", "owner", "--source-ref", "hold",
-                   "--scope", "one", "--text", "Hold one")
+    def assert_second_claimable_after_restart(self):
         self.enter()
         self.observe()
         self.write("claim-card", "--decision", "D1", reject=True)
         self.use("two")
         self.observe()
         view = self.ok("next")
+        self.assertEqual(view["decisionQueue"]["activeQuestions"], [])
         self.assertEqual(view["decisionQueue"]["askNext"], "D2")
         self.assertEqual([(a["run"], a["subject"]) for a in view["actions"] if a["type"] == "present"], [("two", "D2")])
-        self.assertFalse(self.verdict()["canEndTurn"])
+        verdict = self.verdict()
+        self.assertEqual((verdict["verdict"], verdict["canEndTurn"]), ("continue", False))
         second = self.claim("D2")
         self.reconcile(second, self.delivery(second))
+        self.write("claim-card", "--decision", "D2", reject=True)
+        self.assertEqual(self.ok("next")["decisionQueue"]["presentedAt"], {"D2": "reply 3"})
+
+    def test_absent_claim_keeps_its_place_only_until_its_member_withdraws(self):
+        self.sibling_cards()
+        first = self.claim("D1")
+        self.reconcile(first, self.delivery(first, "absent", complete=True))
+        self.assertEqual(self.ok("next")["decisionQueue"]["askNext"], "D1")
+        self.use("two")
+        self.write("claim-card", "--decision", "D2", reject=True)
+        self.use("one")
+        self.withdraw(self.ok)
+        self.assert_second_claimable_after_restart()
+
+    def test_withdrawn_claim_blocks_until_absence_is_confirmed(self):
+        self.sibling_cards()
+        first = self.claim("D1")
+        self.withdraw(self.ok)
+        self.enter()
+        self.reconcile(first, self.delivery(first, "absent", complete=False), reject=True)
+        self.use("two")
+        view = self.ok("next")
+        self.assertEqual(view["decisionQueue"]["activeQuestions"], ["D1"])
+        self.assertIn(first["id"], [a["subject"] for a in view["actions"] if a["type"] == "reconcile"])
+        self.write("claim-card", "--decision", "D2", reject=True)
+        self.use("one")
+        self.reconcile(first, self.delivery(first, "absent", complete=True))
+        self.assert_second_claimable_after_restart()
+
+    def test_withdrawn_delivery_needs_a_current_owner_deferral(self):
+        self.sibling_cards()
+        first = self.claim("D1")
+        self.withdraw(self.ok)
+        self.reconcile(first, self.delivery(first))
+        self.enter()
+        self.use("two")
+        queue = self.ok("next")["decisionQueue"]
+        self.assertEqual(queue["activeQuestions"], ["D1"])
+        self.assertEqual(queue["presentedAt"], {"D1": "reply 3"})
+        self.write("claim-card", "--decision", "D2", reject=True)
+        self.use("one")
+        self.reply(first, "later", "Ask later", kind="defer")
+        self.use("two")
+        self.assertEqual(self.ok("next")["decisionQueue"]["askNext"], "D2")
+        writer = self.writer()
+        original = self.host_file.read_bytes()
+        self.original("later", "defer", "Wait for my answer", revision="v2", decision="D1", card=first["card"])
+        self.refused("claim-card", "--decision", "D2", *writer)
+        self.assertEqual(self.ok("next")["decisionQueue"]["activeQuestions"], ["D1"])
+        self.host_file.write_bytes(original)
+        self.assertEqual(self.claim("D2")["decision"], "D2")
+
+    def test_paused_first_card_yields_to_a_ready_sibling_until_release(self):
+        self.sibling_cards(("one", "two", "three"))
+        self.assertEqual([a["subject"] for a in self.ok("next")["actions"] if a["type"] == "present"], ["D1"])
+        first = self.claim("D1")
+        self.reconcile(first, self.delivery(first, "absent", complete=True))
+        self.original("hold", "pause", "Hold one", scope="one", release="Owner releases one")
+        self.write("record", "--kind", "pause", "--principal", "owner", "--source-ref", "hold",
+                   "--scope", "one", "--text", "Hold one")
+        self.assert_second_claimable_after_restart()
         self.use("one")
         self.original("go", "resume", "Go", scope="one", pauseRef="hold")
         self.write("record", "--kind", "resume", "--principal", "owner", "--source-ref", "go",
@@ -106,7 +165,9 @@ class Cards(goals.GoalRuns):
         self.assertEqual(self.ok("next")["decisionQueue"]["presentedAt"], {"D2": "reply 3"})
         self.write("claim-card", "--decision", "D1", reject=True)
         self.use("two")
-        self.reply(second, "later", "Ask later", kind="defer")
+        self.original("later", "defer", "Ask later", scope="two", decision="D2", at=ago(0),
+                      card=self.ok("next")["decisionQueue"]["cardDigests"]["D2"])
+        self.write("reply-card", "--source-ref", "later", "--principal", "owner", "--text", "Ask later")
         self.use("one")
         self.assertEqual(self.claim("D1")["decision"], "D1")
 
@@ -128,6 +189,12 @@ class Cards(goals.GoalRuns):
         self.write("claim-card", "--decision", "D2", reject=True)
         self.original("both", "parallel", "Ask both now", enabled=True)
         self.write("reply-card", "--source-ref", "both", "--principal", "owner", "--text", "Ask both now")
+        writer = self.writer()
+        original = self.host_file.read_bytes()
+        self.original("both", "parallel", "Ask one at a time", revision="v2", enabled=False)
+        self.refused("claim-card", "--decision", "D2", *writer)
+        self.assertFalse(self.ok("next")["decisionQueue"]["parallel"])
+        self.host_file.write_bytes(original)
         self.assertEqual(self.claim("D2")["decision"], "D2")
 
     def test_old_receipt_does_not_show_revised_options_or_authorize_a_late_reply(self):
