@@ -232,6 +232,31 @@ class Intake(GoalRuns):
         self.host_file.write_text(json.dumps(host))
         self.write(*grant, reject=True)
 
+    def test_late_pause_and_stale_releases_cannot_displace_the_latest_owner_hold(self):
+        self.begin("one")
+        self.enter()
+        self.observe()
+        for source, at in (("newer", "2026-01-02T00:00:00Z"), ("older", "2026-01-02T00:45:00+01:00")):
+            self.original(source, "pause", "Hold", at=at, release=f"Release {source}")
+            self.record("pause", source, "Hold")
+        self.enter()
+        self.observe()
+        self.assertEqual(self.ok("next")["pause"]["source"], "newer")
+        for ref in ("older", "newer"):
+            self.original(f"stale-{ref}", "resume", "Go", pauseRef=ref, at="2026-01-01T23:55:00Z")
+            self.record("resume", f"stale-{ref}", "Go", "--pause-ref", ref, reject=True)
+        held = self.ok("next")
+        self.assertIn("Release newer", held["pause"]["condition"])
+        self.assertEqual(held["launchable"], [])
+        self.assertIn("pause", self.refused("reserve", "--task", "dates"))
+        self.original("go", "resume", "Go", pauseRef="newer", at="2026-01-02T00:01:00Z")
+        self.record("resume", "go", "Go", "--pause-ref", "newer")
+        self.original("late", "pause", "Hold", at="2026-01-01T23:50:00Z", release="Release late")
+        self.record("pause", "late", "Hold")
+        self.enter()
+        self.observe()
+        self.assertEqual(self.ok("next")["launchable"], ["dates"])
+
     def test_member_pause_keeps_sibling_live_and_survives_an_unrelated_release(self):
         goal = self.begin("one")["goal"]
         self.begin("two", goal)

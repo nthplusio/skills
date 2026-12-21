@@ -162,13 +162,19 @@ def launch_holds(run, data):
     return held
 
 
+def control_time(event):
+    return moment((event.get("observation") or event)["at"])
+
+
 def pauses(goal):
+    """Replay the owner's order, keeping record order only for equal timestamps."""
     held = {}
-    for event in goal.get("directives", []):
+    controls = (e for e in goal.get("directives", []) if e["kind"] in ("pause", "resume"))
+    for event in sorted(controls, key=control_time):
         scope = event.get("scope", "goal")
         if event["kind"] == "pause":
             held[scope] = event
-        elif event["kind"] == "resume" and held.get(scope, {}).get("source") == event["pauseRef"]:
+        elif held.get(scope, {}).get("source") == event["pauseRef"]:
             held.pop(scope)
     return held
 
@@ -182,6 +188,9 @@ def event_for(run, args):
         if not args.pause_ref:
             raise Refusal("resume requires --pause-ref naming the pause's source message")
         require(proof, pauseRef=args.pause_ref)
+        current = run.pauses.get(args.scope)
+        if current and current["source"] == args.pause_ref and moment(proof["at"]) < control_time(current):
+            raise Refusal("the release predates the pause it names")
         event["pauseRef"] = args.pause_ref
     elif args.pause_ref:
         raise Refusal("--pause-ref belongs only to record --kind resume")
