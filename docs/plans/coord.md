@@ -1,4 +1,4 @@
-<!-- orchestration-plan: coord 7a6b7f7090c8a689034746ba47e752a5a86cc4747fcf6cfa91a6117f0886db51 -->
+<!-- orchestration-plan: coord dde330b5c6df58439037dfcf4efbef983002b9ca1ac63c7d416c2c77a5f39003 -->
 # Continuous coordination across seven phases
 
 Start the orchestration and implement all seven phases through verified completion
@@ -97,16 +97,19 @@ Start the orchestration and implement all seven phases through verified completi
   - Depends on: reviews, findings, claims
   - Uncited but applicable changed answers block old and fresh acceptance until resolved; independent proof remains usable.
   - Commit: 5242a67e97a4a0b0ebc5a5b482de5cc71344fba8
-- revocations (running): Preserve a prohibition until its issuer validly lifts it. Revalidate revocations against the original at every use, including effects, recommendation, reconciliation, dispatch and restart. A host rule cannot lift owner denial, nor can a disputed, misdirected or older release. Protect prior grants and valid later recovery. Own intake and grant handling including necessary lifecycle and run.py grant changes. Another worker owns reservation guidance and confirmed receipts. Add focused public CLI regressions and reference updates.
+- revocations (integrated): Preserve a prohibition until its issuer validly lifts it. Revalidate revocations against the original at every use, including effects, recommendation, reconciliation, dispatch and restart. A host rule cannot lift owner denial, nor can a disputed, misdirected or older release. Protect prior grants and valid later recovery. Own intake and grant handling including necessary lifecycle and run.py grant changes. Another worker owns reservation guidance and confirmed receipts. Add focused public CLI regressions and reference updates.
   - Depends on: withdrawals, denials
   - An edited or unauthorized revocation never lifts an owner denial on any launch path, and valid releases remain effective.
-- receipts (running): Unify reservation guidance with preflight across notices, reconciliation and work views. A disputed release or pause must never suggest preparing a send. Record a confirmed unseated start exactly once after a later denial, without bypassing current authority for new starts. Cover seated and unseated controls, wrong or ambiguous handles, uncertain sends, release and subsequent reservations. Own reservation and receipt logic in lifecycle, coordination and run, tests and reference. A separate worker owns revocation validity.
+  - Commit: daa6f0bf3366f5a9f252ff46117d61d59a526b34
+- receipts (integrated): Unify reservation guidance with preflight across notices, reconciliation and work views. A disputed release or pause must never suggest preparing a send. Record a confirmed unseated start exactly once after a later denial, without bypassing current authority for new starts. Cover seated and unseated controls, wrong or ambiguous handles, uncertain sends, release and subsequent reservations. Own reservation and receipt logic in lifecycle, coordination and run, tests and reference. A separate worker owns revocation validity.
   - Depends on: withdrawals, denials, chronology
   - A confirmed launch can be accounted for once under a later hold. All views distinguish recovery from permission to send.
-- citations (running): Keep dependencies identified only by a prior explicit decision citation from disappearing on replacement checks. The same reviewer repeating the same check without --decision must not restore acceptance after an answer edit. Also test a fresh verifier, criterion subsets, recovery by authenticated replacement, unrelated work and legacy data. Own quality.py, its tests and reference.
+  - Commit: daa6f0bf3366f5a9f252ff46117d61d59a526b34
+- citations (integrated): Keep dependencies identified only by a prior explicit decision citation from disappearing on replacement checks. The same reviewer repeating the same check without --decision must not restore acceptance after an answer edit. Also test a fresh verifier, criterion subsets, recovery by authenticated replacement, unrelated work and legacy data. Own quality.py, its tests and reference.
   - Depends on: dependencies
   - Disputed cited decisions remain binding on affected criteria when omitted from subsequent checks until reconciled.
-- acceptance (failed): Independently check all seven phases against docs/plans/continuous-coordination.md on the exact integrated revision. Exercise the public CLI, including normal and negative controls, edited answers and replaced directives, with disposable fixtures. Report each requirement in plain language. Keep detailed diagnostics and reproduction steps in your own thread.
+  - Commit: daa6f0bf3366f5a9f252ff46117d61d59a526b34
+- acceptance (running): Independently check all seven phases against docs/plans/continuous-coordination.md on the exact integrated revision. Exercise the public CLI, including normal and negative controls, edited answers and replaced directives, with disposable fixtures. Report each requirement in plain language. Keep detailed diagnostics and reproduction steps in your own thread.
   - Depends on: core, gates, health, upgrade, intake, reviews, findings, operations, replay, routing, requests, controls, limits, permissions, sources, ceilings, claims, withdrawals, denials, chronology, dependencies, revocations, receipts, citations
   - A changed answer reopens only affected proof, and a replaced directive no longer permits new starts or excuses an unresolved finding.
 
@@ -118,7 +121,7 @@ Start the orchestration and implement all seven phases through verified completi
 - O4 · done (planned) · R4 · Decision flow · reviews
 - O5 · done (planned) · R5 · Evidence and findings · findings
 - O6 · done (planned) · R6 · Worker fit and cleanup · operations
-- O7 · upcoming (planned) · R7 · Behavioral evidence · replay, acceptance · waits on revocations, receipts, citations
+- O7 · current (planned) · R7 · Behavioral evidence · replay, acceptance
 
 ## Decisions
 
@@ -128,10 +131,10 @@ Start the orchestration and implement all seven phases through verified completi
 
 ## Planning coverage
 
-- R1 · All work views, reservations, pause controls and wake routes distinguish actionable repairs from genuine waits without loops. · research: receipts
+- R1 · All work views, reservations, pause controls and wake routes distinguish actionable repairs from genuine waits without loops. · settled: Receipt recovery and send permission are now separate in every view.
 - R2 · Runtime binding and staged upgrades protect current and fallback generations through interrupted recovery. · settled: No live migration is authorized.
-- R3 · Scoped specialist intake, original authority and changed requirements govern goal-wide acceptance. · research: revocations
-- R4 · Decision planning tracks changed inputs, presentation, independent choices and affected descendants. · research: citations
+- R3 · Scoped specialist intake, original authority and changed requirements govern goal-wide acceptance. · settled: Only the issuer of a prohibition can lift it, rechecked against the original at each use.
+- R4 · Decision planning tracks changed inputs, presentation, independent choices and affected descendants. · settled: Earlier citations stay binding on replacement checks until reconciled.
 - R5 · Findings survive reruns and legacy delivery remains intact. · settled: The fresh independent checks confirmed both outstanding findings and legacy delivery behavior.
-- R6 · Operational checks guard configured seats, reuse, resources and worker closure. · research: receipts
-- R7 · Deterministic public-interface replays and independent integrated verification cover the seven phases and controls. · decision: D72
+- R6 · Operational checks guard configured seats, reuse, resources and worker closure. · settled: A confirmed start is recorded once under a later hold without permitting another.
+- R7 · Deterministic public-interface replays and independent integrated verification cover the seven phases and controls. · review needed
