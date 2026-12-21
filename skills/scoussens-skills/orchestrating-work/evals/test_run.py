@@ -84,6 +84,36 @@ class Workspace(unittest.TestCase):
         # Nor must the Git variables of a hook this suite runs under: they would point at another repository.
         self.env = {**{k: v for k, v in os.environ.items() if not k.startswith("GIT_")},
                     "NTHPLUSIO_SKILLS_CONFIG": str(self.root / "no-personal.json")}
+        self.host_file = Path(self.briefs.name) / "host.json"
+        self.env["ORCHESTRATE_OBSERVATIONS"] = str(self.host_file)
+
+    def original(self, source, kind, words, *, conversation="lead", author="owner", part="1",
+                 at="2026-01-01T10:00:00+00:00", scope="goal", revision="v1", **permission):
+        goal = json.loads((self.workspace / "parent.json").read_text())["goal"]
+        lead = json.loads((self.workspace.parent / "leads/lead.json").read_text())
+        host = json.loads(self.host_file.read_text()) if self.host_file.exists() else {
+            "host": "fixture", "lead": "lead", "lineage": lead["lineage"], "ownershipRevision": 1,
+            "owners": {}, "messages": []}
+        host["owners"][goal] = ["owner"]
+        message = next((m for m in host["messages"] if (m["id"], m["conversation"]) == (source, conversation)), None)
+        if not message:
+            message = {"conversation": conversation, "id": source, "parts": {}}
+            host["messages"].append(message)
+        message.update(author=author, text=words, at=at, observedAt=ago(0), revision=revision)
+        message["parts"][part] = {"kind": kind, "goal": goal, "scope": scope, **permission}
+        self.host_file.write_text(json.dumps(host))
+        return host
+
+    def permission(self, source, action, target, effect="allow", **extra):
+        self.original(source, "grant", f"{effect} {action} on {target}", action=action, target=target,
+                      effect=effect, **extra)
+
+    def link_answer(self, decision, purpose="amend", **permission):
+        ledger = json.loads((self.root / ".nthplusio-skills/decisions.json").read_bytes())
+        ruling = next(e["ruling"] for e in ledger["entries"] if e["id"] == decision)
+        self.original(ruling["where"], "ruling", ruling["text"], at=ruling["at"], purpose=purpose, **permission)
+        self.ok("link-ruling", "--decision", decision, "--purpose", purpose, "--principal", "owner",
+                "--source-ref", ruling["where"], "--writer", "lead", "--seen", self.ok("next")["token"])
 
     def plan(self, *tasks, **top):
         plan = {"goal": "Ship it", "rootSlug": "demo", "baseBranch": "main",
@@ -100,7 +130,8 @@ class Workspace(unittest.TestCase):
         if command == "dispatch" and brief and "--brief" not in args and "--task" in args:
             # As a lead that sent a full brief would: most tests are about something else.
             argv += ["--brief", str(self.brief(args[args.index("--task") + 1], writer))]
-        if seen is True and command in WRITES and command != "init" and (self.workspace / "lifecycle.json").exists():
+        if seen is True and command in WRITES and command != "init" and (
+                (self.workspace / "lifecycle.json").exists() or self.host_file.exists()):
             seen = self.ok("next")["token"]
         if command in WRITES:
             argv += ["--writer", writer]
@@ -2549,7 +2580,8 @@ class Decisions(Workspace):
     def answer(self, ident, words):
         """The owner saw the card, then ruled."""
         self.decide("shown", ident, "--where", "reply 1")
-        self.decide("answer", ident, "--source", "owner", "--where", "owner message", "--ruling", words)
+        self.decide("answer", ident, "--source", "owner", "--where", f"owner message {ident}", "--ruling", words)
+        self.link_answer(ident, "design")
 
     def shell(self, command):
         done = subprocess.run(command, shell=True, capture_output=True, text=True, env=self.env, cwd=self.cwd)
@@ -2888,6 +2920,8 @@ class Decisions(Workspace):
                    .replace("<their words>", "'Go ahead.'"))
         self.assertEqual(self.ok("next")["decisionQueue"]["changed"], ["D1"])
         self.ok("review-decisions", "--impact", "Docs still need a ruling")
+        self.assertIn("link-ruling", self.refused("reserve", "--task", "a"))
+        self.link_answer("D1", "design")
         self.assertEqual(self.ok("next")["decisionQueue"]["askNext"], "D2")
         self.decide("veto", "D3", "--ruling", "Test in a browser")
         self.assertEqual(self.ok("next")["decisionQueue"]["changed"], ["D3"])

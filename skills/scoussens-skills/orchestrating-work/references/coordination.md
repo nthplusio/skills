@@ -20,7 +20,7 @@ All three cases return `continue`, exit 1, and qualify for an authorized wake. `
 
 Read the owner's full instruction. `watchdog.paused` suspends automatic recovery only. Continue authorized work, including corrections. Use `sync --watchdog` only if the owner confirmed continued monitoring.
 
-For an authenticated goal pause, use `run.py record --kind pause` with the principal, source reference and original text. Collect results and reconcile receipts without launching, restarting or delivering. After an authenticated release, record `--kind resume --pause-ref <pause-source>` with the release's own source reference. The release must name the active pause. Neither control changes the checks or the decision review.
+For a [verified pause](intake.md), use `run.py record --kind pause --scope <goal or member name>` with the principal, source reference and original text. Collect results and reconcile receipts without launching, restarting or delivering in that scope. After a verified release, record `--kind resume --pause-ref <pause-source> --scope <same scope>` with the release's own source reference. The release must name the active pause. Neither control changes the checks, monitoring grants or decision review.
 
 ## Check the whole goal
 

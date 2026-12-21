@@ -202,9 +202,14 @@ def record_grant(data, principal, action, target, source, at=None, until=None, s
         if not any(q["id"] == entry["id"] for q in data["quoted"]):
             data["quoted"].append(entry)
         return "quoted", entry
-    entry["id"] = short_id("g", principal, action, target, effect, ref)
+    proof = source.get("observation")
+    if proof:
+        entry["source"]["observation"] = proof
+    entry["id"] = short_id("g", principal, action, target, effect, proof["id"] if proof else ref)
     known = next((g for g in data["grants"] if g["id"] == entry["id"]), None)
     if known:
+        if proof and {**proof, "observedAt": None} != {**known["source"]["observation"], "observedAt": None}:
+            raise LifecycleError("conflicting grant observation; inspect the original")
         return "grant", known
     data["grants"].append(entry)
     return "grant", entry
@@ -689,6 +694,8 @@ def preflight(snapshot, assignment, handle, stage, at):
                       decisions=[ask["id"] for ask in asks])
     if name in snapshot["heldForReview"]:
         return refuse("decision-review", f"{name} depends on a changed decision; {stop}review-decisions before launching")
+    if name in snapshot.get("authorityHolds", {}):
+        return refuse("authority", snapshot["authorityHolds"][name])
     held = assignment["integration"]
     unmet = [other for other in assignment["unmet"] if other not in held]
     if unmet:

@@ -94,6 +94,7 @@ class GoalRuns(Workspace):
     def close(self):
         """Archive every finished worker of the current run under the owner's grant, as closeout requires."""
         for handle in self.handles():
+            self.permission(f"grant-{handle}", "archive", handle)
             self.ok("grant", "--action", "archive", "--target", handle, "--principal", "owner", "--authenticated",
                     "--source-channel", "owner-direct", "--source-ref", f"grant-{handle}", *self.writer())
         for handle in self.handles():
@@ -105,10 +106,12 @@ class GoalRuns(Workspace):
             self.ok("effect", "--settle", op, "--outcome", "done", "--evidence", "host listing", *self.writer())
 
     def deliver(self, call):
+        self.original("msg-9", "delivery", "Delivered")
         return call("record", "--kind", "delivery", "--principal", "owner", "--source-ref", "msg-9",
                     "--authenticated", "--text", "Delivered", *self.writer())
 
     def withdraw(self, call, source="msg-5"):
+        self.original(source, "withdraw", "Drop this run")
         return call("record", "--kind", "withdraw", "--principal", "owner", "--source-ref", source,
                     "--authenticated", "--text", "Drop this run", *self.writer())
 
@@ -208,6 +211,7 @@ class Contributing(GoalRuns):
     def test_reviewing_decisions_cannot_reverify_a_corrected_goal(self):
         self.begin("first")
         self.accept()
+        self.original("msg-3", "correction", "Check the third source too")
         self.ok("record", "--kind", "correction", "--principal", "owner", "--source-ref", "msg-3",
                 "--authenticated", "--text", "Check the third source too", *self.writer())
         self.ok("review-decisions", "--impact", "Check again", "--area", "R1", "settled", "Use all three")
@@ -217,7 +221,7 @@ class Contributing(GoalRuns):
         self.assertIn("verifier", self.check_as("T-first-review-1", self.root / "first-dates-handoff.md").stderr)
         self.attempt("review")
         self.check("--result-file", self.root / "first-dates-handoff.md")
-        self.deliver(self.ok)
+        self.deliver(self.refused)
 
     def test_withdrawals_share_a_source_but_preserve_worker_cleanup(self):
         goal = self.begin("first")["goal"]
@@ -240,6 +244,7 @@ class Contributing(GoalRuns):
         self.close()
         self.assertTrue(self.ok("next")["closeout"])
         self.use("first")
+        self.original("msg-10", "release-lead", "Done")
         self.ok("record", "--kind", "release-lead", "--principal", "owner", "--source-ref", "msg-10",
                 "--authenticated", "--text", "Done", *self.writer())
 
@@ -293,6 +298,7 @@ class Contributing(GoalRuns):
         writer = self.writer()
         link.unlink()
         self.assertIn("second/parent.json", self.refused("next"))
+        self.original("msg-9", "delivery", "Delivered")
         self.refused("record", "--kind", "delivery", "--principal", "owner", "--source-ref", "msg-9",
                      "--authenticated", "--text", "Delivered", *writer)
         link.write_bytes(saved)
@@ -350,6 +356,7 @@ class Contributing(GoalRuns):
     def test_a_cancelled_goal_cannot_be_delivered(self):
         self.begin("only")
         self.accept()
+        self.original("msg-1", "cancel", "Stop")
         self.ok("record", "--kind", "cancel", "--principal", "owner", "--source-ref", "msg-1", "--authenticated",
                 "--text", "Stop", *self.writer())
         self.assertIn("cancelled", self.deliver(self.refused))

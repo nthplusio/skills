@@ -53,6 +53,8 @@ class Upgrade(base.Workspace):
                    "--area", "A2", "decision", "D1", skill=self.old)
         self.write("dispatch", "--task", "a", "--handle-id", "T-a", "--brief", self.brief("a"), skill=self.old)
         self.write("reserve", "--task", "b", skill=self.old)
+        if not self.legacy:
+            self.permission("message-17", "archive", "T-a")
         self.write("grant", "--action", "archive", "--target", "T-a", "--principal", "owner", "--authenticated",
                    "--source-channel", "owner-direct", "--source-ref", "message-17", skill=self.old)
         self.cli("freeze", self.workspace, "--writer", "lead", script="quality", skill=self.old)
@@ -143,6 +145,7 @@ class Upgrade(base.Workspace):
         self.decision("import", "--kind", "ask", "--question", "How many launches?", "--where", "owner message",
                       "--ruling", "Two across the goal", "--at", "2026-12-15T12:00:00Z")
         self.assertIn("answered", self.write("budget", "--decision", "D1", "--unlimited", code=1))
+        self.link_answer("D2", "budget", ceiling=2)
         budget = self.write("budget", "--decision", "D2", "--ceiling", 2)["launchBudget"]
         self.assertEqual((budget["used"], budget["reserved"], budget["remaining"]), (1, 1, 0))
         self.write("sync", "--refresh-settings")
@@ -174,12 +177,14 @@ class Upgrade(base.Workspace):
         self.assertEqual(refreshed["policyHistory"][-1]["settings"], frozen["settings"])
         self.assertEqual(refreshed["settings"]["sources"]["limits.dispatches"], "repository")
         for day, answer in ((15, "Up to three"), (16, "Remove the limit")):
-            self.decision("import", "--kind", "ask", "--question", "Launch ceiling?", "--where", "owner message",
+            self.decision("import", "--kind", "ask", "--question", "Launch ceiling?", "--where", f"owner message {day}",
                           "--ruling", answer, "--at", f"2026-12-{day}T12:00:00Z")
+        self.link_answer("D2", "budget", ceiling=3)
         self.write("budget", "--decision", "D2", "--ceiling", 3)
         self.assertIn("new ruling", self.write("budget", "--decision", "D2", "--unlimited", code=1))
         self.decision("supersede", "D2", "--by", "D3")
         self.assertIn("replaced", self.ok("next")["launchBudget"]["reason"])
+        self.link_answer("D3", "budget", ceiling=None)
         self.write("budget", "--decision", "D3", "--unlimited")
         self.assertIsNone(self.ok("next")["launchBudget"]["reason"])
         history = json.loads(self.goal.read_bytes())["launchPolicy"]
@@ -234,6 +239,8 @@ class Upgrade(base.Workspace):
         self.backups()
 
     def test_a_pending_effect_has_to_be_settled_by_the_original_writer(self):
+        if not self.legacy:
+            self.permission("msg-18", "push", "work")
         self.write("grant", "--action", "push", "--target", "work", "--principal", "owner", "--authenticated",
                    "--source-channel", "owner-direct", "--source-ref", "msg-18", skill=self.old)
         op = self.write("effect", "--intend", "push", "--target", "work", skill=self.old)["operation"]["id"]
@@ -245,6 +252,11 @@ class Upgrade(base.Workspace):
         self.write("effect", "--settle", op, "--outcome", "absent", "--evidence", "no remote branch", skill=self.old)
         self.recover("migrate", *self.apply)
         self.cli("reconcile", self.workspace, "--entry", "--writer", "lead")
+        self.host_file.unlink(missing_ok=True)
+        self.assertIn("no authenticated grant", self.write("effect", "--intend", "push", "--target", "work", code=1))
+        self.permission("msg-19", "push", "work")
+        self.write("grant", "--action", "push", "--target", "work", "--principal", "owner", "--authenticated",
+                   "--source-channel", "owner-direct", "--source-ref", "msg-19")
         self.write("effect", "--intend", "push", "--target", "work")
         self.assertIn("reconcile effects", self.recover("rollback", *self.apply, code=1))
         self.assertFalse((self.store / "migrations/lead.rollback").exists())
@@ -282,7 +294,10 @@ class Upgrade(base.Workspace):
         self.assertEqual(self.live(), current)
 
     def test_interrupt_each_replacement_in_both_directions(self):
+        if not self.legacy:
+            self.permission("msg-20", "transfer", self.before["runId"], recipient="successor")
         grant = self.write("grant", "--action", "transfer", "--target", self.before["runId"], "--principal", "owner",
+                           "--recipient", "successor",
                            "--authenticated", "--source-channel", "owner-direct", "--source-ref", "msg-20", skill=self.old)
         checkpoint = self.cli("reconcile", self.workspace, skill=self.old)["checkpoint"]
         token = self.cli("next", self.workspace, skill=self.old)["token"]

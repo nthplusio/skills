@@ -37,6 +37,7 @@ class Assignment(Workspace):
         self.ok("review-decisions", "--impact", "Compare both dates", "--area", "R1", "research", "dates")
         self.assertNotIn(["review-decisions", "demo"], self.enter()["obligations"]["items"])
         self.observe()
+        self.original("msg-3", "correction", "Use publication dates only")
         self.ok("record", "--kind", "correction", "--principal", "owner", "--source-ref", "msg-3",
                 "--authenticated", "--text", "Use publication dates only", "--writer", "lead",
                 "--seen", self.ok("next")["token"])
@@ -63,6 +64,7 @@ class Assignment(Workspace):
         self.ok("adopt", "--handle-id", "T-old", "--note", "Work retained in the report")
         def write(call, command, *args):
             return call(command, *args, "--writer", "lead", "--seen", self.ok("next")["token"])
+        self.permission("msg-1", "archive", "T-old")
         write(self.ok, "grant", "--action", "archive", "--target", "T-old", "--principal", "owner",
               "--authenticated", "--source-channel", "owner-direct", "--source-ref", "msg-1")
         worker = {"handle": "T-old", "state": "idle", "archived": False}
@@ -290,6 +292,7 @@ class Assignment(Workspace):
         self.assertTrue(current["goalAccepted"])
         self.assertFalse(current["closeout"])
         self.assertEqual(current["lifecycle"]["counts"]["finishedStillOpen"], 2)
+        self.original("msg-2", "delivery", "Reviewed the date finding")
         receipt = ("--kind", "delivery", "--principal", "owner", "--source-ref", "msg-2", "--authenticated",
                    "--text", "Reviewed the date finding", "--writer", "lead")
         self.ok("record", *receipt, "--seen", current["token"])
@@ -339,6 +342,7 @@ class Assignment(Workspace):
         self.env["ORCHESTRATE_STORE"] = str(self.root / "store")
         self.start(self.research, repoUrl=None, baseBranch=None)
         self.enter()
+        self.permission("msg-1", "transfer", "lead", recipient="new")
         grant = self.ok("grant", "--action", "transfer", "--target", "lead", "--recipient", "new",
                         "--principal", "owner", "--authenticated", "--source-channel", "owner-direct",
                         "--source-ref", "msg-1", "--writer", "lead", "--seen", self.ok("next")["token"])["grant"]
