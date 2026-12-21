@@ -1,4 +1,4 @@
-<!-- orchestration-plan: coord bb7c2d477497ddc860ec667ee36cc8e7602adffb5f73e3a681907b236af034fd -->
+<!-- orchestration-plan: coord acb9b9fc8ff8774c878b1d9f2b3c8d6869b2062ad0050c2f87ff886cebf062ad -->
 # Continuous coordination across seven phases
 
 Start the orchestration and implement all seven phases through verified completion
@@ -27,33 +27,39 @@ Start the orchestration and implement all seven phases through verified completi
 - upgrade (integrated): Implement phase 2 runtime binding, reproducible migration and rollback, stable identifiers and policy provenance with explicit old limits, legacy safety, helper/hook mismatch diagnostics and fault-injected CLI tests. Use isolated fixtures.
   - Incompatible writers cannot mix generations or fallbacks, approved constraints survive and repeated migration is safe.
   - Commit: 9121583dc3310426b96b9a010a7f219a46c66a94
-- intake (running): Implement phase 3 role mandates, specialist intake, authority observations, scoped controls, and goal directives linked to verified outcomes across runs.
+- intake (integrated): Implement phase 3 role mandates, specialist intake, authority observations, scoped controls, and goal directives linked to verified outcomes across runs.
   - Depends on: core, upgrade
   - Replay, forgery, pause and changed-goal negative controls pass.
-- reviews (pending): Implement phase 4 proactive decision routing, content-bound review and exclusive presentation receipts with restart and cross-role tests.
+  - Commit: d972480e5f22f177b848eef3821428740563e8ea
+- reviews (running): Implement phase 4 proactive decision routing, content-bound review and exclusive presentation receipts with restart and cross-role tests.
   - Depends on: intake
   - An answer leads to the next independent choice, stale or repeated reviews and deliveries are prevented.
-- findings (running): Implement phase 5 durable verification findings and legacy-safe evidence with triage, rework and exact proof.
+- findings (integrated): Implement phase 5 durable verification findings and legacy-safe evidence with triage, rework and exact proof.
   - Depends on: core, upgrade
   - A passing rerun cannot hide an unresolved defect; verified legacy delivery stays accepted.
-- operations (pending): Implement phase 6 worker fit, reuse, model assurance, resources, closure and recovery controls, extending the shared preflight.
+  - Commit: 7e7662a7aad649f5aedc5c207f024f21a275e7c3
+- operations (running): Implement phase 6 worker fit, reuse, model assurance, resources, closure and recovery controls, extending the shared preflight.
   - Depends on: gates, upgrade, intake, findings
   - Wrong seats and uncertain actions prevent sends, scoped resource protections and closure checks pass.
-- replay (running): Implement phase 7 deterministic restart and interruption comparison including long histories, transfer, recovery and non-code cases. Maintain evaluation instructions and skill entry links.
+- replay (integrated): Implement phase 7 deterministic restart and interruption comparison including long histories, transfer, recovery and non-code cases. Maintain evaluation instructions and skill entry links.
   - Depends on: core, health, upgrade, gates
   - Replays compare observable results to controls, separate live smoke checks from deterministic assurance.
+  - Commit: dbbdfd61b79a3caa426fed0f984d1790aad4085d
+- routing (running): Close the acceptance gap between known pending specialist input and delivery. Show that an accepted result cannot be delivered past a new actionable request until classified and acknowledged, without erasing independent proof or blocking unrelated work. Check missing and conflicting originals, goal siblings and re-entry. Keep changes focused on coordination.completion, routing and public CLI tests.
+  - Depends on: intake
+  - Pending specialist requests prevent premature delivery and become satisfied once routed and acknowledged without losing current proof.
 - check (pending): Independently exercise the integrated candidate against all seven phases and controls. Identify any requirement not met. Verify claims only against the exact revision.
-  - Depends on: core, gates, health, upgrade, intake, reviews, findings, operations, replay
+  - Depends on: core, gates, health, upgrade, intake, reviews, findings, operations, replay, routing
 
 ## Outcomes
 
 - O1 · done (planned) · R1 · Continuing and stopping · core, gates, health
 - O2 · done (planned) · R2 · Safe generations · upgrade
-- O3 · current (planned) · R3 · Scoped instructions · intake
-- O4 · upcoming (planned) · R4 · Decision flow · reviews · waits on intake
-- O5 · current (planned) · R5 · Evidence and findings · findings
-- O6 · upcoming (planned) · R6 · Worker fit and cleanup · operations · waits on intake, findings
-- O7 · current (planned) · R7 · Behavioral evidence · replay, check
+- O3 · done (planned) · R3 · Scoped instructions · intake
+- O4 · current (planned) · R4 · Decision flow · reviews
+- O5 · done (planned) · R5 · Evidence and findings · findings
+- O6 · current (planned) · R6 · Worker fit and cleanup · operations
+- O7 · upcoming (planned) · R7 · Behavioral evidence · replay, check · waits on reviews, operations, routing
 
 ## Decisions
 
@@ -61,10 +67,10 @@ Start the orchestration and implement all seven phases through verified completi
 
 ## Planning coverage
 
-- R1 · All work views, reservations, pause controls and wake routes distinguish actionable repairs from genuine waits without loops. · settled: The evaluation and preflight align on all four combinations with and without seats and device holds.
-- R2 · Runtime binding and staged upgrades protect current and fallback generations through interrupted recovery. · settled: Binding, interruption and rollback verified on disposable data; broader implementation waits for combined core checks.
-- R3 · Scoped specialist intake, original authority and changed requirements govern goal-wide acceptance. · settled: Verified source linkage and distinct control events are specified.
-- R4 · Decision planning tracks changed inputs, presentation, independent choices and affected descendants. · settled: The existing ledger remains canonical with private claims.
-- R5 · Findings survive reruns and legacy delivery remains intact. · settled: A passing rerun cannot dispose of an open finding.
-- R6 · Operational checks guard configured seats, reuse, resources and worker closure. · settled: The existing role configuration and opt-in backups remain authoritative.
-- R7 · Deterministic public-interface replays and independent integrated verification cover the seven phases and controls. · settled: Run deterministic checks and integrated review only.
+- R1 · All work views, reservations, pause controls and wake routes distinguish actionable repairs from genuine waits without loops. · settled: Same goal-wide evaluation, including available intake actions.
+- R2 · Runtime binding and staged upgrades protect current and fallback generations through interrupted recovery. · settled: No migration change needed for a derived guard.
+- R3 · Scoped specialist intake, original authority and changed requirements govern goal-wide acceptance. · settled: Require disposition and acknowledgement before delivery, preserving independent proof.
+- R4 · Decision planning tracks changed inputs, presentation, independent choices and affected descendants. · settled: Existing review and card claims remain independent.
+- R5 · Findings survive reruns and legacy delivery remains intact. · settled: Unchanged proof should survive request reconciliation.
+- R6 · Operational checks guard configured seats, reuse, resources and worker closure. · settled: Reuse original specialist via a fresh reservation.
+- R7 · Deterministic public-interface replays and independent integrated verification cover the seven phases and controls. · settled: Add negatives for known pending intake on an already accepted contribution.
