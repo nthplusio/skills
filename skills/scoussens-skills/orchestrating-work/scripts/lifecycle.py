@@ -376,6 +376,13 @@ def intend(data, action, target, grant, at=None, detail=None, commit=None):
     return op, True
 
 
+def launch_claim(data, task, reservation):
+    """A checked launch owns its title until dispatch or confirmed absence."""
+    return next((op for op in reversed(data["operations"]) if op["action"] == "launch" and op["target"] == task
+                 and (op["status"] in ("intended", "uncertain") or
+                      op["status"] == "done" and op.get("title") == reservation["title"])), None)
+
+
 def settle(data, op_id, outcome, evidence, at=None):
     """Record what the host showed after an effect. outcome done, absent (it did not happen, so it may run
     again under a new intent) or failed."""
@@ -384,6 +391,8 @@ def settle(data, op_id, outcome, evidence, at=None):
         raise LifecycleError(f"{op_id} is not a recorded operation")
     if op["status"] == "done":
         return op
+    if op["action"] == "launch" and op.get("checkedAt") and outcome == "failed":
+        raise LifecycleError("inspect the reserved title; settle a checked launch as done or confirmed absent")
     if outcome not in ("done", "absent", "failed"):
         raise LifecycleError("an operation's outcome is done, absent or failed")
     op["status"] = {"done": "done", "absent": "absent", "failed": "failed"}[outcome]
@@ -462,6 +471,14 @@ def reconcile(records, data, at=None):
                             "why": "verify delivery on the original handle; a reused agent keeps its old title"})
             continue
         match = [w for w in observed.values() if w.get("title") == item["title"]]
+        claim = launch_claim(data, item["task"], item)
+        if claim and (claim["status"] != "done" or not match):
+            holds.append({"task": item["task"], "why": f"reconcile {claim['id']} and its reserved title before release"})
+            continue
+        if match and records.get("reservationHold"):
+            known.update(w["handle"] for w in match)
+            holds.append({"task": item["task"], "why": records["reservationHold"]})
+            continue
         if match and records.get("seated"):
             known.update(w["handle"] for w in match)
             actions.append({"do": "inspect", "task": item["task"], "handle": match[0]["handle"],
@@ -649,8 +666,11 @@ def launch_slots(snapshot, handle=None, row=None, stop=""):
     reserved = row and row["reserved"]
     budget = snapshot.get("launchBudget")
     remaining = budget.get("remaining") if budget else None
-    if budget and (budget.get("reason") or remaining == 0):
-        return blocked("launch-budget", budget.get("reason") or "ask the owner before raising the launch ceiling")
+    if budget:
+        if why := budget["reservationHold" if reserved else "reason"]:
+            return blocked("launch-budget", why)
+        if reserved and remaining is not None:
+            remaining += 1
     limit, pool = snapshot["limits"]["concurrent"], snapshot["pool"]
     busy = snapshot["busy"] - int(bool(reserved))
     if busy >= limit:
@@ -679,11 +699,11 @@ def launch_slots(snapshot, handle=None, row=None, stop=""):
 
 
 def preflight(snapshot, assignment, handle, stage, at):
-    """First refusal for this attempt, or None. A dispatch replaces its reservation. Only a
-    reservation needs proof that the title is absent and a reused worker is inactive."""
-    if stage not in ("reserve", "prepare", "dispatch"):
+    """First refusal for this attempt, or None. A launch effect starts a new worker under
+    the reserved title. A seated dispatch instead needs that worker to be present."""
+    if stage not in ("reserve", "launch", "prepare", "dispatch"):
         raise ValueError(f"unknown launch stage: {stage}")
-    dispatch = stage != "reserve"
+    dispatch = stage in ("prepare", "dispatch")
     stop = "stop the agent you launched and " if dispatch else ""
     row, task = assignment["row"], assignment["task"]
     name, reserved = row["name"], row["reserved"]
@@ -709,9 +729,16 @@ def preflight(snapshot, assignment, handle, stage, at):
                               "a queued switch or idle handle is not a receipt")
             assignment["receipt"] = obs["id"]
             return None
-    if reserved and not dispatch:
+    for op in snapshot["operations"]:
+        if (op["status"] in ("uncertain", "intended") and op["target"] in (name, snapshot["runId"], handle)
+                and op["id"] != assignment.get("launchEffect")):
+            return refuse("pending-effect", "resolve the outstanding effect on this assignment before launching: "
+                          f"reconcile {op['id']} against the host", operation=op["id"])
+    if reserved and stage == "reserve":
         return refuse("reserved", f"{name} was reserved at {reserved['at']} as `{reserved['title']}`; "
                       "record its launch with dispatch, or release it when nothing was launched")
+    if reserved and stage == "launch" and (reserved.get("send") or reserved.get("reuse")):
+        return refuse("delivery", "reconcile the assigned worker instead of launching another one")
     if snapshot["ended"]:
         return refuse("ended", "this goal, this run or leadership has ended; no new launch belongs here")
     if snapshot.get("pause"):
@@ -730,11 +757,6 @@ def preflight(snapshot, assignment, handle, stage, at):
     if row["attempts"] >= assignment["limit"]:
         return refuse("attempts", f"{name} has used its {assignment['limit']} attempts before review; "
                       "run reassess with evidence and a changed approach")
-    if data:
-        for op in data["operations"]:
-            if op["status"] in ("uncertain", "intended") and op["target"] in (name, snapshot["runId"], handle):
-                return refuse("pending-effect", "resolve the outstanding effect on this assignment before launching: "
-                              f"reconcile {op['id']} against the host", operation=op["id"])
     if snapshot["qualityFault"]:
         return refuse("quality-fault", "no task starts while the run's frozen criteria cannot be read: "
                       f"{snapshot['qualityFault']}; {stop}then run next")

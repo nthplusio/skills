@@ -48,7 +48,9 @@ Compare `bound`, `expected`, `observed`, `helpers`, `policies` and the hook diag
 
 The recorder maps area and outcome labels to permanent keys from the last synced plan. A changed or ambiguous subject needs review. Keep existing criterion, decision and attempt IDs. A settings refresh records the previous policy and does not release an owner constraint.
 
-`limits.dispatches` no longer sets a launch ceiling. If `launchBudget.clarify` shows a previous value or increase, explain the changed premise and ask the owner once for the goal. Keep unrelated work moving. Record the owner's answer in the decision ledger, then use `run.py budget <workspace> --writer <lead> --seen <token> --decision D# --ceiling N` or, only for an explicit release, `--unlimited`. A superseding ruling needs a new decision ID. Confirmed starts, including retries, and outstanding reservations count across all member runs. A successor uses `init --goal <id>` to continue that budget.
+`limits.dispatches` no longer sets a launch ceiling. If `launchBudget.clarify` shows a previous value or increase, explain the changed premise and ask the owner once for the goal. Keep unrelated work moving. Record the owner's answer in the decision ledger and link the original with `link-ruling --purpose budget`. The goal-scoped source part must specify an integer `ceiling` or `ceiling: null` for an explicit release. Use `run.py budget <workspace> --writer <lead> --seen <token> --decision D# --ceiling N` or `--unlimited` for that release.
+
+Confirmed starts, retries and outstanding reservations count across all member runs. A successor uses `init --goal <id>` to continue that budget. If `launchBudget.reservationHold` names a disputed ruling, restore the original observation or link a fresh owner ruling under a new decision ID. Collect receipts for work already sent without launching again.
 
 ## A store makes the role survive losing the workspace
 

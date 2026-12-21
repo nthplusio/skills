@@ -85,7 +85,9 @@ run.py effect <workspace> --writer <you> --seen <token> --settle <op> --outcome 
 
 `--intend` checks authority and, for `archive`, that the worker is done, known and freshly observed. A second intent on the same action and target returns the first operation, so you never run the effect twice. Settling an archive as `done` needs a fresh observation showing `archived: true`, and it records the close in `state.json`. After an interruption, `reconcile` says how to settle each uncertain operation from what the host shows: `done` when the effect happened, or `absent` when it did not. Only after `absent` may you intend the effect again. `close` still works for runs that keep no lifecycle records.
 
-For `launch`, the recorder consumes the check before returning permission. If you lose the reply, inspect the host for the original launch. Never repeat `--check` to recover permission. Settle the original operation with the observed result. Only confirmed non-execution permits a new intent and check. A launch grant does not replace reservation or seated dispatch checks.
+For `effect --intend launch --target <task>`, refresh the original grant and any owner ceiling before `--check`. The check takes the task's existing slot or reserves one under the same launch rules. It consumes permission before returning `operation.title`. Launch once under that title. For seated work, ask only for acknowledgement, settle the launch and follow the seated dispatch steps above.
+
+If you lose the reply, inspect the host for the reserved title. Never repeat `--check` to recover permission. Settle `done` for an observed launch. Only confirmed non-execution permits `absent`, then a new intent or an observed release of the reservation.
 
 ### Free only attributable space
 
