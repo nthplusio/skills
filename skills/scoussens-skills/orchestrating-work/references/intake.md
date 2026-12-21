@@ -44,7 +44,7 @@ Use the whole original text, offset timestamps and stable IDs. Each part has a g
 
 - For `grant`, supply `action`, `target`, `effect` (`allow` or `deny`) and, if present, `until` and `recipient`. For `revoke`, supply `grant` with the grant ID. Use [lifecycle](lifecycle.md) for grants and effects. A scheduled wake needs an observed `monitor` grant targeting the run ID that lasts through the scheduled time. Pass its exact words as `--authorized-by`.
 - For rule-based kickoff, cite the rule ID in the task's `launchRule`. Use `grant --source-channel host-rule --authenticated --action launch --target <task> --source-ref <rule-id> --principal <issuer>`. In `rules`, provide the original fields above without `conversation`, with issuer as author, `active: true`, `requiresOwner: false` and effective `restrictions`. Rules may cover internal launch or archive only. Refresh before each action. No rule overrides required consent. A flag, seat or quotation alone grants nothing.
-- For `pause`, supply `release` with the condition. Use `record --kind pause --scope <scope>` with the source fields below. For `resume`, supply `pauseRef` and use `record --kind resume --pause-ref <active pause source> --scope <same scope>` with the new source. Only the named scope clears. Continue collecting results and reconciling receipts. Neither control grants monitoring.
+- For `pause`, supply `release` with the condition. Use `record --kind pause --scope <scope>` with the source fields below. For `resume`, supply `pauseRef` and use `record --kind resume --pause-ref <active pause source> --scope <same scope>` with the new source. Keep the release in the adapter snapshot. If it changes or disappears, the named scope pauses again. Restore the exact observation or record a fresh owner release naming the same pause. Continue collecting results and reconciling receipts. Neither control grants monitoring.
 
 ## Reconcile each conversation and route once
 
@@ -75,6 +75,8 @@ Send the new disposition to the originating conversation and acknowledge its own
 Keep every directive and correction in the adapter snapshot, including direct instructions and those classified as unaffected or transferred. A missing or edited original reopens acceptance. Restore the exact observation if the host lookup failed. For a real change, ask the owner once for a fresh instruction in the same goal and scope. Never overwrite the disputed message.
 
 When the owner explicitly replaces an instruction, the new observed part names `supersedes` (the earlier directive ID) and `sourceRevision` (the disputed revision, or the recorded revision if unavailable). Use `record` with this new message and classify the new ID in each member. Keep both originals available. A later edit to either reopens the dispute. If the instruction was also a routed request, include its answer links and acknowledge the new disposition as above.
+
+Do not start work on a superseded request, even with a reservation. Reconcile any earlier send and release unused reservations. If the old request has no disposition yet, decline it and acknowledge delivery. Retire the task or attach a current implementation request, update its `request` ID and sync before launching.
 
 ## Change the proof when the result changes
 
