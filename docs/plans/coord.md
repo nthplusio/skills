@@ -1,4 +1,4 @@
-<!-- orchestration-plan: coord a09113918a1cdea7d8579774ae4b58be2e11004c571c2090fd106f9be35457da -->
+<!-- orchestration-plan: coord 30e70aac10632ce7bcfda4916832d5f7691c0b645bddd3447a68e7387af8a0a9 -->
 # Continuous coordination across seven phases
 
 Start the orchestration and implement all seven phases through verified completion
@@ -137,10 +137,10 @@ Start the orchestration and implement all seven phases through verified completi
 
 ## Planning coverage
 
-- R1 · All work views, reservations, pause controls and wake routes distinguish actionable repairs from genuine waits without loops. · review needed
-- R2 · Runtime binding and staged upgrades protect current and fallback generations through interrupted recovery. · review needed
-- R3 · Scoped specialist intake, original authority and changed requirements govern goal-wide acceptance. · review needed
-- R4 · Decision planning tracks changed inputs, presentation, independent choices and affected descendants. · review needed
-- R5 · Findings survive reruns and legacy delivery remains intact. · review needed
-- R6 · Operational checks guard configured seats, reuse, resources and worker closure. · review needed
-- R7 · Deterministic public-interface replays and independent integrated verification cover the seven phases and controls. · review needed
+- R1 · All work views, reservations, pause controls and wake routes distinguish actionable repairs from genuine waits without loops. · research: starts
+- R2 · Runtime binding and staged upgrades protect current and fallback generations through interrupted recovery. · settled: The third review confirmed upgrade recovery; no live migration is authorized.
+- R3 · Scoped specialist intake, original authority and changed requirements govern goal-wide acceptance. · research: provenance
+- R4 · Decision planning tracks changed inputs, presentation, independent choices and affected descendants. · research: provenance
+- R5 · Findings survive reruns and legacy delivery remains intact. · settled: The third review confirmed findings survive reruns and legacy delivery stays accepted.
+- R6 · Operational checks guard configured seats, reuse, resources and worker closure. · research: starts
+- R7 · Deterministic public-interface replays and independent integrated verification cover the seven phases and controls. · decision: D72
