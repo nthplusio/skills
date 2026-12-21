@@ -400,7 +400,7 @@ def read_state(workspace):
     return state, upgraded
 
 
-def write_state(workspace, state, quality=None):
+def write_state(workspace, state, quality=None, observed=None):
     found = state_problems(state)
     if found:
         raise Refusal(f"nothing was saved: state.json {found[0]}, which run.py would refuse to read back; "
@@ -408,14 +408,16 @@ def write_state(workspace, state, quality=None):
     # Keeps the copy before this save as state.json.bak, for a file later edited or cut short.
     store = sibling("persistence")
     path = Path(workspace) / "state.json"
-    if quality is None:
-        store.atomic_write(path, encode_state(state))
-    else:
+    if observed is not None:
+        label, evidence, record = "observed-start", path.with_name(lifecycle().SIDECAR), observed
+    elif quality is not None:
         quality["revision"] += 1
-        evidence = sibling("quality").record_path(workspace)
-        store.commit(store.records_of(workspace), "findings", [
-            (evidence, store.file_sha(evidence), store.encode(quality)),
-            (path, store.file_sha(path), encode_state(state))])
+        label, evidence, record = "findings", sibling("quality").record_path(workspace), quality
+    else:
+        return store.atomic_write(path, encode_state(state))
+    store.commit(store.records_of(workspace), label, [
+        (evidence, store.file_sha(evidence), store.encode(record)),
+        (path, store.file_sha(path), encode_state(state))])
 
 
 def encode_state(state):
@@ -2644,12 +2646,12 @@ class Run:
                          "file-changing task integrated and a final check that passed on the candidate as it stands now.")
         return steps
 
-    def save(self, *, with_findings=False):
+    def save(self, *, with_findings=False, observed=None):
         self.meta["revision"] += 1
         if self.ledger is not None:
             self.settings["ledgerRequired"] = True
         self.state["tasks"] = list(self.rows.values())
-        write_state(self.workspace, self.state, self.quality if with_findings else None)
+        write_state(self.workspace, self.state, self.quality if with_findings else None, observed)
         self.write_weights()
         self.refresh_views()
         sibling("persistence").saved(self.workspace)  # after the views, so the checkpoint holds them too
@@ -3232,6 +3234,7 @@ def cmd_sync(args):
             run.meta["policyRevision"] = revision
         if args.watchdog is not None:
             run.meta["watchdog"] = args.watchdog
+        reserve_observed_starts(run, lifecycle_data(run))  # A newly synced task can already have a worker.
         run.save()
         if args.watchdog:
             (run.workspace / "watchdog.paused").unlink(missing_ok=True)
@@ -3448,8 +3451,17 @@ def reservation_states(run, data):
         return {}
     known = launch_handles(run)
     seated = run.settings.get("seatPlan")
-    return {r["name"]: lifecycle().reservation_state(data, r["name"], r["reserved"], seated, run.at.isoformat(),
-                                                    known, run.launch_model(r) if seated else None) for r in reserved}
+    states = {r["name"]: lifecycle().reservation_state(data, r["name"], r["reserved"], seated, run.at.isoformat(),
+                                                      known, run.launch_model(r) if seated else None) for r in reserved}
+    for name, state in states.items():
+        gate = state["gate"]
+        if gate and gate["kind"] == "launch-receipt" and any(
+                gate["handle"] in s["handles"] for other, s in states.items() if other != name):
+            state.pop("settlement", None)
+            state["state"] = "uncertain"
+            gate.update(kind="launch-disputed", message=f"Reconcile competing reservations for {gate['handle']}. "
+                                                        "Do not send work or launch again.")
+    return states
 
 
 def launch_controls(run, data, budget):
@@ -3488,6 +3500,24 @@ def launch_title(run, row):
     if row.get("releases"):
         title += f" r{len(row['releases']) + 1}"
     return title
+
+
+def reserve_observed_starts(run, data):
+    """Claim the slot even when the host saw the attempt before the lead reserved it."""
+    titles = {launch_title(run, row): row for row in run.rows.values()
+              if not row["reserved"] and row["status"] not in ("running", "pruned")}
+    changed = False
+    for obs in data["observations"]:
+        if obs["scope"] != "workers" or not obs["complete"]:
+            continue
+        for worker in obs["workers"]:
+            title = worker.get("title")
+            if isinstance(title, str) and title in titles and lifecycle().working(worker):
+                row = titles.pop(title)
+                row["reserved"] = {"title": title, "at": obs["at"]}
+                row["lastUpdate"] = now()
+                changed = True
+    return changed
 
 
 def launch_assignment(run, snapshot, row, shared=True):
@@ -3985,6 +4015,7 @@ def cmd_complete(args):
                                   "your checkout, so nobody knows where its work is. Ask the agent or look in its "
                                   "workspace, bring the work over, then record it with integrate --commit or "
                                   "--in-place. Until then it stays out of toIntegrate.")
+        reserve_observed_starts(run, lifecycle_data(run))  # An observation of the next attempt may have arrived first.
         run.save(with_findings=bool(new))
         return completion_result(row, advice)
 
@@ -5109,8 +5140,8 @@ def cmd_observe(args):
             raise Refusal("--file must hold a list of workers, or an object whose workers field is one")
         data = lifecycle_data(run)
         at = args.observed_at
-        if (run.settings.get("seatPlan") or run.reserved()) and data["epoch"]["startedAt"]:
-            captured = given.get("observedAt") if isinstance(given, dict) else None
+        captured = given.get("observedAt") if isinstance(given, dict) else None
+        if (captured is not None or run.settings.get("seatPlan") or run.reserved()) and data["epoch"]["startedAt"]:
             try:
                 times = [datetime.fromisoformat(t) for t in (captured, at, saved_at) if t is not None]
                 if any(t.tzinfo is None or t > datetime.now(timezone.utc) for t in times):
@@ -5128,7 +5159,11 @@ def cmd_observe(args):
                 sibling("resources").inventory(data, obs, given, run.meta["runId"])
             except ValueError as error:
                 raise Refusal(str(error)) from error
-        lifecycle().save(run.workspace, data)
+        if reserve_observed_starts(run, data):
+            # The goal's other runs count reservations in state.json. Journal the observation and slot together.
+            run.save(observed=data)
+        else:
+            lifecycle().save(run.workspace, data)
         return {"ok": True, "observation": {k: v for k, v in obs.items() if k != "workers"},
                 "workers": len(obs["workers"])}
 
@@ -5347,11 +5382,10 @@ def cmd_effect(args):
             state = states.get(op["target"])
             seated = run.settings.get("seatPlan")
             if args.outcome == "done" and not seated:
-                proof = lc.launch_proof(data, op, run.at.isoformat())
-                if (not proof or not state or state["state"] != "observed" or proof["handle"] != state["gate"]["handle"]
-                        or any(proof["handle"] in s["handles"] for name, s in states.items() if name != op["target"])):
-                    raise Refusal("after the launch check, observe all workers with exactly one new, unarchived "
-                                  "handle working under the reserved title before settling done")
+                proof = (state or {}).get("settlement")
+                if not proof:
+                    raise Refusal("refresh the complete worker listing before settling done; the reserved title "
+                                  "must have identified one new, unarchived worker doing the work")
             elif args.outcome == "absent" and op.get("checkedAt"):
                 full, _ = lc.complete_view(data)
                 if (not state or state["state"] != "unstarted" or state["matches"]

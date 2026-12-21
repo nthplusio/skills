@@ -153,10 +153,12 @@ def evaluate(snapshot, now):
         if reason["kind"] in ("pending-effect", "launch-receipt", "launch-disputed", "delivery"):
             if reason["kind"] == "pending-effect":
                 reservation_effects.add(reason["operation"])
-            what = (f"{item['task']} already started on {reason['handle']}" if reason["kind"] == "launch-receipt" else
+            started = reason["kind"] == "launch-receipt" or reason.get("outcome") == "done"
+            what = (f"{item['task']} already started on {reason['handle']}" if started else
                     f"{item['task']} needs reconciliation of {reason['operation']}")
             need("reservation", item["task"], what, reason["message"],
-                 [reason["kind"], reason["operation"], reason.get("handle"), reason.get("state")])
+                 [reason["kind"], reason["operation"], reason.get("handle"), reason.get("state"),
+                  reason.get("outcome"), reason.get("evidence")])
             continue
         if reason["kind"] != "reserved":
             hold = reason["message"]
