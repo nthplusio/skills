@@ -168,6 +168,24 @@ class Workspace(unittest.TestCase):
     def dispatch(self, name, *args):
         return self.ok("dispatch", "--task", name, "--handle-id", f"T-{name}", *args)
 
+    def send_assignment(self, name, handle, *args):
+        """Fake the two host observations either side of a seated assignment."""
+        row = self.row(name)
+        worker = {"handle": handle, "title": row["reserved"]["title"], "state": "idle", "archived": False,
+                  "model": row["model"], "routes": ["transfer"], "collect": ["wait", "report"]}
+        others = [{"handle": r["agentId"], "model": r["model"], "state": "idle", "archived": False}
+                  for r in self.state()["tasks"] if r["agentId"] and r["agentId"] != handle]
+        path = self.root / "delivery.json"
+        def observe():
+            path.write_text(json.dumps([worker, *others]))
+            self.ok("observe", "--source", "host", "--file", path, "--writer", "lead", "--seen", self.ok("next")["token"])
+        observe()
+        call = ("dispatch", "--task", name, "--handle-id", handle, *args)
+        send = self.ok(*call, "--prepare")["send"]
+        worker.update(state="working", delivery={"id": send["id"], "state": "received"})
+        observe()
+        return self.ok(*call)
+
     def finish(self, name, body=PASS, result="finished"):
         handoff = self.root / "handoff.md"
         if "Findings:" not in body:

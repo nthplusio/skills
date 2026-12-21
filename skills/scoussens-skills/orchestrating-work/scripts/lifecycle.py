@@ -289,10 +289,19 @@ def record_observation(data, source, workers, at=None, scope="workers", complete
         raise LifecycleError("an observation names its source, such as the host tool that listed the workers")
     seen = {}
     for w in workers:
-        if not isinstance(w, dict) or not isinstance(w.get("handle"), str):
-            raise LifecycleError("each observed worker needs a handle")
+        if (not isinstance(w, dict) or not isinstance(w.get("handle"), str) or not w["handle"].strip()
+                or w["handle"] in seen):
+            raise LifecycleError("each observed worker needs a distinct handle")
+        if any(w.get(k) is not None and not isinstance(w[k], str) for k in ("model", "effort", "environment")):
+            raise LifecycleError("observed model, effort and environment must be strings")
+        for key in ("routes", "collect", "uniqueEvidence"):
+            if key in w and (not isinstance(w[key], list) or not all(isinstance(s, str) and s.strip() for s in w[key])):
+                raise LifecycleError(f"observed {key} must be a list of names")
+        if "delivery" in w and not isinstance(w["delivery"], dict):
+            raise LifecycleError("delivery needs a send ID and state")
         seen[w["handle"]] = {k: w.get(k) for k in ("handle", "title", "kind", "model", "effort", "state",
-                                                   "archived", "parent")}
+                                                   "archived", "parent", "environment", "delivery", "uniqueEvidence",
+                                                   "queued", "scarce", "routes", "collect")}
     at = at or now()
     if pages < 1 or fresh_minutes < 1 or moment(at) > moment(now()):
         raise LifecycleError("observations require a positive page count and freshness limit, and cannot be in the future")
@@ -443,12 +452,21 @@ def reconcile(records, data, at=None):
 
     # Launches the lead may not have recorded: search by attempt title before any retry.
     for item in records["reserved"]:
+        if send := item.get("send"):
+            known.add(send["handle"])
+            actions.append({"do": "inspect", "task": item["task"], "handle": send["handle"],
+                            "why": f"inspect delivery of {send['id']}; do not send it again"})
+            continue
         if item.get("reuse"):
             actions.append({"do": "inspect", "task": item["task"], "handle": item["reuse"],
                             "why": "verify delivery on the original handle; a reused agent keeps its old title"})
             continue
         match = [w for w in observed.values() if w.get("title") == item["title"]]
-        if match:
+        if match and records.get("seated"):
+            known.update(w["handle"] for w in match)
+            actions.append({"do": "inspect", "task": item["task"], "handle": match[0]["handle"],
+                            "why": "confirm a single idle worker on the seat before dispatch --prepare"})
+        elif match:
             flag("unrecorded-launch", task=item["task"], handle=match[0]["handle"], title=item["title"])
             actions.append({"do": "dispatch", "task": item["task"], "handle": match[0]["handle"],
                             "why": "the host shows an agent under the reserved title; record it, do not launch again"})
@@ -508,13 +526,21 @@ def reconcile(records, data, at=None):
     for op in data["operations"]:
         if op["status"] not in ("intended", "uncertain"):
             continue
-        worker, obs, why = latest_view(data, op["target"], at)
-        if op["action"] == "archive" and obs is not None:
+        since = op.get("checkedAt", op["intendedAt"])
+        worker, obs, why = latest_view(data, op["target"], at, since=since)
+        if op["action"] == "delete":
+            item = (full or {}).get("resources", {}).get(op["target"])
+            if item and moment(full["at"]) >= moment(since) and (not item["present"] or op["status"] == "uncertain"):
+                actions.append({"do": "settle", "op": op["id"], "outcome": "absent" if item["present"] else "done",
+                                "evidence": full["id"], "why": f"observation {full['id']} identifies {op['target']}"})
+                continue
+            why = "observe the exact resource generation before settling"
+        if op["action"] == "archive" and obs is not None and obs["complete"]:
             if archived_in(worker):
                 actions.append({"do": "settle", "op": op["id"], "outcome": "done",
                                 "why": f"observation {obs['id']} shows {op['target']} archived"})
                 continue
-            if op["status"] == "uncertain":
+            if op["status"] == "uncertain" and worker and worker.get("archived") is False:
                 actions.append({"do": "settle", "op": op["id"], "outcome": "absent",
                                 "why": f"observation {obs['id']} shows {op['target']} still open; settle it as "
                                        "absent, then reconcile before considering another archive"})
@@ -575,7 +601,27 @@ def reconcile(records, data, at=None):
               "retained": len(retained & set(finished_open)),
               "unknown": sum(1 for u in unmatched if u["class"] == "unknown"),
               "uncertainOperations": sum(1 for op in data["operations"] if op["status"] == "uncertain")}
+    idle = {}
+    for handle, worker in observed.items():
+        if handle == records["writer"] or handle in records.get("siblingHandles", []):
+            continue
+        worker = latest_view(data, handle, at)[0]
+        if not worker or archived_in(worker) or worker.get("state") != "idle":
+            continue
+        if handle in running:
+            idle[handle] = "handoff due"
+        elif handle in retained:
+            idle[handle] = "retained"
+        elif handle in open_ops:
+            idle[handle] = "closure in progress"
+        elif any(item["handle"] == handle for item in pending_approvals):
+            idle[handle] = "approval needed"
+        elif any(item["agentId"] == handle for item in records["toClose"]):
+            idle[handle] = "closure due"
+        else:
+            idle[handle] = records.get("idleReasons", {}).get(handle, "unknown")
     return {"epoch": data["epoch"]["id"], "ownershipRevision": data["ownership"]["revision"],
+            "idle": idle,
             "observation": {"id": full["id"], "at": full["at"], "source": full["source"]} if full else None,
             "observationGap": full_why, "discrepancies": discrepancies, "unmatched": unmatched,
             "modelUnverified": unverified, "inspections": inspections, "holds": holds, "pendingApprovals": pending_approvals,
@@ -584,6 +630,9 @@ def reconcile(records, data, at=None):
 
 def full_model(worker):
     model = worker.get("model")
+    if worker.get("queued") or (model and "@" in model and worker.get("effort") and
+                                model.partition("@")[2] != worker["effort"]):
+        return ""
     return f"{model}@{worker['effort']}" if model and worker.get("effort") and "@" not in model else model
 
 
@@ -632,9 +681,9 @@ def launch_slots(snapshot, handle=None, row=None, stop=""):
 def preflight(snapshot, assignment, handle, stage, at):
     """First refusal for this attempt, or None. A dispatch replaces its reservation. Only a
     reservation needs proof that the title is absent and a reused worker is inactive."""
-    if stage not in ("reserve", "dispatch"):
+    if stage not in ("reserve", "prepare", "dispatch"):
         raise ValueError(f"unknown launch stage: {stage}")
-    dispatch = stage == "dispatch"
+    dispatch = stage != "reserve"
     stop = "stop the agent you launched and " if dispatch else ""
     row, task = assignment["row"], assignment["task"]
     name, reserved = row["name"], row["reserved"]
@@ -643,6 +692,23 @@ def preflight(snapshot, assignment, handle, stage, at):
     def refuse(kind, message, **details):
         return {"kind": kind, "message": message, **details}
 
+    if data and dispatch and reserved:
+        send = reserved.get("send")
+        if send and stage == "prepare":
+            return refuse("delivery", f"inspect delivery of {send['id']} on {send['handle']}; never resend an uncertain brief")
+        if stage == "dispatch":
+            if not send or send["handle"] != handle:
+                return refuse("delivery", "use dispatch --prepare before sending work; reconcile the original handle")
+            worker, obs, _ = latest_view(data, handle, at, since=send["at"])
+            receipt = (worker or {}).get("delivery") or {}
+            if (not worker or not obs["complete"] or obs["id"] == send["observation"] or worker.get("archived") is not False
+                    or full_model(worker) != send["model"] or receipt.get("id") != send["id"]
+                    or receipt.get("state") != "received" or not (worker.get("state") == "working" or
+                    (worker.get("state") == "idle" and assignment["evidence"] and receipt.get("result") == assignment["evidence"]))):
+                return refuse("delivery", f"observe delivery of {send['id']} on {handle} running {send['model']}; "
+                              "a queued switch or idle handle is not a receipt")
+            assignment["receipt"] = obs["id"]
+            return None
     if reserved and not dispatch:
         return refuse("reserved", f"{name} was reserved at {reserved['at']} as `{reserved['title']}`; "
                       "record its launch with dispatch, or release it when nothing was launched")
@@ -666,7 +732,7 @@ def preflight(snapshot, assignment, handle, stage, at):
                       "run reassess with evidence and a changed approach")
     if data:
         for op in data["operations"]:
-            if op["status"] in ("uncertain", "intended") and op["target"] in (name, snapshot["runId"]):
+            if op["status"] in ("uncertain", "intended") and op["target"] in (name, snapshot["runId"], handle):
                 return refuse("pending-effect", "resolve the outstanding effect on this assignment before launching: "
                               f"reconcile {op['id']} against the host", operation=op["id"])
     if snapshot["qualityFault"]:
@@ -721,7 +787,7 @@ def preflight(snapshot, assignment, handle, stage, at):
         if handle:
             worker, _, _ = latest_view(data, handle, at)
             if (handle not in snapshot["holding"] or not worker or archived_in(worker)
-                    or worker.get("state") not in ("idle", "blocked")):
+                    or worker.get("state") != "idle"):
                 return refuse("reuse", "reuse requires a known, open, inactive worker with no other reservation")
     if dispatch:
         if data and not reserved:
@@ -744,13 +810,51 @@ def preflight(snapshot, assignment, handle, stage, at):
             return refuse("wrong-handle", f"reserved for {reuse}; reconcile that handle before launching another")
         if not reuse and (handle in snapshot["holding"] or handle in snapshot["reused"]):
             return refuse("reuse-required", "reserve with --reuse before sending another assignment to this worker")
-        if reuse:
-            model = assignment["model"]
-            worker, _, _ = latest_view(data, reuse, at, since=reserved["at"])
-            if (not worker or archived_in(worker) or full_model(worker) != model
-                    or not (worker.get("state") == "working" or
-                            (worker.get("state") == "idle" and assignment["evidence"]))):
-                return refuse("delivery", f"observe delivery on {reuse} running {model}; a queued switch is not a restart")
+    if data:
+        import resources
+        full, why = complete_view(data, at)
+        if not full or data["epoch"]["needsEntry"] or (dispatch and moment(full["at"]) < moment(reserved["at"])):
+            return refuse("inventory", f"refresh all workers and environments after reserving: {why or 'stale inventory'}")
+        profile = snapshot["profile"]
+        # A later worker listing may omit provider data. It cannot clear a reported limit.
+        last = max((o for o in reversed(data["observations"]) if profile in o.get("profiles", {})),
+                   key=lambda o: moment(o["at"]), default=None)
+        if last and last["profiles"][profile]["state"] == "limited":
+            return refuse("provider", f"record the observed {profile} usage limit with sync --model-event before sending")
+        if handle:
+            worker, obs, why = latest_view(data, handle, at, since=reserved["at"] if dispatch else None)
+            if (not worker or not obs["complete"] or worker.get("state") != "idle" or worker.get("archived") is not False
+                    or handle in snapshot["retained"] or handle == snapshot["writer"]):
+                return refuse("reuse", f"confirm an idle, unarchived and available worker: {why or handle}")
+            if dispatch and not reuse and [w["handle"] for w in full["workers"] if w.get("title") == reserved["title"]] != [handle]:
+                return refuse("matching-title", "observe exactly one new worker with the reserved title")
+            if full_model(worker) != assignment["model"]:
+                return refuse("model", f"confirm {assignment['model']} on {handle} before sending work; "
+                              "a queued switch is not proof. Use only an authorized acknowledgement or another worker")
+            if handle in assignment["excluded"]:
+                return refuse("independence", f"{handle} contributed to the work; choose an independent worker")
+            env = worker.get("environment")
+            if task.get("fit"):
+                if env != task["fit"]["environment"]:
+                    return refuse("worker-fit", "observe the worker in the required environment")
+            elif worker.get("scarce") or full.get("environments", {}).get(env, {}).get("scarce"):
+                return refuse("worker-fit", "reserve scarce environments only for tasks that explicitly need them")
+            routes = {"transfer", "shared"} | ({"push"} if snapshot["push"] else set())
+            collection = {"report", "wait", "check"}
+            if fit := task.get("fit"):
+                routes, collection = {fit["route"]}, {fit["collect"]}
+            if dispatch:
+                routes, collection = {assignment["route"]}, {assignment["collect"]}
+                assignment["observation"] = obs["id"]
+            if not routes.intersection(worker.get("routes") or []) or not collection.intersection(worker.get("collect") or []):
+                return refuse("worker-fit", "confirm the input and collection routes on the worker")
+        fit = task.get("fit")
+        if fit and (fit["route"] == "push" and not snapshot["push"] or dispatch and
+                    (fit["route"], fit["collect"]) != (assignment["route"], assignment["collect"])):
+            return refuse("worker-fit", "the authorized routes must match the task's fit")
+        if fit:
+            claims = [c for key, c in snapshot["claims"].items() if key != (snapshot["here"], name)]
+            return resources.fit(full, assignment, claims, snapshot["disposals"])
     return None
 
 

@@ -297,7 +297,7 @@ class Wakes(Checkpoint):
                                          self.workspace, "--writer", "lead", "--seen", self.ok("next")["token"],
                                          "--task", "a"], capture_output=True, check=True, env=self.env, text=True).stdout)
         self.ok("reserve", "--task", "a")
-        self.launch("a", "thread", "--route", "transfer", "--brief", brief, *collect)
+        self.send_assignment("a", "T-a", "--handle-kind", "thread", "--route", "transfer", "--brief", brief, *collect)
         self.observe(self.worker)
         self.seen("a")
 
@@ -337,7 +337,9 @@ class Wakes(Checkpoint):
 
     def test_a_seated_worker_with_no_declared_collection_is_not_a_report_wake(self):
         self.seated(task("a"))
-        self.start_worker()
+        self.start_worker("--collect", "wait")
+        # Old dispatch records could lack this field. New sends require a confirmed route.
+        self.edit_state(lambda state: state["tasks"][0]["history"][0].update(collect=None))
         stop = self.check(safe=False)  # before: awaiting_event on a report nobody asked the worker to send
         self.assertEqual(self.kinds_of(stop), ["unverified-wake"], stop["refusals"])
         self.assertIn("no collection on record", stop["refusals"][0]["what"])

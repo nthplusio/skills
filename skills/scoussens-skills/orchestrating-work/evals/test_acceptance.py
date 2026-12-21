@@ -6,7 +6,7 @@ import subprocess
 import sys
 from test_run import SCRIPT, Workspace, task
 
-WORKER = {"model": "anthropic/claude-opus-5-5", "effort": "medium", "state": "idle"}
+WORKER = {"model": "anthropic/claude-opus-5-5", "effort": "medium", "state": "idle", "uniqueEvidence": []}
 HANDOFF = "## Status\nsuccess\n## Branch\n(no branch)\n## Verification\nunit-test-verified\nFindings: []\n"
 
 
@@ -63,8 +63,7 @@ class GoalRuns(Workspace):
         brief = self.root / f"{self.workspace.name}-{name}.md"
         brief.write_text(self.quality("brief", "--task", name).stdout)
         self.ok("reserve", "--task", name)
-        self.ok("dispatch", "--task", name, "--handle-id", handle, "--brief", brief, "--route", "transfer",
-                "--collect", "wait")
+        self.send_assignment(name, handle, "--brief", brief, "--route", "transfer", "--collect", "wait")
         self.observe()
         report = self.root / f"{self.workspace.name}-{name}-handoff.md"
         report.write_text(HANDOFF if name != "review" else
@@ -337,8 +336,7 @@ class Contributing(GoalRuns):
         brief.write_text(self.quality("brief", "--task", "dates").stdout)
         self.ok("reserve", "--task", "dates")
         self.assertIn("dates", self.withdraw(self.refused))
-        self.ok("dispatch", "--task", "dates", "--handle-id", "T-second-dates", "--brief", brief,
-                "--route", "transfer", "--collect", "wait")
+        self.send_assignment("dates", "T-second-dates", "--brief", brief, "--route", "transfer", "--collect", "wait")
         self.observe()
         self.assertIn("in flight", self.withdraw(self.refused))
         self.use("first")

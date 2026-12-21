@@ -351,6 +351,8 @@ def block(record, plan, ledger, name):
              "report against their ids."]
     for item in active(record, set(scopes)):
         lines.append(f"- {item['id']}: {item['text']}")
+    if fit := task.get("fit"):
+        lines.append(f"On {fit['environment']}, prove only: {', '.join(fit['proves'])}. Report anything outside that scope.")
     for mandate in plan.get("mandates", []):
         if mandate["role"] == task.get("mandate"):
             lines += [f"Mandate for {mandate['role']} in this goal:",
@@ -1021,6 +1023,9 @@ def cmd_check(args):
         if args.outcome == "pass" and run.tracks_closeout:
             if not reviewer or run.superseded(reviewer["name"]) or run.moved(reviewer):
                 raise Refusal("passing evidence needs a successful current final verifier handle; verify changed inputs again")
+            claim = reviewer["history"][-1].get("claim")
+            if claim and not set(args.criterion) <= set(claim["proves"]):
+                raise Refusal("the verifier's environment cannot prove these criteria; assign the missing checks separately")
         known = {c["id"] for c in record["checks"]}
         missing = [dep for dep in args.depends_on or [] if dep not in known]
         if missing:

@@ -29,6 +29,7 @@ Then run `run.py reconcile <workspace>`. It changes nothing and prints:
 - `modelUnverified`: running workers whose model the host did not report. An unreported model does not prove compliance.
 - `holds`: uncertain operations and unknown launches, which must not be retried until a lookup settles them.
 - `pendingApprovals`: closures that need the owner. Ask once, for all of them, through `decision-needed`.
+- `idle`: why each idle worker is open. Collect missing handoffs, integrate completed work, review expired holds and settle outstanding closures. Leave unknown workers untouched.
 - `actions`: what you may do now, each with its `command`.
 - `wake`: running attempts without a report path. In a seated run, permission to monitor does not schedule a check. Use a bounded wait or set an authorized check before yielding.
 - `counts`: open workers, finished workers still open, reservations, pending approvals, retained workers, unknown workers and uncertain operations. They are counted once per handle.
@@ -39,7 +40,24 @@ Then run `run.py reconcile <workspace>`. It changes nothing and prints:
 
 `next.launchable` suggests a batch of new workers that fit together. `ready` alone says nothing about free slots, shared paths, frozen checks or the host inventory. For one task, read `next.preflight[task].fresh` for a new worker or `next.preflight[task].reuse[handle]` for a worker holding a slot. An explicit `null` means that reservation alone passes now. A refusal gives its `kind` and `message`. A missing handle is not a recommendation.
 
-Reserve one assignment at a time. Run `next` after each write. If the host already shows the attempt title, reconcile it before sending any brief. `dispatch` consumes the reserved slot. For seated reuse, observe delivery on the reserved handle before recording it. If a launch check fails under lock, read `reason` in the refusal and refresh `next` before acting.
+Reserve one assignment at a time. Run `next` after each write. If the host already shows the attempt title, reconcile it before sending any brief. If a check fails under lock, read `reason` and refresh `next`. For a plan without seats, record the launch with `dispatch` as before.
+
+For a seated task that needs specific tools, inputs, scratch space or proof, declare `fit` in the plan. For example:
+
+```json
+{"environment":"native","tools":["simulator"],"inputs":["candidate"],"bytes":800000000,
+ "route":"transfer","collect":"wait","proves":["R2"],"independentOf":["build"]}
+```
+
+Include `environments` in the complete listing. Each entry names `name`, lists `tools`, `inputs`, `routes`, `collect` and `proves`, and maps safe scratch `locations` to available bytes. Mark scarce environments `scarce: true`. Use stable identities across runs. Check other reservations and use the returned `claim.location`. A portable result cannot cover a native criterion. Verifiers cannot check their own contributions. Use `independentOf` for additional task names whose contributors must sit out.
+
+### Send a seated assignment once
+
+1. Generate the current brief. Run `reserve --task <task>` for a new worker or add `--reuse <handle>` for an idle worker on the right model and effort. Check the host's effective configuration first. If an authorized switch requires a message, use one acknowledgement with no task work where supported. If you cannot confirm it, choose a compatible worker or record the hold.
+2. For a new worker, use the reserved title and request only acknowledgement. Observe all workers after reservation. Include the idle handle, `archived: false`, effective `model` and `effort`, available `routes` and `collect` arrays and its `environment` or scarce status. Mark a pending change `queued: true`. Do not count it as effective.
+3. Immediately before sending, run `dispatch --prepare` with the exact task, handle, brief, route, collection method and any branch or candidate arguments. Only success authorizes sending that brief once. Correlate the returned `send.id` with the host message. Do not prepare again if the response or send is uncertain.
+4. Inspect the original handle. Observe its effective seat and `delivery: {"id":"<send.id>","state":"received"}` only when the host confirms that message. It must be working, or already idle with a new `delivery.result` reference that you also pass as `--evidence`. Repeat the same `dispatch` arguments without `--prepare` to record the receipt.
+5. After interruption, use `next.reserved` and inspect the same message before replacing anyone. Idle alone proves nothing. Only confirmed non-delivery permits `release --task <task> --evidence <reference>` after preparation: observe `delivery.state: "absent"` for the same ID. Account for unused acknowledgement workers through adoption and normal closure.
 
 ## Verify the original message or rule
 
@@ -56,7 +74,7 @@ Follow [original authority](intake.md) before granting, revoking or acting. Only
 
 ## Each effect runs once: intent, check, execute, settle
 
-Check `next.storage.current` before new effects. If recovery is local-only, use `resume --store` with an approved [private store](recovery.md) and observe again. Without one, report the held targets and remaining capacity. For archive, confirm a complete observation shows the worker idle and explicitly unarchived. If already archived, reconcile the receipt without another host call.
+Check `next.storage.current` before new effects. If recovery is local-only, use `resume --store` with an approved [private store](recovery.md) and observe again. Without one, report the held targets and remaining capacity. For archive, preserve the handoff and unique evidence first. Confirm a complete observation shows the worker idle, explicitly unarchived and `uniqueEvidence: []`. If already archived, reconcile the receipt without another host call.
 
 ```
 run.py effect <workspace> --writer <you> --seen <token> --intend archive --target T-abc
@@ -66,6 +84,21 @@ run.py effect <workspace> --writer <you> --seen <token> --settle <op> --outcome 
 ```
 
 `--intend` checks authority and, for `archive`, that the worker is done, known and freshly observed. A second intent on the same action and target returns the first operation, so you never run the effect twice. Settling an archive as `done` needs a fresh observation showing `archived: true`, and it records the close in `state.json`. After an interruption, `reconcile` says how to settle each uncertain operation from what the host shows: `done` when the effect happened, or `absent` when it did not. Only after `absent` may you intend the effect again. `close` still works for runs that keep no lifecycle records.
+
+### Free only attributable space
+
+Inspect build outputs and safe alternate locations first. Set `inspectedOutputs: true` on the environment after inspection. Include only resources the run created or explicitly adopted in the complete listing's `resources` array. For example:
+
+```json
+{"origin":"created","source":"build receipt 1","owner":"build","environment":"native",
+ "identity":"scratch-output","generation":"1","location":"scratch","bytes":40000000,
+ "users":[],"evidence":[],"policy":"disposable","present":true,
+ "personal":false,"shared":false,"liveInput":false}
+```
+
+Use `policy: "keep"` unless the output is disposable. List active users and evidence dependencies. Never delete personal or shared data, live inputs, active outputs or unique evidence. `preflight` lists candidates, not permission. Ask the owner only for the remaining `shortfall` after checking alternatives.
+
+Use the exact returned `run|environment|identity|generation` as the target for a verified `delete` grant and `effect --intend delete`. A wildcard cannot grant disposal. Observe again after intent, run `effect --check` once, then act on that generation only. Inspect the result and cite the new observation ID in `--evidence`. For `done`, explicitly observe `present: false`. A new generation or an omitted resource proves nothing. If the operation did not happen, observe the same generation still present and settle `absent` before reconsidering it. An interrupted check never authorizes another execution.
 
 ## A lead waits only on a named condition
 
@@ -98,6 +131,8 @@ After `resume`, observe the workers again. A seated run uses the newest observat
 Only a working agent dispatched with `--collect report` on a reporting route can bring the lead back by report in a seated run. Its `deadline` is advisory. No clock resumes the lead then. Otherwise keep the turn open with `--wake wait --until <time>` within `limits.check_minutes`, or set an owner-authorized `--wake schedule`. Run `continuation-check` again when the wait returns.
 
 ## Models and seats
+
+Include `profiles` in a full observation when the host confirms a usage limit or recovery, for example `{"primary":{"state":"limited","evidence":"quota notice 42"}}`. Reconcile outstanding reservations. Run `sync --model-event primary-limited --evidence "quota notice 42"` with that exact evidence. Only future work with configured `backup_seats` can switch. Keep healthy workers and existing limits. Repeat for `backup` as needed. Only an observed `restored` event justifies switching back. A reset estimate cannot substitute. Changing leads still requires transfer.
 
 `lifecycle.resolve_seat(task, settings)` turns a task's `seat` (`mechanical`, `standard`, `judgment`, `verifier` or `sublead`, or a settings key) into the model, effort and reason from the run's frozen settings. A task with only `model` keeps that model. When the host shows a worker on another model than the one recorded, stop it and launch on the seat, or keep it with `run.py except --task <name> --reason "<why>"`.
 

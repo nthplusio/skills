@@ -103,6 +103,19 @@
         "request": {"$ref": "#/$defs/text"},
         "seat": {"enum": ["standard", "judgment", "mechanical", "worker", "worker_judgment", "worker_mechanical", "verifier", "sublead"]},
         "seatReason": {"$ref": "#/$defs/text"},
+        "fit": {
+          "type": "object", "additionalProperties": false, "required": ["environment", "route", "collect", "proves"],
+          "properties": {
+            "environment": {"$ref": "#/$defs/text"},
+            "tools": {"$ref": "#/$defs/strings"},
+            "inputs": {"$ref": "#/$defs/strings"},
+            "independentOf": {"$ref": "#/$defs/strings"},
+            "bytes": {"type": "integer", "minimum": 0},
+            "route": {"enum": ["transfer", "shared", "push"]},
+            "collect": {"enum": ["report", "wait", "check"]},
+            "proves": {"type": "array", "items": {"$ref": "#/$defs/text"}, "minItems": 1}
+          }
+        },
         "support": {"enum": ["planning", "decisions", "integration", "verification"]},
         "name": {"$ref": "#/$defs/name", "description": "lower-case words joined by hyphens, unique in the plan"},
         "type": {"enum": ["worker", "subplanner", "verifier"]},

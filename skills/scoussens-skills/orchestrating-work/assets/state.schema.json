@@ -635,6 +635,7 @@
             "$ref": "#/$defs/attempt"
           }
         },
+        "releases": {"type": "array", "items": {"type": "object"}},
         "reserved": {
           "anyOf": [
             {
@@ -649,6 +650,8 @@
               "additionalProperties": false,
               "properties": {
                 "reuse": {"type": "string", "minLength": 1},
+                "claim": {"type": "object"},
+                "send": {"type": "object"},
                 "at": {
                   "$ref": "#/$defs/moment"
                 },
@@ -818,6 +821,8 @@
         },
         "newInput": {"type": "boolean"},
         "modelProfile": {"enum": ["primary", "backup"]},
+        "claim": {"type": "object"},
+        "send": {"type": "object"},
         "agentId": {
           "type": "string"
         },

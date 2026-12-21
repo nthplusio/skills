@@ -107,13 +107,17 @@ class Replay(GoalRuns):
         brief = self.root / f"{name}.md"
         brief.write_text(self.write("brief", "--task", name, script=QUALITY))
         stale = self.view()["token"]
-        self.write("reserve", "--task", name)
+        reservation = self.write("reserve", "--task", name)
         handle = handle or f"T-{name}"
         self.assertNotIn(handle, self.host)
-        self.host[handle] = worker
+        self.host[handle] = {**worker, "title": reservation["title"], "routes": ["transfer"], "collect": ["wait"]}
+        self.observe()
         args = ("--task", name, "--handle-id", handle, "--brief", brief, "--route", "transfer", "--collect", "wait")
         self.assertIn("before the run last changed", self.cli("dispatch", self.workspace, *args, "--writer", self.lead,
                                                              "--seen", stale, code=1))
+        send = self.write("dispatch", *args, "--prepare")["send"]
+        self.host[handle].update(state="working", delivery={"id": send["id"], "state": "received"})
+        self.observe()
         return args
 
     def launch(self, name):
@@ -123,6 +127,8 @@ class Replay(GoalRuns):
     def collect(self, name, text):
         report = self.root / f"{name}-handoff.md"
         report.write_text(text + NOTES)
+        self.host[f"T-{name}"]["state"] = "idle"
+        self.observe()
         args = ("--task", name, "--result", "finished", "--handoff", report, "--attempt", 1, "--handle-id")
         self.assertIn("preserve late evidence", self.write("complete", *args, "T-former", code=1))
         self.write("complete", *args, f"T-{name}")
