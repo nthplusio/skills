@@ -68,7 +68,11 @@ run.py grant <workspace> --writer <you> --seen <token> --principal <owner> --act
   --source-channel owner-direct --authenticated --source-ref <link to the owner's message> [--until <ISO time>]
 ```
 
-Actions are `publish`, `spend`, `disclose`, `delete`, `change-access`, `archive`, `push`, `open-pr`, `transfer`, `monitor` and `launch`, or `*`. A target ending in `*` covers a prefix. `--deny` records a prohibition, which wins over every grant. `--revoke <grant>` ends a grant.
+Actions are `publish`, `spend`, `disclose`, `delete`, `change-access`, `archive`, `push`, `open-pr`, `transfer`, `monitor` and `launch`, or `*`. A target ending in `*` covers a prefix. `--deny` records a prohibition, which wins over every grant.
+
+Only the issuer can revoke a grant. For an owner prohibition, use `grant <workspace> --writer <you> --seen <token> --revoke <grant-id> --principal <owner> --source-channel owner-direct --authenticated --source-ref <release-message>`. A host rule cannot lift it.
+
+If the release changes or disappears, the prohibition applies again. Restore the exact original or record a newer release from the issuer with a fresh reference. A release lifts only the named prohibition. Revoked permission stays revoked until the issuer gives a new grant.
 
 For `launch`, target the task name. A current prohibition blocks new starts and reuse even if the task has no `launchRule` or already has a reservation. Unrelated tasks can still start.
 

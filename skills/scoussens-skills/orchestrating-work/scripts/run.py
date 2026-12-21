@@ -36,8 +36,8 @@ Usage:
   run.py reconcile <workspace> [--entry --writer ID]
   run.py observe <workspace> --writer ID --source TEXT --file FILE [--partial] [--scope workers|handle:ID]
                  [--fresh-minutes N] [--observed-at TIME] [--pages N]
-  run.py grant <workspace> --writer ID (--principal P --action A --target T --source-channel C --source-ref REF
-               [--authenticated] [--deny] [--until TIME] | --revoke GRANT --source-ref REF)
+  run.py grant <workspace> --writer ID --principal P --source-channel C --source-ref REF [--authenticated]
+               (--action A --target T [--deny] [--until TIME] | --revoke GRANT)
   run.py effect <workspace> --writer ID (--intend ACTION --target T [--detail TEXT] |
                 --settle OP --outcome done|absent|failed --evidence TEXT)
   run.py classify <workspace> --writer ID --handle-id ID --as related|unrelated|unknown|retained --note TEXT
@@ -5094,8 +5094,7 @@ def cmd_grant(args):
         if args.revoke:
             proof = intake.grant_source(run, args)
             intake.remember(run, proof)
-            grant = lc.revoke(data, args.revoke, args.source_ref)
-            grant["revoked"].setdefault("observation", proof)
+            grant = lc.revoke(data, args.revoke, args.source_ref, observation=proof)
             intake.save(run, "revoke", data=data)
             return {"ok": True, "revoked": grant}
         missing = [flag for flag, value in (("--principal", args.principal), ("--action", args.action),
@@ -5375,11 +5374,12 @@ def cmd_transfer(args):
         if args.writer == old:
             return {"ok": True, "writer": old, "unchanged": True}
         data = lifecycle_data(run)
-        grant = next((g for g in sibling("intake").current_grants(run, data) if g["id"] == args.grant), None)
+        grants = list(sibling("intake").current_grants(run, data))
+        grant = next((g for g in grants if g["id"] == args.grant), None)
         if grant is None:
             raise Refusal(f"{args.grant} is not a recorded grant; a transfer needs the owner's authenticated grant "
                           "for transfer on this run, and knowing the writer's handle grants nothing")
-        denies = [g for g in data["grants"] if g["effect"] == "deny"]
+        denies = [g for g in grants if g["effect"] == "deny"]
         target = run.lead["id"] if run.settings.get("seatPlan") else run.meta["runId"]
         if grant.get("scope") != args.writer or grant["target"] != target or grant["action"] != "transfer":
             raise Refusal("transfer grant must name this lead and the exact new writer")

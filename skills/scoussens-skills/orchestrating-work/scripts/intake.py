@@ -105,35 +105,45 @@ def require(proof, **fields):
 
 
 def grant_source(run, args):
+    if args.source_channel is not None and args.source_channel not in lifecycle.AUTHORITATIVE:
+        raise Refusal("a quoted source cannot revoke a grant")
     proof = observe(run, args.source_ref, args.conversation, args.part, args.principal,
                     rule=args.source_channel == "host-rule")
-    if args.revoke:
-        require(proof, kind="revoke", grant=args.revoke)
-    else:
+    if not args.revoke:
         require(proof, kind="grant", action=args.action, target=args.target, recipient=args.recipient,
                 until=args.until, effect="deny" if args.deny else "allow")
     return proof
 
 
 def current_grants(run, data):
-    """Preserve history, but never authorize a new effect with a legacy, edited or revoked source."""
+    """Verify whichever observation permits acting: the grant itself or the release of a prohibition."""
+    host = None
     for grant in data["grants"]:
-        if grant["effect"] == "deny":
+        denial = grant["effect"] == "deny"
+        if denial and not grant["revoked"]:
             yield grant
             continue
         source = grant["source"]
-        old = source.get("observation")
-        if not old:
-            continue
-        try:
-            proof = observe(run, source["ref"], old["conversation"], old["part"], grant["principal"],
-                            rule=source["channel"] == "host-rule")
-            require(proof, kind="grant", action=grant["action"], target=grant["target"], recipient=grant["scope"],
-                    until=grant["validUntil"], effect=grant["effect"])
-        except Refusal:
-            continue
-        if same(old, proof):
+        record = grant["revoked"] if denial else source
+        valid = False
+        if old := record.get("observation"):
+            ref = record["source"] if denial else source["ref"]
+            try:
+                host = host or adapter(run)
+                proof = observe(run, ref, old["conversation"], old["part"], grant["principal"],
+                                rule=source["channel"] == "host-rule", host=host)
+                if denial:
+                    lifecycle.check_revocation(grant, proof)
+                else:
+                    require(proof, kind="grant", action=grant["action"], target=grant["target"],
+                            recipient=grant["scope"], until=grant["validUntil"], effect=grant["effect"])
+                valid = same(old, proof)
+            except (Refusal, lifecycle.LifecycleError):
+                valid = False
+        if valid:
             yield grant
+        elif denial:
+            yield {**grant, "revoked": None}
 
 
 def recorded_instruction(goal, proof, *, decline=False):
@@ -146,11 +156,9 @@ def recorded_instruction(goal, proof, *, decline=False):
 def launch_holds(run, data):
     """Only hold the dependent assignment. A discussion or a quotation never authorizes production."""
     held = {}
-    denials = [g for g in data["grants"] if g["effect"] == "deny"]
-    if any(task.get("launchRule") for task in run.tasks.values()):
-        grants = list(current_grants(run, data))
+    grants = list(current_grants(run, data))
     for name, task in run.tasks.items():
-        if denials and (why := lifecycle.launch_denial(denials, name, run.at.isoformat())):
+        if grants and (why := lifecycle.launch_denial(grants, name, run.at.isoformat())):
             held[name] = why
             continue
         if rule := task.get("launchRule"):
