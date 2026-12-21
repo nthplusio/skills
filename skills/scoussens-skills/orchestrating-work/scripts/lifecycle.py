@@ -448,28 +448,94 @@ def confirmed_launch(data, op):
     return launch_proof(prior, op, receipt["at"])
 
 
-def reserved_launch_handles(data, rows):
-    handles = set()
-    for row in rows:
-        op = launch_claim(data, row["name"], row["reserved"])
-        if op and op["status"] == "done" and (proof := confirmed_launch(data, op)):
+def delivery_state(data, send, at, active):
+    """An idle acknowledgement or a different message never confirms this send."""
+    handle, key = send["handle"], send["id"]
+    gate = {"kind": "delivery", "handle": handle, "operation": key,
+            "message": f"Inspect {key} on {handle} for confirmed delivery or non-delivery. Do not resend."}
+    uncertain = {"state": "uncertain", "gate": gate}
+    worker, obs, _ = latest_view(data, handle, at, since=send["at"])
+    delivery = (worker or {}).get("delivery") or {}
+    if not worker or not obs["complete"] or obs["id"] == send["observation"] or delivery.get("id") != key:
+        return uncertain
+    if delivery.get("state") == "absent" and worker.get("state") in ("idle", "blocked") and not active:
+        for prior in data["observations"]:
+            for w in prior["workers"]:
+                message = w.get("delivery") or {}
+                if w["handle"] == handle and message.get("id") == key and message.get("state") == "received":
+                    return uncertain
+        gate["message"] = f"Record confirmed non-delivery of {key} on {handle} with release. Do not resend."
+        return {"state": "unstarted", "gate": gate}
+    result = delivery.get("result") if worker.get("state") == "idle" else None
+    if (delivery.get("state") != "received" or worker.get("archived") is not False
+            or full_model(worker) != send["model"] or not (worker.get("state") == "working" or result)):
+        return uncertain
+    gate["message"] = f"Record dispatch for {key} on {handle} with the prepared arguments. Do not resend."
+    return {"state": "observed", "gate": gate, "receipt": obs["id"], "result": result}
+
+
+def observed_seat(worker, obs, model, fit):
+    if full_model(worker) != model or not worker.get("routes") or not worker.get("collect"):
+        return False
+    env = worker.get("environment")
+    if fit:
+        return env == fit["environment"] and fit["route"] in worker["routes"] and fit["collect"] in worker["collect"]
+    return not (worker.get("scarce") or obs.get("environments", {}).get(env, {}).get("scarce"))
+
+
+def reservation_state(data, task, reserved, seated, at, known=(), model=None):
+    """A start is historical evidence, not permission. Entry, idle and absence cannot undo it.
+    A prepared message requires its own receipt, even if the title alone would otherwise match."""
+    title, since = reserved["title"], moment(reserved["at"])
+    claim = launch_claim(data, task, reserved)
+    send = reserved.get("send")
+    handles, proof, seat = set(), None, None
+    latest, matches = None, []
+    for obs in data["observations"]:
+        when = moment(obs["at"])
+        if when < since:
+            continue
+        workers = [w for w in obs["workers"] if w.get("title") == title]
+        if obs["scope"] == "workers" and (not latest or when >= moment(latest["at"])):
+            latest, matches = obs, [w["handle"] for w in workers]
+        for worker in workers:
+            if worker.get("state") != "working" or archived_in(worker):
+                continue
+            handles.add(worker["handle"])
+            if (worker["handle"] in known or obs["scope"] != "workers" or not obs["complete"]
+                    or len(workers) != 1 or worker.get("archived") is not False):
+                continue
+            if not proof:
+                proof = {"handle": worker["handle"], "observation": obs["id"], "startedAt": obs["at"]}
+            if seated and worker["handle"] == proof["handle"] and observed_seat(worker, obs, model, reserved.get("claim")):
+                seat = worker
+
+    state = {"state": "unstarted", "claim": claim, "handles": handles, "matches": matches, "gate": None}
+    if send:
+        state.update(delivery_state(data, send, at, bool(handles)))
+        state["gate"]["state"] = state["state"]
+        handles.add(send["handle"])
+        return state
+
+    settled = claim and claim["status"] == "done" and not seated
+    if settled:
+        proof = confirmed_launch(data, claim)
+        if proof:
             handles.add(proof["handle"])
-    return handles
-
-
-def launch_receipt(data, op, known):
-    """A newer listing can dispute a receipt but never replace it. Entry clears neither."""
-    proof = confirmed_launch(data, op)
-    latest = max((o for o in reversed(data["observations"]) if o["scope"] == "workers"),
-                 key=lambda o: moment(o["at"]), default=None)
-    matches = [w["handle"] for w in (latest or {}).get("workers", []) if w.get("title") == op["title"]]
-    if (not proof or proof["handle"] in known or not latest or not latest["complete"]
-            or matches and matches != [proof["handle"]]):
-        return {"kind": "launch-disputed", "operation": op["id"], "handle": (proof or {}).get("handle"),
-                "message": f"Reconcile {op['id']} against a complete listing under `{op['title']}`. Do not launch again."}
-    return {"kind": "launch-receipt", "operation": op["id"], **proof,
-            "message": f"Record {op['id']} with dispatch for {op['target']} on {proof['handle']} only. "
-                       "Do not send work or launch again."}
+    if not (settled or handles or len(matches) > 1 or matches and not seated):
+        return state
+    source = claim["id"] if settled else proof["observation"] if proof else title
+    if (not proof or proof["handle"] in known or not latest or not latest["complete"] or seated and not seat
+            or matches and matches != [proof["handle"]] or reserved.get("reuse") and reserved["reuse"] != proof["handle"]):
+        details = " with the effective seat and routes" if seated else ""
+        state.update(state="uncertain", gate={"kind": "launch-disputed", "operation": source,
+                     "handle": (proof or {}).get("handle"),
+                     "message": f"Reconcile a complete listing under `{title}`{details}. Do not send work or launch again."})
+    else:
+        state.update(state="observed", worker=seat, gate={"kind": "launch-receipt", "operation": source, **proof,
+                     "message": f"Record {source} with dispatch for {task} on {proof['handle']} only. "
+                                "Do not send work or launch again."})
+    return state
 
 
 def settle(data, op_id, outcome, evidence, at=None):
@@ -548,46 +614,33 @@ def reconcile(records, data, at=None):
     def flag(kind, **fields):
         discrepancies.append({"kind": kind, **fields})
 
-    # Launches the lead may not have recorded: search by attempt title before any retry.
+    # A reservation owns its observed handles even when the lead has not recorded dispatch.
     for item in records["reserved"]:
-        if send := item.get("send"):
-            known.add(send["handle"])
-            actions.append({"do": "inspect", "task": item["task"], "handle": send["handle"],
-                            "why": f"inspect delivery of {send['id']}; do not send it again"})
-            continue
-        match = [w for w in observed.values() if w.get("title") == item["title"]]
+        state = records["controls"]["reservations"][item["task"]]
+        known.update(state["handles"], state["matches"])
         if gate := launch_barrier(records["controls"], item["task"], item):
             if gate["kind"] == "launch-receipt":
-                known.add(gate["handle"])
+                flag("unrecorded-launch", task=item["task"], handle=gate["handle"], title=item["title"])
                 actions.append({"do": "dispatch", "task": item["task"], "handle": gate["handle"], "why": gate["message"]})
+            elif gate["kind"] == "delivery":
+                actions.append({"do": "inspect", "task": item["task"], "handle": gate["handle"], "why": gate["message"]})
             else:
-                known.update(w["handle"] for w in match)
                 holds.append({"task": item["task"], "why": gate["message"]})
             continue
         if item.get("reuse"):
             actions.append({"do": "inspect", "task": item["task"], "handle": item["reuse"],
                             "why": "verify delivery on the original handle; a reused agent keeps its old title"})
             continue
-        claim = launch_claim(data, item["task"], item)
-        if claim and not match:
-            holds.append({"task": item["task"], "why": f"reconcile {claim['id']} and its reserved title before release"})
-            continue
-        if len(match) > 1:
-            holds.append({"task": item["task"], "why": f"resolve multiple workers under `{item['title']}`"})
-            continue
-        if match and records.get("seated"):
-            known.update(w["handle"] for w in match)
-            actions.append({"do": "inspect", "task": item["task"], "handle": match[0]["handle"],
+        if not full or moment(full["at"]) < moment(item["at"]):
+            holds.append({"task": item["task"], "why": f"reserved launch unknown: {full_why or 'observe after reservation'}"})
+        elif state["matches"]:
+            actions.append({"do": "inspect", "task": item["task"], "handle": state["matches"][0],
                             "why": "confirm a single idle worker on the seat before dispatch --prepare"})
-        elif match:
-            flag("unrecorded-launch", task=item["task"], handle=match[0]["handle"], title=item["title"])
-            actions.append({"do": "dispatch", "task": item["task"], "handle": match[0]["handle"],
-                            "why": "the host shows an agent under the reserved title; record it, do not launch again"})
-        elif full:
+        elif claim := state["claim"]:
+            holds.append({"task": item["task"], "why": f"reconcile {claim['id']} and its reserved title before release"})
+        else:
             actions.append({"do": "release", "task": item["task"],
                             "why": "a complete observation shows no agent under the reserved title"})
-        else:
-            holds.append({"task": item["task"], "why": f"reserved launch unknown: {full_why}"})
 
     # Recorded attempts against the host's view: model, liveness, closure.
     exceptions = {(e["task"], e["attempt"]) for e in data["exceptions"]}
@@ -796,14 +849,19 @@ def launch_slots(snapshot, handle=None, row=None, stop=""):
 
 def launch_barrier(snapshot, name, reserved, handle=None, effect=None):
     """Both reconciliation and preflight must distinguish accounting from permission to start."""
+    gate = snapshot["reservations"][name]["gate"] if reserved else None
     for op in snapshot["operations"]:
-        if (op["status"] in ("uncertain", "intended") and op["target"] in (name, snapshot["runId"], handle)
-                and op["id"] != effect):
+        if op["status"] not in ("uncertain", "intended") or op["target"] not in (name, snapshot["runId"], handle):
+            continue
+        if gate and op["action"] == "launch" and op["target"] == name and not op.get("checkedAt"):
+            return {"kind": "pending-effect", "operation": op["id"],
+                    "message": f"Settle unchecked intent {op['id']} as failed, then reconcile {name}. Do not launch again."}
+        if op["id"] != effect:
             return {"kind": "pending-effect", "operation": op["id"],
                     "message": "resolve the outstanding effect on this assignment before launching: "
                                f"reconcile {op['id']} against the host"}
-    if receipt := snapshot["launchReceipts"].get(name):
-        return receipt
+    if gate:
+        return gate
     if snapshot["ended"]:
         return {"kind": "ended", "message": "this goal, this run or leadership has ended; no new launch belongs here"}
     if snapshot["pause"]:
@@ -830,21 +888,27 @@ def preflight(snapshot, assignment, handle, stage, at):
     def refuse(kind, message, **details):
         return {"kind": kind, "message": message, **details}
 
-    if data and reserved and (send := reserved.get("send")):
-        if stage != "dispatch" or send["handle"] != handle:
-            return refuse("delivery", f"inspect delivery of {send['id']} on {send['handle']}; never resend an uncertain brief")
-        worker, obs, _ = latest_view(data, handle, at, since=send["at"])
-        receipt = (worker or {}).get("delivery") or {}
-        if (not worker or not obs["complete"] or obs["id"] == send["observation"] or worker.get("archived") is not False
-                or full_model(worker) != send["model"] or receipt.get("id") != send["id"]
-                or receipt.get("state") != "received" or not (worker.get("state") == "working" or
-                (worker.get("state") == "idle" and assignment["evidence"] and receipt.get("result") == assignment["evidence"]))):
-            return refuse("delivery", f"observe delivery of {send['id']} on {handle} running {send['model']}; "
-                          "a queued switch or idle handle is not a receipt")
-        assignment["receipt"] = obs["id"]
-        return None
     if gate := launch_barrier(snapshot, name, reserved, handle, assignment.get("launchEffect")):
+        if gate["kind"] == "delivery":
+            send, state = reserved["send"], snapshot["reservations"][name]
+            if stage == "prepare" and state["state"] == "uncertain":
+                return refuse("delivery", f"inspect delivery of {send['id']} on {send['handle']}; never resend an uncertain brief")
+            if stage != "dispatch" or send["handle"] != handle:
+                return gate
+            if state["state"] != "observed" or state["result"] and state["result"] != assignment["evidence"]:
+                return refuse("delivery", f"observe delivery of {send['id']} on {handle} running {send['model']}; "
+                              "a queued switch or idle handle is not a receipt")
+            assignment["receipt"] = state["receipt"]
+            return None
         if gate["kind"] == "launch-receipt" and stage == "dispatch" and gate["handle"] == handle:
+            if data:
+                worker = snapshot["reservations"][name]["worker"]
+                if handle in assignment["excluded"]:
+                    return refuse("independence", f"{handle} contributed to the work; choose an independent worker")
+                fit = task.get("fit")
+                if (assignment["route"] not in worker["routes"] or assignment["collect"] not in worker["collect"]
+                        or fit and (fit["route"], fit["collect"]) != (assignment["route"], assignment["collect"])):
+                    return refuse("worker-fit", "record only the observed seat and routes for the existing assignment")
             assignment["launchReceipt"] = gate
             return None
         return gate
@@ -928,7 +992,7 @@ def preflight(snapshot, assignment, handle, stage, at):
             return refuse("reservation-required", "reserve this attempt before launching it")
         if handle in snapshot["siblings"]:
             return refuse("sibling-handle", "another run owns this handle")
-        if any(r["handle"] == handle for r in snapshot["launchReceipts"].values()):
+        if any(handle in r["handles"] for r in snapshot["reservations"].values()):
             return refuse("busy-handle", f"record the confirmed launch on {handle} before reassigning it")
         if handle in snapshot["closed"]:
             return refuse("closed", f"{handle} is recorded as closed, so it cannot work on {name}; stop the agent "

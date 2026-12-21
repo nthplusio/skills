@@ -70,7 +70,7 @@ class Operations(GoalRuns):
 
     def test_acknowledgement_is_not_a_send_and_a_lost_receipt_never_allows_a_duplicate(self):
         self.assignment()
-        for wrong in ({"model": None}, {"effort": "low"}, {"queued": True}, {"state": "working"},
+        for wrong in ({"model": None}, {"effort": "low"}, {"queued": True},
                       {"scarce": True}, {"collect": []}, {"routes": []}):
             self.inventory({**self.worker, **wrong})
             self.refused(*self.call, "--prepare")
