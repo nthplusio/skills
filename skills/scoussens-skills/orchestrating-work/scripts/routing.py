@@ -27,7 +27,15 @@ def check(plan, settings):
 
 
 def requests(run):
-    return [item for item in run.lead.get("intake", {}).values() if item["goal"] == run.goal["id"]]
+    """Keep one active reader for later edits to a withdrawn member's goal-wide originals."""
+    withdrawn = {w["run"] for w in run.goal.get("withdrawn", [])}
+    successor = next((name for name in run.goal["members"] if name not in withdrawn), None)
+    for item in run.lead.get("intake", {}).values():
+        if item["goal"] != run.goal["id"]:
+            continue
+        owner = successor if item["scope"] == "goal" and item["run"] in withdrawn else item["run"]
+        if owner == run.workspace.name:
+            yield item
 
 
 def assign(run, args, data):
@@ -53,9 +61,10 @@ def assign(run, args, data):
         fields.update(claims=args.claim or current["claims"], evidence=args.evidence or current["evidence"])
         if all(current[k] == v for k, v in fields.items()):
             return current
-    pending = [r["id"] for r in requests(run) if r["run"] == run.workspace.name
-               and not run.goal.get("routes", {}).get(r["id"], {}).get("ack")]
-    entry = {**fields, "previous": current and current["handle"], "pending": pending,
+        if current["handle"] and current["handle"] != args.handle_id:
+            # The outgoing cursor and replacement share one journal entry.
+            recover_range(run, current["handle"])
+    entry = {**fields, "previous": current and current["handle"], "pending": [r["id"] for r in pending(run, {})],
              "goalRevision": run.goal["revision"], "assignedAt": store.now(),
              "routing": "direct" if args.handle_id else "unavailable: use bounded assignments and fresh briefs"}
     history.append(entry)
@@ -111,7 +120,7 @@ def source_range(run, conversation):
     if (not isinstance(ids, list) or not all(map(intake.text, ids)) or len(ids) != len(set(ids)) or cursor in ids
             or (ids[-1] if ids else cursor) != ranges[0].get("through")):
         return {"cursor": cursor, "gap": gap}
-    parts = []
+    parts, answers = [], []
     for source in ids:
         matches = [m for m in host.get("messages", []) if m.get("conversation") == conversation and m.get("id") == source]
         if len(matches) != 1 or not isinstance(matches[0].get("parts"), dict):
@@ -121,16 +130,34 @@ def source_range(run, conversation):
             if not isinstance(spec, dict) or not spec.get("goal"):
                 return {"cursor": cursor, "gap": gap}
             if spec["goal"] == run.goal["id"]:
-                parts.append(proposal(run, host["host"], conversation, source, part, original.get("revision"),
-                                      spec.get("scope"), spec.get("intent"), spec.get("outcome")))
-    return {"cursor": cursor, "through": ranges[0]["through"], "key": key, "parts": parts}
+                item = proposal(run, host["host"], conversation, source, part, original.get("revision"),
+                                spec.get("scope"), spec.get("intent"), spec.get("outcome"))
+                if intake.text(spec.get("resolves")):
+                    resolved = run.goal.get("routes", {}).get(spec["resolves"], {})
+                    if any(r.get("answer", {}).get("id") == item["id"]
+                           for r in (resolved, *run.goal.get("routeHistory", []))):
+                        continue
+                    if resolved and spec.get("route") == resolved["id"] and not current(run, resolved, host):
+                        answers.append(spec["resolves"])
+                        continue
+                route = run.goal.get("routes", {}).get(item["id"], {})
+                if route.get("answer") and current(run, route, host):
+                    item = run.lead["intake"][item["id"]]
+                parts.append(item)
+    return {"cursor": cursor, "through": ranges[0]["through"], "key": key, "parts": parts, "answers": answers}
 
 
 def sync(run, args):
-    page = source_range(run, assignment(run, args.role)["handle"])
+    return recover_range(run, assignment(run, args.role)["handle"])
+
+
+def recover_range(run, conversation):
+    page = source_range(run, conversation)
     if "gap" in page:
         return page
     recovered = [record(run, part)["id"] for part in page["parts"]]
+    if page["answers"]:
+        return {"cursor": page["cursor"], "requests": recovered, "pendingAnswers": page["answers"]}
     run.lead.setdefault("cursors", {})[page["key"]] = page["through"]
     return {"cursor": page["through"], "requests": recovered}
 
@@ -145,29 +172,127 @@ def ranges(run):
             page = source_range(run, assignment(run, role)["handle"])
             pages[role] = {k: v for k, v in page.items() if k in ("cursor", "through", "gap")}
             if "parts" in page:
-                pages[role]["needsSync"] = any(not part.items() <= inbox.get(part["id"], {}).items()
+                # An existing request owns its own reconciliation. Repeating sync cannot resolve an edit.
+                pages[role]["needsSync"] = any(inbox.get(part["id"], {}).get("goal") != run.goal["id"]
                                                for part in page["parts"])
         except Refusal as err:
             pages[role] = {"gap": str(err)}
     return pages
 
 
+def source_message(request, host):
+    if request["host"] != host["host"]:
+        raise Refusal("inspect the request on the originating host")
+    matches = [m for m in host.get("messages", []) if m.get("id") == request["source"]
+               and m.get("conversation") == request["conversation"]]
+    if len(matches) > 1:
+        raise Refusal("reconcile conflicting observations of the original request")
+    return matches[0] if matches else {}
+
+
+def source_digest(message, part):
+    """An owner can answer an unverifiable relay. Bind that answer to what the host actually showed."""
+    parts = message.get("parts")
+    return intake.digest([message.get(k) for k in ("revision", "author", "at", "text")] +
+                         [parts.get(part) if isinstance(parts, dict) else None])
+
+
+def current(run, route, host):
+    """The cursor says which messages were seen, not whether their words still match."""
+    try:
+        old = route.get("answer") or route.get("observation")
+        if not old:
+            return False
+        if route.get("answer"):
+            request = run.lead["intake"][route["request"]]
+            if source_digest(source_message(request, host), request["part"]) != route["sourceDigest"]:
+                return False
+        fresh = intake.observe(run, old["source"], old["conversation"], old["part"], old["author"], host=host)
+        return intake.same(old, fresh)
+    except Refusal:
+        return False
+
+
+def check_answer(request, route, source, answer):
+    if (answer["source"] == request["source"] and answer["conversation"] == request["conversation"]
+            or source and intake.moment(answer["at"]) < intake.moment(source.get("at"))):
+        raise Refusal("cite a fresh owner answer after the original request")
+    intake.require(answer, resolves=request["id"], route=route["id"], scope=request["scope"],
+                   sourceRevision=source.get("revision", request["revision"]))
+    permission = answer["permission"]
+    if permission["kind"] not in ("directive", "correction") and not (
+            permission["kind"] == "ruling" and permission.get("changed") is False):
+        raise Refusal("the owner must state the new requirement or explicitly confirm no change")
+
+
+def answered(run, request, route, host):
+    for message in host.get("messages", []):
+        parts = message.get("parts")
+        if not isinstance(parts, dict):
+            continue
+        for part, spec in parts.items():
+            if not isinstance(spec, dict) or spec.get("route") != route["id"]:
+                continue
+            try:
+                proof = intake.observe(run, message.get("id"), message.get("conversation"), part, message.get("author"), host=host)
+                check_answer(request, route, source_message(request, host), proof)
+            except Refusal:
+                continue
+            return True
+    return False
+
+
+def resolve(run, args, request, previous, result, host):
+    if previous["disposition"] == "clarify" and not previous.get("ack"):
+        raise Refusal("confirm delivery of the clarification before recording its answer")
+    source = source_message(request, host)
+    answer = intake.observe(run, args.answer_ref, args.conversation, args.part, args.principal, host=host)
+    check_answer(request, previous, source, answer)
+    if args.disposition == "decline":
+        intake.require(answer, kind="ruling")
+    elif args.disposition != "amend" or args.link != answer["id"] or not any(
+            d["kind"] in ("directive", "correction") and d.get("id") == answer["id"]
+            and intake.same(d["observation"], answer) for d in run.goal.get("directives", [])):
+        raise Refusal("record the owner's new directive and amend with its ID, or cite an explicit no-change ruling")
+    intake.remember(run, answer)
+    result.update(answer=answer, sourceDigest=source_digest(source, request["part"]))
+
+
 def route(run, args):
     request = next((r for r in requests(run) if r["id"] == args.request), None)
-    if not request or request["run"] != run.workspace.name or not intake.text(args.reason):
+    if not request or not intake.text(args.reason):
         raise Refusal("cite a local proposal and explain the disposition")
     routes = run.goal.setdefault("routes", {})
     previous = routes.get(args.request)
     result = {"request": args.request, "disposition": args.disposition, "role": args.role, "reason": args.reason,
               "link": args.link, "ownershipRevision": run.lead["ownershipRevision"], "to": request["conversation"]}
     if previous and all(previous[k] == v for k, v in result.items()):
-        return previous
-    if previous and previous["disposition"] != "clarify":
-        raise Refusal("the request already has a disposition; reconcile the conflict")
+        answer = previous.get("answer")
+        if not answer and not args.answer_ref:
+            return previous
+        if (answer and answer["source"] == args.answer_ref and answer["part"] == args.part
+                and answer["conversation"] == (args.conversation or run.lead["handle"]) and answer["author"] == args.principal):
+            return previous
     if args.role != "lead":
         assignment(run, args.role)
-    if args.disposition not in ("clarify", "decline"):
-        proof = intake.observe(run, request["source"], request["conversation"], request["part"], args.principal)
+    if previous:
+        host = intake.adapter(run)
+        if previous["disposition"] != "clarify" and current(run, previous, host):
+            raise Refusal("the request already has a disposition; reconcile the conflict")
+        if args.answer_ref:
+            resolve(run, args, request, previous, result, host)
+        elif previous["disposition"] == "clarify" or args.disposition != "clarify":
+            raise Refusal("cite a new owner answer with --answer-ref before changing this disposition")
+        run.goal.setdefault("routeHistory", []).append(previous)
+        result["previous"] = previous["id"]
+    elif args.answer_ref:
+        raise Refusal("cite a routed clarification or a changed original before recording an answer")
+    elif args.disposition != "clarify":
+        host = intake.adapter(run)
+        principal = args.principal
+        if args.disposition == "decline" and not principal:
+            principal = source_message(request, host).get("author")
+        proof = intake.observe(run, request["source"], request["conversation"], request["part"], principal, host=host)
         if proof["id"] != request["id"] or proof["revision"] != request["revision"]:
             raise Refusal("the original does not match this request's source and revision")
         intake.require(proof, intent=request["intent"], outcome=request["outcome"], scope=request["scope"])
@@ -215,17 +340,32 @@ def pending(run, pages):
     todo = [{"id": f"range:{role}", "what": f"Unread messages for {role} through {page['through']}",
              "do": f"Run intake-sync --role {role} to recover missed requests before routing."}
             for role, page in pages.items() if page.get("needsSync")]
-    for item in requests(run):
-        if item["run"] != run.workspace.name:
-            continue
+    local = list(requests(run))
+    if not local:
+        return todo
+    try:
+        host = intake.adapter(run)
+    except Refusal:
+        host = None
+    for item in local:
         result = run.goal.get("routes", {}).get(item["id"])
+        entry = {"id": item["id"], "what": f"Pending {item['intent']} request from {item['conversation']}"}
         if not result:
             step = "Verify the original, then route the proposal. If verification is unavailable, clarify once."
+        elif result["disposition"] != "clarify" and (not host or not current(run, result, host)):
+            entry["what"] += ": original or answer changed or unavailable"
+            step = (f"Inspect the source of {item['id']}. Restore the observation, clarify once or use route "
+                    f"--answer-ref with an owner response to {result['id']}.")
         elif not result.get("ack"):
             step = f"Inspect delivery to {result['to']} before resending. Record the receipt with acknowledge."
+        elif result["disposition"] == "clarify":
+            entry["what"] = f"Owner clarification for {item['source']}: {result['reason']}"
+            if not host or not answered(run, item, result, host):
+                entry["waiting"] = "the owner"
+            step = f"After the owner answers {result['id']}, use route --request {item['id']} --answer-ref <message>."
         else:
             continue
-        todo.append({"id": item["id"], "what": f"Pending {item['intent']} request from {item['conversation']}", "do": step})
+        todo.append({**entry, "do": step})
     return todo
 
 
@@ -255,6 +395,9 @@ def commands(command, handler):
     p.add_argument("--reason", required=True)
     p.add_argument("--principal")
     p.add_argument("--link")
+    p.add_argument("--answer-ref")
+    p.add_argument("--conversation")
+    p.add_argument("--part", default="1")
     p = write("acknowledge", acknowledge)
     p.add_argument("--request", required=True)
     p.add_argument("--presenter", required=True)

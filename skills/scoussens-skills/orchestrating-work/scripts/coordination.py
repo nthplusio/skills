@@ -93,7 +93,11 @@ def evaluate(snapshot, now):
         else:
             need("directive", item["id"], f"Unverified instruction from {item['source']}", item["step"], item)
     for item in out.get("intake", []):
-        need("intake", item["id"], item["what"], item["do"], item)
+        if item.get("waiting"):
+            gates.append({"kind": "external", "subject": item["id"], "what": item["what"],
+                          "party": item["waiting"], "recovery": item["do"]})
+        else:
+            need("intake", item["id"], item["what"], item["do"], item)
     ledger = out["decisions"]
     broken = ledger and ledger["fault"]
     if broken:

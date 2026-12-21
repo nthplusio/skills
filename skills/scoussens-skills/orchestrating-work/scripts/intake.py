@@ -57,8 +57,9 @@ def identity(host, conversation, source, part):
     return digest([host, conversation, source, part])[:24]
 
 
-def observe(run, source, conversation, part, principal, *, rule=False, words=None):
-    host = adapter(run)
+def observe(run, source, conversation, part, principal, *, rule=False, words=None, host=None):
+    if host is None:
+        host = adapter(run)
     conversation = "host-rule" if rule else conversation or run.lead["handle"]
     key = identity(host["host"], conversation, source, part)
     matches = [m for m in host.get("rules" if rule else "messages", []) if m.get("id") == source
