@@ -72,7 +72,7 @@ Actions are `publish`, `spend`, `disclose`, `delete`, `change-access`, `archive`
 
 For `launch`, target the task name. A current prohibition blocks new starts and reuse even if the task has no `launchRule` or already has a reservation. Unrelated tasks can still start.
 
-If the owner prohibits a launch after reservation, check `next` before releasing the slot. Inspect any pending send or launch effect first. Record confirmed delivery without resending. If the task never started, account for any unused acknowledgement worker and release the reservation.
+If the owner pauses work or prohibits a launch after reservation, check `next` before releasing the slot. Inspect any pending send or launch effect first. Record confirmed delivery without resending. If the task never started, account for any unused acknowledgement worker and release the reservation. A disputed release keeps the pause in force.
 
 Follow [original authority](intake.md) before granting, revoking or acting. Only `owner-direct` and `host-rule` with a matching observation carry authority. Refresh the host snapshot before a new effect. A legacy grant without an observation needs a fresh verified grant. A relay, handoff, summary or note stays under `quoted` and authorizes nothing. Determination never grants permission.
 
@@ -90,6 +90,8 @@ run.py effect <workspace> --writer <you> --seen <token> --settle <op> --outcome 
 `--intend` checks authority and, for `archive`, that the worker is done, known and freshly observed. A second intent on the same action and target returns the first operation, so you never run the effect twice. Settling an archive as `done` needs a fresh observation showing `archived: true`, and it records the close in `state.json`. After an interruption, `reconcile` says how to settle each uncertain operation from what the host shows: `done` when the effect happened, or `absent` when it did not. Only after `absent` may you intend the effect again. `close` still works for runs that keep no lifecycle records.
 
 For `effect --intend launch --target <task>`, refresh the original grant and any owner ceiling before `--check`. The check takes the task's existing slot or reserves one under the same launch rules. It consumes permission before returning `operation.title`. Launch once under that title. For seated work, ask only for acknowledgement, settle the launch and follow the seated dispatch steps above.
+
+Without a configured seat, observe all workers after the check. To settle `done`, show exactly one new handle under `operation.title` with `state: "working"` and `archived: false`. A `launch-receipt` in `next.preflight` means that worker already started. Even after a restart or later hold, record it once with `dispatch` using that handle and the brief already sent. This grants no permission to send work. To settle `absent`, confirm the complete listing has no worker under that title.
 
 If you lose the reply, inspect the host for the reserved title. Never repeat `--check` to recover permission. Settle `done` for an observed launch. Only confirmed non-execution permits `absent`, then a new intent or an observed release of the reservation.
 
