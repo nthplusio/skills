@@ -2,7 +2,7 @@
 
 A worker sees only your brief. It has not read this conversation, cannot ask you a question, and returns one final message. Write the brief so it can start without guessing, and give it the handoff format so the recorder can read what comes back.
 
-Save each brief to a file and send that file's text. `dispatch --brief <file>` keeps it as `<workspace>/briefs/<task>.<attempt>.md`, so you can send it again to a worker that lost its task. It refuses a brief that does not name the task or name you, and a task's first brief without the handoff headings.
+Save each brief to a file. Follow the [seated send protocol](lifecycle.md#send-a-seated-assignment-once) for new workers, reuse and retries. `dispatch --brief <file>` keeps the exact text as `<workspace>/briefs/<task>.<attempt>.md`. If delivery is uncertain, reconcile the original send before assigning more work.
 
 When the receiver is a person or the brief is unusually long, the `agent-handoff` skill gives the fuller structure. For an ordinary worker, the parts below are enough.
 
@@ -32,7 +32,7 @@ Work on this task until it is finished or blocked, then send the handoff. Nothin
 
 ## A task for an agent you already use
 
-Give it a full brief, as for a new agent: its earlier brief named another task. Send it after the agent has handed off what it was doing, since an agent in the middle of other work has not started yours and the recorder refuses one agent on two running tasks. Record it as any launch: `reserve`, send the brief as a follow-up, then `dispatch --brief`.
+Wait for the previous handoff, then use `reserve --reuse <handle>` with a fresh brief. An agent can hold only one running assignment.
 
 Any other message you send a working agent, such as a question or a side check, interrupts its task. Say in that message that the task is still open, and inspect the agent once it has answered.
 
@@ -125,6 +125,6 @@ Brief it as a worker whose task is to run this skill on one slice: give it the s
 
 ## Follow-up after a failed check
 
-Send the worker the task name, your handle and how to report, the failed check quoted from the verifier's handoff with its output, and the branch to keep working on. Ask for the same handoff format again. Do not restate the whole brief. Save the message to a file: it is the retry's brief, and `dispatch --brief` takes it.
+Generate the retry's brief against the current criteria. Include the failed check and its output from the verifier's handoff and the branch to keep working on.
 
 The headings and verification labels follow Cursor's `orchestrate` plugin (MIT licence). The structured `Findings:` line is required here even when another tool omits it.

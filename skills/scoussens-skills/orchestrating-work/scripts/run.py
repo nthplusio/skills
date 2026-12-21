@@ -4727,11 +4727,11 @@ def standing_rules(workspace):
     ledger, _ = ledger_path(meta.get("root") if isinstance(meta.get("root"), str) else None)
     record = f"{DECISIONS_CLI} <command>" + (f" --ledger {shell_word(ledger)}" if ledger else "")
     return [f"Only you, the lead{f' {writer}' if writer else ''}, record in this run; agents report to you.",
-            "Record each launch at once: reserve, launch, then dispatch with the handle the launch returned.",
+            "Reserve first. For seated work, confirm the seat and run dispatch --prepare before sending. Confirm delivery, then dispatch.",
             "Save each agent's final message to a file unedited and pass that file to complete.",
             "Running only means dispatched: before calling a task running, inspect its agent; idle with no handoff "
             "is stalled.",
-            "Every write needs --seen with the token from a next run after the last change: run next before each write.",
+            "Run next before each write. Pass its fresh token as --seen.",
             "Ask the owner anything only through the decision-needed skill.",
             f"Decisions: `{record}`. Use claim-card before sending, reconcile-card after delivery and reply-card "
             "for answers. Give the summary line.",

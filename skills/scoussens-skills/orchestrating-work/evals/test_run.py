@@ -2202,7 +2202,8 @@ class StandingRules(Workspace):
         rules = self.ok("next")["rules"]
         self.assertLessEqual(words(rules), RULES_WORDS)
         text = " ".join(rules)
-        for part in ("Only you, the lead lead-2, record", "reserve, launch, then dispatch", "unedited",
+        for part in ("Only you, the lead lead-2, record", "dispatch --prepare before sending",
+                     "Confirm delivery, then dispatch", "unedited",
                      "decision-needed", "close finished workers yourself", str(SKILL / "SKILL.md")):
             self.assertIn(part, text)
 
@@ -3297,7 +3298,8 @@ class LeadText(Workspace):
         filled = worker.replace("success | partial | blocked", "success").replace(
             "`<the branch you pushed>` or `<your branch> at <its head commit> (not pushed)` or (no branch)",
             "`fix-login` at `3f2a9c1` (not pushed)").replace(
-            "live-ui-verified | unit-test-verified | type-check-only | not-verified", "unit-test-verified")
+            "live-ui-verified | unit-test-verified | type-check-only | not-verified", "unit-test-verified").replace(
+            "Findings: <JSON array>", "Findings: []")
         self.assertNotEqual(filled.count("|"), worker.count("|"))
         done = self.finish("build", filled)
         self.assertEqual((done["resultStatus"], done["advice"], self.row("build")["headCommit"]), ("success", [], "3f2a9c1"))
@@ -3313,7 +3315,8 @@ class LeadText(Workspace):
         skill = (SKILL / "SKILL.md").read_text(encoding="utf-8")
         for part in ("**Running means dispatched, not working.**", "record it with `run.py inspect`",
                      "idle with no handoff has stalled", "--state working|idle|blocked|unreachable",
-                     "`limits.check_minutes`", "--brief <the brief's file>", '"carry on" starts nothing',
+                     "`limits.check_minutes`", "--brief <file>", "dispatch --prepare", "send.id",
+                     "without `--prepare`", '"carry on" starts nothing',
                      "inspect every agent under `toInspect` first", "Observe the actual handle, model and effort"):
             self.assertIn(part, skill)
         amp = (SKILL / "references" / "amp.md").read_text(encoding="utf-8")
