@@ -1,4 +1,4 @@
-<!-- orchestration-plan: coord 7a119f87ce946611bf605ea96c93d7814c5c13cc9d0424a94bf3bcb97659207f -->
+<!-- orchestration-plan: coord f1b2e18d67088cdf2673e23edd0f31c476edf9d638d6d52c465a0575e10ab3b0 -->
 # Continuous coordination across seven phases
 
 Start the orchestration and implement all seven phases through verified completion
@@ -51,19 +51,23 @@ Start the orchestration and implement all seven phases through verified completi
   - Depends on: intake
   - Pending specialist requests prevent premature delivery and become satisfied once routed and acknowledged without losing current proof.
   - Commit: 6eba54c6795f42de71b95edfcc58a13017fe20a0
-- requests (running): Fix check findings 1 and 2 on specialist replacement, member withdrawal, changed original and unresolved clarification. Preserve a recoverable path to resolve each hold. Work in routing, coordination and related commands, with public CLI regressions and relevant reference changes.
+- requests (integrated): Fix check findings 1 and 2 on specialist replacement, member withdrawal, changed original and unresolved clarification. Preserve a recoverable path to resolve each hold. Work in routing, coordination and related commands, with public CLI regressions and relevant reference changes.
   - Depends on: routing
   - No request is lost or falsely cleared, and authentic resolution permits delivery.
-- controls (running): Fix findings 4 and 6: out-of-order pause and release must preserve newer holds, and an ineligible paused decision must not starve a ready sibling. Cover both public controls and resumption. Work in intake.py and presentation.py and related tests.
+  - Commit: cb0b9332c21adb81fba667a64de9d0cb16e80c9d
+- controls (integrated): Fix findings 4 and 6: out-of-order pause and release must preserve newer holds, and an ineligible paused decision must not starve a ready sibling. Cover both public controls and resumption. Work in intake.py and presentation.py and related tests.
   - Depends on: reviews
   - The newest applicable pause remains effective, while independent decisions can still be claimed and shown.
-- limits (running): Fix finding 5 and the overlap portion of finding 7: preflight for existing reservations must enforce changed ceilings and unresolved legacy limits and prevent conflicting shared-path reservations and dispatch across runs. Cover actual shared and isolated cases. Work in lifecycle and launch paths in run.py with public tests.
+  - Commit: 32f951a3063cb1f05fef908f69d4937bb8e29def
+- limits (integrated): Fix finding 5 and the overlap portion of finding 7: preflight for existing reservations must enforce changed ceilings and unresolved legacy limits and prevent conflicting shared-path reservations and dispatch across runs. Cover actual shared and isolated cases. Work in lifecycle and launch paths in run.py with public tests.
   - Depends on: operations
   - A reservation gives no bypass around current limits or another member's shared writes.
-- permissions (running): Fix finding 3 and the duplicate effect portion of finding 7. Require verified applicable authority for finding limitations and invalidate it if no longer applicable. Make launch effect checks single-use and recoverable after loss. Work in quality.py and effect paths in run.py and related scripts with public tests and reference changes.
+  - Commit: 079a580043881ef2836f35fd5bec984890dd20cc
+- permissions (integrated): Fix finding 3 and the duplicate effect portion of finding 7. Require verified applicable authority for finding limitations and invalidate it if no longer applicable. Make launch effect checks single-use and recoverable after loss. Work in quality.py and effect paths in run.py and related scripts with public tests and reference changes.
   - Depends on: findings, operations
   - Neither an unrelated or unverified ruling nor a repeated launch check authorizes action.
-- check (failed): Independently exercise the integrated candidate against all seven phases and controls. Identify any requirement not met. Verify claims only against the exact revision.
+  - Commit: 91e7cdd02766e0e948c46c3bdd90f0384422f61e
+- check (running): Independently exercise the integrated candidate against all seven phases and controls. Identify any requirement not met. Verify claims only against the exact revision.
   - Depends on: core, gates, health, upgrade, intake, reviews, findings, operations, replay, routing, requests, controls, limits, permissions
 
 ## Outcomes
@@ -74,7 +78,7 @@ Start the orchestration and implement all seven phases through verified completi
 - O4 · done (planned) · R4 · Decision flow · reviews
 - O5 · done (planned) · R5 · Evidence and findings · findings
 - O6 · done (planned) · R6 · Worker fit and cleanup · operations
-- O7 · upcoming (planned) · R7 · Behavioral evidence · replay, check · waits on requests, controls, limits, permissions
+- O7 · current (planned) · R7 · Behavioral evidence · replay, check
 
 ## Decisions
 
@@ -82,10 +86,10 @@ Start the orchestration and implement all seven phases through verified completi
 
 ## Planning coverage
 
-- R1 · All work views, reservations, pause controls and wake routes distinguish actionable repairs from genuine waits without loops. · research: controls
-- R2 · Runtime binding and staged upgrades protect current and fallback generations through interrupted recovery. · research: limits
-- R3 · Scoped specialist intake, original authority and changed requirements govern goal-wide acceptance. · research: requests
-- R4 · Decision planning tracks changed inputs, presentation, independent choices and affected descendants. · research: controls
-- R5 · Findings survive reruns and legacy delivery remains intact. · research: permissions
-- R6 · Operational checks guard configured seats, reuse, resources and worker closure. · research: limits
-- R7 · Deterministic public-interface replays and independent integrated verification cover the seven phases and controls. · settled: Require the same independent review and all regressions before acceptance
+- R1 · All work views, reservations, pause controls and wake routes distinguish actionable repairs from genuine waits without loops. · settled: Paused first card now yields to a ready sibling; shared path overlap blocks competing writes.
+- R2 · Runtime binding and staged upgrades protect current and fallback generations through interrupted recovery. · settled: Migrated reservation needs a current ruling; a valid reserved slot counts once.
+- R3 · Scoped specialist intake, original authority and changed requirements govern goal-wide acceptance. · settled: Edited originals and unconfirmed clarification block delivery. Replacement and withdrawal preserve requests.
+- R4 · Decision planning tracks changed inputs, presentation, independent choices and affected descendants. · settled: A ready sibling question remains claimable during a member pause.
+- R5 · Findings survive reruns and legacy delivery remains intact. · settled: Unrelated authority cannot clear the failure and changed authority reopens it.
+- R6 · Operational checks guard configured seats, reuse, resources and worker closure. · settled: Second launch authorization refused, transfer remains independent, shared writers serialize.
+- R7 · Deterministic public-interface replays and independent integrated verification cover the seven phases and controls. · research: check
