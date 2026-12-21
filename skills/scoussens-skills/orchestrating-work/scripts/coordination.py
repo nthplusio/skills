@@ -64,7 +64,8 @@ def completion(out, holding):
              and not out["awaitingDecision"] and not out["toIntegrate"] and not out["unlocated"]
              and not any(item["gatesGoal"] for item in out["obligations"]["followUps"])
              and not host["observationGap"] and not host["discrepancies"] and not host["modelUnverified"]
-             and not out["pendingEffects"] and not out.get("directiveGaps") and out["planning"]["acceptsGoal"])
+             and not out["pendingEffects"] and not out.get("directiveGaps") and not out.get("intake")
+             and out["planning"]["acceptsGoal"])
     closed = ((out["settled"] or retired) and not out["running"] and not out["reserved"] and not holding
               and not host["counts"]["openWorkers"] and (retired or not host["observationGap"])
               and not host["discrepancies"] and not out["pendingEffects"] and not out["unmatchedWorkers"])
