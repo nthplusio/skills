@@ -17,7 +17,7 @@ import tempfile
 import test_acceptance
 from test_acceptance import GoalRuns, WORKER
 from test_preflight import CLOCK
-from test_run import SCRIPT
+from test_run import SCRIPT, review_flags
 
 
 AT = "2026-12-01T12:00:00+00:00"
@@ -198,7 +198,8 @@ class Replay(GoalRuns):
         self.write("check", "--criterion", "R1", "--reviewer", "T-review", "--outcome", "pass",
                    "--method", "compare sources", "--expected", "no date", "--observed", "none invented",
                    *source, script=QUALITY)
-        self.write("review-decisions", "--impact", "No outstanding choices for this finding",
+        impact = "No outstanding choices for this finding"
+        self.write("review-decisions", "--impact", impact, *review_flags(self.view()["decisionQueue"], impact),
                    "--area", "R1", "settled", "Neither source provides a reliable date")
         if not self.session:
             self.enter()

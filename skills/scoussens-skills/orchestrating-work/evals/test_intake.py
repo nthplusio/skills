@@ -258,6 +258,7 @@ class Intake(GoalRuns):
         words = "Compare three sources before accepting a date"
         host = self.original("third", "correction", words, scope="one", purpose="amend", criterion="R1")
         key = self.record("correction", "third", words, "--scope", "one")["id"]
+        self.assertIn("resolve-directive", self.refused("review-decisions", "--impact", "No impact on the result"))
         resolve = ("resolve-directive", "--request", key, "--reason", "The date must now have three sources")
         self.write(*resolve, "--criterion", "R1", reject=True)
         self.write(*resolve, "--unaffected", "--disclosed", "fiction", reject=True)
@@ -275,8 +276,15 @@ class Intake(GoalRuns):
         self.ok("sync", seen=False)
         self.write(*resolve, "--amendment", "A1")
         self.attempt("review")
+        queue = self.ok("next")["decisionQueue"]
+        change = next(c for c in queue["changes"] if c["id"] == "directive:" + key)
+        self.assertEqual(change["areas"], ["R1"])
+        self.assertIn("Q1", change["affected"])
+        self.assertIn("--change", self.refused("review-decisions", "--impact", "No impact on the result",
+                                               "--area", "R1", "settled", "The owner already decided"))
         self.ok("review-decisions", "--impact", "Check the new source", "--area", "R1", "settled",
                 "The owner required three sources in D1")
+        self.assertEqual(self.state()["run"]["decisionReview"]["links"][key]["amendment"], "A1")
         proof = self.root / "three.md"
         proof.write_text("A: April 1, B: April 2, C: April 2. No verified date.")
         self.check("--result-file", proof)

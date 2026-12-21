@@ -42,7 +42,7 @@ def adapter(run):
                 or not isinstance(host.get("owners"), dict)
                 or not isinstance(host["owners"].get(run.goal["id"], []), list)):
             raise ValueError
-        for key in ("messages", "rules", "ranges", "deliveries"):
+        for key in ("messages", "rules", "ranges", "deliveries", "destinations"):
             if not isinstance(host.get(key, []), list) or not all(isinstance(m, dict) for m in host.get(key, [])):
                 raise ValueError
     except (OSError, ValueError, TypeError):
