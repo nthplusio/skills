@@ -4,6 +4,7 @@ import json
 
 import directives
 import intake
+import lifecycle
 import persistence
 import quality
 
@@ -82,17 +83,20 @@ def budget(run):
     runs, faults = persistence.runs_of(persistence.records_of(run.workspace), {goal["id"]})
     if faults:
         raise persistence.Refusal(faults[0])
-    used = reserved = 0
+    used = 0
+    pending = set()
     for workspace in runs:
         try:
             state = json.loads((workspace / "state.json").read_bytes())
-            reserved += len(run.starts.slots(state["run"]["runId"], state["tasks"]))
+            allocation = lifecycle.Allocation(run.starts, workspace.name, state["run"]["runId"], state["tasks"])
+            pending.update(allocation.pending)
             for row in state["tasks"]:
                 if row["attempts"] != len(row["history"]):
                     raise ValueError("incomplete history")
                 used += row["attempts"]
         except (OSError, ValueError, KeyError, TypeError) as err:
             raise persistence.Refusal(f"cannot verify consumed owner budget at {workspace}: {err}") from err
+    reserved = len(pending)
     limit = policy["ceiling"]
     # An exact fit permits an existing reservation, never an additional start.
     remaining = None if limit is None else limit - used - reserved

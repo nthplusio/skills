@@ -1539,12 +1539,16 @@ class Run:
         return lifecycle().StartIndex({name: lifecycle().load(self.workspace.parent / name) for name in members})
 
     @cached_property
-    def slots(self):
-        return self.starts.slots(self.meta["runId"], self.rows.values())
+    def allocation(self):
+        return lifecycle().Allocation(self.starts, self.workspace.name, self.meta["runId"], self.rows.values())
 
-    @cached_property
+    @property
+    def slots(self):
+        return self.allocation.slots
+
+    @property
     def still_working(self):
-        return self.starts.still_working(self.rows.values())
+        return self.allocation.still_working
 
     def reserved(self, skip=None):
         return [{**self.rows[name], "reserved": slot} for name, slot in self.slots.items() if name != skip]
@@ -1770,14 +1774,13 @@ class Run:
         """The finished agents the lead may close on its own and has not. Each holds one of the run's
         worker slots, so the number of open workers stays within limits.concurrent. reuse names one the
         next task goes to, which then takes the slot its agent already holds."""
-        active = {r["agentId"] for r in self.running()}
-        active.update(r["reserved"].get("reuse") for r in self.reserved())
+        active = self.allocation.active.keys() | self.allocation.handles
         if self.settings.get("seatPlan"):
             owners = {e["agentId"] for r in self.rows.values() for e in r["history"] if e["term"] == "owner"}
             held = (owners | {a["agentId"] for a in self.adopted}) - self.closed_handles()
         else:
             held = {item["agentId"] for item in self.to_close(retained={}) if not self.asks_first(item)}
-        return sorted((held | set(self.still_working.values())) - active - {reuse})
+        return sorted(held - active - {reuse})
 
     def located(self, row):
         return row["whereabouts"] != "unknown"
@@ -1804,18 +1807,18 @@ class Run:
         budget = sibling("launch_policy").budget(self)
         data = lifecycle_data(self)
         controls = launch_controls(self, data, budget)
-        host = None
-        if self.tracks_closeout:
-            storage = sibling("persistence").run_health(self.workspace)
-            host = reconcile_host(self, data, storage, controls)
-        running = [r for r in self.observed_rows(host) if r["status"] == "running"]
-        reserved = self.reserved()
-        kept = self.retention()
-        to_close, spent = self.to_close(kept), self.spent()
         quality = self.quality_summary(observed)
         queue = self.decision_queue(members)
         review_inputs = queue.pop("snapshot", None)
         snapshot = launch_snapshot(self, queue, (quality or {}).get("drift", []), controls)
+        host = None
+        if self.tracks_closeout:
+            storage = sibling("persistence").run_health(self.workspace)
+            host = reconcile_host(self, data, storage, snapshot)
+        running = [r for r in self.observed_rows(host) if r["status"] == "running"]
+        reserved = self.reserved()
+        kept = self.retention()
+        to_close, spent = self.to_close(kept), self.spent()
         holding, pool = snapshot["holding"], snapshot["pool"]
         lc = lifecycle()
         free, _ = lc.launch_slots(snapshot)
@@ -1891,7 +1894,7 @@ class Run:
                 if self.tasks[name].get("fit"):
                     if lc.preflight(batch, assignments[name], None, "reserve", at):
                         continue
-                    batch["claims"][snapshot["here"], name] = assignments[name]["claim"]
+                    batch["claims"][self.workspace.name, assignments[name]["title"]] = assignments[name]["claim"]
                 launchable.append(name)
         elapsed = round(hours_since(self.meta["startedAt"], self.at), 2)
         live = [r for r in self.rows.values() if r["status"] != "pruned"]
@@ -1944,12 +1947,12 @@ class Run:
                            f"block of a task as {self.prefix or '<rootSlug>/'}<task>, then delete the old file.")
         for r in reserved:
             reason = preflight[r["name"]]["fresh"]
-            if reason["kind"] != "reserved":
+            if reason["kind"] != "reserved" or "operation" in reason:
                 notices.append(reason["message"])
                 continue
             if self.settings.get("seatPlan"):
                 target = r["reserved"].get("reuse") or r["reserved"]["title"]
-                notices.append(f"{r['name']} is reserved for {target}. Confirm the seat without task work before dispatch --prepare.")
+                notices.append(f"{r['name']} is reserved for {target}. Confirm the idle seat without task work, then check next.")
                 continue
             notices.append(f"{r['name']} was reserved at {r['reserved']['at']} and has no handle on record, so its "
                            f"launch is unknown: look for an agent titled `{r['reserved']['title']}` with the harness's "
@@ -2006,7 +2009,7 @@ class Run:
             "reserved": [{"task": r["name"], "title": r["reserved"]["title"], "since": r["reserved"]["at"],
                           **{k: r["reserved"][k] for k in ("reuse", "claim", "send", "unbound") if k in r["reserved"]}}
                          for r in reserved],
-            "workers": {"atOnce": limits["concurrent"], "running": len(running), "reserved": len(reserved),
+            "workers": {"atOnce": limits["concurrent"], "running": len(running), "reserved": len(self.allocation.pending),
                         "finishedStillOpen": len(holding)},
             # workers.running is every dispatched task still open, each holding a slot. This splits it by what the
             # lead has seen: working, unconfirmed, or stalled.
@@ -2430,7 +2433,7 @@ class Run:
                          f"`{self.decisions_cli('check')}` prints ok, run `{cli('next', writes=False)}` again.")
         for item in out["reserved"]:
             reason = out["preflight"][item["task"]]["fresh"]
-            if self.settings.get("seatPlan") or reason["kind"] != "reserved":
+            if self.settings.get("seatPlan") or reason["kind"] != "reserved" or "operation" in reason:
                 steps.extend(a["do"] for a in actions if a["type"] == "reservation" and a["subject"] == item["task"]
                              and a["run"] == self.workspace.name)
                 continue
@@ -3140,7 +3143,9 @@ def cmd_sync(args):
         required = run.settings.get("ledgerRequired", False)
         seat_plan = run.settings.get("seatPlan", False)
         limited = run.settings.get("modelLimits", {})
-        if seat_plan and run.reserved() and run.plan_edited():
+        if seat_plan and run.plan_edited() and any(
+                not slot.get("releasedAt") or slot.get("assignment", {}).get("plan") != plan_digest(run.plan)
+                for slot in run.slots.values()):
             raise Refusal("save the edits separately and restore the last synced plan; reconcile reservations before editing")
         if seat_plan and run.reserved() and (args.model_event or args.refresh_settings):
             raise Refusal("reconcile every reservation with dispatch or release before changing plan or model settings")
@@ -3230,12 +3235,10 @@ def cmd_sync(args):
             if name in run.tasks or row["status"] == "pruned":
                 continue
             if name in run.slots:
-                state = reservation_states(run, lifecycle_data(run))[name]
-                if state["claim"] or state["gate"]:
-                    raise Refusal(f"restore {name} to the plan and reconcile its launch before removing it")
+                raise Refusal(f"restore {name} to the plan and reconcile its launch before removing it")
             if row["status"] == "running":
                 kept.append(name)
-            elif row["status"] == "pending" and not row["attempts"]:
+            elif row["status"] == "pending" and not row["attempts"] and not row.get("releases"):
                 del run.rows[name]
                 pruned.append(name)
             else:
@@ -3498,24 +3501,26 @@ def launch_controls(run, data, budget):
 def launch_snapshot(run, queue, drift, controls):
     """Read shared inputs once per overview, or again under the writer lock for one transition."""
     limits = run.settings["limits"]
-    running, reserved = run.running(), run.reserved()
     here = str(run.workspace.resolve())
     claims, disposals, paths = {}, [], run.busy()
     pool = shared_capacity(run, limits["concurrent"], claims, disposals, paths)
-    return {**controls, "here": here, "pool": pool,
+    snapshot = {**controls, "here": here, "pool": pool,
             "environmentFacts": next((o for o in reversed(run.starts.observations) if o.get("environments")), {}),
             "profile": lifecycle().model_profile(run.settings), "writer": run.meta["writer"],
             "claims": claims, "disposals": disposals, "push": (run.meta["authority"] or {}).get("pushBranches"),
             "retained": {h for h, r in run.retention().items() if r["pending"]},
             "elsewhere": pool["used"] - pool["byRun"].get(here, 0),
             "limits": limits, "hoursLeft": run.hours_left(),
-            "busy": len(running) + len(reserved), "holding": run.holding(), "paths": paths,
-            "running": {r["agentId"]: r["name"] for r in running}, "closed": run.closed_handles(),
-            "reused": {r["reserved"]["reuse"] for r in reserved if r["reserved"].get("reuse")} |
-                      {r["reserved"]["send"]["handle"] for r in reserved if r["reserved"].get("send")},
+            "busy": len(run.allocation.active.keys() | run.allocation.pending.keys()),
+            "holding": run.holding(), "paths": paths,
+            "running": {h: name for h, (name, _) in run.allocation.active.items()}, "closed": run.closed_handles(),
+            "bound": run.allocation.handles,
+            "siblings": set() if pool["unreadable"] else sibling_handles(run, reserved_only=not controls["inventory"]),
             "qualityFault": run.quality_fault, "drift": drift, "ledgerFault": run.ledger_fault,
             "heldForReview": queue.get("heldForReview", []), "cli": CLI, "modelRecovery": MODEL_RECOVERY,
             "checkLedger": run.decisions_cli("check"), "listDecisions": run.decisions_cli("list", "--status open")}
+    snapshot["advice"] = {name: reservation_advice(run, snapshot, name, slot) for name, slot in run.slots.items()}
+    return snapshot
 
 
 def launch_assignment(run, snapshot, row, shared=True):
@@ -3533,6 +3538,7 @@ def launch_assignment(run, snapshot, row, shared=True):
     current = (issued.get("attempt") == row["attempts"] + 1 and issued.get("plan") == run.meta["planDigest"]
                and issued.get("writer") == run.meta["writer"])
     return {"row": {**row, "reserved": slot}, "task": task,
+            "claimKeys": {key for key, (_, bound) in run.allocation.pending.items() if bound is slot},
             "brief": issued.get("digest") if current else None,
             "title": slot["title"] if slot else lifecycle().launch_title(run.meta["runId"], row),
             "excluded": {e["agentId"] for n in independent if n in run.rows for e in run.rows[n]["history"]},
@@ -3543,24 +3549,82 @@ def launch_assignment(run, snapshot, row, shared=True):
             "finalHold": run.final_hold(row), "paths": paths, "conflicts": conflicts}
 
 
-def launch_gate(run, row, handle, *, kind=None, route=None, collect=None, evidence=None, prepare=False, effect=None):
-    at = run.at.isoformat()
+def reservation_advice(run, snapshot, name, slot):
+    """Try the concrete recovery step on a disposable assignment, just as the writer will."""
+    lc, at = lifecycle(), run.at.isoformat()
+    state = snapshot["reservations"][name]
+    if run.plan_edited():
+        return {"kind": "reserved", "operation": slot["title"],
+                "message": f"Restore the synced plan and reconcile {name} before changing the assignment."}
+    gate = lc.launch_barrier(snapshot, name, slot)
+    if gate and gate["kind"] == "delivery" and state["state"] == "unstarted":
+        try:
+            release_receipt(run, snapshot["inventory"], slot, state, state["receipt"])
+        except Refusal as err:
+            return {"kind": "reserved", "operation": gate["operation"], "message": f"Hold {name}: {err}. Do not resend."}
+        return gate
+    if gate and gate["kind"] == "unbound":
+        stage, handle = "reserve", gate["handle"]
+    elif gate and (gate["kind"] == "launch-receipt" or gate["kind"] == "delivery" and state["state"] == "observed"):
+        stage, handle = "dispatch", gate["handle"]
+    elif not gate and snapshot["inventory"] and (slot.get("reuse") or state["matches"]):
+        stage, handle = "prepare", slot.get("reuse") or state["matches"][0]
+    elif not gate and not snapshot["inventory"]:
+        stage, handle = "dispatch", slot.get("reuse")
+    else:
+        return gate
+    send = slot.get("send", {})
+    fit = run.tasks.get(name, {}).get("fit", {})
+    worker = state.get("worker") or {}
+    if stage == "prepare":
+        worker = lc.latest_view(snapshot["inventory"], handle, at)[0] or {}
+    routes = worker.get("routes") or []
+    route = send.get("route") or fit.get("route") or next((r for r in ("transfer", "shared", "push") if r in routes), None)
+    methods = worker.get("collect") or []
+    collect = send.get("collect") or fit.get("collect") or next((c for c in ("wait", "report", "check") if c in methods), None)
+    try:
+        kind = agent_kind(run, send.get("kind")) if stage != "reserve" else None
+        checked_assignment(run, snapshot, run.rows[name], handle, kind=kind, route=route, collect=collect,
+                           evidence=state.get("result"), prepare=stage == "prepare")
+    except Refusal as err:
+        reason = err.report["reason"] if err.report else {"kind": "worker-fit", "message": str(err)}
+        return {"kind": "reserved", "handle": handle, "operation": slot["title"], "blockedBy": reason,
+                "message": f"Hold {name} on {handle or slot['title']}: {reason['message'].rstrip('.')}. Recheck with next."}
+    if stage == "prepare":
+        return {"kind": "reserved", "handle": handle, "operation": slot["title"], "prepare": True,
+                "message": f"Confirm the idle worker {handle}, then run dispatch --prepare for {name} before sending once."}
+    return gate
+
+
+def launch_gate(run, row, handle, **options):
     drift = sibling("quality").drift(run.quality, run.plan) if run.quality else []
     controls = launch_controls(run, lifecycle_data(run), sibling("launch_policy").budget(run))
     snapshot = launch_snapshot(run, run.decision_queue(), drift, controls)
+    return checked_assignment(run, snapshot, row, handle, **options)
+
+
+def checked_assignment(run, snapshot, row, handle, *, kind=None, route=None, collect=None, evidence=None,
+                       prepare=False, effect=None):
     stage = "prepare" if prepare else "dispatch" if kind else "reserve"
     assignment = launch_assignment(run, snapshot, row, not kind or shares_checkout(kind, route))
     if effect:
         stage = "launch"
         assignment["launchEffect"] = effect
     if kind:
-        snapshot["siblings"] = (set() if snapshot["pool"]["unreadable"] else
-                                sibling_handles(run, reserved_only=not snapshot["inventory"]))
         assignment.update(lead=kind["term"] == "lead", evidence=(evidence or "").strip(), route=route, collect=collect)
-    reason = lifecycle().preflight(snapshot, assignment, handle, stage, at)
+    reason = lifecycle().preflight(snapshot, assignment, handle, stage, run.at.isoformat())
     if reason:
         raise Refusal(reason["message"], {"ok": False, "task": row["name"], "handle": handle,
                                           "stage": stage, "reason": reason})
+    if kind and not snapshot["push"]:
+        if route == "push":
+            raise Refusal("--route push says the agent's starting work reached it on a pushed branch, and this run's "
+                          "authority does not allow pushing branches; confirm the original route or ask the owner")
+        if kind["workspace"] == "isolated" and route != "transfer":
+            raise Refusal(f"a {kind['native']} on {run.meta['harness']} works in its own workspace and cannot see "
+                          "unpushed commits, and this run's authority does not allow pushing branches; when the "
+                          "harness's file transfer carried your unpushed work to it, record the launch with --route "
+                          "transfer. Otherwise confirm the route with the owner")
     return assignment
 
 
@@ -3572,6 +3636,7 @@ def cmd_budget(args):
 
 def reservation(run, row, assignment, reuse=None):
     binding = {"run": run.meta["runId"], "task": row["name"], "attempt": row["attempts"] + 1,
+               "plan": run.meta["planDigest"],
                "seat": assignment["task"].get("seat"), "model": assignment["model"], "brief": assignment["brief"]}
     slot = {"at": now(), "title": assignment["title"], "assignment": binding}
     if "claim" in assignment:
@@ -3602,6 +3667,35 @@ def cmd_reserve(args):
                 "reserved": row["reserved"]["at"]}
 
 
+def release_receipt(run, data, reservation, state, evidence):
+    """Return the unused handle and observation, without changing its ownership."""
+    claim = state["claim"]
+    if claim and claim["status"] != "done":
+        raise Refusal(f"settle {claim['id']} against the host before releasing its reservation")
+    if state["state"] != "unstarted":
+        raise Refusal(state["gate"]["message"])
+    if not run.settings.get("seatPlan"):
+        return None, None
+    lc, at = lifecycle(), run.at.isoformat()
+    full, _ = lc.complete_view(data, at)
+    send = reservation.get("send")
+    since = (send or reservation)["at"]
+    if not full or lc.moment(full["at"]) < lc.moment(since):
+        raise Refusal("observe all workers after reservation before release")
+    matches = state["matches"]
+    handle = send["handle"] if send else reservation.get("reuse")
+    if not handle and len(matches) == 1 and matches[0] in {a["agentId"] for a in run.adopted}:
+        handle = matches[0]
+    if (matches or claim) and matches != [handle]:
+        raise Refusal("reconcile the reserved title before release; adopt any unused acknowledgement worker first")
+    if not handle:
+        return None, full["id"]
+    worker, obs, _ = lc.latest_view(data, handle, at, since=since)
+    if not worker or not obs["complete"] or worker.get("state") not in ("idle", "blocked") or not (evidence or "").strip():
+        raise Refusal(f"confirm {handle} is inactive and supply --evidence of observed non-delivery before release")
+    return handle, obs["id"]
+
+
 def cmd_release(args):
     with Lock(args.workspace):
         run = open_run(args, plan=False)
@@ -3610,35 +3704,15 @@ def cmd_release(args):
             raise Refusal(f"{args.task} is not reserved; there is nothing to release")
         data = lifecycle_data(run)
         state = reservation_states(run, data)[args.task]
-        claim = state["claim"]
-        if claim and claim["status"] != "done":
-            raise Refusal(f"settle {claim['id']} against the host before releasing its reservation")
-        if state["state"] != "unstarted":
-            raise Refusal(state["gate"]["message"])
         reservation = run.slots[args.task]
-        receipt = None
-        if run.settings.get("seatPlan"):
-            full, _ = lifecycle().complete_view(data)
+        handle, receipt = release_receipt(run, data, reservation, state, args.evidence)
+        if handle:
             send = reservation.get("send")
-            if not full or lifecycle().moment(full["at"]) < lifecycle().moment((send or reservation)["at"]):
-                raise Refusal("observe all workers after reservation before release")
-            matches = state["matches"]
-            handle = send["handle"] if send else reservation.get("reuse")
-            if not handle and len(matches) == 1 and matches[0] in {a["agentId"] for a in run.adopted}:
-                handle = matches[0]
-            if (matches or claim) and matches != [handle]:
-                raise Refusal("reconcile the reserved title before release; adopt any unused acknowledgement worker first")
-            if handle:
-                worker, obs, _ = lifecycle().latest_view(data, handle, since=(send or reservation)["at"])
-                if (not worker or not obs["complete"] or worker.get("state") not in ("idle", "blocked") or
-                        not (args.evidence or "").strip()):
-                    raise Refusal(f"confirm {handle} is inactive and supply --evidence of observed non-delivery before release")
-                if send and not reservation.get("reuse"):
-                    run.adopted.append({"agentId": handle, "handleKind": send["kind"], "note": args.evidence,
-                                        "at": now(), "closed": None})
-                reservation["reuse"] = handle
-                run.attention(f"Released {args.task} on {handle} ({obs['id']}): {args.evidence}")
-            receipt = obs["id"] if handle else full["id"]
+            if send and not reservation.get("reuse"):
+                run.adopted.append({"agentId": handle, "handleKind": send["kind"], "note": args.evidence,
+                                    "at": now(), "closed": None})
+            reservation["reuse"] = handle
+            run.attention(f"Released {args.task} on {handle} ({receipt}): {args.evidence}")
         row.setdefault("releases", []).append({**reservation, "releasedAt": now(), "evidence": args.evidence,
                                                 "receipt": receipt})
         row["reserved"] = None
@@ -3687,18 +3761,6 @@ def cmd_dispatch(args):
             raise Refusal(f"a {kind['native']} cannot be given a model on {run.meta['harness']}, so it does not run on "
                           f"{args.task}'s seat {task['model']}; pass --model with the model it really runs on, "
                           "or launch an agent kind that can be given the seat")
-        pushing = run.meta["authority"]["pushBranches"]
-        if args.route == "push" and not pushing:
-            raise Refusal("--route push says the agent's starting work reached it on a pushed branch, and this run's "
-                          "authority does not allow pushing branches; stop the agent you launched, then use --route "
-                          "transfer or shared for how its work really reached it, or get the owner's leave to push")
-        if kind["workspace"] == "isolated" and not pushing and args.route != "transfer":
-            raise Refusal(f"a {kind['native']} on {run.meta['harness']} works in its own workspace and cannot see "
-                          "unpushed commits, and this run's authority does not allow pushing branches; when the "
-                          "harness's file transfer carried your unpushed work to it, record the launch with --route "
-                          "transfer. Otherwise stop the agent you launched, then use an agent kind that shares your "
-                          "workspace, or get the owner's leave to push, set authority.pushBranches to true in "
-                          "plan.json and run sync")
         # Legacy unseated dispatch can reserve and bind in the same atomic write.
         reserved = run.slots.get(args.task) or reservation(run, row, assignment)
         model = args.model or task["model"]
@@ -3771,6 +3833,8 @@ def cmd_dispatch(args):
         elif task.get("verifies"):
             row["verifiedAttempt"] = run.rows[task["verifies"]]["attempts"]
         started = send["at"] if send else launch["startedAt"] if launch else now()
+        if row["reserved"] and row["reserved"]["title"] != reserved["title"]:
+            row.setdefault("releases", []).append({**row["reserved"], "releasedAt": now()})
         row.update(status="running", agentId=args.handle_id, handleKind=kind["native"], handleTerm=kind["term"],
                    model=model, attempts=row["attempts"] + 1, startedAt=started,
                    finishedAt=None, lastUpdate=now(),
@@ -4237,7 +4301,7 @@ def cmd_adopt(args):
             raise Refusal("another run owns this handle; reconcile it there instead of adopting it")
         if any(r["reserved"].get("send", {}).get("handle") == args.handle_id for r in run.reserved()):
             raise Refusal("this handle has a pending send; confirm delivery or non-delivery before adoption")
-        if any(args.handle_id in s["handles"] for s in reservation_states(run, lifecycle_data(run)).values()):
+        if args.handle_id in run.allocation.handles:
             raise Refusal("this worker belongs to a reserved launch; reconcile it instead of adopting it")
         note = " ".join(args.note.split())
         if not note:
@@ -5014,10 +5078,7 @@ def sibling_handles(run, reserved_only=False):
             other = read_json(ws / "state.json", "state.json")
             member = ws.name in getattr(run, "goal", {}).get("members", [])
             index = run.starts if member else lifecycle().StartIndex({ws.name: lifecycle().load(ws)})
-            for slot in index.slots(other["run"]["runId"], other["tasks"]).values():
-                handles.update(index.handles(slot))
-                if handle := slot.get("send", {}).get("handle") or slot.get("reuse"):
-                    handles.add(handle)
+            handles.update(lifecycle().Allocation(index, ws.name, other["run"]["runId"], other["tasks"]).handles)
             if reserved_only and not member:
                 continue
             handles.update(e["agentId"] for row in other["tasks"] for e in row.get("history", []))
@@ -5045,6 +5106,7 @@ def lifecycle_records(run):
             "attempts": attempts,
             "retained": [handle for handle, record in kept.items() if record["pending"]],
             "siblingHandles": sorted(sibling_handles(run)),
+            "pendingCount": len(run.allocation.pending), "detached": run.allocation.detached(),
             "reserved": [{"task": r["name"], **r["reserved"]} for r in run.reserved()],
             "adopted": [{"handle": e["agentId"], "closed": bool(e["closed"])} for e in run.adopted],
             "toClose": [{"agentId": item["agentId"], "task": item["task"], "askOwner": run.settings.get("seatPlan") or run.asks_first(item)}
@@ -5059,18 +5121,20 @@ def shared_capacity(run, pool, claims=None, disposals=None, paths=None):
             other = run if path.parent.resolve() == run.workspace.resolve() else Run(path.parent, run.at)
             if paths is not None and other is not run:
                 paths.extend((f"{other.workspace.name}/{name}", owned, shared) for name, owned, shared in other.busy())
+            allocation = other.allocation
             if claims is not None:
-                for row in other.running() + other.reserved() + [other.rows[name] for name in other.still_working]:
-                    claim = (row["reserved"] or row["history"][-1]).get("claim")
-                    if row["reserved"] and not claim:
-                        claim = other.tasks.get(row["name"], {}).get("fit")
+                for key, (name, binding) in (allocation.active | allocation.pending).items():
+                    claim = binding.get("claim")
+                    if binding.get("unbound"):
+                        claim = other.tasks.get(name, {}).get("fit")
                     if claim:
-                        claims[str(path.parent.resolve()), row["name"]] = claim
+                        if claims.setdefault(key, claim) != claim:
+                            raise Refusal(f"reconcile conflicting claims for worker {key}")
                 disposals.extend({**op, "sibling": other is not run} for op in lifecycle_data(other)["operations"]
                                  if op["action"] == "delete")
             # Keyed by workspace: two runs under one root can carry the same run ID.
-            runs.append({"runId": str(other.workspace.resolve()), "running": [r["agentId"] for r in other.running()],
-                         "reserved": [r["name"] for r in other.reserved()], "holding": other.holding()})
+            runs.append({"runId": str(other.workspace.resolve()), "running": allocation.active.keys() | allocation.handles,
+                         "reserved": allocation.pending.keys() - allocation.handles, "holding": other.holding()})
         except Exception:  # a run that cannot be read is reported, never guessed at
             unreadable.append(str(path.parent))
     return {**lifecycle().capacity(runs, pool), "unreadable": unreadable}
@@ -5086,16 +5150,20 @@ def reconcile_host(run, data, storage, controls):
     records = lifecycle_records(run)
     records["controls"] = controls
     report = lc.reconcile(records, {**data, "grants": list(sibling("intake").current_grants(run, data))}, at)
-    if run.settings.get("seatPlan"):
-        for action in report["actions"][:]:
-            if action["do"] != "archive":
-                continue
-            handle = action["handle"]
-            why, _ = archive_gate(run, data, handle, at)
-            reason = why or (not storage.get("current") and RECOVERY_HOLD)
-            if reason:
-                report["actions"].remove(action)
-                report["holds"].append({"handle": handle, "why": reason})
+    for action in report["actions"][:]:
+        reason = None
+        if action["do"] == "release":
+            name = action["task"]
+            try:
+                release_receipt(run, data, run.slots[name], controls["reservations"][name], action.get("evidence"))
+            except Refusal as err:
+                reason = str(err)
+        elif action["do"] in ("archive", "record-close"):
+            why, _ = archive_gate(run, data, action["handle"], at)
+            reason = controls["pause"] or why or (run.tracks_closeout and not storage.get("current") and RECOVERY_HOLD)
+        if reason:
+            report["actions"].remove(action)
+            report["holds"].append({**{k: action[k] for k in ("handle", "task") if k in action}, "why": reason})
     return report
 
 
@@ -5115,7 +5183,9 @@ def cmd_reconcile(args):
     run = Run(args.workspace)
     data = lifecycle_data(run)
     controls = launch_controls(run, data, sibling("launch_policy").budget(run))
-    report = reconcile_host(run, data, sibling("persistence").run_health(run.workspace), controls)
+    drift = sibling("quality").drift(run.quality, run.plan) if run.quality else []
+    snapshot = launch_snapshot(run, run.decision_queue(), drift, controls)
+    report = reconcile_host(run, data, sibling("persistence").run_health(run.workspace), snapshot)
     if hasattr(run, "goal"):
         report["intakeRanges"] = sibling("routing").ranges(run)
         report["intake"] = sibling("routing").pending(run, report["intakeRanges"])
@@ -5126,7 +5196,8 @@ def cmd_reconcile(args):
         "dispatch": lambda a: f"{CLI} dispatch {ws} {write} --task {a['task']} --handle-id {shell_word(a['handle'])} "
                               "--brief <the brief you sent>" + (" --route <original route> --collect <original collection>"
                                                                 if run.settings.get("seatPlan") else ""),
-        "release": lambda a: f"{CLI} release {ws} {write} --task {a['task']}",
+        "release": lambda a: f"{CLI} release {ws} {write} --task {a['task']}" +
+                             (f" --evidence {a['evidence']}" if a.get("evidence") else ""),
         "settle": lambda a: f"{CLI} effect {ws} {write} --settle {a['op']} --outcome {a['outcome']} "
                             f"--evidence {a.get('evidence', '<the observation that shows it>')}",
         "archive": lambda a: f"{CLI} effect {ws} {write} --intend archive --target {shell_word(a['handle'])}",
@@ -5138,7 +5209,7 @@ def cmd_reconcile(args):
             action["command"] = commands[action["do"]](action)
     entry_needed = data["epoch"]["id"] == 0 or data["epoch"]["needsEntry"]
     return {"ok": True, "entryNeeded": entry_needed, "checkpoint": state_digest(run),
-            "capacity": shared_capacity(run, run.settings["limits"]["concurrent"]), **report}
+            "capacity": snapshot["pool"], **report}
 
 
 def cmd_observe(args):
@@ -5403,9 +5474,7 @@ def cmd_effect(args):
                     raise Refusal("refresh the complete worker listing before settling done; the reserved title "
                                   "must have identified one new, unarchived worker doing the work")
             elif args.outcome == "absent" and op.get("checkedAt"):
-                full, _ = lc.complete_view(data)
-                if (not state or state["state"] != "unstarted" or state["matches"]
-                        or not seated and (not full or lc.moment(full["at"]) < lc.moment(since))):
+                if not state or not state.get("absent"):
                     raise Refusal("confirm absence under the checked title in a fresh listing of all workers")
         lc.settle(data, op["id"], args.outcome, args.evidence)
         if proof:

@@ -42,7 +42,11 @@ Then run `run.py reconcile <workspace>`. It changes nothing and prints:
 
 Reserve one assignment at a time. Run `next` after each write. If the host already shows the attempt title, reconcile it before sending any brief. If a check fails under lock, read `reason` and refresh `next`. For a plan without seats, record the launch with `dispatch` as before.
 
-Each reservation belongs to one run, task and attempt. All runs under the goal read the same evidence. A working handle seen in any member's listing holds the slot, even when the listing arrives after `release`. A later pause, denial, lower ceiling, restart or listing that shows the worker idle, archived or missing cannot erase that evidence.
+Each reservation holds a provisional slot until a worker binds to it. All runs under the goal read the same evidence. Count distinct worker handles, even if two workers started under the same task and attempt. Seeing the same handle twice consumes one slot. The owner’s start ceiling still counts each recorded dispatch, including reuse.
+
+A working handle seen in any member's listing keeps its slot and original storage claim, even after `release`, renaming or removing the task, or starting a replacement. A pause, denial, restart or later listing that shows the worker idle, archived or missing cannot erase the start. `detached-launch` identifies a worker outside the task's current attempt. Preserve its result and recover its original assignment before considering another launch. Do not adopt it as an unrelated worker.
+
+The recorder checks the proposed recovery against the same inventory and limits as the write. If `next.preflight[task].fresh.blockedBy` names a shortage, restore space at the claimed location and observe again. If it names a changed assignment, restore and sync the original plan and recover the exact issued brief. Never expand a verifier's proof limits to fit a later plan.
 
 Follow any `settle` action in `reconcile` first. For `unbound`, the host saw the exact title before reservation. In the owning run, use `reserve --task <task> --reuse <handle>` with the handle `reconcile` names. This binds the existing worker to the issued brief, seat, routes, resource claim and proof limits. It gives no permission to send anything.
 
@@ -105,7 +109,7 @@ For `effect --intend launch --target <task>`, refresh the original grant and any
 
 Without a configured seat, observe all workers after the check. To settle `done`, cite the complete listing that showed exactly one new handle under `operation.title` with `state: "working"` and `archived: false`. After re-entry, refresh the listing even if the worker has finished. `reconcile` supplies the original observation ID for `--evidence`. Record the resulting `launch-receipt` as above. To settle `absent`, confirm that the launch never happened and the complete listing has no worker under that title.
 
-If you lose the reply, inspect the host for the reserved title. Never repeat `--check` to recover permission. Settle `done` for an observed launch. Only confirmed non-execution permits `absent`, then a new intent or an observed release of the reservation.
+If you lose the reply, inspect the host for the reserved title. Never repeat `--check` to recover permission. Settle `done` for an observed launch. Only confirmed non-execution permits `absent`. If the listing shows only an earlier worker, settle the missing replacement under its own checked title, then reconcile the earlier worker. Do not start another replacement.
 
 ### Free only attributable space
 
