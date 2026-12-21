@@ -92,14 +92,14 @@ class Triage(unittest.TestCase):
 
     def test_a_create_uses_the_trackers_own_names(self):
         # Prevents: creates with no project or kind label, and a priority Linear reads back as P2, not medium.
-        tracker = {"values": {**TRACKER["values"], "project": "MLP", "teams": ["UI", "API"],
+        tracker = {"values": {**TRACKER["values"], "project": "Web", "teams": ["UI", "API"],
                               "priority_scale": {"medium": "P2"}, "labels": {"bug": "Type › bug", "needs-info": "Needs info"}}}
         verdict = {**LEDGER["findings"][0]["verdict"], "labels": ["needs-info", "grid"]}
         frozen = self.plan({**LEDGER, "findings": [finding("N1", verdict, frames=LEDGER["findings"][0]["frames"])]}, tracker)
         fields = frozen["writes"][0]["fields"]
-        self.assertEqual((fields["project"], fields["priority"], fields["labels"]), ("MLP", "P2", ["Needs info", "grid", "Type › bug"]))
+        self.assertEqual((fields["project"], fields["priority"], fields["labels"]), ("Web", "P2", ["Needs info", "grid", "Type › bug"]))
         ticket = {"title": fields["title"], "team": "UI", "parent": "UI-757", "priority": "P2", "status": "Triage",
-                  "project": "MLP", "labels": ["Needs info", "grid", "Type › bug"], "body": fields["body"], "attachments": ["N1.png"]}
+                  "project": "Web", "labels": ["Needs info", "grid", "Type › bug"], "body": fields["body"], "attachments": ["N1.png"]}
         self.assertEqual(triage.compare(frozen, "W1", ticket), [])
         # An observation takes no kind label, and a tracker with no label names adds none.
         observed = finding("N1", {**LEDGER["findings"][0]["verdict"]}, kind="observation")
@@ -107,6 +107,42 @@ class Triage(unittest.TestCase):
         self.assertNotIn("labels", self.plan({**LEDGER, "findings": [LEDGER["findings"][0]]})["writes"][0]["fields"])
         with self.assertRaisesRegex(ValueError, "team DEVOPS is not one of tracker.teams"):
             self.plan({**LEDGER, "findings": [finding("N1", {**verdict, "team": "DEVOPS"})]}, tracker)
+
+    def test_a_meeting_item_files_without_a_recording_offset(self):
+        # Prevents: refusing a finding from a chat thread or meeting note, which has a link but no offset.
+        item = {k: v for k, v in finding("N1", LEDGER["findings"][0]["verdict"], kind="task").items() if k != "at"}
+        write = self.plan({**LEDGER, "findings": [{**item, "link": "https://chat.example/m/42"}]})["writes"][0]
+        self.assertEqual(write["evidence"], [{"link": "https://chat.example/m/42"}])
+        self.assertIn("Evidence: https://chat.example/m/42", write["fields"]["body"])
+        with self.assertRaisesRegex(ValueError, "expected at, a recording offset, or link"):
+            triage.check({**LEDGER, "findings": [item]})
+
+    def test_an_owner_becomes_the_assignee_only_through_attendees(self):
+        # Prevents: guessing a tracker user from a spoken name, or hiding that the owner could not be matched.
+        verdict = {**LEDGER["findings"][0]["verdict"], "owner": "Ana Ruiz"}
+        ledger = {**LEDGER, "findings": [finding("N1", verdict)]}
+        matched = self.plan({**ledger, "attendees": {"Ana Ruiz": "ana@example.com"}})["writes"][0]
+        self.assertEqual((matched["fields"]["assignee"], matched["defaulted"]), ("ana@example.com", ["status"]))
+        self.assertNotIn("unmatched_owner", matched)
+        unmatched = self.plan({**ledger, "attendees": {"Lee Park": "lee@example.com"}})["writes"][0]
+        self.assertEqual((unmatched["fields"]["assignee"], unmatched["defaulted"], unmatched["unmatched_owner"]),
+                         (None, ["assignee", "status"], "Ana Ruiz"))
+
+    def test_a_decision_is_reported_and_writes_nothing(self):
+        # Prevents: filing a ruling from a meeting as a ticket.
+        decision = finding("N9", {"type": "decided", "decision": "The owner rewrites the encoding notice first."}, kind="decision")
+        frozen = self.plan({**LEDGER, "findings": [*LEDGER["findings"], decision]})
+        self.assertNotIn("N9", [w["finding"] for w in frozen["writes"]])
+        self.assertIn("N9", [r["finding"] for r in frozen["reported"]])
+
+    def test_every_copy_of_the_shared_core_matches(self):
+        # Prevents: a skill filing through an older triage.py than the one this skill's tests cover.
+        for path in ("scripts/triage.py", "references/filing.md", "references/findings-ledger.md"):
+            for copy_ in sorted(SKILL.parent.glob(f"*/{path}")):
+                if copy_.parent.parent != SKILL:
+                    with self.subTest(copy=str(copy_.relative_to(SKILL.parent))):
+                        self.assertEqual(copy_.read_bytes(), (SKILL / path).read_bytes(),
+                                         f"copy triaging-test-feedback/{path} to {copy_.relative_to(SKILL.parent)}")
 
     def test_approval_covers_one_frozen_plan(self):
         # Prevents: filing something the approved plan did not list, such as an unplanned retitle.
