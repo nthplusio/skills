@@ -3,7 +3,7 @@
   "published": "https://ampcode.com/artifacts/skills-decisions-0ea8492d-e084-41ef-83ce-7b7bb6dd58b2",
   "notesPublished": null,
   "links": [],
-  "nextId": 73,
+  "nextId": 74,
   "entries": [
     {
       "consequences": null,
@@ -2178,10 +2178,37 @@
         "where": "https://ampcode.com/artifacts/skills-decisions-0ea8492d-e084-41ef-83ce-7b7bb6dd58b2?version=1 (revision 11, D72)"
       },
       "added": "2026-12-21T08:30:46.252+00:00"
+    },
+    {
+      "id": "D73",
+      "kind": "decided",
+      "question": "Stop rule for start accounting: after review round 8, one fix pass, then accept with remaining edge cases documented as known limitations.",
+      "recommendation": "",
+      "why": "The owner chose (a) on 21 December after five consecutive reviews found new start-accounting event orders.",
+      "now": "",
+      "example": "",
+      "options": [],
+      "steps": [],
+      "ifWait": "",
+      "tradeoff": "",
+      "blocks": [],
+      "after": [],
+      "determination": null,
+      "consequences": [],
+      "supersededBy": null,
+      "legacy": false,
+      "status": "standing",
+      "ruling": null,
+      "withdrawn": null,
+      "shown": {
+        "at": "2026-12-21T20:02:15.561+00:00",
+        "where": "https://ampcode.com/threads/T-01a28aed-6818-752c-aa1a-ea61ad2dd7e9 (lead reply after the owner chose (a), 21 December)"
+      },
+      "added": "2026-12-21T19:52:50.752+00:00"
     }
   ],
   "documentRequired": true,
-  "publishedRevision": "653d4d2b35baabc2b72c25735d987e391548f00d82470b73d499ac188de60a73",
+  "publishedRevision": "cc98c6bd3e56b33ac6f32f30f39faf0ec0fbfebe80ebba9b535e03d19d7efbcf",
   "publishedBlockers": [
     "66690c66601ea3d017a021ec6857588a510547bd435c4e94d01561c7744a440f",
     "2e17d4783c76f0c9e17d7060ac1b4af7874d08c275ec8673c84c1d5b925a7661",
