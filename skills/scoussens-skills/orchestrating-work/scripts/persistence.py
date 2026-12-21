@@ -946,6 +946,7 @@ def obligations(lead, runs):
               for w in lead.get("unmatchedWorkers", [])]
     for slug, out in runs:
         if out is None:
+            items.append(("unchecked-run", slug))
             continue
         items += [("attempt-running", f"{slug}/{r['task']}") for r in out["running"]]
         items += [("launch-uncertain", f"{slug}/{r['task']}") for r in out["reserved"]]
@@ -1068,9 +1069,9 @@ def resume(root, handle, overview, cli, skill_text, store=None, hook=None, page=
     for run in runs:
         try:
             seen.append((run, overview(run)))
-        except Exception as err:  # a run it cannot read is a fault on the card, never a crash
-            faults.append(f"recovery fault: {run / 'state.json'} cannot be read ({err}); its .bak or the store's "
-                          "checkpoint holds the last good copy")
+        except Exception:  # do not quote private output or prescribe restoring data for a code failure
+            faults.append(f"recovery fault: cannot evaluate {run.name}. Have the recorder maintainer check next "
+                          "on this run before launching or accepting its work.")
             seen.append((run, None))
     if page is None and not faults:
         try:
@@ -1078,6 +1079,12 @@ def resume(root, handle, overview, cli, skill_text, store=None, hook=None, page=
         except Refusal as err:
             faults.append(str(err))
     items = obligations(lead, [(run.name, out) for run, out in seen])
+    from health import diagnostics
+    try:
+        items.extend(("hook-fault", diagnostics.describe(fault)) for fault in diagnostics.read(records, handle)
+                     if fault["operation"] != "action")  # action gates come from the current evaluation
+    except diagnostics.ERRORS:
+        items.append(("hook-fault", diagnostics.MANUAL))
     pages = pages_of(items)
     listing = sha(json.dumps(items).encode())[:12]
     if page is not None:
@@ -1204,9 +1211,11 @@ def check_store_history(records, lead, store):
         check_lineage(point, records.parent)
 
 
-def pointers(root, handle, cli, skill_text, store=None, hook=None):
+def pointers(root, handle, cli, skill_text, store=None, hook=None, hook_protocol=None, hook_skill=None):
     q = shlex.quote
     via = f" --hook {q(hook)}" if hook else ""
+    if hook_protocol:
+        via += f" --hook-protocol {hook_protocol} --hook-skill {q(hook_skill)}"
     """(text, paths) for harness hooks: one pointer per lead with a record under root (for handle, when given),
     including an idle one, and a fault for a lead whose record cannot be read or is gone while a store still
     names it. Only a proven history conflict writes a fence, before the hook reports it."""

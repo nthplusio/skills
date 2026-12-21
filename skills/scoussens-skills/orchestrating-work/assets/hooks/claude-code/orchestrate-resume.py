@@ -8,11 +8,13 @@ Set ORCHESTRATE_RUN_PY when this file is not inside the installed skill."""
 
 import json
 import os
-import subprocess
 import sys
 from pathlib import Path
 
+HOOK_PROTOCOL = 2
 RUN_PY = os.environ.get("ORCHESTRATE_RUN_PY") or str(Path(__file__).resolve().parents[3] / "scripts" / "run.py")
+sys.path[:0] = [str(Path(__file__).resolve().parents[1]), str(Path(RUN_PY).resolve().parent.parent / "assets/hooks")]
+import diagnostics
 
 
 def main():
@@ -22,20 +24,10 @@ def main():
         event = {}
     event = event if isinstance(event, dict) else {}
     root = os.environ.get("CLAUDE_PROJECT_DIR") or event.get("cwd") or "."
-    argv = [sys.executable, "-B", RUN_PY, "leads", "--root", root, "--hook", "Claude Code"]
-    if isinstance(event.get("session_id"), str):
-        argv += ["--handle", event["session_id"]]
-    try:
-        done = subprocess.run(argv, capture_output=True, text=True)
-        sys.stdout.write(done.stdout if done.returncode == 0 else fault(f"it exited {done.returncode}"))
-    except OSError as err:
-        sys.stdout.write(fault(str(err)))  # the pointer helps; it never gates a session
+    handle = event.get("session_id") if isinstance(event.get("session_id"), str) else None
+    text, _ = diagnostics.invoke(RUN_PY, root, handle, "Claude Code", "entry", HOOK_PROTOCOL)
+    sys.stdout.write(text)
     return 0
-
-
-def fault(why):
-    return (f"Orchestrating-work recovery fault: the resume hook could not run {RUN_PY} ({why}). If you lead "
-            "orchestrated work, find the installed orchestrating-work skill and run its scripts/run.py resume.\n")
 
 
 if __name__ == "__main__":

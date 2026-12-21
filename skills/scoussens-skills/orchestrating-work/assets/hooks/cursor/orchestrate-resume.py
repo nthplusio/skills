@@ -10,27 +10,13 @@ Set ORCHESTRATE_RUN_PY when this file is not inside the installed skill."""
 import json
 import os
 import re
-import subprocess
 import sys
 from pathlib import Path
 
+HOOK_PROTOCOL = 2
 RUN_PY = os.environ.get("ORCHESTRATE_RUN_PY") or str(Path(__file__).resolve().parents[3] / "scripts" / "run.py")
-
-
-def leads(root, handle, *extra):
-    argv = [sys.executable, "-B", RUN_PY, "leads", "--root", root, "--hook", "Cursor", *extra]
-    if handle:
-        argv += ["--handle", handle]
-    try:
-        done = subprocess.run(argv, capture_output=True, text=True)
-    except OSError as err:
-        return fault(str(err))
-    return done.stdout.strip() if done.returncode == 0 else fault(f"it exited {done.returncode}")
-
-
-def fault(why):
-    return (f"Orchestrating-work recovery fault: the resume hook could not run {RUN_PY} ({why}). If you lead "
-            "orchestrated work, find the installed orchestrating-work skill and run its scripts/run.py resume.")
+sys.path[:0] = [str(Path(__file__).resolve().parents[1]), str(Path(RUN_PY).resolve().parent.parent / "assets/hooks")]
+import diagnostics
 
 
 def main(stage):
@@ -43,23 +29,35 @@ def main(stage):
     root = roots[0] if isinstance(roots, list) and isinstance(roots[0], str) else "."
     handle = event.get("conversation_id") if isinstance(event.get("conversation_id"), str) else None
     marker = f".compacted-{re.sub(r'[^A-Za-z0-9_-]', '-', handle or 'any')}"
+    records = Path(root) / ".orchestrate"
     out = {}
     if stage == "pre-compact":
-        listed = leads(root, handle, "--paths")
-        broken = listed.startswith("Orchestrating-work recovery fault")
-        records = Path(root) / ".orchestrate" / "leads"  # a lead lives here, so the fault must reach it
-        for workspace in ([str(records)] if broken and records.is_dir() else [] if broken else listed.splitlines()):
+        listed, warning = diagnostics.invoke(RUN_PY, root, handle, "Cursor", "paths", HOOK_PROTOCOL)
+        paths = [Path(item) for item in (listed or "").splitlines()]
+        if not paths and diagnostics.notices(records, handle):
+            paths = [records]
+        for workspace in paths:
             try:
-                (Path(workspace) / marker).write_text("compacted\n", encoding="utf-8")
-            except OSError:
-                pass
+                if workspace != records and workspace.resolve().parent != records.resolve():
+                    raise ValueError
+                (workspace / marker).touch(exist_ok=False)
+            except FileExistsError:
+                continue
+            except (OSError, ValueError):
+                warning = diagnostics.MANUAL
+        if warning:
+            out = {"user_message": warning}
     else:
-        found = list((Path(root) / ".orchestrate").glob(f"*/{marker}"))  # leads/ or a run's own folder
+        found = list(records.glob(f"*/{marker}"))
+        if (records / marker).exists():
+            found.append(records / marker)
         for path in found:
-            path.unlink(missing_ok=True)
-        text = leads(root, handle) if found else ""
-        if text:
-            out = {"additional_context": text}
+            if not path.parent.is_symlink():
+                path.unlink(missing_ok=True)
+        if found:
+            text, _ = diagnostics.invoke(RUN_PY, root, handle, "Cursor", "entry", HOOK_PROTOCOL)
+            if text:
+                out = {"additional_context": text}
     print(json.dumps(out))
     return 0
 

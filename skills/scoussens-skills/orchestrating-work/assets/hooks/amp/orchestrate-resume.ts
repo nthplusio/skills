@@ -6,9 +6,10 @@ import type { PluginAPI } from '@ampcode/plugin'
 
 export const description = 'Restore orchestration context and resume opted-in runs that stop with actionable work.'
 
-// Where run.py is: relative to the repository root, or absolute. Set it when you install this file. Use a path with
-// no version in it: a pinned path stops existing when the skill updates, and the hook then adds nothing.
+// Set this to the installed skill's scripts/run.py, relative to the repository root or absolute.
 const RUN_PY = 'skills/scoussens-skills/orchestrating-work/scripts/run.py'
+const HOOK_PROTOCOL = 2
+const manual = 'Orchestrating-work recovery fault: manual-only recovery. Check the installed hook and diagnostic storage, then run resume. Do not retry automatically.'
 const marker = '[orchestrating-work:watchdog] '
 const pause = /^\s*(?:please\s+)?(?:pause|stop|cancel)(?:\s+(?:this|the))?(?:\s+(?:run|orchestration|watchdog))?(?:[.,!]|\s*$)/i
 
@@ -16,17 +17,17 @@ export default function (amp: PluginAPI) {
 	amp.on('agent.start', async (event, ctx) => {
 		const root = ctx.system.workspaceRoot ? amp.helpers.filePathFromURI(ctx.system.workspaceRoot) : '.'
 		const script = RUN_PY.startsWith('/') ? RUN_PY : `${root}/${RUN_PY}`
+		const guard = script.replace(/scripts\/run\.py$/, 'assets/hooks/diagnostics.py')
 		try {
 			if (pause.test(event.message)) {
-				await ctx.$`python3 -B ${script} leads --root ${root} --handle ${event.thread.id} --pause-watchdog`
-				return
+				const paused = await ctx.$`python3 -B ${guard} ${script} ${root} ${event.thread.id} Amp pause ${HOOK_PROTOCOL}`
+				if (paused.exitCode !== 0) return { message: { content: manual, display: true } }
 			}
-			const result = await ctx.$`python3 -B ${script} leads --root ${root} --handle ${event.thread.id} --hook Amp`
-			const text = result.exitCode === 0 ? result.stdout.trim() : fault(script, `it exited ${result.exitCode}`)
-			if (text) return { message: { content: text, display: false } }
-		} catch (err) {
-			// The pointer helps; it never gates a turn.
-			return { message: { content: fault(script, String(err)), display: false } }
+			const result = await ctx.$`python3 -B ${guard} ${script} ${root} ${event.thread.id} Amp entry ${HOOK_PROTOCOL}`
+			if (result.exitCode !== 0) return { message: { content: manual, display: true } }
+			if (result.stdout.trim()) return { message: { content: result.stdout.trim(), display: false } }
+		} catch {
+			return { message: { content: manual, display: true } }
 		}
 		return
 	})
@@ -35,13 +36,15 @@ export default function (amp: PluginAPI) {
 		if (event.status === 'error') return
 		const root = ctx.system.workspaceRoot ? amp.helpers.filePathFromURI(ctx.system.workspaceRoot) : '.'
 		const script = RUN_PY.startsWith('/') ? RUN_PY : `${root}/${RUN_PY}`
+		const guard = script.replace(/scripts\/run\.py$/, 'assets/hooks/diagnostics.py')
+		const mode = event.status === 'cancelled' || pause.test(event.message) ? 'pause' : 'watchdog'
 		try {
-			if (event.status === 'cancelled' || pause.test(event.message)) {
-				await ctx.$`python3 -B ${script} leads --root ${root} --handle ${event.thread.id} --pause-watchdog`
+			const result = await ctx.$`python3 -B ${guard} ${script} ${root} ${event.thread.id} Amp ${mode} ${HOOK_PROTOCOL}`
+			if (result.exitCode !== 0) {
+				await ctx.ui?.notify(manual)
 				return
 			}
-			const result = await ctx.$`python3 -B ${script} leads --root ${root} --handle ${event.thread.id} --watchdog`
-			if (result.exitCode !== 0 || !result.stdout.trim()) return
+			if (mode === 'pause' || !result.stdout.trim()) return
 			const recovery: unknown = JSON.parse(result.stdout)
 			if (!recovery || typeof recovery !== 'object' || !('message' in recovery) || !('limit' in recovery)) return
 			const { message, limit } = recovery
@@ -68,13 +71,8 @@ export default function (amp: PluginAPI) {
 			const userMessage = `${marker}${JSON.stringify([progress, streak + 1, total + 1])}\n${message}`
 			return { action: 'continue', userMessage, maxContinuations }
 		} catch {
-			// Without a recorder verdict there is no authority to restart.
+			await ctx.ui?.notify(manual)
 			return
 		}
 	})
-}
-
-function fault(script: string, why: string) {
-	return `Orchestrating-work recovery fault: the resume hook could not run ${script} (${why}). If you lead ` +
-		'orchestrated work, find the installed orchestrating-work skill and run its scripts/run.py resume.'
 }
