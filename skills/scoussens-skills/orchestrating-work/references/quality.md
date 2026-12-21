@@ -1,6 +1,6 @@
 # Quality gates
 
-`scripts/quality.py` holds a run to the criteria it started with. It freezes them once, and only a recorded ruling changes them afterward. It generates every brief from the frozen text and says which criteria current evidence covers. Its record is `<workspace>/quality.json`, which only that script writes. `plan.json` and `state.json` keep their shape.
+`scripts/quality.py` holds a run to the criteria it started with. It freezes them once, and only a recorded ruling changes them afterward. It generates every brief from the frozen text and says which criteria current evidence covers. The recorder imports handoff findings into `<workspace>/quality.json` alongside the attempt.
 
 `init` freezes the criteria of a seat plan. Use `freeze` after adding tasks. Every quality write takes the latest `next.token` as `--seen`. From then on `run.py` enforces three things:
 
@@ -57,7 +57,7 @@ If the sole producer declares one literal file and the brief lists it, omit the 
 
 For a pass, use the exact handle of a final verifier whose recorded handoff passed on this attempt. The reviewer must not have produced what it judges. That rules out every agent that worked the task and, for a run criterion, every worker and you, since you integrated the result. `--producer` adds anyone else. A producer may record `fail` or `inconclusive`, but never `pass`.
 
-Only the latest check of a criterion counts. A check goes stale, and its criteria reopen, in any of these cases:
+The latest check determines the evidence state. [Findings](findings.md) survive later passes: check `blockingFindings` and `allCovered` before claiming coverage. A check goes stale, and its criteria reopen, in any of these cases:
 
 - its result's bytes or revision changed, or can no longer be observed;
 - its criterion was amended;

@@ -852,6 +852,8 @@
         "handoffPath": {
           "type": "string"
         },
+        "findingIds": {"type": "array", "items": {"type": "string"}},
+        "pendingFindings": {"type": "object", "additionalProperties": {"type": "object"}},
         "where": {
           "type": [
             "string",

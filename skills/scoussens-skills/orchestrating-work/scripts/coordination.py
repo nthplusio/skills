@@ -16,6 +16,7 @@ WAKES = {
     "follow-up": True, "retained-capacity": True, "close-worker": True, "ask-closure": True,
     "integrate": True, "locate": True, "launch": True, "reuse": True, "plan": True, "reassess": True,
     "review-decisions": True, "present": True, "evidence": True, "report": True, "diagnose": True,
+    "finding": True, "legacy-review": True,
 }
 
 
@@ -317,9 +318,28 @@ def evaluate(snapshot, now):
         gates.append({"kind": "owner", "what": "outstanding design choices", "asks": sorted(outstanding)})
     for name, why in held.items():
         gates.append({"kind": "external", "what": f"{name} is held: {why}"})
+    for key in quality.get("findingBlockers", []):
+        item = quality["findings"][key]
+        state = item["state"]
+        if state in ("wait", "defer"):
+            hold = item["history"][-1]
+            gates.append({**scope, "kind": "external", "subject": key, "party": hold["party"],
+                          "what": f"{key} waits for {hold['dependency']} from {hold['party']}: {hold['trigger']}",
+                          "recovery": f"Review {key} with quality.py triage when {hold['trigger']}."})
+            continue
+        if state in ("fix", "investigate") and item["history"][-1]["task"] not in quality["completedTasks"]:
+            continue  # the ordinary task actions and gates already own this work
+        step = "" if quality.get("record") else f"Run `{snapshot['freeze']}` first. "
+        need("finding", key, f"{key} needs review: {item['report']['claim']}",
+             step + f"Triage {key} with quality.py triage. Resolve only on current independent proof with --addresses {key}.", item)
+    for key in quality.get("legacyReviews", []):
+        why = "reported a failure that needs triage" if quality["legacy"][key]["unreportedFailure"] else "lacks independent coverage"
+        need("legacy-review", key, f"{key} {why}",
+             f"Review {key}'s original handoff, report documented defects and verify the current contribution.",
+             [quality["legacy"][key], quality["criteriaDigest"]])
     if obligations.get("evidence") and not (issues or broken):
         need("evidence", "checks", "independent evidence is still missing", obligations["evidence"],
-             [quality["criteriaDigest"], quality["gaps"]], criteria=list(quality["gaps"]))
+             [quality["criteriaDigest"], quality["gaps"], obligations["evidenceCriteria"]], criteria=obligations["evidenceCriteria"])
     paused, retired = out.get("pause"), out.get("withdrawn") or out.get("delivery") == "cancelled"
     if paused or retired:
         safe = {"observe", "effect", "reconcile", "reservation", "resend", "unverified-worker", "stalled-worker",
@@ -435,6 +455,9 @@ def verdict(out, local_commands=(), wake=None, until=None, authorized_by=None, a
             item = referrals[0]
             blocked = {"condition": f"retained for {item['id']}: {item['what']}", "party": item["party"],
                        "recovery": item["recovery"]}
+        elif finding := next((g for g in gates if g["kind"] == "external" and g.get("recovery")), None):
+            verdict = "blocked"
+            blocked = {"condition": finding["what"], "party": finding["party"], "recovery": finding["recovery"]}
         else:
             verdict = "blocked"
             why = "; ".join([f"{name}: {why}" for name, why in held.items()] +

@@ -199,7 +199,7 @@ class Assignment(Workspace):
         self.dispatch("dates", "--brief", brief, "--route", "transfer", "--collect", "wait")
         self.observe({"handle": "T-dates", "model": seat, "state": "idle"})
         handoff = self.root / "proposal.md"
-        handoff.write_text("## Status\nsuccess\n## Branch\n(no branch)\n## Verification\nunit-test-verified\n")
+        handoff.write_text("## Status\nsuccess\n## Branch\n(no branch)\n## Verification\nunit-test-verified\nFindings: []\n")
         self.ok("complete", "--task", "dates", "--attempt", "1", "--handle-id", "T-dates",
                 "--result", "finished", "--handoff", handoff)
         self.enter()
@@ -261,7 +261,7 @@ class Assignment(Workspace):
         self.assertTrue(self.ok("next")["lifecycle"]["observationGap"])
         self.observe({**worker, "effort": "low"})
         handoff = self.root / "result.md"
-        handoff.write_text("## Status\nsuccess\n## Branch\n(no branch)\n## Verification\nunit-test-verified\n")
+        handoff.write_text("## Status\nsuccess\n## Branch\n(no branch)\n## Verification\nunit-test-verified\nFindings: []\n")
         self.assertIn("mismatched", self.refused("complete", "--task", "dates", "--result", "finished", "--handoff", handoff, "--attempt", "1", "--handle-id", "T-dates"))
         self.observe(worker)
         self.ok("complete", "--task", "dates", "--result", "finished", "--handoff", handoff, "--attempt", "1", "--handle-id", "T-dates")
@@ -272,7 +272,7 @@ class Assignment(Workspace):
         reviewer = {**worker, "handle": "T-review"}
         self.observe(worker, reviewer)
         report = self.root / "review.md"
-        report.write_text("## Verification\nunit-test-verified\n## Target\ndates\n")
+        report.write_text("## Verification\nunit-test-verified\n## Target\ndates\nFindings: []\n")
         self.ok("complete", "--task", "review", "--result", "finished", "--handoff", report,
                 "--attempt", "1", "--handle-id", "T-review")
         with self.assertRaises(subprocess.CalledProcessError):

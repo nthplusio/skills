@@ -7,7 +7,7 @@ import sys
 from test_run import SCRIPT, Workspace, task
 
 WORKER = {"model": "anthropic/claude-opus-5-5", "effort": "medium", "state": "idle"}
-HANDOFF = "## Status\nsuccess\n## Branch\n(no branch)\n## Verification\nunit-test-verified\n"
+HANDOFF = "## Status\nsuccess\n## Branch\n(no branch)\n## Verification\nunit-test-verified\nFindings: []\n"
 
 
 class GoalRuns(Workspace):
@@ -68,7 +68,7 @@ class GoalRuns(Workspace):
         self.observe()
         report = self.root / f"{self.workspace.name}-{name}-handoff.md"
         report.write_text(HANDOFF if name != "review" else
-                          f"## Verification\nunit-test-verified\n## Target\n{self.target()}\n")
+                          f"## Verification\nunit-test-verified\n## Target\n{self.target()}\nFindings: []\n")
         self.ok("complete", "--task", name, "--result", "finished", "--handoff", report, "--attempt", number,
                 "--handle-id", handle)
         return report
