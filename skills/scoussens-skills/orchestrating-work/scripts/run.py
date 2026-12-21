@@ -980,14 +980,17 @@ def new_row(task, plan):
 
 
 def launch_terms(task):
-    return {k: task[k] for k in ("seat", "model", "fit") if k in task}
+    return {k: task[k] for k in ("seat", "model", "fit", "pathsAllowed", "pathsForbidden") if k in task}
 
 
-def issued_brief(run, row):
+def issued_brief(run, row, first=False):
     issued = (run.quality or {}).get("briefs", {}).get(row["name"], {})
+    if first:
+        issued = issued.get("first", issued)
     if (issued.get("attempt") == row["attempts"] + 1 and issued.get("plan") == run.meta["planDigest"]
-            and issued.get("writer") == run.meta["writer"]):
-        return issued.get("digest")
+            and issued.get("writer") == run.meta["writer"] and not issued.get("blockOnly")):
+        return {k: v for k, v in issued.items() if k not in ("first", "previous")}
+    return {}
 
 
 class Run:
@@ -1581,22 +1584,24 @@ class Run:
                     used += sum(t["attempts"] for t in state["tasks"])
         return used
 
-    def busy(self, skip=None):
-        """Running and reserved tasks other than skip, as (name, (allowed, forbidden), shares the lead's checkout).
-        A running task keeps the paths its dispatch read, so removing it from plan.json does not hide them."""
+    def busy(self):
+        """Every allocated worker owns its original paths, including detached starts."""
         out = []
-        for r in self.running() + self.reserved():
-            if r["name"] == skip:
-                continue
-            if r["status"] == "running":
-                paths = (r["paths"]["allowed"], r["paths"]["forbidden"]) if r["paths"] \
-                    else task_paths(self.tasks.get(r["name"], {}))
-                kind = self.kind_of(r["handleKind"]) or {"term": None, "workspace": "unknown"}
-                out.append((r["name"], paths, shares_checkout(kind, r["history"][-1]["route"])))
-            else:
-                send = r["reserved"].get("send")
-                shared = not send or shares_checkout(self.kind_of(send["kind"]), send["route"])
-                out.append((r["name"], task_paths(self.tasks.get(r["name"], {})), shared))
+        for name, entry in self.allocation.active.values():
+            row = self.rows[name]
+            paths = entry.get("reservation", {}).get("paths")
+            if paths is None:
+                paths = ((row["paths"]["allowed"], row["paths"]["forbidden"]) if row["paths"]
+                         else task_paths(self.tasks.get(name, {})))
+            kind = self.kind_of(entry["handleKind"]) or {"term": None, "workspace": "unknown"}
+            out.append((name, paths, shares_checkout(kind, entry["route"])))
+        for name, slot in self.allocation.pending.values():
+            send = slot.get("send")
+            shared = not send or shares_checkout(self.kind_of(send["kind"]), send["route"])
+            paths = slot.get("assignment", slot).get("paths")
+            if paths is None:
+                paths = task_paths(self.rows[name].get("offer", self.tasks.get(name, {})))
+            out.append((name, paths, shared))
         return out
 
     def closed_handles(self):
@@ -3225,7 +3230,7 @@ def cmd_sync(args):
                 terms = row.get("offer", {"model": row["model"]})
                 model = terms["model"] if row["status"] == "pending" else run.suggested_model(row, terms) or row["model"]
                 offer = {"title": lifecycle().launch_title(run.meta["runId"], row), "task": terms,
-                         "model": model, "brief": issued_brief(run, row)}
+                         "model": model, "paths": task_paths(terms), "issued": issued_brief(run, row, first=True)}
                 if "fit" in terms:
                     offer["claim"] = terms["fit"]
                 slot = reservation(run, row, offer)
@@ -3544,22 +3549,30 @@ def launch_snapshot(run, queue, drift, controls):
 def launch_assignment(run, snapshot, row, shared=True):
     name = row["name"]
     task = run.tasks.get(name)
-    paths = task_paths(task or {})
+    slot = run.slots.get(name)
+    state = snapshot["reservations"].get(name, {})
+    recording = state.get("state") in ("unbound", "observed")
+    binding = slot.get("assignment", {}) if slot else {}
+    issued = binding.get("issued") if recording or not snapshot["inventory"] else None
+    started = (state.get("gate") or {}).get("startedAt")
+    # A late host page can prove the worker was already working before reserve.
+    if not issued or (started and lifecycle().moment(started) < lifecycle().moment(issued["at"])):
+        issued = issued_brief(run, row, first=recording)
+    legacy = binding.get("brief") if recording and "issued" not in binding else None
+    paths = binding["paths"] if recording and "paths" in binding else task_paths(task or {})
     independent = set((task or {}).get("fit", {}).get("independentOf", []))
     if task and task["type"] == "verifier":
         independent.update([task["verifies"]] if task.get("verifies") else
                            [r["name"] for r in run.rows.values() if r["type"] != "verifier"])
     conflicts = [(other, glob, shared and shares) for other, theirs, shares in snapshot["paths"]
                  if other != name and (glob := path_clash(paths, theirs))]
-    slot = run.slots.get(name)
-    brief = issued_brief(run, row)
     criteria = None
-    if brief and task and snapshot["inventory"] and not run.ledger_fault:
+    if issued and task and snapshot["inventory"] and not recording and not run.ledger_fault:
         quality = sibling("quality")
-        criteria = quality.sha(quality.block(run.quality, run.plan, run.ledger, name))
+        criteria = quality.sha(quality.block(run.quality, run.plan, run.ledger, name, issued))
     return {"row": {**row, "reserved": slot}, "task": task,
             "claimKeys": {key for key, (_, bound) in run.allocation.pending.items() if bound is slot},
-            "brief": brief, "criteria": criteria, "plan": run.meta["planDigest"],
+            "issued": issued, "brief": legacy or issued.get("digest"), "criteria": criteria, "plan": run.meta["planDigest"],
             "title": slot["title"] if slot else lifecycle().launch_title(run.meta["runId"], row),
             "excluded": {e["agentId"] for n in independent if n in run.rows for e in run.rows[n]["history"]},
             "model": run.launch_model(row) if task and snapshot["inventory"] else None,
@@ -3663,11 +3676,12 @@ def cmd_budget(args):
 
 
 def reservation(run, row, assignment, reuse=None):
+    issued = assignment["issued"]
     binding = {"run": run.meta["runId"], "task": row["name"], "attempt": row["attempts"] + 1,
-               "plan": run.meta["planDigest"],
-               "seat": assignment["task"].get("seat"), "model": assignment["model"], "brief": assignment["brief"]}
-    if assignment.get("criteria"):
-        binding["criteria"] = assignment["criteria"]
+               "plan": run.meta["planDigest"], "paths": assignment["paths"],
+               "seat": assignment["task"].get("seat"), "model": assignment["model"], "brief": issued.get("digest")}
+    if issued:
+        binding["issued"] = issued
     slot = {"at": now(), "title": assignment["title"], "assignment": binding}
     if "claim" in assignment:
         slot["claim"] = assignment["claim"]
@@ -3810,23 +3824,26 @@ def cmd_dispatch(args):
         brief = read_brief(run, row, task, args.brief, kind, recording=bool(send or launch))
         digest = hashlib.sha256(brief.rstrip().encode()).hexdigest() if brief is not None else None
         stale = None
+        expected = assignment["brief"]
+        if expected and (launch or not seated and row["reserved"]) and digest != expected:
+            raise Refusal("recover the exact issued brief for this attempt. Do not send another brief")
         if run.quality and brief is not None:
-            expected = reserved.get("assignment", {}).get("brief") or assignment["brief"]
-            if launch and expected and digest != expected:
-                raise Refusal("recover the exact issued brief for this attempt. Do not send another brief")
             if seated and not (send or launch):
                 if row["history"] and (review := row["history"][-1].get("reassessment")):
                     if review["approach"] not in brief or review["evidence"] not in brief:
                         raise Refusal("regenerate the full brief after reassessment and send the revised approach")
                 if digest != assignment["brief"]:
                     raise Refusal("generate and send the exact current brief for this attempt before dispatch")
-            stale = sibling("quality").brief_problem(run.quality, run.plan, run.ledger, args.task, brief, run.workspace)
+            stale = sibling("quality").brief_problem(run.quality, run.plan, run.ledger, args.task, brief, run.workspace,
+                                                     assignment["issued"] or None)
             if stale and not (send or launch and expected):
                 raise Refusal(f"{stale}; stop the agent you launched, send it that brief, then record the launch")
         top = top_of(run.meta["root"])
         evidence = None
         if send:
             evidence = send["candidate"]
+        elif launch and (original := assignment["issued"].get("candidate")):
+            evidence = {"candidate": original, "checked": None}
         elif run.final(row) and top:  # a final check is bound to the candidate commit it was sent to check
             evidence = {"candidate": run.candidate_for(top, args.task, args.candidate_ref, brief), "checked": None}
         elif args.candidate_ref:
@@ -3840,6 +3857,7 @@ def cmd_dispatch(args):
             if args.prepare:
                 if args.start_commit and top and not commit_of(top, args.start_commit):
                     raise Refusal("confirm the starting commit before sending")
+                reserved["assignment"].update(issued=assignment["issued"], brief=digest)
                 send = reserved["send"] = {**binding, "at": now(), "observation": assignment["observation"],
                                             "id": lifecycle().short_id("send", reserved["title"], run.meta["revision"],
                                                                         assignment["observation"])}
@@ -3883,10 +3901,12 @@ def cmd_dispatch(args):
         row["history"].append({"attempt": row["attempts"], "agentId": args.handle_id, "handleKind": kind["native"],
                                "term": kind["term"], "model": model, "startedAt": row["startedAt"],
                                "reservation": {"title": reserved["title"], "at": reserved["at"],
-                                               "seat": task.get("seat"), "brief": digest},
+                                               "seat": task.get("seat"), "brief": digest, "paths": mine},
                                "where": args.where, "route": args.route, "collect": args.collect,
                                "onLeadModel": on_lead_model(kind), "closed": None,
                                "briefPath": str(stored.relative_to(run.workspace)) if stored else None})
+        if digest and digest == assignment["issued"].get("digest"):
+            row["history"][-1]["reservation"]["issued"] = assignment["issued"]
         if stale:
             row["history"][-1]["reservation"]["staleBrief"] = True
         if run.settings.get("seatPlan"):

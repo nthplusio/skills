@@ -5,7 +5,7 @@
 `init` freezes the criteria of a seat plan. Use `freeze` after adding tasks. Every quality write takes the latest `next.token` as `--seen`. From then on `run.py` enforces three things:
 
 - No task launches while `plan.json` states criteria the record does not hold, or while the record is lost or unreadable.
-- `dispatch` refuses a brief that lacks the task's current criteria block.
+- Every new send needs the task’s current criteria block. Recording a start that already happened needs the original brief.
 - `next` reports `quality` and gives `goalAccepted: true` only when every live criterion has current passing evidence.
 
 ## Criteria
@@ -34,7 +34,9 @@ Redirect stdout as shown to save the brief. `--save-to <path>` tells the worker 
 
 This prints the task's whole brief in the order `briefs.md` gives. It includes the goal, the task, its boundaries and the criteria block, followed by inputs, working rules and the handoff format. The block quotes the run criteria, the task's criteria and, for a verifier, its target's criteria verbatim. Then it lists the rulings that apply. These are the amendments behind those criteria, answered asks that held the task, and any decision you name with `--decision`. Its last line is `Criteria digest:`.
 
-`dispatch --brief` takes the brief only when it contains the current block exactly. An amendment, a newly answered ask or a veto of a cited decision changes the block, so a brief written earlier no longer dispatches. That holds for a retry, a resumed worker and a replacement too. Each one gets the current brief. A follow-up can stay short: add the `--block-only` output to it.
+Keep the exact brief you send. When the host shows a worker that started before reservation, the recorder uses the first full brief issued for that launch title. Regenerating the brief cannot change the worker’s assignment. Follow [recovery advice](lifecycle.md) with the original file, even after an owner veto or an edit to the result.
+
+An amendment, a newly answered ask or a veto of a cited decision changes the block. Start a fresh attempt with the current block to verify changed requirements. Recording the earlier start gives that verifier no credit for a new ruling, file or commit. For a short follow-up on unchanged work, include the `--block-only` output.
 
 ## Evidence
 

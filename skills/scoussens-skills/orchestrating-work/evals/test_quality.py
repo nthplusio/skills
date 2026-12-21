@@ -232,7 +232,7 @@ class Briefs(Quality):
 
 class Evidence(Quality):
 
-    def launch_final(self, *allowed):
+    def integrate_result(self, *allowed):
         self.start(task("a", pathsAllowed=allowed), task("final", "verifier", dependsOn=["a"]))
         self.q_ok("freeze")
         self.launch("a")
@@ -243,8 +243,41 @@ class Evidence(Quality):
         self.integrate("a")
         self.candidate = self.commit("integrated result")
         self.verdict = f"## Verification\nunit-test-verified\n\n## Target\nmain at {self.candidate}\n"
+        return path
+
+    def launch_final(self, *allowed):
+        path = self.integrate_result(*allowed)
         self.launch("final")
         return path
+
+    def test_reserved_verifier_cannot_switch_files_before_the_host_listing(self):
+        path = self.integrate_result("result.txt")
+        brief = self.brief_file("final")
+        self.ok("reserve", "--task", "final")
+        path.write_text("changed before dispatch")
+        revised = Path(self.briefs.name) / "revised.md"
+        revised.write_text(self.q_ok("brief", "--task", "final"))
+        self.assertIn("exact issued brief", self.refused("dispatch", "--task", "final", "--handle-id", "T-final",
+                                                        "--brief", revised))
+        self.dispatch("final", "--brief", brief)
+        self.finish("final", self.verdict)
+        self.assertIn("changed", self.check("R1", reviewer="T-final").stderr)
+
+    def test_recording_after_head_moves_keeps_the_original_candidate(self):
+        path = self.integrate_result("*.txt")
+        self.ok("reconcile", "--entry", "--writer", "lead")
+        brief = self.brief_file("final")
+        slot = self.ok("reserve", "--task", "final")
+        listing = self.workspace / "listing.json"
+        listing.write_text(json.dumps([{"handle": "T-final", "title": slot["title"],
+                                        "state": "working", "archived": False}]))
+        self.ok("observe", "--source", "host", "--file", listing, "--writer", "lead", "--seen", self.next()["token"])
+        path.write_text("revised")
+        self.commit("later work")
+        self.q_ok("brief", "--task", "final")
+        self.assertEqual(self.dispatch("final", "--brief", brief)["candidate"], self.candidate)
+        self.finish("final", self.verdict)
+        self.assertIn("moved from the candidate", self.next()["retry"][0]["reason"])
 
     def test_imported_run_needs_independent_evidence_and_observed_closure(self):
         self.launch_final("result.txt")

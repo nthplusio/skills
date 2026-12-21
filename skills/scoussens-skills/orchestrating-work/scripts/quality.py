@@ -380,10 +380,12 @@ def task_scopes(plan, name):
     return list(dict.fromkeys(scopes)), task
 
 
-def block(record, plan, ledger, name):
+def block(record, plan, ledger, name, brief=None):
     """The criteria block every brief of this task must hold verbatim. Its last line is its digest."""
     scopes, task = task_scopes(plan, name)
-    extra = record["briefs"].get(name, {}).get("decisions", [])
+    if brief is None:
+        brief = record["briefs"].get(name, {})
+    extra = brief.get("decisions", [])
     lines = ["## Criteria", "These criteria are quoted verbatim from the run's frozen record. Do not reword them; "
              "report against their ids."]
     for item in active(record, set(scopes)):
@@ -532,9 +534,9 @@ def brief_text(record, plan, ledger, meta, rows, name, report, save_to, candidat
     return "\n".join(out)
 
 
-def brief_problem(record, plan, ledger, name, text, workspace):
+def brief_problem(record, plan, ledger, name, text, workspace, brief=None):
     """Why this brief cannot be dispatched under the frozen criteria, or None."""
-    expected = block(record, plan, ledger, name)
+    expected = block(record, plan, ledger, name, brief)
     if expected in text:
         return None
     current = expected.rsplit(MARKER, 1)[1].split()[0]
@@ -801,6 +803,9 @@ def final_inputs(run):
 
 def attempt_brief(record, row):
     """Generating the next brief does not replace the one the current verifier received."""
+    if row["history"] and (issued := row["history"][-1].get("reservation", {}).get("issued")):
+        return issued
+    # Older dispatches kept their inputs only in the quality record.
     brief = record["briefs"].get(row["name"], {})
     if brief.get("attempt") != row["attempts"]:
         brief = brief.get("previous", {})
@@ -812,6 +817,9 @@ def verifier_change(run, row, observed=None):
     record = run.quality
     brief = attempt_brief(record, row)
     if brief:
+        if brief.get("criteria") and row["name"] in run.tasks and not run.ledger_fault:
+            if brief["criteria"] != sha(block(record, run.plan, run.ledger, row["name"], brief)):
+                return "the criteria or rulings changed since the final brief"
         if brief.get("inputs") and brief["inputs"] != final_inputs(run):
             return "the goal or integrated result changed since the final brief"
         if brief.get("result") != integrated_result(run, row, observed):
@@ -1033,8 +1041,8 @@ def cmd_amend(args):
         save(run.workspace, record)
         return {"ok": True, "amendment": ident, "criterion": item["id"], "criteriaDigest": criteria_digest(record),
                 "originalDigest": record["originalDigest"], "drift": drift(record, run.plan),
-                "advice": ["Edit plan.json to match, run sync, and send every running worker of an affected task "
-                           "its regenerated brief; briefs written before this amendment no longer dispatch."]}
+                "advice": ["Reconcile existing starts with their original briefs. Edit plan.json to match, run sync, "
+                           "and use fresh attempts for the changed requirements."]}
     return locked(args, body)
 
 
@@ -1080,7 +1088,8 @@ def cmd_brief(args):
             recorder().sibling("directives").design(run, ident)
         brief = {"decisions": cited, "at": now()}
         row = run.rows[args.task]
-        if current := attempt_brief(record, row):
+        if row["history"] and not row["history"][-1].get("reservation", {}).get("issued"):
+            current = attempt_brief(record, row)
             brief["previous"] = {k: current[k] for k in ("attempt", "inputs", "result", "decisions") if k in current}
         if run.final(row):
             if run.tracks_closeout:
@@ -1089,9 +1098,23 @@ def cmd_brief(args):
                 brief["result"] = result
         record["briefs"][args.task] = brief
         text = block(record, run.plan, run.ledger, args.task)
-        if not args.block_only:
+        brief["criteria"] = sha(text)
+        brief["title"] = recorder().lifecycle().launch_title(run.meta["runId"], row)
+        # An early worker can first appear after regeneration. Keep the first full
+        # issue for this title alongside the latest draft, without nesting old drafts.
+        if previous.get("title") == brief["title"]:
+            if previous.get("first"):
+                brief["first"] = previous["first"]
+            elif not previous.get("blockOnly"):
+                brief["first"] = {k: v for k, v in previous.items() if k != "previous"}
+        if args.block_only:
+            brief["blockOnly"] = True
+        else:
             save_to = args.save_to or str(run.workspace / "inbox" / f"{args.task}.brief.md")
-            candidate = observations(run)["revisions"].get("run") if run.final(row) else None
+            candidate = None
+            if run.final(row) and (top := recorder().top_of(run.meta["root"])) and recorder().commit_of(top, "HEAD"):
+                brief["candidate"] = run.candidate_for(top, args.task, "HEAD", None)
+                candidate = brief["candidate"]["commit"]
             text = brief_text(record, run.plan, run.ledger, run.meta, run.rows, args.task,
                               args.report or "End with the handoff below as your final message.", save_to, candidate)
         brief.update(digest=sha(text.rstrip().encode()), attempt=row["attempts"] + 1,

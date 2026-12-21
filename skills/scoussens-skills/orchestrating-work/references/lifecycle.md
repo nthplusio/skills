@@ -54,6 +54,8 @@ Follow any `settle` action in `reconcile` first. For `unbound`, the host saw the
 
 For `launch-receipt`, record the named handle once with `dispatch`, using the brief already sent and, for a seat, the original routes and effective model and effort. Use the original brief even if an owner veto changed a ruling. This records a start, not approval for a new send. A verifier that started under a stale ruling cannot certify the new one. Never prepare another send, start a replacement or release the slot for an observed start.
 
+Keep other runs out of the worker’s original write paths until it finishes or you confirm it has a separate checkout. Editing or removing its task leaves those paths and exclusions in force, even when the host listing arrives after the edit.
+
 For `launch-disputed`, resolve the conflicting or incomplete listing before recording the start. A prepared send still requires the exact delivery receipt below. An idle acknowledgement alone counts as no start.
 
 For a seated task that needs specific tools, inputs, scratch space or proof, declare `fit` in the plan. For example:
