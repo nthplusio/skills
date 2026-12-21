@@ -73,7 +73,7 @@ class Cards(goals.GoalRuns):
         self.reply(lead, "choice", "Use the solar calendar", conversation="specialist")
         self.assertEqual(json.loads(self.ledger.read_bytes())["entries"][0]["ruling"]["text"], "Use the solar calendar")
 
-    def test_one_active_card_across_siblings_until_the_owner_requests_parallel_discussion(self):
+    def sibling_cards(self):
         goal = self.begin("one")["goal"]
         self.begin("two", goal)
         for name in ("one", "two"):
@@ -81,6 +81,37 @@ class Cards(goals.GoalRuns):
         for name in ("two", "one"):
             self.use(name)
             self.ok("review-decisions", "--impact", "Confirm dates in order", "--area", "R1", "research", "dates")
+
+    def test_paused_first_card_yields_to_a_ready_sibling_until_release(self):
+        self.sibling_cards()
+        self.assertEqual([a["subject"] for a in self.ok("next")["actions"] if a["type"] == "present"], ["D1"])
+        self.original("hold", "pause", "Hold one", scope="one", release="Owner releases one")
+        self.write("record", "--kind", "pause", "--principal", "owner", "--source-ref", "hold",
+                   "--scope", "one", "--text", "Hold one")
+        self.enter()
+        self.observe()
+        self.write("claim-card", "--decision", "D1", reject=True)
+        self.use("two")
+        self.observe()
+        view = self.ok("next")
+        self.assertEqual(view["decisionQueue"]["askNext"], "D2")
+        self.assertEqual([(a["run"], a["subject"]) for a in view["actions"] if a["type"] == "present"], [("two", "D2")])
+        self.assertFalse(self.verdict()["canEndTurn"])
+        second = self.claim("D2")
+        self.reconcile(second, self.delivery(second))
+        self.use("one")
+        self.original("go", "resume", "Go", scope="one", pauseRef="hold")
+        self.write("record", "--kind", "resume", "--principal", "owner", "--source-ref", "go",
+                   "--scope", "one", "--text", "Go", "--pause-ref", "hold")
+        self.assertEqual(self.ok("next")["decisionQueue"]["presentedAt"], {"D2": "reply 3"})
+        self.write("claim-card", "--decision", "D1", reject=True)
+        self.use("two")
+        self.reply(second, "later", "Ask later", kind="defer")
+        self.use("one")
+        self.assertEqual(self.claim("D1")["decision"], "D1")
+
+    def test_one_active_card_across_siblings_until_the_owner_requests_parallel_discussion(self):
+        self.sibling_cards()
         sibling = self.workspace.parent / "two" / "plan.json"
         original = sibling.read_bytes()
         writer = self.writer()
