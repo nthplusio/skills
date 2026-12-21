@@ -85,12 +85,12 @@ def budget(run):
     used = reserved = 0
     for workspace in runs:
         try:
-            tasks = json.loads((workspace / "state.json").read_bytes())["tasks"]
-            for row in tasks:
+            state = json.loads((workspace / "state.json").read_bytes())
+            reserved += len(run.starts.slots(state["run"]["runId"], state["tasks"]))
+            for row in state["tasks"]:
                 if row["attempts"] != len(row["history"]):
                     raise ValueError("incomplete history")
                 used += row["attempts"]
-                reserved += int(bool(row["reserved"]))
         except (OSError, ValueError, KeyError, TypeError) as err:
             raise persistence.Refusal(f"cannot verify consumed owner budget at {workspace}: {err}") from err
     limit = policy["ceiling"]

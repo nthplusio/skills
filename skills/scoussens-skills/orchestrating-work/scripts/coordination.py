@@ -150,7 +150,7 @@ def evaluate(snapshot, now):
     reservation_effects = set()
     for item in out["reserved"]:
         reason = out["preflight"][item["task"]]["fresh"]
-        if reason["kind"] in ("pending-effect", "launch-receipt", "launch-disputed", "delivery"):
+        if reason["kind"] in ("pending-effect", "unbound", "launch-receipt", "launch-disputed", "delivery"):
             if reason["kind"] == "pending-effect":
                 reservation_effects.add(reason["operation"])
             started = reason["kind"] == "launch-receipt" or reason.get("outcome") == "done"
@@ -321,6 +321,8 @@ def evaluate(snapshot, now):
                  f"Before closing it, reserve `{snapshot['reserve']} --task {name} --reuse {shlex.quote(reuse[0])}` "
                  "and observe the seat again before dispatch --prepare. Do not launch another.",
                  [snapshot["tasks"][name], quality.get("criteriaDigest"), reuse], handles=reuse)
+        elif kind == "still-working":
+            need("reconcile", name, f"{name} still has an active worker", why, reason)
         elif kind == "matching-title":
             need("reconcile", name, f"{name}: {why}", "Inspect the matching worker, collect any result, then reconcile.")
         elif kind == "inventory" and not host.get("observationGap"):

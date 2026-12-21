@@ -70,6 +70,7 @@ def disposal(obs, target, claims, operations, since=None):
     if not item["present"] or protected(item):
         return "resource is absent, protected, active, shared, personal, a live input or needed for evidence"
     if any(c["environment"] == item["environment"] and (c.get("location") == item["location"]
+           or c.get("bytes") and not c.get("location")
            or item["identity"] in c.get("inputs", [])) for c in claims):
         return "a running or reserved assignment uses this resource"
     for op in operations:
@@ -106,14 +107,20 @@ def fit(obs, assignment, claims, operations):
     if not need.get("bytes"):
         return None
     available = {k: v for k, v in env.get("locations", {}).items() if k not in blocked}
+    slot = assignment["row"]["reserved"] or {}
     for other in claims:
-        if other["environment"] == name and other.get("location") in available:
+        if other["environment"] != name:
+            continue
+        if other.get("location") in available:
             available[other["location"]] -= other["bytes"]
-    reserved = assignment["row"]["reserved"]
-    if blocked and (not available or reserved and reserved["claim"]["location"] in blocked):
+        elif other.get("bytes") and not other.get("location") and not slot.get("unbound"):
+            # Pending claims block new work. Recover existing workers one at a time against bound claims.
+            return {"kind": "environment", "message": f"bind the observed worker on {name} before allocating more space"}
+    reserved = slot.get("claim")
+    if blocked and (not available or reserved and reserved["location"] in blocked):
         return {"kind": "pending-effect", "message": f"reconcile resource disposal in {name} before use"}
     if reserved:
-        location = reserved["claim"]["location"]
+        location = reserved["location"]
     elif available:
         location = max(sorted(available), key=available.get)
     else:

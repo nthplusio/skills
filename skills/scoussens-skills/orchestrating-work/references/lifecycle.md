@@ -12,7 +12,7 @@ The run keeps these records in `lifecycle.json` beside `state.json`. Only the re
 run.py reconcile <workspace> --entry --writer <you>
 ```
 
-Observations from earlier epochs stop counting. An effect you intended and never settled turns `uncertain`: it may have run. Next, list the workers with the host and record the listing:
+Earlier observations cannot authorize a new action. They still identify work that already started. An effect you intended and never settled turns `uncertain`: it may have run. Next, list the workers with the host and record the listing:
 
 ```
 run.py observe <workspace> --writer <you> --seen <token> --source "<the tool you used>" --file <listing.json> [--pages N] [--partial]
@@ -42,9 +42,11 @@ Then run `run.py reconcile <workspace>`. It changes nothing and prints:
 
 Reserve one assignment at a time. Run `next` after each write. If the host already shows the attempt title, reconcile it before sending any brief. If a check fails under lock, read `reason` and refresh `next`. For a plan without seats, record the launch with `dispatch` as before.
 
-Observe all workers. A complete listing that shows an agent working under the exact attempt title holds its slot even if you have not run `reserve` or checked a launch effect. A later pause, denial, lower ceiling or restart cannot undo the start. Neither can a listing that shows the worker idle, archived or missing.
+Each reservation belongs to one run, task and attempt. All runs under the goal read the same evidence. A working handle seen in any member's listing holds the slot, even when the listing arrives after `release`. A later pause, denial, lower ceiling, restart or listing that shows the worker idle, archived or missing cannot erase that evidence.
 
-Follow any `settle` action in `reconcile` first. A `launch-receipt` identifies the one new handle observed doing the work. Record it once with `dispatch`, using the brief already sent and, for a seat, the original routes and effective model and effort. This only accounts for the start. Never prepare another send, start a replacement or release its slot.
+Follow any `settle` action in `reconcile` first. For `unbound`, the host saw the exact title before reservation. In the owning run, use `reserve --task <task> --reuse <handle>` with the handle `reconcile` names. This binds the existing worker to the issued brief, seat, routes, resource claim and proof limits. It gives no permission to send anything.
+
+For `launch-receipt`, record the named handle once with `dispatch`, using the brief already sent and, for a seat, the original routes and effective model and effort. This only accounts for the start. Never prepare another send, start a replacement or release its slot.
 
 For `launch-disputed`, resolve the conflicting or incomplete listing before recording the start. A prepared send still requires the exact delivery receipt below. An idle acknowledgement alone counts as no start.
 

@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import shlex
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -426,12 +427,110 @@ def working(worker):
     return worker.get("state") == "working" and not archived_in(worker)
 
 
-def delivery_state(data, send, at, active):
+def attempt_title(run_id, row):
+    return f"{run_id} {row['name']} a{row['attempts'] + 1}"
+
+
+def launch_title(run_id, row):
+    title = attempt_title(run_id, row)
+    if row.get("releases"):
+        title += f" r{len(row['releases']) + 1}"
+    return title
+
+
+class StartIndex:
+    """Join the goal's durable listings to reservation generations, never to the latest page alone.
+    A title can hold a slot. Only the owning run can bind the worker to an assignment."""
+
+    def __init__(self, members):
+        self.observations = sorted((obs for data in members.values() for obs in data["observations"]),
+                                   key=lambda obs: (moment(obs["at"]), moment(obs["recordedAt"])))
+        self.active = {}
+        self.by_handle = {}
+        self.latest = {}
+        for obs in self.observations:
+            for worker in obs["workers"]:
+                handle, title = worker["handle"], worker.get("title")
+                self.latest[handle] = moment(obs["at"]), working(worker)
+                if not working(worker):
+                    continue
+                self.by_handle.setdefault(handle, []).append(obs)
+                if isinstance(title, str):
+                    self.active.setdefault(title, {}).setdefault(handle, obs)
+
+    def bindings(self, rows):
+        """A reused handle keeps its host title. Its next binding ends the previous one."""
+        owners = {}
+        for row in rows:
+            for entry in row["history"]:
+                handle = entry["agentId"]
+                if handle in self.by_handle:
+                    at = moment(entry["startedAt"])
+                    if handle not in owners or at > owners[handle][0]:
+                        owners[handle] = at, row["name"], entry
+            for slot in [*row.get("releases", []), row["reserved"]]:
+                if not slot:
+                    continue
+                handle = slot.get("send", {}).get("handle") or slot.get("reuse")
+                if handle and (handle not in owners or moment(slot["at"]) > owners[handle][0]):
+                    owners[handle] = moment(slot["at"]), row["name"], slot
+        return owners
+
+    def still_working(self, rows):
+        """A later positive sighting can contradict completion. Charge the recorded attempt only once."""
+        return {name: handle for handle, (_, name, entry) in self.bindings(rows).items()
+                if entry.get("finishedAt") and self.latest[handle][1]
+                and self.latest[handle][0] > moment(entry["finishedAt"])}
+
+    def slots(self, run_id, rows):
+        """One slot per open attempt. A release retires a title for launches, not for receipts."""
+        slots = {}
+        owners = self.bindings(rows)
+        for row in rows:
+            if row["status"] in ("running", "pruned"):
+                continue
+            name, reserved = row["name"], row["reserved"]
+            title = launch_title(run_id, row)
+            if not reserved and title in self.active:
+                first = next(iter(self.active[title].values()))
+                reserved = {"title": title, "at": first["at"], "unbound": True}
+            for prior in row.get("releases", []):
+                if "assignment" in prior:
+                    if prior["assignment"]["attempt"] != row["attempts"] + 1:
+                        continue
+                else:
+                    base = attempt_title(run_id, row)
+                    if prior["title"] != base and not prior["title"].startswith(base + " r"):
+                        continue
+                active = self.handles(prior)
+                handle = prior.get("send", {}).get("handle") or prior.get("reuse")
+                if handle and owners[handle][2] is not prior and not any(
+                        moment(prior["at"]) <= moment(o["at"]) < owners[handle][0] for o in self.by_handle.get(handle, ())):
+                    active.discard(handle)
+                if not active:
+                    continue
+                if reserved and (self.handles(reserved) or reserved.get("send")):
+                    reserved = {**reserved, "conflict": active}
+                else:
+                    reserved = {k: v for k, v in prior.items() if k not in ("receipt", "releasedAt", "evidence")}
+            if reserved:
+                slots[name] = reserved
+        return slots
+
+    def handles(self, slot):
+        handles = set(self.active.get(slot["title"], ()))
+        handle = (slot.get("send") or {}).get("handle") or slot.get("reuse")
+        if handle and any(moment(o["at"]) >= moment(slot["at"]) for o in self.by_handle.get(handle, ())):
+            handles.add(handle)
+        return handles | slot.get("conflict", set())
+
+
+def delivery_state(data, observations, send, at, active):
     """An idle acknowledgement or a different message never confirms this send."""
     handle, key = send["handle"], send["id"]
     gate = {"kind": "delivery", "handle": handle, "operation": key,
             "message": f"Inspect {key} on {handle} for confirmed delivery or non-delivery. Do not resend."}
-    for obs in data["observations"]:
+    for obs in observations:
         if (obs["scope"] not in ("workers", f"handle:{handle}") or obs["id"] == send["observation"]
                 or moment(obs["at"]) < moment(send["at"])):
             continue
@@ -463,7 +562,7 @@ def observed_seat(worker, obs, model, fit):
     return not (worker.get("scarce") or obs.get("environments", {}).get(env, {}).get("scarce"))
 
 
-def reservation_state(data, task, reserved, seated, at, known=(), model=None):
+def reservation_state(data, index, task, reserved, seated, at, known, model, fit):
     """A start is historical evidence, not permission. Entry, idle and absence cannot undo it.
     A prepared message requires its own receipt, even if the title alone would otherwise match."""
     title = reserved["title"]
@@ -471,31 +570,36 @@ def reservation_state(data, task, reserved, seated, at, known=(), model=None):
     send = reserved.get("send")
     settled = claim and claim["status"] == "done" and not seated
     receipt = claim["receipt"] if settled else None
-    handles, proof, seat = set(), (receipt or {}).get("launch"), None
+    handles, proof, seat = index.handles(reserved), (receipt or {}).get("launch"), None
+    bound = reserved.get("reuse")
     latest, matches = None, []
-    for obs in data["observations"]:
+    for obs in index.observations:
         when = moment(obs["at"])
-        workers = [w for w in obs["workers"] if w.get("title") == title]
-        if obs["scope"] == "workers" and (not latest or when >= moment(latest["at"])):
+        workers = [w for w in obs["workers"] if w.get("title") == title or
+                   (bound == w["handle"] and when >= moment(reserved["at"]))]
+        if obs["scope"] == "workers":
             latest, matches = obs, [w["handle"] for w in workers]
         for worker in workers:
             if not working(worker):
                 continue
-            handles.add(worker["handle"])
             if (worker["handle"] in known or obs["scope"] != "workers" or not obs["complete"]
                     or len(workers) != 1 or worker.get("archived") is not False):
                 continue
             # A legacy text-only receipt can only rely on evidence already recorded at settlement.
             if receipt and (not claim.get("checkedAt") or moment(obs["recordedAt"]) > moment(receipt["at"])):
                 continue
-            if not proof or (not receipt and proof["handle"] == worker["handle"] and when < moment(proof["startedAt"])):
+            if not proof:
                 proof = {"handle": worker["handle"], "observation": obs["id"], "startedAt": obs["at"]}
-            if seated and worker["handle"] == proof["handle"] and observed_seat(worker, obs, model, reserved.get("claim")):
-                seat = worker
+            if seated and worker["handle"] == proof["handle"]:
+                seat = worker if observed_seat(worker, obs, model, fit) else None
 
     state = {"state": "unstarted", "claim": claim, "handles": handles, "matches": matches, "gate": None}
+    if reserved.get("conflict"):
+        state.update(state="uncertain", gate={"kind": "launch-disputed", "operation": title,
+                     "message": f"Reconcile competing releases and reservations for {task}. Do not send work or launch again."})
+        return state
     if send:
-        state.update(delivery_state(data, send, at, bool(handles)))
+        state.update(delivery_state(data, index.observations, send, at, bool(handles)))
         state["gate"]["state"] = state["state"]
         handles.add(send["handle"])
         return state
@@ -511,6 +615,11 @@ def reservation_state(data, task, reserved, seated, at, known=(), model=None):
         state.update(state="uncertain", gate={"kind": "launch-disputed", "operation": source,
                      "handle": (proof or {}).get("handle"),
                      "message": f"Reconcile a complete listing under `{title}`{details}. Do not send work or launch again."})
+    elif reserved.get("unbound"):
+        handle = proof["handle"]
+        state.update(state="unbound", worker=seat, gate={"kind": "unbound", "operation": source, **proof,
+                     "message": f"Bind the observed worker with reserve --task {task} --reuse {shlex.quote(handle)}. "
+                                "Do not send work or launch again."})
     else:
         state.update(state="observed", worker=seat, gate={"kind": "launch-receipt", "operation": source, **proof,
                      "message": f"Record {source} with dispatch for {task} on {proof['handle']} only. "
@@ -608,9 +717,10 @@ def reconcile(records, data, at=None):
                 settling.add(gate["operation"])
                 actions.append({"do": "settle", "op": gate["operation"], "task": item["task"],
                                 "outcome": gate["outcome"], "evidence": gate["evidence"], "why": gate["message"]})
-            elif gate["kind"] == "launch-receipt":
+            elif gate["kind"] in ("launch-receipt", "unbound"):
                 flag("unrecorded-launch", task=item["task"], handle=gate["handle"], title=item["title"])
-                actions.append({"do": "dispatch", "task": item["task"], "handle": gate["handle"], "why": gate["message"]})
+                action = "reserve" if gate["kind"] == "unbound" else "dispatch"
+                actions.append({"do": action, "task": item["task"], "handle": gate["handle"], "why": gate["message"]})
             elif gate["kind"] == "delivery":
                 actions.append({"do": "inspect", "task": item["task"], "handle": gate["handle"], "why": gate["message"]})
             else:
@@ -862,6 +972,9 @@ def launch_barrier(snapshot, name, reserved, handle=None, effect=None):
                                f"reconcile {op['id']} against the host"}
     if gate:
         return gate
+    if active := snapshot.get("stillWorking", {}).get(name):
+        return {"kind": "still-working", "handle": active, "message": f"{active} still works on {name}. "
+                "Observe that handle inactive before retrying. Do not send work or launch again."}
     if snapshot["ended"]:
         return {"kind": "ended", "message": "this goal, this run or leadership has ended; no new launch belongs here"}
     if snapshot["pause"]:
@@ -889,6 +1002,23 @@ def preflight(snapshot, assignment, handle, stage, at):
         return {"kind": kind, "message": message, **details}
 
     if gate := launch_barrier(snapshot, name, reserved, handle, assignment.get("launchEffect")):
+        if gate["kind"] == "unbound" and stage == "reserve" and gate["handle"] == handle:
+            # Account for the observed worker, never authorize a launch or a message.
+            if handle in assignment["excluded"]:
+                return refuse("independence", f"{handle} contributed to the work; choose an independent worker")
+            if data and not assignment["brief"]:
+                return refuse("brief", "recover the original issued brief for this attempt. Do not send work again")
+            if fit := task.get("fit"):
+                import resources
+                if fit["route"] == "push" and not snapshot["push"]:
+                    return refuse("worker-fit", "the authorized routes must match the task's fit")
+                if snapshot["pool"]["unreadable"]:
+                    return refuse("capacity-unknown", "restore unreadable runs before assigning resources")
+                claims = [c for key, c in snapshot["claims"].items() if key != (snapshot["here"], name)]
+                if reason := resources.fit(snapshot["environmentFacts"], assignment, claims, snapshot["disposals"]):
+                    return reason
+            assignment["recovery"] = gate
+            return None
         if gate["kind"] == "delivery":
             send, state = reserved["send"], snapshot["reservations"][name]
             if stage == "prepare" and state["state"] == "uncertain":
@@ -906,6 +1036,8 @@ def preflight(snapshot, assignment, handle, stage, at):
                 if handle in assignment["excluded"]:
                     return refuse("independence", f"{handle} contributed to the work; choose an independent worker")
                 fit = task.get("fit")
+                if fit and not reserved.get("claim"):
+                    return refuse("worker-fit", "recover the original reservation and resource claim before dispatch")
                 if (assignment["route"] not in worker["routes"] or assignment["collect"] not in worker["collect"]
                         or fit and (fit["route"], fit["collect"]) != (assignment["route"], assignment["collect"])):
                     return refuse("worker-fit", "record only the observed seat and routes for the existing assignment")
@@ -975,6 +1107,10 @@ def preflight(snapshot, assignment, handle, stage, at):
     if gate:
         return gate
 
+    if handle and handle in snapshot.get("stillWorking", {}).values():
+        return refuse("busy-handle", f"{handle} is still working; observe it inactive before reuse")
+    if stage == "reserve" and handle and not data and handle not in snapshot["holding"]:
+        return refuse("reuse", "reuse requires a known, open, inactive worker with no other reservation")
     if data and not dispatch:
         full, why = complete_view(data, at)
         if not full or not data["epoch"]["id"] or data["epoch"]["needsEntry"]:
@@ -1004,11 +1140,11 @@ def preflight(snapshot, assignment, handle, stage, at):
         if shared:
             return refuse("path-conflict", f"{name} may write {glob}, which running task {other} also owns, in the "
                           f"same checkout; {stop}run them one after the other or narrow pathsAllowed", task=other)
-    if data and dispatch:
+    if dispatch and reserved:
         reuse = reserved.get("reuse")
         if reuse and reuse != handle:
             return refuse("wrong-handle", f"reserved for {reuse}; reconcile that handle before launching another")
-        if not reuse and (handle in snapshot["holding"] or handle in snapshot["reused"]):
+        if data and not reuse and (handle in snapshot["holding"] or handle in snapshot["reused"]):
             return refuse("reuse-required", "reserve with --reuse before sending another assignment to this worker")
     if data:
         import resources
