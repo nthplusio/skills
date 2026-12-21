@@ -1,4 +1,4 @@
-<!-- orchestration-plan: coord fc4fc7ab949950af00c4823fba8baad0c06b3c5663c4b627f57cdbef8dd04dfd -->
+<!-- orchestration-plan: coord 7a4d76c4466ae701c19e095a446fd0b41786e88d4b4552688fbe338e115fc081 -->
 # Continuous coordination across seven phases
 
 Start the orchestration and implement all seven phases through verified completion
@@ -79,7 +79,7 @@ Start the orchestration and implement all seven phases through verified completi
   - Depends on: controls
   - Historical absent claims never starve an eligible question and current claims cannot cause duplicate delivery.
   - Commit: 5ff67b43c8d08ef86a16bbe5262f0be0cde7f4aa
-- check (running): Independently exercise the integrated candidate against all seven phases and controls. Identify any requirement not met. Verify claims only against the exact revision.
+- check (failed): Independently exercise the integrated candidate against all seven phases and controls. Identify any requirement not met. Verify claims only against the exact revision.
   - Depends on: core, gates, health, upgrade, intake, reviews, findings, operations, replay, routing, requests, controls, limits, permissions, sources, ceilings, claims
 
 ## Outcomes
@@ -90,11 +90,13 @@ Start the orchestration and implement all seven phases through verified completi
 - O4 · done (planned) · R4 · Decision flow · reviews
 - O5 · done (planned) · R5 · Evidence and findings · findings
 - O6 · done (planned) · R6 · Worker fit and cleanup · operations
-- O7 · current (planned) · R7 · Behavioral evidence · replay, check
+- O7 · upcoming (planned) · R7 · Behavioral evidence · replay, check · waits on D72
 
 ## Decisions
 
-- None recorded.
+- D72: open · May I archive the stopped reviewer and start a fresh independent review of all seven phases?
+
+[Decision ledger](../../.nthplusio-skills/decisions.json)
 
 ## Planning coverage
 
@@ -104,4 +106,4 @@ Start the orchestration and implement all seven phases through verified completi
 - R4 · Decision planning tracks changed inputs, presentation, independent choices and affected descendants. · settled: Eight combined card tests passed, including disputed deferral and pause order.
 - R5 · Findings survive reruns and legacy delivery remains intact. · settled: Rechecking the exact authority reopened a disputed finding correctly.
 - R6 · Operational checks guard configured seats, reuse, resources and worker closure. · settled: A disputed launch ceiling blocks new authorizations without discarding existing evidence.
-- R7 · Deterministic public-interface replays and independent integrated verification cover the seven phases and controls. · research: check
+- R7 · Deterministic public-interface replays and independent integrated verification cover the seven phases and controls. · decision: D72

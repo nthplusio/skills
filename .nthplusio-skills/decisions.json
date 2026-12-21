@@ -3,7 +3,7 @@
   "published": "https://ampcode.com/artifacts/skills-decisions-0ea8492d-e084-41ef-83ce-7b7bb6dd58b2",
   "notesPublished": null,
   "links": [],
-  "nextId": 72,
+  "nextId": 73,
   "entries": [
     {
       "consequences": null,
@@ -2113,10 +2113,54 @@
         "where": "https://ampcode.com/threads/T-01a28aed-6818-752c-aa1a-ea61ad2dd7e9 D71 backup profile disclosure"
       },
       "added": "2026-12-20T00:18:38.347+00:00"
+    },
+    {
+      "id": "D72",
+      "kind": "ask",
+      "question": "May I archive the stopped reviewer and start a fresh independent review of all seven phases?",
+      "recommendation": "(a) Use GPT-6.3 Astra at high effort, as configured, and request a plain-language report.",
+      "why": "Amp stopped the reviewer after a safety refusal and requires your approval before I reassign its work.",
+      "now": "All five slots are occupied. The four implementation workers cannot independently approve their own work.",
+      "example": "For an edited answer, (a) or (b) checks the corrected behavior independently. With (c), only local test evidence is available for that fix.",
+      "options": [
+        "Archive the stopped reviewer and use GPT-6.3 Astra at high effort.",
+        "Archive the stopped reviewer and use GPT-6 Sol Daybreak at high effort if enabled for your account.",
+        "Keep the threads open and leave independent acceptance pending."
+      ],
+      "steps": [],
+      "ifWait": "",
+      "tradeoff": "Astra keeps your model choice but may stop again. Daybreak requires a separately enabled OpenAI project.",
+      "blocks": [
+        "coord/check"
+      ],
+      "after": [],
+      "determination": {
+        "actor": "owner",
+        "level": "balanced",
+        "policyVersion": 1,
+        "row": "irreversible",
+        "criteria": [
+          "R7"
+        ],
+        "evidence": [
+          "The independent reviewer stopped permanently. Its replacement requires owner permission and one open worker slot."
+        ]
+      },
+      "consequences": [],
+      "supersededBy": null,
+      "legacy": false,
+      "status": "open",
+      "ruling": null,
+      "withdrawn": null,
+      "shown": {
+        "at": "2026-12-21T08:34:49.168+00:00",
+        "where": "https://ampcode.com/artifacts/skills-decisions-0ea8492d-e084-41ef-83ce-7b7bb6dd58b2?version=1 (revision 11, D72)"
+      },
+      "added": "2026-12-21T08:30:46.252+00:00"
     }
   ],
   "documentRequired": true,
-  "publishedRevision": "9f89c555ddaa2c4620d4af70114280cc159c95c5a8b2025a0656bc193ba13be9",
+  "publishedRevision": "2dc7af7534d8e9a39a62f0ef331741ff06f8529ef58e5b16d1f32feb17d7c2d1",
   "publishedBlockers": [
     "66690c66601ea3d017a021ec6857588a510547bd435c4e94d01561c7744a440f",
     "2e17d4783c76f0c9e17d7060ac1b4af7874d08c275ec8673c84c1d5b925a7661",
@@ -2126,6 +2170,7 @@
     "4f72f3d951ce99895da3c9661e0977459d56717e0a74523f71074e46d217559c",
     "f6fcaf0acad25e2247742220b7fd6d2836ca63f9d8b995eace55d1a2777b6914",
     "d33be479cf4891c28576fd7c25e4f019a66a44189ad2a657dcd1b9c22e2c8676",
-    "0663fa2478df8f4b75bef3e3c57f718f2e4d3ff286e8b6edb48680ed8a9a09b0"
+    "0663fa2478df8f4b75bef3e3c57f718f2e4d3ff286e8b6edb48680ed8a9a09b0",
+    "fcc3d1e546237477efbdd2054730706dadc431f0f26c8fe18cfe0baaa5860e78"
   ]
 }
