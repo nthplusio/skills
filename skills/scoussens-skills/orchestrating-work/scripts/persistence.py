@@ -46,6 +46,8 @@ RUN_FILES = REQUIRED + ("quality.json", "lifecycle.json", "decision-weights.json
                         "watchdog.paused")
 RUN_DIRS = ("handoffs", "briefs")
 TRANSIENT = ("watchdog.paused",)  # removed on purpose when the run resumes, so a later checkpoint may lack it
+MONITORING_PAUSED = ("watchdog.paused suspends automatic monitoring only. Read the owner's full instruction. "
+                     "Use sync --watchdog only if continued monitoring is confirmed.")
 DISCOVERY = Path(".nthplusio-skills") / "discovery.json"
 CREDENTIAL = re.compile(
     rb"-----BEGIN [A-Z ]*PRIVATE KEY-----|\b(?:gh[pousr]_|github_pat_)[A-Za-z0-9_]{30,}|"
@@ -1154,19 +1156,28 @@ def obligations(lead, runs):
         items += [("launch-uncertain", f"{slug}/{r['task']}") for r in out["reserved"]]
         items += [("stalled", f"{slug}/{r['task']}") for r in out["stalled"]]
         items += [("resend-handoff", f"{slug}/{r['task']}") for r in out.get("awaitingResend", [])]
+        for action in out["actions"]:
+            kind = action["type"]
+            if kind in ("freeze", "restore-checks", "add-checks"):
+                items += [(kind, f"{slug}/{name}") for name in action["scopes"]]
+            elif kind in ("observe", "ledger-fault", "quality-fault", "queue-fault", "member-fault", "publication",
+                          "review-decisions", "plan"):
+                items.append((kind, slug))
+            elif kind in ("diagnose", "reconcile", "retained-capacity", "locate", "plan-fix", "follow-up", "integrate", "reuse"):
+                items.append((kind, f"{slug}/{action['subject']}"))
+            elif kind in ("report", "launch") and "lifecycle" in out:
+                items.append((kind, f"{slug}/{action['subject']}"))
+        for gate in out["gates"]:
+            if gate["kind"] in ("pause", "budget", "capacity", "external", "recorder-fault"):
+                ref = gate.get("id") or gate.get("subject")
+                items.append((gate["kind"], f"{slug}/{ref}" if ref else slug))
         queue = out.get("decisionQueue", {})
-        if out.get("delivery", "open") == "open" and not out.get("withdrawn"):
+        if not out.get("withdrawn") and out.get("delivery") != "cancelled" and not out.get("pause"):
             items += [("approval", f"{slug}/{name}") for name in out["awaitingDecision"]]
             items += [("evidence", f"{slug}/{key}") for key in out.get("quality", {}).get("gaps", {})]
-            items += [("plan-fix", f"{slug}/{name}") for name in out.get("obligations", {}).get("fixes", {})]
             items += [("follow-up", f"{slug}/{item['id']}") for item in out.get("obligations", {}).get("followUps", [])
                       if item["gatesGoal"]]
-            if out.get("planning", {}).get("actionable"):
-                items.append(("plan", slug))
-            items += [("integrate", f"{slug}/{name}") for name in out["toIntegrate"]]
             items += [("exhausted", f"{slug}/{item['task']}") for item in out["exhausted"]]
-            if queue.get("fault") or queue.get("reviewRequired"):
-                items.append(("review-decisions", slug))
             items += [("decision", f"{slug}/{ident}") for ident in queue.get("open", []) + queue.get("disclose", [])]
         items += [("close-worker", f"{slug}/{item['agentId']}") for item in out["toClose"]]
         items += [("uncertain-effect", f"{slug}/{key}") for key in out.get("pendingEffects", [])]
@@ -1340,8 +1351,11 @@ def resume(root, handle, overview, cli, skill_text, store=None, hook=None, page=
     for run, out in seen:
         link, _ = read_record(parent_path(run))
         by_goal.setdefault(link["goal"], []).append((run, out))
-    open_runs = [(run, out) for run, out in seen if out is not None and (out["toClose"] or
-                 (not out["settled"] and not out.get("withdrawn") and out.get("delivery", "open") == "open"))]
+    open_runs = [(run, out) for run, out in seen if out is not None and (
+        out["toClose"] or out["gates"] or out["running"] or out["reserved"] or
+        any(a["type"] != "report" or "lifecycle" in out for a in out["actions"]) or
+        (not out["settled"] and not out.get("withdrawn") and out.get("delivery", "open") == "open"))]
+    open_runs.sort(key=lambda pair: not pair[1]["actions"])
     if faults:
         next_step = "Resolve the recovery faults listed above before any other step; missing or damaged files " \
                     "never authorize starting over."
@@ -1381,6 +1395,8 @@ def resume(root, handle, overview, cli, skill_text, store=None, hook=None, page=
                         "pageCommand": f"{resume_cmd} --page N" if items else None},
         "next": next_step,
     }
+    if any((run / "watchdog.paused").exists() for run in runs):
+        card["monitoring"] = MONITORING_PAUSED
     if items and not faults and (len(pages) > 1 or not fits(card)):
         card["obligations"]["items"] = []
         card["next"] = (f"Read pages 1 through {len(pages)} with `{resume_cmd} --page N` before acting. "
