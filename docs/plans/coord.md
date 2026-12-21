@@ -1,4 +1,4 @@
-<!-- orchestration-plan: coord 8b828a1087177a5a72909252e5e96503ca28792f6f988f589c9004368a8648e1 -->
+<!-- orchestration-plan: coord f200e1dfcd9fbdf219cdffe99fac2717998bd45d957984be49f8b860dc3b0b07 -->
 # Continuous coordination across seven phases
 
 Start the orchestration and implement all seven phases through verified completion
@@ -125,8 +125,11 @@ Start the orchestration and implement all seven phases through verified completi
   - Depends on: observations
   - Every start is one handle bound through a reservation with its full restrictions; no observation order, release or sibling run can lose those restrictions, double-count it, or authorize another start.
   - Commit: af0a70115074abe669343024b7eaf8509d9bca00
-- acceptance (running): Independently check all seven phases against docs/plans/continuous-coordination.md on the exact integrated revision. Exercise the public CLI, including normal and negative controls, edited answers and replaced directives, with disposable fixtures. Report each requirement in plain language. Keep detailed diagnostics and reproduction steps in your own thread.
-  - Depends on: core, gates, health, upgrade, intake, reviews, findings, operations, replay, routing, requests, controls, limits, permissions, sources, ceilings, claims, withdrawals, denials, chronology, dependencies, revocations, receipts, citations, provenance, starts, observations, identity
+- capacity (running): Replace per-task start accounting with two invariants. First, launch and storage capacity equal the distinct active worker handles bound anywhere under the goal, with their claims attached to the handle, so removing, renaming or replacing a task, or a late original appearing beside its replacement, never frees a slot or claim while that handle is active, and a replacement settles even when only the original is seen. Second, every command the recorder recommends (in next, reconcile, notices and continuation-check) is dry-run through the same preflight that would accept or refuse it, and a refused command is never recommended; show the hold and its recovery instead. Remove special cases these invariants subsume. Reproduce every failure in handoffs/acceptance.6 first, then add public CLI regressions including two- and one-start ceilings, plan edits, sibling runs, storage shortages and changed verifier limits. Own lifecycle, coordination, resources, launch_policy and run reservation logic, tests and lifecycle reference. Do not touch quality.py.
+  - Depends on: identity
+  - Capacity and claims follow active handles across task edits and replacements, and no recommended command is one the recorder refuses.
+- acceptance (failed): Independently check all seven phases against docs/plans/continuous-coordination.md on the exact integrated revision. Exercise the public CLI, including normal and negative controls, edited answers and replaced directives, with disposable fixtures. Report each requirement in plain language. Keep detailed diagnostics and reproduction steps in your own thread.
+  - Depends on: core, gates, health, upgrade, intake, reviews, findings, operations, replay, routing, requests, controls, limits, permissions, sources, ceilings, claims, withdrawals, denials, chronology, dependencies, revocations, receipts, citations, provenance, starts, observations, identity, capacity
   - A changed answer reopens only affected proof, and a replaced directive no longer permits new starts or excuses an unresolved finding.
 
 ## Outcomes
@@ -137,7 +140,7 @@ Start the orchestration and implement all seven phases through verified completi
 - O4 · done (planned) · R4 · Decision flow · reviews
 - O5 · done (planned) · R5 · Evidence and findings · findings
 - O6 · done (planned) · R6 · Worker fit and cleanup · operations
-- O7 · current (planned) · R7 · Behavioral evidence · replay, acceptance
+- O7 · upcoming (planned) · R7 · Behavioral evidence · replay, acceptance · waits on capacity
 
 ## Decisions
 
@@ -147,10 +150,10 @@ Start the orchestration and implement all seven phases through verified completi
 
 ## Planning coverage
 
-- R1 · All work views, reservations, pause controls and wake routes distinguish actionable repairs from genuine waits without loops. · settled: An early worker gets one finite recovery through reserve --reuse.
-- R2 · Runtime binding and staged upgrades protect current and fallback generations through interrupted recovery. · settled: Upgrade recovery confirmed; schema additions are optional fields and no live migration is authorized.
-- R3 · Scoped specialist intake, original authority and changed requirements govern goal-wide acceptance. · settled: Fifth review confirmed intake and authority.
-- R4 · Decision planning tracks changed inputs, presentation, independent choices and affected descendants. · settled: Fifth review confirmed decision provenance.
+- R1 · All work views, reservations, pause controls and wake routes distinguish actionable repairs from genuine waits without loops. · research: capacity
+- R2 · Runtime binding and staged upgrades protect current and fallback generations through interrupted recovery. · settled: Upgrade recovery confirmed again; no live migration is authorized.
+- R3 · Scoped specialist intake, original authority and changed requirements govern goal-wide acceptance. · settled: Sixth review confirmed intake and authority.
+- R4 · Decision planning tracks changed inputs, presentation, independent choices and affected descendants. · settled: Sixth review confirmed decision provenance.
 - R5 · Findings survive reruns and legacy delivery remains intact. · settled: Findings survive reruns and legacy delivery stays accepted.
-- R6 · Operational checks guard configured seats, reuse, resources and worker closure. · settled: A start is one handle bound through a reservation, visible to every run under the goal.
-- R7 · Deterministic public-interface replays and independent integrated verification cover the seven phases and controls. · review needed
+- R6 · Operational checks guard configured seats, reuse, resources and worker closure. · research: capacity
+- R7 · Deterministic public-interface replays and independent integrated verification cover the seven phases and controls. · decision: D72
