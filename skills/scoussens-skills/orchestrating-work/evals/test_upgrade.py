@@ -157,6 +157,10 @@ class Upgrade(base.Workspace):
                           "--ruling", "Two across the goal", "--at", f"2026-12-{day}T12:00:00Z")
         self.link_answer("D2", "budget", ceiling=2)
         self.write("budget", "--decision", "D2", "--ceiling", 2)
+        self.original("owner message 15", "ruling", "Only one start", at="2026-12-15T12:00:00Z",
+                      purpose="budget", ceiling=1, revision="v2")
+        self.assertIn("D2", self.refused(*args))
+        self.assertEqual(self.ok("next")["launchBudget"]["used"], 1)
         self.decision("supersede", "D2", "--by", "D3")
         self.assertIn("replaced", self.refused(*args))
         self.assertEqual(self.row("b")["attempts"], 0)
@@ -213,6 +217,13 @@ class Upgrade(base.Workspace):
         self.link_answer("D3", "budget", ceiling=None)
         self.write("budget", "--decision", "D3", "--unlimited")
         self.assertIsNone(self.ok("next")["launchBudget"]["reason"])
+        self.original("owner message 16", "ruling", "Keep the limit", at="2026-12-16T12:00:00Z",
+                      purpose="budget", ceiling=3, revision="v2")
+        self.assertIn("D3", self.ok("next")["launchBudget"]["reason"])
+        self.decision("import", "--kind", "ask", "--question", "Launch ceiling?", "--where", "owner message 17",
+                      "--ruling", "Review later", "--at", "2026-12-17T12:00:00Z")
+        self.link_answer("D4", "budget")
+        self.write("budget", "--decision", "D4", "--unlimited", code=1)
         history = json.loads(self.goal.read_bytes())["launchPolicy"]
         self.assertEqual([e["decision"] for e in history[-2:]], ["D2", "D3"])
 

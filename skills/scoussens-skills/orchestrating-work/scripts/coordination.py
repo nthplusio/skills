@@ -152,6 +152,13 @@ def evaluate(snapshot, now):
             need("reservation", item["task"], f"{item['task']} awaits delivery confirmation on {send['handle']}",
                  f"Inspect {send['id']} on that handle. Record dispatch or confirmed non-delivery. Do not resend.", send["id"])
             continue
+        if item["task"] in snapshot["effectTargets"]:
+            continue  # The effect receipt determines whether this slot can be used or released.
+        if hold := (out.get("launchBudget") or {}).get("reservationHold"):
+            need("reservation", item["task"], hold,
+                 f"Hold {item['task']}. Inspect the reservation and release only after confirming no launch. {hold}",
+                 [item["title"], hold])
+            continue
         if snapshot["seated"]:
             target = item.get("reuse") or item["title"]
             need("reservation", item["task"], f"{item['task']} is reserved for {target}",

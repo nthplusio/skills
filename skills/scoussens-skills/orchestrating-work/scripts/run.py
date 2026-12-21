@@ -1786,11 +1786,12 @@ class Run:
         observed = sibling("quality").observations(self) if self.quality else None
         self.candidate_gaps = {r["name"]: self.observe_candidate(r, observed) for r in self.rows.values() if self.final(r)}
         at = self.at.isoformat()
-        data = host = None
+        budget = sibling("launch_policy").budget(self)
+        data = lifecycle_data(self)
+        host = None
         if self.tracks_closeout:
-            data = lifecycle_data(self)
             storage = sibling("persistence").run_health(self.workspace)
-            host = reconcile_host(self, data, storage)
+            host = reconcile_host(self, data, storage, budget)
         running = [r for r in self.observed_rows(host) if r["status"] == "running"]
         reserved = self.reserved()
         kept = self.retention()
@@ -1798,8 +1799,7 @@ class Run:
         quality = self.quality_summary(observed)
         queue = self.decision_queue(members)
         review_inputs = queue.pop("snapshot", None)
-        snapshot = launch_snapshot(self, queue, (quality or {}).get("drift", []), data)
-        budget = snapshot["launchBudget"]
+        snapshot = launch_snapshot(self, queue, (quality or {}).get("drift", []), data, budget)
         holding, pool = snapshot["holding"], snapshot["pool"]
         lc = lifecycle()
         free, _ = lc.launch_slots(snapshot)
@@ -1925,6 +1925,12 @@ class Run:
         for r in reserved:
             if send := r["reserved"].get("send"):
                 notices.append(f"Inspect {send['handle']} for {send['id']} before dispatch or release. Do not resend.")
+                continue
+            if (reason := preflight[r["name"]]["fresh"]) and reason["kind"] == "pending-effect":
+                notices.append(reason["message"])
+                continue
+            if budget and budget["reservationHold"]:
+                notices.append(f"Hold {r['name']}. Inspect the reservation and release only after confirming no launch.")
                 continue
             if self.settings.get("seatPlan"):
                 target = r["reserved"].get("reuse") or r["reserved"]["title"]
@@ -2405,7 +2411,7 @@ class Run:
             steps.append(f"Repair the decision ledger, which no task may start without: {ledger['fault']}. Once "
                          f"`{self.decisions_cli('check')}` prints ok, run `{cli('next', writes=False)}` again.")
         for item in out["reserved"]:
-            if self.settings.get("seatPlan"):
+            if self.settings.get("seatPlan") or (out.get("launchBudget") or {}).get("reservationHold"):
                 steps.extend(a["do"] for a in actions if a["type"] == "reservation" and a["subject"] == item["task"]
                              and a["run"] == self.workspace.name)
                 continue
@@ -3204,6 +3210,8 @@ def cmd_sync(args):
         for name, row in list(run.rows.items()):
             if name in run.tasks or row["status"] == "pruned":
                 continue
+            if row["reserved"] and lifecycle().launch_claim(lifecycle_data(run), name, row["reserved"]):
+                raise Refusal(f"restore {name} to the plan and reconcile its launch before removing it")
             if row["status"] == "running":
                 kept.append(name)
             elif row["status"] == "pending" and not row["attempts"]:
@@ -3426,20 +3434,18 @@ def cmd_continuation_check(args):
     return report
 
 
-def launch_snapshot(run, queue, drift, data, *, replacing=False):
+def launch_snapshot(run, queue, drift, data, budget):
     """Read shared inputs once per overview, or again under the writer lock for one transition."""
     limits = run.settings["limits"]
     running, reserved = run.running(), run.reserved()
     here = str(run.workspace.resolve())
     claims, disposals, paths = {}, [], run.busy()
     pool = shared_capacity(run, limits["concurrent"], claims, disposals, paths)
-    budget = sibling("launch_policy").budget(getattr(run, "goal", {}), run.workspace.resolve().parent, run.ledger,
-                                             replacing=replacing)
     return {"runId": run.meta["runId"], "here": here, "pool": pool,
             "profile": lifecycle().model_profile(run.settings), "writer": run.meta["writer"],
             "claims": claims, "disposals": disposals, "push": (run.meta["authority"] or {}).get("pushBranches"),
             "retained": {h for h, r in run.retention().items() if r["pending"]},
-            "launchBudget": budget,
+            "launchBudget": budget, "operations": data["operations"],
             "authorityHolds": sibling("intake").launch_holds(run, data) | sibling("directives").design_holds(run),
             "elsewhere": pool["used"] - pool["byRun"].get(here, 0),
             "pause": run.pause and f"the owner paused this goal in {run.pause['source']}; record its release before launching",
@@ -3478,15 +3484,17 @@ def launch_assignment(run, snapshot, row, shared=True):
             "finalHold": run.final_hold(row), "paths": paths, "conflicts": conflicts}
 
 
-def launch_gate(run, row, handle, *, kind=None, route=None, collect=None, evidence=None, prepare=False):
+def launch_gate(run, row, handle, *, kind=None, route=None, collect=None, evidence=None, prepare=False, effect=None):
     at = run.at.isoformat()
-    data = lifecycle_data(run) if run.settings.get("seatPlan") else None
     drift = sibling("quality").drift(run.quality, run.plan) if run.quality else []
-    snapshot = launch_snapshot(run, run.decision_queue(), drift, data, replacing=bool(kind and row["reserved"]))
+    snapshot = launch_snapshot(run, run.decision_queue(), drift, lifecycle_data(run), sibling("launch_policy").budget(run))
     stage = "prepare" if prepare else "dispatch" if kind else "reserve"
     assignment = launch_assignment(run, snapshot, row, not kind or shares_checkout(kind, route))
+    if effect:
+        stage = "launch"
+        assignment["launchEffect"] = effect
     if kind:
-        snapshot["siblings"] = sibling_handles(run) if data and not snapshot["pool"]["unreadable"] else set()
+        snapshot["siblings"] = sibling_handles(run) if snapshot["inventory"] and not snapshot["pool"]["unreadable"] else set()
         assignment.update(lead=kind["term"] == "lead", evidence=(evidence or "").strip(), route=route, collect=collect)
     reason = lifecycle().preflight(snapshot, assignment, handle, stage, at)
     if reason:
@@ -3501,20 +3509,23 @@ def cmd_budget(args):
         return sibling("launch_policy").record(run, args.decision, args.ceiling)
 
 
+def reserve(run, row, assignment, reuse=None):
+    row["reserved"] = {"at": now(), "title": assignment["title"]}
+    if "claim" in assignment:
+        row["reserved"]["claim"] = assignment["claim"]
+    if reuse and run.settings.get("seatPlan"):
+        row["reserved"]["reuse"] = reuse
+    row["lastUpdate"] = now()
+    run.save()
+
+
 def cmd_reserve(args):
     with Lock(args.workspace):
         run = open_run(args)
         row, task = run.row(args.task), run.tasks.get(args.task)
         assignment = launch_gate(run, row, args.reuse)
-        title = assignment["title"]
-        row["reserved"] = {"at": now(), "title": title}
-        if "claim" in assignment:
-            row["reserved"]["claim"] = assignment["claim"]
-        if args.reuse and run.settings.get("seatPlan"):
-            row["reserved"]["reuse"] = args.reuse
-        row["lastUpdate"] = now()
-        run.save()
-        return {"ok": True, "task": args.task, "attempt": row["attempts"] + 1, "title": title,
+        reserve(run, row, assignment, args.reuse)
+        return {"ok": True, "task": args.task, "attempt": row["attempts"] + 1, "title": assignment["title"],
                 "seat": task.get("seat"), "seatReason": task.get("seatReason"), "model": run.launch_model(row),
                 "modelProfile": lifecycle().model_profile(run.settings),
                 "claim": assignment.get("claim"),
@@ -3529,8 +3540,13 @@ def cmd_release(args):
         row = run.row(args.task)
         if not row["reserved"]:
             raise Refusal(f"{args.task} is not reserved; there is nothing to release")
+        data = lifecycle_data(run)
+        claim = lifecycle().launch_claim(data, args.task, row["reserved"])
+        if claim and claim["status"] != "done":
+            raise Refusal(f"settle {claim['id']} against the host before releasing its reservation")
+        if claim and not run.settings.get("seatPlan"):
+            raise Refusal(f"{claim['id']} launched this worker; record dispatch instead of releasing the slot")
         if run.settings.get("seatPlan"):
-            data = lifecycle_data(run)
             full, _ = lifecycle().complete_view(data)
             reservation = row["reserved"]
             send = reservation.get("send")
@@ -3540,7 +3556,7 @@ def cmd_release(args):
             handle = send["handle"] if send else reservation.get("reuse")
             if not handle and len(matches) == 1 and matches[0] in {a["agentId"] for a in run.adopted}:
                 handle = matches[0]
-            if matches and matches != [handle]:
+            if (matches or claim) and matches != [handle]:
                 raise Refusal("reconcile the reserved title before release; adopt any unused acknowledgement worker first")
             if handle:
                 worker, obs, _ = lifecycle().latest_view(data, handle, since=(send or reservation)["at"])
@@ -4964,10 +4980,12 @@ RECOVERY_HOLD = ("Hold external effects until a verified durable checkpoint exis
                  "--store outside the workspace or repair the existing store and run checkpoint.")
 
 
-def reconcile_host(run, data, storage):
+def reconcile_host(run, data, storage, budget):
     lc = lifecycle()
     at = run.at.isoformat()
-    report = lc.reconcile(lifecycle_records(run), {**data, "grants": list(sibling("intake").current_grants(run, data))}, at)
+    records = lifecycle_records(run)
+    records["reservationHold"] = (budget or {}).get("reservationHold")
+    report = lc.reconcile(records, {**data, "grants": list(sibling("intake").current_grants(run, data))}, at)
     if run.settings.get("seatPlan"):
         for action in report["actions"][:]:
             if action["do"] != "archive":
@@ -4996,7 +5014,7 @@ def cmd_reconcile(args):
             lc.save(run.workspace, data)
     run = Run(args.workspace)
     data = lifecycle_data(run)
-    report = reconcile_host(run, data, sibling("persistence").run_health(run.workspace))
+    report = reconcile_host(run, data, sibling("persistence").run_health(run.workspace), sibling("launch_policy").budget(run))
     if hasattr(run, "goal"):
         report["intakeRanges"] = sibling("routing").ranges(run)
         report["intake"] = sibling("routing").pending(run, report["intakeRanges"])
@@ -5196,8 +5214,20 @@ def cmd_effect(args):
                 if action in ("launch", "delete") or (action == "archive" and run.tracks_closeout):
                     if op.get("checkedAt"):
                         raise Refusal("this effect was checked already; inspect the destination and settle before retrying")
+                    if action == "launch":
+                        row = run.row(target)
+                        assignment = launch_gate(run, row, None, effect=op["id"])
+                        if not row["reserved"]:
+                            # Persist the slot first. A crash can leave an unsent reservation, never an uncounted check.
+                            reserve(run, row, assignment)
+                        op["title"] = row["reserved"]["title"]
                     op["checkedAt"] = now()
                     lc.save(run.workspace, data)
+                if action == "launch":
+                    return {"ok": True, "operation": op, "authorized": True,
+                            "next": f"Launch once as `{op['title']}` and settle {op['id']}. "
+                                    + ("Acknowledge only. Observe the seat before dispatch --prepare."
+                                       if run.settings.get("seatPlan") else "Record the launch with dispatch.")}
                 return {"ok": True, "operation": op, "authorized": True,
                         "next": f"execute it now with the host, then settle {op['id']} with what the host shows"}
             if args.commit:
@@ -5205,6 +5235,11 @@ def cmd_effect(args):
                     raise Refusal("--commit only applies to a push")
                 check_product_commit(top_of(run.meta["root"]), args.commit)
             op, new = lc.intend(data, action, target, grant, detail=args.detail, commit=args.commit)
+            if new and action == "launch":
+                row = run.row(target)
+                budget = sibling("launch_policy").budget(run)
+                if budget and (why := budget["reservationHold" if row["reserved"] else "reason"]):
+                    raise Refusal(why)
             if new and action == "delete":
                 op["location"] = full["resources"][target]["location"]
             if not new:

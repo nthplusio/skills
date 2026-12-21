@@ -114,16 +114,112 @@ class Operations(GoalRuns):
         self.assertIn("usage limit", self.refused(*self.call, "--prepare"))
         self.assertNotIn("send", self.row("dates")["reserved"])
 
+    def ceiling(self, number, ceiling):
+        subprocess.run([sys.executable, "-B", SCRIPT.with_name("decisions.py"), "import", "--ledger",
+                        self.root / ".nthplusio-skills/decisions.json", "--kind", "ask", "--question", "How many starts?",
+                        "--where", f"owner-{number}", "--at", f"2026-01-0{number}T12:00:00Z",
+                        "--ruling", f"Limit starts to {ceiling}"], env=self.env, capture_output=True, check=True)
+        decision = f"D{number}"
+        self.link_answer(decision, "budget", ceiling=ceiling)
+        return self.ok("budget", "--decision", decision, "--ceiling", ceiling, *self.writer())["launchBudget"]
+
+    def launch_intent(self, name):
+        self.grant(f"allow-{name}", "launch", name)
+        return self.ok("effect", "--intend", "launch", "--target", name, *self.writer())["operation"]["id"]
+
+    def test_missing_and_disputed_originals_hold_recommendations_and_reserved_sends(self):
+        self.start(self.research, {**self.research, "name": "other"})
+        self.enter()
+        self.inventory()
+        self.ceiling(1, 2)
+        brief = self.root / "work.md"
+        brief.write_text(self.quality("brief", "--task", "dates").stdout)
+        title = self.ok("reserve", "--task", "dates")["title"]
+        worker = {**WORKER, "handle": "T-one", "title": title, "archived": False, "routes": ["transfer"], "collect": ["wait"]}
+        self.inventory(worker)
+        call = ("dispatch", "--task", "dates", "--handle-id", "T-one", "--brief", brief, "--route", "transfer", "--collect", "wait")
+        source = self.host_file.read_bytes()
+        self.assertIn("other", self.ok("next")["launchable"])
+        self.host_file.unlink()
+        for missing in (True, False):
+            if not missing:
+                self.original("owner-1", "ruling", "No starts", at="2026-01-01T12:00:00Z", purpose="budget", ceiling=0, revision="v2")
+            view = self.ok("next")
+            self.assertEqual((view["launchable"], view["free"]), ([], 0))
+            self.assertEqual(view["preflight"]["other"]["fresh"]["kind"], "launch-budget")
+            self.assertFalse(any(a["type"] == "launch" or "dispatch --prepare" in a["do"] for a in view["actions"]))
+            self.assertNotIn("dispatch --prepare", str(self.ok("reconcile")["actions"]))
+            for command in (("reserve", "--task", "other"), (*call, "--prepare")):
+                self.assertIn(view["launchBudget"]["reason"], self.refused(*command))
+            self.refused("budget", "--decision", "D1", "--ceiling", 2, *self.writer())
+        self.host_file.write_bytes(source)
+        send = self.ok(*call, "--prepare")["send"]
+        self.host_file.unlink()
+        self.inventory({**worker, "state": "working", "delivery": {"id": send["id"], "state": "received"}})
+        self.ok(*call)
+        self.assertEqual(self.ok("next")["launchBudget"]["used"], 1)
+
+    def test_launch_check_rechecks_the_original_and_consumes_only_its_reserved_start(self):
+        self.assignment()
+        op = self.launch_intent("dates")
+        self.ceiling(1, 0)
+        check = ("effect", "--check", op)
+        self.assertIn("ceiling", self.refused(*check, *self.writer()))
+        self.ceiling(2, 1)
+        source = self.host_file.read_bytes()
+        self.original("owner-2", "ruling", "No starts", at="2026-01-02T12:00:00Z", purpose="budget", ceiling=0, revision="v2")
+        self.assertIn("D2", self.refused(*check, *self.writer()))
+        self.host_file.write_bytes(source)
+        self.assertTrue(self.ok(*check, *self.writer())["authorized"])
+        self.refused(*check, *self.writer())
+        self.refused("effect", "--settle", op, "--outcome", "failed", "--evidence", "lost reply", *self.writer())
+        self.ok("effect", "--settle", op, "--outcome", "done", "--evidence", "T-one", *self.writer())
+        self.inventory()
+        self.refused("release", "--task", "dates")
+        self.inventory(self.worker)
+        send = self.ok(*self.call, "--prepare")["send"]
+        self.inventory({**self.worker, "state": "working", "delivery": {"id": send["id"], "state": "received"}})
+        self.ok(*self.call)
+        budget = self.ok("next")["launchBudget"]
+        self.assertEqual((budget["used"], budget["reserved"], budget["remaining"]), (1, 0, 0))
+
+    def test_two_launch_checks_cannot_share_a_slot_or_take_another_members_reservation(self):
+        self.start(self.research, {**self.research, "name": "other"}, acceptanceCriteria=["Do not invent a date"])
+        self.enter()
+        self.inventory()
+        goal = self.ok("next")["goalId"]
+        self.ceiling(1, 1)
+        self.ok("reserve", "--task", "dates")
+        self.begin("second", goal)
+        self.enter()
+        self.observe()
+        self.grant("second", "launch", "dates")
+        self.assertIn("ceiling", self.refused("effect", "--intend", "launch", "--target", "dates", *self.writer()))
+        self.use("demo")
+        self.inventory()
+        self.ok("release", "--task", "dates")
+        one, two = self.launch_intent("dates"), self.launch_intent("other")
+        self.assertTrue(self.ok("effect", "--check", one, *self.writer())["authorized"])
+        self.assertIn("ceiling", self.refused("effect", "--check", two, *self.writer()))
+        self.assertEqual(self.ok("next")["free"], 0)
+        self.enter()
+        self.observe()
+        self.assertIn("ceiling", self.ok("next")["launchBudget"]["reason"])
+        self.assertIn(one, self.refused("release", "--task", "dates"))
+        self.assertFalse(any(a["do"] == "release" for a in self.ok("reconcile")["actions"]))
+        for op in (one, two):
+            self.ok("effect", "--settle", op, "--outcome", "absent", "--evidence", "empty listing", *self.writer())
+        self.ok("release", "--task", "dates")
+        self.assertEqual(self.ok("next")["free"], 1)
+        retry = self.launch_intent("other")
+        self.ok("effect", "--check", retry, *self.writer())
+        self.ok("effect", "--settle", retry, "--outcome", "done", "--evidence", "receipt", *self.writer())
+        self.assertIn("ceiling", self.refused("reserve", "--task", "dates"))
+
     def test_a_new_ceiling_applies_before_send_without_charging_the_reservation_twice(self):
         self.assignment()
         for number, ceiling in enumerate((0, 1), 1):
-            subprocess.run([sys.executable, "-B", SCRIPT.with_name("decisions.py"), "import", "--ledger",
-                            self.root / ".nthplusio-skills/decisions.json", "--kind", "ask", "--question", "How many starts?",
-                            "--where", f"owner-{number}", "--at", f"2026-01-0{number}T12:00:00Z",
-                            "--ruling", f"Limit starts to {ceiling}"], env=self.env, capture_output=True, check=True)
-            decision = f"D{number}"
-            self.link_answer(decision, "budget", ceiling=ceiling)
-            budget = self.ok("budget", "--decision", decision, "--ceiling", ceiling, *self.writer())["launchBudget"]
+            budget = self.ceiling(number, ceiling)
             self.assertEqual((budget["used"], budget["reserved"], budget["remaining"]), (0, 1, 0))
             self.inventory(self.worker)
             if ceiling == 0:

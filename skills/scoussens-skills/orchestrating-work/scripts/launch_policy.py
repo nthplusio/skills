@@ -18,14 +18,15 @@ def legacy_question(meta, attention):
                        "increase only a workaround, or does the owner still require a ceiling?"}
 
 
-def budget(goal, records, ledger, *, replacing=False):
+def budget(run):
+    goal = getattr(run, "goal", {})
     history = goal.get("launchPolicy", [])
     if not history:
         return None
     policy = history[-1]
     if policy.get("scope") != goal["id"]:
         raise persistence.Refusal("launch policy has the wrong scope; reconcile the goal's owner ruling")
-    runs, faults = persistence.runs_of(records, {goal["id"]})
+    runs, faults = persistence.runs_of(persistence.records_of(run.workspace), {goal["id"]})
     if faults:
         raise persistence.Refusal(faults[0])
     used = reserved = 0
@@ -40,19 +41,37 @@ def budget(goal, records, ledger, *, replacing=False):
         except (OSError, ValueError, KeyError, TypeError) as err:
             raise persistence.Refusal(f"cannot verify consumed owner budget at {workspace}: {err}") from err
     limit = policy["ceiling"]
-    # A dispatch replaces one reservation. Credit it before clamping, never after a policy hold.
-    remaining = None if limit is None else max(0, limit - used - reserved + int(replacing))
-    reason = None
-    entry = next((e for e in (ledger or {}).get("entries", []) if e["id"] == policy.get("decision")), None)
+    hold = None
+    entry = next((e for e in (run.ledger or {}).get("entries", []) if e["id"] == policy.get("decision")), None)
     if policy.get("clarify"):
-        reason = f"Confirm the former launch limit with the owner once for goal {goal['id']} before relaxing it."
-        remaining = 0
+        hold = f"Confirm the former launch limit with the owner once for goal {goal['id']} before relaxing it."
     elif not entry or entry.get("supersededBy") or entry.get("ruling") != policy["ruling"]:
-        reason = f"Reconcile the missing or replaced launch ruling {policy['decision']} for goal {goal['id']}."
-        remaining = 0
-    elif remaining == 0:
+        hold = f"Reconcile the missing or replaced launch ruling {policy['decision']} for goal {goal['id']}."
+    else:
+        try:
+            authorization(run, policy["decision"], limit, policy)
+        except persistence.Refusal as err:
+            hold = f"Reconcile launch ruling {policy['decision']} for goal {goal['id']}: {err}"
+    # An exact fit permits an existing reservation, never an additional start.
+    remaining = None if limit is None else limit - used - reserved
+    reason = hold
+    if not hold and remaining is not None and remaining <= 0:
         reason = f"Owner launch ceiling {limit} for goal {goal['id']}: {used} starts and {reserved} reservations."
-    return {**policy, "used": used, "reserved": reserved, "remaining": remaining, "reason": reason}
+        if remaining < 0:
+            hold = reason
+    return {**policy, "used": used, "reserved": reserved, "remaining": 0 if reason else remaining,
+            "reason": reason, "reservationHold": hold}
+
+
+def authorization(run, decision, ceiling, policy=None):
+    proof = directives.authority(run, decision, "budget", scope="goal", ceiling=ceiling)
+    # Only an explicit null releases the ceiling. A missing field does not.
+    permission = proof["permission"]
+    if "ceiling" not in permission or type(permission["ceiling"]) is not type(ceiling):
+        raise persistence.Refusal("the original must specify an integer launch ceiling or an explicit release")
+    if policy is not None and proof != policy.get("observation"):
+        raise persistence.Refusal("the original launch authorization changed; confirm a new ruling")
+    return proof
 
 
 def record(run, decision, ceiling):
@@ -67,15 +86,16 @@ def record(run, decision, ceiling):
     history = goal.setdefault("launchPolicy", [])
     if any(e.get("decision") == decision for e in history):
         if history[-1].get("decision") == decision and history[-1]["ceiling"] == ceiling:
+            authorization(run, decision, ceiling, history[-1])
             return {"ok": True, "unchanged": True}
         raise persistence.Refusal("a change to this ceiling requires a new ruling")
-    proof = directives.authority(run, decision, "budget", scope="goal", ceiling=ceiling)
+    proof = authorization(run, decision, ceiling)
     history.append({"scope": goal["id"], "ceiling": ceiling, "decision": decision, "source": "owner", "observation": proof,
                     "context": entry["question"], "ruling": entry["ruling"], "at": persistence.now()})
     goal["schemaVersion"] = persistence.SCHEMA_VERSION
     goal["revision"] += 1
     records = persistence.records_of(run.workspace)
-    updated = budget(goal, records, run.ledger)
+    updated = budget(run)
     path = persistence.goal_path(records, goal["id"])
     persistence.commit(records, "budget", [(path, persistence.file_sha(path), persistence.encode(goal))])
     persistence.saved(run.workspace)
