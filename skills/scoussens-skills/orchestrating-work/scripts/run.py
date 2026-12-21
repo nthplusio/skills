@@ -5181,7 +5181,7 @@ def cmd_effect(args):
             if op:
                 if op["grant"] != grant:
                     raise Refusal("the original grant no longer applies; reconcile the intent before acting")
-                if action == "delete" or (action == "archive" and run.tracks_closeout):
+                if action in ("launch", "delete") or (action == "archive" and run.tracks_closeout):
                     if op.get("checkedAt"):
                         raise Refusal("this effect was checked already; inspect the destination and settle before retrying")
                     op["checkedAt"] = now()
