@@ -53,7 +53,9 @@ Use the whole original text, offset timestamps and stable IDs. Each part has a g
 3. Verify the original. Record work directives and corrections before routing, even if you propose declining them. Reconcile overlapping claims. Use `route --request <receipt-id> --role <responsible role or lead> --reason <why> --disposition <choice>`. Use `clarify` to ask once for a missing authorization or detail and `decline` to refuse a verified proposal. Otherwise add `--principal <owner-id>` and `--link <id>`: `attach` names an existing task, `amend` the directive ID and `new-goal` a distinct open goal. For production attached to an implementation request set the task's `request` to the receipt ID and sync. Release still requires its own grant.
 4. Return the disposition, link and responsible role to the originating conversation. Inspect delivery before resending. `next.intake` and `reconcile` list missing receipts. For `acknowledge --request <receipt-id> --presenter <current handle>`, the adapter supplies one `deliveries` entry with `id`, `route` (the route receipt ID), `to` (source conversation), `presenter` and `state: delivered`.
 
-On replacement, refresh the outgoing conversation first. `assign-role` records unread requests with the replacement and returns pending IDs, including unanswered questions. Resolve outstanding requests before withdrawing their member. The first remaining member in the goal's list checks later edits to goal-wide requests. Route new requests in an active member.
+On replacement, refresh the outgoing conversation first. `assign-role` records unread requests and interrupted ranges with the replacement. Resolve them before withdrawing the member. The first remaining member in the goal's list checks later edits and ranges from withdrawn members. Route new work in an active member.
+
+Keep refreshing earlier conversations. For a pending `planner:old` range, run `intake-sync --role planner --conversation old` from the active reader. This does not restore presentation rights. A complete retry must include the missing messages and their originals. Reconcile conflicting parts before retrying the whole range. If the host cannot complete a range, forward each known request directly and verify its disposition. Disclose the gap even after direct forwarding: the cursor has not advanced.
 
 ## Resolve a clarification or an edited original
 
@@ -67,6 +69,12 @@ Repeat `route` with `--request <request-id> --role <role> --reason <why> --princ
 - If the answer gives work, record the fresh directive or correction first. Use `--disposition amend --link <new-directive-id>` and follow the proof steps below.
 
 Send the new disposition to the originating conversation and acknowledge its own delivery. If `intake-sync` returns `pendingAnswers`, route those replies before repeating the sync. The cursor stays put until the recorder has the answers. Reconcile the range again if it had a conflict. Review the changed inputs before delivery.
+
+## Reconcile a recorded directive
+
+Keep every directive and correction in the adapter snapshot, including direct instructions and those classified as unaffected or transferred. A missing or edited original reopens acceptance. Restore the exact observation if the host lookup failed. For a real change, ask the owner once for a fresh instruction in the same goal and scope. Never overwrite the disputed message.
+
+When the owner explicitly replaces an instruction, the new observed part names `supersedes` (the earlier directive ID) and `sourceRevision` (the disputed revision, or the recorded revision if unavailable). Use `record` with this new message and classify the new ID in each member. Keep both originals available. A later edit to either reopens the dispute. If the instruction was also a routed request, include its answer links and acknowledge the new disposition as above.
 
 ## Change the proof when the result changes
 

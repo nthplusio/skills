@@ -4791,7 +4791,8 @@ def cmd_record(args):
         records = store.records_of(run.workspace)
         goal, lead = run.goal, run.lead
         intake = sibling("intake")
-        event = intake.event_for(run, args)
+        host = intake.adapter(run)
+        event = intake.event_for(run, args, host)
         intake.remember(run, event["observation"])
         path = store.goal_path(records, goal["id"])
         record = goal
@@ -4803,8 +4804,10 @@ def cmd_record(args):
                 if not intake.same(prior["observation"], event["observation"]):
                     raise Refusal("conflicting source part; inspect the original")
                 return {"ok": True, "unchanged": True, "id": prior["id"], "revision": prior["revision"]}
-        if args.kind in ("directive", "correction") and goal["status"] != "open":
-            raise Refusal("record new work against an open goal")
+        if args.kind in ("directive", "correction"):
+            if goal["status"] != "open":
+                raise Refusal("record new work against an open goal")
+            sibling("directives").reconcile(run, event, host)
         if args.kind in ("pause", "resume"):
             if goal["status"] != "open" or lead["status"] != "active" or lead["handle"] != args.writer:
                 raise Refusal("only the current lead can pause or resume an open goal")
@@ -4844,8 +4847,9 @@ def cmd_record(args):
             if out["intake"]:
                 item = out["intake"][0]
                 raise Refusal(f"resolve specialist request {item['id']} before withdrawing: {item['do']}")
-            if any(sibling("directives").disposition(run, d["id"]).get("kind") not in ("unaffected", "transfer")
-                   for d in sibling("directives").obligations(goal)):
+            directives = sibling("directives")
+            if out["directiveGaps"] or any(directives.disposition(run, d["id"]).get("kind") not in ("unaffected", "transfer")
+                                           for d in directives.obligations(goal)):
                 raise Refusal("transfer each directive to an active member or disclose why it no longer applies")
             busy = ([r["task"] for r in out["running"]] + [r["task"] for r in out["reserved"]]
                     + out.get("pendingEffects", []))
