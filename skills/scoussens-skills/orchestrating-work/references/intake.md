@@ -50,8 +50,23 @@ Use the whole original text, offset timestamps and stable IDs. Each part has a g
 
 1. Record a forward with `run.py intake <workspace> --host example --conversation planner-1 --source-ref m17 --part 1 --revision v1 --scope goal --intent implement --outcome 'Check three sources.'`. Choose `explore`, `design`, `implement` or `release`. Keep the returned receipt ID. Replays through another role return that ID. Inspect conflicts before acting.
 2. On each entry, run `intake-sync --role <role>` for each assigned conversation. The adapter supplies ordered message IDs after the previous cursor, through the last ID, and every corresponding original with all its parts. Use an empty parts object for a message without requests. Only a complete recorded range advances the cursor. If the recorder reports a gap, disclose it and require direct forwarding.
-3. Verify the original. Record work directives and corrections before routing. Reconcile overlapping claims. Use `route --request <receipt-id> --role <responsible role or lead> --reason <why> --disposition <choice>`. Use `clarify` or `decline` for an unresolved proposal or refusal. Otherwise add `--principal <owner-id>` and `--link <id>`: `attach` names an existing task, `amend` the directive ID and `new-goal` a distinct open goal. For production attached to an implementation request set the task's `request` to the receipt ID and sync. Release still requires its own grant.
+3. Verify the original. Record work directives and corrections before routing, even if you propose declining them. Reconcile overlapping claims. Use `route --request <receipt-id> --role <responsible role or lead> --reason <why> --disposition <choice>`. Use `clarify` to ask once for a missing authorization or detail and `decline` to refuse a verified proposal. Otherwise add `--principal <owner-id>` and `--link <id>`: `attach` names an existing task, `amend` the directive ID and `new-goal` a distinct open goal. For production attached to an implementation request set the task's `request` to the receipt ID and sync. Release still requires its own grant.
 4. Return the disposition, link and responsible role to the originating conversation. Inspect delivery before resending. `next.intake` and `reconcile` list missing receipts. For `acknowledge --request <receipt-id> --presenter <current handle>`, the adapter supplies one `deliveries` entry with `id`, `route` (the route receipt ID), `to` (source conversation), `presenter` and `state: delivered`.
+
+On replacement, refresh the outgoing conversation first. `assign-role` records unread requests with the replacement and returns pending IDs, including unanswered questions. Resolve outstanding requests before withdrawing their member. The first remaining member in the goal's list checks later edits to goal-wide requests. Route new requests in an active member.
+
+## Resolve a clarification or an edited original
+
+Acknowledging a clarification confirms delivery of the question. Wait for the owner's answer without resending. Keep the original and any answer in the adapter snapshot, including after cursor advancement or replacement. If either changes or disappears, restore the current observation or reconcile with the owner. Replaying an old acknowledgement or reviewing the plan cannot settle an edit.
+
+Use a fresh owner message. Its observed part must name the same goal and scope, `resolves` (request ID), `route` (current route ID) and `sourceRevision` (current original revision, or the forwarded revision if the original is unavailable). The adapter must verify what the reply addresses. Never infer these links from similar words.
+
+Repeat `route` with `--request <request-id> --role <role> --reason <why> --principal <owner-id> --answer-ref <fresh-message>`. Use `--conversation` and `--part` for an answer outside the lead conversation or in another part.
+
+- If the owner explicitly confirms no change, use `--disposition decline` with an observed `kind: ruling` and `changed: false`.
+- If the answer gives work, record the fresh directive or correction first. Use `--disposition amend --link <new-directive-id>` and follow the proof steps below.
+
+Send the new disposition to the originating conversation and acknowledge its own delivery. If `intake-sync` returns `pendingAnswers`, route those replies before repeating the sync. The cursor stays put until the recorder has the answers. Reconcile the range again if it had a conflict. Review the changed inputs before delivery.
 
 ## Change the proof when the result changes
 

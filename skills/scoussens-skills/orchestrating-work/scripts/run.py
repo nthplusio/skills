@@ -4774,6 +4774,8 @@ def cmd_intake(args):
         run = open_run(args)
         if run.lead["handle"] != args.writer or run.lead["status"] != "active" or run.goal["status"] != "open":
             raise Refusal("only the current lead can route work in an open goal")
+        if run.withdrawn() and args.command in ("intake", "intake-sync", "assign-role"):
+            raise Refusal("use an active member of this goal to receive specialist requests")
         intake = sibling("intake")
         data = lifecycle_data(run) if args.command == "assign-role" else None
         result = args.transition(run, args, data) if data else args.transition(run, args)
@@ -4839,6 +4841,9 @@ def cmd_record(args):
             goal["runs"] = [{"run": e["run"], "state": e["state"]} for e in out["goalWide"]["runs"]]
         elif args.kind == "withdraw":
             out = run.overview(across=False)
+            if out["intake"]:
+                item = out["intake"][0]
+                raise Refusal(f"resolve specialist request {item['id']} before withdrawing: {item['do']}")
             if any(sibling("directives").disposition(run, d["id"]).get("kind") not in ("unaffected", "transfer")
                    for d in sibling("directives").obligations(goal)):
                 raise Refusal("transfer each directive to an active member or disclose why it no longer applies")

@@ -21,6 +21,148 @@ class Intake(GoalRuns):
         return self.write("record", "--kind", kind, "--source-ref", source, "--principal", "owner",
                           "--authenticated", "--text", words, *args, reject=reject)
 
+    def ack(self, route, presenter="lead"):
+        host = json.loads(self.host_file.read_text())
+        host.setdefault("deliveries", []).append({"id": "sent-" + route["id"], "route": route["id"], "to": route["to"],
+                                                  "presenter": presenter, "state": "delivered"})
+        self.host_file.write_text(json.dumps(host))
+        self.write("acknowledge", "--request", route["request"], "--presenter", presenter)
+
+    def forward(self, *, intent="implement", words="Check a third source", scope="goal"):
+        return self.write("intake", "--host", "fixture", "--conversation", "old", "--source-ref", "m1",
+                          "--scope", scope, "--revision", "v1", "--intent", intent, "--outcome", words)["receipt"]["id"]
+
+    def test_replacement_recovers_unread_correction_and_waits_for_an_actual_answer(self):
+        self.start(self.research, self.review, mandates=[self.planner], repoUrl=None, baseBranch=None)
+        self.accept()
+        self.close()
+        assign = ("assign-role", "--role", "planner", "--next-action", "Check sources", "--handle-id")
+        self.write(*assign, "old")
+        words = "Check a third source"
+        host = self.original("m1", "correction", words, conversation="old", intent="implement", outcome=words)
+        host["ranges"] = [{"conversation": "old", "after": None, "messages": ["m1"], "through": "m1", "complete": True}]
+        self.host_file.write_text(json.dumps(host))
+        self.assertIn("Unread messages", self.deliver(self.refused))
+        replacement = self.write(*assign, "new")["receipt"]
+        self.assertEqual(len(replacement["pending"]), 1)
+        key = self.forward()
+        self.assertEqual(replacement["pending"], [key])
+        self.assertTrue(self.write(*assign, "new")["unchanged"])
+        self.assertIn("Pending implement", self.deliver(self.refused))
+        route = ("route", "--request", key, "--role", "planner", "--principal", "owner", "--disposition")
+        self.write(*route, "decline", "--reason", "Ignore the correction", reject=True)
+        question = self.write(*route, "clarify", "--reason", "Which source?")["receipt"]
+        self.ack(question, "new")
+        self.enter()
+        self.observe()
+        self.ok("review-decisions", "--impact", "Keep original evidence while the source is unclear")
+        self.ok("report")
+        verdict = self.verdict()
+        self.assertEqual(verdict["verdict"], "blocked")
+        self.assertIn("Which source?", verdict["blocked"]["condition"])
+        self.assertIn("--answer-ref", verdict["blocked"]["recovery"])
+        self.assertEqual(self.write(*assign, "replacement")["receipt"]["pending"], [key])
+        self.deliver(self.refused)
+        decline = (*route, "decline", "--reason", "Owner withdrew the request")
+        self.write(*decline, reject=True)
+        reply = dict(resolves=key, route=question["id"], sourceRevision="v1", changed=False)
+        host = self.original("answer", "ruling", "No third source", conversation="replacement", **reply)
+        host["ranges"].append({"conversation": "replacement", "after": None, "messages": ["answer"],
+                               "through": "answer", "complete": True})
+        self.host_file.write_text(json.dumps(host))
+        sync = ("intake-sync", "--role", "planner")
+        page = self.write(*sync)["receipt"]
+        self.assertIsNone(page["cursor"])
+        self.assertEqual(page["pendingAnswers"], [key])
+        verdict = self.verdict()
+        self.assertEqual(verdict["verdict"], "continue")
+        self.assertIn("--answer-ref", verdict["next"]["do"])
+        final = self.write(*decline, "--answer-ref", "answer", "--conversation", "replacement")["receipt"]
+        self.assertEqual(self.write(*sync)["receipt"]["cursor"], "answer")
+        self.write("acknowledge", "--request", key, "--presenter", "replacement", reject=True)
+        self.ack(final, "replacement")
+        self.ok("review-decisions", "--impact", "Owner withdrew the extra check")
+        self.deliver(self.ok)
+
+    def test_withdrawal_cannot_drop_an_unclassified_goal_request(self):
+        goal = self.begin("one")["goal"]
+        self.accept()
+        self.begin("two", goal)
+        self.accept()
+        self.use("one")
+        self.observe()
+        key = self.forward()
+        self.assertIn(key, self.withdraw(self.refused))
+        route = ("route", "--request", key, "--role", "lead", "--disposition")
+        question = self.write(*route, "clarify", "--reason", "Which source?")["receipt"]
+        self.ack(question)
+        self.assertIn(key, self.withdraw(self.refused))
+        self.use("two")
+        self.deliver(self.refused)
+        self.use("one")
+        answer = (*route, "decline", "--reason", "Owner confirms no change", "--answer-ref", "reply",
+                  "--principal", "owner")
+        reply = dict(resolves=key, route=question["id"], sourceRevision="v1", changed=False)
+        self.original("reply", "ruling", "No change", author="specialist", **reply)
+        self.write(*answer, reject=True)
+        self.original("reply", "ruling", "No change", **{**reply, "route": "unrelated"})
+        self.write(*answer, reject=True)
+        self.original("reply", "ruling", "No change", **reply)
+        result = self.write(*answer)["receipt"]
+        self.assertIn(key, self.withdraw(self.refused))
+        self.ack(result)
+        self.withdraw(self.ok)
+        self.write("intake", "--host", "fixture", "--conversation", "old", "--source-ref", "late",
+                   "--scope", "goal", "--revision", "v1", "--intent", "design", "--outcome", "More", reject=True)
+        self.use("two")
+        self.assertTrue(self.wide()["accepted"])
+        self.original("reply", "ruling", "Actually, check the source", revision="v2", **reply)
+        self.assertIn("changed", self.deliver(self.refused))
+        self.original("confirm", "ruling", "Two sources suffice", **{**reply, "route": result["id"]})
+        final = self.write(*route, "decline", "--reason", "Owner confirmed the scope", "--answer-ref", "confirm",
+                           "--principal", "owner")["receipt"]
+        self.ack(final)
+        self.deliver(self.ok)
+
+    def test_changed_original_reopens_without_a_range_and_requires_bound_owner_confirmation(self):
+        self.begin("one")
+        self.accept()
+        words = "Choose a calendar"
+        self.original("m1", "ruling", words, conversation="old", intent="design", outcome=words)
+        key = self.forward(intent="design", words=words)
+        route = ("route", "--request", key, "--role", "lead", "--principal", "owner", "--disposition")
+        first = self.write(*route, "attach", "--link", "dates", "--reason", "Already covered")["receipt"]
+        self.ack(first)
+        self.ok("review-decisions", "--impact", "The calendar does not establish a date")
+        self.assertTrue(self.wide()["accepted"])
+        words = "Check a third source"
+        self.original("m1", "correction", words, conversation="old", intent="implement", outcome=words, revision="v2")
+        self.write("intake", "--host", "fixture", "--conversation", "old", "--source-ref", "m1", "--scope", "goal",
+                   "--revision", "v2", "--intent", "implement", "--outcome", words, reject=True)
+        self.enter()
+        self.observe()
+        out = self.ok("next")
+        self.assertFalse(out["goalWide"]["accepted"])
+        self.assertEqual([i["id"] for i in out["intake"]], [key])
+        self.assertIn("changed", self.deliver(self.refused))
+        decline = (*route, "decline", "--answer-ref", "answer", "--reason", "Owner rescinded the edit")
+        reply = dict(resolves=key, route=first["id"], sourceRevision="v1", changed=False)
+        self.original("answer", "ruling", "Keep two sources", **reply)
+        self.write(*decline, reject=True)
+        self.original("answer", "ruling", "Keep two sources", **{**reply, "sourceRevision": "v2"})
+        final = self.write(*decline)["receipt"]
+        self.assertTrue(self.write(*decline)["unchanged"])
+        self.write(*decline, "--part", "unrelated", reject=True)
+        self.write(*decline, "--conversation", "other", reject=True)
+        self.ack(final)
+        self.ok("review-decisions", "--impact", "The owner confirmed two sources")
+        self.assertTrue(self.wide()["accepted"])
+        self.original("m1", "correction", "Different words", conversation="old", intent="implement", outcome=words,
+                      revision="v2")
+        self.deliver(self.refused)
+        self.original("m1", "correction", words, conversation="old", intent="implement", outcome=words, revision="v2")
+        self.deliver(self.ok)
+
     def test_delivery_waits_for_a_disposition_and_confirmed_ack_without_rechecking(self):
         self.begin("one")
         accepted = self.accept()
@@ -116,7 +258,22 @@ class Intake(GoalRuns):
         self.assertTrue(self.wide()["accepted"])
         self.original("m3", "ruling", words, conversation="planner", intent="design", outcome=words, revision="v2")
         self.assertIn("conflicting", self.write("intake-sync", "--role", "planner", reject=True))
-        self.assertIn("Unread messages for planner", self.deliver(self.refused))
+        self.assertIn("changed", self.deliver(self.refused))
+        self.assertEqual([r["id"] for r in self.ok("next")["intake"]], [key])
+        host = self.original("m4", "ruling", "No conversion", conversation="planner", resolves=key, route=route["id"],
+                             sourceRevision="v2", changed=False)
+        host["ranges"][0].update(messages=["m1", "m2", "m3", "m4"], through="m4")
+        self.host_file.write_text(json.dumps(host))
+        self.assertEqual([r["id"] for r in self.ok("next")["intake"]], [key])
+        confirmed = self.write("route", "--request", key, "--role", "lead", "--disposition", "decline",
+                               "--reason", "Owner confirmed no conversion", "--answer-ref", "m4",
+                               "--conversation", "planner", "--principal", "owner")["receipt"]
+        self.ack(confirmed)
+        synced = self.write("intake-sync", "--role", "planner")["receipt"]
+        self.assertEqual(synced["cursor"], "m4")
+        self.assertEqual(synced["requests"], [key])
+        self.ok("review-decisions", "--impact", "Owner confirmed the existing result")
+        self.deliver(self.ok)
 
     def test_restored_receipts_preserve_the_request_obligation_and_active_pause(self):
         self.begin("one")
@@ -286,8 +443,20 @@ class Intake(GoalRuns):
         self.use("one")
         self.observe()
         words = "Compare three sources before accepting a date"
-        host = self.original("third", "correction", words, scope="one", purpose="amend", criterion="R1")
+        self.original("m1", "correction", "Check a third source", scope="one", conversation="old",
+                      intent="implement", outcome="Check a third source")
+        request = self.forward(scope="one")
+        route = ("route", "--request", request, "--role", "lead", "--principal", "owner", "--disposition")
+        question = self.write(*route, "clarify", "--reason", "Which sources count?")["receipt"]
+        self.ack(question)
+        host = self.original("third", "correction", words, scope="one", purpose="amend", criterion="R1",
+                             resolves=request, route=question["id"], sourceRevision="v1")
+        answer = ("--reason", "Owner wants three sources", "--answer-ref", "third")
+        self.write(*route, "decline", *answer, reject=True)
+        self.write(*route, "amend", *answer, "--link", request, reject=True)
         key = self.record("correction", "third", words, "--scope", "one")["id"]
+        self.ack(self.write(*route, "amend", *answer, "--link", key)["receipt"])
+        self.assertFalse(self.ok("next")["intake"])
         self.assertIn("resolve-directive", self.refused("review-decisions", "--impact", "No impact on the result"))
         resolve = ("resolve-directive", "--request", key, "--reason", "The date must now have three sources")
         self.write(*resolve, "--criterion", "R1", reject=True)
@@ -296,7 +465,7 @@ class Intake(GoalRuns):
         ledger = self.root / ".nthplusio-skills/decisions.json"
         subprocess.run([sys.executable, "-B", SCRIPT.with_name("decisions.py"), "import", "--ledger", ledger,
                         "--kind", "ask", "--question", "How many sources?", "--ruling", words,
-                        "--where", "third", "--at", host["messages"][0]["at"]], check=True, capture_output=True, env=self.env)
+                        "--where", "third", "--at", host["messages"][-1]["at"]], check=True, capture_output=True, env=self.env)
         amend = ("amend", "--criterion", "R1", "--decision", "D1", "--text", words)
         self.assertIn("link-ruling", self.quality(*amend).stderr)
         self.write("link-ruling", "--source-ref", "third", "--principal", "owner", "--purpose", "amend", "--decision", "D1")
