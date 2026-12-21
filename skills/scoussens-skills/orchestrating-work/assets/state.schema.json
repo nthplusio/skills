@@ -767,11 +767,13 @@
       "allOf": [
         {
           "if": {
-            "properties": {
-              "status": {
-                "const": "pending"
+            "anyOf": [
+              {"properties": {"status": {"const": "pending"}}},
+              {
+                "required": ["releases"],
+                "properties": {"status": {"const": "pruned"}, "releases": {"minItems": 1}}
               }
-            }
+            ]
           },
           "then": {},
           "else": {

@@ -150,7 +150,7 @@ def evaluate(snapshot, now):
     reservation_effects = set()
     for item in out["reserved"]:
         reason = out["preflight"][item["task"]]["fresh"]
-        if reason["kind"] in ("pending-effect", "unbound", "launch-receipt", "launch-disputed", "delivery"):
+        if "operation" in reason:
             if reason["kind"] == "pending-effect":
                 reservation_effects.add(reason["operation"])
             started = reason["kind"] == "launch-receipt" or reason.get("outcome") == "done"
@@ -158,7 +158,7 @@ def evaluate(snapshot, now):
                     f"{item['task']} needs reconciliation of {reason['operation']}")
             need("reservation", item["task"], what, reason["message"],
                  [reason["kind"], reason["operation"], reason.get("handle"), reason.get("state"),
-                  reason.get("outcome"), reason.get("evidence")])
+                  reason.get("outcome"), reason.get("evidence"), reason.get("blockedBy")])
             continue
         if reason["kind"] != "reserved":
             hold = reason["message"]
@@ -173,7 +173,7 @@ def evaluate(snapshot, now):
             target = item.get("reuse") or item["title"]
             need("reservation", item["task"], f"{item['task']} is reserved for {target}",
                  "Confirm the idle worker's effective model, effort and routes without task work. Observe and run "
-                 "dispatch --prepare immediately before sending the brief once.", [target, item.get("claim")])
+                 "next before sending anything.", [target, item.get("claim")])
             continue
         if item.get("reuse"):
             need("reservation", item["task"], f"{item['task']} is reserved for {item['reuse']}",
@@ -251,6 +251,7 @@ def evaluate(snapshot, now):
             continue
         handle = issue["handle"]
         need("reconcile", handle, f"{handle}: {issue['kind']}",
+             issue["why"] if issue["kind"] == "detached-launch" else
              f"Inspect {handle} on the host, preserve any result, then reconcile before replacement.", issue["kind"])
     for kept in obligations["retained"]:
         if kept.get("reconsider"):
