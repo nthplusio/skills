@@ -271,6 +271,25 @@ t.begin('first')
         self.check("--result-file", self.root / "first-dates-handoff.md")
         self.assertEqual(self.ok("next")["quality"]["legacyReviews"], [])
 
+    def test_an_old_run_check_keeps_its_limits_and_rechecks_a_later_linked_answer(self):
+        self.migrate("""from test_continuation import Checkpoint
+from test_run import FIELDS
+t.ledger = t.root / '.nthplusio-skills/decisions.json'
+Checkpoint.decide(t, 'add', '--question', 'Which time zone?', *FIELDS, '--block', 'first/dates')
+Checkpoint.decide(t, 'shown', 'D1', '--where', 'question')
+Checkpoint.decide(t, 'answer', 'D1', '--source', 'owner', '--where', 'answer', '--ruling', 'Use UTC')
+Checkpoint.decide(t, 'consequence', 'D1', '--kind', 'none', '--what', 'The sources already use UTC')
+t.accept()
+""")
+        self.observe()
+        self.assertTrue(self.ok("next")["quality"]["allCovered"])
+        self.link_answer("D1", purpose="design")
+        original = self.host_file.read_bytes()
+        self.original("answer", "ruling", "Use local time", revision="v2", purpose="design")
+        self.assertIn("D1", self.ok("next")["quality"]["gaps"]["R1"])
+        self.host_file.write_bytes(original)
+        self.assertTrue(self.ok("next")["quality"]["allCovered"])
+
     def test_an_old_failed_check_survives_an_old_passing_rerun(self):
         self.migrate("""t.accept()
 path = t.root / 'first-dates-handoff.md'

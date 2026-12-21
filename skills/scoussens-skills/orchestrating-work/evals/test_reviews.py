@@ -214,13 +214,62 @@ class Cards(goals.GoalRuns):
         self.reply(current, "confirmed", "Publish next month")
         self.assertFalse(self.ok("next")["decisionQueue"]["open"])
 
-    def test_edited_original_reopens_the_check_that_cited_the_card(self):
+    def answer_dates(self):
         self.sibling_cards(("one",))
         card = self.claim("D1")
         self.reconcile(card, self.delivery(card))
         self.reply(card, "choice", "Use UTC")
         self.decide("consequence", "D1", "--kind", "none", "--what", "Both sources already use UTC")
         self.ok("review-decisions", "--impact", "Compare dates in UTC", "--area", "R1", "research", "dates")
+        return card
+
+    def test_edited_blocking_answer_reopens_run_evidence_without_an_explicit_decision(self):
+        card = self.answer_dates()
+        first = self.accept()
+        self.begin("two", first["goalId"])
+        self.accept()
+        self.use("one")
+        self.observe()
+        self.assertTrue(self.wide()["accepted"])
+        original = self.host_file.read_bytes()
+        self.original("choice", "ruling", "Use local time", revision="v2", decision="D1", card=card["card"], purpose="design")
+        self.enter()
+        self.observe()
+        self.use("two")
+        self.observe()
+        view = self.ok("next")
+        self.assertTrue(view["goalAccepted"])
+        self.assertFalse(view["goalWide"]["accepted"])
+        self.use("one")
+        view = self.ok("next")
+        self.assertIn("D1", view["quality"]["gaps"]["R1"])
+        self.assertFalse(view["goalAccepted"])
+        self.assertNotEqual(self.verdict()["verdict"], "complete")
+        self.deliver(self.refused)
+        self.host_file.write_bytes(original)
+        self.assertTrue(self.wide()["accepted"])
+
+    def test_a_fresh_verifier_cannot_replace_a_changed_owner_answer(self):
+        card = self.answer_dates()
+        self.accept()
+        original = self.host_file.read_bytes()
+        self.original("choice", "ruling", "Use local time", revision="v2", decision="D1", card=card["card"], purpose="design")
+        result = self.root / "one-dates-handoff.md"
+        result.write_text(result.read_text() + "\nSources agree.\n")
+        self.attempt("review")
+        check = ("check", "--criterion", "R1", "--reviewer", self.handles()[-1], "--outcome", "pass",
+                 "--method", "compare sources", "--expected", "no date", "--observed", "none invented", "--result-file", result)
+        refused = self.quality(*check)
+        self.assertEqual(refused.returncode, 1, refused.stdout)
+        self.assertIn("D1", refused.stderr)
+        self.assertFalse(self.wide()["accepted"])
+        self.host_file.write_bytes(original)
+        self.assertFalse(self.wide()["accepted"])
+        self.quality(*check).check_returncode()
+        self.assertTrue(self.wide()["accepted"])
+
+    def test_edited_original_reopens_the_check_that_cited_the_card(self):
+        card = self.answer_dates()
         self.accept("--result-file", self.root / "one-dates-handoff.md", "--decision", "D1")
         self.close()
         self.assertTrue(self.wide()["accepted"])

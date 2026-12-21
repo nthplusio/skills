@@ -57,17 +57,21 @@ If the sole producer declares one literal file and the brief lists it, omit the 
 
 For a pass, use the exact handle of a final verifier whose recorded handoff passed on this attempt. The reviewer must not have produced what it judges. That rules out every agent that worked the task and, for a run criterion, every worker and you, since you integrated the result. `--producer` adds anyone else. A producer may record `fail` or `inconclusive`, but never `pass`.
 
+Use `--decision` for additional rulings. Checks already follow the answers that held the work and its prerequisites, including answers cited in the briefs the workers received. A run check covers its contributing tasks even when you omit those decision IDs.
+
 The latest check determines the evidence state. [Findings](findings.md) survive later passes: check `blockingFindings` and `allCovered` before claiming coverage. A check goes stale, and its criteria reopen, in any of these cases:
 
 - its result's bytes or revision changed, or can no longer be observed;
 - its criterion was amended;
-- a ruling it relied on changed, such as a veto;
+- a ruling changed or the host can no longer confirm the linked original;
 - its task or its final verifier started another attempt;
 - the owner corrected the goal or added a directive, the planned outcomes changed, or a producer's scope or integration changed;
 - its `--fresh-until` passed;
 - a check it depends on is stale or did not pass.
 
-Missing, stale, failed and inconclusive evidence all count as gaps. `quality.py status` lists every criterion with its state and reason. For a stale pass, send the updated inputs to a fresh final verifier attempt, then record its findings. Reviewing decisions, generating a brief or repeating `check` with the old reviewer cannot verify changed bytes.
+Missing, stale, failed and inconclusive evidence all count as gaps. `quality.py status` lists every criterion with its state and reason. If the owner's original message is unavailable, restore access and check again. If the owner changed the answer, [link the new ruling](intake.md), supersede the earlier decision and verify the affected work again. A new verifier cannot replace the owner's authority. Keep legacy checks within their recorded limits without inventing an original.
+
+For changed results, send the updated inputs to a fresh final verifier attempt, then record its findings. Reviewing decisions, generating a brief or repeating `check` with the old reviewer cannot verify changed bytes.
 
 ## Acceptance across the goal
 

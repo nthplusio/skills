@@ -407,6 +407,59 @@ class Evidence(Quality):
         self.assertIn("now vetoed", cover["a.1"]["why"])
         self.assertEqual(cover["b.1"]["state"], "pass")
 
+    def test_only_work_that_uses_the_answer_needs_the_original(self):
+        self.start(task("a", acceptance=["a holds"]), task("b", acceptance=["b holds"]),
+                   task("derived", dependsOn=["a"], acceptance=["derived uses a"]))
+        self.q_ok("freeze")
+        answer = self.ask(ruling="Use UTC", block="demo/a")
+        self.link_answer(answer, purpose="design")
+        for criterion in ("a.1", "derived.1", "b.1", "R1"):
+            self.check(criterion).check_returncode()
+        original = self.host_file.read_bytes()
+        self.original("reply-D1", "ruling", "Use local time", revision="v2", purpose="design")
+        cover = self.coverage()
+        self.assertEqual(cover["b.1"]["state"], "pass")
+        self.check("b.1").check_returncode()
+        for criterion in ("a.1", "derived.1", "R1"):
+            self.assertEqual(cover[criterion]["state"], "stale", criterion)
+            self.assertIn(answer, cover[criterion]["why"])
+            self.assertEqual(self.check(criterion).returncode, 1, criterion)
+        self.host_file.write_bytes(original)
+        self.assertTrue(self.q_ok("status")["allCovered"])
+
+    def test_only_a_brief_the_producer_received_can_bind_its_evidence(self):
+        self.start(task("a", acceptance=["a holds"]), task("b", acceptance=["b holds"]))
+        self.q_ok("freeze")
+        answer = self.ask(ruling="Use UTC")
+        self.link_answer(answer, purpose="design")
+        brief = self.brief_file("a", "--decision", answer)
+        self.ok("dispatch", "--task", "a", "--handle-id", "T-a", "--brief", brief)
+        self.finish("a")
+        self.launch("b")
+        self.finish("b")
+        self.check("a.1").check_returncode()
+        self.check("b.1").check_returncode()
+        self.brief_file("b", "--decision", answer)
+        self.original("reply-D1", "ruling", "Use local time", revision="v2", purpose="design")
+        cover = self.coverage()
+        self.assertEqual(cover["a.1"]["state"], "stale")
+        self.assertEqual(cover["b.1"]["state"], "pass")
+
+    def test_replacing_a_blocking_answer_needs_the_new_original_and_new_proof(self):
+        self.start(task("a"))
+        self.q_ok("freeze")
+        old = self.ask(ruling="Use UTC", block="demo/a")
+        self.link_answer(old, purpose="design")
+        self.check("R1").check_returncode()
+        self.original("reply-D1", "ruling", "Use local time", revision="v2", purpose="design")
+        new = self.ask(ruling="Use local time")
+        self.decide("supersede", old, "--by", new)
+        self.assertIn("link-ruling", self.check("R1").stderr)
+        self.link_answer(new, purpose="design")
+        self.assertEqual(self.coverage()["R1"]["state"], "stale")
+        self.check("R1").check_returncode()
+        self.assertTrue(self.q_ok("status")["allCovered"])
+
     def test_expired_observations_and_failed_dependencies_do_not_pass(self):
         self.start(task("a"))
         self.q_ok("freeze")
