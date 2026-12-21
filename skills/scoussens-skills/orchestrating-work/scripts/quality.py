@@ -561,6 +561,8 @@ def assess(record, check, seen, by_id, observed):
             if found and found.get("supersededBy"):
                 return False, f"ruling {ident} was superseded by {found['supersededBy']['by']}"
             return False, f"ruling {ident} changed after the check (now {found['status'] if found else 'missing'})"
+        if reason := observed.get("staleRulings", {}).get(ident):
+            return False, f"ruling {ident} is no longer current: {reason}"
     integrated = check.get("integratedFile")
     if integrated:
         for item in integrated.get("files", [integrated]):
@@ -665,12 +667,20 @@ def observations(run):
     if head:
         revisions["run"] = head
     paths = set()
+    cited = set()
     for check in (run.quality or {}).get("checks", []):
+        cited.update(check["rulings"])
         integrated = check.get("integratedFile") or {}
         for item in [check["result"], *integrated.get("files", [integrated])]:
             if item.get("path"):
                 paths.add(item["path"])
-    return {"ledger": run.ledger, "attempts": {n: r["attempts"] for n, r in run.rows.items()},
+    stale = {}
+    for ident in cited.intersection(getattr(run, "goal", {}).get("rulings", {})):
+        try:
+            recorder().sibling("directives").design(run, ident)
+        except recorder().sibling("persistence").Refusal as err:
+            stale[ident] = str(err)
+    return {"ledger": run.ledger, "staleRulings": stale, "attempts": {n: r["attempts"] for n, r in run.rows.items()},
             "vetoes": recorder().sibling("decisions").invalidated(run.ledger) if run.ledger else {},
             "revisions": revisions, "at": run.at, "files": {path: file_digest(path) for path in paths}}
 

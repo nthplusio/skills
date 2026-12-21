@@ -6,6 +6,11 @@ import routing
 from persistence import Refusal
 
 
+def require_active(goal, proof):
+    if proof["permission"]["kind"] != "ruling" and not any(d["id"] == proof["id"] for d in obligations(goal)):
+        raise Refusal("record the current authenticated instruction before using it as a ruling")
+
+
 def link(run, args):
     entry = quality.entry(run.ledger, args.decision)
     if not entry or entry["status"] != "answered" or entry.get("supersededBy"):
@@ -20,8 +25,7 @@ def link(run, args):
         import presentation
         presentation.verify_reply(run, entry, proof)
     intake.require(proof, purpose=args.purpose)
-    if proof["permission"]["kind"] != "ruling" and not any(d["id"] == proof["id"] for d in obligations(run.goal)):
-        raise Refusal("record the authenticated instruction before using it as a ruling")
+    require_active(run.goal, proof)
     intake.remember(run, proof)
     receipt = {"decision": args.decision, "ruling": quality.fingerprint(run.ledger, args.decision), "observation": proof}
     links = run.goal.setdefault("rulings", {})
@@ -40,6 +44,7 @@ def authority(run, decision, purpose, **fields):
     if not intake.same(old, fresh):
         raise Refusal("the ruling's source changed; reconcile before acting")
     intake.require(fresh, purpose=purpose, **fields)
+    require_active(run.goal, fresh)
     return old
 
 

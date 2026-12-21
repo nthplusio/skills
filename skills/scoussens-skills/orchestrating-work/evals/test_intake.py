@@ -21,6 +21,45 @@ class Intake(GoalRuns):
         return self.write("record", "--kind", kind, "--source-ref", source, "--principal", "owner",
                           "--authenticated", "--text", words, *args, reject=reject)
 
+    def link_directive(self, words, purpose, scope, **fields):
+        host = self.original("first", "directive", words, scope=scope, purpose=purpose, changed=False, **fields)
+        key = self.record("directive", "first", words, "--scope", scope)["id"]
+        subprocess.run([sys.executable, "-B", SCRIPT.with_name("decisions.py"), "import", "--ledger",
+                        self.root / ".nthplusio-skills/decisions.json", "--kind", "ask", "--question", "What is allowed?",
+                        "--ruling", words, "--where", "first", "--at", host["messages"][-1]["at"]],
+                       check=True, capture_output=True, env=self.env)
+        self.write("link-ruling", "--source-ref", "first", "--principal", "owner", "--purpose", purpose, "--decision", "D1")
+        return key
+
+    def test_replacing_a_launch_directive_holds_the_old_budget_before_the_next_ruling(self):
+        self.begin("one")
+        self.enter()
+        self.observe()
+        key = self.link_directive("Allow one start", "budget", "goal", ceiling=1)
+        self.write("budget", "--decision", "D1", "--ceiling", 1)
+        self.assertIn("dates", self.ok("next")["launchable"])
+        self.original("second", "directive", "No starts", purpose="budget", ceiling=0, supersedes=key, sourceRevision="v1")
+        self.record("directive", "second", "No starts")
+        self.assertNotIn("dates", self.ok("next")["launchable"])
+        self.assertIn("D1", self.refused("reserve", "--task", "dates"))
+
+    def test_replacing_a_limitation_directive_reopens_the_finding(self):
+        self.begin("one")
+        self.accept()
+        path = self.root / "one-dates-handoff.md"
+        self.quality("check", "--criterion", "R1", "--reviewer", self.handles()[-1], "--outcome", "fail",
+                     "--method", "compare", "--expected", "no date", "--observed", "uncertain date",
+                     "--result-file", path).check_returncode()
+        finding = "Q2:failure"
+        key = self.link_directive("Allow uncertainty", "limitation", "one", finding=finding)
+        limit = ("triage", "--finding", finding, "--disposition", "limitation", "--decision", "D1", "--basis", "unknown date")
+        self.quality(*limit).check_returncode()
+        self.assertEqual(self.ok("next")["quality"]["findings"][finding]["state"], "limitation")
+        self.original("second", "directive", "Withdraw permission", scope="one", supersedes=key, sourceRevision="v1")
+        self.record("directive", "second", "Withdraw permission", "--scope", "one")
+        self.assertEqual(self.ok("next")["quality"]["findings"][finding]["state"], "reopened")
+        self.assertNotEqual(self.quality(*limit).returncode, 0)
+
     def ack(self, route, presenter="lead"):
         host = json.loads(self.host_file.read_text())
         host.setdefault("deliveries", []).append({"id": "sent-" + route["id"], "route": route["id"], "to": route["to"],
