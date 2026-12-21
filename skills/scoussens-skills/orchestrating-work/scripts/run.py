@@ -396,13 +396,22 @@ def read_state(workspace):
     return state, upgraded
 
 
-def write_state(workspace, state):
+def write_state(workspace, state, quality=None):
     found = state_problems(state)
     if found:
         raise Refusal(f"nothing was saved: state.json {found[0]}, which run.py would refuse to read back; "
                       "correct the value you passed, or report this as a fault in run.py")
     # Keeps the copy before this save as state.json.bak, for a file later edited or cut short.
-    sibling("persistence").atomic_write(Path(workspace) / "state.json", encode_state(state))
+    store = sibling("persistence")
+    path = Path(workspace) / "state.json"
+    if quality is None:
+        store.atomic_write(path, encode_state(state))
+    else:
+        quality["revision"] += 1
+        evidence = sibling("quality").record_path(workspace)
+        store.commit(store.records_of(workspace), "findings", [
+            (evidence, store.file_sha(evidence), store.encode(quality)),
+            (path, store.file_sha(path), encode_state(state))])
 
 
 def encode_state(state):
@@ -985,7 +994,7 @@ class Run:
         self.ledger, self.ledger_fault = (None, fault) if fault else read_ledger(self.ledger_file)
         if self.ledger is None and not self.ledger_fault and self.settings.get("ledgerRequired"):
             self.ledger_fault = f"expected decision ledger missing at {self.ledger_file}"
-        self.quality, self.quality_fault = sibling("quality").load(self.workspace)
+        self.quality, self.quality_fault = sibling("quality").load(self.workspace, self.rows)
         sibling("quality").apply_vetoes(self.quality, self.ledger)
         self.tracks_closeout = bool(self.settings.get("seatPlan"))
         if self.quality and (self.workspace / "lifecycle.json").is_file():
@@ -1397,7 +1406,7 @@ class Run:
         return {"commit": commit, "ref": ref, "worktree": worktree_digest(top, self.workspace, self.candidate_globs()),
                 "at": now()}
 
-    def acceptance(self):
+    def acceptance(self, quality):
         """Whether the run's result is accepted for release, which is more than every task having passed. A run of
         investigations that all passed has findings and nothing to release. Work that changes files is accepted
         only when it is integrated and a final check passed on the candidate as it stands now."""
@@ -1405,6 +1414,8 @@ class Run:
         files = [r for r in live if changes_files(self.tasks.get(r["name"], {}))]
         finals = [r for r in live if self.final(r)]
         blockers = [f"{r['name']} has not passed" for r in live if r["type"] != "verifier" and not self.passed(r)]
+        blockers += [f"finding {key} remains open" for key in (quality or {}).get("findingBlockers", [])]
+        blockers += [f"review legacy contribution {key}" for key in (quality or {}).get("legacyReviews", [])]
         blockers += [f"{r['name']} passed but is not integrated" for r in files
                      if self.passed(r) and not self.integrated(r)]
         if files and not finals:
@@ -1991,7 +2002,7 @@ class Run:
                                              else r["resultStatus"] == "success" and not self.stale(r)
                                              and not self.moved(r) for r in active)
             and (self.settings.get("seatPlan") or quality is None or quality.get("allCovered") is True),
-            "acceptance": self.acceptance(),
+            "acceptance": self.acceptance(quality),
             "attention": self.state["attention"], "notices": notices,
         }
         if not self.tracks_closeout:
@@ -2002,6 +2013,10 @@ class Run:
                                            if e["status"] == "open" and e["shown"] and block in e["blocks"]]
         if quality is not None:
             out["quality"] = quality
+        waiting_on = {criterion for key in (quality or {}).get("findingBlockers", [])
+                      if quality["findings"][key]["state"] in ("wait", "defer")
+                      for criterion in quality["findings"][key]["report"]["criteria"]}
+        gaps = [key for key in (quality or {}).get("gaps", {}) if key not in waiting_on]
         out["decisionQueue"] = queue
         out["planning"] = sibling("planning").evaluate(self)
         if self.tracks_closeout:
@@ -2019,8 +2034,8 @@ class Run:
                     action = "Check the worker on the host, observe its current model and state, then reconcile."
                 checks[issue["task"]] = {"what": f"{issue['handle']}: {reason}", "do": action}
             out["obligations"]["workerChecks"] = checks
-            if settled and out["allPassed"] and quality.get("gaps") and self.goal["status"] != "cancelled" and not self.withdrawn():
-                out["obligations"]["evidence"] = (f"Record the independent checks for {', '.join(quality['gaps'])} "
+            if settled and out["allPassed"] and gaps and self.goal["status"] != "cancelled" and not self.withdrawn():
+                out["obligations"]["evidence"] = (f"Record the independent checks for {', '.join(gaps)} "
                                                   "with quality.py check. If the evidence is stale, have a verifier "
                                                   "check the current result first.")
             out["delivery"] = self.goal["status"]
@@ -2058,8 +2073,10 @@ class Run:
             out["delivery"] = self.goal["status"]
         if self.pause or out.get("delivery", "open") != "open" or (quality or {}).get("issues"):
             out["launchable"] = []
-        if not self.tracks_closeout and quality and quality.get("gaps") and settled and not out["toIntegrate"]:
-            out["obligations"]["evidence"] = f"Record independent checks for {', '.join(quality['gaps'])} with quality.py check."
+        if not self.tracks_closeout and gaps and settled and not out["toIntegrate"]:
+            out["obligations"]["evidence"] = f"Record independent checks for {', '.join(gaps)} with quality.py check."
+        if out["obligations"].get("evidence"):
+            out["obligations"]["evidenceCriteria"] = gaps
         since = self.since_report(out)
         out["sinceReport"] = since
         if since:
@@ -2184,9 +2201,9 @@ class Run:
         """What next says of the frozen criteria and their evidence: None before quality.py froze any."""
         if self.quality_fault:
             return {"fault": self.quality_fault, "issues": sibling("quality").issues(None, self.plan, self.quality_fault)}
-        if self.quality is None:
-            return None
         quality = sibling("quality")
+        if self.quality is None:
+            return quality.unfrozen(self)
         return quality.summary(self.quality, self.plan, quality.observe(self, observed), quality.live_scopes(self))
 
     def may_close(self):
@@ -2351,7 +2368,7 @@ class Run:
             return steps or ["No further work is authorized for this run."]
         local = {item["type"] for item in actions if item["run"] == self.workspace.name}
         direct = {"freeze", "add-checks", "restore-checks", "quality-fault", "observe", "effect", "classify",
-                  "reconcile", "diagnose", "member-fault"}
+                  "reconcile", "diagnose", "member-fault", "finding", "legacy-review"}
         steps = [item["do"] for item in actions if item["type"] in direct or item["run"] != self.workspace.name]
         ledger = out["decisions"]
         if out["watchdog"] and (out["launchable"] or out["reserved"]):
@@ -2585,12 +2602,12 @@ class Run:
                          "file-changing task integrated and a final check that passed on the candidate as it stands now.")
         return steps
 
-    def save(self):
+    def save(self, *, with_findings=False):
         self.meta["revision"] += 1
         if self.ledger is not None:
             self.settings["ledgerRequired"] = True
         self.state["tasks"] = list(self.rows.values())
-        write_state(self.workspace, self.state)
+        write_state(self.workspace, self.state, self.quality if with_findings else None)
         self.write_weights()
         self.refresh_views()
         sibling("persistence").saved(self.workspace)  # after the views, so the checkpoint holds them too
@@ -2827,8 +2844,14 @@ def read_handoff(text, verifier=False, target=None, bound=False):
             problems.append("## Target names no commit, and a final check's pass belongs to the commit it checked: "
                             "write it as `<integration branch> at <full commit>`, the commit the brief named")
             verdict = None
+    reports = []
+    findings = sibling("findings")
+    try:
+        reports = findings.handoff(text, verdict == "verifier-failed")
+    except findings.Invalid as err:
+        problems.append(str(err))
     pull = re.search(r"/pull/(\d+)", text)
-    return {"status": status, "verification": verdict, "branch": branch, "commit": commit, "unpushed": unpushed,
+    return {"findings": reports, "status": status, "verification": verdict, "branch": branch, "commit": commit, "unpushed": unpushed,
             "checked": checked, "prNumber": int(pull.group(1)) if pull else None, "problems": problems}
 
 
@@ -3692,6 +3715,25 @@ def cmd_complete(args):
         target_name = task.get("verifies") if row["type"] == "verifier" else None
         found = read_handoff(text or "", verifier=row["type"] == "verifier", target=target_name,
                              bound=run.evidence(row) is not None)
+        new = {}
+        attempt = row["history"][-1]
+        if found["findings"]:
+            findings = sibling("findings")
+            record = run.quality
+            if record is None:
+                record, _ = sibling("quality").freeze(None, run.plan)
+                record["findings"] = findings.pending(run)
+            try:
+                new = findings.additions(run, record, f"{args.task}@{row['attempts']}", found["findings"])
+            except findings.Invalid as err:
+                found["problems"].append(str(err))
+            if new:
+                if run.quality is None:
+                    attempt.setdefault("pendingFindings", {}).update(new)
+                else:
+                    run.quality["findings"].update(new)
+        if text is not None:
+            attempt.setdefault("findingIds", []).extend(new)
         status = {"finished": "handed-off", "error": "error", "cancelled": "cancelled"}[args.result]
         unreadable = args.result == "finished" and found["problems"]
         row.update(status=status, finishedAt=now(), lastUpdate=now(),
@@ -3759,7 +3801,7 @@ def cmd_complete(args):
                                   "your checkout, so nobody knows where its work is. Ask the agent or look in its "
                                   "workspace, bring the work over, then record it with integrate --commit or "
                                   "--in-place. Until then it stays out of toIntegrate.")
-        run.save()
+        run.save(with_findings=bool(new))
         return completion_result(row, advice)
 
 
@@ -4337,6 +4379,11 @@ def cmd_handoff(args):
         parts = [("Status", [args.status]), ("Branch", [branch]), ("What I did", [f"- {item}" for item in args.did]),
                  ("Verification", [args.verification]), ("Notes", [f"- {item}" for item in args.note] or ["- None."]),
                  ("Suggested follow-ups", [f"- {item}" for item in args.follow_up] or ["- None."])]
+    if args.findings is None:
+        raise Refusal("pass --findings with a JSON array, [] only if there are no reports")
+    for heading, lines in parts:
+        if heading == "Notes":
+            lines.insert(0, f"Findings: {args.findings}")
     text = "\n\n".join("\n".join([f"## {heading}", *lines]) for heading, lines in parts) + "\n"
     found, problems = handoff_problems(text, bool(args.verifier), None, args.candidate)
     if problems:
@@ -4631,7 +4678,8 @@ def cmd_record(args):
                 raise Refusal(f"the owner paused this goal in {run.pause['source']}; record its release before delivery")
             out = run.overview()
             if not out.get("goalAccepted"):
-                raise Refusal("delivery requires current, independent coverage of the integrated result")
+                raise Refusal("delivery requires current, independent coverage of the integrated result: "
+                              + "; ".join(run_gaps(out)))
             if not out["goalWide"]["accepted"]:
                 raise Refusal("delivery requires every run of the goal to be accepted on current evidence: "
                               + "; ".join(out["goalWide"]["blockers"]))
@@ -5486,6 +5534,7 @@ def main(argv=None):
     q.add_argument("--candidate", metavar="COMMIT", help="a final check: the full commit its brief named")
     q.add_argument("--ran", action="append", default=[], help="a line for What I ran; repeat")
     q.add_argument("--finding", action="append", default=[], help="a line for Findings; repeat")
+    q.add_argument("--findings", metavar="JSON", help="structured reports; [] if none")
     p.set_defaults(func=cmd_handoff)
     p = command("diagnostic", cmd_diagnostic, writes=True)
     p.add_argument("--action", required=True)

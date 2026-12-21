@@ -17,7 +17,10 @@ SCRIPT = SKILL / "scripts" / "run.py"
 CURRENT_SCHEMA = 8
 RENDERER = SKILL.parent / "dashboard" / "scripts" / "render_dashboard.py"
 SONNET, OPUS = "anthropic/claude-sonnet-5-5", "anthropic/claude-opus-5-5"
-PASS = "## Status\nsuccess\n## Branch\n`feature/actual`\n## Verification\nunit-test-verified\n"
+PASS = "## Status\nsuccess\n## Branch\n`feature/actual`\n## Verification\nunit-test-verified\nFindings: []\n"
+DEFECT = {"id": "failure", "claim": "result is incomplete", "evidence": "expected two rows, saw one",
+          "role": "worker", "criteria": ["R1"], "severity": "defect",
+          "result": {"kind": "revision", "of": "run", "ref": "a" * 40}}
 
 
 def token(workspace):
@@ -136,6 +139,9 @@ class Workspace(unittest.TestCase):
 
     def finish(self, name, body=PASS, result="finished"):
         handoff = self.root / "handoff.md"
+        if "Findings:" not in body:
+            reports = [DEFECT] if "\nverifier-failed\n" in body else []
+            body += f"\nFindings: {json.dumps(reports)}\n"
         handoff.write_text(body)
         return self.ok("complete", "--task", name, "--result", result, "--handoff", handoff)
 
@@ -353,7 +359,8 @@ class Verification(Workspace):
         self.dispatch("final")
         self.finish("final", "## Verification\nlive-ui-verified\n")
         found = self.ok("next")
-        self.assertEqual((found["settled"], found["allPassed"]), (True, True))
+        self.assertEqual((found["settled"], found["allPassed"]), (True, False))
+        self.assertEqual(found["quality"]["findingBlockers"], ["final@1:failure"])
 
     def test_a_verifier_must_say_what_it_checks(self):
         self.plan(task("a"), task("final", "verifier"))
@@ -2247,7 +2254,7 @@ class Leads(Workspace):
             subprocess.run(argv + ["dispatch", str(other), "--writer", writer, "--task", "x", "--handle-id", "T-x",
                                    "--brief", str(self.brief("x", writer)), "--seen", token(other)], env=self.env, capture_output=True, check=True)
             handoff = self.root / "x.md"
-            handoff.write_text("## Status\nsuccess\n")
+            handoff.write_text("## Status\nsuccess\nFindings: []\n")
             subprocess.run(argv + ["complete", str(other), "--writer", writer, "--task", "x", "--result", "finished",
                                    "--handoff", str(handoff), "--seen", token(other)], env=self.env, capture_output=True,
                            check=True)

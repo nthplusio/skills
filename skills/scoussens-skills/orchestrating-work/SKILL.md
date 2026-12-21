@@ -91,6 +91,8 @@ Before you end a turn with tasks running, inspect every agent under `toInspect` 
 
 When an agent finishes, save its final message to a file unedited and run `run.py complete <workspace> --writer <you> --seen <token> --task <name> --attempt <number> --handle-id <handle> --result finished --handoff <file>`. For an agent that died or was stopped without a message, pass `--result error` or `cancelled` with no handoff. Read its notes and follow-ups; each may become a task.
 
+Read [findings](references/findings.md) when a handoff or check reports a defect or advisory, or `next` lists `legacy-review`. Triage each report separately. A passing replay cannot resolve an earlier defect.
+
 `complete` prints `advice` when a result falls short. Follow it:
 
 - **A failed check or a partial or blocked handoff.** Compare the failure with earlier attempts. If it repeats, reassess now. Otherwise clear the blocker and send the specific finding to the worker with the suggested seat. Keep independent work moving.

@@ -284,7 +284,7 @@ class SeatedCriteria(base.Workspace):
         """Run dates and its review to success, archive both workers and check each criterion; return the result."""
         self.launch_dates()
         result = self.root / "dates.md"
-        result.write_text("## Status\nsuccess\n## Branch\n(no branch)\n## Verification\nunit-test-verified\n")
+        result.write_text("## Status\nsuccess\n## Branch\n(no branch)\n## Verification\nunit-test-verified\nFindings: []\n")
         self.ok("complete", "--task", "dates", "--result", "finished", "--handoff", result, "--attempt", "1",
                 "--handle-id", "T-dates")
         brief = self.root / "review.brief.md"
@@ -295,7 +295,7 @@ class SeatedCriteria(base.Workspace):
         workers = [{**WORKER, "state": "idle"}, {**WORKER, "handle": "T-review", "state": "idle"}]
         self.observe(*workers)
         report = self.root / "review.md"
-        report.write_text("## Verification\nunit-test-verified\n## Target\ndates\n")
+        report.write_text("## Verification\nunit-test-verified\n## Target\ndates\nFindings: []\n")
         self.ok("complete", "--task", "review", "--result", "finished", "--handoff", report, "--attempt", "1",
                 "--handle-id", "T-review")
         self.write("grant", "--principal", "owner", "--action", "archive", "--target", "T-*",

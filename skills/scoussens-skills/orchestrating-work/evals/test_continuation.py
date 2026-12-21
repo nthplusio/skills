@@ -123,13 +123,28 @@ class Watchdog(Checkpoint):
 
         self.plan(work, {**final, "hold": "owner paused the investigation"}, authority=CLOSES)
         self.ok("sync")
+        self.assertIn(["finding", "demo/final@1:failure"], self.resumed_items())
+
+        def quality(command, *args):
+            return subprocess.run([sys.executable, "-B", base.SCRIPT.with_name("quality.py"), command, self.workspace,
+                                   "--writer", "lead", *args], capture_output=True, check=True, env=self.env, text=True).stdout
+
+        quality("freeze")
+        quality("triage", "--finding", "final@1:failure", "--disposition", "wait", "--dependency", "source rows",
+                "--party", "owner", "--trigger", "owner supplies the missing rows")
         self.assertEqual(self.check()["verdict"], "blocked")
         self.assertFalse(self.wakes())
-        self.plan(work, task("fix", pathsAllowed=[]), {**final, "dependsOn": ["a", "fix"]}, authority=CLOSES)
+        self.plan(work, task("fix", pathsAllowed=[], acceptance=["Return both rows"]),
+                  {**final, "dependsOn": ["a", "fix"]}, authority=CLOSES)
         self.ok("sync")
-        self.launch("fix", "thread", "--collect", "report")
+        quality("freeze")
+        quality("triage", "--finding", "final@1:failure", "--disposition", "fix", "--task", "fix")
+        brief = self.root / "fix.md"
+        brief.write_text(quality("brief", "--task", "fix"))
+        self.launch("fix", "thread", "--collect", "report", "--brief", brief)
         self.seen("fix")
         self.assertNotIn(["plan-fix", "demo/final"], self.resumed_items())
+        self.ok("review-decisions", "--impact", "Both rows are required by the existing scope")
         self.assertEqual(self.check()["verdict"], "awaiting_event")
         self.assertFalse(self.wakes())
         self.finish("fix")
@@ -706,7 +721,7 @@ class SeatedRun(Checkpoint):
         self.dispatch(name, "--brief", brief, "--handle-id", handle, "--route", "transfer", "--collect", "wait")
         self.observe(*workers)
         handoff = self.root / f"{name}.md"
-        handoff.write_text(text)
+        handoff.write_text(text + "\nFindings: []\n")
         self.ok("complete", "--task", name, "--result", "finished", "--handoff", handoff, "--attempt", "1",
                 "--handle-id", handle)
         return handoff

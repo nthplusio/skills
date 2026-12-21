@@ -1,0 +1,29 @@
+# Findings survive a replay
+
+Keep the journey result and defects in the verifier separate. If a changing roster broke the verifier, record the failure even if the journey later passed. Give the repair its own scoped task. Verify that a legitimate substitution passes and that an actual missing movement still fails.
+
+## Report what happened
+
+Under `## Notes` include exactly one line like this, or `Findings: []` if there were no defects or advisories. `verifier-failed` requires a defect. Keep the plain-language criterion evidence under `## Findings` in a verifier handoff.
+
+```text
+Findings: [{"id":"roster","claim":"A valid substitution fails","evidence":"Trace 7 rejects the substitute after move 2","result":{"kind":"revision","of":"run","ref":"<full commit>"},"criteria":["R1"],"severity":"defect","role":"verifier","tasks":["journey"]}]
+```
+
+Use a stable local `id` and the responsible role. Use `defect` for acceptance or verification failures and `advisory` for unrelated advice. `tasks` is optional. For files use `{"kind":"file","path":"<absolute path>","digest":"<SHA-256>"}`. For an external observation use `{"kind":"receipt","source":"<source>","observedAt":"<ISO timestamp with zone>"}`. Use the same subject for the correction. Keep sensitive evidence private.
+
+`run.py complete` stores the unedited handoff. `quality.py check --findings '<JSON array>'` imports findings from a check, supplying its criteria and result when omitted. A failed check without that option records `failure` from its expectation and observation. Read `quality.py status <workspace>` for the original reports, disposition history, coverage and open IDs such as `review@1:roster` or `Q4:failure`. A recurrence gets its own source and `"recurs":"review@1:roster"`.
+
+For a documented defect discovered later, run `quality.py report <workspace> --writer <you> --seen <token> --source review@1 --findings '<JSON array>'`. Use `Q4` for an existing check. Reimporting the same report has no effect. A different claim needs another ID. Refresh the token from `next` before each write.
+
+## Triage every open ID
+
+Run `quality.py triage <workspace> --writer <you> --seen <token> --finding <ID> --disposition <action>` with the evidence below. If a model-only run has no quality record, run `quality.py freeze` first. A task link in the original report does not assign work.
+
+- `fix` or `investigate`: add scoped work with observable acceptance checks, sync and freeze, then link `--task <name>`. Use the normal reservation and verification flow.
+- `wait` or `defer`: give `--dependency`, `--party` and `--trigger`. For `defer`, also give `--basis` for excluding it from the current scope. Revisit on the trigger. A deferred defect still blocks acceptance.
+- `limitation`: cite the applicable answered owner `--decision D7` and explain its `--basis`. Never treat it as proof of a required criterion. Amend a changed requirement separately through the authorized amendment flow.
+- `reject`: cite `--contrary` evidence that disproves the claim.
+- `resolve`: first record a passing independent check of the corrected result with `--addresses <ID>` and all affected and repair criteria. For a verifier defect add distinct controls, for example `--control 'accept substitution' 'move 3 accepted' --control 'reject missing movement' 'missing move 3 detected'`. Inspect the observations yourself. Then cite `--proof Q9` in triage. Changed evidence reopens the finding.
+
+Untriaged reports and unresolved defects block acceptance. A justified unrelated advisory does not. Old handoffs without structured reports are `legacy-unstructured`, neither a clean result nor a defect. Leave current independent evidence and archived workers intact. Review each uncovered contribution still needed by an open goal once, record any documented defects against the original attempt and obtain independent coverage. A recorded failure or stale proof still counts after migration.

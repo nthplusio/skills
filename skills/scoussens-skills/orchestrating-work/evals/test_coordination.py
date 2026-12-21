@@ -22,7 +22,7 @@ class WakePolicy(unittest.TestCase):
                     "reservation", "resend", "lead-task", "stalled-worker", "unverified-worker", "uninspected-worker",
                     "stale-worker", "unverified-wake", "plan-fix", "follow-up", "retained-capacity", "close-worker",
                     "ask-closure", "integrate", "locate", "launch", "reuse", "plan", "reassess", "review-decisions", "present",
-                    "evidence", "report", "diagnose"}
+                    "evidence", "report", "diagnose", "finding", "legacy-review"}
         self.assertEqual(set(coordination.WAKES), manual | eligible | {"publication"})
         scope = {"run": "dates", "goal": "reconcile"}
         for op in coordination.WAKES:

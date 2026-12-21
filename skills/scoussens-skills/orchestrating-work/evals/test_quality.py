@@ -35,7 +35,7 @@ class Quality(Workspace):
 
     def quality(self, command, *args, writer="lead"):
         argv = [sys.executable, "-B", str(QUALITY), command, str(self.workspace), *map(str, args)]
-        if command in ("freeze", "amend", "brief", "check"):
+        if command in ("freeze", "amend", "brief", "check", "triage", "report"):
             argv += ["--writer", writer]
         self.last = subprocess.run(argv, capture_output=True, text=True, env=self.env)
         return self.last

@@ -10,10 +10,13 @@ Usage:
                    --observed TEXT --method TEXT --reviewer HANDLE [--producer HANDLE]...
                    [--result-file PATH | --result-revision SHA --of SCOPE | --receipt SOURCE --observed-at TIME
                    [--content FILE]] [--fresh-until TIME] [--depends-on Q#]... [--decision D#]...
+                   [--findings JSON] [--addresses ID]... [--control EXPECTED OBSERVED]...
+  quality.py report <workspace> --writer ID --source TASK@N|Q# --findings JSON
+  quality.py triage <workspace> --writer ID --finding ID --disposition ACTION ...
   quality.py status <workspace>
 
-Every command needs a workspace that run.py init has made. The record is <workspace>/quality.json, which only this
-script writes; plan.json and state.json keep their shape. Once it exists, run.py refuses a dispatch whose brief
+Every command needs a workspace that run.py init has made. The record is <workspace>/quality.json. The recorder
+imports a handoff's findings with its attempt. Once frozen, run.py refuses a dispatch whose brief
 lacks the task's current criteria block, refuses every dispatch while plan.json says something the record does
 not, and reports allPassed only when every live criterion has current passing evidence.
 
@@ -39,6 +42,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 import binding
+import findings
 
 RECORD = "quality.json"
 SCHEMA_VERSION = 1
@@ -93,10 +97,14 @@ def carried_digests(workspace):
     return found
 
 
-def load(workspace):
+def load(workspace, rows):
     """(the record or None, why the run's quality gates cannot be trusted or None)."""
     path = record_path(workspace)
+    attempts = [attempt for row in rows.values() for attempt in row["history"] if attempt.get("findingIds")]
+    reported = {key for attempt in attempts for key in attempt["findingIds"]}
     if not path.exists():
+        if reported - {key for attempt in attempts for key in attempt.get("pendingFindings", {})}:
+            return None, f"{path} is gone but handoffs reference findings; restore the verified generation"
         if path.with_name(RECORD + ".bak").exists():
             return None, (f"{path} is gone but its backup {path.name}.bak is beside it; restore the verified "
                           f"generation and check it with `{CLI} status {workspace}`")
@@ -116,7 +124,22 @@ def load(workspace):
             or "run" not in record["scopes"] or any(not isinstance(c, dict) or c.get("scope") not in record["scopes"]
             or not {"id", "text", "status", "digest"} <= c.keys() for c in record["criteria"])):
         return None, f"{path} is incomplete; restore the last verified generation"
+    known = record.setdefault("findings", {})
+    if not isinstance(known, dict):
+        return None, f"{path} has invalid findings; restore the last verified generation"
+    for check in record["checks"]:
+        reported.update(check.get("findingIds", []))
+        if check["outcome"] == "fail" and "findingIds" not in check:
+            key = check["id"] + ":failure"
+            known.setdefault(key, {"source": check["id"], "report": failed_report(check), "history": []})
+    if missing := reported - known.keys():
+        return None, f"{path} lost findings {', '.join(sorted(missing))}; restore the verified generation"
     return record, None
+
+
+def failed_report(check):
+    return {"id": "failure", "claim": check["expected"], "evidence": check["observed"], "role": "lead",
+            "severity": "defect", "criteria": list(check["criteria"]), "result": check["result"]}
 
 
 def save(workspace, record):
@@ -162,7 +185,7 @@ def freeze(record, plan):
     stated = plan_criteria(plan)
     if record is None:
         record = {"schemaVersion": SCHEMA_VERSION, "revision": 0, "frozenAt": now(), "scopes": [],
-                  "criteria": [], "amendments": [], "briefs": {}, "checks": []}
+                  "criteria": [], "amendments": [], "briefs": {}, "checks": [], "findings": {}}
     else:
         problems = issues(record, plan)
         if any(item["kind"] == "missing-checks" for item in problems) or (
@@ -341,6 +364,8 @@ WORKING_RULES = """Before you start, save this brief unedited to `{path}`. If yo
 Work on this task until it is finished or blocked, then send the handoff. Nothing restarts you once your turn ends, so do not end a turn on what you will do next: keep working, or send a handoff with `partial` or `blocked` that says what is left. A question or a side request from the lead does not end the task: answer it and keep working.
 """
 
+FINDING_RULE = """Under Notes include one `Findings: ` line with a JSON array, [] only if you found no defects or advisories. A verifier-failed verdict needs a defect. Give each a stable local id, claim, evidence, criteria (IDs), severity (defect or advisory), role responsible for repair and exact result. Example: {"id":"movement","claim":"Missed a step","evidence":"Step 3 absent in trace","criteria":["R1"],"severity":"defect","role":"verifier","result":{"kind":"revision","of":"run","ref":"<full commit>"}}. For a file use {"kind":"file","path":"<absolute path>","digest":"<SHA-256>"}. Report defects even if a replay passed."""
+
 WORKER_HANDOFF = """Your final message is your handoff; the lead reads nothing else. Use exactly these headings, each on its own line with its value on the next line.
 
 ## Status
@@ -356,6 +381,7 @@ success | partial | blocked
 live-ui-verified | unit-test-verified | type-check-only | not-verified
 
 ## Notes
+Findings: <JSON array>
 - <assumptions, surprises, decisions you made, anything that broke, your view of how the task was scoped>
 
 ## Suggested follow-ups
@@ -383,6 +409,7 @@ live-ui-verified | unit-test-verified | type-check-only | verifier-blocked | ver
 - <other findings, most serious first>
 
 ## Notes
+Findings: <JSON array>
 - <flaky tests, nearby problems, suggested follow-ups>
 """
 
@@ -457,7 +484,7 @@ def brief_text(record, plan, ledger, meta, rows, name, report, save_to, candidat
     handoff = VERIFIER_HANDOFF if task["type"] == "verifier" else WORKER_HANDOFF
     if candidate:
         handoff = handoff.replace("`<task name>` at `<branch or commit>`", f"`<integration branch>` at `{candidate}`")
-    out.append(handoff)
+    out.extend([FINDING_RULE, "", handoff])
     return "\n".join(out)
 
 
@@ -568,18 +595,37 @@ def coverage(record, observed, scopes=None):
     return out
 
 
-def summary(record, plan, observed, live_scopes):
+def summary(record, plan, observed, live_scopes, *, details=False):
     """What run.py's next reports: the digests, drift, and coverage of the live scopes."""
     cover = coverage(record, observed, set(live_scopes))
     gaps = {ident: f"{c['state']}: {c['why']}" if c["why"] else c["state"]
             for ident, c in cover.items() if c["state"] != "pass"}
     current = criteria_digest(record)
     problems = issues(record, plan)
-    return {"record": RECORD, "criteriaDigest": current, "originalDigest": record["originalDigest"],
+    checks = {c["id"]: c for c in record["checks"]}
+    proofs = {key: current_proof(record, check, observed, checks) for key, check in checks.items()
+              if check.get("addresses")}
+    rulings = {d["decision"]: fingerprint(observed["ledger"], d["decision"]) for item in record["findings"].values()
+               for d in item["history"][-1:] if d.get("decision")}
+    review = findings.view(record, observed, cover, proofs, rulings)
+    if details:
+        review["coverage"] = cover
+    return {**review, "record": RECORD, "criteriaDigest": current, "originalDigest": record["originalDigest"],
+            "completedTasks": observed["completedTasks"],
             "amended": current != record["originalDigest"], "amendments": [a["id"] for a in record["amendments"]],
             "issues": problems, "drift": [item["message"] for item in problems],
-            "covered": sum(1 for c in cover.values() if c["state"] == "pass"),
-            "of": len(cover), "gaps": gaps, "allCovered": bool(cover) and not gaps and not problems}
+            "covered": sum(1 for c in cover.values() if c["state"] == "pass" and not c.get("blockingFindings")),
+            "of": len(cover), "gaps": gaps, "allCovered": bool(cover) and not gaps and not problems
+            and not review["findingBlockers"] and not review["legacyReviews"]}
+
+
+def current_proof(record, check, observed, checks):
+    result = check["result"]
+    if result["kind"] == "revision" and observed["revisions"].get(result["of"]) != result["ref"]:
+        return False
+    return (check["outcome"] == "pass" and check["reviewer"] not in check["producers"]
+            and ("reviewers" not in observed or check["reviewer"] in observed["reviewers"])
+            and assess(record, check, frozenset(), checks, observed)[0])
 
 
 # --------------------------------------------------------------------------
@@ -654,8 +700,44 @@ def verifier_change(run, row, observed=None):
             return f"{check['id']} is stale: {reason}"
 
 
+def legacy_sources(run):
+    sources = {}
+    record = run.quality or {"checks": [], "findings": {}}
+    for key, row, attempt in findings.attempts(run):
+        if "findingIds" in attempt:
+            continue
+        name = row["name"]
+        needed = (getattr(run, "goal", {}).get("status") == "open" and not run.withdrawn()
+                  and name in run.tasks and not run.superseded(name) and row["attempts"] == attempt["attempt"]
+                  and row["status"] == "handed-off" and row["resultStatus"] == "success")
+        checks = [c["id"] for c in record["checks"] if c["attempts"].get(name) == attempt["attempt"]
+                  and c["reviewer"] not in c["producers"]]
+        unreported = False
+        if row["type"] == "verifier" and not any(item["source"] == key and item["report"]["severity"] == "defect"
+                                                 for item in record["findings"].values()):
+            path = run.workspace / attempt["handoffPath"]
+            if path.resolve().parent == run.workspace.resolve() / "handoffs" and path.is_file():
+                verdicts = recorder().values(path.read_text(encoding="utf-8"), "Verification")
+                unreported = any(v.lower() == "verifier-failed" for v in verdicts)
+        sources[key] = {"kind": "legacy-unstructured", "task": name, "needed": needed,
+                        "checks": checks, "unreportedFailure": unreported}
+    return sources
+
+
+def unfrozen(run):
+    pending = findings.pending(run)
+    legacy = legacy_sources(run)
+    if pending or (legacy and hasattr(run, "goal")):
+        view = findings.view({"findings": pending, "criteria": []}, {"legacy": legacy}, {}, {}, {})
+        return {**view, "criteriaDigest": None, "allCovered": not (pending or view["legacyReviews"])}
+
+
 def observe(run, observed=None):
     observed = observed or observations(run)
+    observed["liveTasks"] = {name for name in run.tasks if name in run.rows and not run.superseded(name)
+                             and run.rows[name]["status"] != "pruned"}
+    observed["completedTasks"] = sorted(name for name in observed["liveTasks"] if run.passed(run.rows[name]))
+    observed["legacy"] = legacy_sources(run)
     if run.tracks_closeout:
         observed["reviewers"] = [r["agentId"] for r in run.rows.values() if run.final(r) and run.passed(r)
                                  and not run.superseded(r["name"]) and not run.stale(r) and not run.moved(r)]
@@ -669,9 +751,11 @@ def live_scopes(run):
 
 def evidence(run):
     """The latest check behind each live criterion of a run, as a delivered goal keeps them."""
-    cover = coverage(run.quality, observe(run), set(live_scopes(run)))
+    view = summary(run.quality, run.plan, observe(run), live_scopes(run), details=True)
+    if not view["allCovered"]:
+        return []
     return [{"criterion": ident, "check": c["check"], "state": c["state"], "run": run.workspace.name}
-            for ident, c in cover.items()]
+            for ident, c in view["coverage"].items()]
 
 
 def producers(run, record, ids):
@@ -736,6 +820,8 @@ def cmd_freeze(args):
         if not first and run.plan_edited() and any(item["kind"] == "additive" for item in issues(record, run.plan)):
             raise Refusal("Run sync before freezing new acceptance criteria.")
         record, added = freeze(record, run.plan)
+        if first:
+            record["findings"].update(findings.pending(run))
         if not first and not added:
             return {"ok": True, "unchanged": True, "criteriaDigest": criteria_digest(record),
                     "drift": drift(record, run.plan)}
@@ -948,6 +1034,34 @@ def cmd_check(args):
             check["inputs"] = final_inputs(run)
         if integrated and integrated != result:
             check["integratedFile"] = integrated
+        raw = args.findings
+        if raw is None:
+            raw = json.dumps([failed_report(check)] if args.outcome == "fail" else [])
+        reports = findings.parse(raw, check=check, failed=args.outcome == "fail")
+        new = findings.additions(run, record, check["id"], reports)
+        check["findingIds"] = list(new)
+        if args.addresses:
+            if args.outcome != "pass" or not all(map(findings.text, [args.method, args.observed, args.expected, args.reviewer])):
+                raise Refusal("--addresses needs passing evidence from an independent verifier")
+            check.update(addresses=args.addresses, controls=args.control)
+            if not all(findings.text(v) for pair in args.control for v in pair):
+                raise Refusal("each control needs its expectation and observation")
+            for key in args.addresses:
+                item = record["findings"].get(key)
+                if not item:
+                    raise Refusal(f"unknown finding {key}")
+                findings.correction(item, check)
+                if repair := last_repair(item):
+                    name = repair["task"]
+                    row = run.rows[name]
+                    if not run.passed(row) or run.superseded(name) or name not in run.tasks:
+                        raise Refusal(f"{name} has not delivered the repair")
+                    if any(c["id"] not in check["criteria"] for c in active(record, {name})):
+                        raise Refusal(f"cover {name}'s observable checks in the repair proof")
+                    if any(a["agentId"] == args.reviewer for a in row["history"]):
+                        raise Refusal(f"{name}'s producer cannot verify the repair")
+                    check["attempts"][name] = row["attempts"]
+        record["findings"].update(new)
         record["checks"].append(check)
         save(run.workspace, record)
         return {"ok": True, "check": check["id"], "covers": list(check["criteria"]),
@@ -955,13 +1069,85 @@ def cmd_check(args):
     return locked(args, body)
 
 
+def last_repair(item):
+    return next((d for d in reversed(item["history"]) if d.get("task")), None)
+
+
+def cmd_report(args):
+    def body(run):
+        record = needs_record(run)
+        check = next((c for c in record["checks"] if c["id"] == args.source), None)
+        if not check and not any(k == args.source for k, _, _ in findings.attempts(run)):
+            raise Refusal("name a recorded check or source handoff as task@attempt")
+        reports = findings.parse(args.findings, check=check)
+        new = findings.additions(run, record, args.source, reports)
+        if new:
+            record["findings"].update(new)
+            save(run.workspace, record)
+        return {"ok": True, "added": list(new), "unchanged": not new}
+    return locked(args, body)
+
+
+def cmd_triage(args):
+    def body(run):
+        record = needs_record(run)
+        item = record["findings"].get(args.finding)
+        if not item:
+            raise Refusal(f"unknown finding {args.finding}")
+        action = args.disposition
+        decision = {"disposition": action}
+
+        def require(*fields):
+            for field in fields:
+                value = getattr(args, field)
+                if not findings.text(value):
+                    raise Refusal(f"{action} needs --{field}")
+                decision[field] = value
+
+        if action in ("fix", "investigate"):
+            require("task")
+            task = run.tasks.get(args.task)
+            checks = active(record, {args.task})
+            if (not task or args.task not in run.rows or run.superseded(args.task) or not task.get("scopedGoal")
+                    or not checks or drift(record, run.plan)):
+                raise Refusal("link scoped work with observable acceptance checks; sync and freeze the task first")
+            decision["checks"] = {c["id"]: c["digest"] for c in checks}
+        elif action in ("wait", "defer"):
+            require("dependency", "party", "trigger")
+            if action == "defer":
+                require("basis")
+        elif action == "limitation":
+            require("decision", "basis")
+            authorize_amendment(run.ledger, args.decision, "run")
+            decision["ruling"] = fingerprint(run.ledger, args.decision)
+        elif action == "reject":
+            require("contrary")
+        elif action == "resolve":
+            require("proof")
+            checks = {c["id"]: c for c in record["checks"]}
+            proof = checks.get(args.proof)
+            repair = last_repair(item)
+            if (not proof or args.finding not in proof.get("addresses", [])
+                    or (repair and (repair["task"] not in proof["attempts"] or proof["at"] < repair["at"]
+                                    or not repair["checks"].items() <= proof["criteria"].items()))
+                    or not current_proof(record, proof, observe(run), checks)):
+                raise Refusal("resolve needs current independent proof explicitly addressing this finding and repair")
+            decision["result"] = proof["result"]
+        history = item["history"]
+        if history and history[-1] == {**decision, "at": history[-1]["at"]}:
+            return {"ok": True, "unchanged": True}
+        history.append({**decision, "at": now()})
+        save(run.workspace, record)
+        return {"ok": True, "finding": args.finding, **decision}
+    return locked(args, body)
+
+
 def cmd_status(args):
     run = open_run(args, write=False)
     record = needs_record(run)
     observed = observe(run)
-    return {**summary(record, run.plan, observed, live_scopes(run)),
-            "criteria": [{k: c[k] for k in ("id", "scope", "status", "version", "text")} for c in record["criteria"]],
-            "coverage": coverage(record, observed, set(live_scopes(run)))}
+    return {**summary(record, run.plan, observed, live_scopes(run), details=True),
+            "criteria": [{k: c[k] for k in ("id", "scope", "status", "version", "text")} for c in record["criteria"]]}
 
 
 def main(argv=None):
@@ -1009,6 +1195,24 @@ def main(argv=None):
     p.add_argument("--fresh-until")
     p.add_argument("--depends-on", nargs="+")
     p.add_argument("--decision", action="append")
+    p.add_argument("--findings", metavar="JSON")
+    p.add_argument("--addresses", action="append")
+    p.add_argument("--control", nargs=2, action="append", default=[], metavar=("EXPECTED", "OBSERVED"))
+    p = sub.add_parser("report")
+    p.add_argument("workspace")
+    p.add_argument("--writer", required=True)
+    p.add_argument("--seen")
+    p.add_argument("--source", required=True)
+    p.add_argument("--findings", required=True, metavar="JSON")
+    p = sub.add_parser("triage")
+    p.add_argument("workspace")
+    p.add_argument("--writer", required=True)
+    p.add_argument("--seen")
+    p.add_argument("--finding", required=True)
+    p.add_argument("--disposition", required=True,
+                   choices=("fix", "investigate", "wait", "defer", "limitation", "reject", "resolve"))
+    for name in ("dependency", "party", "trigger", "task", "basis", "decision", "contrary", "proof"):
+        p.add_argument(f"--{name}")
     p = sub.add_parser("status")
     p.add_argument("workspace")
     args = parser.parse_args(argv)
@@ -1016,8 +1220,8 @@ def main(argv=None):
         parser.error("amend needs --criterion or --add-to")
     try:
         out = {"freeze": cmd_freeze, "amend": cmd_amend, "brief": cmd_brief, "check": cmd_check,
-               "status": cmd_status}[args.command](args)
-    except Refusal as err:
+               "status": cmd_status, "report": cmd_report, "triage": cmd_triage}[args.command](args)
+    except (Refusal, findings.Invalid) as err:
         print(f"error: {err}", file=sys.stderr)
         return 1
     print(out if isinstance(out, str) else json.dumps(out, indent=2, ensure_ascii=False))
