@@ -1,4 +1,4 @@
-<!-- orchestration-plan: coord cee6e31045f01db0c408e45da6720995cd1bbe163b46e02b7c3ccb102bc5ccce -->
+<!-- orchestration-plan: coord c0f2626978803a9a90441dbf753e16652f6fc907e0ee033336043a72ac72023e -->
 # Continuous coordination across seven phases
 
 Start the orchestration and implement all seven phases through verified completion
@@ -117,10 +117,11 @@ Start the orchestration and implement all seven phases through verified completi
   - Depends on: receipts, revocations
   - An observed start is counted once and never followed by another authorized start or a released slot while active.
   - Commit: 87277e02ac161481ea1656512ebee704780e39ab
-- observations (running): Make the reservation lifecycle derive its state from every complete host observation of the attempt title, regardless of when it arrived or what the worker is doing now. A matching active worker observed before reservation must stop recommendation, reservation and launch authorization with or without seats. A start observed working once stays a start after the worker goes idle, archives or disappears from later listings: dispatch must be able to record it exactly once, the slot stays counted, and no instruction loops. Keep confirmed absence and genuinely unused reservations releasable. Reproduce both failures in handoffs/acceptance.4 first, then add public CLI regressions covering both event orders, seated and unseated, denial, pause and a one-start ceiling. Own reservation logic in lifecycle, coordination and run, tests and lifecycle reference. Do not touch quality.py.
+- observations (integrated): Make the reservation lifecycle derive its state from every complete host observation of the attempt title, regardless of when it arrived or what the worker is doing now. A matching active worker observed before reservation must stop recommendation, reservation and launch authorization with or without seats. A start observed working once stays a start after the worker goes idle, archives or disappears from later listings: dispatch must be able to record it exactly once, the slot stays counted, and no instruction loops. Keep confirmed absence and genuinely unused reservations releasable. Reproduce both failures in handoffs/acceptance.4 first, then add public CLI regressions covering both event orders, seated and unseated, denial, pause and a one-start ceiling. Own reservation logic in lifecycle, coordination and run, tests and lifecycle reference. Do not touch quality.py.
   - Depends on: starts
   - Any complete observation of a matching worker, before or after reservation and whatever its later state, counts as one start and never permits another or a stuck reservation.
-- acceptance (failed): Independently check all seven phases against docs/plans/continuous-coordination.md on the exact integrated revision. Exercise the public CLI, including normal and negative controls, edited answers and replaced directives, with disposable fixtures. Report each requirement in plain language. Keep detailed diagnostics and reproduction steps in your own thread.
+  - Commit: 904df83835fe329bbc697ee8ac3bc6f22b5e6f3b
+- acceptance (running): Independently check all seven phases against docs/plans/continuous-coordination.md on the exact integrated revision. Exercise the public CLI, including normal and negative controls, edited answers and replaced directives, with disposable fixtures. Report each requirement in plain language. Keep detailed diagnostics and reproduction steps in your own thread.
   - Depends on: core, gates, health, upgrade, intake, reviews, findings, operations, replay, routing, requests, controls, limits, permissions, sources, ceilings, claims, withdrawals, denials, chronology, dependencies, revocations, receipts, citations, provenance, starts, observations
   - A changed answer reopens only affected proof, and a replaced directive no longer permits new starts or excuses an unresolved finding.
 
@@ -132,7 +133,7 @@ Start the orchestration and implement all seven phases through verified completi
 - O4 · done (planned) · R4 · Decision flow · reviews
 - O5 · done (planned) · R5 · Evidence and findings · findings
 - O6 · done (planned) · R6 · Worker fit and cleanup · operations
-- O7 · upcoming (planned) · R7 · Behavioral evidence · replay, acceptance · waits on observations
+- O7 · current (planned) · R7 · Behavioral evidence · replay, acceptance
 
 ## Decisions
 
@@ -142,10 +143,10 @@ Start the orchestration and implement all seven phases through verified completi
 
 ## Planning coverage
 
-- R1 · All work views, reservations, pause controls and wake routes distinguish actionable repairs from genuine waits without loops. · research: observations
-- R2 · Runtime binding and staged upgrades protect current and fallback generations through interrupted recovery. · settled: Upgrade recovery confirmed by the fourth review; no live migration is authorized.
+- R1 · All work views, reservations, pause controls and wake routes distinguish actionable repairs from genuine waits without loops. · settled: Reconciliation gives a finite settlement path for every observed start.
+- R2 · Runtime binding and staged upgrades protect current and fallback generations through interrupted recovery. · settled: Upgrade recovery confirmed; no live migration is authorized.
 - R3 · Scoped specialist intake, original authority and changed requirements govern goal-wide acceptance. · settled: Fourth review confirmed replacement vetoes and authority.
 - R4 · Decision planning tracks changed inputs, presentation, independent choices and affected descendants. · settled: Fourth review confirmed per-criterion provenance.
 - R5 · Findings survive reruns and legacy delivery remains intact. · settled: Findings survive reruns and legacy delivery stays accepted.
-- R6 · Operational checks guard configured seats, reuse, resources and worker closure. · research: observations
-- R7 · Deterministic public-interface replays and independent integrated verification cover the seven phases and controls. · decision: D72
+- R6 · Operational checks guard configured seats, reuse, resources and worker closure. · settled: Any complete observation of a matching worker counts as one start.
+- R7 · Deterministic public-interface replays and independent integrated verification cover the seven phases and controls. · review needed
