@@ -627,8 +627,10 @@ class Intake(GoalRuns):
         rule["active"] = False
         self.host_file.write_text(json.dumps(host))
         self.write("effect", "--check", op, reject=True)
-        self.write("effect", "--settle", op, "--outcome", "absent", "--evidence", "host listing")
+        absent = ("effect", "--settle", op, "--outcome", "absent", "--evidence", "host listing")
+        self.write(*absent, reject=True)
         self.observe()
+        self.write(*absent)
         self.ok("release", "--task", "dates")
         self.assertIn("kickoff rule", self.refused("reserve", "--task", "dates"))
         self.write(*grant, reject=True)

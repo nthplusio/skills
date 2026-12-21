@@ -90,6 +90,7 @@ def budget(run):
             state = json.loads((workspace / "state.json").read_bytes())
             allocation = lifecycle.Allocation(run.starts, workspace.name, state["run"]["runId"], state["tasks"])
             pending.update(allocation.pending)
+            used += len(allocation.past)
             for row in state["tasks"]:
                 if row["attempts"] != len(row["history"]):
                     raise ValueError("incomplete history")

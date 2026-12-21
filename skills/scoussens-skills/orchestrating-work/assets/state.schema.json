@@ -647,7 +647,8 @@
             "$ref": "#/$defs/attempt"
           }
         },
-        "releases": {"type": "array", "items": {"type": "object"}},
+        "offer": {"type": "object", "description": "seat, model and fit of the synced task before a reservation"},
+        "releases": {"type": "array", "items": {"type": "object"}, "description": "retired titles, including unbound offers replaced at sync"},
         "reserved": {
           "anyOf": [
             {

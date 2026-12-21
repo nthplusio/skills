@@ -44,13 +44,15 @@ Reserve one assignment at a time. Run `next` after each write. If the host alrea
 
 Each reservation holds a provisional slot until a worker binds to it. All runs under the goal read the same evidence. Count distinct worker handles, even if two workers started under the same task and attempt. Seeing the same handle twice consumes one slot. The owner’s start ceiling still counts each recorded dispatch, including reuse.
 
-A working handle seen in any member's listing keeps its slot and original storage claim, even after `release`, renaming or removing the task, or starting a replacement. A pause, denial, restart or later listing that shows the worker idle, archived or missing cannot erase the start. `detached-launch` identifies a worker outside the task's current attempt. Preserve its result and recover its original assignment before considering another launch. Do not adopt it as an unrelated worker.
+A title identifies one assignment. When `sync` replaces or removes a task, the recorder keeps the previous title and its terms, even before `reserve`. A delayed listing from any member still counts that start against the owner’s ceiling and holds its original storage. Use the title `reserve` returns, including its suffix. Never reconstruct one from the task name.
+
+`detached-launch` identifies a worker outside the current assignment. Restore a removed task from its original plan and preserve the worker’s result. If a replacement took that attempt, a failed replacement does not free the original. Observe the original idle or archived in a complete listing before retrying. This frees capacity but never refunds a start. A missing worker, partial listing or restart cannot establish inactivity.
 
 The recorder checks the proposed recovery against the same inventory and limits as the write. If `next.preflight[task].fresh.blockedBy` names a shortage, restore space at the claimed location and observe again. If it names a changed assignment, restore and sync the original plan and recover the exact issued brief. Never expand a verifier's proof limits to fit a later plan.
 
 Follow any `settle` action in `reconcile` first. For `unbound`, the host saw the exact title before reservation. In the owning run, use `reserve --task <task> --reuse <handle>` with the handle `reconcile` names. This binds the existing worker to the issued brief, seat, routes, resource claim and proof limits. It gives no permission to send anything.
 
-For `launch-receipt`, record the named handle once with `dispatch`, using the brief already sent and, for a seat, the original routes and effective model and effort. This only accounts for the start. Never prepare another send, start a replacement or release its slot.
+For `launch-receipt`, record the named handle once with `dispatch`, using the brief already sent and, for a seat, the original routes and effective model and effort. Use the original brief even if an owner veto changed a ruling. This records a start, not approval for a new send. A verifier that started under a stale ruling cannot certify the new one. Never prepare another send, start a replacement or release the slot for an observed start.
 
 For `launch-disputed`, resolve the conflicting or incomplete listing before recording the start. A prepared send still requires the exact delivery receipt below. An idle acknowledgement alone counts as no start.
 

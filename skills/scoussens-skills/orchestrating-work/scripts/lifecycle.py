@@ -449,13 +449,15 @@ class StartIndex:
                          for op in data["operations"] if op["action"] == "launch" and op.get("title")}
         self.active = {}
         self.by_handle = {}
-        self.latest = {}
+        self.last_working = {}
         for obs in self.observations:
             for worker in obs["workers"]:
                 handle, title = worker["handle"], worker.get("title")
-                self.latest[handle] = moment(obs["at"]), working(worker)
                 if not working(worker):
+                    if obs["complete"] and (worker.get("state") == "idle" or archived_in(worker)):
+                        self.last_working.pop(handle, None)
                     continue
+                self.last_working[handle] = moment(obs["at"])
                 self.by_handle.setdefault(handle, []).append(obs)
                 if isinstance(title, str):
                     self.active.setdefault(title, {}).setdefault(handle, obs)
@@ -477,19 +479,27 @@ class Allocation:
         self.active = {}   # handle -> (task, recorded attempt)
         self.slots = {}    # task -> next reservation to reconcile, never a capacity count
         self.still_working = {}
+        self.past = set()  # starts displaced before dispatch, no longer occupying their original slot
+        first_binding = {}
         recorded = {}
         for row in rows:
+            slot = row["reserved"]
+            if slot and (handle := slot.get("send", {}).get("handle") or slot.get("reuse")):
+                first_binding.setdefault(handle, (moment(slot["at"]), slot["title"]))
             for entry in row["history"]:
                 handle = entry["agentId"]
-                if handle not in recorded or moment(entry["startedAt"]) > moment(recorded[handle][1]["startedAt"]):
+                started = moment(entry["startedAt"])
+                if handle not in first_binding or started < first_binding[handle][0]:
+                    first_binding[handle] = started, entry.get("reservation", {}).get("title")
+                if handle not in recorded or started > moment(recorded[handle][1]["startedAt"]):
                     recorded[handle] = row, entry
         for handle, (row, entry) in recorded.items():
             latest = entry is row["history"][-1]
             finished = entry.get("finishedAt") or (latest and row.get("finishedAt"))
-            last, working_now = index.latest.get(handle, (None, False))
+            last = index.last_working.get(handle)
             if latest and row["status"] == "running":
                 self.active[handle] = row["name"], entry
-            elif finished and working_now and last > moment(finished):
+            elif finished and last and last > moment(finished):
                 self.active[handle] = row["name"], entry
                 self.still_working[row["name"]] = handle
 
@@ -498,7 +508,7 @@ class Allocation:
             title = launch_title(run_id, row)
             if not reserved and row["status"] not in ("running", "pruned") and title in index.active:
                 first = next(iter(index.active[title].values()))
-                reserved = {"title": title, "at": first["at"], "unbound": True}
+                reserved = {"title": title, "at": first["at"], "unbound": True, "claim": row.get("offer", {}).get("fit")}
             candidates = list(row.get("releases", []))
             for entry in row["history"]:
                 if binding := entry.get("reservation"):
@@ -511,6 +521,12 @@ class Allocation:
                 if slot is reserved and bound:
                     handles.add(bound)
                 for handle in handles:
+                    # The first binding pays for that title. Earlier work under another
+                    # title still costs a start even when this handle has since been reused.
+                    if handle in first_binding and (obs := index.active.get(slot["title"], {}).get(handle)):
+                        at, original = first_binding[handle]
+                        if original and original != slot["title"] and moment(obs["at"]) < at:
+                            self.past.add(handle)
                     # Reuse keeps the original host title. A later binding owns subsequent work.
                     if handle in recorded:
                         prior = recorded[handle][1]
@@ -530,19 +546,27 @@ class Allocation:
                 del self.still_working[name]
 
         # Reconcile workers before empty reservations. Prefer the current send over a retired title.
-        open_rows = {r["name"]: r for r in rows if r["status"] not in ("running", "pruned")}
-        for key, (name, slot) in self.pending.items():
-            if name not in open_rows:
-                continue
-            row = open_rows[name]
+        tasks = {r["name"]: r for r in rows}
+        for key, (name, slot) in list(self.pending.items()):
+            row = tasks[name]
             base = attempt_title(run_id, row)
             if slot["title"] != base and not slot["title"].startswith(base + " r"):
+                # A replacement consumed this attempt. Explicit inactivity frees the
+                # displaced worker's capacity, never its charge against the owner limit.
+                if isinstance(key, str) and key not in index.last_working:
+                    self.past.add(key)
+                    self.handles.remove(key)
+                    del self.pending[key]
+                continue
+            if row["status"] in ("running", "pruned"):
                 continue
             if name not in self.slots or isinstance(key, str) and slot is row["reserved"]:
                 self.slots[name] = slot
+        for handle, (name, _) in self.detached().items():
+            self.still_working[name] = handle
         # A confirmed absent replacement no longer needs a provisional slot beside the original.
         for name, slot in self.slots.items():
-            current = open_rows[name]["reserved"]
+            current = tasks[name]["reserved"]
             if current and current is not slot:
                 key = workspace, current["title"]
                 if index.launches.get(key) == "absent":
@@ -741,8 +765,8 @@ def reconcile(records, data, at=None):
     settling = set()
     for handle, (name, slot) in records["detached"].items():
         known.add(handle)
-        why = (f"{handle} started under `{slot['title']}`. Recover the original assignment and preserve its result. "
-               "Reconcile it separately from any replacement. Do not launch again.")
+        why = (f"{handle} started under `{slot['title']}`. Restore the original plan and preserve its result. "
+               "If a replacement took this attempt, observe the original inactive before retrying. Do not launch again.")
         flag("detached-launch", task=name, handle=handle, why=why)
         holds.append({"task": name, "handle": handle, "why": why})
     for item in records["reserved"]:
@@ -757,8 +781,8 @@ def reconcile(records, data, at=None):
                 flag("unrecorded-launch", task=item["task"], handle=gate["handle"], title=item["title"])
                 action = "reserve" if gate["kind"] == "unbound" else "dispatch"
                 actions.append({"do": action, "task": item["task"], "handle": gate["handle"], "why": gate["message"]})
-            elif gate["kind"] == "delivery" and state["state"] == "unstarted":
-                actions.append({"do": "release", "task": item["task"], "evidence": state["receipt"], "why": gate["message"]})
+            elif gate["kind"] in ("unused", "delivery") and state["state"] == "unstarted":
+                actions.append({"do": "release", "task": item["task"], "evidence": state.get("receipt"), "why": gate["message"]})
             elif gate["kind"] == "delivery" or gate.get("prepare"):
                 actions.append({"do": "inspect", "task": item["task"], "handle": gate["handle"], "why": gate["message"]})
             else:
@@ -1043,12 +1067,21 @@ def preflight(snapshot, assignment, handle, stage, at):
     if reserved and stage == "reserve" and handle is None and snapshot["advice"][name]:
         return snapshot["advice"][name]
     if gate := launch_barrier(snapshot, name, reserved, handle, assignment.get("launchEffect")):
-        if gate["kind"] == "unbound" and stage == "reserve" and gate["handle"] == handle:
-            # Account for the observed worker, never authorize a launch or a message.
+        if data and gate["kind"] in ("unbound", "launch-receipt") and gate["handle"] == handle:
+            binding = reserved.get("assignment", {})
+            if binding:
+                claim = {k: v for k, v in (reserved.get("claim") or {}).items() if k != "location"}
+                if (binding.get("plan") != assignment["plan"] or binding.get("seat") != task.get("seat")
+                        or binding.get("model") != assignment["model"] or claim != task.get("fit", {})):
+                    return refuse("assignment", "restore the original plan, seat, proof limits and issued brief for "
+                                  f"{name}. Do not send work or launch again")
+                assignment["brief"] = binding.get("brief") or assignment["brief"]
+            if not assignment["brief"]:
+                return refuse("brief", "recover the original issued brief for this attempt. Do not send work again")
             if handle in assignment["excluded"]:
                 return refuse("independence", f"{handle} contributed to the work; choose an independent worker")
-            if data and not assignment["brief"]:
-                return refuse("brief", "recover the original issued brief for this attempt. Do not send work again")
+        if gate["kind"] == "unbound" and stage == "reserve" and gate["handle"] == handle:
+            # Account for the observed worker, never authorize a launch or a message.
             if fit := task.get("fit"):
                 import resources
                 if fit["route"] == "push" and not snapshot["push"]:
@@ -1074,16 +1107,7 @@ def preflight(snapshot, assignment, handle, stage, at):
         if gate["kind"] == "launch-receipt" and stage == "dispatch" and gate["handle"] == handle:
             if data:
                 worker = snapshot["reservations"][name]["worker"]
-                if handle in assignment["excluded"]:
-                    return refuse("independence", f"{handle} contributed to the work; choose an independent worker")
                 fit = task.get("fit")
-                binding = reserved.get("assignment", {})
-                claim = {k: v for k, v in reserved.get("claim", {}).items() if k != "location"}
-                if (claim != (fit or {}) or binding.get("seat") != task.get("seat")
-                        or binding.get("model") != assignment["model"] or not assignment["brief"]
-                        or binding.get("brief") and binding["brief"] != assignment["brief"]):
-                    return refuse("assignment", "restore the original plan, seat, proof limits and issued brief for "
-                                  f"{name}. Do not send work or launch again")
                 if (assignment["route"] not in worker["routes"] or assignment["collect"] not in worker["collect"]
                         or fit and (fit["route"], fit["collect"]) != (assignment["route"], assignment["collect"])):
                     return refuse("worker-fit", "record only the observed seat and routes for the existing assignment")
@@ -1235,8 +1259,10 @@ def preflight(snapshot, assignment, handle, stage, at):
                     (fit["route"], fit["collect"]) != (assignment["route"], assignment["collect"])):
             return refuse("worker-fit", "the authorized routes must match the task's fit")
         if stage == "prepare":
-            original = reserved.get("assignment", {}).get("brief")
-            if not assignment["brief"] or original and original != assignment["brief"]:
+            original = reserved.get("assignment", {})
+            if original.get("criteria") and original["criteria"] != assignment["criteria"]:
+                return refuse("brief", "criteria or rulings changed; confirm non-delivery and release before rebriefing")
+            if not assignment["brief"] or original.get("brief") and original["brief"] != assignment["brief"]:
                 return refuse("brief", "recover the current issued brief for this reservation before sending")
         if fit:
             claims = [c for key, c in snapshot["claims"].items() if key not in assignment["claimKeys"]]
