@@ -18,7 +18,7 @@ def legacy_question(meta, attention):
                        "increase only a workaround, or does the owner still require a ceiling?"}
 
 
-def budget(goal, records, ledger):
+def budget(goal, records, ledger, *, replacing=False):
     history = goal.get("launchPolicy", [])
     if not history:
         return None
@@ -40,7 +40,8 @@ def budget(goal, records, ledger):
         except (OSError, ValueError, KeyError, TypeError) as err:
             raise persistence.Refusal(f"cannot verify consumed owner budget at {workspace}: {err}") from err
     limit = policy["ceiling"]
-    remaining = None if limit is None else max(0, limit - used - reserved)
+    # A dispatch replaces one reservation. Credit it before clamping, never after a policy hold.
+    remaining = None if limit is None else max(0, limit - used - reserved + int(replacing))
     reason = None
     entry = next((e for e in (ledger or {}).get("entries", []) if e["id"] == policy.get("decision")), None)
     if policy.get("clarify"):

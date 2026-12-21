@@ -1,8 +1,11 @@
 """Each host observation and recorder transition runs in a fresh process on disposable records."""
 
 import json
+import subprocess
+import sys
 
 from test_acceptance import GoalRuns, WORKER
+from test_run import SCRIPT, task
 
 
 FIT = {"environment": "native", "tools": ["simulator"], "inputs": ["candidate"], "bytes": 80,
@@ -83,6 +86,43 @@ class Operations(GoalRuns):
         self.inventory(self.worker)
         self.assertIn("usage limit", self.refused(*self.call, "--prepare"))
         self.assertNotIn("send", self.row("dates")["reserved"])
+
+    def test_a_new_ceiling_applies_before_send_without_charging_the_reservation_twice(self):
+        self.assignment()
+        for number, ceiling in enumerate((0, 1), 1):
+            subprocess.run([sys.executable, "-B", SCRIPT.with_name("decisions.py"), "import", "--ledger",
+                            self.root / ".nthplusio-skills/decisions.json", "--kind", "ask", "--question", "How many starts?",
+                            "--where", f"owner-{number}", "--at", f"2026-01-0{number}T12:00:00Z",
+                            "--ruling", f"Limit starts to {ceiling}"], env=self.env, capture_output=True, check=True)
+            decision = f"D{number}"
+            self.link_answer(decision, "budget", ceiling=ceiling)
+            budget = self.ok("budget", "--decision", decision, "--ceiling", ceiling, *self.writer())["launchBudget"]
+            self.assertEqual((budget["used"], budget["reserved"], budget["remaining"]), (0, 1, 0))
+            self.inventory(self.worker)
+            if ceiling == 0:
+                self.assertIn(budget["reason"], self.refused(*self.call, "--prepare"))
+                self.assertEqual(json.loads(self.last.stdout)["reason"]["kind"], "launch-budget")
+                self.assertNotIn("send", self.row("dates")["reserved"])
+        send = self.ok(*self.call, "--prepare")["send"]
+        self.inventory({**self.worker, "state": "working", "delivery": {"id": send["id"], "state": "received"}})
+        self.ok(*self.call)
+        budget = self.ok("next")["launchBudget"]
+        self.assertEqual((budget["used"], budget["reserved"], budget["remaining"]), (1, 0, 0))
+
+    def test_prepared_transfer_allows_shared_work_in_a_sibling_before_the_receipt(self):
+        self.assignment(pathsAllowed=["reports/**"])
+        self.use("sibling")
+        self.start(task("other", pathsAllowed=["reports/dates.md"]), rootSlug="sibling")
+        self.assertIn("demo/dates", self.refused("reserve", "--task", "other"))
+        self.use("demo")
+        self.inventory(self.worker)
+        send = self.ok(*self.call, "--prepare")["send"]
+        self.use("sibling")
+        self.ok("reserve", "--task", "other")
+        self.dispatch("other", "--route", "shared")
+        self.use("demo")
+        self.inventory({**self.worker, "state": "working", "delivery": {"id": send["id"], "state": "received"}})
+        self.ok(*self.call)
 
     def test_the_right_seat_does_not_make_a_contributor_independent(self):
         self.start(self.research, self.review)

@@ -1562,8 +1562,10 @@ class Run:
                     else task_paths(self.tasks.get(r["name"], {}))
                 kind = self.kind_of(r["handleKind"]) or {"term": None, "workspace": "unknown"}
                 out.append((r["name"], paths, shares_checkout(kind, r["history"][-1]["route"])))
-            else:  # reserved: not launched yet, so where it will work is not known
-                out.append((r["name"], task_paths(self.tasks.get(r["name"], {})), True))
+            else:
+                send = r["reserved"].get("send")
+                shared = not send or shares_checkout(self.kind_of(send["kind"]), send["route"])
+                out.append((r["name"], task_paths(self.tasks.get(r["name"], {})), shared))
         return out
 
     def closed_handles(self):
@@ -1775,9 +1777,6 @@ class Run:
         """None without an hours budget; otherwise the hours the run has left, never below 0."""
         budget = self.settings["limits"]["hours"]
         return max(0.0, budget - hours_since(self.meta["startedAt"], self.at)) if budget else None
-
-    def launch_budget(self):
-        return sibling("launch_policy").budget(getattr(self, "goal", {}), self.workspace.resolve().parent, self.ledger)
 
     def overview(self, across=True, members=None):
         """What next prints. Reuse each member's snapshot for card priority and goalWide without recursive views."""
@@ -3427,25 +3426,27 @@ def cmd_continuation_check(args):
     return report
 
 
-def launch_snapshot(run, queue, drift, data):
+def launch_snapshot(run, queue, drift, data, *, replacing=False):
     """Read shared inputs once per overview, or again under the writer lock for one transition."""
     limits = run.settings["limits"]
     running, reserved = run.running(), run.reserved()
     here = str(run.workspace.resolve())
-    claims, disposals = {}, []
-    pool = shared_capacity(run, limits["concurrent"], claims, disposals)
+    claims, disposals, paths = {}, [], run.busy()
+    pool = shared_capacity(run, limits["concurrent"], claims, disposals, paths)
+    budget = sibling("launch_policy").budget(getattr(run, "goal", {}), run.workspace.resolve().parent, run.ledger,
+                                             replacing=replacing)
     return {"runId": run.meta["runId"], "here": here, "pool": pool,
             "profile": lifecycle().model_profile(run.settings), "writer": run.meta["writer"],
             "claims": claims, "disposals": disposals, "push": (run.meta["authority"] or {}).get("pushBranches"),
             "retained": {h for h, r in run.retention().items() if r["pending"]},
-            "launchBudget": run.launch_budget(),
+            "launchBudget": budget,
             "authorityHolds": sibling("intake").launch_holds(run, data) | sibling("directives").design_holds(run),
             "elsewhere": pool["used"] - pool["byRun"].get(here, 0),
             "pause": run.pause and f"the owner paused this goal in {run.pause['source']}; record its release before launching",
             "ended": run.withdrawn() or getattr(run, "goal", {}).get("status", "open") != "open" or
                      (run.tracks_closeout and run.lead["status"] != "active"),
             "limits": limits, "hoursLeft": run.hours_left(),
-            "busy": len(running) + len(reserved), "holding": run.holding(), "paths": run.busy(),
+            "busy": len(running) + len(reserved), "holding": run.holding(), "paths": paths,
             "running": {r["agentId"]: r["name"] for r in running}, "closed": run.closed_handles(),
             "reused": {r["reserved"]["reuse"] for r in reserved if r["reserved"].get("reuse")} |
                       {r["reserved"]["send"]["handle"] for r in reserved if r["reserved"].get("send")},
@@ -3481,7 +3482,7 @@ def launch_gate(run, row, handle, *, kind=None, route=None, collect=None, eviden
     at = run.at.isoformat()
     data = lifecycle_data(run) if run.settings.get("seatPlan") else None
     drift = sibling("quality").drift(run.quality, run.plan) if run.quality else []
-    snapshot = launch_snapshot(run, run.decision_queue(), drift, data)
+    snapshot = launch_snapshot(run, run.decision_queue(), drift, data, replacing=bool(kind and row["reserved"]))
     stage = "prepare" if prepare else "dispatch" if kind else "reserve"
     assignment = launch_assignment(run, snapshot, row, not kind or shares_checkout(kind, route))
     if kind:
@@ -4927,12 +4928,14 @@ def lifecycle_records(run):
                         for item in run.to_close(kept)]}
 
 
-def shared_capacity(run, pool, claims=None, disposals=None):
-    """Worker slots every run under the same .orchestrate/ directory holds, counted once per handle."""
+def shared_capacity(run, pool, claims=None, disposals=None, paths=None):
+    """Count slots and collect claims across runs under the same .orchestrate/ directory."""
     runs, unreadable = [], []
     for path in sorted(run.workspace.parent.glob("*/state.json")):
         try:
             other = run if path.parent.resolve() == run.workspace.resolve() else Run(path.parent, run.at)
+            if paths is not None and other is not run:
+                paths.extend((f"{other.workspace.name}/{name}", owned, shared) for name, owned, shared in other.busy())
             if claims is not None:
                 for row in other.running() + other.reserved():
                     claim = (row["reserved"] or row["history"][-1]).get("claim")
