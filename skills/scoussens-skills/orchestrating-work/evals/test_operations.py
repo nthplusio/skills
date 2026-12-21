@@ -1,6 +1,7 @@
 """Each host observation and recorder transition runs in a fresh process on disposable records."""
 
 import json
+import shutil
 import subprocess
 import sys
 
@@ -40,6 +41,32 @@ class Operations(GoalRuns):
         self.permission(ref, action, target)
         self.ok("grant", "--action", action, "--target", target, "--principal", "owner", "--authenticated",
                 "--source-channel", "owner-direct", "--source-ref", ref, *self.writer())
+
+    def test_launch_check_is_consumed_before_reply_and_only_absence_allows_retry(self):
+        self.begin("one")
+        self.enter()
+        self.observe()
+        self.grant("permission", "launch", "dates")
+        intent = ("effect", "--intend", "launch", "--target", "dates")
+        op = self.ok(*intent, *self.writer())["operation"]["id"]
+        self.assertTrue(self.ok("effect", "--check", op, *self.writer())["authorized"])
+        self.assertIn("already", self.refused("effect", "--check", op, *self.writer()))
+        self.assertTrue(self.ok(*intent, *self.writer())["duplicate"])
+        self.assertEqual(self.ok("next")["preflight"]["dates"]["fresh"]["kind"], "pending-effect")
+        shutil.rmtree(self.workspace.parent)
+        subprocess.run([sys.executable, "-B", SCRIPT, "restore", "--handle", "lead"], env=self.env,
+                       check=True, capture_output=True)
+        self.enter()
+        self.observe()
+        self.assertIn("uncertain", self.refused("effect", "--check", op, *self.writer()))
+        self.assertIn(op, [h.get("op") for h in self.ok("reconcile")["holds"]])
+        self.ok("effect", "--settle", op, "--outcome", "absent", "--evidence", "host rejected launch", *self.writer())
+        retry = self.ok(*intent, *self.writer())["operation"]["id"]
+        self.assertNotEqual(retry, op)
+        self.assertTrue(self.ok("effect", "--check", retry, *self.writer())["authorized"])
+        self.ok("effect", "--settle", retry, "--outcome", "done", "--evidence", "host receipt 2", *self.writer())
+        self.assertTrue(self.ok(*intent, *self.writer())["duplicate"])
+        self.refused("effect", "--check", retry, *self.writer())
 
     def test_acknowledgement_is_not_a_send_and_a_lost_receipt_never_allows_a_duplicate(self):
         self.assignment()

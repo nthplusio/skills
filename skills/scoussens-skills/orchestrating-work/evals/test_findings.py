@@ -120,14 +120,64 @@ class Reports(Quality):
         self.assertIn(self.key, self.next()["quality"]["findingBlockers"])
         self.triage("limitation", "--decision", self.decided(), "--basis", "only local data", refuse=True)
         ruling = self.ask("Limit this review to the local roster")
+        self.link_answer(ruling, purpose="limitation", scope=self.workspace.name, finding=self.key)
         self.triage("limitation", "--decision", ruling, "--basis", "only local data")
         quality = self.next()["quality"]
         self.assertEqual(quality["findingBlockers"], [])
         self.assertIn("R1", quality["gaps"])
         self.assertFalse(quality["allCovered"])
+        self.host_file.unlink()
+        self.assertEqual(self.q_ok("status")["findings"][self.key]["state"], "reopened")
 
 
 class Delivery(GoalRuns):
+    def test_only_current_owner_authority_for_this_run_and_finding_can_accept_a_limitation(self):
+        self.begin("dates")
+        self.accept()
+        self.close()
+        path = self.root / "dates-dates-handoff.md"
+        self.quality("check", "--criterion", "R1", "--reviewer", self.handles()[-1], "--outcome", "fail",
+                     "--expected", "no invented date", "--observed", "date uncertain", "--method", "compare",
+                     "--result-file", path).check_returncode()
+        self.check("--result-file", path)
+        key = "Q2:failure"
+
+        def ruling(question, source, words):
+            subprocess.run([sys.executable, "-B", SCRIPT.with_name("decisions.py"), "import", "--ledger",
+                            self.root / ".nthplusio-skills/decisions.json", "--kind", "ask", "--question", question,
+                            "--where", source, "--at", "2026-01-01T10:00:00Z", "--ruling", words],
+                           env=self.env, check=True, capture_output=True)
+
+        def limit(decision):
+            return self.quality("triage", "--finding", key, "--disposition", "limitation", "--decision", decision,
+                                "--basis", "Treat date as uncertain")
+
+        ruling("Which font?", "font", "Sans serif")
+        self.assertIn("link-ruling", limit("D1").stderr)
+        self.link_answer("D1", purpose="design")
+        self.assertIn("does not authorize", limit("D1").stderr)
+        ruling("Limit the previous review?", "previous", "Accept the earlier limitation")
+        self.link_answer("D2", purpose="limitation", scope="dates", finding="Q1:failure")
+        self.assertIn("does not authorize", limit("D2").stderr)
+        ruling("Allow this across runs?", "general", "Accept the general limitation")
+        self.link_answer("D3", purpose="limitation", finding=key)
+        self.assertIn("does not authorize", limit("D3").stderr)
+        self.assertEqual(self.ok("next")["quality"]["findings"][key]["history"], [])
+        self.assertIn(key, self.deliver(self.refused))
+
+        words = "Accept the uncertainty reported in Q2"
+        ruling("Accept this date limitation?", "dates-answer", words)
+        self.link_answer("D4", purpose="limitation", scope="dates", finding=key)
+        limit("D4").check_returncode()
+        self.ok("review-decisions", "--impact", "Date remains uncertain", "--area", "R1", "settled", words)
+        self.assertTrue(self.wide()["accepted"])
+        self.original("dates-answer", "ruling", words, scope="dates", purpose="limitation", finding=key, revision="v2")
+        status = self.ok("next")["quality"]
+        self.assertEqual(status["findings"][key]["state"], "reopened")
+        self.assertEqual(len(status["findings"][key]["history"]), 1)
+        self.assertFalse(self.wide()["accepted"])
+        self.assertIn(key, self.deliver(self.refused))
+
     def test_a_passing_rerun_cannot_clear_a_defect_but_disposed_advice_does_not_veto_delivery(self):
         self.begin("first")
         self.assertTrue(self.accept()["goalAccepted"])

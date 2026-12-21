@@ -124,7 +124,7 @@ def correction(item, check):
         raise Invalid("a verifier repair needs distinct --control observations for a valid case and a real failure")
 
 
-def view(record, observed, cover, proofs, rulings):
+def view(record, observed, cover, proofs):
     """Recompute from source identities on every read. A migration never rewrites an old report or check."""
     findings, blockers, reviews = {}, [], []
     active = {c["id"]: c["digest"] for c in record["criteria"] if c["status"] == "active"}
@@ -134,7 +134,7 @@ def view(record, observed, cover, proofs, rulings):
         state = decision.get("disposition", "untriaged")
         if state == "resolve" and not proofs.get(decision["proof"]):
             state = "reopened"
-        if state == "limitation" and rulings.get(decision["decision"]) != decision["ruling"]:
+        if state == "limitation" and key not in observed.get("limitations", ()):
             state = "reopened"
         if state in ("fix", "investigate") and (decision["task"] not in observed["liveTasks"]
                                               or not decision["checks"].items() <= active.items()):
