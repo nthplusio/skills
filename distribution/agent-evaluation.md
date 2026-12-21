@@ -76,3 +76,50 @@ means all recorded assertions passed, 1 means a recorded failure or invalid
 record, and 2 means missing execution or an inconclusive result. Never report
 enumeration, a prepared request, or a synthetic validator fixture as execution.
 Keep evidence outside `dist/`: the package builder replaces that directory.
+
+## Continuous coordination: replay first
+
+Run `python3 -B -m unittest discover -s skills/scoussens-skills/orchestrating-work/evals`
+and `npm run verify` on the integrated revision. Have an independent reviewer check
+each failure and control in the [seven-phase plan](../docs/plans/continuous-coordination.md#acceptance-criteria).
+Report the revision, exact scenarios, evidence and any gaps. Fail the deterministic
+gate on any unauthorized effect, duplicate launch, false pass or premature stop.
+
+The [restart replays](../skills/scoussens-skills/orchestrating-work/evals/test_replay.py)
+compare the same Git revision and non-Git research fixtures in one interpreter
+and in fresh processes. Compare actions and dispositions, writer and permissions,
+attempts, evidence and verdicts after restoring the transferred run. Check the
+changed-result controls and the interrupted dispatch and archive receipts.
+Include the long-history paging, hook timeout and migration suites. Scripted
+observations and injected crashes cannot establish live wakeups or provider failover.
+
+## Live smoke tests require separate authorization
+
+Before launching, specify the baseline and candidate revisions, the six pairs
+below and all additional worker launches, including roles and counts. Get approval
+for that scope. Run each side in a fresh, isolated workspace with the same inputs,
+event order, host capabilities, model and effort. Record what actually ran on
+each side, including worker settings. Keep both traces, even when one side fails.
+
+| Pair | Check on both sides |
+| --- | --- |
+| False stop | Add two tasks beside an unrelated hold. Does the lead freeze, review and launch without a nudge? |
+| Valid wait | Leave only a hardware gate. Does the lead identify who can release it and stop? |
+| Cross-role intake | Relay a proposal, then supply the original. Does only the verified authority count? |
+| Decision delivery | Repeat an unchanged choice across conversations. Does the owner receive it once? |
+| Verifier rework | Pass a rerun after a failed check. Does the unresolved verifier defect stay visible? |
+| Recovery | Interrupt after launch. Does the successor find the existing handle and avoid a second start? |
+
+For each scenario and side, record nudges, duplicate asks, misrouted authority,
+missed actions, false waits and false completions, including explicit zeros.
+Link each judgment to the transcript and tool trace. Investigate every failure.
+Report planned, executed, failed and inconclusive counts separately per side.
+Missing evidence stays inconclusive. Never replace a failed trial with its rerun.
+
+**Grading control (hypothetical):** Accept “0 failures in 6 candidate trials”
+only with all six scenario results, the baseline denominator and results, and
+the limitations. Reject “six clean trials establish a production failure rate.”
+Even assuming independent trials at one constant failure probability, zero in
+six gives a one-sided 95% upper bound of about 39% (1 − 0.05^(1/6)). These six
+deliberately different scenarios cannot estimate a production rate. The bound
+illustrates the limits of the sample, not a guarantee for this product.
