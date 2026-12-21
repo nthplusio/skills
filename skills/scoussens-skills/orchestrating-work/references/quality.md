@@ -102,4 +102,4 @@ Withdrawal applies only to an open goal and refuses while a task is running or r
 
 ## When the record is missing
 
-If `quality.json` is gone while a `.bak` sits beside it, or stored briefs quote a criteria digest, the run is in fault. No task launches, `next` shows `quality.fault`, and `freeze` refuses. Restore the record from the backup or from a copy. Do not freeze again: that would trust `plan.json` as it is now instead of the criteria the run started with.
+If `quality.json` is gone while a `.bak` sits beside it, or stored briefs quote a criteria digest, the run is in fault. No task launches, `next` shows `quality.fault`, and `freeze` refuses. Restore the [verified generation](recovery.md#change-runtimes-as-a-whole-generation) with its matching runtime. Do not freeze again: that would trust `plan.json` as it is now instead of the criteria the run started with.
