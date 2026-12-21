@@ -50,7 +50,9 @@ The recorder maps area and outcome labels to permanent keys from the last synced
 
 `limits.dispatches` no longer sets a launch ceiling. If `launchBudget.clarify` shows a previous value or increase, explain the changed premise and ask the owner once for the goal. Keep unrelated work moving. Record the owner's answer in the decision ledger and link the original with `link-ruling --purpose budget`. The goal-scoped source part must specify an integer `ceiling` or `ceiling: null` for an explicit release. Use `run.py budget <workspace> --writer <lead> --seen <token> --decision D# --ceiling N` or `--unlimited` for that release.
 
-Confirmed starts, retries and outstanding reservations count across all member runs. A successor uses `init --goal <id>` to continue that budget. If `launchBudget.reservationHold` names a disputed ruling, restore the original observation or link a fresh owner ruling under a new decision ID. Collect receipts for work already sent without launching again.
+Read `launchBudget` after recording or replaying an answer. The owner's latest original message governs, even if an older answer arrived last. A new goal-wide budget directive holds launches until you link the ruling and record it with `budget`. If rulings at the same instant disagree, ask for a later ceiling or explicit release. If `launchBudget.reservationHold` names a disputed ruling, restore the original observation or link and record a later answer under a new decision ID. Never fall back to an earlier permission.
+
+Confirmed starts, retries and outstanding reservations count across all member runs. A successor uses `init --goal <id>` to continue that budget. Collect receipts for work already sent without launching again.
 
 ## A store makes the role survive losing the workspace
 

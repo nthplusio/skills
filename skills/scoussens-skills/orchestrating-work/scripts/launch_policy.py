@@ -3,7 +3,9 @@
 import json
 
 import directives
+import intake
 import persistence
+import quality
 
 
 def legacy_question(meta, attention):
@@ -18,12 +20,63 @@ def legacy_question(meta, attention):
                        "increase only a workaround, or does the owner still require a ceiling?"}
 
 
+def pending_rulings(goal, recorded):
+    """An owner can constrain launches before the lead finishes link-ruling and budget."""
+    for key, reply in goal.get("pendingReplies", {}).items():
+        yield reply["observation"], f"Finish recording the reply to {key}"
+    linked = set()
+    for key, link in goal.get("rulings", {}).items():
+        proof = link["observation"]
+        linked.add(proof["id"])
+        if key not in recorded:
+            yield proof, f"Record launch ruling {key} with budget"
+    for event in directives.obligations(goal):
+        if event["id"] not in linked:
+            yield event["observation"], f"Link and record the launch ruling from {event['source']}"
+
+
+def current_policy(run, goal):
+    """Order before rechecking authority: a disputed original cannot revive an older permission."""
+    history = goal.get("launchPolicy", [])
+    recorded = {p["decision"]: p for p in history if not p.get("clarify")}
+    # Policies from before original observations still have the owner's ledger time.
+    times = {key: intake.moment((p.get("observation") or p["ruling"])["at"]) for key, p in recorded.items()}
+    pending = {}
+    for proof, step in pending_rulings(goal, recorded):
+        permission = proof["permission"]
+        if permission.get("purpose") == "budget" and permission["scope"] == "goal":
+            pending.setdefault(intake.moment(proof["at"]), []).append(step)
+    latest = max([*times.values(), *pending], default=None)
+    if latest is None:
+        if not history:
+            return None, None
+        return history[0], f"Confirm the former launch limit with the owner once for goal {goal['id']} before relaxing it."
+
+    current = sorted(key for key, at in times.items() if at == latest)
+    for key in current:
+        policy = recorded[key]
+        entry = quality.entry(run.ledger, key)
+        if not entry or entry.get("supersededBy") or entry.get("ruling") != policy["ruling"]:
+            return policy, f"Reconcile the missing or replaced launch ruling {key} for goal {goal['id']}."
+        try:
+            authorization(run, key, policy["ceiling"], policy)
+        except persistence.Refusal as err:
+            return policy, f"Reconcile launch ruling {key} for goal {goal['id']}: {err}"
+    if latest in pending:
+        return {"scope": goal["id"], "source": "pending", "ceiling": None}, (
+            f"{'. '.join(sorted(pending[latest]))} before launching for goal {goal['id']}.")
+    if len({recorded[key]["ceiling"] for key in current}) > 1:
+        return {"scope": goal["id"], "source": "conflict", "ceiling": None}, (
+            f"Launch rulings {', '.join(current)} conflict at the same time for goal {goal['id']}. "
+            "Ask the owner for a later ceiling or explicit release.")
+    return recorded[current[0]], None
+
+
 def budget(run):
     goal = getattr(run, "goal", {})
-    history = goal.get("launchPolicy", [])
-    if not history:
+    policy, hold = current_policy(run, goal)
+    if policy is None:
         return None
-    policy = history[-1]
     if policy.get("scope") != goal["id"]:
         raise persistence.Refusal("launch policy has the wrong scope; reconcile the goal's owner ruling")
     runs, faults = persistence.runs_of(persistence.records_of(run.workspace), {goal["id"]})
@@ -41,17 +94,6 @@ def budget(run):
         except (OSError, ValueError, KeyError, TypeError) as err:
             raise persistence.Refusal(f"cannot verify consumed owner budget at {workspace}: {err}") from err
     limit = policy["ceiling"]
-    hold = None
-    entry = next((e for e in (run.ledger or {}).get("entries", []) if e["id"] == policy.get("decision")), None)
-    if policy.get("clarify"):
-        hold = f"Confirm the former launch limit with the owner once for goal {goal['id']} before relaxing it."
-    elif not entry or entry.get("supersededBy") or entry.get("ruling") != policy["ruling"]:
-        hold = f"Reconcile the missing or replaced launch ruling {policy['decision']} for goal {goal['id']}."
-    else:
-        try:
-            authorization(run, policy["decision"], limit, policy)
-        except persistence.Refusal as err:
-            hold = f"Reconcile launch ruling {policy['decision']} for goal {goal['id']}: {err}"
     # An exact fit permits an existing reservation, never an additional start.
     remaining = None if limit is None else limit - used - reserved
     reason = hold
@@ -78,18 +120,18 @@ def record(run, decision, ceiling):
     if not hasattr(run, "goal"):
         raise persistence.Refusal("import this run into its goal before setting a goal-wide ceiling")
     goal = run.goal
-    entry = next((e for e in (run.ledger or {}).get("entries", []) if e["id"] == decision), None)
+    entry = quality.entry(run.ledger, decision)
     if not entry or entry["status"] != "answered" or entry.get("supersededBy") or not entry.get("ruling"):
         raise persistence.Refusal("cite a current answered owner decision with the explicit ceiling or release")
     if ceiling is not None and ceiling < 0:
         raise persistence.Refusal("the ceiling cannot be negative")
     history = goal.setdefault("launchPolicy", [])
-    if any(e.get("decision") == decision for e in history):
-        if history[-1].get("decision") == decision and history[-1]["ceiling"] == ceiling:
-            authorization(run, decision, ceiling, history[-1])
-            return {"ok": True, "unchanged": True}
+    previous = next((p for p in history if p.get("decision") == decision), None)
+    if previous and previous["ceiling"] != ceiling:
         raise persistence.Refusal("a change to this ceiling requires a new ruling")
-    proof = authorization(run, decision, ceiling)
+    proof = authorization(run, decision, ceiling, previous)
+    if previous:
+        return {"ok": True, "unchanged": True, "launchBudget": budget(run)}
     history.append({"scope": goal["id"], "ceiling": ceiling, "decision": decision, "source": "owner", "observation": proof,
                     "context": entry["question"], "ruling": entry["ruling"], "at": persistence.now()})
     goal["schemaVersion"] = persistence.SCHEMA_VERSION
