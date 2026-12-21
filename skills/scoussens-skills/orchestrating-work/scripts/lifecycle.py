@@ -582,6 +582,171 @@ def full_model(worker):
 
 
 # --------------------------------------------------------------------------
+# Launch eligibility
+# --------------------------------------------------------------------------
+
+def launch_slots(snapshot, handle=None, row=None, stop=""):
+    """Return the batch size or the gate that prevents even one launch. A reservation already
+    consumes a slot and a start against an explicit launch ceiling. Reuse saves only the slot."""
+    def blocked(kind, message):
+        return 0, {"kind": kind, "message": message}
+
+    reserved = row and row["reserved"]
+    budget = None if reserved else snapshot.get("launchBudget")
+    remaining = budget.get("remaining") if budget else None
+    if budget and (budget.get("reason") or remaining == 0):
+        return blocked("launch-budget", budget.get("reason") or "ask the owner before raising the launch ceiling")
+    limit, pool = snapshot["limits"]["concurrent"], snapshot["pool"]
+    busy = snapshot["busy"] - int(bool(reserved))
+    if busy >= limit:
+        return blocked("concurrent", f"{limit} tasks are already running or reserved, the configured limit; "
+                       f"{stop}run next first")
+    if snapshot["inventory"] and pool["unreadable"]:
+        return blocked("capacity-unknown", "cannot confirm capacity; restore unreadable runs before launching")
+    holding = [h for h in snapshot["holding"] if h != handle]
+    elsewhere = snapshot["elsewhere"]
+    free = limit - busy - len(holding) - elsewhere
+    if free <= 0 and elsewhere:
+        others = ", ".join(f"{where} ({n})" for where, n in pool["byRun"].items() if where != snapshot["here"] and n)
+        return blocked("shared-capacity", f"runs under this root share one pool of {limit} worker slots, and other "
+                       f"runs hold {elsewhere} of them ({others}) besides this run's {busy + len(holding)}; "
+                       f"{stop}close finished workers there, or wait for their tasks to finish")
+    if free <= 0:
+        name = row["name"] if row else "this task"
+        return blocked("open-workers", f"the run may have {limit} workers open at once: {busy} task(s) are running "
+                       f"or reserved, and {', '.join(holding)} finished and is still open, which holds a slot; {stop}"
+                       "close each agent next lists under toClose and record it with close, or, to give "
+                       f"{name} to one of them, reserve it with --reuse <that handle>")
+    if snapshot["hoursLeft"] == 0:
+        return blocked("hours", f"the run has used its {snapshot['limits']['hours']}-hour budget; {stop}ask the "
+                       "owner before raising limits.hours and running sync --refresh-settings")
+    return (min(free, remaining) if remaining is not None else free), None
+
+
+def preflight(snapshot, assignment, handle, stage, at):
+    """First refusal for this attempt, or None. A dispatch replaces its reservation. Only a
+    reservation needs proof that the title is absent and a reused worker is inactive."""
+    if stage not in ("reserve", "dispatch"):
+        raise ValueError(f"unknown launch stage: {stage}")
+    dispatch = stage == "dispatch"
+    stop = "stop the agent you launched and " if dispatch else ""
+    row, task = assignment["row"], assignment["task"]
+    name, reserved = row["name"], row["reserved"]
+    data = snapshot["inventory"]  # None for plans without seats
+
+    def refuse(kind, message, **details):
+        return {"kind": kind, "message": message, **details}
+
+    if reserved and not dispatch:
+        return refuse("reserved", f"{name} was reserved at {reserved['at']} as `{reserved['title']}`; "
+                      "record its launch with dispatch, or release it when nothing was launched")
+    if snapshot["ended"]:
+        return refuse("ended", "this goal, this run or leadership has ended; no new launch belongs here")
+    if snapshot.get("pause"):
+        return refuse("pause", snapshot["pause"])
+    if task is None:
+        return refuse("missing-task", f"{name} is no longer in plan.json; run sync")
+    if row["status"] == "running":
+        return refuse("running", f"{name} is already running as {row['agentId']}; record its result with complete first")
+    if assignment["unread"]:
+        return refuse("resend", f"{name}'s handoff could not be read, and its agent can resend it without a launch: "
+                      f"{stop}ask it to check the file with `{snapshot['cli']} handoff check <file>` and resend it, "
+                      "then record the resend with complete. If its agent is gone, record complete --result error, "
+                      "and the task can be run again")
+    if assignment["reason"] is None:
+        return refuse("passed", f"{name} finished and passed; add a new task for follow-up work")
+    if row["attempts"] >= assignment["limit"]:
+        return refuse("attempts", f"{name} has used its {assignment['limit']} attempts before review; "
+                      "run reassess with evidence and a changed approach")
+    if data:
+        for op in data["operations"]:
+            if op["status"] in ("uncertain", "intended") and op["target"] in (name, snapshot["runId"]):
+                return refuse("pending-effect", "resolve the outstanding effect on this assignment before launching: "
+                              f"reconcile {op['id']} against the host", operation=op["id"])
+    if snapshot["qualityFault"]:
+        return refuse("quality-fault", "no task starts while the run's frozen criteria cannot be read: "
+                      f"{snapshot['qualityFault']}; {stop}then run next")
+    if snapshot["drift"]:
+        return refuse("quality-drift", "no task starts while plan.json and the frozen criteria disagree: "
+                      f"{'; '.join(snapshot['drift'])}; {stop}then run next")
+    if snapshot["ledgerFault"]:
+        return refuse("ledger-fault", "no task starts while the decision ledger cannot be read, since it may hold "
+                      f"this one: {snapshot['ledgerFault']}; {stop}repair it until `{snapshot['checkLedger']}` "
+                      "prints ok, then run next")
+    if task.get("supersededBy"):
+        return refuse("superseded", f"{name} is superseded by {', '.join(task['supersededBy'])} in plan.json "
+                      f"and never launches again; {stop}launch a replacement instead")
+    if why := assignment["hold"]:
+        if task.get("modelHold"):
+            return refuse("model-hold", f"{name}: {why}. {snapshot['modelRecovery']}")
+        return refuse("plan-hold", f"{name} is on hold in plan.json: {why}; {stop}once the gate clears, "
+                      "delete its hold, run sync and then next")
+    if asks := assignment["asks"]:
+        which = "; ".join(f"{ask['id']} ({' '.join(ask['question'].split())})" for ask in asks)
+        return refuse("decision", f"{name} waits on decision {which}, which the owner has to answer first; "
+                      f"{stop}see it with `{snapshot['listDecisions']}`, and once the owner has answered it, run next",
+                      decisions=[ask["id"] for ask in asks])
+    if name in snapshot["heldForReview"]:
+        return refuse("decision-review", f"{name} depends on a changed decision; {stop}review-decisions before launching")
+    held = assignment["integration"]
+    unmet = [other for other in assignment["unmet"] if other not in held]
+    if unmet:
+        return refuse("dependency", f"{name} waits on {', '.join(unmet)}; {stop}run next first", tasks=unmet)
+    if held:
+        return refuse("integration", f"{name} checks the integrated result, and {', '.join(held)} passed but is not "
+                      f"recorded as integrated; {stop.replace(' and ', ', ')}bring each into the result, record it "
+                      "with integrate, then dispatch again", tasks=held)
+    if hold := assignment["finalHold"]:
+        return refuse("final-hold", f"{name} {hold}; {stop}run next first")
+
+    _, gate = launch_slots(snapshot, handle, row, stop)
+    if gate:
+        return gate
+
+    if data and not dispatch:
+        full, why = complete_view(data, at)
+        if not full or not data["epoch"]["id"] or data["epoch"]["needsEntry"]:
+            return refuse("inventory", f"resume and observe all workers before reserving: {why or 'entry required'}")
+        title = assignment["title"]
+        if any(w.get("title") == title for w in full["workers"]):
+            return refuse("matching-title", f"the host already shows {title}; reconcile instead of launching again")
+        if handle:
+            worker, _, _ = latest_view(data, handle, at)
+            if (handle not in snapshot["holding"] or not worker or archived_in(worker)
+                    or worker.get("state") not in ("idle", "blocked")):
+                return refuse("reuse", "reuse requires a known, open, inactive worker with no other reservation")
+    if dispatch:
+        if data and not reserved:
+            return refuse("reservation-required", "reserve this attempt before launching it")
+        if data and handle in snapshot["siblings"]:
+            return refuse("sibling-handle", "another run owns this handle")
+        if handle in snapshot["closed"]:
+            return refuse("closed", f"{handle} is recorded as closed, so it cannot work on {name}; stop the agent "
+                          "you launched if that handle is not new, and record the handle of an open agent")
+        if not assignment["lead"] and handle in snapshot["running"]:
+            return refuse("busy-handle", f"{handle} is already recorded for running task {snapshot['running'][handle]}, "
+                          f"and one agent works on one task; pass the handle of the agent you launched for {name}")
+    for other, glob, shared in assignment["conflicts"]:
+        if shared:
+            return refuse("path-conflict", f"{name} may write {glob}, which running task {other} also owns, in the "
+                          f"same checkout; {stop}run them one after the other or narrow pathsAllowed", task=other)
+    if data and dispatch:
+        reuse = reserved.get("reuse")
+        if reuse and reuse != handle:
+            return refuse("wrong-handle", f"reserved for {reuse}; reconcile that handle before launching another")
+        if not reuse and (handle in snapshot["holding"] or handle in snapshot["reused"]):
+            return refuse("reuse-required", "reserve with --reuse before sending another assignment to this worker")
+        if reuse:
+            model = assignment["model"]
+            worker, _, _ = latest_view(data, reuse, at, since=reserved["at"])
+            if (not worker or archived_in(worker) or full_model(worker) != model
+                    or not (worker.get("state") == "working" or
+                            (worker.get("state") == "idle" and assignment["evidence"]))):
+                return refuse("delivery", f"observe delivery on {reuse} running {model}; a queued switch is not a restart")
+    return None
+
+
+# --------------------------------------------------------------------------
 # Capacity across runs
 # --------------------------------------------------------------------------
 

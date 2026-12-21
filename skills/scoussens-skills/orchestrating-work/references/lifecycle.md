@@ -35,6 +35,12 @@ Then run `run.py reconcile <workspace>`. It changes nothing and prints:
 - `capacity`: worker slots every run under the same `.orchestrate/` directory holds. `reserve` and `dispatch` refuse a launch that would overfill the shared pool.
 - `checkpoint`: the digest of `state.json` as it stands, which `transfer` needs.
 
+## Check the assignment before sending work
+
+`next.launchable` suggests a batch of new workers that fit together. `ready` alone says nothing about free slots, shared paths, frozen checks or the host inventory. For one task, read `next.preflight[task].fresh` for a new worker or `next.preflight[task].reuse[handle]` for a worker holding a slot. An explicit `null` means that reservation alone passes now. A refusal gives its `kind` and `message`. A missing handle is not a recommendation.
+
+Reserve one assignment at a time. Run `next` after each write. If the host already shows the attempt title, reconcile it before sending any brief. `dispatch` consumes the reserved slot. For seated reuse, observe delivery on the reserved handle before recording it. If a launch check fails under lock, read `reason` in the refusal and refresh `next` before acting.
+
 ## Authority comes only from an authenticated message
 
 Record each permission the owner gives, with the message it came from:
