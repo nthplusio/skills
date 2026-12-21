@@ -623,6 +623,14 @@ class Gates(Checkpoint):
 class Budget(Checkpoint):
     settings = {"limits": {"concurrent": 4, "dispatches": 1, "hours": 1}, "retry": {"rounds": 0}}
 
+    def test_spent_hours_stop_automatic_recovery_on_an_open_goal(self):
+        self.plan(task("a"))
+        self.ok("init", "--watchdog")
+        self.assertTrue(Watchdog.wakes(self))
+        self.edit_state(lambda s: s["run"].update(startedAt=base.ago(65)))
+        self.assertFalse(self.ok("next")["watchdog"])
+        self.assertFalse(Watchdog.wakes(self))
+
     def test_only_the_hour_limit_blocks_on_the_owner(self):
         self.start(task("a", pathsAllowed=[]), task("b", pathsAllowed=[]), authority=CLOSES)
         self.launch("a")
@@ -648,7 +656,7 @@ class WatchdogOwnership(Checkpoint):
     def write(self, command, *args, writer="lead"):
         return self.ok(command, *args, "--writer", writer, "--seen", self.ok("next")["token"])
 
-    def test_a_cancelled_goal_or_spent_hours_end_it(self):
+    def test_a_cancelled_goal_ends_it(self):
         self.plan(task("a"))
         self.ok("init", "--watchdog")
         self.assertTrue(self.wakes())
@@ -657,8 +665,6 @@ class WatchdogOwnership(Checkpoint):
         self.assertEqual((self.ok("next")["watchdog"], self.wakes()), (False, False))
         self.ok("sync", "--watchdog")  # opting in again does not revive a goal the owner ended
         self.assertFalse(self.wakes())
-        self.edit_state(lambda s: (s["run"].update(startedAt="2026-01-01T00:00:00+00:00"),
-                                   s["run"]["settings"]["limits"].update(hours=1)))
         self.assertFalse(self.ok("next")["watchdog"])
 
     def test_a_transfer_leaves_it_off_for_both_writers(self):
