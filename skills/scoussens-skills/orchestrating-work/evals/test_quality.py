@@ -35,7 +35,7 @@ class Quality(Workspace):
 
     def quality(self, command, *args, writer="lead"):
         argv = [sys.executable, "-B", str(QUALITY), command, str(self.workspace), *map(str, args)]
-        if command in ("freeze", "amend", "brief", "check"):
+        if command in ("freeze", "amend", "brief", "check", "triage", "report"):
             argv += ["--writer", writer]
         self.last = subprocess.run(argv, capture_output=True, text=True, env=self.env)
         return self.last
@@ -65,7 +65,7 @@ class Quality(Workspace):
         ident = f"D{self.ledger()['nextId'] - 1}"
         if ruling:
             self.decide("shown", ident, "--where", "this thread")
-            self.decide("answer", ident, "--ruling", ruling, "--source", "owner", "--where", "reply")
+            self.decide("answer", ident, "--ruling", ruling, "--source", "owner", "--where", f"reply-{ident}")
         return ident
 
     def decided(self):
@@ -172,6 +172,7 @@ class Amendments(Quality):
             self.assertIn(said, self.q_refused("amend", "--decision", ident, "--criterion", "R1", "--text", "x"))
         self.assertEqual(self.q_ok("status")["amendments"], [])
         answered = self.ask(ruling="Relax it to the staging check.")
+        self.link_answer(answered, criterion="R1")
         out = self.q_ok("amend", "--decision", answered, "--criterion", "R1", "--text", "it works on staging")
         self.assertEqual(out["amendment"], "A1")
         self.assertTrue(self.q_ok("status")["amended"])
@@ -195,9 +196,10 @@ class Briefs(Quality):
         old = self.brief_file("a")
         self.assertIn("- R1: it works\n- a.1: a holds\n", old.read_text())
         ruling = self.ask(ruling="Staging is enough.")
+        self.link_answer(ruling, criterion="R1")
         self.q_ok("amend", "--decision", ruling, "--criterion", "R1", "--text", "it works on staging")
         self.plan(task("a", acceptance=["a holds"]), acceptanceCriteria=["it works on staging"])
-        self.ok("sync")
+        self.ok("sync", seen=False)
         said = self.refused("dispatch", "--task", "a", "--handle-id", "T-a", "--brief", old)
         self.assertIn("quotes criteria digest", said)
         new = self.brief_file("a")
@@ -230,7 +232,7 @@ class Briefs(Quality):
 
 class Evidence(Quality):
 
-    def launch_final(self, *allowed):
+    def integrate_result(self, *allowed):
         self.start(task("a", pathsAllowed=allowed), task("final", "verifier", dependsOn=["a"]))
         self.q_ok("freeze")
         self.launch("a")
@@ -241,8 +243,41 @@ class Evidence(Quality):
         self.integrate("a")
         self.candidate = self.commit("integrated result")
         self.verdict = f"## Verification\nunit-test-verified\n\n## Target\nmain at {self.candidate}\n"
+        return path
+
+    def launch_final(self, *allowed):
+        path = self.integrate_result(*allowed)
         self.launch("final")
         return path
+
+    def test_reserved_verifier_cannot_switch_files_before_the_host_listing(self):
+        path = self.integrate_result("result.txt")
+        brief = self.brief_file("final")
+        self.ok("reserve", "--task", "final")
+        path.write_text("changed before dispatch")
+        revised = Path(self.briefs.name) / "revised.md"
+        revised.write_text(self.q_ok("brief", "--task", "final"))
+        self.assertIn("exact issued brief", self.refused("dispatch", "--task", "final", "--handle-id", "T-final",
+                                                        "--brief", revised))
+        self.dispatch("final", "--brief", brief)
+        self.finish("final", self.verdict)
+        self.assertIn("changed", self.check("R1", reviewer="T-final").stderr)
+
+    def test_recording_after_head_moves_keeps_the_original_candidate(self):
+        path = self.integrate_result("*.txt")
+        self.ok("reconcile", "--entry", "--writer", "lead")
+        brief = self.brief_file("final")
+        slot = self.ok("reserve", "--task", "final")
+        listing = self.workspace / "listing.json"
+        listing.write_text(json.dumps([{"handle": "T-final", "title": slot["title"],
+                                        "state": "working", "archived": False}]))
+        self.ok("observe", "--source", "host", "--file", listing, "--writer", "lead", "--seen", self.next()["token"])
+        path.write_text("revised")
+        self.commit("later work")
+        self.q_ok("brief", "--task", "final")
+        self.assertEqual(self.dispatch("final", "--brief", brief)["candidate"], self.candidate)
+        self.finish("final", self.verdict)
+        self.assertIn("moved from the candidate", self.next()["retry"][0]["reason"])
 
     def test_imported_run_needs_independent_evidence_and_observed_closure(self):
         self.launch_final("result.txt")
@@ -382,6 +417,7 @@ class Evidence(Quality):
         self.start(task("a", acceptance=["Keep the original date"]))
         self.q_ok("freeze")
         old = self.ask(ruling="Drop the date.")
+        self.link_answer(old, criterion="a.1")
         amend = ("amend", "--decision", old, "--criterion", "a.1", "--retire")
         self.q_ok(*amend)
         self.assertEqual(self.check("R1", extra=["--decision", old]).returncode, 0)
@@ -403,6 +439,160 @@ class Evidence(Quality):
         self.assertEqual(cover["a.1"]["state"], "stale")
         self.assertIn("now vetoed", cover["a.1"]["why"])
         self.assertEqual(cover["b.1"]["state"], "pass")
+
+    def test_only_work_that_uses_the_answer_needs_the_original(self):
+        self.start(task("a", acceptance=["a holds"]), task("b", acceptance=["b holds"]),
+                   task("derived", dependsOn=["a"], acceptance=["derived uses a"]))
+        self.q_ok("freeze")
+        answer = self.ask(ruling="Use UTC", block="demo/a")
+        self.link_answer(answer, purpose="design")
+        for criterion in ("a.1", "derived.1", "b.1", "R1"):
+            self.check(criterion).check_returncode()
+        original = self.host_file.read_bytes()
+        self.original("reply-D1", "ruling", "Use local time", revision="v2", purpose="design")
+        cover = self.coverage()
+        self.assertEqual(cover["b.1"]["state"], "pass")
+        self.check("b.1").check_returncode()
+        for criterion in ("a.1", "derived.1", "R1"):
+            self.assertEqual(cover[criterion]["state"], "stale", criterion)
+            self.assertIn(answer, cover[criterion]["why"])
+            self.assertEqual(self.check(criterion).returncode, 1, criterion)
+        self.host_file.write_bytes(original)
+        self.assertTrue(self.q_ok("status")["allCovered"])
+
+    def test_only_a_brief_the_producer_received_can_bind_its_evidence(self):
+        self.start(task("a", acceptance=["a holds"]), task("b", acceptance=["b holds"]))
+        self.q_ok("freeze")
+        answer = self.ask(ruling="Use UTC")
+        self.link_answer(answer, purpose="design")
+        brief = self.brief_file("a", "--decision", answer)
+        self.ok("dispatch", "--task", "a", "--handle-id", "T-a", "--brief", brief)
+        self.finish("a")
+        self.launch("b")
+        self.finish("b")
+        self.check("a.1").check_returncode()
+        self.check("b.1").check_returncode()
+        self.brief_file("b", "--decision", answer)
+        self.original("reply-D1", "ruling", "Use local time", revision="v2", purpose="design")
+        cover = self.coverage()
+        self.assertEqual(cover["a.1"]["state"], "stale")
+        self.assertEqual(cover["b.1"]["state"], "pass")
+
+    def test_prior_citations_follow_criterion_subsets_without_spreading_to_other_checks(self):
+        self.start(task("a"), acceptanceCriteria=["source dates", "date comparison", "source names"])
+        self.q_ok("freeze")
+        answer = self.ask(ruling="Use UTC")
+        self.link_answer(answer, purpose="design")
+        other = self.ask(ruling="Use full names")
+        self.link_answer(other, purpose="design")
+        self.check("R1", "R2", extra=("--decision", answer)).check_returncode()
+        self.check("R2", "R3").check_returncode()
+        self.original("reply-D1", "ruling", "Use local time", revision="v2", purpose="design")
+        cover = self.coverage()
+        self.assertEqual((cover["R3"]["state"], cover["R3"]["check"]), ("pass", "Q2"))
+        self.check("R3", extra=("--decision", other)).check_returncode()
+        self.check("R3").check_returncode()
+        for criterion in ("R1", "R2"):
+            self.assertIn(answer, cover[criterion]["why"])
+            self.check(criterion, outcome="inconclusive").check_returncode()
+            self.assertIn(answer, self.check(criterion, extra=("--decision", other)).stderr)
+
+    def test_a_task_link_cannot_accept_an_unverified_replacement_veto(self):
+        self.start(task("a", acceptance=["dates agree"]), task("b", acceptance=["names agree"]),
+                   task("derived", dependsOn=["a"], acceptance=["dates summarized"]))
+        self.q_ok("freeze")
+        old = self.ask(ruling="Use UTC", block="demo/a")
+        self.link_answer(old, purpose="design")
+        self.check("a.1", "derived.1", "b.1", "R1").check_returncode()
+        replacement = self.decided()
+        self.decide("veto", replacement, "--ruling", "Use local time")
+        self.decide("supersede", old, "--by", replacement)
+        for key in ("a.1", "derived.1", "R1"):
+            refused = self.check(key)
+            self.assertEqual(refused.returncode, 1, refused.stdout)
+            self.assertIn(replacement, refused.stderr)
+        cover = self.coverage()
+        self.assertEqual({k: v["state"] for k, v in cover.items()},
+                         {"a.1": "stale", "derived.1": "stale", "b.1": "pass", "R1": "stale"})
+        self.check("b.1").check_returncode()
+
+    def test_combined_task_check_keeps_each_tasks_answers_and_shared_result(self):
+        self.start(task("a", acceptance=["dates agree"]), task("b", acceptance=["names agree"]))
+        self.q_ok("freeze")
+        first = self.ask(ruling="Use UTC", block="demo/a")
+        second = self.ask(ruling="Use full names", block="demo/b")
+        for answer in (first, second):
+            self.link_answer(answer, purpose="design")
+        self.check("a.1", "b.1").check_returncode()
+        original = self.host_file.read_bytes()
+        for answer, affected, independent in ((first, "a.1", "b.1"), (second, "b.1", "a.1")):
+            self.original(f"reply-{answer}", "ruling", "Changed", revision="v2", purpose="design")
+            cover = self.coverage()
+            self.assertIn(answer, cover[affected]["why"])
+            self.assertEqual(cover[independent]["state"], "pass")
+            self.host_file.write_bytes(original)
+        (self.root / "result.txt").write_text("different result")
+        cover = self.coverage()
+        self.assertEqual([cover[key]["state"] for key in ("a.1", "b.1")], ["stale", "stale"])
+
+    def test_replacing_an_answer_cited_only_in_a_check_needs_an_authenticated_successor(self):
+        self.start(task("a"))
+        self.q_ok("freeze")
+        old = self.ask(ruling="Use UTC")
+        self.link_answer(old, purpose="design")
+        self.check("R1", extra=("--decision", old)).check_returncode()
+        self.check("R1").check_returncode()
+        self.original("reply-D1", "ruling", "Use local time", revision="v2", purpose="design")
+        new = self.ask(ruling="Use local time")
+        self.decide("supersede", old, "--by", new)
+        self.assertIn("link-ruling", self.check("R1").stderr)
+        self.link_answer(new, purpose="design")
+        self.assertEqual(self.coverage()["R1"]["state"], "stale")
+        self.assertIn("superseded", self.check("R1", extra=("--decision", old)).stderr)
+        self.check("R1").check_returncode()
+        self.assertTrue(self.q_ok("status")["allCovered"])
+        self.original("reply-D2", "ruling", "Use UTC", revision="v2", purpose="design")
+        self.assertIn(new, self.coverage()["R1"]["why"])
+        self.assertIn(new, self.check("R1").stderr)
+
+    def test_a_veto_replacing_a_cited_answer_also_needs_its_original(self):
+        old = self.ask(ruling="Use UTC")
+        choice = self.decided()
+        self.start(task("a"), decisionIds=[choice])
+        self.q_ok("freeze")
+        self.link_answer(old, purpose="design")
+        self.check("R1", extra=("--decision", old)).check_returncode()
+        self.original("reply-D1", "ruling", "Use local time", revision="v2", purpose="design")
+        self.ok("review-decisions", "--impact", "Disclose the alternative before using it")
+        writer = ("--writer", "lead", "--seen")
+        card = self.ok("claim-card", "--decision", choice, *writer, self.next()["token"])["receipt"][0]
+        self.ok("reconcile-card", "--claim", card["id"], "--receipt", self.delivery(card), *writer, self.next()["token"])
+        self.decide("veto", choice, "--ruling", "Use local time", "--where", "objection")
+        self.decide("supersede", old, "--by", choice)
+        self.assertIn(choice, self.check("R1").stderr)
+        at = self.ledger()["entries"][1]["ruling"]["at"]
+        self.original("objection", "veto", "Use local time", decision=choice, card=card["card"], at=at)
+        self.ok("reply-card", "--source-ref", "objection", "--principal", "owner", "--text", "Use local time",
+                *writer, self.next()["token"])
+        self.check("R1").check_returncode()
+        self.original("objection", "veto", "Use UTC", decision=choice, card=card["card"], at=at, revision="v2")
+        self.assertIn(choice, self.coverage()["R1"]["why"])
+        self.assertIn(choice, self.check("R1").stderr)
+
+    def test_replacing_a_blocking_answer_needs_the_new_original_and_new_proof(self):
+        self.start(task("a"))
+        self.q_ok("freeze")
+        old = self.ask(ruling="Use UTC", block="demo/a")
+        self.link_answer(old, purpose="design")
+        self.check("R1").check_returncode()
+        self.original("reply-D1", "ruling", "Use local time", revision="v2", purpose="design")
+        new = self.ask(ruling="Use local time")
+        self.decide("supersede", old, "--by", new)
+        self.assertIn("link-ruling", self.check("R1").stderr)
+        self.link_answer(new, purpose="design")
+        self.assertEqual(self.coverage()["R1"]["state"], "stale")
+        self.check("R1").check_returncode()
+        self.assertTrue(self.q_ok("status")["allCovered"])
 
     def test_expired_observations_and_failed_dependencies_do_not_pass(self):
         self.start(task("a"))

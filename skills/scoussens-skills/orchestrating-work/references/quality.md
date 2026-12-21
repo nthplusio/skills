@@ -1,11 +1,11 @@
 # Quality gates
 
-`scripts/quality.py` holds a run to the criteria it started with. It freezes them once, and only a recorded ruling changes them afterward. It generates every brief from the frozen text and says which criteria current evidence covers. Its record is `<workspace>/quality.json`, which only that script writes. `plan.json` and `state.json` keep their shape.
+`scripts/quality.py` holds a run to the criteria it started with. It freezes them once, and only a recorded ruling changes them afterward. It generates every brief from the frozen text and says which criteria current evidence covers. The recorder imports handoff findings into `<workspace>/quality.json` alongside the attempt.
 
 `init` freezes the criteria of a seat plan. Use `freeze` after adding tasks. Every quality write takes the latest `next.token` as `--seen`. From then on `run.py` enforces three things:
 
 - No task launches while `plan.json` states criteria the record does not hold, or while the record is lost or unreadable.
-- `dispatch` refuses a brief that lacks the task's current criteria block.
+- Every new send needs the task’s current criteria block. Recording a start that already happened needs the original brief.
 - `next` reports `quality` and gives `goalAccepted: true` only when every live criterion has current passing evidence.
 
 ## Criteria
@@ -14,7 +14,7 @@
 
 Give every new task a non-empty `acceptance` list in `plan.json`, then run `sync` and `freeze`. If any new task lacks checks, `freeze` names it and adds nothing. It never rewrites a frozen criterion. Edits to frozen criteria show up as drift and stop launches until the plan matches the record again.
 
-To change a criterion, record a ruling in the decision ledger, then:
+To change a criterion, record a ruling in the decision ledger. For an owner ruling, [link the original](intake.md) with `run.py link-ruling --purpose amend` first. Then use:
 
 ```bash
 quality.py amend <workspace> --writer <you> --seen <token> --decision D7 --criterion R2 --text "<new wording>"
@@ -34,7 +34,9 @@ Redirect stdout as shown to save the brief. `--save-to <path>` tells the worker 
 
 This prints the task's whole brief in the order `briefs.md` gives. It includes the goal, the task, its boundaries and the criteria block, followed by inputs, working rules and the handoff format. The block quotes the run criteria, the task's criteria and, for a verifier, its target's criteria verbatim. Then it lists the rulings that apply. These are the amendments behind those criteria, answered asks that held the task, and any decision you name with `--decision`. Its last line is `Criteria digest:`.
 
-`dispatch --brief` takes the brief only when it contains the current block exactly. An amendment, a newly answered ask or a veto of a cited decision changes the block, so a brief written earlier no longer dispatches. That holds for a retry, a resumed worker and a replacement too. Each one gets the current brief. A follow-up can stay short: add the `--block-only` output to it.
+Keep the exact brief you send. When the host shows a worker that started before reservation, the recorder uses the first full brief issued for that launch title. Regenerating the brief cannot change the worker’s assignment. Follow [recovery advice](lifecycle.md) with the original file, even after an owner veto or an edit to the result.
+
+An amendment, a newly answered ask or a veto of a cited decision changes the block. Start a fresh attempt with the current block to verify changed requirements. Recording the earlier start gives that verifier no credit for a new ruling, file or commit. For a short follow-up on unchanged work, include the `--block-only` output.
 
 ## Evidence
 
@@ -57,17 +59,23 @@ If the sole producer declares one literal file and the brief lists it, omit the 
 
 For a pass, use the exact handle of a final verifier whose recorded handoff passed on this attempt. The reviewer must not have produced what it judges. That rules out every agent that worked the task and, for a run criterion, every worker and you, since you integrated the result. `--producer` adds anyone else. A producer may record `fail` or `inconclusive`, but never `pass`.
 
-Only the latest check of a criterion counts. A check goes stale, and its criteria reopen, in any of these cases:
+Each criterion follows the answers that held its work or its prerequisites, the decisions in the briefs the workers received and any replacement answers or vetoes. A run criterion covers its contributing tasks even when you omit those decision IDs.
+
+Use `--decision` for additional rulings. A citation applies to every criterion you name with it. If only R1 depends on the answer, cite it when checking R1 alone. A later check of R1 and R2 together inherits that citation for R1 alone, even with a different verifier. Editing the answer reopens R1. Changing the result both criteria share reopens both.
+
+Each criterion's latest check determines its evidence state. [Findings](findings.md) survive later passes: check `blockingFindings` and `allCovered` before claiming coverage. Evidence goes stale for the affected criteria when:
 
 - its result's bytes or revision changed, or can no longer be observed;
 - its criterion was amended;
-- a ruling it relied on changed, such as a veto;
+- a ruling changed or the host can no longer confirm the linked original;
 - its task or its final verifier started another attempt;
 - the owner corrected the goal or added a directive, the planned outcomes changed, or a producer's scope or integration changed;
 - its `--fresh-until` passed;
 - a check it depends on is stale or did not pass.
 
-Missing, stale, failed and inconclusive evidence all count as gaps. `quality.py status` lists every criterion with its state and reason. For a stale pass, send the updated inputs to a fresh final verifier attempt, then record its findings. Reviewing decisions, generating a brief or repeating `check` with the old reviewer cannot verify changed bytes.
+Missing, stale, failed and inconclusive evidence all count as gaps. `quality.py status` lists every criterion with its state and reason. If the owner's original message is unavailable, restore access and check again. If the owner changed the answer, [link the new ruling](intake.md) or [record the original veto](decisions.md) with `reply-card`, supersede the earlier decision and verify the affected work again. A new verifier cannot replace the owner's authority. Keep legacy checks within their recorded limits without inventing an original.
+
+For changed results, send the updated inputs to a fresh final verifier attempt, then record its findings. Reviewing decisions, generating a brief or repeating `check` with the old reviewer cannot verify changed bytes.
 
 ## Acceptance across the goal
 
@@ -102,4 +110,4 @@ Withdrawal applies only to an open goal and refuses while a task is running or r
 
 ## When the record is missing
 
-If `quality.json` is gone while a `.bak` sits beside it, or stored briefs quote a criteria digest, the run is in fault. No task launches, `next` shows `quality.fault`, and `freeze` refuses. Restore the record from the backup or from a copy. Do not freeze again: that would trust `plan.json` as it is now instead of the criteria the run started with.
+If `quality.json` is gone while a `.bak` sits beside it, or stored briefs quote a criteria digest, the run is in fault. No task launches, `next` shows `quality.fault`, and `freeze` refuses. Restore the [verified generation](recovery.md#change-runtimes-as-a-whole-generation) with its matching runtime. Do not freeze again: that would trust `plan.json` as it is now instead of the criteria the run started with.

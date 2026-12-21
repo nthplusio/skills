@@ -13,7 +13,7 @@ from test_run import AMP_LIKE, FIELDS, task
 from test_continuation import Checkpoint, later
 
 WORKER = {"handle": "T-dates", "model": "anthropic/claude-opus-5-5", "effort": "medium", "state": "working",
-          "archived": False}
+          "archived": False, "uniqueEvidence": []}
 
 
 def outcome(text, *criteria, **extra):
@@ -190,8 +190,8 @@ class SeatedCriteria(base.Workspace):
         brief = self.root / "dates.brief.md"
         brief.write_text(self.quality("brief", "--task", "dates"))
         self.ok("reserve", "--task", "dates")
-        self.ok("dispatch", "--task", "dates", "--handle-id", "T-dates", "--handle-kind", "thread", "--brief", brief,
-                "--route", "transfer", "--collect", "report")
+        self.send_assignment("dates", "T-dates", "--handle-kind", "thread", "--brief", brief, "--route", "transfer",
+                             "--collect", "report")
         self.observe(WORKER)
         self.ok("inspect", "--task", "dates", "--state", "working")
 
@@ -242,6 +242,7 @@ class SeatedCriteria(base.Workspace):
     def test_retiring_the_first_criterion_does_not_renumber_the_second(self):
         self.begin()
         self.decide("answer", self.ident, "--source", "owner", "--where", "owner message", "--ruling", "Drop R1")
+        self.link_answer(self.ident, criterion="R1")
         self.quality("amend", "--decision", self.ident, "--criterion", "R1", "--retire")
         for ref in ("R1", "R2"):
             self.plan(self.dates, self.review, repoUrl=None, baseBranch=None, acceptanceCriteria=self.criteria[1:],
@@ -284,20 +285,21 @@ class SeatedCriteria(base.Workspace):
         """Run dates and its review to success, archive both workers and check each criterion; return the result."""
         self.launch_dates()
         result = self.root / "dates.md"
-        result.write_text("## Status\nsuccess\n## Branch\n(no branch)\n## Verification\nunit-test-verified\n")
+        result.write_text("## Status\nsuccess\n## Branch\n(no branch)\n## Verification\nunit-test-verified\nFindings: []\n")
         self.ok("complete", "--task", "dates", "--result", "finished", "--handoff", result, "--attempt", "1",
                 "--handle-id", "T-dates")
         brief = self.root / "review.brief.md"
         brief.write_text(self.quality("brief", "--task", "review"))
         self.ok("reserve", "--task", "review")
-        self.ok("dispatch", "--task", "review", "--handle-id", "T-review", "--handle-kind", "thread", "--brief", brief,
-                "--route", "transfer")
+        self.send_assignment("review", "T-review", "--handle-kind", "thread", "--brief", brief, "--route", "transfer",
+                             "--collect", "wait")
         workers = [{**WORKER, "state": "idle"}, {**WORKER, "handle": "T-review", "state": "idle"}]
         self.observe(*workers)
         report = self.root / "review.md"
-        report.write_text("## Verification\nunit-test-verified\n## Target\ndates\n")
+        report.write_text("## Verification\nunit-test-verified\n## Target\ndates\nFindings: []\n")
         self.ok("complete", "--task", "review", "--result", "finished", "--handoff", report, "--attempt", "1",
                 "--handle-id", "T-review")
+        self.permission("msg-1", "archive", "T-*")
         self.write("grant", "--principal", "owner", "--action", "archive", "--target", "T-*",
                    "--source-channel", "owner-direct", "--source-ref", "msg-1", "--authenticated")
         for worker in workers:
@@ -307,6 +309,7 @@ class SeatedCriteria(base.Workspace):
             self.observe(*workers)
             self.write("effect", "--settle", op, "--outcome", "done", "--evidence", "host list")
         self.decide("answer", self.ident, "--source", "owner", "--where", "owner message", "--ruling", "Gregorian")
+        self.link_answer(self.ident, "design")
         self.ok("review-decisions", "--impact", "Both dates reviewed", "--area", "R1", "decision", self.ident,
                 "--area", "R2", "settled", "The reconciled date carries its source")
         for criterion in ("R1", "R2"):

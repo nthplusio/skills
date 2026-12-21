@@ -14,9 +14,13 @@ from datetime import datetime, timedelta, timezone
 
 SKILL = Path(__file__).resolve().parent.parent
 SCRIPT = SKILL / "scripts" / "run.py"
+CURRENT_SCHEMA = 8
 RENDERER = SKILL.parent / "dashboard" / "scripts" / "render_dashboard.py"
 SONNET, OPUS = "anthropic/claude-sonnet-5-5", "anthropic/claude-opus-5-5"
-PASS = "## Status\nsuccess\n## Branch\n`feature/actual`\n## Verification\nunit-test-verified\n"
+PASS = "## Status\nsuccess\n## Branch\n`feature/actual`\n## Verification\nunit-test-verified\nFindings: []\n"
+DEFECT = {"id": "failure", "claim": "result is incomplete", "evidence": "expected two rows, saw one",
+          "role": "worker", "criteria": ["R1"], "severity": "defect",
+          "result": {"kind": "revision", "of": "run", "ref": "a" * 40}}
 
 
 def token(workspace):
@@ -57,6 +61,15 @@ WRITES = ("init", "sync", "dispatch", "complete", "integrate", "note", "reserve"
 BRIEF = "## Status\n## Branch\n## Verification\n## Target\nYou are a worker in this run. Your task is {task}. The lead is {writer}.\n"
 
 
+def review_flags(queue, impact):
+    flags = []
+    for item in queue.get("changes", []):
+        flags.extend(("--change", item["id"], item["digest"], "revise", f"{item['id']} basis: {impact}"))
+    for key in queue.get("reconsider", []):
+        flags.extend(("--reconsider", key, "retain", f"{key} remains valid: {impact}"))
+    return flags
+
+
 class Workspace(unittest.TestCase):
     """A scratch repository root with its own settings, and a run workspace inside it."""
 
@@ -80,6 +93,45 @@ class Workspace(unittest.TestCase):
         # Nor must the Git variables of a hook this suite runs under: they would point at another repository.
         self.env = {**{k: v for k, v in os.environ.items() if not k.startswith("GIT_")},
                     "NTHPLUSIO_SKILLS_CONFIG": str(self.root / "no-personal.json")}
+        self.host_file = Path(self.briefs.name) / "host.json"
+        self.env["ORCHESTRATE_OBSERVATIONS"] = str(self.host_file)
+
+    def original(self, source, kind, words, *, conversation="lead", author="owner", part="1",
+                 at="2026-01-01T10:00:00+00:00", observed_at=None, scope="goal", revision="v1", **permission):
+        goal = json.loads((self.workspace / "parent.json").read_text())["goal"]
+        lead = json.loads((self.workspace.parent / "leads/lead.json").read_text())
+        host = json.loads(self.host_file.read_text()) if self.host_file.exists() else {
+            "host": "fixture", "lead": "lead", "lineage": lead["lineage"], "ownershipRevision": 1,
+            "owners": {}, "messages": []}
+        host["owners"][goal] = ["owner"]
+        message = next((m for m in host["messages"] if (m["id"], m["conversation"]) == (source, conversation)), None)
+        if not message:
+            message = {"conversation": conversation, "id": source, "parts": {}}
+            host["messages"].append(message)
+        message.update(author=author, text=words, at=at, observedAt=observed_at or ago(0), revision=revision)
+        message["parts"][part] = {"kind": kind, "goal": goal, "scope": scope, **permission}
+        self.host_file.write_text(json.dumps(host))
+        return host
+
+    def permission(self, source, action, target, effect="allow", **extra):
+        self.original(source, "grant", f"{effect} {action} on {target}", action=action, target=target,
+                      effect=effect, **extra)
+
+    def delivery(self, claim, state="delivered", **extra):
+        host = json.loads(self.host_file.read_text()) if self.host_file.exists() else self.original("hello", "status", "Hi")
+        deliveries = host.setdefault("deliveries", [])
+        receipt = {"id": f"receipt-{len(deliveries)}", "claim": claim["id"], "card": claim["card"],
+                   "to": claim["destination"], "where": "reply 3", "at": ago(0), "state": state, **extra}
+        deliveries.append(receipt)
+        self.host_file.write_text(json.dumps(host))
+        return receipt["id"]
+
+    def link_answer(self, decision, purpose="amend", **permission):
+        ledger = json.loads((self.root / ".nthplusio-skills/decisions.json").read_bytes())
+        ruling = next(e["ruling"] for e in ledger["entries"] if e["id"] == decision)
+        self.original(ruling["where"], "ruling", ruling["text"], at=ruling["at"], purpose=purpose, **permission)
+        self.ok("link-ruling", "--decision", decision, "--purpose", purpose, "--principal", "owner",
+                "--source-ref", ruling["where"], "--writer", "lead", "--seen", self.ok("next")["token"])
 
     def plan(self, *tasks, **top):
         plan = {"goal": "Ship it", "rootSlug": "demo", "baseBranch": "main",
@@ -96,7 +148,8 @@ class Workspace(unittest.TestCase):
         if command == "dispatch" and brief and "--brief" not in args and "--task" in args:
             # As a lead that sent a full brief would: most tests are about something else.
             argv += ["--brief", str(self.brief(args[args.index("--task") + 1], writer))]
-        if seen is True and command in WRITES and command != "init" and (self.workspace / "lifecycle.json").exists():
+        if seen is True and command in WRITES and command != "init" and (
+                (self.workspace / "lifecycle.json").exists() or self.host_file.exists()):
             seen = self.ok("next")["token"]
         if command in WRITES:
             argv += ["--writer", writer]
@@ -116,6 +169,10 @@ class Workspace(unittest.TestCase):
         return path
 
     def ok(self, command, *args, **kwargs):
+        if command == "review-decisions" and "--change" not in args:
+            view = self.ok("next")
+            args = (*args, *review_flags(view["decisionQueue"], args[args.index("--impact") + 1]))
+            kwargs.setdefault("seen", view["token"])
         done = self.run_cli(command, *args, **kwargs)
         self.assertEqual(done.returncode, 0, done.stderr)
         return json.loads(done.stdout)
@@ -133,8 +190,29 @@ class Workspace(unittest.TestCase):
     def dispatch(self, name, *args):
         return self.ok("dispatch", "--task", name, "--handle-id", f"T-{name}", *args)
 
+    def send_assignment(self, name, handle, *args):
+        """Fake the two host observations either side of a seated assignment."""
+        row = self.row(name)
+        worker = {"handle": handle, "title": row["reserved"]["title"], "state": "idle", "archived": False,
+                  "model": row["model"], "routes": ["transfer"], "collect": ["wait", "report"]}
+        others = [{"handle": r["agentId"], "model": r["model"], "state": "idle", "archived": False}
+                  for r in self.state()["tasks"] if r["agentId"] and r["agentId"] != handle]
+        path = self.root / "delivery.json"
+        def observe():
+            path.write_text(json.dumps([worker, *others]))
+            self.ok("observe", "--source", "host", "--file", path, "--writer", "lead", "--seen", self.ok("next")["token"])
+        observe()
+        call = ("dispatch", "--task", name, "--handle-id", handle, *args)
+        send = self.ok(*call, "--prepare")["send"]
+        worker.update(state="working", delivery={"id": send["id"], "state": "received"})
+        observe()
+        return self.ok(*call)
+
     def finish(self, name, body=PASS, result="finished"):
         handoff = self.root / "handoff.md"
+        if "Findings:" not in body:
+            reports = [DEFECT] if "\nverifier-failed\n" in body else []
+            body += f"\nFindings: {json.dumps(reports)}\n"
         handoff.write_text(body)
         return self.ok("complete", "--task", name, "--result", result, "--handoff", handoff)
 
@@ -258,7 +336,12 @@ class Dispatch(Workspace):
     def test_the_model_that_ran_is_recorded(self):
         self.start(task("a"), task("b"))
         self.dispatch("a", "--model", f"{OPUS}@high", "--handle-kind", "subagent")
-        self.assertEqual(self.row("a")["history"],
+        history = self.row("a")["history"]
+        reservation = history[0].pop("reservation")
+        self.assertEqual(reservation["title"], f"{self.state()['run']['runId']} a a1")
+        self.assertLessEqual(reservation["at"], history[0]["startedAt"])
+        self.assertEqual(reservation["brief"], hashlib.sha256(self.brief("a").read_bytes().rstrip()).hexdigest())
+        self.assertEqual(history,
                          [{"attempt": 1, "agentId": "T-a", "handleKind": "subagent", "term": "helper",
                            "model": f"{OPUS}@high", "startedAt": self.row("a")["startedAt"], "where": None,
                            "route": None, "collect": None, "onLeadModel": False, "closed": None,
@@ -352,7 +435,8 @@ class Verification(Workspace):
         self.dispatch("final")
         self.finish("final", "## Verification\nlive-ui-verified\n")
         found = self.ok("next")
-        self.assertEqual((found["settled"], found["allPassed"]), (True, True))
+        self.assertEqual((found["settled"], found["allPassed"]), (True, False))
+        self.assertEqual(found["quality"]["findingBlockers"], ["final@1:failure"])
 
     def test_a_verifier_must_say_what_it_checks(self):
         self.plan(task("a"), task("final", "verifier"))
@@ -448,7 +532,7 @@ class TrustedState(Workspace):
         ("run.writer", lambda s: s["run"].pop("writer")),
         ("run.startedAt", lambda s: s["run"].update(startedAt="yesterday")),
         ("run.settings.limits.concurrent", lambda s: s["run"]["settings"]["limits"].update(concurrent="5")),
-        ("run.schemaVersion", lambda s: s["run"].update(schemaVersion=8)),
+        ("run.schemaVersion", lambda s: s["run"].update(schemaVersion=CURRENT_SCHEMA + 1)),
         ("run.schemaVersion", lambda s: s["run"].update(schemaVersion="2")),
         ("rootSlug", lambda s: s.clear()),
     ]
@@ -510,14 +594,20 @@ class TrustedState(Workspace):
         self.edit_state(lambda s: s["tasks"][0].update(resultStatus="paused"))
         self.assertIn("tasks[0].resultStatus", self.refused("next"))
         copy = self.root / "skill"
-        for folder in ("scripts", "assets", "config"):
-            shutil.copytree(SKILL / folder, copy / folder, ignore=shutil.ignore_patterns("__pycache__"))
+        shutil.copytree(SKILL, copy, ignore=shutil.ignore_patterns("__pycache__"))
         path = copy / "assets" / "state.schema.json"
         rules = json.loads(path.read_text())
         rules["$defs"]["row"]["properties"]["resultStatus"]["enum"].append("paused")
         path.write_text(json.dumps(rules))
-        done = subprocess.run([sys.executable, "-B", str(copy / "scripts" / "run.py"), "next", str(self.workspace)],
-                              capture_output=True, text=True, env=self.env)
+        other = self.root / "other"
+        self.workspace = other / ".orchestrate" / "demo"
+        self.workspace.mkdir(parents=True)
+        self.plan(task("a"))
+        cli = [sys.executable, "-B", copy / "scripts" / "run.py"]
+        subprocess.run([*cli, "init", self.workspace, "--root", other, "--writer", "lead"],
+                       capture_output=True, check=True, env=self.env)
+        self.edit_state(lambda s: s["tasks"][0].update(resultStatus="paused"))
+        done = subprocess.run([*cli, "next", self.workspace], capture_output=True, text=True, env=self.env)
         self.assertEqual(done.returncode, 0, done.stderr)
 
     def test_the_state_schema_takes_authority_from_the_plan_schema(self):
@@ -569,7 +659,7 @@ class Upgrade(Workspace):
         self.assertEqual(self.ok("sync")["upgradedFrom"], 1)
         state = self.state()
         self.assertEqual((state["run"]["schemaVersion"], state["run"]["root"], state["run"]["authority"]["pushBranches"]),
-                         (7, str(self.root.resolve()), False))
+                         (CURRENT_SCHEMA, str(self.root.resolve()), False))
         self.assertEqual([(r["handleKind"], r["handleTerm"], [h["term"] for h in r["history"]]) for r in state["tasks"]],
                          [("thread", "owner", ["owner"]), ("subagent", "helper", ["helper"]), ("lead", "lead", ["lead"])])
         self.ok("note", "--message", "x")
@@ -577,7 +667,7 @@ class Upgrade(Workspace):
         self.assertIsNone(self.ok("sync")["upgradedFrom"])
 
 
-    def test_both_recorders_that_wrote_version_6_are_read_and_synced_to_7(self):
+    def test_both_recorders_that_wrote_version_6_are_read_and_synced_to_current(self):
         """Lead records and seat settings came from one recorder, the watchdog and ownerWait from the other."""
         def records(state):
             state["run"].pop("ownerWait", None)
@@ -596,7 +686,7 @@ class Upgrade(Workspace):
                 self.assertIn("written at schemaVersion 6", found["notices"][0])
                 self.assertIn("run sync --writer lead", self.refused("note", "--message", "x"))
                 self.assertEqual(self.ok("sync")["upgradedFrom"], 6)
-                self.assertEqual(self.state()["run"]["schemaVersion"], 7)
+                self.assertEqual(self.state()["run"]["schemaVersion"], CURRENT_SCHEMA)
                 self.assertEqual(self.ok("next")["watchdog"], watchdog)
                 self.ok("note", "--message", "x")
                 shutil.rmtree(self.root / ".orchestrate")
@@ -1772,7 +1862,7 @@ class VersionTwoRun(Workspace):
         self.assertIn("run sync --writer T-lead once", self.refused("note", "--message", "x", writer="T-lead"))
         self.assertEqual(self.ok("sync", writer="T-lead")["upgradedFrom"], 2)
         state = self.state()
-        self.assertEqual((state["run"]["schemaVersion"], state["run"]["planDigest"] is not None), (7, True))
+        self.assertEqual((state["run"]["schemaVersion"], state["run"]["planDigest"] is not None), (CURRENT_SCHEMA, True))
         self.assertEqual([k["completion"] for k in state["run"]["agents"]["kinds"]], ["each", "together"])
         rows = {r["name"]: r for r in state["tasks"]}
         self.assertEqual((rows["b"]["paths"], rows["c"]["status"], rows["a"]["integration"]["mode"]),
@@ -1964,9 +2054,8 @@ class Slots(Workspace):
         self.one_finished_one_running(authority=CLOSES)
         self.refused("reserve", "--task", "c")
         self.ok("reserve", "--task", "c", "--reuse", "T-a")
-        # Launched on a new agent after all: T-a is still open, so that makes three.
-        self.assertIn("T-a finished and is still open", self.refused("dispatch", "--task", "c", "--handle-id", "T-new",
-                                                                     "--handle-kind", "thread"))
+        self.assertIn("reserved for T-a", self.refused("dispatch", "--task", "c", "--handle-id", "T-new",
+                                                       "--handle-kind", "thread"))
         self.ok("dispatch", "--task", "c", "--handle-id", "T-a", "--handle-kind", "thread")
         found = self.ok("next")
         self.assertEqual((found["workers"], found["toClose"]),
@@ -2117,7 +2206,8 @@ class StandingRules(Workspace):
         rules = self.ok("next")["rules"]
         self.assertLessEqual(words(rules), RULES_WORDS)
         text = " ".join(rules)
-        for part in ("Only you, the lead lead-2, record", "reserve, launch, then dispatch", "unedited",
+        for part in ("Only you, the lead lead-2, record", "dispatch --prepare before sending",
+                     "Confirm delivery, then dispatch", "unedited",
                      "decision-needed", "close finished workers yourself", str(SKILL / "SKILL.md")):
             self.assertIn(part, text)
 
@@ -2240,7 +2330,7 @@ class Leads(Workspace):
             subprocess.run(argv + ["dispatch", str(other), "--writer", writer, "--task", "x", "--handle-id", "T-x",
                                    "--brief", str(self.brief("x", writer)), "--seen", token(other)], env=self.env, capture_output=True, check=True)
             handoff = self.root / "x.md"
-            handoff.write_text("## Status\nsuccess\n")
+            handoff.write_text("## Status\nsuccess\nFindings: []\n")
             subprocess.run(argv + ["complete", str(other), "--writer", writer, "--task", "x", "--result", "finished",
                                    "--handoff", str(handoff), "--seen", token(other)], env=self.env, capture_output=True,
                            check=True)
@@ -2488,7 +2578,7 @@ class VersionThreeRun(Workspace):
                          (True, ["T-a", "T-check"]))
         self.assertFalse([w for w in self.ok("sync", writer="T-lead")["warnings"] if "closeWorkers" in w])
         state = self.state()
-        self.assertEqual((state["run"]["schemaVersion"], state["run"]["closing"]), (7, {"how": None, "retain": None}))
+        self.assertEqual((state["run"]["schemaVersion"], state["run"]["closing"]), (CURRENT_SCHEMA, {"how": None, "retain": None}))
         self.assertFalse(self.ok("close", "--handle-id", "T-a", writer="T-lead")["closed"]["ownerAgreed"])
 
 
@@ -2535,7 +2625,8 @@ class Decisions(Workspace):
     def answer(self, ident, words):
         """The owner saw the card, then ruled."""
         self.decide("shown", ident, "--where", "reply 1")
-        self.decide("answer", ident, "--source", "owner", "--where", "owner message", "--ruling", words)
+        self.decide("answer", ident, "--source", "owner", "--where", f"owner message {ident}", "--ruling", words)
+        self.link_answer(ident, "design")
 
     def shell(self, command):
         done = subprocess.run(command, shell=True, capture_output=True, text=True, env=self.env, cwd=self.cwd)
@@ -2667,7 +2758,9 @@ class Decisions(Workspace):
         commands = [c for step in found["doNow"] for c in re.findall(r"`([^`]+)`", step) if str(DECISIONS) in c]
         rule = next(rule for rule in found["rules"] if "summary line" in rule)
         commands += re.findall(r"`([^`]+)`", rule)
-        self.assertGreaterEqual(len(commands), 3)
+        self.assertGreaterEqual(len(commands), 2)
+        self.assertTrue(any(" card " in c for c in commands))
+        self.assertFalse(any(" shown " in c or " answer " in c for c in commands))
         for command in commands:
             self.assertIn(f"--ledger {self.ledger}", command)
             self.assertNotIn(str(self.workspace), command)
@@ -2777,6 +2870,12 @@ class Decisions(Workspace):
         self.decide("add", "--question", "Child?", *FIELDS, "--after", "D1", "--block", "demo/a")
         self.decide("shown", "D1", "--where", "reply 1")
         self.assertIn("already shown", self.refused("review-decisions", "--impact", "Later", "--defer", "D2"))
+        self.assertIn("reply-card", self.refused("review-decisions", "--impact", "Later", "--defer", "D1"))
+        view = self.ok("next")
+        self.original("later", "defer", "Come back to this", decision="D1", at=ago(0),
+                      card=view["decisionQueue"]["cardDigests"]["D1"])
+        self.ok("reply-card", "--source-ref", "later", "--principal", "owner", "--text", "Come back to this",
+                "--writer", "lead", "--seen", view["token"])
         self.ok("review-decisions", "--impact", "Owner deferred the branch", "--defer", "D1")
         state = self.ok("next")
         self.assertEqual(state["decisionQueue"]["askNext"], "D2")
@@ -2851,9 +2950,10 @@ class Decisions(Workspace):
         self.assertFalse(found["settled"])  # held tasks still have to run
         steps = found["doNow"]
         self.assertFalse(any(step.startswith("The run is settled") for step in steps))
-        show = next(step for step in steps if step.startswith("Show the owner"))
+        show = next(step for step in steps if step.startswith("Claim D1"))
         self.assertIn("D1, D3", show)
-        card, shown = re.findall(r"`([^`]+)`", show)
+        claim, card = re.findall(r"`([^`]+)`", show)
+        claims = json.loads(self.shell(claim).stdout)["receipt"]
         self.assertIn(f"{DECISIONS} card D1 D3", card)
         printed = self.shell(card).stdout  # the text the lead puts in front of the owner
         self.assertNotIn("Ship the docs?", printed)
@@ -2864,18 +2964,24 @@ class Decisions(Workspace):
         for part in ("D1 holds a", "D2 holds b", self.decide("summary"), "answer"):
             self.assertIn(part, wait)
         self.assertFalse(any("Wait for the running agents" in step for step in steps))
-        self.shell(shown.replace("<a link to your reply, or this thread's link or id>", "'reply 3'"))
+        for item in claims:
+            step = next(s for s in self.ok("next")["doNow"] if item["id"] in s)
+            self.shell(step.split("`")[1].replace("<host receipt>", self.delivery(item)))
         self.assertIn("D2", self.decide("list", "--unshown"))
         steps = self.ok("next")["doNow"]
-        self.assertFalse(any(step.startswith("Show the owner") for step in steps))
+        self.assertFalse(any(step.startswith("Claim D") for step in steps))
+        self.assertTrue(any("D1: reply 3" in step for step in steps))
         self.assertTrue(any(step.startswith("Nothing else can start") for step in steps))
         answer = re.findall(r"`([^`]+)`", next(s for s in steps if s.startswith("Nothing")))[0]
-        self.shell(answer.replace("<id>", "D1").replace("<message>", "'owner message'")
+        self.original("owner message", "ruling", "Go ahead.", decision="D1", card=claims[0]["card"], purpose="design", at=ago(0))
+        self.shell(answer.replace("<owner>", "owner").replace("<message>", "'owner message'")
                    .replace("<their words>", "'Go ahead.'"))
         self.assertEqual(self.ok("next")["decisionQueue"]["changed"], ["D1"])
         self.ok("review-decisions", "--impact", "Docs still need a ruling")
         self.assertEqual(self.ok("next")["decisionQueue"]["askNext"], "D2")
-        self.decide("veto", "D3", "--ruling", "Test in a browser")
+        self.original("objection", "veto", "Test in a browser", decision="D3", card=claims[1]["card"], at=ago(0))
+        self.ok("reply-card", "--source-ref", "objection", "--principal", "owner", "--text", "Test in a browser",
+                "--writer", "lead", "--seen", self.ok("next")["token"])
         self.assertEqual(self.ok("next")["decisionQueue"]["changed"], ["D3"])
         steps = self.ok("next")["doNow"]
         self.assertTrue(steps[0].startswith("Launch a:"))
@@ -3196,7 +3302,8 @@ class LeadText(Workspace):
         filled = worker.replace("success | partial | blocked", "success").replace(
             "`<the branch you pushed>` or `<your branch> at <its head commit> (not pushed)` or (no branch)",
             "`fix-login` at `3f2a9c1` (not pushed)").replace(
-            "live-ui-verified | unit-test-verified | type-check-only | not-verified", "unit-test-verified")
+            "live-ui-verified | unit-test-verified | type-check-only | not-verified", "unit-test-verified").replace(
+            "Findings: <JSON array>", "Findings: []")
         self.assertNotEqual(filled.count("|"), worker.count("|"))
         done = self.finish("build", filled)
         self.assertEqual((done["resultStatus"], done["advice"], self.row("build")["headCommit"]), ("success", [], "3f2a9c1"))
@@ -3212,7 +3319,8 @@ class LeadText(Workspace):
         skill = (SKILL / "SKILL.md").read_text(encoding="utf-8")
         for part in ("**Running means dispatched, not working.**", "record it with `run.py inspect`",
                      "idle with no handoff has stalled", "--state working|idle|blocked|unreachable",
-                     "`limits.check_minutes`", "--brief <the brief's file>", '"carry on" starts nothing',
+                     "`limits.check_minutes`", "--brief <file>", "dispatch --prepare", "send.id",
+                     "without `--prepare`", '"carry on" starts nothing',
                      "inspect every agent under `toInspect` first", "Observe the actual handle, model and effort"):
             self.assertIn(part, skill)
         amp = (SKILL / "references" / "amp.md").read_text(encoding="utf-8")
@@ -3484,7 +3592,7 @@ class VersionFourRun(Workspace):
         self.assertIn("run sync --writer lead once", self.refused("inspect", "--task", "a", "--state", "working"))
         self.ok("sync")
         state = self.state()
-        self.assertEqual((state["run"]["schemaVersion"], state["run"]["inspecting"]), (7, None))
+        self.assertEqual((state["run"]["schemaVersion"], state["run"]["inspecting"]), (CURRENT_SCHEMA, None))
         row = state["tasks"][0]
         self.assertEqual((row["inspected"], row["headCommit"], row["history"][0]["briefPath"]), (None, None, None))
         self.ok("inspect", "--task", "a", "--state", "idle")
@@ -3511,7 +3619,7 @@ class VersionFiveRun(Workspace):
                          ([], ["T-a"], True))
         self.assertIn("run sync --writer lead once", self.refused("adopt", "--handle-id", "T-old", "--note", "x"))
         self.ok("sync")
-        self.assertEqual((self.state()["run"]["schemaVersion"], self.state()["adopted"]), (7, []))
+        self.assertEqual((self.state()["run"]["schemaVersion"], self.state()["adopted"]), (CURRENT_SCHEMA, []))
         self.ok("adopt", "--handle-id", "T-old", "--note", "From before the run; nothing unsaved.")
         self.assertFalse(self.ok("close", "--handle-id", "T-a")["closed"]["ownerAgreed"])
 

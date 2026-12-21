@@ -10,10 +10,13 @@ Usage:
                    --observed TEXT --method TEXT --reviewer HANDLE [--producer HANDLE]...
                    [--result-file PATH | --result-revision SHA --of SCOPE | --receipt SOURCE --observed-at TIME
                    [--content FILE]] [--fresh-until TIME] [--depends-on Q#]... [--decision D#]...
+                   [--findings JSON] [--addresses ID]... [--control EXPECTED OBSERVED]...
+  quality.py report <workspace> --writer ID --source TASK@N|Q# --findings JSON
+  quality.py triage <workspace> --writer ID --finding ID --disposition ACTION ...
   quality.py status <workspace>
 
-Every command needs a workspace that run.py init has made. The record is <workspace>/quality.json, which only this
-script writes; plan.json and state.json keep their shape. Once it exists, run.py refuses a dispatch whose brief
+Every command needs a workspace that run.py init has made. The record is <workspace>/quality.json. The recorder
+imports a handoff's findings with its attempt. Once frozen, run.py refuses a dispatch whose brief
 lacks the task's current criteria block, refuses every dispatch while plan.json says something the record does
 not, and reports allPassed only when every live criterion has current passing evidence.
 
@@ -38,11 +41,15 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
+import binding
+import findings
+import planning
+
 RECORD = "quality.json"
 SCHEMA_VERSION = 1
 OUTCOMES = ("pass", "fail", "inconclusive")
 MARKER = "Criteria digest:"  # the line every criteria block ends with; dispatch finds stale briefs by it
-CLI = f"python3 {Path(__file__).resolve()}"
+CLI = binding.invocation()["quality"]
 
 
 class Refusal(Exception):
@@ -91,13 +98,17 @@ def carried_digests(workspace):
     return found
 
 
-def load(workspace):
+def load(workspace, rows):
     """(the record or None, why the run's quality gates cannot be trusted or None)."""
     path = record_path(workspace)
+    attempts = [attempt for row in rows.values() for attempt in row["history"] if attempt.get("findingIds")]
+    reported = {key for attempt in attempts for key in attempt["findingIds"]}
     if not path.exists():
+        if reported - {key for attempt in attempts for key in attempt.get("pendingFindings", {})}:
+            return None, f"{path} is gone but handoffs reference findings; restore the verified generation"
         if path.with_name(RECORD + ".bak").exists():
-            return None, (f"{path} is gone but its backup {path.name}.bak is beside it; copy the backup back to "
-                          f"{path.name} and check it with `{CLI} status {workspace}`")
+            return None, (f"{path} is gone but its backup {path.name}.bak is beside it; restore the verified "
+                          f"generation and check it with `{CLI} status {workspace}`")
         if carried_digests(workspace):
             return None, (f"{path} is gone, and stored briefs quote frozen criteria, so this run had a quality "
                           f"record; restore it from a copy. Do not freeze again: that would trust plan.json as it is "
@@ -106,10 +117,30 @@ def load(workspace):
     try:
         record = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError) as err:
-        return None, f"{path} cannot be read ({err}); restore it from {path.name}.bak"
+        return None, f"{path} cannot be read ({err}); restore the verified generation"
     if not isinstance(record, dict) or record.get("schemaVersion") != SCHEMA_VERSION:
-        return None, f"{path} is not a version {SCHEMA_VERSION} quality record; restore it from {path.name}.bak"
+        return None, f"{path} has an unsupported version; use the matching runtime and whole-generation recovery"
+    if (not all(isinstance(record.get(key), list) for key in ("criteria", "amendments", "scopes", "checks"))
+            or not isinstance(record.get("briefs"), dict) or not record.get("originalDigest")
+            or "run" not in record["scopes"] or any(not isinstance(c, dict) or c.get("scope") not in record["scopes"]
+            or not {"id", "text", "status", "digest"} <= c.keys() for c in record["criteria"])):
+        return None, f"{path} is incomplete; restore the last verified generation"
+    known = record.setdefault("findings", {})
+    if not isinstance(known, dict):
+        return None, f"{path} has invalid findings; restore the last verified generation"
+    for check in record["checks"]:
+        reported.update(check.get("findingIds", []))
+        if check["outcome"] == "fail" and "findingIds" not in check:
+            key = check["id"] + ":failure"
+            known.setdefault(key, {"source": check["id"], "report": failed_report(check), "history": []})
+    if missing := reported - known.keys():
+        return None, f"{path} lost findings {', '.join(sorted(missing))}; restore the verified generation"
     return record, None
+
+
+def failed_report(check):
+    return {"id": "failure", "claim": check["expected"], "evidence": check["observed"], "role": "lead",
+            "severity": "defect", "criteria": list(check["criteria"]), "result": check["result"]}
 
 
 def save(workspace, record):
@@ -128,14 +159,6 @@ def plan_criteria(plan):
         if isinstance(task, dict) and isinstance(task.get("name"), str):
             found[task["name"]] = task.get("acceptance") or []
     return found
-
-
-def missing_acceptance(record, stated):
-    missing = [scope for scope, texts in stated.items() if scope not in record["scopes"] and
-               (not isinstance(texts, list) or not texts or not all(isinstance(t, str) and t.strip() for t in texts))]
-    if missing:
-        return (f"new tasks {', '.join(missing)} need acceptance in plan.json: give each a non-empty list of "
-                "observable checks, then run sync and freeze")
 
 
 def criterion_digest(item):
@@ -163,9 +186,12 @@ def freeze(record, plan):
     stated = plan_criteria(plan)
     if record is None:
         record = {"schemaVersion": SCHEMA_VERSION, "revision": 0, "frozenAt": now(), "scopes": [],
-                  "criteria": [], "amendments": [], "briefs": {}, "checks": []}
-    elif problem := missing_acceptance(record, stated):
-        raise Refusal(problem)
+                  "criteria": [], "amendments": [], "briefs": {}, "checks": [], "findings": {}}
+    else:
+        problems = issues(record, plan)
+        if any(item["kind"] == "missing-checks" for item in problems) or (
+                any(item["kind"] == "additive" for item in problems) and len(problems) > 1):
+            raise Refusal("; ".join(item["message"] for item in problems if item["kind"] != "additive"))
     added = []
     for scope, texts in stated.items():
         if scope in record["scopes"]:
@@ -180,27 +206,48 @@ def freeze(record, plan):
     return record, added
 
 
-def drift(record, plan):
-    """Each way plan.json disagrees with the frozen criteria. run.py refuses every dispatch while there is one."""
+def issues(record, plan, fault=None):
+    """One batch of new scopes, plus each conflict that needs a ruling or restoration before adding it."""
+    if fault:
+        return [{"kind": "unreadable", "scopes": [], "criteria": [], "message": fault}]
+    if record is None:
+        return []
     stated, problems = plan_criteria(plan), []
+    frozen = {scope: [] for scope in record["scopes"]}
+    for item in active(record):
+        frozen[item["scope"]].append(item)
     for scope in record["scopes"]:
-        frozen = [c["text"] for c in active(record, {scope})]
+        texts = [c["text"] for c in frozen[scope]]
+        if stated.get(scope, []) == texts:
+            continue
+        ids = [c["id"] for c in frozen[scope]]
         if scope not in stated:
-            if frozen:
-                problems.append(f"task {scope} left plan.json, but its criteria "
-                                f"{', '.join(c['id'] for c in active(record, {scope}))} still stand; retire each with "
-                                "amend and a ruling, or put the task back")
-        elif stated[scope] != frozen:
-            problems.append(f"plan.json states the {scope} criteria as {json.dumps(stated[scope])}, but the frozen "
-                            f"criteria are {json.dumps(frozen)}; the frozen ones stand. A real change needs amend "
-                            "with a ruling, then plan.json edited to match")
-    new = [scope for scope in stated if scope not in record["scopes"]]
-    if problem := missing_acceptance(record, stated):
-        problems.append(problem)
+            kind = "removed"
+            message = (f"task {scope} left plan.json, but its criteria {', '.join(ids)} still stand; "
+                       "retire each with amend and a ruling, or put the task back")
+        else:
+            kind = "conflict"
+            message = (f"plan.json states the {scope} criteria as {json.dumps(stated[scope])}, but the frozen "
+                       f"criteria are {json.dumps(texts)}; the frozen ones stand. A real change needs amend "
+                       "with a ruling, then plan.json edited to match")
+        problems.append({"kind": kind, "scopes": [scope], "criteria": ids, "message": message})
+    new = [scope for scope in stated if scope not in frozen]
+    missing = [s for s in new if not isinstance(stated[s], list) or not stated[s]
+               or not all(isinstance(text, str) and text.strip() for text in stated[s])]
+    if missing:
+        problems.append({"kind": "missing-checks", "scopes": missing, "criteria": [],
+                         "message": f"new tasks {', '.join(missing)} need acceptance in plan.json: give each a "
+                                    "non-empty list of observable checks, then run sync"})
     elif new:
-        problems.append(f"{', '.join(new)} {'is' if len(new) == 1 else 'are'} new in plan.json and not frozen; run "
-                        "freeze to add their criteria")
+        problems.append({"kind": "additive", "scopes": new, "criteria": [],
+                         "message": f"{', '.join(new)} {'is' if len(new) == 1 else 'are'} new in plan.json and not frozen"
+                                    + ("" if problems else "; run freeze to add their criteria")})
     return problems
+
+
+def drift(record, plan):
+    """Compatibility text for dispatch and quality status, from the same discrepancies as next."""
+    return [item["message"] for item in issues(record, plan)]
 
 
 # --------------------------------------------------------------------------
@@ -271,17 +318,53 @@ def authorize_amendment(ledger, ident, scope):
                       "changes a task criterion")
 
 
-def scope_rulings(record, plan, ledger, scopes, extra=()):
-    """The decisions a block for these scopes relies on: amendments of its criteria, answered asks that held
-    its tasks, and any the lead named."""
-    ids = {a["decision"] for a in record["amendments"] if a["decision"] and not a.get("void") and a["scope"] in scopes}
-    prefix = f"{plan.get('rootSlug')}/"
-    for found in (ledger or {}).get("entries", []):
-        if found["kind"] == "ask" and found["status"] == "answered" and not found.get("supersededBy") and \
-                any(prefix + scope in found["blocks"] for scope in scopes if scope != "run"):
-            ids.add(found["id"])
-    ids.update(extra)
-    return sorted(ids, key=lambda ident: int(ident[1:]) if ident[1:].isdigit() else 0)
+def limitation_authority(run, key, ident):
+    # Check and handoff IDs are local to one member, even when siblings share the same goal and ledger.
+    authorize_amendment(run.ledger, ident, "run")
+    proof = recorder().sibling("directives").authority(run, ident, "limitation", scope=run.workspace.name, finding=key)
+    affected = run.quality["findings"][key]["report"]["criteria"]
+    return {"ruling": fingerprint(run.ledger, ident), "source": proof["id"], "revision": proof["revision"],
+            "criteria": {c["id"]: c["digest"] for c in run.quality["criteria"] if c["id"] in affected}}
+
+
+class Rulings:
+    """Resolve every origin through the same prerequisites and replacements in this ledger snapshot."""
+
+    def __init__(self, record, plan, ledger, linked=()):
+        self.amendments = [a for a in record["amendments"] if a["decision"] and not a.get("void")]
+        self.blocks = {}
+        self.links = {}
+        # A missing ledger entry must not erase an answer whose original is on record.
+        self.current = set(linked)
+        self.replacements = set()
+        prefix = f"{plan.get('rootSlug')}/"
+        for item in (ledger or {}).get("entries", []):
+            key = item["id"]
+            if item["status"] == "answered":
+                for task in item["blocks"]:
+                    if task.startswith(prefix):
+                        self.blocks.setdefault(task[len(prefix):], set()).add(key)
+            if replacement := item.get("supersededBy"):
+                self.current.discard(key)
+                self.links[key] = [replacement["by"]]
+                self.replacements.add(replacement["by"])
+            else:
+                self.links[key] = item["after"]
+                if item["status"] in ("answered", "vetoed"):
+                    self.current.add(key)
+
+    def resolve(self, scopes, named, *, criterion=None, related=(), recorded=()):
+        ids = set(named)
+        ids.update(a["decision"] for a in self.amendments if a["scope"] in scopes
+                   and (criterion is None or a["criterion"] == criterion))
+        roots = ids.union(related)
+        for scope in scopes:
+            roots.update(self.blocks.get(scope, ()))
+        reached = planning.descendants(self.links, roots)
+        ids.update(reached.intersection(self.current))
+        # An older check stored fingerprints together. Match even a superseded one to its origin.
+        ids.update(reached.intersection(recorded))
+        return sorted(ids, key=lambda ident: int(ident[1:]) if ident[1:].isdigit() else 0)
 
 
 # --------------------------------------------------------------------------
@@ -297,15 +380,24 @@ def task_scopes(plan, name):
     return list(dict.fromkeys(scopes)), task
 
 
-def block(record, plan, ledger, name):
+def block(record, plan, ledger, name, brief=None):
     """The criteria block every brief of this task must hold verbatim. Its last line is its digest."""
-    scopes, _ = task_scopes(plan, name)
-    extra = record["briefs"].get(name, {}).get("decisions", [])
+    scopes, task = task_scopes(plan, name)
+    if brief is None:
+        brief = record["briefs"].get(name, {})
+    extra = brief.get("decisions", [])
     lines = ["## Criteria", "These criteria are quoted verbatim from the run's frozen record. Do not reword them; "
              "report against their ids."]
     for item in active(record, set(scopes)):
         lines.append(f"- {item['id']}: {item['text']}")
-    rulings = scope_rulings(record, plan, ledger, set(scopes), extra)
+    if fit := task.get("fit"):
+        lines.append(f"On {fit['environment']}, prove only: {', '.join(fit['proves'])}. Report anything outside that scope.")
+    for mandate in plan.get("mandates", []):
+        if mandate["role"] == task.get("mandate"):
+            lines += [f"Mandate for {mandate['role']} in this goal:",
+                      *(f"- {k}: {mandate[k]}" for k in ("scope", "contribution", "discussion", "independence", "end")),
+                      "Forward owner requests with their original reference and revision. Do not expand this assignment."]
+    rulings = Rulings(record, plan, ledger).resolve(scopes, extra)
     if rulings:
         lines.append("Rulings that apply:")
         lines += [ruling_line(ledger, ident) for ident in rulings]
@@ -317,6 +409,8 @@ WORKING_RULES = """Before you start, save this brief unedited to `{path}`. If yo
 
 Work on this task until it is finished or blocked, then send the handoff. Nothing restarts you once your turn ends, so do not end a turn on what you will do next: keep working, or send a handoff with `partial` or `blocked` that says what is left. A question or a side request from the lead does not end the task: answer it and keep working.
 """
+
+FINDING_RULE = """Under Notes include one `Findings: ` line with a JSON array, [] only if you found no defects or advisories. A verifier-failed verdict needs a defect. Give each a stable local id, claim, evidence, criteria (IDs), severity (defect or advisory), role responsible for repair and exact result. Example: {"id":"movement","claim":"Missed a step","evidence":"Step 3 absent in trace","criteria":["R1"],"severity":"defect","role":"verifier","result":{"kind":"revision","of":"run","ref":"<full commit>"}}. For a file use {"kind":"file","path":"<absolute path>","digest":"<SHA-256>"}. Report defects even if a replay passed."""
 
 WORKER_HANDOFF = """Your final message is your handoff; the lead reads nothing else. Use exactly these headings, each on its own line with its value on the next line.
 
@@ -333,6 +427,7 @@ success | partial | blocked
 live-ui-verified | unit-test-verified | type-check-only | not-verified
 
 ## Notes
+Findings: <JSON array>
 - <assumptions, surprises, decisions you made, anything that broke, your view of how the task was scoped>
 
 ## Suggested follow-ups
@@ -360,6 +455,7 @@ live-ui-verified | unit-test-verified | type-check-only | verifier-blocked | ver
 - <other findings, most serious first>
 
 ## Notes
+Findings: <JSON array>
 - <flaky tests, nearby problems, suggested follow-ups>
 """
 
@@ -434,13 +530,13 @@ def brief_text(record, plan, ledger, meta, rows, name, report, save_to, candidat
     handoff = VERIFIER_HANDOFF if task["type"] == "verifier" else WORKER_HANDOFF
     if candidate:
         handoff = handoff.replace("`<task name>` at `<branch or commit>`", f"`<integration branch>` at `{candidate}`")
-    out.append(handoff)
+    out.extend([FINDING_RULE, "", handoff])
     return "\n".join(out)
 
 
-def brief_problem(record, plan, ledger, name, text, workspace):
+def brief_problem(record, plan, ledger, name, text, workspace, brief=None):
     """Why this brief cannot be dispatched under the frozen criteria, or None."""
-    expected = block(record, plan, ledger, name)
+    expected = block(record, plan, ledger, name, brief)
     if expected in text:
         return None
     current = expected.rsplit(MARKER, 1)[1].split()[0]
@@ -476,33 +572,121 @@ def check_scopes(record, ids):
     return {c["scope"] for c in record["criteria"] if c["id"] in ids}
 
 
-def assess(record, check, seen, by_id, observed):
-    """(current, why not). observed has `ledger`, `attempts` {task: n}, `revisions` {scope: sha}, `at`."""
+def remember_citations(by_criterion, check):
+    # Only direct citations bind every criterion. A joint rerun must not spread an inherited answer
+    # to unrelated criteria. Older checks recorded only the combined set of rulings.
+    for key in check["criteria"]:
+        by_criterion.setdefault(key, set()).update(check.get("citations", check["rulings"]))
+
+
+def check_provenance(run, check, citations, rulings):
+    """Map each criterion to its own governing decisions, even in a combined check."""
+    record = run.quality
+    scopes = {c["id"]: c["scope"] for c in record["criteria"]}
+    parents = {name: [leaf for dep in row["dependsOn"] for leaf in run.leaves(dep)] for name, row in run.rows.items()}
+    review = run.meta.get("decisionReview", {}).get("coverage", {})
+    direct = check.get("citations", check.get("rulings", {}))
+    provenance = {}
+    for key in check["criteria"]:
+        scope = scopes[key]
+        sources = {scope}
+        related = set(citations.get(key, ()))
+        if scope == "run":
+            sources.update(set(check["attempts"]) - {check.get("verifier")})
+            related.update(run.plan.get("decisionIds", []))
+        if target := check["result"].get("of"):
+            sources.add(target)
+        for finding in check.get("addresses", []):
+            item = record["findings"][finding]
+            if key in item["report"]["criteria"] and (repair := last_repair(item)):
+                sources.add(repair["task"])
+        work = {name for name in planning.descendants(parents, sources) if name in run.tasks and not run.superseded(name)}
+        # The verifier's own brief applies, but it may also have verified unrelated producers.
+        if check.get("verifier"):
+            work.add(check["verifier"])
+        for name in work.intersection(run.rows):
+            related.update(attempt_brief(record, run.rows[name]).get("decisions", []))
+        if review.get(key, {}).get("kind") == "decision":
+            related.add(review[key]["detail"])
+        named = check.get("provenance", {}).get(key, direct)
+        provenance[key] = rulings.resolve(work | {scope}, named, criterion=key, related=related,
+                                          recorded=check.get("rulings", {}))
+    return provenance
+
+
+def ruling_gap(run, ident):
+    found = entry(run.ledger, ident)
+    link = getattr(run, "goal", {}).get("rulings", {}).get(ident)
+    if found and found["status"] == "vetoed":
+        if (not link or link["ruling"] != fingerprint(run.ledger, ident)
+                or not recorder().sibling("presentation").current_permission(run, link["observation"])):
+            return f"ruling {ident} needs the original owner veto; reconcile with reply-card"
+    elif link and (not found or found["status"] != "answered"):
+        return f"ruling {ident} is no longer in force; reconcile the decision ledger"
+    try:
+        recorder().sibling("directives").design(run, ident)
+    except recorder().sibling("persistence").Refusal as err:
+        return f"ruling {ident} is no longer current: {err}"
+
+
+def ruling_gaps(run):
+    """Compare each criterion's recorded basis with the ledger and the original owner messages."""
+    gaps = {}
+    if not run.quality or not run.quality["checks"]:
+        return gaps
+    linked = getattr(run, "goal", {}).get("rulings", {})
+    rulings = Rulings(run.quality, run.plan, run.ledger, linked)
+    citations, checked, fingerprints = {}, {}, {}
+    for check in run.quality["checks"]:
+        remember_citations(citations, check)
+        for key, ids in check_provenance(run, check, citations, rulings).items():
+            recorded = check.get("provenance", {}).get(key, check["rulings"])
+            for ident in ids:
+                if ident not in fingerprints:
+                    fingerprints[ident] = fingerprint(run.ledger, ident)
+                if ident in recorded and fingerprints[ident] != check["rulings"].get(ident):
+                    found = entry(run.ledger, ident)
+                    change = (f"was superseded by {found['supersededBy']['by']}" if found and found.get("supersededBy")
+                              else f"changed after the check (now {found['status'] if found else 'missing'})")
+                    gaps[check["id"], key] = f"ruling {ident} {change}"
+                    break
+                if ident not in recorded and ("provenance" in check or ident in rulings.replacements):
+                    gaps[check["id"], key] = f"verify again under ruling {ident}"
+                    break
+                # Pre-upgrade evidence need not invent an original. A later link must stay authentic.
+                if "citations" not in check and ident not in linked:
+                    continue
+                if ident not in checked:
+                    checked[ident] = ruling_gap(run, ident)
+                if checked[ident]:
+                    gaps[check["id"], key] = checked[ident]
+                    break
+    return gaps
+
+
+def assess(record, check, seen, by_id, observed, *, only=None):
+    """Evaluate the shared result and the requested criteria. A dependency on a whole check needs them all."""
     if check["id"] in seen:
         return False, "its dependencies loop"
     seen = seen | {check["id"]}
     criteria = {c["id"]: c for c in record["criteria"]}
     vetoes = observed.get("vetoes", {})
-    for ident, digest in check["criteria"].items():
+    for ident in check["criteria"] if only is None else only:
         if vetoes.get(ident, []) != check.get("vetoes", {}).get(ident, []):
             return False, f"a veto affected criterion {ident}; check the result again"
         item = criteria.get(ident)
-        if item is None or item["status"] != "active" or item["digest"] != digest:
+        if item is None or item["status"] != "active" or item["digest"] != check["criteria"][ident]:
             return False, f"criterion {ident} changed after the check"
-    for ident, print_ in check["rulings"].items():
-        if fingerprint(observed["ledger"], ident) != print_:
-            found = entry(observed["ledger"], ident)
-            if found and found.get("supersededBy"):
-                return False, f"ruling {ident} was superseded by {found['supersededBy']['by']}"
-            return False, f"ruling {ident} changed after the check (now {found['status'] if found else 'missing'})"
+        if reason := observed.get("rulingGaps", {}).get((check["id"], ident)):
+            return False, reason
     integrated = check.get("integratedFile")
     if integrated:
         for item in integrated.get("files", [integrated]):
-            if file_digest(item["path"]) != item["digest"]:
+            if observed["files"][item["path"]] != item["digest"]:
                 return False, f"{item['path']} changed or cannot be read since final verification"
     result = check["result"]
     if result["kind"] == "file":
-        if file_digest(result["path"]) != result["digest"]:
+        if observed["files"][result["path"]] != result["digest"]:
             return False, f"{result['path']} changed or cannot be read since the check"
     elif result["kind"] == "revision":
         current = observed["revisions"].get(result["of"])
@@ -510,7 +694,7 @@ def assess(record, check, seen, by_id, observed):
             return False, f"the current revision of {result['of']} cannot be observed, so the check is reopened"
         if not (current.startswith(result["ref"]) or result["ref"].startswith(current)):
             return False, f"{result['of']} is now at {current[:12]}, and the check saw {result['ref'][:12]}"
-    elif result.get("path") and file_digest(result["path"]) != result["digest"]:
+    elif result.get("path") and observed["files"][result["path"]] != result["digest"]:
         return False, f"the receipt's content {result['path']} changed since the check"
     for task, attempt in check["attempts"].items():
         if observed["attempts"].get(task) != attempt:
@@ -537,7 +721,7 @@ def coverage(record, observed, scopes=None):
         if latest is None:
             out[item["id"]] = {"state": "missing", "check": None, "why": "no check covers it"}
             continue
-        ok, why = assess(record, latest, frozenset(), by_id, observed)
+        ok, why = assess(record, latest, frozenset(), by_id, observed, only=(item["id"],))
         if (ok and latest["outcome"] == "pass" and "reviewers" in observed
                 and latest["reviewer"] not in observed["reviewers"]):
             ok, why = False, "no current final verifier for this check"
@@ -545,16 +729,35 @@ def coverage(record, observed, scopes=None):
     return out
 
 
-def summary(record, plan, observed, live_scopes):
+def summary(record, plan, observed, live_scopes, *, details=False):
     """What run.py's next reports: the digests, drift, and coverage of the live scopes."""
     cover = coverage(record, observed, set(live_scopes))
     gaps = {ident: f"{c['state']}: {c['why']}" if c["why"] else c["state"]
             for ident, c in cover.items() if c["state"] != "pass"}
     current = criteria_digest(record)
-    return {"record": RECORD, "criteriaDigest": current, "originalDigest": record["originalDigest"],
+    problems = issues(record, plan)
+    checks = {c["id"]: c for c in record["checks"]}
+    proofs = {key: current_proof(record, check, observed, checks) for key, check in checks.items()
+              if check.get("addresses")}
+    review = findings.view(record, observed, cover, proofs)
+    if details:
+        review["coverage"] = cover
+    return {**review, "record": RECORD, "criteriaDigest": current, "originalDigest": record["originalDigest"],
+            "completedTasks": observed["completedTasks"],
             "amended": current != record["originalDigest"], "amendments": [a["id"] for a in record["amendments"]],
-            "drift": drift(record, plan), "covered": sum(1 for c in cover.values() if c["state"] == "pass"),
-            "of": len(cover), "gaps": gaps, "allCovered": bool(cover) and not gaps and not drift(record, plan)}
+            "issues": problems, "drift": [item["message"] for item in problems],
+            "covered": sum(1 for c in cover.values() if c["state"] == "pass" and not c.get("blockingFindings")),
+            "of": len(cover), "gaps": gaps, "allCovered": bool(cover) and not gaps and not problems
+            and not review["findingBlockers"] and not review["legacyReviews"]}
+
+
+def current_proof(record, check, observed, checks):
+    result = check["result"]
+    if result["kind"] == "revision" and observed["revisions"].get(result["of"]) != result["ref"]:
+        return False
+    return (check["outcome"] == "pass" and check["reviewer"] not in check["producers"]
+            and ("reviewers" not in observed or check["reviewer"] in observed["reviewers"])
+            and assess(record, check, frozenset(), checks, observed)[0])
 
 
 # --------------------------------------------------------------------------
@@ -579,14 +782,20 @@ def observations(run):
     head = top and recorder().commit_of(top, "HEAD")
     if head:
         revisions["run"] = head
-    return {"ledger": run.ledger, "attempts": {n: r["attempts"] for n, r in run.rows.items()},
+    paths = set()
+    for check in (run.quality or {}).get("checks", []):
+        integrated = check.get("integratedFile") or {}
+        for item in [check["result"], *integrated.get("files", [integrated])]:
+            if item.get("path"):
+                paths.add(item["path"])
+    return {"attempts": {n: r["attempts"] for n, r in run.rows.items()},
             "vetoes": recorder().sibling("decisions").invalidated(run.ledger) if run.ledger else {},
-            "revisions": revisions, "at": datetime.now(timezone.utc)}
+            "revisions": revisions, "at": run.at, "files": {path: file_digest(path) for path in paths}}
 
 
 def final_inputs(run):
     """Inputs to the integrated check, independent of planning acknowledgements and worker closure."""
-    directives = [d for d in run.goal.get("directives", []) if d["kind"] in ("directive", "correction")]
+    directives = recorder().sibling("directives").inputs(run)
     inputs = {n: [run.tasks[n].get("scopedGoal"), r["attempts"], r["integration"]] for n, r in run.rows.items()
               if n in run.tasks and r["type"] != "verifier" and not run.superseded(n)}
     return sha([run.plan.get("goal"), run.plan.get("outcomes"), directives, inputs, criteria_digest(run.quality)])
@@ -594,23 +803,28 @@ def final_inputs(run):
 
 def attempt_brief(record, row):
     """Generating the next brief does not replace the one the current verifier received."""
+    if row["history"] and (issued := row["history"][-1].get("reservation", {}).get("issued")):
+        return issued
+    # Older dispatches kept their inputs only in the quality record.
     brief = record["briefs"].get(row["name"], {})
     if brief.get("attempt") != row["attempts"]:
         brief = brief.get("previous", {})
     return brief if brief.get("attempt") == row["attempts"] else {}
 
 
-def verifier_change(run, row):
+def verifier_change(run, row, observed=None):
     """A fresh attempt is needed before the same reviewer can attest to changed evidence."""
     record = run.quality
     brief = attempt_brief(record, row)
     if brief:
+        if brief.get("criteria") and row["name"] in run.tasks and not run.ledger_fault:
+            if brief["criteria"] != sha(block(record, run.plan, run.ledger, row["name"], brief)):
+                return "the criteria or rulings changed since the final brief"
         if brief.get("inputs") and brief["inputs"] != final_inputs(run):
             return "the goal or integrated result changed since the final brief"
-        if brief.get("result") != integrated_result(run, row):
+        if brief.get("result") != integrated_result(run, row, observed):
             return "the integrated file changed since the final brief"
     by_id = {c["id"]: c for c in record["checks"]}
-    observed = None
     for check in record["checks"]:
         if (check["reviewer"] != row["agentId"] or check["outcome"] != "pass"
                 or check.get("verifier", row["name"]) != row["name"]
@@ -619,13 +833,62 @@ def verifier_change(run, row):
         if check.get("inputs") and check["inputs"] != final_inputs(run):
             return "the goal or integrated result changed since verification"
         observed = observed or observations(run)
-        ok, reason = assess(record, check, frozenset(), by_id, observed)
+        # A changed ruling reopens its criteria, not everything this handle verified.
+        ok, reason = assess(record, check, frozenset(), by_id, observed, only=())
         if not ok:
             return f"{check['id']} is stale: {reason}"
 
 
-def observe(run):
-    observed = observations(run)
+def legacy_sources(run):
+    sources = {}
+    record = run.quality or {"checks": [], "findings": {}}
+    for key, row, attempt in findings.attempts(run):
+        if "findingIds" in attempt:
+            continue
+        name = row["name"]
+        needed = (getattr(run, "goal", {}).get("status") == "open" and not run.withdrawn()
+                  and name in run.tasks and not run.superseded(name) and row["attempts"] == attempt["attempt"]
+                  and row["status"] == "handed-off" and row["resultStatus"] == "success")
+        checks = [c["id"] for c in record["checks"] if c["attempts"].get(name) == attempt["attempt"]
+                  and c["reviewer"] not in c["producers"]]
+        unreported = False
+        if row["type"] == "verifier" and not any(item["source"] == key and item["report"]["severity"] == "defect"
+                                                 for item in record["findings"].values()):
+            path = run.workspace / attempt["handoffPath"]
+            if path.resolve().parent == run.workspace.resolve() / "handoffs" and path.is_file():
+                verdicts = recorder().values(path.read_text(encoding="utf-8"), "Verification")
+                unreported = any(v.lower() == "verifier-failed" for v in verdicts)
+        sources[key] = {"kind": "legacy-unstructured", "task": name, "needed": needed,
+                        "checks": checks, "unreportedFailure": unreported}
+    return sources
+
+
+def unfrozen(run):
+    pending = findings.pending(run)
+    legacy = legacy_sources(run)
+    if pending or (legacy and hasattr(run, "goal")):
+        view = findings.view({"findings": pending, "criteria": []}, {"legacy": legacy}, {}, {})
+        return {**view, "criteriaDigest": None, "allCovered": not (pending or view["legacyReviews"])}
+
+
+def observe(run, observed=None):
+    observed = observed or observations(run)
+    observed["rulingGaps"] = ruling_gaps(run)
+    observed["liveTasks"] = {name for name in run.tasks if name in run.rows and not run.superseded(name)
+                             and run.rows[name]["status"] != "pruned"}
+    observed["completedTasks"] = sorted(name for name in observed["liveTasks"] if run.passed(run.rows[name]))
+    observed["legacy"] = legacy_sources(run)
+    observed["limitations"] = set()
+    for key, item in (run.quality or {}).get("findings", {}).items():
+        latest = item["history"][-1] if item["history"] else {}
+        if latest.get("disposition") != "limitation":
+            continue
+        try:
+            current = limitation_authority(run, key, latest["decision"])
+        except (Refusal, recorder().sibling("persistence").Refusal):
+            continue  # Unavailable or changed originals reopen the finding without changing its history.
+        if all(latest.get(k) == value for k, value in current.items()):
+            observed["limitations"].add(key)
     if run.tracks_closeout:
         observed["reviewers"] = [r["agentId"] for r in run.rows.values() if run.final(r) and run.passed(r)
                                  and not run.superseded(r["name"]) and not run.stale(r) and not run.moved(r)]
@@ -639,9 +902,11 @@ def live_scopes(run):
 
 def evidence(run):
     """The latest check behind each live criterion of a run, as a delivered goal keeps them."""
-    cover = coverage(run.quality, observe(run), set(live_scopes(run)))
+    view = summary(run.quality, run.plan, observe(run), live_scopes(run), details=True)
+    if not view["allCovered"]:
+        return []
     return [{"criterion": ident, "check": c["check"], "state": c["state"], "run": run.workspace.name}
-            for ident, c in cover.items()]
+            for ident, c in view["coverage"].items()]
 
 
 def producers(run, record, ids):
@@ -680,7 +945,10 @@ def locked(args, body):
                 run_module.seen_check(run, args.seen)
                 if run.ledger_fault:
                     raise Refusal(run.ledger_fault)
-            return body(run)
+            receipt = body(run)
+            if isinstance(receipt, dict) and not receipt.get("unchanged"):
+                run.refresh_views()
+            return receipt
     except (run_module.Refusal, run_module.sibling("persistence").Refusal) as err:
         raise Refusal(str(err))
 
@@ -700,7 +968,11 @@ def cmd_freeze(args):
         if fault:
             raise Refusal(fault)
         first = record is None
+        if not first and run.plan_edited() and any(item["kind"] == "additive" for item in issues(record, run.plan)):
+            raise Refusal("Run sync before freezing new acceptance criteria.")
         record, added = freeze(record, run.plan)
+        if first:
+            record["findings"].update(findings.pending(run))
         if not first and not added:
             return {"ok": True, "unchanged": True, "criteriaDigest": criteria_digest(record),
                     "drift": drift(record, run.plan)}
@@ -735,6 +1007,11 @@ def cmd_amend(args):
             scope = item["scope"]
         authorize_amendment(run.ledger, args.decision, scope)
         ruling = entry(run.ledger, args.decision)
+        source = None
+        if ruling["kind"] == "ask":
+            proof = recorder().sibling("directives").authority(run, args.decision, "amend",
+                                                              criterion=args.criterion or args.add_to)
+            source = proof["id"]
         if run.settings.get("seatPlan") and ruling["kind"] == "decided":
             policy = ruling.get("determination")
             frozen = run.settings["policy"]
@@ -760,16 +1037,16 @@ def cmd_amend(args):
         record["amendments"].append({"id": ident, "action": action, "criterion": item["id"], "scope": scope,
                                      "from": before, "to": None if args.retire else item["text"],
                                      "decision": args.decision, "ruling": fingerprint(run.ledger, args.decision),
-                                     "source": None, "at": now()})
+                                     "source": source, "at": now()})
         save(run.workspace, record)
         return {"ok": True, "amendment": ident, "criterion": item["id"], "criteriaDigest": criteria_digest(record),
                 "originalDigest": record["originalDigest"], "drift": drift(record, run.plan),
-                "advice": ["Edit plan.json to match, run sync, and send every running worker of an affected task "
-                           "its regenerated brief; briefs written before this amendment no longer dispatch."]}
+                "advice": ["Reconcile existing starts with their original briefs. Edit plan.json to match, run sync, "
+                           "and use fresh attempts for the changed requirements."]}
     return locked(args, body)
 
 
-def integrated_result(run, verifier):
+def integrated_result(run, verifier, observed=None):
     """Bind each literal file integrated in place. Only a sole producer's one file is an implicit result."""
     if not run.meta["root"]:
         return None
@@ -786,7 +1063,10 @@ def integrated_result(run, verifier):
         path = root / name
         if "*" in name or "?" in name or root not in path.parents or not path.is_file() or path.resolve() != path:
             continue
-        if digest := file_digest(path):
+        files_seen = observed["files"] if observed else {}
+        if str(path) not in files_seen:
+            files_seen[str(path)] = file_digest(path)
+        if digest := files_seen[str(path)]:
             files.append({"kind": "file", "path": str(path), "digest": digest})
     if files:
         return files[0] if len(producers) == 1 and len(paths) == 1 else {"kind": "files", "files": files}
@@ -804,20 +1084,37 @@ def cmd_brief(args):
                 raise Refusal(f"{ident} is not in the decision ledger")
         previous = record["briefs"].get(args.task, {})
         cited = sorted(set(args.decision or []) | set(previous.get("decisions", [])))
+        for ident in cited:
+            recorder().sibling("directives").design(run, ident)
         brief = {"decisions": cited, "at": now()}
         row = run.rows[args.task]
+        if row["history"] and not row["history"][-1].get("reservation", {}).get("issued"):
+            current = attempt_brief(record, row)
+            brief["previous"] = {k: current[k] for k in ("attempt", "inputs", "result", "decisions") if k in current}
         if run.final(row):
             if run.tracks_closeout:
                 brief["inputs"] = final_inputs(run)
-            if current := attempt_brief(record, row):
-                brief["previous"] = {k: current.get(k) for k in ("attempt", "inputs", "result")}
             if result := integrated_result(run, row):
                 brief["result"] = result
         record["briefs"][args.task] = brief
         text = block(record, run.plan, run.ledger, args.task)
-        if not args.block_only:
+        brief["criteria"] = sha(text)
+        brief["title"] = recorder().lifecycle().launch_title(run.meta["runId"], row)
+        # An early worker can first appear after regeneration. Keep the first full
+        # issue for this title alongside the latest draft, without nesting old drafts.
+        if previous.get("title") == brief["title"]:
+            if previous.get("first"):
+                brief["first"] = previous["first"]
+            elif not previous.get("blockOnly"):
+                brief["first"] = {k: v for k, v in previous.items() if k != "previous"}
+        if args.block_only:
+            brief["blockOnly"] = True
+        else:
             save_to = args.save_to or str(run.workspace / "inbox" / f"{args.task}.brief.md")
-            candidate = observations(run)["revisions"].get("run") if run.final(row) else None
+            candidate = None
+            if run.final(row) and (top := recorder().top_of(run.meta["root"])) and recorder().commit_of(top, "HEAD"):
+                brief["candidate"] = run.candidate_for(top, args.task, "HEAD", None)
+                candidate = brief["candidate"]["commit"]
             text = brief_text(record, run.plan, run.ledger, run.meta, run.rows, args.task,
                               args.report or "End with the handoff below as your final message.", save_to, candidate)
         brief.update(digest=sha(text.rstrip().encode()), attempt=row["attempts"] + 1,
@@ -885,21 +1182,18 @@ def cmd_check(args):
         if args.outcome == "pass" and run.tracks_closeout:
             if not reviewer or run.superseded(reviewer["name"]) or run.moved(reviewer):
                 raise Refusal("passing evidence needs a successful current final verifier handle; verify changed inputs again")
+            claim = reviewer["history"][-1].get("claim")
+            if claim and not set(args.criterion) <= set(claim["proves"]):
+                raise Refusal("the verifier's environment cannot prove these criteria; assign the missing checks separately")
         known = {c["id"] for c in record["checks"]}
         missing = [dep for dep in args.depends_on or [] if dep not in known]
         if missing:
             raise Refusal(f"--depends-on {', '.join(missing)} is not a recorded check")
         scopes = check_scopes(record, set(args.criterion))
-        rulings = scope_rulings(record, run.plan, run.ledger, scopes, args.decision or [])
-        for ident in rulings:
-            found = entry(run.ledger, ident)
-            if found and found.get("supersededBy"):
-                raise Refusal(f"{ident} was superseded by {found['supersededBy']['by']}")
         check = {"id": f"Q{len(record['checks']) + 1}", "criteria": {i: criteria[i]["digest"] for i in args.criterion},
                  "outcome": args.outcome, "expected": args.expected, "observed": args.observed,
                  "method": args.method, "reviewer": args.reviewer, "producers": sorted(made),
                  "result": result, "freshUntil": args.fresh_until, "dependsOn": args.depends_on or [],
-                 "rulings": {ident: fingerprint(run.ledger, ident) for ident in rulings},
                  "vetoes": observations(run)["vetoes"],
                  "attempts": {name: row["attempts"] for name, row in run.rows.items() if name in scopes or
                               ("run" in scopes and (not run.tracks_closeout or row["type"] != "verifier"))},
@@ -910,6 +1204,51 @@ def cmd_check(args):
             check["inputs"] = final_inputs(run)
         if integrated and integrated != result:
             check["integratedFile"] = integrated
+        if args.directive:
+            check["directives"] = recorder().sibling("directives").bindings(run, args.directive, check["criteria"])
+        raw = args.findings
+        if raw is None:
+            raw = json.dumps([failed_report(check)] if args.outcome == "fail" else [])
+        reports = findings.parse(raw, check=check, failed=args.outcome == "fail")
+        new = findings.additions(run, record, check["id"], reports)
+        check["findingIds"] = list(new)
+        if args.addresses:
+            if args.outcome != "pass" or not all(map(findings.text, [args.method, args.observed, args.expected, args.reviewer])):
+                raise Refusal("--addresses needs passing evidence from an independent verifier")
+            check.update(addresses=args.addresses, controls=args.control)
+            if not all(findings.text(v) for pair in args.control for v in pair):
+                raise Refusal("each control needs its expectation and observation")
+            for key in args.addresses:
+                item = record["findings"].get(key)
+                if not item:
+                    raise Refusal(f"unknown finding {key}")
+                findings.correction(item, check)
+                if repair := last_repair(item):
+                    name = repair["task"]
+                    row = run.rows[name]
+                    if not run.passed(row) or run.superseded(name) or name not in run.tasks:
+                        raise Refusal(f"{name} has not delivered the repair")
+                    if any(c["id"] not in check["criteria"] for c in active(record, {name})):
+                        raise Refusal(f"cover {name}'s observable checks in the repair proof")
+                    if any(a["agentId"] == args.reviewer for a in row["history"]):
+                        raise Refusal(f"{name}'s producer cannot verify the repair")
+                    check["attempts"][name] = row["attempts"]
+        citations = {}
+        for prior in record["checks"]:
+            remember_citations(citations, prior)
+        check["citations"] = args.decision or []
+        graph = Rulings(record, run.plan, run.ledger, getattr(run, "goal", {}).get("rulings", {}))
+        check["provenance"] = check_provenance(run, check, citations, graph)
+        rulings = dict.fromkeys(ident for ids in check["provenance"].values() for ident in ids)
+        for ident in rulings:
+            found = entry(run.ledger, ident)
+            if found and found.get("supersededBy"):
+                raise Refusal(f"{ident} was superseded by {found['supersededBy']['by']}")
+            if args.outcome == "pass" or ident in check["citations"]:
+                if reason := ruling_gap(run, ident):
+                    raise Refusal(reason)
+        check["rulings"] = {ident: fingerprint(run.ledger, ident) for ident in rulings}
+        record["findings"].update(new)
         record["checks"].append(check)
         save(run.workspace, record)
         return {"ok": True, "check": check["id"], "covers": list(check["criteria"]),
@@ -917,13 +1256,84 @@ def cmd_check(args):
     return locked(args, body)
 
 
+def last_repair(item):
+    return next((d for d in reversed(item["history"]) if d.get("task")), None)
+
+
+def cmd_report(args):
+    def body(run):
+        record = needs_record(run)
+        check = next((c for c in record["checks"] if c["id"] == args.source), None)
+        if not check and not any(k == args.source for k, _, _ in findings.attempts(run)):
+            raise Refusal("name a recorded check or source handoff as task@attempt")
+        reports = findings.parse(args.findings, check=check)
+        new = findings.additions(run, record, args.source, reports)
+        if new:
+            record["findings"].update(new)
+            save(run.workspace, record)
+        return {"ok": True, "added": list(new), "unchanged": not new}
+    return locked(args, body)
+
+
+def cmd_triage(args):
+    def body(run):
+        record = needs_record(run)
+        item = record["findings"].get(args.finding)
+        if not item:
+            raise Refusal(f"unknown finding {args.finding}")
+        action = args.disposition
+        decision = {"disposition": action}
+
+        def require(*fields):
+            for field in fields:
+                value = getattr(args, field)
+                if not findings.text(value):
+                    raise Refusal(f"{action} needs --{field}")
+                decision[field] = value
+
+        if action in ("fix", "investigate"):
+            require("task")
+            task = run.tasks.get(args.task)
+            checks = active(record, {args.task})
+            if (not task or args.task not in run.rows or run.superseded(args.task) or not task.get("scopedGoal")
+                    or not checks or drift(record, run.plan)):
+                raise Refusal("link scoped work with observable acceptance checks; sync and freeze the task first")
+            decision["checks"] = {c["id"]: c["digest"] for c in checks}
+        elif action in ("wait", "defer"):
+            require("dependency", "party", "trigger")
+            if action == "defer":
+                require("basis")
+        elif action == "limitation":
+            require("decision", "basis")
+            decision.update(limitation_authority(run, args.finding, args.decision))
+        elif action == "reject":
+            require("contrary")
+        elif action == "resolve":
+            require("proof")
+            checks = {c["id"]: c for c in record["checks"]}
+            proof = checks.get(args.proof)
+            repair = last_repair(item)
+            if (not proof or args.finding not in proof.get("addresses", [])
+                    or (repair and (repair["task"] not in proof["attempts"] or proof["at"] < repair["at"]
+                                    or not repair["checks"].items() <= proof["criteria"].items()))
+                    or not current_proof(record, proof, observe(run), checks)):
+                raise Refusal("resolve needs current independent proof explicitly addressing this finding and repair")
+            decision["result"] = proof["result"]
+        history = item["history"]
+        if history and history[-1] == {**decision, "at": history[-1]["at"]}:
+            return {"ok": True, "unchanged": True}
+        history.append({**decision, "at": now()})
+        save(run.workspace, record)
+        return {"ok": True, "finding": args.finding, **decision}
+    return locked(args, body)
+
+
 def cmd_status(args):
     run = open_run(args, write=False)
     record = needs_record(run)
     observed = observe(run)
-    return {**summary(record, run.plan, observed, live_scopes(run)),
-            "criteria": [{k: c[k] for k in ("id", "scope", "status", "version", "text")} for c in record["criteria"]],
-            "coverage": coverage(record, observed, set(live_scopes(run)))}
+    return {**summary(record, run.plan, observed, live_scopes(run), details=True),
+            "criteria": [{k: c[k] for k in ("id", "scope", "status", "version", "text")} for c in record["criteria"]]}
 
 
 def main(argv=None):
@@ -957,6 +1367,7 @@ def main(argv=None):
     p.add_argument("--writer", required=True)
     p.add_argument("--seen")
     p.add_argument("--criterion", nargs="+", required=True)
+    p.add_argument("--directive", action="append", help="the source part this independent check covers")
     p.add_argument("--outcome", choices=OUTCOMES, required=True)
     for name in ("expected", "observed", "method", "reviewer"):
         p.add_argument(f"--{name}", required=True)
@@ -971,6 +1382,24 @@ def main(argv=None):
     p.add_argument("--fresh-until")
     p.add_argument("--depends-on", nargs="+")
     p.add_argument("--decision", action="append")
+    p.add_argument("--findings", metavar="JSON")
+    p.add_argument("--addresses", action="append")
+    p.add_argument("--control", nargs=2, action="append", default=[], metavar=("EXPECTED", "OBSERVED"))
+    p = sub.add_parser("report")
+    p.add_argument("workspace")
+    p.add_argument("--writer", required=True)
+    p.add_argument("--seen")
+    p.add_argument("--source", required=True)
+    p.add_argument("--findings", required=True, metavar="JSON")
+    p = sub.add_parser("triage")
+    p.add_argument("workspace")
+    p.add_argument("--writer", required=True)
+    p.add_argument("--seen")
+    p.add_argument("--finding", required=True)
+    p.add_argument("--disposition", required=True,
+                   choices=("fix", "investigate", "wait", "defer", "limitation", "reject", "resolve"))
+    for name in ("dependency", "party", "trigger", "task", "basis", "decision", "contrary", "proof"):
+        p.add_argument(f"--{name}")
     p = sub.add_parser("status")
     p.add_argument("workspace")
     args = parser.parse_args(argv)
@@ -978,8 +1407,8 @@ def main(argv=None):
         parser.error("amend needs --criterion or --add-to")
     try:
         out = {"freeze": cmd_freeze, "amend": cmd_amend, "brief": cmd_brief, "check": cmd_check,
-               "status": cmd_status}[args.command](args)
-    except Refusal as err:
+               "status": cmd_status, "report": cmd_report, "triage": cmd_triage}[args.command](args)
+    except (Refusal, findings.Invalid) as err:
         print(f"error: {err}", file=sys.stderr)
         return 1
     print(out if isinstance(out, str) else json.dumps(out, indent=2, ensure_ascii=False))

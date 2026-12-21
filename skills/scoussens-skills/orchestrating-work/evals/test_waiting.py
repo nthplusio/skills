@@ -28,7 +28,8 @@ class FollowUps(Checkpoint):
     def ruled(self, *links, kind="work", what="Wire the export"):
         ident = self.ask("a")
         self.show(ident)
-        self.decide("answer", ident, "--source", "owner", "--where", "owner message", "--ruling", "Export both.")
+        self.decide("answer", ident, "--source", "owner", "--where", f"reply-{ident}", "--ruling", "Export both.")
+        self.link_answer(ident, "design")
         extra = ["--party", "Platform team", "--next", "Approve quota"] if kind == "referral" else []
         consequence = self.decide("consequence", ident, "--kind", kind, "--what", what,
                                   *[part for link in links for part in ("--task", link)], *extra)
@@ -73,6 +74,7 @@ class FollowUps(Checkpoint):
         ident = self.ask("a")
         self.show(ident)
         self.decide("answer", ident, "--source", "owner", "--where", "reply", "--ruling", "Export both.")
+        self.link_answer(ident, "design")
         self.ok("review-decisions", "--impact", "Export both")
         self.launch("a")
         self.finish("a")
@@ -295,7 +297,7 @@ class Wakes(Checkpoint):
                                          self.workspace, "--writer", "lead", "--seen", self.ok("next")["token"],
                                          "--task", "a"], capture_output=True, check=True, env=self.env, text=True).stdout)
         self.ok("reserve", "--task", "a")
-        self.launch("a", "thread", "--route", "transfer", "--brief", brief, *collect)
+        self.send_assignment("a", "T-a", "--handle-kind", "thread", "--route", "transfer", "--brief", brief, *collect)
         self.observe(self.worker)
         self.seen("a")
 
@@ -335,11 +337,14 @@ class Wakes(Checkpoint):
 
     def test_a_seated_worker_with_no_declared_collection_is_not_a_report_wake(self):
         self.seated(task("a"))
-        self.start_worker()
+        self.start_worker("--collect", "wait")
+        # Old dispatch records could lack this field. New sends require a confirmed route.
+        self.edit_state(lambda state: state["tasks"][0]["history"][0].update(collect=None))
         stop = self.check(safe=False)  # before: awaiting_event on a report nobody asked the worker to send
         self.assertEqual(self.kinds_of(stop), ["unverified-wake"], stop["refusals"])
         self.assertIn("no collection on record", stop["refusals"][0]["what"])
         self.assertTrue(continuation.Watchdog.wakes(self))
+        self.permission("msg-1", "monitor", "T-a")
         self.write("grant", "--principal", "owner", "--action", "monitor", "--target", "T-a",
                    "--source-channel", "owner-direct", "--source-ref", "msg-1", "--authenticated")
         self.assertEqual([w["handle"] for w in self.ok("reconcile")["wake"]], ["T-a"])
@@ -406,6 +411,7 @@ class SeatedAcceptance(Checkpoint):
         self.ok("review-decisions", "--impact", "One choice on dates", "--area", "R1", "decision", ident)
         self.decide("shown", ident, "--where", "reply 1")
         self.decide("answer", ident, "--source", "owner", "--where", "owner message", "--ruling", "Note both dates.")
+        self.link_answer(ident, "design")
         owed = self.decide("consequence", ident, "--kind", "work", "--what", "Note both dates",
                            "--task", "demo/dates").split()[0]
         self.ok("review-decisions", "--impact", "Both dates are noted", "--area", "R1", "settled",

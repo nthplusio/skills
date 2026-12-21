@@ -1,0 +1,244 @@
+"""Private delivery claims under the recorder lock. Only decisions.py writes the public ledger."""
+
+from contextlib import redirect_stdout
+from io import StringIO
+
+import decisions
+import intake
+import persistence as store
+import quality
+import repo_plan
+import routing
+from persistence import Refusal
+
+
+def revision(entry):
+    return intake.digest({key: entry[key] for key in decisions.SHOWN_FIELDS})
+
+
+def current_permission(run, proof):
+    """Recheck the original owner message before another member relies on it."""
+    try:
+        fresh = intake.observe(run, proof["source"], proof["conversation"], proof["part"], proof["author"],
+                               member=proof["permission"]["scope"])
+    except Refusal:
+        return False
+    return intake.same(proof, fresh)
+
+
+def queue(run, scoped, ids, ready, review):
+    goal = getattr(run, "goal", {})
+    claims = getattr(run, "lead", {}).get("presentations", [])
+    pending = [c for c in claims if c["state"] == "claimed"]
+    reconcile = [c for c in pending if c["goal"] == goal.get("id") and c["run"] == run.workspace.name]
+    occupied = {c["decision"] for c in pending}
+    cards = {key: revision(e) for key, e in scoped.items() if e["status"] in decisions.ACTIVE}
+    entries = {e["id"]: e for e in (run.ledger or {}).get("entries", [])}
+    # Claims can hold a place in the conversation, never add a candidate to the current plan.
+    delivered = set()
+    for c in claims:
+        key = c["decision"]
+        entry = entries.get(key)
+        if c["state"] != "delivered" or not entry or entry["status"] not in decisions.ACTIVE or revision(entry) != c["card"]:
+            continue
+        occupied.add(key)
+        if c["goal"] == goal.get("id"):
+            delivered.add(key)
+            if not entry["shown"] and c["run"] == run.workspace.name:
+                reconcile.append(c)
+    replies = [p for p in goal.get("pendingReplies", {}).values() if p["run"] == run.workspace.name]
+    opened = {e["id"] for e in run.asks}
+    deferred, active, presented = [], [], {}
+    candidate = None
+    for summary in run.asks:
+        key = summary["id"]
+        if key not in ids and key not in delivered:
+            continue
+        ask = entries[key]
+        if ask["shown"]:
+            presented[key] = ask["shown"]["where"]
+            proof = goal.get("deferrals", {}).get(key)
+            if proof and proof["permission"].get("card") == revision(ask) and current_permission(run, proof):
+                deferred.append(key)
+            else:
+                active.append(key)
+        elif key in delivered:
+            active.append(key)
+        elif not candidate and key not in occupied and not opened.intersection(ask["after"]):
+            candidate = key
+    active.extend(c["decision"] for c in pending if c["goal"] == goal.get("id") and c["kind"] == "ask")
+    parallel = goal.get("parallel", {}).get("permission", {})
+    permitted = parallel.get("enabled") is True and parallel.get("scope") == "goal" and current_permission(run, goal["parallel"])
+    can_ask = not (run.pause or run.withdrawn() or review or goal.get("pendingReplies")) and (not active or permitted)
+    return {"cardDigests": cards, "reconcileCards": reconcile, "pendingReplies": replies, "deferred": deferred,
+            "activeQuestions": sorted(set(active)), "parallel": permitted,
+            "askNext": candidate if can_ask and candidate in ready else None,
+            "disclose": [i for i, e in scoped.items() if e["status"] == "standing" and not e["shown"] and i not in occupied],
+            "presentedAt": presented}
+
+
+def claim(run, args):
+    view = run.decision_queue()
+    if run.pause or run.withdrawn() or view.get("fault") or view["reviewRequired"]:
+        raise Refusal("resolve the pause, scope or decision review before claiming a card")
+    allowed = set(view["disclose"]) | {view["askNext"]}
+    if len(set(args.decision)) != len(args.decision) or set(args.decision) - allowed:
+        raise Refusal("claim only the next unclaimed question and unseen disclosures; inspect existing claims before resending")
+    if not decisions.publication_status(run.ledger, run.ledger_file)["ready"]:
+        raise Refusal("publish the current decision page before claiming a card")
+    destination = run.lead["handle"]
+    presenter_host = None
+    if args.role != "lead":
+        destination = routing.assignment(run, args.role)["handle"]
+        host = intake.adapter(run)
+        presenter_host = host["host"]
+        owners = host["owners"].get(run.goal["id"], [])
+        if (not destination or destination in run.closed_handles() or not any(
+                d.get("conversation") == destination and d.get("goal") == run.goal["id"]
+                and d.get("owner") in owners and d.get("canVerify") is True for d in host.get("destinations", []))):
+            raise Refusal("the specialist needs an active owner conversation with verifiable delivery")
+    claims = run.lead.setdefault("presentations", [])
+    result = []
+    for key in args.decision:
+        card = view["cardDigests"][key]
+        if any(c["decision"] == key and c["card"] == card and c["state"] == "delivered" for c in claims):
+            raise Refusal("this card revision was already delivered; reconcile the original instead of resending")
+        receipt = {"goal": run.goal["id"], "run": run.workspace.name, "decision": key, "card": card,
+                   "kind": quality.entry(run.ledger, key)["kind"], "role": args.role, "destination": destination,
+                   "ownershipRevision": run.lead["ownershipRevision"], "state": "claimed", "at": store.now(),
+                   "ledger": intake.digest(run.ledger), "host": presenter_host}
+        receipt["id"] = intake.digest([run.lead["lineage"], len(claims), receipt])[:24]
+        claims.append(receipt)
+        result.append(receipt)
+    return result
+
+
+def write(run, *argv):
+    args = decisions.build_parser().parse_args([*argv, "--ledger", str(run.ledger_file)])
+    try:
+        if decisions.load(run.ledger_file) != run.ledger:
+            raise Refusal("the ledger changed; reconcile the original before retrying")
+        with redirect_stdout(StringIO()):
+            args.func(args)
+        run.ledger = decisions.load(run.ledger_file)
+    except decisions.Refusal as err:
+        raise Refusal(str(err)) from err
+
+
+def reconcile(run, args):
+    claims = run.lead.get("presentations", [])
+    item = next((c for c in claims if c["id"] == args.claim and c["goal"] == run.goal["id"]
+                 and c["run"] == run.workspace.name), None)
+    if not item:
+        raise Refusal("inspect the original claim in its run")
+    entry = quality.entry(run.ledger, item["decision"])
+    if item["state"] != "claimed" and item["receipt"] != args.receipt:
+        raise Refusal("this claim already has a receipt")
+    if item["state"] == "absent" or (item["state"] == "delivered" and entry and entry["shown"]):
+        return item
+    host = intake.adapter(run)
+    matches = [r for r in host.get("deliveries", []) if r.get("id") == args.receipt]
+    if (item.get("host") not in (None, host["host"]) or len(matches) != 1 or not intake.text(args.receipt)
+            or matches[0].get("claim") != item["id"]
+            or matches[0].get("to") != item["destination"] or matches[0].get("card") != item["card"]
+            or matches[0].get("state") not in ("absent", "delivered")
+            or intake.moment(matches[0].get("at")) < intake.moment(item["at"])):
+        raise Refusal("inspect the claimed destination for a matching delivery or confirmed absence; do not resend")
+    receipt = matches[0]
+    if (item.get("observedReceipt", intake.digest(receipt)) != intake.digest(receipt)
+            or (item["state"] != "claimed" and receipt["state"] != item["state"])):
+        raise Refusal("reconcile the conflicting receipt before proceeding")
+    if receipt["state"] == "absent":
+        if receipt.get("complete") is not True or any(d.get("claim") == item["id"] and d.get("state") == "delivered"
+                                                       for d in host.get("deliveries", [])):
+            raise Refusal("only a complete destination inspection can release this claim")
+    elif entry and revision(entry) == item["card"]:
+        # A crash after the ledger write leaves a claim, never permission to send again.
+        where = receipt.get("where")
+        if not intake.text(where) or (entry["shown"] and (entry["shown"]["where"] != where or
+                intake.moment(entry["shown"]["at"]) != intake.moment(receipt["at"]))):
+            raise Refusal("reconcile the actual message link with the existing ledger receipt")
+        if not entry["shown"]:
+            item.update(ledger=intake.digest(run.ledger), observedReceipt=intake.digest(receipt), host=host["host"],
+                        receipt=args.receipt)
+            intake.save(run, "intend-shown")
+            write(run, "shown", item["decision"], "--where", where, "--at", receipt["at"])
+    item.update(state=receipt["state"], receipt=args.receipt, host=host["host"], observedAt=receipt["at"],
+                where=receipt.get("where"))
+    return item
+
+
+def verify_reply(run, entry, proof):
+    key = entry["id"]
+    card = revision(entry)
+    claims = [c for c in run.lead.get("presentations", []) if c["decision"] == key]
+    if any(c["state"] == "claimed" for c in claims):
+        raise Refusal("reconcile-card with the actual delivery before accepting a reply")
+    if (not entry["shown"] or proof["permission"].get("decision") != key or proof["permission"].get("card") != card
+            or intake.moment(proof["at"]) < intake.moment(entry["shown"]["at"])
+            or (claims and not any(c["state"] == "delivered" and c["card"] == card
+                                   and c["where"] == entry["shown"]["where"] for c in claims))):
+        raise Refusal("clarify the owner's reply against the current shown options in this scope")
+
+
+def reply(run, args):
+    proof = intake.observe(run, args.source_ref, args.conversation, args.part, args.principal, words=args.text)
+    kind = proof["permission"]["kind"]
+    intake.remember(run, proof)
+    if kind == "parallel":
+        intake.require(proof, scope="goal")
+        if not isinstance(proof["permission"].get("enabled"), bool):
+            raise Refusal("the owner must explicitly enable or disable parallel discussions")
+        previous = run.goal.get("parallel")
+        if previous and intake.moment(previous["at"]) >= intake.moment(proof["at"]) and not intake.same(previous, proof):
+            raise Refusal("clarify conflicting or older parallel discussion instructions")
+        run.goal["parallel"] = proof
+        return proof
+    key = proof["permission"].get("decision")
+    entry = quality.entry(run.ledger, key)
+    if not entry or key not in {e["id"] for e in repo_plan.decisions(run)}:
+        raise Refusal("clarify the owner's reply against the current shown options in this scope")
+    verify_reply(run, entry, proof)
+    if kind == "defer" and entry["status"] == "open":
+        run.goal.setdefault("deferrals", {})[key] = proof
+        return proof
+    if kind != ("ruling" if entry["kind"] == "ask" else "veto") or entry.get("supersededBy"):
+        raise Refusal("clarify whether the owner answered, deferred or vetoed this card")
+    if kind == "ruling" and proof["permission"].get("purpose") not in ("design", "amend", "budget"):
+        raise Refusal("the original ruling needs a purpose")
+    pending = run.goal.setdefault("pendingReplies", {})
+    if key in pending and not intake.same(pending[key]["observation"], proof):
+        raise Refusal("reconcile the pending original reply first")
+    if entry["status"] in decisions.ACTIVE:
+        pending[key] = {"decision": key, "observation": proof, "ledger": intake.digest(run.ledger), "run": run.workspace.name}
+        intake.save(run, "intend-reply")
+        verb = ["answer", key, "--source", "owner"] if kind == "ruling" else ["veto", key]
+        write(run, *verb, "--where", proof["source"], "--at", proof["at"], "--ruling=" + args.text)
+    else:
+        ruling = entry.get("ruling")
+        if (not ruling or ruling["where"] != proof["source"] or ruling["text"] != args.text
+                or intake.moment(ruling["at"]) != intake.moment(proof["at"])):
+            raise Refusal("preserve the earlier ruling; clarify a new choice instead of overwriting it")
+    receipt = {"decision": key, "ruling": quality.fingerprint(run.ledger, key), "observation": proof}
+    old = run.goal.setdefault("rulings", {}).setdefault(key, receipt)
+    if old["ruling"] != receipt["ruling"] or not intake.same(old["observation"], proof):
+        raise Refusal("reconcile the conflicting original ruling")
+    pending.pop(key, None)
+    return old
+
+
+def commands(command, handler):
+    p = command("claim-card", handler, writes=True)
+    p.set_defaults(transition=claim)
+    p.add_argument("--decision", action="append", required=True)
+    p.add_argument("--role", default="lead")
+    p = command("reconcile-card", handler, writes=True)
+    p.set_defaults(transition=reconcile)
+    p.add_argument("--claim", required=True)
+    p.add_argument("--receipt", required=True)
+    p = command("reply-card", handler, writes=True)
+    p.set_defaults(transition=reply)
+    for field in ("source-ref", "principal", "text"):
+        p.add_argument(f"--{field}", required=True)
+    p.add_argument("--conversation")
+    p.add_argument("--part", default="1")

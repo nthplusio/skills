@@ -1,0 +1,246 @@
+"""Goal obligations. Keep source links private and leave the shared decision ledger to its writer."""
+
+import intake
+import quality
+import routing
+from persistence import Refusal
+
+
+def require_active(goal, proof):
+    if proof["permission"]["kind"] != "ruling" and not any(d["id"] == proof["id"] for d in obligations(goal)):
+        raise Refusal("record the current authenticated instruction before using it as a ruling")
+
+
+def link(run, args):
+    entry = quality.entry(run.ledger, args.decision)
+    if not entry or entry["status"] != "answered" or entry.get("supersededBy"):
+        raise Refusal("link a current answered ask; import an unsolicited ruling with its original time and words")
+    ruling = entry["ruling"]
+    proof = intake.observe(run, args.source_ref, args.conversation, args.part, args.principal, words=ruling["text"])
+    if ruling["where"] != args.source_ref or intake.moment(ruling["at"]) != intake.moment(proof["at"]):
+        raise Refusal("the ruling does not cite the original message and time")
+    if proof["permission"]["kind"] not in ("ruling", "directive", "correction"):
+        raise Refusal("the source is not a ruling")
+    if "card" in proof["permission"] or any(c["decision"] == args.decision for c in run.lead.get("presentations", [])):
+        import presentation
+        presentation.verify_reply(run, entry, proof)
+    intake.require(proof, purpose=args.purpose)
+    require_active(run.goal, proof)
+    intake.remember(run, proof)
+    receipt = {"decision": args.decision, "ruling": quality.fingerprint(run.ledger, args.decision), "observation": proof}
+    links = run.goal.setdefault("rulings", {})
+    old = links.setdefault(args.decision, receipt)
+    if old["ruling"] != receipt["ruling"] or not intake.same(old["observation"], proof):
+        raise Refusal("the decision already cites another source; reconcile it before using the ruling")
+    return old
+
+
+def authority(run, decision, purpose, **fields):
+    link = getattr(run, "goal", {}).get("rulings", {}).get(decision)
+    if not link or link["ruling"] != quality.fingerprint(run.ledger, decision):
+        raise Refusal(f"{decision} needs a current original observation; use link-ruling --purpose {purpose}")
+    old = link["observation"]
+    fresh = intake.observe(run, old["source"], old["conversation"], old["part"], old["author"])
+    if not intake.same(old, fresh):
+        raise Refusal("the ruling's source changed; reconcile before acting")
+    intake.require(fresh, purpose=purpose, **fields)
+    require_active(run.goal, fresh)
+    return old
+
+
+def design(run, decision):
+    entry = quality.entry(run.ledger, decision)
+    if entry and entry["kind"] == "ask" and entry["status"] == "answered" and not entry.get("supersededBy"):
+        applied = any(a.get("decision") == decision and not a.get("void")
+                      for a in (run.quality or {}).get("amendments", []))
+        authority(run, decision, "amend" if applied else "design")
+
+
+def design_holds(run):
+    held = {}
+    for entry in (run.ledger or {}).get("entries", []):
+        if entry["status"] != "answered" or entry.get("supersededBy"):
+            continue
+        tasks = [block[len(run.prefix):] for block in entry["blocks"] if run.prefix and block.startswith(run.prefix)]
+        if tasks:
+            try:
+                design(run, entry["id"])
+            except Refusal as err:
+                held.update(dict.fromkeys(tasks, str(err)))
+    return held
+
+
+def instructions(goal):
+    return {d["id"]: d for d in goal.get("directives", []) if d["kind"] in ("directive", "correction") and d.get("observation")}
+
+
+def replacements(goal):
+    return {d["supersedes"]: d for d in goal.get("directives", []) if "supersedes" in d}
+
+
+def obligations(goal):
+    replaced = replacements(goal)
+    return [d for key, d in instructions(goal).items() if key not in replaced]
+
+
+def reconcile(run, event, host):
+    """Only a distinct owner message can replace earlier work. Keep the earlier facts for later edits."""
+    proof = event["observation"]
+    if "supersedes" not in proof["permission"]:
+        return
+    key = proof["permission"]["supersedes"]
+    prior = intake.text(key) and instructions(run.goal).get(key)
+    if not prior or prior["scope"] != event["scope"]:
+        raise Refusal("cite the earlier directive in the same goal and scope")
+    old = prior["observation"]
+    source = routing.source_message(old, host)
+    if ((proof["conversation"], proof["source"]) == (old["conversation"], old["source"])
+            or intake.moment(proof["at"]) < intake.moment(source.get("at", old["at"]))):
+        raise Refusal("record the owner's fresh instruction after the disputed original")
+    intake.require(proof, sourceRevision=source.get("revision", old["revision"]))
+    event.update(supersedes=key, sourceDigest=routing.source_digest(source, old["part"]))
+
+
+def require_current(run, event, host):
+    old = event["observation"]
+    # Other members also classify this instruction, but only its original scope can grant authority.
+    fresh = intake.observe(run, old["source"], old["conversation"], old["part"], old["author"],
+                           host=host, member=event["scope"])
+    if not intake.same(old, fresh):
+        raise Refusal("the directive's original changed; reconcile before acting")
+
+
+def disposition(run, request):
+    return run.goal.get("dispositions", {}).get(request, {}).get(run.workspace.name, {})
+
+
+def inputs(run):
+    """Retain pre-upgrade inputs verbatim. An unaffected member keeps its original review and proof."""
+    result = []
+    goal = getattr(run, "goal", {})
+    replaced = replacements(goal)
+    for event in goal.get("directives", []):
+        if event["kind"] not in ("directive", "correction") or event.get("id") in replaced:
+            continue
+        if not event.get("observation"):
+            result.append(event)
+            continue
+        resolution = disposition(run, event["id"])
+        if resolution.get("kind") in ("unaffected", "transfer"):
+            continue
+        if event["scope"] in ("goal", run.workspace.name) or resolution:
+            result.append([event["id"], event["revision"], resolution])
+    return result
+
+
+def resolve(run, args):
+    event = next((d for d in obligations(run.goal) if d["id"] == args.request), None)
+    if not event or not intake.text(args.reason):
+        raise Refusal("cite the recorded directive ID and explain how it affects this run")
+    host = intake.adapter(run)
+    require_current(run, event, host)
+    resolutions = run.goal.setdefault("dispositions", {}).setdefault(args.request, {})
+    name = run.workspace.name
+    assigned = any(v.get("transfer") == name for v in resolutions.values())
+    affected = event["scope"] in ("goal", name) or assigned
+    withdrawn = {w["run"] for w in run.goal.get("withdrawn", [])}
+    if name in withdrawn:
+        raise Refusal("a withdrawn member cannot change the disposition")
+    answer = {"revision": event["revision"], "reason": args.reason}
+    if args.unaffected:
+        if assigned or (event["changed"] and affected and not any(
+                r != name and v.get("amendment") and r not in withdrawn for r, v in resolutions.items())):
+            raise Refusal("a changed result cannot be dismissed; link the responsible member's amendment first")
+        receipts = [d for d in host.get("deliveries", []) if d.get("id") == args.disclosed]
+        if (not intake.text(args.disclosed) or host["host"] != event["observation"]["host"] or len(receipts) != 1
+                or receipts[0].get("request") != args.request or receipts[0].get("text") != args.reason
+                or receipts[0].get("to") != event["principal"] or receipts[0].get("state") != "delivered"):
+            raise Refusal("cite the host receipt disclosing this scoped explanation to the owner")
+        answer.update(kind="unaffected", disclosed=args.disclosed)
+    elif args.transfer:
+        if (assigned or args.transfer == name or args.transfer not in run.goal["members"] or args.transfer in withdrawn
+                or resolutions.get(args.transfer, {}).get("kind") in ("transfer", "unaffected")):
+            raise Refusal("transfer to a distinct active member that owns the requirement")
+        answer.update(kind="transfer", transfer=args.transfer)
+    elif args.clarify:
+        answer.update(kind="clarify")
+    else:
+        if not affected or not run.quality:
+            raise Refusal("link work only in an affected run with frozen checks")
+        criterion = args.criterion
+        if args.amendment:
+            change = next((a for a in run.quality["amendments"] if a["id"] == args.amendment), None)
+            if (not change or change.get("void") or change["action"] not in ("change", "add")
+                    or change["from"] == change["to"] or change.get("source") != event["id"]
+                    or change["ruling"] != quality.fingerprint(run.ledger, change["decision"])):
+                raise Refusal("link the current amendment authorized by this directive's ruling")
+            criterion = change["criterion"]
+        elif event["changed"]:
+            raise Refusal("a changed result requires an amendment, not an original check or task link")
+        item = next((c for c in quality.active(run.quality) if c["id"] == criterion), None)
+        if not item or (args.amendment and item["text"] != change["to"]):
+            raise Refusal("link an active current criterion")
+        answer.update(kind="verify", criterion=criterion, digest=item["digest"], amendment=args.amendment)
+    resolutions[name] = answer
+    return answer
+
+
+def bindings(run, ids, criteria):
+    links = {}
+    active = {d["id"]: d for d in obligations(run.goal)}
+    host = intake.adapter(run)
+    for key in ids:
+        item = disposition(run, key)
+        if key not in active or item.get("kind") != "verify" or criteria.get(item["criterion"]) != item["digest"]:
+            raise Refusal(f"{key} needs a matching current criterion and disposition before verification")
+        require_current(run, active[key], host)
+        links[key] = item
+    return links
+
+
+def pending(run, summary):
+    """Enumerate against current membership on every read, including runs added after the instruction."""
+    todo = []
+    events = instructions(run.goal)
+    if not events:
+        return todo
+    replaced = replacements(run.goal)
+    try:
+        host = intake.adapter(run)
+    except Refusal:
+        host = None
+    for key, event in events.items():
+        try:
+            if not host:
+                raise Refusal("host observation unavailable")
+            if key in replaced:
+                old = event["observation"]
+                source = routing.source_message(old, host)
+                if routing.source_digest(source, old["part"]) != replaced[key]["sourceDigest"]:
+                    raise Refusal("the disputed original changed again")
+                continue
+            require_current(run, event, host)
+        except Refusal as err:
+            todo.append({"id": key, "revision": event["revision"], "source": event["source"], "waiting": False,
+                         "step": f"{err}. Restore the original or record a fresh owner instruction with supersedes "
+                                 f"{key} and the disputed sourceRevision."})
+            continue
+        item = disposition(run, key)
+        kind = item.get("kind")
+        if kind in ("unaffected", "transfer"):
+            continue
+        if kind == "verify":
+            criterion = item["criterion"]
+            latest = next((c for c in reversed((run.quality or {}).get("checks", [])) if criterion in c["criteria"]), None)
+            if (latest and latest.get("directives", {}).get(key) == item and latest["outcome"] == "pass"
+                    and summary and not summary.get("fault") and criterion not in summary["gaps"]
+                    and any(c["id"] == criterion and c["digest"] == item["digest"] for c in quality.active(run.quality))):
+                continue
+            step = f"Verify the current result independently with quality.py check --directive {key} --criterion {criterion}."
+        elif kind == "clarify":
+            step = item["reason"]
+        else:
+            step = f"Use resolve-directive --request {key} to classify this member and link any required amendment."
+        todo.append({"id": key, "revision": event["revision"], "source": event["source"], "step": step,
+                     "waiting": kind == "clarify"})
+    return todo

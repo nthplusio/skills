@@ -1,0 +1,338 @@
+"""Findings outlive the check or handoff that reported them. Every transition uses a fresh CLI."""
+
+import hashlib
+import io
+import json
+from pathlib import Path
+import subprocess
+import sys
+import zipfile
+
+from test_acceptance import GoalRuns
+from test_quality import Quality
+from test_run import DEFECT, PASS, SCRIPT, SKILL, task
+
+
+class Reports(Quality):
+    def setUp(self):
+        super().setUp()
+        self.path = self.root / "result.txt"
+        self.start(task("a", pathsAllowed=[]), task("repair", pathsAllowed=[], acceptance=["Reject a missing move"]))
+        self.q_ok("freeze")
+        self.launch("a")
+        self.report = {**DEFECT, "id": "roster", "role": "verifier", "claim": "Valid substitution rejected",
+                       "evidence": "Roster changed between moves 2 and 3",
+                       "result": {"kind": "file", "path": str(self.path),
+                                  "digest": hashlib.sha256(self.path.read_bytes()).hexdigest()}}
+        self.key = "a@1:roster"
+
+    def submit(self, *reports):
+        return self.finish("a", PASS.replace("[]", json.dumps(reports)))
+
+    def triage(self, action, *args, key=None, refuse=False):
+        call = self.q_refused if refuse else self.q_ok
+        return call("triage", "--finding", key or self.key, "--disposition", action, *args)
+
+    def test_lost_quality_report_cannot_erase_the_handoff_defect(self):
+        self.submit(self.report)
+        path = self.workspace / "quality.json"
+        record = json.loads(path.read_text())
+        del record["findings"][self.key]
+        path.write_text(json.dumps(record))
+        self.assertIn(self.key, self.q_refused("status"))
+        self.assertIn("quality-fault", [a["type"] for a in self.next()["actions"]])
+
+    def test_bad_or_missing_structure_needs_resend_not_legacy_review(self):
+        path = self.root / "new.md"
+        for line in ("", "Findings: not-json", "Findings: []\nFindings: []", "Findings: [{}]",
+                     "Findings: " + json.dumps([{**self.report, "criteria": ["R99"]}])):
+            path.write_text(PASS.split("Findings:")[0] + line)
+            result = self.ok("complete", "--task", "a", "--result", "finished", "--handoff", path)
+            self.assertFalse(result["handoffAccepted"], line)
+            self.assertEqual(self.next()["quality"]["legacy"], {})
+        self.assertTrue(self.submit()["handoffAccepted"])
+
+    def test_deduplication_and_recurrence_keep_original_claim_and_disposition(self):
+        self.submit(self.report)
+        self.assertTrue(self.submit(self.report)["unchanged"])
+        args = ("report", "--source", "a@1", "--findings")
+        self.assertTrue(self.q_ok(*args, json.dumps([self.report]))["unchanged"])
+        self.assertIn("different report", self.q_refused(*args, json.dumps([{**self.report, "claim": "works"}])))
+        self.triage("reject", refuse=True)
+        self.triage("reject", "--contrary", "Trace 18 records the substitution")
+        recurrence = {**self.report, "recurs": self.key}
+        self.assertEqual(self.check("R1", outcome="fail", extra=["--findings", json.dumps([recurrence])]).returncode,
+                         0, self.last.stderr)
+        self.assertEqual(self.check("R1").returncode, 0, self.last.stderr)
+        current = self.next()["quality"]
+        self.assertEqual(current["findingBlockers"], ["Q1:roster"])
+        self.assertEqual(current["findings"][self.key]["report"], self.report)
+        self.assertEqual(current["findings"][self.key]["state"], "reject")
+        self.assertEqual(current["findings"]["Q1:roster"]["report"], recurrence)
+
+    def test_verifier_repair_needs_linked_current_positive_and_negative_proof(self):
+        self.submit(self.report)
+        self.assertIn("observable", self.triage("investigate", "--task", "a", refuse=True))
+        self.triage("fix", "--task", "repair")
+        self.launch("repair")
+        self.assertFalse(any(a["type"] == "finding" for a in self.next()["actions"]))
+        self.finish("repair")
+        self.assertEqual(self.check("R1", "repair.1").returncode, 0, self.last.stderr)
+        self.assertFalse(self.next()["quality"]["allCovered"])
+        self.assertEqual(self.coverage()["R1"]["blockingFindings"], [self.key])
+        self.triage("resolve", "--proof", "Q1", refuse=True)
+        link = ["--addresses", self.key]
+        self.assertIn("corrected result", self.check("R1", extra=link).stderr)  # same bytes
+        self.path.write_text("import sys\nprint('pass' if [s.split(':')[0] for s in sys.argv[1:]] == ['1','2','3'] else 'fail')\n")
+        both = list(link)
+        for label, moves, expected in (("substitution", ["1:A", "2:A", "3:B"], "pass"),
+                                       ("missing move", ["1:A", "3:B"], "fail")):
+            observed = subprocess.check_output([sys.executable, "-B", self.path, *moves], text=True).strip()
+            self.assertEqual(observed, expected)
+            both.extend(["--control", f"{label}: {expected}", observed])
+        self.assertEqual(self.check("R1", result=["--result-file", self.root / "handoff.md"], extra=both).returncode, 1)
+        self.assertIn("distinct --control", self.check("R1", extra=both[:-3]).stderr)
+        self.assertIn("observable checks", self.check("R1", extra=both).stderr)
+        self.assertEqual(self.check("R1", reviewer="T-repair", extra=both).returncode, 1)
+        self.assertEqual(self.check("R1", "repair.1", extra=both).returncode, 0, self.last.stderr)
+        self.assertFalse(self.next()["allPassed"])
+        self.triage("resolve", "--proof", "Q2")
+        self.assertTrue(self.next()["allPassed"])
+        self.path.write_text("new unverified edits")
+        self.triage("resolve", "--proof", "Q2", refuse=True)
+        self.assertEqual(self.check("R1", "repair.1").returncode, 0, self.last.stderr)
+        reopened = self.next()
+        self.assertEqual(reopened["quality"]["findings"][self.key]["state"], "reopened")
+        self.assertEqual(reopened["acceptance"]["state"], "not-accepted")
+        self.assertIn(self.key, " ".join(reopened["doNow"]))
+
+    def test_wait_and_defer_expose_dependency_and_limitations_never_supply_proof(self):
+        self.submit(self.report)
+        wait = ("--dependency", "roster data", "--party", "organizer", "--trigger", "roster published")
+        self.triage("wait", *wait[:-2], refuse=True)
+        self.triage("defer", *wait, refuse=True)
+        self.triage("wait", *wait)
+        out = self.next()
+        self.assertEqual(out["gates"][0]["party"], "organizer")
+        self.assertIn("roster published", out["gates"][0]["recovery"])
+        self.assertFalse(any(a["type"] == "finding" for a in out["actions"]))
+        self.triage("defer", *wait, "--basis", "next event")
+        self.assertIn(self.key, self.next()["quality"]["findingBlockers"])
+        self.triage("limitation", "--decision", self.decided(), "--basis", "only local data", refuse=True)
+        ruling = self.ask("Limit this review to the local roster")
+        self.link_answer(ruling, purpose="limitation", scope=self.workspace.name, finding=self.key)
+        self.triage("limitation", "--decision", ruling, "--basis", "only local data")
+        quality = self.next()["quality"]
+        self.assertEqual(quality["findingBlockers"], [])
+        self.assertIn("R1", quality["gaps"])
+        self.assertFalse(quality["allCovered"])
+        self.host_file.unlink()
+        self.assertEqual(self.q_ok("status")["findings"][self.key]["state"], "reopened")
+
+
+class Delivery(GoalRuns):
+    def test_only_current_owner_authority_for_this_run_and_finding_can_accept_a_limitation(self):
+        self.begin("dates")
+        self.accept()
+        self.close()
+        path = self.root / "dates-dates-handoff.md"
+        self.quality("check", "--criterion", "R1", "--reviewer", self.handles()[-1], "--outcome", "fail",
+                     "--expected", "no invented date", "--observed", "date uncertain", "--method", "compare",
+                     "--result-file", path).check_returncode()
+        self.check("--result-file", path)
+        key = "Q2:failure"
+
+        def ruling(question, source, words):
+            subprocess.run([sys.executable, "-B", SCRIPT.with_name("decisions.py"), "import", "--ledger",
+                            self.root / ".nthplusio-skills/decisions.json", "--kind", "ask", "--question", question,
+                            "--where", source, "--at", "2026-01-01T10:00:00Z", "--ruling", words],
+                           env=self.env, check=True, capture_output=True)
+
+        def limit(decision):
+            return self.quality("triage", "--finding", key, "--disposition", "limitation", "--decision", decision,
+                                "--basis", "Treat date as uncertain")
+
+        ruling("Which font?", "font", "Sans serif")
+        self.assertIn("link-ruling", limit("D1").stderr)
+        self.link_answer("D1", purpose="design")
+        self.assertIn("does not authorize", limit("D1").stderr)
+        ruling("Limit the previous review?", "previous", "Accept the earlier limitation")
+        self.link_answer("D2", purpose="limitation", scope="dates", finding="Q1:failure")
+        self.assertIn("does not authorize", limit("D2").stderr)
+        ruling("Allow this across runs?", "general", "Accept the general limitation")
+        self.link_answer("D3", purpose="limitation", finding=key)
+        self.assertIn("does not authorize", limit("D3").stderr)
+        self.assertEqual(self.ok("next")["quality"]["findings"][key]["history"], [])
+        self.assertIn(key, self.deliver(self.refused))
+
+        words = "Accept the uncertainty reported in Q2"
+        ruling("Accept this date limitation?", "dates-answer", words)
+        self.link_answer("D4", purpose="limitation", scope="dates", finding=key)
+        limit("D4").check_returncode()
+        self.ok("review-decisions", "--impact", "Date remains uncertain", "--area", "R1", "settled", words)
+        self.assertTrue(self.wide()["accepted"])
+        self.original("dates-answer", "ruling", words, scope="dates", purpose="limitation", finding=key, revision="v2")
+        status = self.ok("next")["quality"]
+        self.assertEqual(status["findings"][key]["state"], "reopened")
+        self.assertEqual(len(status["findings"][key]["history"]), 1)
+        self.assertFalse(self.wide()["accepted"])
+        self.assertIn(key, self.deliver(self.refused))
+
+    def test_a_passing_rerun_cannot_clear_a_defect_but_disposed_advice_does_not_veto_delivery(self):
+        self.begin("first")
+        self.assertTrue(self.accept()["goalAccepted"])
+        failed = self.quality("check", "--criterion", "R1", "--reviewer", self.handles()[-1], "--outcome", "fail",
+                              "--expected", "no invented date", "--observed", "ambiguous date", "--method", "compare",
+                              "--result-file", self.root / "first-dates-handoff.md")
+        self.assertEqual(failed.returncode, 0, failed.stderr)
+        result = self.quality("triage", "--finding", "Q2:failure", "--disposition", "wait", "--dependency", "date",
+                              "--party", "editor", "--trigger", "original date supplied")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse(any(a["type"] in ("finding", "evidence") for a in self.ok("next")["actions"]))
+        self.check("--result-file", self.root / "first-dates-handoff.md")
+        self.assertFalse(self.wide()["accepted"])
+        self.assertIn("Q2:failure", self.deliver(self.refused))
+        self.assertEqual(self.quality("triage", "--finding", "Q2:failure", "--disposition", "reject", "--contrary",
+                                      "Both dated source extracts agree").returncode, 0)
+        advisory = {**DEFECT, "severity": "advisory", "claim": "Improve source label"}
+        result = self.quality("report", "--source", "review@1", "--findings", json.dumps([advisory]))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse(self.wide()["accepted"])
+        result = self.quality("triage", "--finding", "review@1:failure", "--disposition", "defer", "--basis",
+                              "formatting outside date accuracy", "--dependency", "style guide", "--party", "editor",
+                              "--trigger", "style guide approved")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        out = self.ok("next")
+        self.assertEqual(out["quality"]["findingBlockers"], [])
+        self.assertTrue(out["decisionQueue"]["reviewRequired"])
+        self.assertFalse(out["goalWide"]["accepted"])
+        self.ok("review-decisions", "--impact", "The source label does not change either date",
+                "--area", "R1", "settled", "Both dated source extracts agree")
+        self.assertTrue(self.wide()["accepted"])
+        self.deliver(self.ok)
+
+
+class Legacy(GoalRuns):
+    def setUp(self):
+        super().setUp()
+        self.old = Path(self.briefs.name) / "previous"
+        archive = subprocess.run(["git", "archive", "--format=zip",
+                                  "3a5537a246aca6f7114d1f9366d131ce809e1912:skills/scoussens-skills/orchestrating-work"],
+                                 cwd=SKILL.parents[2], capture_output=True)
+        if archive.returncode:
+            self.skipTest("needs the actual pre-upgrade recorder and its unstructured fixture")
+        with zipfile.ZipFile(io.BytesIO(archive.stdout)) as source:
+            source.extractall(self.old)
+
+    def migrate(self, finish):
+        # Run the previous release's own CLI fixture. Its reader and writer know nothing about findings.
+        setup = """from test_acceptance import GoalRuns
+from pathlib import Path
+import sys
+t = GoalRuns()
+t.setUp()
+t.root = Path(sys.argv[1])
+t.env['ORCHESTRATE_STORE'] = sys.argv[2]
+t.begin('first')
+"""
+        old = subprocess.run([sys.executable, "-B", "-c", setup + finish, self.root, self.briefs.name],
+                             cwd=self.old / "evals", text=True, capture_output=True, env=self.env)
+        self.assertEqual(old.returncode, 0, old.stderr)
+        self.use("first")
+        cmd = [sys.executable, "-B", SCRIPT.with_name("recover.py"), "migrate", "--root", self.root, "--handle",
+               "lead", "--cutover", "--apply", "--previous-skill", self.old]
+        for repeated in (False, True):
+            result = subprocess.run(cmd, capture_output=True, text=True, env=self.env)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(json.loads(result.stdout).get("unchanged", False), repeated)
+        self.enter()
+
+    def test_archived_delivered_goal_survives_two_imports_and_staleness_still_counts(self):
+        self.migrate("t.accept(); t.close(); t.deliver(t.ok); t.ok('report')")
+        self.archived.update(self.handles())
+        self.observe()
+        view = self.ok("next")
+        self.assertEqual(view["delivery"], "delivered")
+        self.assertTrue(view["goalWide"]["accepted"])
+        self.assertTrue(view["closeout"])
+        self.assertEqual(view["actions"], [])
+        self.assertEqual(view["quality"]["legacy"]["dates@1"]["kind"], "legacy-unstructured")
+        self.assertEqual(view["quality"]["findings"], {})
+        (self.root / "first-dates-handoff.md").write_text("changed")
+        self.assertFalse(self.wide()["accepted"])
+
+    def test_one_uncovered_attempt_has_one_review_until_covered(self):
+        self.migrate("t.enter(); t.observe(); t.attempt('dates')")
+        self.observe()
+        for _ in range(2):
+            out = self.ok("next")
+            self.assertEqual([a["subject"] for a in out["actions"] if a["type"] == "legacy-review"], ["dates@1"])
+        self.attempt("review")
+        self.check("--result-file", self.root / "first-dates-handoff.md")
+        self.assertEqual(self.ok("next")["quality"]["legacyReviews"], [])
+
+    def test_an_old_run_check_keeps_its_limits_and_rechecks_a_later_linked_answer(self):
+        self.migrate("""from test_continuation import Checkpoint
+from test_run import FIELDS
+t.ledger = t.root / '.nthplusio-skills/decisions.json'
+Checkpoint.decide(t, 'add', '--question', 'Which time zone?', *FIELDS, '--block', 'first/dates')
+Checkpoint.decide(t, 'shown', 'D1', '--where', 'question')
+Checkpoint.decide(t, 'answer', 'D1', '--source', 'owner', '--where', 'answer', '--ruling', 'Use UTC')
+Checkpoint.decide(t, 'consequence', 'D1', '--kind', 'none', '--what', 'The sources already use UTC')
+t.accept()
+""")
+        self.observe()
+        self.assertTrue(self.ok("next")["quality"]["allCovered"])
+        self.link_answer("D1", purpose="design")
+        original = self.host_file.read_bytes()
+        self.original("answer", "ruling", "Use local time", revision="v2", purpose="design")
+        self.assertIn("D1", self.ok("next")["quality"]["gaps"]["R1"])
+        self.host_file.write_bytes(original)
+        self.assertTrue(self.ok("next")["quality"]["allCovered"])
+
+    def test_an_old_rerun_without_the_citation_still_depends_on_the_original_answer(self):
+        self.migrate("""from test_continuation import Checkpoint
+t.ledger = t.root / '.nthplusio-skills/decisions.json'
+Checkpoint.decide(t, 'import', '--kind', 'ask', '--question', 'Which time zone?', '--where', 'choice',
+                  '--ruling', 'Use UTC', '--at', '2026-01-01T10:00:00+00:00')
+Checkpoint.decide(t, 'consequence', 'D1', '--kind', 'none', '--what', 'Both sources already use UTC')
+path = t.root / 'first-dates-handoff.md'
+t.accept('--result-file', path, '--decision', 'D1')
+path.write_text(path.read_text() + 'More evidence.')
+t.attempt('review')
+t.check('--result-file', path)
+""")
+        self.observe()
+        self.assertTrue(self.ok("next")["quality"]["allCovered"])
+        self.link_answer("D1", purpose="design")
+        original = self.host_file.read_bytes()
+        self.original("choice", "ruling", "Use local time", revision="v2", purpose="design")
+        self.assertIn("D1", self.ok("next")["quality"]["gaps"]["R1"])
+        self.host_file.write_bytes(original)
+        self.assertTrue(self.ok("next")["quality"]["allCovered"])
+
+        from test_continuation import Checkpoint
+        self.ledger = self.root / ".nthplusio-skills/decisions.json"
+        Checkpoint.decide(self, "import", "--kind", "ask", "--question", "Which time zone?", "--where", "new",
+                          "--ruling", "Use local time", "--at", "2026-01-02T10:00:00+00:00")
+        Checkpoint.decide(self, "supersede", "D1", "--by", "D2")
+        self.assertFalse(self.ok("next")["quality"]["allCovered"])
+        self.link_answer("D2", purpose="design")
+        self.assertFalse(self.ok("next")["quality"]["allCovered"])
+        self.check("--result-file", self.root / "first-dates-handoff.md")
+        self.assertTrue(self.ok("next")["quality"]["allCovered"])
+
+    def test_an_old_failed_check_survives_an_old_passing_rerun(self):
+        self.migrate("""t.accept()
+path = t.root / 'first-dates-handoff.md'
+failed = t.quality('check', '--criterion', 'R1', '--reviewer', t.handles()[-1], '--outcome', 'fail',
+                   '--expected', 'no invention', '--observed', 'invented month', '--method', 'compare', '--result-file', path)
+failed.check_returncode()
+t.check('--result-file', path)
+""")
+        self.observe()
+        out = self.ok("next")
+        self.assertFalse(out["goalAccepted"])
+        self.assertEqual(out["quality"]["legacyReviews"], [])
+        self.assertEqual(out["quality"]["findingBlockers"], ["Q2:failure"])
+        self.assertEqual(out["quality"]["findings"]["Q2:failure"]["report"]["evidence"], "invented month")

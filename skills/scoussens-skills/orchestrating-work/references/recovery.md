@@ -12,8 +12,9 @@ Read this when you set up a lead's storage, come back with an empty context, los
 | `goals/<id>.json` | A goal: its lead, the outcome, criteria with IDs and a digest, and accepted evidence |
 | `<slug>/parent.json` | The goal this run belongs to. `state.json` keeps its own schema. |
 | `journal/<op>.json` | A write that spans records, saved before any of them changes |
+| `migrations/pending.json` | The fenced replacement of a whole generation, including its fallback files |
 
-Each run names its goal and each goal names its lead. New goals also list their contributing runs. Joining a goal records the membership and parent link together, including existing links for older goals. If a contributor disappears, restore its records before delivery. `leads`, `goals` and `journal` are reserved, so no run workspace may use those names.
+Each run names its goal and each goal names its lead. New goals also list their contributing runs. Joining a goal records the membership and parent link together, including existing links for older goals. If a contributor disappears, restore its records before delivery. `leads`, `goals`, `journal` and `migrations` are reserved, so no run workspace may use those names.
 
 A new run starts a new goal. Pass `--goal <id>` to `init` when the run continues an open goal of yours.
 
@@ -22,6 +23,36 @@ A new run starts a new goal. Pass `--goal <id>` to `init` when the run continues
 `run.py` writes each file beside the live one, flushes and checks it, and copies a valid live file to `<name>.bak`. Then it replaces the live file in one step and syncs the folder. A crash leaves the old file or the new one. A write that spans records goes to `journal/` first, with the digest each file must hold beforehand. `resume`, `init` and `import` finish every pending operation before they read anything. Finishing one twice changes nothing.
 
 An operation stays pending when a file holds neither its expected bytes nor its new ones. `resume` names it as a fault. Compare the file with the journal entry, keep what is right, delete the journal file, then resume again.
+
+## Change runtimes as a whole generation
+
+Resolve the skill directory whose instructions the host loaded. Never select a cache folder by date. Use its `scripts/recover.py` to check the actual commands, including helpers that still run at an old path. The following previews write nothing:
+
+```sh
+python3 -B "$skill/scripts/recover.py" binding --root "$root" --handle "$lead" --skill "$skill" --recorder "$run_py" --quality "$quality_py"
+python3 -B "$skill/scripts/recover.py" migrate --root "$root" --handle "$lead"
+```
+
+Compare `bound`, `expected`, `observed`, `helpers`, `policies` and the hook diagnostics. Use the returned `invocation` for all commands on this host. An adapter can pass `ORCHESTRATE_SKILL`, `ORCHESTRATE_RUN_PY` and `ORCHESTRATE_QUALITY_PY` to identify its paths. Fix an incorrect path before changing the records. `resume` reports a mismatch before advancing the entry epoch. Without hooks, use the matching `run.py resume` manually.
+
+1. Review every affected run and root, active attempt, reservation, grant, remaining budget and changed default. For a schema 7 lead, keep a separate copy of the original skill. Stop hooks and other writers, including ledger edits. With the original recorder, finish ordinary journals, settle outstanding effects, sync the last consistent plan and verify a durable checkpoint. Stop that recorder too. Isolate the old checkout from all writable records and the store. A local fence cannot stop a different copy elsewhere.
+2. Preview again. For each lead, use its `source` digest as `$digest`. Confirm isolation with `--cutover` only when no other writer can act:
+
+   ```sh
+   python3 -B "$skill/scripts/recover.py" migrate --root "$root" --handle "$lead" --previous-skill "$old_skill" --source "$digest" --apply --cutover
+   ```
+
+3. If interrupted, repeat the same command with the same runtime. Keep `.history-conflict` and `migrations/pending.json` in place. Never move the intent into `journal/`, copy a single `.bak` over a live file, or start a writer against a mixed generation. On conflict, preserve both sets and reconcile the named bytes against the verified checkpoint. Unknown versions, damaged backups or missing history require recovery of the whole set.
+4. Compare the receipt's obligations and preserved facts before any new write. Read `recover.py rollback --root "$root" --handle "$lead"` for the available generation. To reverse the cutover, keep writers isolated and repeat that rollback command with `--apply --cutover`. Switch to its returned original invocation. The store pins the verified prior checkpoint across rotation. **The first subsequent write or external effect closes rollback**, including a normal `resume`. After that, reconcile forward.
+5. To continue on the new runtime, check `binding`, then `resume`. Compare obligations across entries. Reconcile and observe workers afresh. Do not carry an old token, observation or checked hook forward. Migration disables monitoring. Recheck each host independently before enabling it.
+
+The recorder maps area and outcome labels to permanent keys from the last synced plan. A changed or ambiguous subject needs review. Keep existing criterion, decision and attempt IDs. A settings refresh records the previous policy and does not release an owner constraint.
+
+`limits.dispatches` no longer sets a launch ceiling. If `launchBudget.clarify` shows a previous value or increase, explain the changed premise and ask the owner once for the goal. Keep unrelated work moving. Record the owner's answer in the decision ledger and link the original with `link-ruling --purpose budget`. The goal-scoped source part must specify an integer `ceiling` or `ceiling: null` for an explicit release. Use `run.py budget <workspace> --writer <lead> --seen <token> --decision D# --ceiling N` or `--unlimited` for that release.
+
+Read `launchBudget` after recording or replaying an answer. The owner's latest original message governs, even if an older answer arrived last. A new goal-wide budget directive holds launches until you link the ruling and record it with `budget`. If rulings at the same instant disagree, ask for a later ceiling or explicit release. If `launchBudget.reservationHold` names a disputed ruling, restore the original observation or link and record a later answer under a new decision ID. Never fall back to an earlier permission.
+
+Confirmed starts, retries and outstanding reservations count across all member runs. A successor uses `init --goal <id>` to continue that budget. Collect receipts for work already sent without launching again.
 
 ## A store makes the role survive losing the workspace
 
@@ -89,6 +120,6 @@ The pointer's command carries `--hook <harness>`, so running it records that har
 
 A harness that discovery has not saved, such as Codex before you run harness-discovery for it, is not listed. Run harness-discovery for it.
 
-An installed hook calls `run.py` at a path. A path with a version in it, such as a plugin cache folder, stops existing when the skill updates. `recover.py restore` reports the installed Amp hook as `hooks.amp.ok`. When it is `false`, edit `RUN_PY` in `.amp/plugins/orchestrate-resume.ts` yourself. Restore never edits a hook.
+An installed hook calls `run.py` at a path. `recover.py restore` reports the installed Amp hook as `hooks.amp.ok`. When it is `false`, disable the stale adapter and check both its protocol and its target against `recover.py binding`. Restore never edits a hook. Record the actual coverage on each host with `recover.py hooks --root <root> --handle <lead> --host <host> --entry installed --turn-end disabled --reason 'manual recovery'`. Each stage accepts `installed`, `exercised`, `disabled` with a reason, or `unavailable`. Only record `exercised` after observing that stage on this host.
 
 Check a hook after you install or upgrade it. Run it by hand with the event payload its harness sends, as `evals/test_run.py` does under `Hooks`. Expect the pointer for your handle and nothing for another handle. A skill alone cannot intercept every edit or compaction. Where the harness has neither a hook nor a store, tell the owner that automatic role recovery cannot be guaranteed.

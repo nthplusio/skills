@@ -5,7 +5,11 @@ deliver it, ordered by their own dependsOn; its `after` names what its design wa
 From these and the run's state, `evaluate` says where each outcome stands (done, current, upcoming or remaining),
 what blocks it, and what the lead must plan now. run.py reads it; nothing here writes."""
 
+import hashlib
+import json
 import re
+from collections import Counter, defaultdict
+from graphlib import CycleError, TopologicalSorter
 
 DECISION = re.compile(r"D[1-9][0-9]*")
 PROGRESS = "task:"  # prefix of a task's progress in the decision review's inputs
@@ -15,6 +19,47 @@ PLAN_IT = ("Design it now, while workers run: split it into tasks in plan.json, 
 
 def items(plan):
     return [{"id": f"O{i}", **item} for i, item in enumerate(plan.get("outcomes", []), 1)]
+
+
+def assign_keys(meta, plan):
+    """Bind labels at sync, never at read time. Match only exact, unique subjects across edits."""
+    prior = meta.get("planKeys", {})
+    if prior.get("revision") == meta["planDigest"]:
+        return
+    revision = meta["planDigest"]
+    keys = {"revision": revision, "labels": {}, "subjects": {}, "references": {}, "ambiguous": []}
+    for prefix, subjects in (("A", plan.get("decisionAreas", [])), ("O", [i["outcome"] for i in items(plan)])):
+        previous = {}
+        for key, text in prior.get("subjects", {}).items():
+            if key.startswith(prefix):
+                previous.setdefault(text, []).append(key)
+        counts = Counter(subjects)
+        for index, text in enumerate(subjects, 1):
+            label = f"{prefix}{index}"
+            matches = previous.get(text, [])
+            if counts[text] == 1 and len(matches) == 1:
+                key = matches[0]
+            else:
+                seed = [meta["runId"], meta["startedAt"], meta["revision"], revision, label]
+                key = prefix + "-" + hashlib.sha256(json.dumps(seed).encode()).hexdigest()[:20]
+                if counts[text] > 1 or len(matches) > 1:
+                    keys["ambiguous"].append(label)
+            keys["labels"][label] = key
+            keys["subjects"][key] = text
+    reopen = set(keys["ambiguous"])
+    for item in items(plan):
+        keys["references"][keys["labels"][item["id"]]] = [keys["labels"].get(ref, ref) for ref in item["criteria"]]
+        if item["id"] in reopen:
+            reopen.update(item["criteria"])
+    if not prior:
+        keys["original"] = {"revision": revision, "labels": dict(keys["labels"]), "references": keys["references"]}
+        review = meta.get("decisionReview")
+        if review and "coverage" in review:
+            review["coverage"] = {keys["labels"].get(k, k): v for k, v in review["coverage"].items()
+                                  if k not in reopen and (not k.startswith("A") or k in keys["labels"])}
+    else:
+        keys["original"] = prior["original"]
+    meta["planKeys"] = keys
 
 
 def check(plan, active_ids=None):
@@ -65,10 +110,189 @@ def progress(run, digest):
     return result
 
 
-def reopened(plan, moved):
-    """The criteria of every outcome that names something in moved, a set of task names and decision IDs."""
-    return {ref for item in items(plan) if moved.intersection(set(item.get("tasks", [])) | set(item.get("after", [])))
-            for ref in item["criteria"]}
+def descendants(edges, roots):
+    found = set(roots)
+    todo = list(found)
+    while todo:
+        for child in edges.get(todo.pop(), []):
+            if child not in found:
+                found.add(child)
+                todo.append(child)
+    return found
+
+
+def prerequisites(run, entries):
+    ledger = {e["id"]: e for e in (run.ledger or {}).get("entries", [])}
+    parents = {key: entry["after"] for key, entry in ledger.items()}
+    ids = descendants(parents, [e["id"] for e in entries])
+    missing = ids - ledger.keys()
+    if missing:
+        raise ValueError("Missing decision prerequisites: " + ", ".join(sorted(missing)))
+    try:
+        TopologicalSorter({key: parents[key] for key in sorted(ids)}).prepare()
+    except CycleError as err:
+        raise ValueError("Decision cycle: " + " -> ".join(err.args[1])) from err
+    return [e for key, e in ledger.items() if key in ids]
+
+
+def review(run, entries, areas, labels, proposals, directives, digest):
+    """Compare exact inputs, following both old and current links so removing a link cannot hide its impact."""
+    prior = run.meta.get("decisionReview", {})
+    quality = run.quality or {}
+    amendments = quality.get("amendments", [])
+    goal = digest([run.plan, directives, amendments])
+    edges = defaultdict(set)
+    inputs = {"plan": digest(run.plan), "goal": digest(run.plan["goal"])}
+    scoped = {e["id"] for e in entries}
+    for entry in prerequisites(run, entries):
+        key = entry["id"]
+        inputs[key] = digest({k: v for k, v in entry.items() if k not in ("shown", "consequences")})
+        for parent in entry["after"]:
+            edges[parent].add(key)
+        if entry.get("supersededBy"):
+            edges[key].add(entry["supersededBy"]["by"])
+        for block in entry["blocks"]:
+            if run.prefix and block.startswith(run.prefix):
+                edges[key].add(PROGRESS + block[len(run.prefix):])
+        for criterion in (entry.get("determination") or {}).get("criteria", []):
+            edges[criterion].add(key)
+    edges["goal"].update(scoped)
+    for label, text in areas.items():
+        key = labels.get(label, label)
+        inputs[key] = digest(text)
+        edges["goal"].add(key)
+    for route in run.plan.get("decisionRoutes", []):
+        key = "topic:" + route["topic"]
+        inputs[key] = digest(route)
+        for parent in route["after"]:
+            edges[parent].add(key)
+    for item in items(run.plan):
+        key = labels.get(item["id"], item["id"])
+        refs = [labels.get(ref, ref) for ref in item["criteria"]]
+        inputs[key] = digest({**item, "id": key, "criteria": refs})
+        edges[key].update(refs)
+        for name in item.get("tasks", []) + item.get("after", []):
+            edges[name if DECISION.fullmatch(name) else PROGRESS + name].add(key)
+        for ref in refs:
+            edges[ref].update(PROGRESS + name for name in item.get("tasks", []))
+    for name, task in run.tasks.items():
+        inputs["work:" + name] = digest(task)
+        edges["work:" + name].add(PROGRESS + name)
+        for parent in task.get("dependsOn", []) + ([task["verifies"]] if task.get("verifies") else []):
+            edges[PROGRESS + parent].add(PROGRESS + name)
+        for leaf in run.leaves(name):
+            if leaf != name:
+                edges[PROGRESS + leaf].add(PROGRESS + name)
+    for key, brief in quality.get("briefs", {}).items():
+        for decision in brief.get("decisions", []):
+            edges[decision].add(PROGRESS + key)
+    for criterion in quality.get("criteria", []):
+        if criterion["scope"] != "run":
+            edges[criterion["id"]].add(PROGRESS + criterion["scope"])
+    for check in quality.get("checks", []):
+        for parent in [*check["criteria"], *check["dependsOn"], *check["rulings"],
+                       *(PROGRESS + name for name in check["attempts"])]:
+            edges[parent].add(check["id"])
+    for item in amendments:
+        key = "amendment:" + item["id"]
+        inputs[key] = digest(item)
+        edges[key].add(item["criterion"])
+        if item.get("decision"):
+            edges[item["decision"]].add(item["criterion"])
+    goal_record = getattr(run, "goal", {})
+    for ident, request in getattr(run, "lead", {}).get("intake", {}).items():
+        if request["goal"] != goal_record.get("id") or request["run"] != run.workspace.name:
+            continue
+        route = goal_record.get("routes", {}).get(ident, {})
+        key = "request:" + ident
+        inputs[key] = digest([request, route.get("id")])
+        if route.get("disposition") == "attach":
+            edges[key].add(PROGRESS + route["link"])
+    originals = {e["id"]: e for e in goal_record.get("directives", []) if e.get("observation")}
+    links, unresolved = {}, []
+    for event in directives:
+        if not isinstance(event, list):  # pre-observation instruction, already part of the goal digest
+            continue
+        ident, revision, link = event
+        key = "directive:" + ident
+        inputs[key] = digest([event, originals[ident]["observation"]["digest"]])
+        links[ident] = link
+        if link.get("kind") != "verify" or link.get("revision") != revision or not any(
+                c["id"] == link["criterion"] and c["digest"] == link["digest"] and c["status"] == "active"
+                for c in quality.get("criteria", [])):
+            unresolved.append(ident)
+            edges[key].add("goal")
+        else:
+            edges[key].add(link["criterion"])
+            if link.get("amendment"):
+                edges[key].add("amendment:" + link["amendment"])
+    results = progress(run, digest)
+    inputs.update(results)
+    research = {v["detail"] for v in prior.get("coverage", {}).values() if v["kind"] == "research"}
+    for name, row in run.rows.items():
+        key = "result:" + name
+        if not row["handoffPath"] or (PROGRESS + name not in results and name not in proposals and name not in research
+                                      and key not in prior.get("inputs", {})):
+            continue
+        path = run.workspace / row["handoffPath"]
+        inputs[key] = hashlib.sha256(path.read_bytes()).hexdigest() if path.is_file() else "missing"
+        edges[key].add(PROGRESS + name)
+    for name, path in proposals.items():
+        inputs["proposal:" + name] = digest([path, inputs["result:" + name]])
+    for key, finding in quality.get("findings", {}).items():
+        inputs["finding:" + key] = digest(finding["report"])
+        edges["finding:" + key].update(finding["report"]["criteria"])
+    snapshot = {"goal": goal, "inputs": inputs, "proposals": proposals, "links": links,
+                "edges": {k: sorted(v) for k, v in edges.items()}}
+    for source, targets in prior.get("edges", {}).items():
+        edges[source].update(targets)
+    for key, basis in prior.get("coverage", {}).items():
+        detail = basis["detail"]
+        if basis["kind"] == "decision":
+            edges[detail].add(key)
+            edges[key].add(detail)
+        elif basis["kind"] == "conditional":
+            edges["topic:" + detail].add(key)
+        elif basis["kind"] == "research":
+            edges[PROGRESS + detail].add(key)
+    old = prior.get("inputs", {})
+    changed = {key for key in inputs.keys() | old.keys() if inputs.get(key) != old.get(key)}
+    if "edges" not in prior:
+        # An unchanged pre-upgrade review is historical evidence, not a review of newly changed inputs.
+        if prior and prior["goal"] == goal:
+            changed = {k for k in changed if k in old or DECISION.fullmatch(k) or k.startswith(PROGRESS)}
+        elif not prior and not (scoped or areas or amendments or directives or proposals or run.settings.get("seatPlan")):
+            changed = {k for k in changed if k.startswith(PROGRESS) and inputs[k] != "open"}
+    if prior and prior["goal"] != goal and not changed:
+        changed.add("plan")
+    changes, affected = [], set()
+    area_keys = {labels.get(label, label) for label in areas}
+    for key in sorted(changed):
+        targets = descendants(edges, [key]) if prior else {key}
+        affected.update(targets)
+        change = {"id": key, "before": old.get(key), "content": inputs.get(key),
+                  "areas": sorted(targets & area_keys), "affected": sorted(targets - {key})}
+        changes.append({**change, "digest": digest(change)})
+    return snapshot, changes, affected, unresolved
+
+
+def dispositions(queue, changes, reconsider):
+    from persistence import Refusal
+
+    wanted = {item["id"]: item["digest"] for item in queue["changes"]}
+    wanted.update(dict.fromkeys(queue["reconsider"]))
+    result = {}
+    for key, digest, action, reason in [*changes, *((k, None, a, r) for k, a, r in reconsider)]:
+        if key in result or key not in wanted or wanted[key] != digest:
+            raise Refusal(f"{key}: stale, unknown or repeated review input; inspect next again")
+        if action not in ("retain", "revise", "supersede", "retire") or len(reason.split()) < 3:
+            raise Refusal(f"{key}: explain why to retain, revise, supersede or retire it")
+        result[key] = {"action": action, "reason": reason.strip()}
+    missing = sorted(wanted.keys() - result.keys())
+    if missing:
+        raise Refusal("supply --change ID DIGEST ACTION REASON for each changed input and --reconsider ID ACTION REASON "
+                      "for each affected descendant: " + ", ".join(missing))
+    return result
 
 
 def unbroken(plan, areas, coverage):
@@ -151,24 +375,29 @@ def evaluate(run):
             for ref in item.get("after", []):
                 if DECISION.fullmatch(ref):
                     if ref not in entries:
-                        faults.append(f"{ident}: after names {ref}, which is not in the decision ledger")
+                        fault = f"{ident}: after names {ref}, which is not in the decision ledger"
+                        faults.append(fault)
+                        blockers.append(ref)
+                        actionable.append({"id": f"{ident}:{ref}", "criteria": item["criteria"],
+                                           "what": f"the outcome breakdown is inconsistent: {fault}",
+                                           "do": "Correct plan.outcomes or the ledger, then sync."})
                     elif ref in opened:
                         blockers.append(ref)
                 else:
                     blockers += [leaf for leaf in run.uncleared(ref) if leaf not in blockers]
             state = "blocked" if blockers else "unplanned"
             if state == "unplanned":
-                actionable.append({"what": f"{ident} ({criteria}) has no tasks and nothing in its way: "
+                actionable.append({"id": ident, "criteria": item["criteria"],
+                                   "what": f"{ident} ({criteria}) has no tasks and nothing in its way: "
                                            f"{' '.join(item['outcome'].split())}", "do": PLAN_IT})
         if unchecked:
-            actionable.append({"what": f"{ident} ({criteria}): no check covers {', '.join(unchecked)}",
+            actionable.append({"id": ident, "criteria": item["criteria"],
+                               "what": f"{ident} ({criteria}): no check covers {', '.join(unchecked)}",
                                "do": "Add them to the final check's dependsOn or give them a verifier, then sync, "
                                      "so their result is checked before the goal is accepted."})
-        outcomes.append({"id": ident, "outcome": item["outcome"], "criteria": item["criteria"], "horizon": horizon,
+        key = run.meta.get("planKeys", {}).get("labels", {}).get(ident)
+        outcomes.append({"id": ident, "key": key, "outcome": item["outcome"], "criteria": item["criteria"], "horizon": horizon,
                          "state": state, "tasks": tasks, "blockers": blockers, "unchecked": unchecked})
-    for fault in faults:
-        actionable.append({"what": f"the outcome breakdown is inconsistent: {fault}",
-                           "do": "Correct plan.outcomes or the ledger, then sync."})
     return {"outcomes": outcomes, "blockers": {o["id"]: o["blockers"] for o in outcomes if o["blockers"]},
             "actionable": actionable, "fault": "; ".join(faults) or None,
             "acceptsGoal": not faults and all(o["horizon"] == "done" and not o["unchecked"] for o in outcomes)}

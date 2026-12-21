@@ -5,8 +5,11 @@ import hashlib
 import json
 from pathlib import Path
 import re
-import subprocess
 import sys
+
+import diagnostics
+
+HOOK_PROTOCOL = 2
 
 
 def main():
@@ -20,7 +23,7 @@ def main():
             r"^\s*(?:please\s+)?(?:pause|stop|cancel)(?:\s+(?:this|the))?(?:\s+(?:run|orchestration|watchdog))?(?:[.,!]|\s*$)",
             prompt, re.I))
         active = event.get("stop_hook_active")
-        if not pause and (hook != "Stop" or not isinstance(active, bool)
+        if not pause and hook != "UserPromptSubmit" and (hook != "Stop" or not isinstance(active, bool)
                           or event.get("permission_mode") == "plan"):
             return
         writer = event.get("session_id")
@@ -30,23 +33,25 @@ def main():
         root = Path(directory)
         if client not in ("claude", "codex") or not (root / ".orchestrate").is_dir():
             return
+        if hook == "UserPromptSubmit" and not pause:
+            alerts = diagnostics.notices(root / ".orchestrate", writer)
+            if alerts:
+                print(json.dumps({"hookSpecificOutput": {"hookEventName": hook, "additionalContext": "\n".join(alerts)}}))
+            return
         session = hashlib.sha256(writer.encode()).hexdigest()
         marker = root / ".orchestrate" / f".watchdog-{client}-{session}"
         recorder = Path(__file__).resolve().parents[2] / "scripts" / "run.py"
-        result = subprocess.run([sys.executable, "-B", str(recorder), "leads", "--root", str(root),
-                                 "--handle", writer, "--pause-watchdog" if pause else "--watchdog"],
-                                capture_output=True, text=True, timeout=2 if pause else 10)
+        host = "Claude Code" if client == "claude" else "Codex"
+        recovery, warning = diagnostics.invoke(recorder, root, writer, host, "pause" if pause else "watchdog", HOOK_PROTOCOL)
         # An active Stop might belong to a different hook. Only follow our own recovery.
         previous = marker.read_text() if active and not pause and marker.is_file() and not marker.is_symlink() else None
         marker.unlink(missing_ok=True)
-        if pause or result.returncode or not result.stdout.strip():
+        if warning:
+            print(json.dumps({"systemMessage": warning}))
             return
-        recovery = json.loads(result.stdout)
-        if not isinstance(recovery, dict) or not isinstance(recovery.get("message"), str):
+        if not recovery:
             return
-        limit = recovery.get("limit", 1)
-        if type(limit) is not int or limit < 1:
-            return
+        limit = recovery["limit"]
         reason = recovery["message"]
         if "progress" not in recovery:
             if active:
@@ -71,7 +76,10 @@ def main():
                         return
             with marker.open("x") as out:
                 json.dump({"progress": progress, "count": count + 1}, out)
-    except (OSError, ValueError, subprocess.TimeoutExpired):
+    except OSError:
+        print(json.dumps({"systemMessage": diagnostics.MANUAL}))
+        return
+    except ValueError:
         return
     if client == "claude":
         print(json.dumps({"hookSpecificOutput": {"hookEventName": "Stop", "additionalContext": reason}}))

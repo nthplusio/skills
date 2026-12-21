@@ -33,8 +33,10 @@ from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 
-SCHEMA_VERSION = 1
-RESERVED = ("leads", "goals", "journal")  # folder names under .orchestrate/ that are not run workspaces
+import binding
+
+SCHEMA_VERSION = 2
+RESERVED = ("leads", "goals", "journal", "migrations")
 CARD_BYTES = 4096
 PAGE_BYTES = 3000  # what one page of obligations may take, leaving room for the page's own fields
 KEEP_CHECKPOINTS = 3
@@ -44,6 +46,8 @@ RUN_FILES = REQUIRED + ("quality.json", "lifecycle.json", "decision-weights.json
                         "watchdog.paused")
 RUN_DIRS = ("handoffs", "briefs")
 TRANSIENT = ("watchdog.paused",)  # removed on purpose when the run resumes, so a later checkpoint may lack it
+MONITORING_PAUSED = ("watchdog.paused suspends automatic monitoring only. Read the owner's full instruction. "
+                     "Use sync --watchdog only if continued monitoring is confirmed.")
 DISCOVERY = Path(".nthplusio-skills") / "discovery.json"
 CREDENTIAL = re.compile(
     rb"-----BEGIN [A-Z ]*PRIVATE KEY-----|\b(?:gh[pousr]_|github_pat_)[A-Za-z0-9_]{30,}|"
@@ -251,13 +255,22 @@ def read_record(path):
         return None, None
     except (OSError, ValueError) as err:
         return None, f"{path} cannot be read ({err.__class__.__name__}: {err})"
-    if not isinstance(data, dict) or data.get("schemaVersion") != SCHEMA_VERSION:
-        return None, f"{path} is not a record this script wrote"
+    if not isinstance(data, dict) or type(data.get("schemaVersion")) is not int or data["schemaVersion"] not in (1, 2):
+        return None, f"{path} has an unsupported version; use the matching runtime and whole-generation recovery"
     return data, None
+
+
+def require_binding(records, lead, meta=None):
+    report = binding.inspect(Path(records).parent, lead)
+    if report["mismatches"]:
+        raise Refusal("; ".join(report["mismatches"]) + "; check recover.py binding and preview recover.py migrate")
+    if meta and meta.get("policyRevision") != binding.policy_revision(meta):
+        raise Refusal("effective policy revision does not match the frozen settings; use whole-generation recovery")
 
 
 def new_lead(handle, store):
     return {"schemaVersion": SCHEMA_VERSION, "kind": "lead", "id": lead_id(handle), "handle": handle,
+            "binding": binding.fingerprint(binding.SKILL),
             "lineage": os.urandom(16).hex(),
             "status": "active", "revision": 1, "ownershipRevision": 1, "createdAt": now(), "store": store,
             "epoch": {"number": 0, "startedAt": None}, "hosts": {}, "principals": [], "grants": [],
@@ -274,7 +287,7 @@ def criteria_of(plan):
 def new_goal(gid, lid, plan, imported, run):
     criteria, digest = criteria_of(plan)
     outcome = plan.get("goal") if isinstance(plan, dict) else None
-    return {"schemaVersion": SCHEMA_VERSION, "kind": "goal", "id": gid, "lead": lid, "status": "open",
+    return {"schemaVersion": 1, "kind": "goal", "id": gid, "lead": lid, "status": "open",
             "revision": 1, "createdAt": now(), "outcome": outcome if isinstance(outcome, str) else None,
             "criteria": criteria, "criteriaDigest": digest, "amendments": [], "decisions": [], "evidence": [],
             "imported": imported, "members": [run]}
@@ -359,6 +372,7 @@ def commit(records, label, writes):
     root = Path(records).parent
     op_id = f"{datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S%f')}-{label}"
     op = {"schemaVersion": SCHEMA_VERSION, "id": op_id, "createdAt": now(), "label": label,
+          "runtime": binding.fingerprint(binding.SKILL),
           "writes": [{"path": Path(path).resolve().relative_to(root.resolve()).as_posix(), "expect": expect,
                       "sha": sha(data), "data": base64.b64encode(data).decode()} for path, expect, data in writes]}
     path = journal_dir(records) / f"{op_id}.json"
@@ -372,6 +386,9 @@ def apply(records, path):
     skipped. A file that holds neither what the operation expected nor its new bytes is a conflict, and the
     operation stays pending for the lead to resolve."""
     op = json.loads(Path(path).read_text(encoding="utf-8"))
+    if op.get("schemaVersion") not in (1, SCHEMA_VERSION) or (
+            op["schemaVersion"] == SCHEMA_VERSION and op.get("runtime") != binding.fingerprint(binding.SKILL)):
+        raise Refusal(f"pending operation {op['id']} requires its original runtime before recovery")
     root = Path(records).parent
     for write in op["writes"]:
         target = root / write["path"]
@@ -394,6 +411,8 @@ def require_consistent_history(records):
     marker = Path(records) / ".history-conflict"
     if marker.exists():
         raise Refusal(marker.read_text(encoding="utf-8"))
+    if (Path(records) / "migrations" / "pending.json").exists():
+        raise Refusal("migration pending; finish the whole generation with recover.py before writing")
 
 
 def recover(records):
@@ -414,6 +433,137 @@ def recover(records):
 
 def records_lock(records):
     return locked(Path(records) / ".records.lock")
+
+
+def generation_targets(files):
+    """Only recorder-owned records have a fallback to reseed. The ledger has its own writer."""
+    return {path for path in files if path.startswith(".orchestrate/") and len(Path(path).parts) == 3
+            and (Path(path).parent.name in ("leads", "goals") or Path(path).name in
+                 ("state.json", "parent.json", "lifecycle.json", "quality.json"))}
+
+
+def check_fallback(target, live):
+    backup = target.with_name(target.name + ".bak")
+    if not backup.exists():
+        return
+    try:
+        fallback = json.loads(backup.read_bytes())
+        if target.name == "state.json":
+            fallback, live = fallback["run"], live["run"]
+        if fallback["schemaVersion"] != live["schemaVersion"] and not (
+                target.parent.name == "goals" and fallback["schemaVersion"] == 1 and live["schemaVersion"] == 2):
+            raise ValueError("incompatible schema")
+        if target.parent.name == "leads" and fallback.get("binding") != live.get("binding"):
+            raise ValueError("incompatible runtime")
+    except (KeyError, TypeError, ValueError) as err:
+        raise Refusal(f"{backup}: cannot verify backup ({err}); use whole-generation recovery") from err
+
+
+def migration_intent(records, before, after, window, direction, comparison):
+    if before.keys() != after.keys() or any(before[k] != after[k] for k in before.keys() - generation_targets(before)):
+        raise Refusal("migration would change unrelated records or lose history")
+    writes = []
+    for name in sorted(generation_targets(before)):
+        check_fallback(records.parent / name, json.loads(before[name]))
+        data = after[name]
+        if not valid(Path(name), data) or CREDENTIAL.search(data):
+            raise Refusal(f"cannot checkpoint migrated {name}; correct it before cutover")
+        for target in (name, name + ".bak"):
+            path = records.parent / target
+            if path.resolve() != path:
+                raise Refusal(f"migration cannot follow a symbolic link at {path}")
+            expected = sha(before[name]) if target == name else file_sha(path)
+            writes.append({"path": target, "expect": expected, "sha": sha(data), "data": base64.b64encode(data).decode()})
+    return {"direction": direction, "window": window, "writes": writes, "comparison": comparison,
+            "from": content_digest(before), "to": content_digest(after), "runtime": binding.fingerprint(binding.SKILL)}
+
+
+def checked_files(locator):
+    point, fault = verified_checkpoint(locator)
+    if fault:
+        raise Refusal(f"whole-generation recovery required: {fault}")
+    files = {e["path"]: base64.b64decode(e["data"]) for e in point["files"]}
+    if content_digest(files) != locator["content"]:
+        raise Refusal("checkpoint contents do not match the verified generation")
+    return files
+
+
+def apply_generation(records, intent, verify):
+    """Run under the records and run locks. Never expose an intent to legacy journal globbing."""
+    window = intent["window"]
+    prior = window["before"]
+    lid = prior["lead"]
+    store = window["store"]
+    path = records / "migrations/pending.json"
+    fence = records / ".history-conflict"  # understood even by the schema 7 writer
+    body = encode(intent)
+    header = {"direction": intent["direction"], "lead": lid, "from": intent["from"], "to": intent["to"],
+              "intent": sha(body), "runtime": intent["runtime"], "previous": window["previous"],
+              "previousBinding": window["previousBinding"]}
+    marker = b"migration pending; repeat recover.py with the same cutover arguments\n" + encode(header)
+    if binding.fingerprint(binding.SKILL) != intent["runtime"] or pending(records):
+        raise Refusal("runtime changed or ordinary journal pending; reconcile before finishing migration")
+    if binding.fingerprint(window["previous"]) != window["previousBinding"]:
+        raise Refusal("the matching previous runtime is unavailable; restore its verified installation")
+    checked_files(prior)
+    locators = {lid, lead_id(prior["handle"])}
+    for key in locators:
+        locator, fault = read_locator(store, key)
+        if fault or not locator or content_digest(checked_files(locator)) not in (intent["from"], intent["to"]):
+            raise Refusal(fault or f"migration conflicts with missing or changed checkpoint history for {key}")
+    pin = rollback_path(store, lid)
+    if pin.exists() and pin.read_bytes() != encode(window):
+        raise Refusal("rollback window conflicts with the pinned generation")
+    if not fence.exists():
+        atomic_write(fence, marker, backup=False)
+    if fence.read_bytes() != marker:
+        raise Refusal("migration conflicts with the writer fence; compare the original records and runtime")
+    if not path.exists():
+        atomic_write(path, body, backup=False)
+    if path.read_bytes() != body:
+        raise Refusal("migration intent conflicts with the verified generation")
+    files = files_of(records, lid)
+    targets = generation_targets(files)
+    projected = files.copy()
+    todo = []
+    for write in intent["writes"]:
+        name = write["path"]
+        target = records.parent / name
+        data = base64.b64decode(write["data"])
+        if target.resolve() != target or name.removesuffix(".bak") not in targets or sha(data) != write["sha"]:
+            raise Refusal(f"unsafe or damaged migration intent for {name}")
+        if name in targets:
+            projected[name] = data
+        current = file_sha(target)
+        if current == write["sha"]:
+            continue
+        if current != write["expect"]:
+            raise Refusal(f"migration conflicts at {target}; reconcile the whole generation before retrying")
+        todo.append((target, data))
+    if content_digest(projected) != intent["to"]:
+        raise Refusal("migration conflicts with changed plan, membership, history or ledger")
+    for target, data in todo:
+        atomic_write(target, data, backup=False)
+    actual = files_of(records, lid)
+    if content_digest(actual) != intent["to"]:
+        raise Refusal("migration failed whole-generation verification; keep old writers stopped")
+    for name in generation_targets(actual):
+        if file_sha(records.parent / (name + ".bak")) != sha(actual[name]):
+            raise Refusal(f"migration failed backup verification for {name}; keep old writers stopped")
+    comparison = verify(intent["comparison"])
+    if intent["direction"] == "migrate":
+        if not pin.exists():
+            atomic_write(pin, encode(window), backup=False)
+        if pin.read_bytes() != encode(window):
+            raise Refusal("rollback window conflicts with the pinned generation")
+    locator = checkpoint(records, lid, migrating=True)
+    if checked_files(locator) != actual or any(read_locator(store, key) != (locator, None) for key in locators):
+        raise Refusal("migration checkpoint does not match the complete live generation")
+    if intent["direction"] == "rollback" and pin.exists():
+        remove(pin)
+    remove(path)
+    remove(fence)
+    return {"generation": locator["generation"], "comparison": comparison}
 
 
 # --------------------------------------------------------------------------
@@ -501,6 +651,8 @@ def verified_checkpoint(locator):
     if sha(data) != locator["digest"]:
         return None, f"checkpoint {locator['checkpoint']} does not match the digest its locator holds"
     point = json.loads(data.decode("utf-8"))
+    if point.get("schemaVersion") != locator["schemaVersion"] or point["schemaVersion"] not in (1, SCHEMA_VERSION):
+        return None, "unsupported checkpoint version; use the matching runtime and whole-generation recovery"
     for entry in point["files"]:
         if sha(base64.b64decode(entry["data"])) != entry["sha"]:
             return None, f"checkpoint {locator['checkpoint']} holds a damaged copy of {entry['path']}"
@@ -513,28 +665,39 @@ def verified_checkpoint(locator):
     return point, None
 
 
-def checkpoint(records, lid):
+def rollback_path(store, lid):
+    return store_dir(store) / "migrations" / f"{lid}.rollback"
+
+
+def checkpoint(records, lid, *, migrating=False, rotate=False):
     """Checkpoint this lead's records to its store and advance the locator once the copy reads back intact.
     Returns the locator, or None for a lead without a store. Nothing new is written when the latest verified
     checkpoint already holds these files."""
-    require_consistent_history(records)
+    if not migrating:
+        require_consistent_history(records)
     lead, fault = read_record(lead_path(records, lid))
     if fault:
         raise Refusal(f"recovery fault: {fault}; nothing was checkpointed")
     if not lead or not lead.get("store"):
         return None
+    if not migrating:
+        require_binding(records, lead)
     store = lead["store"]
     waiting = pending(records)
     if waiting:
         raise Refusal(f"recovery fault: operation {waiting[0]} is still pending, so the records hold part of it; "
                       "run resume, which finishes it or names its conflict, before checkpointing")
     files = files_of(records, lid)
+    if not migrating:
+        check_members(records, lead)
     content = content_digest(files)
     ledger = ledger_files(Path(records).resolve().parent)[0]
     with locked(store_dir(store) / "locators" / f".{lid}.lock"):
         locator, fault = read_locator(store, lid)
         if fault:
             raise Refusal(f"recovery fault: {fault}")
+        if not locator and any((store_dir(store) / "checkpoints" / lid).glob("*.json")) and migrating:
+            raise Refusal("missing locator for existing history; recover the original checkpoint before cutover")
         if locator:
             previous, fault = verified_checkpoint(locator)
             if fault:
@@ -553,30 +716,43 @@ def checkpoint(records, lid):
                 raise Refusal(f"recovery fault: {name} looks like it contains a credential; remove it before saving")
             if not valid(Path(name), data):
                 raise Refusal(f"recovery fault: repair {name} before advancing the checkpoint")
-        if locator and locator.get("content") == content:
+        window = rollback_path(store, lid)
+        pinned = None
+        if window.exists():
+            rollback = json.loads(window.read_bytes())
+            if not migrating and rollback["after"] != content:
+                remove(window)
+            else:
+                pinned = rollback["before"]["generation"]
+        alias = lead_id(lead["handle"])
+        if not rotate and locator and locator.get("content") == content:
+            # A crash can land between publishing the primary locator and the current writer's alias.
+            if migrating and alias != lid and read_locator(store, alias) != (locator, None):
+                atomic_write(locator_path(store, alias), encode(locator), backup=False)
             return locator
         made = [int(path.stem) for path in (store_dir(store) / "checkpoints" / lid).glob("*.json")
                 if path.stem.isdigit()]
         generation = max([locator["generation"] if locator else 0] + made) + 1
         root = str(Path(records).parent.resolve())
-        point = {"schemaVersion": SCHEMA_VERSION, "lead": lid, "handle": lead["handle"], "generation": generation,
+        point = {"schemaVersion": lead["schemaVersion"], "lead": lid, "handle": lead["handle"], "generation": generation,
                  "createdAt": now(), "root": root, "content": content, "ledger": ledger,
                  "files": [{"path": path, "sha": sha(data), "data": base64.b64encode(data).decode()}
                            for path, data in files.items()]}
         data = encode(point)
         target = checkpoint_path(store, lid, generation)
         atomic_write(target, data, backup=False)
-        candidate = {"schemaVersion": SCHEMA_VERSION, "lead": lid, "handle": lead["handle"], "root": root,
+        candidate = {"schemaVersion": lead["schemaVersion"], "lead": lid, "handle": lead["handle"], "root": root,
                      "generation": generation, "checkpoint": str(target), "digest": sha(data), "content": content,
                      "verifiedAt": now()}
         if verified_checkpoint(candidate)[1]:
             raise Refusal(f"checkpoint {target} did not read back intact; the locator still names generation "
                           f"{locator['generation'] if locator else 'none'}")
         atomic_write(locator_path(store, lid), encode(candidate), backup=False)
-        if lid != lead_id(lead["handle"]):
-            atomic_write(locator_path(store, lead_id(lead["handle"])), encode(candidate), backup=False)
+        if lid != alias:
+            atomic_write(locator_path(store, alias), encode(candidate), backup=False)
         for old in sorted(set(made) | {generation})[:-KEEP_CHECKPOINTS]:
-            remove(checkpoint_path(store, lid, old))
+            if old != pinned:
+                remove(checkpoint_path(store, lid, old))
         return candidate
 
 
@@ -658,6 +834,7 @@ def init_run(workspace, state_bytes, plan, writer, goal=None, store=None):
         if fault:
             raise Refusal(f"recovery fault: {fault}. A missing or damaged record never starts a new lead: run "
                           "resume, which says how to restore it")
+        require_binding(records, lead)
         lid = lead["id"] if lead else lead_id(writer)
         if (lead or {}).get("status") == "released":
             raise Refusal(f"lead {lid} was released; a new run needs the owner to give the role back first")
@@ -687,7 +864,7 @@ def init_run(workspace, state_bytes, plan, writer, goal=None, store=None):
         else:
             gid = f"{workspace.resolve().name}-{datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S')}"
             writes.append((goal_path(records, gid), None, encode(new_goal(gid, lid, plan, False, workspace.name))))
-        writes.append((parent_path(workspace), None, encode({"schemaVersion": SCHEMA_VERSION, "goal": gid})))
+        writes.append((parent_path(workspace), None, encode({"schemaVersion": 1, "goal": gid})))
         if any(task.get("seat") for task in plan["tasks"]):
             import lifecycle
             import quality
@@ -732,12 +909,13 @@ def import_runs(root, handle=None):
             if fault:
                 faults.append(f"recovery fault: {fault}; {run.name} was not imported")
                 continue
+            require_binding(records, lead)
             lid = lead["id"] if lead else lead_id(writer)
             gid = f"imported-{run.name}"
             writes = [] if lead else [(path, None, encode(new_lead(writer, os.environ.get(STORE_ENV) or None)))]
             if not goal_path(records, gid).exists():
                 writes.append((goal_path(records, gid), None, encode(new_goal(gid, lid, plan, True, run.name))))
-            writes.append((parent_path(run), None, encode({"schemaVersion": SCHEMA_VERSION, "goal": gid})))
+            writes.append((parent_path(run), None, encode({"schemaVersion": 1, "goal": gid})))
             commit(records, "import", writes)
             imported.append(run.name)
             leads.add(lid)
@@ -798,7 +976,33 @@ def restorable(root, handle, store=None):
             raise Refusal(f"the checkpoint holds the decision ledger {saved_ledger}, but this repository's decisions "
                           f"settings name {here}; restore the repository's decisions settings first, then restore "
                           "again. Nothing was restored")
+    check_restore_versions(root, point)
     return store, locator, point, root, ready_branch(root, store, lid)
+
+
+def check_restore_versions(root, point):
+    records = root / ".orchestrate"
+    require_consistent_history(records)
+    files = {entry["path"]: base64.b64decode(entry["data"]) for entry in point["files"]}
+    for name in generation_targets(files):
+        target = root / name
+        saved = json.loads(files[name])
+        check_fallback(target, saved)
+        if target.parent.name == "leads":
+            require_binding(records, saved)
+        elif target.name == "state.json":
+            if saved["run"]["schemaVersion"] != binding.fingerprint(binding.SKILL)["schemas"]["run"]:
+                raise Refusal(f"{target}: unsupported checkpoint version; use whole-generation recovery")
+            require_binding(records, None, saved["run"])
+        if not target.exists() or not valid(target, target.read_bytes()):
+            continue
+        live = json.loads(target.read_bytes())
+        if target.parent.name == "leads":
+            require_binding(records, live)
+        if target.name == "state.json":
+            live, saved = live["run"], saved["run"]
+        if live.get("schemaVersion") != saved.get("schemaVersion"):
+            raise Refusal(f"{target} belongs to an incompatible generation; use whole-generation recovery")
 
 
 def restore(root, handle, store=None):
@@ -809,7 +1013,7 @@ def restore(root, handle, store=None):
     records = root / ".orchestrate"
     restored, unchanged, kept = [], [], []
     with records_lock(records):
-        require_consistent_history(records)
+        check_restore_versions(root, point)
         check_lineage(point, root)
         for entry in point["files"]:
             target, data = root / entry["path"], base64.b64decode(entry["data"])
@@ -946,24 +1150,35 @@ def obligations(lead, runs):
               for w in lead.get("unmatchedWorkers", [])]
     for slug, out in runs:
         if out is None:
+            items.append(("unchecked-run", slug))
             continue
         items += [("attempt-running", f"{slug}/{r['task']}") for r in out["running"]]
         items += [("launch-uncertain", f"{slug}/{r['task']}") for r in out["reserved"]]
         items += [("stalled", f"{slug}/{r['task']}") for r in out["stalled"]]
         items += [("resend-handoff", f"{slug}/{r['task']}") for r in out.get("awaitingResend", [])]
+        for action in out["actions"]:
+            kind = action["type"]
+            if kind in ("freeze", "restore-checks", "add-checks"):
+                items += [(kind, f"{slug}/{name}") for name in action["scopes"]]
+            elif kind in ("observe", "ledger-fault", "quality-fault", "queue-fault", "member-fault", "publication",
+                          "review-decisions", "plan"):
+                items.append((kind, slug))
+            elif kind in ("diagnose", "reconcile", "retained-capacity", "locate", "plan-fix", "follow-up", "integrate", "reuse",
+                          "finding", "legacy-review", "directive", "intake"):
+                items.append((kind, f"{slug}/{action['subject']}"))
+            elif kind in ("report", "launch") and "lifecycle" in out:
+                items.append((kind, f"{slug}/{action['subject']}"))
+        for gate in out["gates"]:
+            if gate["kind"] in ("pause", "budget", "capacity", "external", "recorder-fault"):
+                ref = gate.get("id") or gate.get("subject")
+                items.append((gate["kind"], f"{slug}/{ref}" if ref else slug))
         queue = out.get("decisionQueue", {})
-        if out.get("delivery", "open") == "open" and not out.get("withdrawn"):
+        if not out.get("withdrawn") and out.get("delivery") != "cancelled" and not out.get("pause"):
             items += [("approval", f"{slug}/{name}") for name in out["awaitingDecision"]]
             items += [("evidence", f"{slug}/{key}") for key in out.get("quality", {}).get("gaps", {})]
-            items += [("plan-fix", f"{slug}/{name}") for name in out.get("obligations", {}).get("fixes", {})]
             items += [("follow-up", f"{slug}/{item['id']}") for item in out.get("obligations", {}).get("followUps", [])
                       if item["gatesGoal"]]
-            if out.get("planning", {}).get("actionable"):
-                items.append(("plan", slug))
-            items += [("integrate", f"{slug}/{name}") for name in out["toIntegrate"]]
             items += [("exhausted", f"{slug}/{item['task']}") for item in out["exhausted"]]
-            if queue.get("fault") or queue.get("reviewRequired"):
-                items.append(("review-decisions", slug))
             items += [("decision", f"{slug}/{ident}") for ident in queue.get("open", []) + queue.get("disclose", [])]
         items += [("close-worker", f"{slug}/{item['agentId']}") for item in out["toClose"]]
         items += [("uncertain-effect", f"{slug}/{key}") for key in out.get("pendingEffects", [])]
@@ -990,7 +1205,32 @@ def fits(card):
     return len(json.dumps(card, ensure_ascii=False).encode("utf-8")) <= CARD_BYTES
 
 
-def resume(root, handle, overview, cli, skill_text, store=None, hook=None, page=None):
+def check_members(records, lead):
+    goals, faults = goals_of(records, lead["id"])
+    runs, broken = runs_of(records, {g["id"] for g in goals})
+    if faults or broken:
+        raise Refusal((faults + broken)[0])
+    for workspace in runs:
+        path = workspace / "state.json"
+        try:
+            meta = json.loads(path.read_bytes())["run"]
+            version = meta["schemaVersion"]
+            if type(version) is not int or version not in (*range(1, 7), lead["binding"]["schemas"]["run"]):
+                raise Refusal(f"{path}: incompatible schema {version}; use whole-generation recovery")
+            if version >= 8 and meta.get("policyRevision") != binding.policy_revision(meta):
+                raise Refusal(f"{path}: effective policy revision mismatch; check recover.py binding")
+            for name in ("quality", "lifecycle"):
+                sidecar = workspace / f"{name}.json"
+                if not sidecar.exists() and sidecar.with_suffix(".json.bak").exists():
+                    raise Refusal(f"{sidecar} is missing; recover the whole generation before continuing")
+                if sidecar.exists() and json.loads(sidecar.read_bytes())["schemaVersion"] != lead["binding"]["schemas"][name]:
+                    raise Refusal(f"{sidecar}: unsupported version; use whole-generation recovery")
+        except (OSError, ValueError, KeyError, TypeError) as err:
+            raise Refusal(f"recovery fault: {path} or a sidecar cannot be read ({err})") from err
+
+
+def resume(root, handle, overview, cli, skill_text, store=None, hook=None, page=None,
+           hook_protocol=None, hook_skill=None):
     """The resume card for the lead with this handle, at most CARD_BYTES. Finishes pending operations, starts
     a new reconciliation epoch and checkpoints first. overview(workspace) gives a run's next output or raises.
     With page, prints that page of obligations instead."""
@@ -1001,6 +1241,19 @@ def resume(root, handle, overview, cli, skill_text, store=None, hook=None, page=
     resume_cmd = f"{cli} resume --root {q(str(root))} --handle {q(handle)}"
     faults, finished = [], []
     with records_lock(records):
+        lead, path, fault = find_lead(records, handle)
+        runtime = binding.inspect(root, lead, hook_protocol=hook_protocol, hook_skill=hook_skill)
+        problems = runtime["mismatches"] + runtime["hookMismatches"]
+        marker = records / ".history-conflict"
+        if (records / "migrations/pending.json").exists() or (marker.exists() and marker.read_text().startswith("migration pending")):
+            problems.insert(0, "migration pending: finish the fenced transition before resuming")
+        if problems or (fault and "unsupported version" in fault):
+            command = f"{runtime['invocation']['recover']} binding --root {q(str(root))} --handle {q(handle)}"
+            card = {"card": 1, "lead": lid, "role": "unknown until recovered", "faults": problems or [fault],
+                    "next": f"Check `{command}`; use a matching helper or whole-generation migration before resuming."}
+            if not fits(card):
+                card["faults"] = ["runtime mismatch: see recover.py binding"]
+            return card
         try:
             finished = recover(records)
         except Refusal as err:
@@ -1008,13 +1261,17 @@ def resume(root, handle, overview, cli, skill_text, store=None, hook=None, page=
         lead, path, fault = find_lead(records, handle)
         if lead and not faults:
             try:
+                require_binding(records, lead)
+                check_members(records, lead)
                 check_store_history(records, lead, store)
             except Refusal as err:
                 faults.append(str(err))
         if lead and not faults and page is None:
             lead["epoch"] = {"number": lead["epoch"]["number"] + 1, "startedAt": now()}
             if hook:
-                lead["hosts"][hook] = {"hook": "exercised", "at": now()}
+                host = lead["hosts"].setdefault(hook, {})
+                host.update(hook="exercised", at=now(), entry={"status": "exercised"})
+                host.setdefault("turnEnd", {"status": "unavailable"})
             if store and store != lead.get("store"):
                 lead["store"] = store
             lead["revision"] += 1
@@ -1050,7 +1307,7 @@ def resume(root, handle, overview, cli, skill_text, store=None, hook=None, page=
             step_ = (f"run `{cli} restore --root {q(str(root))} --handle {q(handle)}"
                      + (f" --store {q(str(store))}`" if store else "`")
                      + ", then resume again" if locator else
-                     "find the lead record's last good copy (its .bak beside it) and put it back, then resume again")
+                     "recover the whole generation with the matching runtime, then resume again")
             return {"card": 1, "lead": lid, "handle": handle, "role": "unknown until recovered",
                     "faults": [f"recovery fault: {why}"],
                     "next": f"Do not start over or initialize anything: {step_}."}
@@ -1068,9 +1325,9 @@ def resume(root, handle, overview, cli, skill_text, store=None, hook=None, page=
     for run in runs:
         try:
             seen.append((run, overview(run)))
-        except Exception as err:  # a run it cannot read is a fault on the card, never a crash
-            faults.append(f"recovery fault: {run / 'state.json'} cannot be read ({err}); its .bak or the store's "
-                          "checkpoint holds the last good copy")
+        except Exception:  # do not quote private output or prescribe restoring data for a code failure
+            faults.append(f"recovery fault: cannot evaluate {run.name}. Have the recorder maintainer check next "
+                          "on this run before launching or accepting its work.")
             seen.append((run, None))
     if page is None and not faults:
         try:
@@ -1078,6 +1335,12 @@ def resume(root, handle, overview, cli, skill_text, store=None, hook=None, page=
         except Refusal as err:
             faults.append(str(err))
     items = obligations(lead, [(run.name, out) for run, out in seen])
+    from health import diagnostics
+    try:
+        items.extend(("hook-fault", diagnostics.describe(fault)) for fault in diagnostics.read(records, handle)
+                     if fault["operation"] != "action")  # action gates come from the current evaluation
+    except diagnostics.ERRORS:
+        items.append(("hook-fault", diagnostics.MANUAL))
     pages = pages_of(items)
     listing = sha(json.dumps(items).encode())[:12]
     if page is not None:
@@ -1089,8 +1352,11 @@ def resume(root, handle, overview, cli, skill_text, store=None, hook=None, page=
     for run, out in seen:
         link, _ = read_record(parent_path(run))
         by_goal.setdefault(link["goal"], []).append((run, out))
-    open_runs = [(run, out) for run, out in seen if out is not None and (out["toClose"] or
-                 (not out["settled"] and not out.get("withdrawn") and out.get("delivery", "open") == "open"))]
+    open_runs = [(run, out) for run, out in seen if out is not None and (
+        out["toClose"] or out["gates"] or out["running"] or out["reserved"] or
+        any(a["type"] != "report" or "lifecycle" in out for a in out["actions"]) or
+        (not out["settled"] and not out.get("withdrawn") and out.get("delivery", "open") == "open"))]
+    open_runs.sort(key=lambda pair: not pair[1]["actions"])
     if faults:
         next_step = "Resolve the recovery faults listed above before any other step; missing or damaged files " \
                     "never authorize starting over."
@@ -1124,12 +1390,14 @@ def resume(root, handle, overview, cli, skill_text, store=None, hook=None, page=
         "budgets": [{"run": run.name, "settled": out["settled"], "launchesUsed": out["launches"]["used"],
                      "planningGaps": len(out.get("decisionQueue", {}).get("gaps", [])),
                      "openWorkers": out["workers"]["running"] + out["workers"]["finishedStillOpen"],
-                     "policyRevision": out.get("settingsRevision")} for run, out in seen if out is not None],
+                     "policyRevision": out.get("policyRevision")} for run, out in seen if out is not None],
         "obligations": {"count": len(items), "pages": len(pages), "listDigest": listing,
                         "items": pages[0] if len(pages) == 1 else [],
                         "pageCommand": f"{resume_cmd} --page N" if items else None},
         "next": next_step,
     }
+    if any((run / "watchdog.paused").exists() for run in runs):
+        card["monitoring"] = MONITORING_PAUSED
     if items and not faults and (len(pages) > 1 or not fits(card)):
         card["obligations"]["items"] = []
         card["next"] = (f"Read pages 1 through {len(pages)} with `{resume_cmd} --page N` before acting. "
@@ -1204,9 +1472,11 @@ def check_store_history(records, lead, store):
         check_lineage(point, records.parent)
 
 
-def pointers(root, handle, cli, skill_text, store=None, hook=None):
+def pointers(root, handle, cli, skill_text, store=None, hook=None, hook_protocol=None, hook_skill=None):
     q = shlex.quote
     via = f" --hook {q(hook)}" if hook else ""
+    if hook_protocol:
+        via += f" --hook-protocol {hook_protocol} --hook-skill {q(hook_skill)}"
     """(text, paths) for harness hooks: one pointer per lead with a record under root (for handle, when given),
     including an idle one, and a fault for a lead whose record cannot be read or is gone while a store still
     names it. Only a proven history conflict writes a fence, before the hook reports it."""
@@ -1225,6 +1495,7 @@ def pointers(root, handle, cli, skill_text, store=None, hook=None):
             continue
         seen.add(record["handle"])
         try:
+            require_binding(records, record)
             check_store_history(records, record, store or os.environ.get(STORE_ENV))
         except Refusal as err:
             texts.append(f"Orchestrating-work {err}")

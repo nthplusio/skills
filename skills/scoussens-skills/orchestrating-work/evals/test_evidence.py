@@ -276,7 +276,7 @@ class HandoffCommands(base.Workspace):
         out = self.root / "good.md"
         self.assertEqual(self.cli("write", "--out", out, "--status", "success", "--branch", "fix", "--commit",
                                   "3f2a9c1", "--not-pushed", "--verification", "unit-test-verified", "--did",
-                                  "changed run.py").returncode, 0, self.last.stderr)
+                                  "changed run.py", "--findings", "[]").returncode, 0, self.last.stderr)
         self.assertEqual(self.cli("check", out).returncode, 0, self.last.stderr)
         self.start(task("a"))
         self.dispatch("a")
@@ -297,13 +297,13 @@ class HandoffCommands(base.Workspace):
         out = self.root / "final.md"
         said = self.cli("write", "--out", out, "--verifier", "--target", "main", "--at", old, "--candidate",
                         candidate, "--verification", "unit-test-verified", "--ran", "pytest -> 12 passed",
-                        "--finding", "criteria met")
+                        "--finding", "criteria met", "--findings", "[]")
         self.assertEqual(said.returncode, 1)
         self.assertIn(f"names commit {old}, not the candidate {candidate}", said.stderr)
         self.assertFalse(out.exists())
         self.assertEqual(self.cli("write", "--out", out, "--verifier", "--target", "main", "--at", candidate,
                                   "--candidate", candidate, "--verification", "unit-test-verified", "--ran",
-                                  "pytest -> 12 passed", "--finding", "criteria met").returncode, 0, self.last.stderr)
+                                  "pytest -> 12 passed", "--finding", "criteria met", "--findings", "[]").returncode, 0, self.last.stderr)
         self.assertEqual(self.cli("check", out, "--verifier", "--candidate", candidate).returncode, 0)
         out.write_text(out.read_text().replace(candidate, old))
         self.assertEqual(self.cli("check", out, "--verifier", "--candidate", candidate).returncode, 1)

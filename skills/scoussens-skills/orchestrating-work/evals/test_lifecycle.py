@@ -163,12 +163,14 @@ class PermissionRefusal(Lifecycle):
                           "--source-channel", "relay", "--source-ref", "worker T-b said the owner agreed")
         self.assertIn("not a grant", relayed["warning"])
         self.refused("effect", "--intend", "archive", "--target", "T-a")
+        self.permission("owner msg 12", "archive", "T-a")
         self.ok("grant", *OWNER, "--action", "archive", "--target", "T-a", "--source-ref", "owner msg 12")
         op = self.ok("effect", "--intend", "archive", "--target", "T-a")["operation"]
         self.assertTrue(op["grant"].startswith("g-"))
 
     def test_a_prohibition_holds_an_effect_plan_authority_would_allow(self):
         self.finished("a")
+        self.permission("owner msg 3", "push", "*", "deny")
         self.ok("grant", *OWNER, "--action", "push", "--target", "*", "--deny", "--source-ref", "owner msg 3")
         legacy = {"pushBranches": True, "openPullRequest": False, "offLimits": [], "closeWorkers": True}
         self.plan(task("a", pathsAllowed=[]), authority=legacy)
@@ -182,8 +184,11 @@ class PermissionRefusal(Lifecycle):
                       self.refused("transfer", "--from", "lead", "--grant", "g-forged", "--checkpoint", checkpoint,
                                    writer="lead-2"))
         run_id = self.ok("next")["runId"]
+        self.permission("owner msg 40", "transfer", run_id, recipient="lead-2")
         grant = self.ok("grant", *OWNER, "--action", "transfer", "--target", run_id,
-                        "--source-ref", "owner msg 40")["grant"]
+                        "--recipient", "lead-2", "--source-ref", "owner msg 40")["grant"]
+        self.assertIn("exact new writer", self.refused("transfer", "--from", "lead", "--grant", grant["id"],
+                                                       "--checkpoint", checkpoint, writer="other"))
         self.assertIn("does not match", self.refused("transfer", "--from", "lead", "--grant", grant["id"],
                                                      "--checkpoint", "0" * 16, writer="lead-2"))
         checkpoint = self.ok("reconcile")["checkpoint"]
@@ -200,6 +205,7 @@ class Freshness(Lifecycle):
     def setUp(self):
         super().setUp()
         self.finished("a")
+        self.permission("owner msg 7", "archive", "T-*")
         self.ok("grant", *OWNER, "--action", "archive", "--target", "T-*", "--source-ref", "owner msg 7")
 
     def test_an_observation_past_its_limit_does_not_justify_closing(self):
@@ -231,6 +237,7 @@ class DuplicateEffects(Lifecycle):
     def setUp(self):
         super().setUp()
         self.finished("a")
+        self.permission("owner msg 9", "archive", "T-a")
         self.ok("grant", *OWNER, "--action", "archive", "--target", "T-a", "--source-ref", "owner msg 9")
         self.entry()
         self.observe([self.worker("T-a")])
@@ -320,6 +327,7 @@ class Reconciliation(Lifecycle):
         self.dispatch("a", "T-a", "--collect", "report")
         self.dispatch("b", "T-b", "--collect", "check")
         self.assertEqual([w["task"] for w in self.ok("reconcile")["wake"]], ["b"])
+        self.permission("owner msg 2", "monitor", "T-b")
         self.ok("grant", *OWNER, "--action", "monitor", "--target", "T-b", "--source-ref", "owner msg 2")
         self.assertEqual(self.ok("reconcile")["wake"], [])
 
@@ -371,8 +379,10 @@ class IncidentReplay(Lifecycle):
         self.assertIn("never close an unknown worker",
                       self.refused("effect", "--intend", "archive", "--target", "T-x1"))
         self.ok("classify", "--handle-id", "T-x2", "--as", "unrelated", "--note", "another project's thread")
-        self.ok("grant", *OWNER, "--action", "archive", "--target", "T-c1", "--source-ref", "owner msg 21")
-        self.ok("grant", *OWNER, "--action", "archive", "--target", "T-c2", "--source-ref", "owner msg 21")
+        for part, target in (("1", "T-c1"), ("2", "T-c2")):
+            self.original("owner msg 21", "grant", "Archive both workers", action="archive", target=target,
+                          effect="allow", part=part)
+            self.ok("grant", *OWNER, "--action", "archive", "--target", target, "--source-ref", "owner msg 21", "--part", part)
         found = self.ok("reconcile")
         self.assertEqual(sorted(a["handle"] for a in found["actions"] if a["do"] == "archive"), ["T-c1", "T-c2"])
         self.assertEqual((found["counts"]["pendingApprovals"], found["counts"]["unknown"],

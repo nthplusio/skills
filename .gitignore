@@ -7,6 +7,7 @@ node_modules/
 
 # The local orchestration bridge contains a session credential.
 .orchestrate/bridge.json
+.orchestrate/.diagnostics/
 
 # Python bytecode inside skill dirs fails the pack validator as a binary file.
 __pycache__/

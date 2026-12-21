@@ -135,6 +135,7 @@ class Backup(Repository):
         self.assertIn("private .orchestrate", self.backup(self.refused, tip))
 
     def test_granted_effect_without_recovery_does_not_leave_a_pending_intent(self):
+        self.permission("msg-1", "push", "safe/copies/run")
         self.ok("grant", "--action", "push", "--target", "safe/copies/run", "--principal", "owner",
                 "--authenticated", "--source-channel", "owner-direct", "--source-ref", "msg-1", *self.write_args())
         why = self.refused("effect", "--intend", "push", "--target", "safe/copies/run", "--commit", self.tip,

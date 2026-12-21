@@ -6,6 +6,19 @@
   "required": ["goal", "rootSlug", "authority", "tasks"],
   "properties": {
     "determination": {"enum": ["low", "balanced", "high"]},
+    "mandates": {"type": "array", "items": {
+      "type": "object", "additionalProperties": false,
+      "required": ["role", "seat", "scope", "contribution", "discussion", "independence", "end"],
+      "properties": {
+        "role": {"$ref": "#/$defs/name"},
+        "seat": {"$ref": "#/$defs/text"},
+        "scope": {"$ref": "#/$defs/text"},
+        "contribution": {"$ref": "#/$defs/text"},
+        "discussion": {"$ref": "#/$defs/text"},
+        "independence": {"$ref": "#/$defs/text"},
+        "end": {"$ref": "#/$defs/text"}
+      }
+    }},
     "outcomes": {"type": "array", "items": {
       "type": "object", "required": ["outcome", "criteria"], "additionalProperties": false,
       "properties": {
@@ -85,8 +98,24 @@
       "required": ["name", "type", "scopedGoal"],
       "additionalProperties": false,
       "properties": {
+        "mandate": {"$ref": "#/$defs/name"},
+        "launchRule": {"$ref": "#/$defs/text"},
+        "request": {"$ref": "#/$defs/text"},
         "seat": {"enum": ["standard", "judgment", "mechanical", "worker", "worker_judgment", "worker_mechanical", "verifier", "sublead"]},
         "seatReason": {"$ref": "#/$defs/text"},
+        "fit": {
+          "type": "object", "additionalProperties": false, "required": ["environment", "route", "collect", "proves"],
+          "properties": {
+            "environment": {"$ref": "#/$defs/text"},
+            "tools": {"$ref": "#/$defs/strings"},
+            "inputs": {"$ref": "#/$defs/strings"},
+            "independentOf": {"$ref": "#/$defs/strings"},
+            "bytes": {"type": "integer", "minimum": 0},
+            "route": {"enum": ["transfer", "shared", "push"]},
+            "collect": {"enum": ["report", "wait", "check"]},
+            "proves": {"type": "array", "items": {"$ref": "#/$defs/text"}, "minItems": 1}
+          }
+        },
         "support": {"enum": ["planning", "decisions", "integration", "verification"]},
         "name": {"$ref": "#/$defs/name", "description": "lower-case words joined by hyphens, unique in the plan"},
         "type": {"enum": ["worker", "subplanner", "verifier"]},

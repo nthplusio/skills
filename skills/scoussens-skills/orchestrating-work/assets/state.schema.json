@@ -68,7 +68,20 @@
       "additionalProperties": false,
       "properties": {
         "schemaVersion": {
-          "const": 7
+          "const": 8
+        },
+        "policyRevision": {"type": "string"},
+        "policyHistory": {"type": "array", "items": {"type": "object"}},
+        "planKeys": {
+          "type": "object", "required": ["revision", "labels", "subjects", "references", "original", "ambiguous"],
+          "properties": {
+            "revision": {"type": "string"},
+            "labels": {"type": "object", "additionalProperties": {"type": "string"}},
+            "subjects": {"type": "object", "additionalProperties": {"type": "string"}},
+            "references": {"type": "object", "additionalProperties": {"type": "array", "items": {"type": "string"}}},
+            "original": {"type": "object"},
+            "ambiguous": {"type": "array", "items": {"type": "string"}}
+          }
         },
         "runId": {
           "type": "string",
@@ -162,10 +175,22 @@
             "goal": {"type": "string"},
             "inputs": {"type": "object", "additionalProperties": {"type": "string"}},
             "proposals": {"type": "object", "additionalProperties": {"type": "string"}},
+            "edges": {"type": "object", "additionalProperties": {"type": "array", "items": {"type": "string"}}},
+            "links": {"type": "object", "additionalProperties": {"type": "object"}},
+            "changes": {"type": "array", "items": {
+              "type": "object", "required": ["id", "before", "content", "digest", "areas", "affected"]
+            }},
+            "dispositions": {"type": "object", "additionalProperties": {
+              "type": "object", "required": ["action", "reason"], "additionalProperties": false,
+              "properties": {
+                "action": {"enum": ["retain", "revise", "supersede", "retire"]},
+                "reason": {"type": "string", "minLength": 1}
+              }
+            }},
             "coverage": {"type": "object", "additionalProperties": {
               "type": "object", "required": ["kind", "detail"], "additionalProperties": false,
               "properties": {
-                "kind": {"enum": ["decision", "conditional", "research", "settled"]},
+                "kind": {"enum": ["decision", "conditional", "research", "settled", "fact"]},
                 "detail": {"type": "string", "minLength": 1}
               }
             }},
@@ -622,6 +647,8 @@
             "$ref": "#/$defs/attempt"
           }
         },
+        "offer": {"type": "object", "description": "seat, model, fit, allowed and forbidden write paths of the synced task before a reservation"},
+        "releases": {"type": "array", "items": {"type": "object"}, "description": "retired titles, including unbound offers replaced at sync"},
         "reserved": {
           "anyOf": [
             {
@@ -636,6 +663,9 @@
               "additionalProperties": false,
               "properties": {
                 "reuse": {"type": "string", "minLength": 1},
+                "claim": {"type": "object"},
+                "assignment": {"type": "object"},
+                "send": {"type": "object"},
                 "at": {
                   "$ref": "#/$defs/moment"
                 },
@@ -738,11 +768,13 @@
       "allOf": [
         {
           "if": {
-            "properties": {
-              "status": {
-                "const": "pending"
+            "anyOf": [
+              {"properties": {"status": {"const": "pending"}}},
+              {
+                "required": ["releases"],
+                "properties": {"status": {"const": "pruned"}, "releases": {"minItems": 1}}
               }
-            }
+            ]
           },
           "then": {},
           "else": {
@@ -805,6 +837,9 @@
         },
         "newInput": {"type": "boolean"},
         "modelProfile": {"enum": ["primary", "backup"]},
+        "reservation": {"type": "object"},
+        "claim": {"type": "object"},
+        "send": {"type": "object"},
         "agentId": {
           "type": "string"
         },
@@ -839,6 +874,8 @@
         "handoffPath": {
           "type": "string"
         },
+        "findingIds": {"type": "array", "items": {"type": "string"}},
+        "pendingFindings": {"type": "object", "additionalProperties": {"type": "object"}},
         "where": {
           "type": [
             "string",

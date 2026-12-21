@@ -4,6 +4,7 @@ Read this only when the lead runs in Amp. It maps the skill's steps to Amp's too
 
 - **Kinds.** A thread is the owner kind and takes a model and an effort. A `Task` subagent is the helper kind and always runs on your model.
 - **Launch a thread.** `create_thread` with `prompt`, `title`, `intent`, and the seat split into two arguments: `anthropic/claude-sonnet-5-5@high` becomes `model: "anthropic/claude-sonnet-5-5"` and `effort: "high"`. Do not pass `agent_mode`; it is deprecated. Pass the `title` that `reserve` printed. The returned thread ID is the handle for `--handle-id`, with `--handle-kind thread`.
+- **Confirm before sending work.** For a seated thread, ask only for acknowledgement at launch. Use `get_thread_status.model` and `reasoningEffort` for the effective seat, including on reuse. Follow [the send protocol](lifecycle.md#send-a-seated-assignment-once). Include the prepared `send.id` alongside the unedited brief in `send_thread_message`. Match the ID and sender in the destination thread's original message before recording receipt. A queued send, a truncated preview missing the ID or an idle thread alone cannot establish receipt.
 - **Launch a subagent.** `Task` takes no model, so a subagent costs what you cost. Use it for short work whose result you consume, and record it with `--handle-kind subagent --model <your model>`. Give code and wide reading to a thread on its seat; the recorder refuses a file-changing task on a subagent unless the task sets `"agent": "helper"`.
 - **Learn that a thread finished.** Put your thread ID in the brief and ask the worker to send its handoff with `send_thread_message`. Each message wakes you by itself, so you can collect one worker and dispatch the next while others run. Or call `wait_for_threads` and then fetch the handoff file. Use one of the two for each worker.
 - **Inspect a thread.** `get_thread_status`, found with `tool_search` and called through `code_exec`, gives the agent state; print its result as text. `working` or `streaming` is `working`. `idle` means the thread ended its turn: when no handoff arrived, record `idle`. An open dialog, an approval it waits on or an error is `blocked`. `read_thread` with `context: "current"` says what it last did. `wait_for_threads` returns the same states when it settles or times out, and counts as an inspection.
@@ -31,6 +32,23 @@ code_exec: import { find_thread } from "amp"; text(await find_thread({ query: "p
 - **Local commands.** A command you started with `shell_command` that returned `running: true` sends nothing when it ends. Poll it with `shell_command_status` while it is the only active work, and pass it to `continuation-check` as `--local-command` until you have read its result.
 - **Scheduled checks.** Amp allows a schedule only when the owner asked for scheduling or monitoring. Load `building-schedules` then, set the check, and pass `continuation-check` `--wake schedule --until <its time> --authorized-by "<their words>"`. Never set one on your own to avoid an inspection.
 - **After an interruption.** The owner can write while a worker runs. Reply first, as the message asks; then run `next` and `continuation-check` and take their word on whether to go on or stop.
+
+## Verify original messages
+
+For [specialist intake](intake.md), look up the original on the lead's host. A relay can carry the owner's `fromUserID`. Neither that field alone nor a thread summary proves that the owner sent it. For a direct web or app message, filter the export in memory. Use the source thread, stable message ID and independently verified goal owner ID. Never print or save the full export.
+
+```sh
+amp threads export "$thread" | jq -e --arg thread "$thread" --arg id "$message" --arg owner "$owner" '
+  [.messages[] | select(.protocolMessageID == $id)] | select(length == 1) | .[0]
+  | select(.role == "user" and .meta.fromWebOrApp == true and .meta.fromExecutorThreadID == null
+           and .meta.fromUserID == $owner and .protocolMessageVersion != null)
+  | [.content[] | select(.hidden != true)] as $visible
+  | select(($visible | length) == 1 and $visible[0].type == "text")
+  | {conversation:$thread, id:$id, author:.meta.fromUserID, revision:(.protocolMessageVersion|tostring),
+     at:.createdAt, text:$visible[0].text}'
+```
+
+Keep the result private. Add the actual observation time and scoped parts from the owner's words to the lead's `ORCHESTRATE_OBSERVATIONS` snapshot. Refresh it before use. A single lookup proves no complete range. For attachments, other clients, missing or ambiguous originals and incomplete exports, require a verified direct event or keep the request as a proposal. Recheck an outgoing card or acknowledgement in its destination before recording delivery. A queued send is insufficient.
 
 ## Turn-end watchdog
 

@@ -2,7 +2,7 @@
 
 A worker sees only your brief. It has not read this conversation, cannot ask you a question, and returns one final message. Write the brief so it can start without guessing, and give it the handoff format so the recorder can read what comes back.
 
-Save each brief to a file and send that file's text. `dispatch --brief <file>` keeps it as `<workspace>/briefs/<task>.<attempt>.md`, so you can send it again to a worker that lost its task. It refuses a brief that does not name the task or name you, and a task's first brief without the handoff headings.
+Save each brief to a file. Follow the [seated send protocol](lifecycle.md#send-a-seated-assignment-once) for new workers, reuse and retries. `dispatch --brief <file>` keeps the exact text as `<workspace>/briefs/<task>.<attempt>.md`. If delivery is uncertain, reconcile the original send before assigning more work.
 
 When the receiver is a person or the brief is unusually long, the `agent-handoff` skill gives the fuller structure. For an ordinary worker, the parts below are enough.
 
@@ -32,13 +32,13 @@ Work on this task until it is finished or blocked, then send the handoff. Nothin
 
 ## A task for an agent you already use
 
-Give it a full brief, as for a new agent: its earlier brief named another task. Send it after the agent has handed off what it was doing, since an agent in the middle of other work has not started yours and the recorder refuses one agent on two running tasks. Record it as any launch: `reserve`, send the brief as a follow-up, then `dispatch --brief`.
+Wait for the previous handoff, then use `reserve --reuse <handle>` with a fresh brief. An agent can hold only one running assignment.
 
 Any other message you send a working agent, such as a question or a side check, interrupts its task. Say in that message that the task is still open, and inspect the agent once it has answered.
 
 ## Worker handoff
 
-Include this in every worker's brief:
+Generate both worker and verifier briefs with `quality.py brief` so they include the structured report example. For a manual brief, include the [findings format](findings.md) with the template below. Each handoff needs one `Findings:` line under Notes. Use `[]` only when there are no defects or advisories.
 
 ```markdown
 Your final message is your handoff; the lead reads nothing else. Use exactly these headings, each on its own line with its value on the next line. Choose one value each for Status, Branch and Verification. Put explanations and file locations under Notes, not on the Branch line.
@@ -56,6 +56,7 @@ success | partial | blocked
 live-ui-verified | unit-test-verified | type-check-only | not-verified
 
 ## Notes
+Findings: <JSON array>
 - <assumptions, surprises, decisions you made, anything that broke, your view of how the task was scoped>
 
 ## Suggested follow-ups
@@ -80,7 +81,7 @@ Extra prose on the Branch line, a template left in place or conflicting values p
 Give every worker this line with the handoff format. It runs the recorder's own parser on the file, touches no run, and exits 1 with each reason when the lead would not be able to read it:
 
 ```markdown
-Before you send your handoff, save it to a file and run `python3 -B <run.py> handoff check <file>`; correct what it names and check again. `handoff write --out <file> --status ... --branch ... --verification ... --did ...` writes one for you from its values.
+Before you send your handoff, save it to a file and run `python3 -B <run.py> handoff check <file>`; correct what it names and check again. `handoff write --out <file> --status ... --branch ... --verification ... --did ... --findings '<JSON array>'` writes one for you from its values.
 ```
 
 A handoff the recorder cannot read waits for a resend and costs no launch: the lead sends the worker's agent the failure and records the resend with `complete`. When the agent is gone, `complete --result error` makes the task a retry, which does take a launch.
@@ -112,6 +113,7 @@ live-ui-verified | unit-test-verified | type-check-only | verifier-blocked | ver
 - <other findings, most serious first>
 
 ## Notes
+Findings: <JSON array>
 - <flaky tests, nearby problems, suggested follow-ups>
 ```
 
@@ -123,6 +125,6 @@ Brief it as a worker whose task is to run this skill on one slice: give it the s
 
 ## Follow-up after a failed check
 
-Send the worker the task name, your handle and how to report, the failed check quoted from the verifier's handoff with its output, and the branch to keep working on. Ask for the same handoff format again. Do not restate the whole brief. Save the message to a file: it is the retry's brief, and `dispatch --brief` takes it.
+Generate the retry's brief against the current criteria. Include the failed check and its output from the verifier's handoff and the branch to keep working on.
 
-The handoff headings and verification labels follow Cursor's `orchestrate` plugin (MIT licence), so handoffs written under either tool read the same way.
+The headings and verification labels follow Cursor's `orchestrate` plugin (MIT licence). The structured `Findings:` line is required here even when another tool omits it.

@@ -34,6 +34,13 @@ class Checkpoint(base.Workspace):
         self.assertEqual(done.returncode, 0, done.stderr)
         self.ledger = self.root.resolve() / ".nthplusio-skills" / "decisions.json"
 
+    def monitor(self, words):
+        target = self.ok("next")["runId"]
+        self.original("schedule", "grant", words, action="monitor", target=target, effect="allow")
+        self.ok("grant", "--principal", "owner", "--action", "monitor", "--target", target, "--authenticated",
+                "--source-channel", "owner-direct", "--source-ref", "schedule", "--writer", "lead",
+                "--seen", self.ok("next")["token"])
+
     def check(self, *args, safe=True):
         """continuation-check's JSON. A safe stop exits 0; one that would strand the lead exits 1 and says so."""
         done = self.run_cli("continuation-check", *args)
@@ -123,13 +130,28 @@ class Watchdog(Checkpoint):
 
         self.plan(work, {**final, "hold": "owner paused the investigation"}, authority=CLOSES)
         self.ok("sync")
+        self.assertIn(["finding", "demo/final@1:failure"], self.resumed_items())
+
+        def quality(command, *args):
+            return subprocess.run([sys.executable, "-B", base.SCRIPT.with_name("quality.py"), command, self.workspace,
+                                   "--writer", "lead", *args], capture_output=True, check=True, env=self.env, text=True).stdout
+
+        quality("freeze")
+        quality("triage", "--finding", "final@1:failure", "--disposition", "wait", "--dependency", "source rows",
+                "--party", "owner", "--trigger", "owner supplies the missing rows")
         self.assertEqual(self.check()["verdict"], "blocked")
         self.assertFalse(self.wakes())
-        self.plan(work, task("fix", pathsAllowed=[]), {**final, "dependsOn": ["a", "fix"]}, authority=CLOSES)
+        self.plan(work, task("fix", pathsAllowed=[], acceptance=["Return both rows"]),
+                  {**final, "dependsOn": ["a", "fix"]}, authority=CLOSES)
         self.ok("sync")
-        self.launch("fix", "thread", "--collect", "report")
+        quality("freeze")
+        quality("triage", "--finding", "final@1:failure", "--disposition", "fix", "--task", "fix")
+        brief = self.root / "fix.md"
+        brief.write_text(quality("brief", "--task", "fix"))
+        self.launch("fix", "thread", "--collect", "report", "--brief", brief)
         self.seen("fix")
         self.assertNotIn(["plan-fix", "demo/final"], self.resumed_items())
+        self.ok("review-decisions", "--impact", "Both rows are required by the existing scope")
         self.assertEqual(self.check()["verdict"], "awaiting_event")
         self.assertFalse(self.wakes())
         self.finish("fix")
@@ -175,6 +197,7 @@ class Watchdog(Checkpoint):
         self.show(ident)
         self.assertFalse(self.wakes())
         self.decide("answer", ident, "--source", "owner", "--where", "reply 2", "--ruling", "Use main.")
+        self.link_answer(ident, "design")
         self.assertEqual(self.ok("next")["launchable"], [])
         self.assertEqual(self.kinds_of(self.check(safe=False)), ["pending-closure"])
         self.assertTrue(self.wakes())
@@ -215,6 +238,7 @@ class Watchdog(Checkpoint):
         self.show(ident)
         self.assertFalse(self.wakes())
         self.decide("answer", ident, "--source", "owner", "--where", "owner message", "--ruling", "Use main.")
+        self.link_answer(ident, "design")
         self.assertTrue(self.wakes())
         self.ok("takeover", "--from", "lead", writer="new")
         self.assertFalse(self.wakes("new"))
@@ -416,6 +440,9 @@ class LegitimateWait(Checkpoint):
         self.assertIn("goes with --wake schedule", self.refused("continuation-check", "--wake", "wait", "--until", later(5),
                                                                "--authorized-by", "the owner"))
         until = later(30)
+        self.assertIn("monitor grant", self.refused("continuation-check", "--wake", "schedule", "--until", until,
+                                                   "--authorized-by", "the owner asked me to monitor"))
+        self.monitor("the owner asked me to monitor")
         scheduled = self.check("--wake", "schedule", "--until", until, "--authorized-by", "the owner asked me to monitor")
         self.assertEqual((scheduled["verdict"], scheduled["canEndTurn"], scheduled["return"]["mechanism"],
                           scheduled["return"]["deadline"], scheduled["return"]["authorizedBy"]),
@@ -424,6 +451,7 @@ class LegitimateWait(Checkpoint):
     def test_a_schedule_does_not_excuse_an_uninspected_worker(self):
         self.start(task("a"))
         self.launch("a", "cron", "--collect", "check")
+        self.monitor("owner")
         report = self.check("--wake", "schedule", "--until", later(30), "--authorized-by", "owner", safe=False)
         self.assertEqual(self.kinds_of(report), ["uninspected-worker"])
 
@@ -477,6 +505,7 @@ class Gates(Checkpoint):
         ident = self.ask("a")
         self.show(ident)
         self.decide("answer", ident, "--source", "owner", "--where", "owner message", "--ruling", "Check both exports.")
+        self.link_answer(ident, "design")
         for slug in ("demo", "other"):
             self.decide("consequence", ident, "--kind", "work", "--what", f"Check {slug} export",
                         "--task", f"{slug}/a")
@@ -529,6 +558,7 @@ class Gates(Checkpoint):
         self.assertEqual(waiting["gates"], [{"kind": "owner", "what": "a waits on the owner's answer", "asks": [ident]}])
         self.assertIn("end your turn", waiting["next"]["do"])
         self.decide("answer", ident, "--source", "owner", "--where", "owner message", "--ruling", "Target main.")
+        self.link_answer(ident, "design")
         self.assertIn("review-decisions", self.check(safe=False)["next"]["do"])
         self.ok("review-decisions", "--impact", "Use main")
         self.assertEqual(self.kinds_of(self.check(safe=False)), ["actionable-work"])  # a can launch now
@@ -559,6 +589,7 @@ class Gates(Checkpoint):
         self.assertEqual(report["refusals"], [])
         self.assertIn("Then end your turn", report["next"]["do"])
         until = later(60)
+        self.monitor("the owner asked for monitoring")
         scheduled = self.check("--wake", "schedule", "--until", until, "--authorized-by", "the owner asked for monitoring")
         self.assertEqual((scheduled["verdict"], scheduled["return"]["mechanism"], scheduled["return"]["deadline"]),
                          ("awaiting_event", "schedule", until))
@@ -623,6 +654,14 @@ class Gates(Checkpoint):
 class Budget(Checkpoint):
     settings = {"limits": {"concurrent": 4, "dispatches": 1, "hours": 1}, "retry": {"rounds": 0}}
 
+    def test_spent_hours_stop_automatic_recovery_on_an_open_goal(self):
+        self.plan(task("a"))
+        self.ok("init", "--watchdog")
+        self.assertTrue(Watchdog.wakes(self))
+        self.edit_state(lambda s: s["run"].update(startedAt=base.ago(65)))
+        self.assertFalse(self.ok("next")["watchdog"])
+        self.assertFalse(Watchdog.wakes(self))
+
     def test_only_the_hour_limit_blocks_on_the_owner(self):
         self.start(task("a", pathsAllowed=[]), task("b", pathsAllowed=[]), authority=CLOSES)
         self.launch("a")
@@ -648,24 +687,24 @@ class WatchdogOwnership(Checkpoint):
     def write(self, command, *args, writer="lead"):
         return self.ok(command, *args, "--writer", writer, "--seen", self.ok("next")["token"])
 
-    def test_a_cancelled_goal_or_spent_hours_end_it(self):
+    def test_a_cancelled_goal_ends_it(self):
         self.plan(task("a"))
         self.ok("init", "--watchdog")
         self.assertTrue(self.wakes())
+        self.original("msg-1", "cancel", "Stop this goal")
         self.write("record", "--kind", "cancel", "--principal", "owner", "--source-ref", "msg-1", "--authenticated",
                    "--text", "Stop this goal")
         self.assertEqual((self.ok("next")["watchdog"], self.wakes()), (False, False))
         self.ok("sync", "--watchdog")  # opting in again does not revive a goal the owner ended
         self.assertFalse(self.wakes())
-        self.edit_state(lambda s: (s["run"].update(startedAt="2026-01-01T00:00:00+00:00"),
-                                   s["run"]["settings"]["limits"].update(hours=1)))
         self.assertFalse(self.ok("next")["watchdog"])
 
     def test_a_transfer_leaves_it_off_for_both_writers(self):
         self.plan(task("a"))
         self.ok("init", "--watchdog")
         run_id = self.ok("next")["runId"]
-        grant = self.write("grant", "--principal", "owner", "--action", "transfer", "--target", run_id,
+        self.permission("msg-1", "transfer", run_id, recipient="new")
+        grant = self.write("grant", "--principal", "owner", "--action", "transfer", "--target", run_id, "--recipient", "new",
                            "--source-channel", "owner-direct", "--source-ref", "msg-1", "--authenticated")
         digest = self.ok("reconcile")["checkpoint"]
         self.write("transfer", "--from", "lead", "--grant", grant["grant"]["id"], "--checkpoint", digest,
@@ -674,7 +713,8 @@ class WatchdogOwnership(Checkpoint):
 
 
 class SeatedRun(Checkpoint):
-    worker = {"handle": "T-dates", "model": "anthropic/claude-opus-5-5", "effort": "medium", "state": "idle", "archived": False}
+    worker = {"handle": "T-dates", "model": "anthropic/claude-opus-5-5", "effort": "medium", "state": "idle",
+              "archived": False, "uniqueEvidence": []}
 
     def setUp(self):  # work with no repository: its final check has no candidate commit to bind
         base.Workspace.setUp(self)
@@ -697,10 +737,10 @@ class SeatedRun(Checkpoint):
         brief = self.root / f"{name}.brief.md"
         brief.write_text(self.quality("brief", "--task", name))
         self.ok("reserve", "--task", name)
-        self.dispatch(name, "--brief", brief, "--handle-id", handle, "--route", "transfer", "--collect", "wait")
+        self.send_assignment(name, handle, "--brief", brief, "--route", "transfer", "--collect", "wait")
         self.observe(*workers)
         handoff = self.root / f"{name}.md"
-        handoff.write_text(text)
+        handoff.write_text(text + "\nFindings: []\n")
         self.ok("complete", "--task", name, "--result", "finished", "--handoff", handoff, "--attempt", "1",
                 "--handle-id", handle)
         return handoff
@@ -730,6 +770,7 @@ class SeatedGoal(SeatedRun):
                 "--until", "task:review")
         self.write(*keep)
         self.assertEqual(self.ok("reconcile")["pendingApprovals"], [])
+        self.permission("msg-1", "archive", "T-*")
         self.write("grant", "--principal", "owner", "--action", "archive", "--target", "T-*",
                    "--source-channel", "owner-direct", "--source-ref", "msg-1", "--authenticated")
         self.assertNotIn("archive", [a["do"] for a in self.ok("reconcile")["actions"]])
@@ -746,6 +787,7 @@ class SeatedGoal(SeatedRun):
         reviewer = {**self.worker, "handle": "T-review"}
         self.run_task("review", "T-review", [self.worker, reviewer], "## Verification\nunit-test-verified\n"
                       "## Target\ndates\n")
+        self.permission("msg-1", "archive", "T-*")
         self.write("grant", "--principal", "owner", "--action", "archive", "--target", "T-*",
                    "--source-channel", "owner-direct", "--source-ref", "msg-1", "--authenticated")
         workers = [self.worker.copy(), reviewer]
