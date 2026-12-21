@@ -57,7 +57,9 @@ If the sole producer declares one literal file and the brief lists it, omit the 
 
 For a pass, use the exact handle of a final verifier whose recorded handoff passed on this attempt. The reviewer must not have produced what it judges. That rules out every agent that worked the task and, for a run criterion, every worker and you, since you integrated the result. `--producer` adds anyone else. A producer may record `fail` or `inconclusive`, but never `pass`.
 
-Use `--decision` for additional rulings. Checks already follow the answers that held the work and its prerequisites, including answers cited in the briefs the workers received. A run check covers its contributing tasks even when you omit those decision IDs.
+Checks follow the answers that held the work and its prerequisites, including answers cited in the briefs the workers received. A run check covers its contributing tasks even when you omit those decision IDs.
+
+Use `--decision` for additional rulings. A cited owner answer applies to every criterion in that check and follows each one into later checks, even if you omit the citation or change verifiers. If only R1 depends on the answer, check R1 separately from R2.
 
 The latest check determines the evidence state. [Findings](findings.md) survive later passes: check `blockingFindings` and `allCovered` before claiming coverage. A check goes stale, and its criteria reopen, in any of these cases:
 
@@ -69,7 +71,7 @@ The latest check determines the evidence state. [Findings](findings.md) survive 
 - its `--fresh-until` passed;
 - a check it depends on is stale or did not pass.
 
-Missing, stale, failed and inconclusive evidence all count as gaps. `quality.py status` lists every criterion with its state and reason. If the owner's original message is unavailable, restore access and check again. If the owner changed the answer, [link the new ruling](intake.md), supersede the earlier decision and verify the affected work again. A new verifier cannot replace the owner's authority. Keep legacy checks within their recorded limits without inventing an original.
+Missing, stale, failed and inconclusive evidence all count as gaps. `quality.py status` lists every criterion with its state and reason. If the owner's original message is unavailable, restore access and check again. If the owner changed the answer, [link the new ruling](intake.md) or [record the original veto](decisions.md) with `reply-card`, supersede the earlier decision and verify the affected work again. A new verifier cannot replace the owner's authority. Keep legacy checks within their recorded limits without inventing an original.
 
 For changed results, send the updated inputs to a fresh final verifier attempt, then record its findings. Reviewing decisions, generating a brief or repeating `check` with the old reviewer cannot verify changed bytes.
 

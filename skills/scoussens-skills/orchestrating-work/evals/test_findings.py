@@ -290,6 +290,38 @@ t.accept()
         self.host_file.write_bytes(original)
         self.assertTrue(self.ok("next")["quality"]["allCovered"])
 
+    def test_an_old_rerun_without_the_citation_still_depends_on_the_original_answer(self):
+        self.migrate("""from test_continuation import Checkpoint
+t.ledger = t.root / '.nthplusio-skills/decisions.json'
+Checkpoint.decide(t, 'import', '--kind', 'ask', '--question', 'Which time zone?', '--where', 'choice',
+                  '--ruling', 'Use UTC', '--at', '2026-01-01T10:00:00+00:00')
+Checkpoint.decide(t, 'consequence', 'D1', '--kind', 'none', '--what', 'Both sources already use UTC')
+path = t.root / 'first-dates-handoff.md'
+t.accept('--result-file', path, '--decision', 'D1')
+path.write_text(path.read_text() + 'More evidence.')
+t.attempt('review')
+t.check('--result-file', path)
+""")
+        self.observe()
+        self.assertTrue(self.ok("next")["quality"]["allCovered"])
+        self.link_answer("D1", purpose="design")
+        original = self.host_file.read_bytes()
+        self.original("choice", "ruling", "Use local time", revision="v2", purpose="design")
+        self.assertIn("D1", self.ok("next")["quality"]["gaps"]["R1"])
+        self.host_file.write_bytes(original)
+        self.assertTrue(self.ok("next")["quality"]["allCovered"])
+
+        from test_continuation import Checkpoint
+        self.ledger = self.root / ".nthplusio-skills/decisions.json"
+        Checkpoint.decide(self, "import", "--kind", "ask", "--question", "Which time zone?", "--where", "new",
+                          "--ruling", "Use local time", "--at", "2026-01-02T10:00:00+00:00")
+        Checkpoint.decide(self, "supersede", "D1", "--by", "D2")
+        self.assertFalse(self.ok("next")["quality"]["allCovered"])
+        self.link_answer("D2", purpose="design")
+        self.assertFalse(self.ok("next")["quality"]["allCovered"])
+        self.check("--result-file", self.root / "first-dates-handoff.md")
+        self.assertTrue(self.ok("next")["quality"]["allCovered"])
+
     def test_an_old_failed_check_survives_an_old_passing_rerun(self):
         self.migrate("""t.accept()
 path = t.root / 'first-dates-handoff.md'
