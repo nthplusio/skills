@@ -10,12 +10,108 @@ from test_run import SCRIPT
 
 
 class Intake(GoalRuns):
+    planner = {"role": "planner", "scope": "date conventions", "seat": "worker_judgment",
+               "contribution": "research only", "discussion": "prepare calendar questions",
+               "independence": "do not approve own work", "end": "calendar agreed"}
+
     def write(self, cmd, *args, reject=False):
         return (self.refused if reject else self.ok)(cmd, *args, *self.writer())
 
     def record(self, kind, source, words, *args, reject=False):
         return self.write("record", "--kind", kind, "--source-ref", source, "--principal", "owner",
                           "--authenticated", "--text", words, *args, reject=reject)
+
+    def test_delivery_waits_for_a_disposition_and_confirmed_ack_without_rechecking(self):
+        self.begin("one")
+        accepted = self.accept()
+        self.assertTrue(accepted["goalWide"]["accepted"])
+        words = "Choose a calendar"
+        key = self.write("intake", "--host", "fixture", "--conversation", "planner", "--source-ref", "m17",
+                         "--scope", "goal", "--revision", "v1", "--intent", "design", "--outcome", words)["receipt"]["id"]
+        route = ("route", "--request", key, "--role", "lead", "--disposition", "attach", "--link", "dates",
+                 "--principal", "owner", "--reason", "Covered by dates")
+        self.assertIn("observation", self.write(*route, reject=True))
+        self.assertIn("Pending design request", self.deliver(self.refused))
+        self.original("m17", "ruling", words, conversation="planner", intent="design", outcome=words, revision="v2")
+        self.assertIn("revision", self.write(*route, reject=True))
+        self.assertFalse(self.ok("next")["goalAccepted"])
+        host = self.original("m17", "ruling", words, conversation="planner", intent="design", outcome=words)
+        receipt = self.write(*route)["receipt"]
+        ack = ("acknowledge", "--request", key, "--presenter", "lead")
+        self.assertIn("unconfirmed", self.write(*ack, reject=True))
+        self.enter()
+        self.observe()
+        out = self.ok("next")
+        self.assertEqual([r["id"] for r in out["intake"]], [key])
+        self.assertTrue(out["quality"]["allCovered"])
+        self.assertFalse(out["goalAccepted"])
+        self.assertFalse(out["goalWide"]["accepted"])
+        self.assertEqual(self.verdict()["verdict"], "continue")
+        self.assertIn("Pending design request", self.deliver(self.refused))
+        host["deliveries"] = [{"id": "ack", "route": receipt["id"], "to": "planner", "presenter": "lead",
+                               "state": "delivered"}]
+        self.host_file.write_text(json.dumps(host))
+        self.write(*ack)
+        out = self.ok("next")
+        self.assertEqual(out["intake"], [])
+        self.assertEqual(out["quality"], accepted["quality"])
+        self.assertTrue(out["goalAccepted"])
+        self.assertTrue(out["goalWide"]["accepted"])
+        self.assertEqual(self.deliver(self.ok)["status"], "delivered")
+
+    def test_a_siblings_pending_request_holds_only_its_goal(self):
+        goal = self.begin("one")["goal"]
+        self.accept()
+        self.begin("two", goal)
+        self.accept()
+        self.use("one")
+        self.observe()
+        self.assertTrue(self.wide()["accepted"])
+        self.write("intake", "--host", "fixture", "--conversation", "planner", "--source-ref", "m17",
+                   "--scope", "goal", "--revision", "v1", "--intent", "design", "--outcome", "Choose a calendar")
+        self.use("two")
+        self.assertIn("one: Pending design request", self.deliver(self.refused))
+        out = self.ok("next")
+        self.assertTrue(out["goalAccepted"])
+        self.assertFalse(out["goalWide"]["accepted"])
+        self.begin("unrelated")
+        self.enter()
+        self.observe()
+        self.assertFalse(self.ok("next")["intake"])
+        self.ok("reserve", "--task", "dates")
+
+    def test_only_missed_requests_for_this_goal_hold_delivery_before_intake_sync(self):
+        self.begin("other")
+        words = "Choose a calendar"
+        self.original("m1", "ruling", words, conversation="planner", intent="design", outcome=words)
+        self.use("demo")
+        self.start(self.research, self.review, mandates=[self.planner], repoUrl=None, baseBranch=None)
+        self.accept()
+        self.write("assign-role", "--role", "planner", "--handle-id", "planner", "--next-action", "Check calendar")
+        host = self.original("m2", "ruling", "Thanks", conversation="planner")
+        host["messages"][-1]["parts"] = {}
+        host["ranges"] = [{"conversation": "planner", "after": None, "messages": ["m1", "m2"],
+                           "through": "m2", "complete": True}]
+        self.host_file.write_text(json.dumps(host))
+        self.assertTrue(self.wide()["accepted"])
+        host = self.original("m3", "ruling", words, conversation="planner", intent="design", outcome=words)
+        host["ranges"][0].update(messages=["m1", "m2", "m3"], through="m3")
+        self.host_file.write_text(json.dumps(host))
+        self.assertIn("Unread messages for planner", self.deliver(self.refused))
+        key = self.write("intake", "--host", "fixture", "--conversation", "planner", "--source-ref", "m3",
+                         "--scope", "goal", "--revision", "v1", "--intent", "design", "--outcome", words)["receipt"]["id"]
+        self.assertEqual([r["id"] for r in self.ok("next")["intake"]], [key])
+        self.assertIn("Pending design request", self.deliver(self.refused))
+        route = self.write("route", "--request", key, "--role", "lead", "--disposition", "decline",
+                           "--reason", "No date to convert")["receipt"]
+        host["deliveries"] = [{"id": "sent", "route": route["id"], "to": "planner", "presenter": "lead",
+                               "state": "delivered"}]
+        self.host_file.write_text(json.dumps(host))
+        self.write("acknowledge", "--request", key, "--presenter", "lead")
+        self.assertTrue(self.wide()["accepted"])
+        self.original("m3", "ruling", words, conversation="planner", intent="design", outcome=words, revision="v2")
+        self.assertIn("conflicting", self.write("intake-sync", "--role", "planner", reject=True))
+        self.assertIn("Unread messages for planner", self.deliver(self.refused))
 
     def test_restored_receipts_preserve_the_request_obligation_and_active_pause(self):
         self.begin("one")
@@ -210,10 +306,7 @@ class Intake(GoalRuns):
         self.assertFalse(self.wide()["accepted"])
 
     def test_missed_parts_replay_and_replacement_with_pending_ack(self):
-        mandate = {"role": "planner", "scope": "date conventions", "seat": "worker_judgment",
-                   "contribution": "research only", "discussion": "prepare calendar questions",
-                   "independence": "do not approve own work", "end": "calendar agreed"}
-        self.start({**self.research, "mandate": "planner"}, self.review, mandates=[mandate])
+        self.start({**self.research, "mandate": "planner"}, self.review, mandates=[self.planner])
         self.assertIn("research only", self.quality("brief", "--task", "dates").stdout)
         role = ("assign-role", "--role", "planner", "--next-action", "Check calendar")
         self.assertIn("unavailable", self.write(*role)["receipt"]["routing"])
@@ -262,7 +355,7 @@ class Intake(GoalRuns):
         self.assertEqual(self.write(*ack, "new")["receipt"]["ack"], "ack")
         self.assertTrue(self.write(*ack, "new")["unchanged"])
         self.assertEqual(len(self.ok("next")["intake"]), 2)
-        self.plan({**self.research, "request": request["id"]}, self.review, mandates=[mandate])
+        self.plan({**self.research, "request": request["id"]}, self.review, mandates=[self.planner])
         self.ok("sync", seen=False)
         self.enter()
         self.observe()

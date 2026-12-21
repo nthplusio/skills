@@ -64,13 +64,17 @@ def assign(run, args, data):
 
 def proposal(run, host, conversation, source, part, revision, scope, intent, outcome):
     key = intake.identity(host, conversation, source, part)
-    if not all(map(intake.text, (revision, scope, outcome))) or intent not in INTENTS:
+    return {"id": key, "goal": run.goal["id"], "host": host, "conversation": conversation,
+            "source": source, "part": part, "revision": revision, "scope": scope, "intent": intent, "outcome": outcome}
+
+
+def record(run, receipt):
+    key = receipt["id"]
+    if not all(intake.text(receipt[k]) for k in ("revision", "scope", "outcome")) or receipt["intent"] not in INTENTS:
         raise Refusal("reconcile the missing revision, scope, intent or requested outcome")
-    receipt = {"id": key, "goal": run.goal["id"], "host": host, "conversation": conversation,
-               "source": source, "part": part, "revision": revision, "scope": scope, "intent": intent, "outcome": outcome}
     inbox = run.lead.setdefault("intake", {})
     if key in inbox:
-        if any(inbox[key][k] != v for k, v in receipt.items()):
+        if not receipt.items() <= inbox[key].items():
             raise Refusal("conflicting payload for this source part; inspect the original before acting")
         return inbox[key]
     receipt.update(run=run.workspace.name, ownershipRevision=run.lead["ownershipRevision"], receivedAt=store.now())
@@ -79,8 +83,8 @@ def proposal(run, host, conversation, source, part, revision, scope, intent, out
 
 
 def forward(run, args):
-    return proposal(run, args.host, args.conversation, args.source_ref, args.part, args.revision,
-                    args.scope, args.intent, args.outcome)
+    return record(run, proposal(run, args.host, args.conversation, args.source_ref, args.part, args.revision,
+                                args.scope, args.intent, args.outcome))
 
 
 def assignment(run, role):
@@ -117,8 +121,8 @@ def source_range(run, conversation):
             if not isinstance(spec, dict) or not spec.get("goal"):
                 return {"cursor": cursor, "gap": gap}
             if spec["goal"] == run.goal["id"]:
-                parts.append((host["host"], conversation, source, part, original.get("revision"),
-                              spec.get("scope"), spec.get("intent"), spec.get("outcome")))
+                parts.append(proposal(run, host["host"], conversation, source, part, original.get("revision"),
+                                      spec.get("scope"), spec.get("intent"), spec.get("outcome")))
     return {"cursor": cursor, "through": ranges[0]["through"], "key": key, "parts": parts}
 
 
@@ -126,19 +130,23 @@ def sync(run, args):
     page = source_range(run, assignment(run, args.role)["handle"])
     if "gap" in page:
         return page
-    recovered = [proposal(run, *fields)["id"] for fields in page["parts"]]
+    recovered = [record(run, part)["id"] for part in page["parts"]]
     run.lead.setdefault("cursors", {})[page["key"]] = page["through"]
     return {"cursor": page["through"], "requests": recovered}
 
 
 def ranges(run):
     pages = {}
+    inbox = run.lead.get("intake", {})
     for role, name in run.goal.get("assignments", {}).items():
         if name != run.workspace.name:
             continue
         try:
             page = source_range(run, assignment(run, role)["handle"])
             pages[role] = {k: v for k, v in page.items() if k in ("cursor", "through", "gap")}
+            if "parts" in page:
+                pages[role]["needsSync"] = any(not part.items() <= inbox.get(part["id"], {}).items()
+                                               for part in page["parts"])
         except Refusal as err:
             pages[role] = {"gap": str(err)}
     return pages
@@ -206,7 +214,7 @@ def acknowledge(run, args):
 def pending(run, pages):
     todo = [{"id": f"range:{role}", "what": f"Unread messages for {role} through {page['through']}",
              "do": f"Run intake-sync --role {role} to recover missed requests before routing."}
-            for role, page in pages.items() if "through" in page and page["through"] != page["cursor"]]
+            for role, page in pages.items() if page.get("needsSync")]
     for item in requests(run):
         if item["run"] != run.workspace.name:
             continue
