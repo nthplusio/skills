@@ -1,4 +1,4 @@
-<!-- orchestration-plan: coord dde330b5c6df58439037dfcf4efbef983002b9ca1ac63c7d416c2c77a5f39003 -->
+<!-- orchestration-plan: coord a09113918a1cdea7d8579774ae4b58be2e11004c571c2090fd106f9be35457da -->
 # Continuous coordination across seven phases
 
 Start the orchestration and implement all seven phases through verified completion
@@ -109,8 +109,14 @@ Start the orchestration and implement all seven phases through verified completi
   - Depends on: dependencies
   - Disputed cited decisions remain binding on affected criteria when omitted from subsequent checks until reconciled.
   - Commit: daa6f0bf3366f5a9f252ff46117d61d59a526b34
-- acceptance (running): Independently check all seven phases against docs/plans/continuous-coordination.md on the exact integrated revision. Exercise the public CLI, including normal and negative controls, edited answers and replaced directives, with disposable fixtures. Report each requirement in plain language. Keep detailed diagnostics and reproduction steps in your own thread.
-  - Depends on: core, gates, health, upgrade, intake, reviews, findings, operations, replay, routing, requests, controls, limits, permissions, sources, ceilings, claims, withdrawals, denials, chronology, dependencies, revocations, receipts, citations
+- provenance (running): Give evidence one provenance model so every check depends on exactly the owner answers that govern each of its criteria, however the dependency arose: a task block, an explicit citation, an inherited citation or a replacement. A veto or replacement answer that supersedes a blocking answer must itself be verified against its original, and editing it later must reopen dependent acceptance and refuse delivery. A combined check must track dependencies per criterion, so an edited answer reopens only the criterion that relied on it. Remove case-specific branches that this model subsumes. Reproduce the three failures in handoffs/acceptance.3 first, then add public CLI regressions with independence controls. Own quality.py, its tests and the quality reference.
+  - Depends on: citations
+  - Every check's acceptance depends on each governing answer, including replacement vetoes, per criterion; an edit reopens only affected criteria.
+- starts (running): Make a reservation have one lifecycle: no start, uncertain, or one observed start. Once the host shows a working agent under the reserved title, no launch check may authorize another start for it, and its slot cannot be released while that agent is active, with or without a seat and under any later denial, pause or ceiling. Recording that existing start must count exactly once and permit no new send. Route preflight, effect checks, release, reconcile and every view through that one state. Reproduce the failures in handoffs/acceptance.3 first, then add public CLI regressions covering seated and unseated, denial, pause and a one-start ceiling. Own reservation logic in lifecycle, coordination and run, tests and lifecycle reference.
+  - Depends on: receipts, revocations
+  - An observed start is counted once and never followed by another authorized start or a released slot while active.
+- acceptance (failed): Independently check all seven phases against docs/plans/continuous-coordination.md on the exact integrated revision. Exercise the public CLI, including normal and negative controls, edited answers and replaced directives, with disposable fixtures. Report each requirement in plain language. Keep detailed diagnostics and reproduction steps in your own thread.
+  - Depends on: core, gates, health, upgrade, intake, reviews, findings, operations, replay, routing, requests, controls, limits, permissions, sources, ceilings, claims, withdrawals, denials, chronology, dependencies, revocations, receipts, citations, provenance, starts
   - A changed answer reopens only affected proof, and a replaced directive no longer permits new starts or excuses an unresolved finding.
 
 ## Outcomes
@@ -121,7 +127,7 @@ Start the orchestration and implement all seven phases through verified completi
 - O4 · done (planned) · R4 · Decision flow · reviews
 - O5 · done (planned) · R5 · Evidence and findings · findings
 - O6 · done (planned) · R6 · Worker fit and cleanup · operations
-- O7 · current (planned) · R7 · Behavioral evidence · replay, acceptance
+- O7 · upcoming (planned) · R7 · Behavioral evidence · replay, acceptance · waits on provenance, starts
 
 ## Decisions
 
@@ -131,10 +137,10 @@ Start the orchestration and implement all seven phases through verified completi
 
 ## Planning coverage
 
-- R1 · All work views, reservations, pause controls and wake routes distinguish actionable repairs from genuine waits without loops. · settled: Receipt recovery and send permission are now separate in every view.
-- R2 · Runtime binding and staged upgrades protect current and fallback generations through interrupted recovery. · settled: No live migration is authorized.
-- R3 · Scoped specialist intake, original authority and changed requirements govern goal-wide acceptance. · settled: Only the issuer of a prohibition can lift it, rechecked against the original at each use.
-- R4 · Decision planning tracks changed inputs, presentation, independent choices and affected descendants. · settled: Earlier citations stay binding on replacement checks until reconciled.
-- R5 · Findings survive reruns and legacy delivery remains intact. · settled: The fresh independent checks confirmed both outstanding findings and legacy delivery behavior.
-- R6 · Operational checks guard configured seats, reuse, resources and worker closure. · settled: A confirmed start is recorded once under a later hold without permitting another.
+- R1 · All work views, reservations, pause controls and wake routes distinguish actionable repairs from genuine waits without loops. · review needed
+- R2 · Runtime binding and staged upgrades protect current and fallback generations through interrupted recovery. · review needed
+- R3 · Scoped specialist intake, original authority and changed requirements govern goal-wide acceptance. · review needed
+- R4 · Decision planning tracks changed inputs, presentation, independent choices and affected descendants. · review needed
+- R5 · Findings survive reruns and legacy delivery remains intact. · review needed
+- R6 · Operational checks guard configured seats, reuse, resources and worker closure. · review needed
 - R7 · Deterministic public-interface replays and independent integrated verification cover the seven phases and controls. · review needed
