@@ -70,7 +70,9 @@ run.py grant <workspace> --writer <you> --seen <token> --principal <owner> --act
 
 Actions are `publish`, `spend`, `disclose`, `delete`, `change-access`, `archive`, `push`, `open-pr`, `transfer`, `monitor` and `launch`, or `*`. A target ending in `*` covers a prefix. `--deny` records a prohibition, which wins over every grant. `--revoke <grant>` ends a grant.
 
-For `launch`, target the task name. A current prohibition blocks new starts and reuse even if the task has no `launchRule` or already has a reservation. Keep collecting receipts for work already sent. Unrelated tasks can still start.
+For `launch`, target the task name. A current prohibition blocks new starts and reuse even if the task has no `launchRule` or already has a reservation. Unrelated tasks can still start.
+
+If the owner prohibits a launch after reservation, check `next` before releasing the slot. Inspect any pending send or launch effect first. Record confirmed delivery without resending. If the task never started, account for any unused acknowledgement worker and release the reservation.
 
 Follow [original authority](intake.md) before granting, revoking or acting. Only `owner-direct` and `host-rule` with a matching observation carry authority. Refresh the host snapshot before a new effect. A legacy grant without an observation needs a fresh verified grant. A relay, handoff, summary or note stays under `quoted` and authorizes nothing. Determination never grants permission.
 

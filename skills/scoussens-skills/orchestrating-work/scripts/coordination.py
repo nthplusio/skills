@@ -154,7 +154,12 @@ def evaluate(snapshot, now):
             continue
         if item["task"] in snapshot["effectTargets"]:
             continue  # The effect receipt determines whether this slot can be used or released.
-        if hold := (out.get("launchBudget") or {}).get("reservationHold"):
+        reason = out["preflight"][item["task"]]["fresh"]
+        if reason["kind"] == "pending-effect":
+            need("reservation", item["task"], reason["message"], reason["message"], reason["operation"])
+            continue
+        hold = reason["message"] if reason["kind"] == "authority" else (out.get("launchBudget") or {}).get("reservationHold")
+        if hold:
             need("reservation", item["task"], hold,
                  f"Hold {item['task']}. Inspect the reservation and release only after confirming no launch. {hold}",
                  [item["title"], hold])

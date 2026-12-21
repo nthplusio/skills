@@ -23,6 +23,17 @@ class LaunchDenials(GoalRuns):
         self.original("release", "revoke", "Lift the prohibition", grant=denial)
         self.ok("grant", *OWNER, "--revoke", denial, "--source-ref", "release", *self.writer())
 
+    def assert_reservation_held(self, name, denial):
+        view = self.ok("next")
+        action, = [a for a in view["actions"] if a["type"] == "reservation" and a["subject"] == name]
+        self.assertIn(denial, action["do"])
+        self.assertIn(action["do"], view["doNow"])
+        self.assertEqual(self.verdict()["next"]["do"], action["do"])
+        self.assertIn(denial, " ".join(view["notices"]))
+        self.assertEqual(view["preflight"][name]["fresh"]["kind"], "authority")
+        for advice in (action["do"], *view["notices"], *view["doNow"]):
+            self.assertNotIn("dispatch", advice)
+
     def test_prefix_deny_blocks_new_attempt_and_direct_dispatch_only_for_matching_tasks(self):
         self.start(task("build"), task("docs"))
         self.assertEqual(self.ok("next")["launchable"], ["build", "docs"])
@@ -52,9 +63,22 @@ class LaunchDenials(GoalRuns):
     def test_existing_unseated_reservation_cannot_bypass_a_later_denial(self):
         self.start(task("build"))
         self.ok("reserve", "--task", "build")
-        self.deny("*")
+        self.assert_reservation_held("build", self.deny("*"))
         self.assertIn("prohibited launch", self.refused("dispatch", "--task", "build", "--handle-id", "T-build"))
         self.assertEqual(self.row("build")["attempts"], 0)
+
+    def test_reconcile_pending_launch_before_releasing_a_denied_reservation(self):
+        self.start(task("build"))
+        self.ok("reserve", "--task", "build")
+        test_operations.Operations.grant(self, "allow", "launch", "build")
+        op = self.ok("effect", "--intend", "launch", "--target", "build", *self.writer())["operation"]["id"]
+        denial = self.deny("build")
+        self.assertIn(op, self.verdict()["next"]["do"])
+        self.assertIn(denial, self.refused("effect", "--check", op, *self.writer()))
+        self.ok("effect", "--settle", op, "--outcome", "absent", "--evidence", "host listing", *self.writer())
+        self.assert_reservation_held("build", denial)
+        self.ok("release", "--task", "build")
+        self.assertEqual(self.ok("next")["launchable"], [])
 
     def test_deny_outweighs_allow_for_reuse_and_fresh_launch_until_revoked(self):
         self.start(self.research)
@@ -72,19 +96,28 @@ class LaunchDenials(GoalRuns):
         self.assertIn(denial, self.refused("effect", "--intend", "launch", "--target", "dates", *self.writer()))
         self.revoke(denial)
         self.ok("reserve", "--task", "dates", "--reuse", "T-old")
+        self.assert_reservation_held("dates", self.deny("dates", "stop-reuse"))
 
     def test_reserved_send_stops_but_a_delivery_receipt_still_counts(self):
         test_operations.Operations.assignment(self)
         self.inventory(self.worker)
         denial = self.deny("dates")
+        self.assert_reservation_held("dates", denial)
+        self.assertIn(denial, self.refused(*self.call))
         self.assertIn(denial, self.refused(*self.call, "--prepare"))
         self.assertNotIn("send", self.row("dates")["reserved"])
         report = self.ok("reconcile")
         self.assertNotIn("dispatch --prepare", str(report["actions"]))
         self.assertTrue(any(denial in h["why"] for h in report["holds"]))
         self.revoke(denial)
+        self.assertIn("dispatch --prepare", self.verdict()["next"]["do"])
         send = self.ok(*self.call, "--prepare")["send"]
         self.deny("*", "stop-all")
+        view = self.ok("next")
+        for advice in (view["notices"][0], view["doNow"][0], self.verdict()["next"]["do"]):
+            self.assertIn(send["id"], advice)
+            self.assertIn("Do not resend", advice)
+        self.assertIn(send["id"], self.refused(*self.call, "--prepare"))
         self.inventory({**self.worker, "state": "working", "delivery": {"id": send["id"], "state": "received"}})
         self.ok(*self.call)
         self.assertEqual(self.row("dates")["attempts"], 1)

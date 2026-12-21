@@ -718,28 +718,29 @@ def preflight(snapshot, assignment, handle, stage, at):
     def refuse(kind, message, **details):
         return {"kind": kind, "message": message, **details}
 
-    if data and dispatch and reserved:
-        send = reserved.get("send")
-        if send and stage == "prepare":
+    if data and reserved and (send := reserved.get("send")):
+        if stage != "dispatch" or send["handle"] != handle:
             return refuse("delivery", f"inspect delivery of {send['id']} on {send['handle']}; never resend an uncertain brief")
-        if stage == "dispatch":
-            if not send or send["handle"] != handle:
-                return refuse("delivery", "use dispatch --prepare before sending work; reconcile the original handle")
-            worker, obs, _ = latest_view(data, handle, at, since=send["at"])
-            receipt = (worker or {}).get("delivery") or {}
-            if (not worker or not obs["complete"] or obs["id"] == send["observation"] or worker.get("archived") is not False
-                    or full_model(worker) != send["model"] or receipt.get("id") != send["id"]
-                    or receipt.get("state") != "received" or not (worker.get("state") == "working" or
-                    (worker.get("state") == "idle" and assignment["evidence"] and receipt.get("result") == assignment["evidence"]))):
-                return refuse("delivery", f"observe delivery of {send['id']} on {handle} running {send['model']}; "
-                              "a queued switch or idle handle is not a receipt")
-            assignment["receipt"] = obs["id"]
-            return None
+        worker, obs, _ = latest_view(data, handle, at, since=send["at"])
+        receipt = (worker or {}).get("delivery") or {}
+        if (not worker or not obs["complete"] or obs["id"] == send["observation"] or worker.get("archived") is not False
+                or full_model(worker) != send["model"] or receipt.get("id") != send["id"]
+                or receipt.get("state") != "received" or not (worker.get("state") == "working" or
+                (worker.get("state") == "idle" and assignment["evidence"] and receipt.get("result") == assignment["evidence"]))):
+            return refuse("delivery", f"observe delivery of {send['id']} on {handle} running {send['model']}; "
+                          "a queued switch or idle handle is not a receipt")
+        assignment["receipt"] = obs["id"]
+        return None
     for op in snapshot["operations"]:
         if (op["status"] in ("uncertain", "intended") and op["target"] in (name, snapshot["runId"], handle)
                 and op["id"] != assignment.get("launchEffect")):
             return refuse("pending-effect", "resolve the outstanding effect on this assignment before launching: "
                           f"reconcile {op['id']} against the host", operation=op["id"])
+    authority = snapshot.get("authorityHolds", {}).get(name)
+    if reserved and authority:
+        return refuse("authority", authority)
+    if data and reserved and stage == "dispatch":
+        return refuse("delivery", "use dispatch --prepare before sending work; reconcile the original handle")
     if reserved and stage == "reserve":
         return refuse("reserved", f"{name} was reserved at {reserved['at']} as `{reserved['title']}`; "
                       "record its launch with dispatch, or release it when nothing was launched")
@@ -788,8 +789,8 @@ def preflight(snapshot, assignment, handle, stage, at):
                       decisions=[ask["id"] for ask in asks])
     if name in snapshot["heldForReview"]:
         return refuse("decision-review", f"{name} depends on a changed decision; {stop}review-decisions before launching")
-    if name in snapshot.get("authorityHolds", {}):
-        return refuse("authority", snapshot["authorityHolds"][name])
+    if authority:
+        return refuse("authority", authority)
     held = assignment["integration"]
     unmet = [other for other in assignment["unmet"] if other not in held]
     if unmet:
