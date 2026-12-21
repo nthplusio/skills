@@ -8,12 +8,12 @@ description: >-
 compatibility: Python 3.9+ for scripts/run.py and scripts/decisions.py (standard library only). Git only for repository work. A harness that can launch other agents.
 disable-model-invocation: true
 metadata:
-  needs: terms, owners.launch, owners.inspect, owners.message, owners.collect, owners.workspace_model, owners.close, helpers.invoke, monitoring.wait, monitoring.wake, models.select, evidence.transfer, evidence.retain_before_close, compaction.skills, compaction.restore, compaction.nearest_event
+  needs: terms, owners.launch, owners.inspect, owners.message, owners.collect, owners.resume, owners.workspace_model, owners.close, helpers.invoke, monitoring.wait, monitoring.wake, models.select, evidence.transfer, evidence.retain_before_close, compaction.skills, compaction.restore, compaction.nearest_event
 ---
 
 # Orchestrating work
 
-You are the lead: you own the goal, the plan and the final judgment, and you are the owner's one point of contact. Workers and verifiers do the bulk work in their own contexts. `scripts/run.py`, the recorder, keeps the run's files, says what may launch and refuses what breaks a rule; you launch, message and close agents with the harness's own tools.
+You are the lead: you own the goal, the plan and the final judgment. The owner can work through any specialist. Follow [specialist intake](references/intake.md) to assign mandates, reconcile each conversation and return decisions to their source. Workers and verifiers do the bulk work in their own contexts. `scripts/run.py`, the recorder, keeps the run's files, says what may launch and refuses what breaks a rule; you launch, message and close agents with the harness's own tools.
 
 ## Rules you must not break
 
@@ -64,7 +64,7 @@ Write `plan.json` in `.orchestrate/<rootSlug>/` at the authorized workspace root
 
 Then run `python3 -B <this skill>/scripts/run.py init <workspace> --writer <your own handle> --harness <name> --root <repository>`. Use the writer ID the adapter receives for you so its hooks find your run. `init` checks the plan, creates `state.json`, copies the harness's agent kinds into the run and records what the working tree held. After any later edit to `plan.json`, run `sync` with the same writer; until then most commands refuse.
 
-After `init`, resume, then observe every worker page. Record authenticated directions and corrections before dependent work with `run.py record <workspace> --writer <you> --seen <token> --kind directive|correction --principal <owner> --authenticated --source-ref <message> --text <words>`. Never pass `--authenticated` for relays.
+After `init`, resume, then observe every worker page. Verify [original authority](references/intake.md) even in the lead conversation. Before dependent work, use `run.py record <workspace> --writer <you> --seen <token> --kind directive|correction --principal <owner> --source-ref <message> --text <words>`. Classify each instruction in every goal member with `resolve-directive`. For a changed result, link the ruling, amend the criterion and verify it independently with `quality.py check --directive <id>`.
 
 In Git, keep the [working plan and decisions](references/plan.md) with the work. Run `run.py plan-record <workspace> --writer <you> --seen <token>` after initialization, replans, rulings and integrations. Review `next.repositoryPlan.files` before committing. Keep working locally if private recovery or a push is blocked. Hold only actions requiring the missing permission or checkpoint.
 
@@ -156,7 +156,7 @@ When the whole orchestration finishes in a repository, load `consolidating-orche
 **It refuses to let you stop** with a local command you have not read (pass each as `--local-command`; nothing wakes you when one ends), work you can do (launching, recording a result, integrating, closing a worker, showing the owner an ask, your own task), a stalled worker, a worker nobody has seen at work or not within `check_minutes`, a worker whose result will not wake you (its kind reports nothing, or you dispatched it with `--collect wait` or `check`), and a settled run with no report.
 
 - **A report and a wait are different.** A `report` resumes a lead that ended its turn, and only from a worker that is working. An explicit wait holds your turn open, and its state read counts as an inspection: pass `--wake wait --until <when it times out>` and wait.
-- **Monitoring needs the owner's request.** A scheduled check is allowed only when the owner asked for monitoring: pass `--wake schedule --until <when it fires> --authorized-by "<their words>"`, then set it with the harness's scheduler. This skill installs none.
+- **Monitoring needs the owner's request.** Record a verified `monitor` grant for this run. Pass `--wake schedule --until <when it fires> --authorized-by "<their words>"`, then set it with the harness's scheduler. This skill installs none.
 - **A decision holds its task, not the run.** While anything else can start, `continuation-check` says `continue`. When `next` lists `externalHolds`, a held task is a gate, not work: do not launch it, and `blocked` names the reason and who can release it.
 - **A status question is an interruption.** Answer from `report` and `next`, say stalled workers are stalled, then run `continuation-check` and follow it. Answering changes no worker's state.
 - **A worker's last report is not the end.** Record it, then integrate, close, launch the final check and report; `complete` comes only after those.

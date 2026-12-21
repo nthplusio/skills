@@ -834,6 +834,7 @@ def check_plan(plan, settings, depth, kinds=None, quality=None):
     if not shape:
         active_ids = {c["id"] for c in sibling("quality").active(quality, {"run"})} if quality else None
         errors += sibling("planning").check(plan, active_ids)
+        errors += sibling("routing").check(plan, settings)
     if not errors:
         cycle = find_cycle(by_name)
         if cycle:
@@ -1005,9 +1006,8 @@ class Run:
                 store.require_binding(records, self.lead, None if self.upgraded else self.meta)
             if self.upgraded_from == 7:
                 raise Refusal("schema 7 requires recover.py migrate for the whole lead; do not sync a single run")
-        controls = [event for event in getattr(self, "goal", {}).get("directives", [])
-                    if event["kind"] in ("pause", "resume")]
-        self.pause = controls[-1] if controls and controls[-1]["kind"] == "pause" else None
+        self.pauses = sibling("intake").pauses(getattr(self, "goal", {}))
+        self.pause = self.pauses.get("goal") or self.pauses.get(self.workspace.name)
         # In the ledger's priority order, which every list of asks below keeps.
         self.asks = sibling("decisions").open_asks(self.ledger, self.ledger_file) if self.ledger else []
         slug = self.plan.get("rootSlug")
@@ -1135,8 +1135,7 @@ class Run:
         missing = children.keys() - inputs.keys()
         if missing:
             return {"fault": "Missing decision prerequisites: " + ", ".join(sorted(missing))}
-        directives = [d for d in getattr(self, "goal", {}).get("directives", [])
-                      if d["kind"] in ("directive", "correction")]
+        directives = sibling("directives").inputs(self)
         amendments = (self.quality or {}).get("amendments", [])
         goal = plan_digest([self.plan, directives, amendments])
         prior = self.meta.get("decisionReview", {})
@@ -2050,12 +2049,16 @@ class Run:
             notices.append(sibling("persistence").MONITORING_PAUSED)
         if self.pause:
             ref = self.pause["source"]
-            out["pause"] = {"kind": "pause", "source": ref, "party": "the owner",
-                            "condition": f"the owner paused this goal in {ref}",
+            scope = self.pause.get("scope", "goal")
+            out["pause"] = {"kind": "pause", "source": ref, "party": "the owner", "scope": scope,
+                            "condition": f"the owner paused this {scope} in {ref}: " + self.pause.get("release", "until released"),
                             "recovery": "After the owner releases this pause, record the authenticated message "
-                                        f"with record --kind resume --pause-ref {shell_word(ref)}."}
+                                        f"with record --kind resume --pause-ref {shell_word(ref)} --scope {shell_word(scope)}."}
         if hasattr(self, "goal"):
             out["delivery"] = self.goal["status"]
+            out["directiveGaps"] = sibling("directives").pending(self, quality)
+            out["intakeRanges"] = sibling("routing").ranges(self)
+            out["intake"] = sibling("routing").pending(self, out["intakeRanges"])
         if self.pause or out.get("delivery", "open") != "open" or (quality or {}).get("issues"):
             out["launchable"] = []
         if not self.tracks_closeout and quality and quality.get("gaps") and settled and not out["toIntegrate"]:
@@ -2153,7 +2156,8 @@ class Run:
             if not here:
                 actions.extend({**item, "do": f"Continue {ws}: {item['do']}"}
                                for item in view["actions"] if item["type"] != "report")
-                gates.extend({**item, "run": ws.name} for item in view["gates"] if item["kind"] != "pause")
+                gates.extend({**item, "run": ws.name} for item in view["gates"]
+                             if item["kind"] != "pause" or item["scope"] != "goal")
                 other_wait = view["collection"]
                 collection["workers"].extend({**item, "task": f"{ws.name}/{item['task']}"} for item in other_wait["workers"])
                 collection["referrals"].extend(other_wait["referrals"])
@@ -2351,7 +2355,7 @@ class Run:
             return steps or ["No further work is authorized for this run."]
         local = {item["type"] for item in actions if item["run"] == self.workspace.name}
         direct = {"freeze", "add-checks", "restore-checks", "quality-fault", "observe", "effect", "classify",
-                  "reconcile", "diagnose", "member-fault"}
+                  "reconcile", "diagnose", "member-fault", "intake", "directive"}
         steps = [item["do"] for item in actions if item["type"] in direct or item["run"] != self.workspace.name]
         ledger = out["decisions"]
         if out["watchdog"] and (out["launchable"] or out["reserved"]):
@@ -2636,9 +2640,11 @@ def run_token(workspace, ledger=None):
         if sidecar.exists():
             digest.update(sidecar.read_bytes() + b"\0")
     if (Path(workspace) / "parent.json").exists():
-        goal, _ = sibling("persistence").lineage(workspace)
+        goal, lead = sibling("persistence").lineage(workspace)
         if goal.get("launchPolicy"):
             digest.update(sibling("persistence").encode(goal["launchPolicy"]))
+        if goal.get("directives") or lead.get("originals") or lead.get("intake") or goal.get("mandates"):
+            digest.update(sibling("persistence").encode([goal["revision"], lead["revision"]]))
     if (Path(workspace) / "lifecycle.json").exists() and (Path(workspace) / "quality.json").exists():
         for parent in sibling("persistence").lineage(workspace):
             digest.update(sibling("persistence").encode(parent))
@@ -3223,6 +3229,8 @@ def cmd_review_decisions(args):
                     raise Refusal(f"{key}: explain why no decision remains")
             elif detail not in links.get(kind, []):
                 raise Refusal(f"{key}: cite a current decision, conditional topic, research task or settled reason")
+            if kind == "decision":
+                sibling("directives").design(run, detail)
             coverage[key] = {"kind": kind, "detail": detail}
         unbroken = sibling("planning").unbroken(run.plan, queue["areas"], coverage)
         missing_design = [key for key in unbroken if key in coverage and coverage[key]["kind"] in ("decision", "conditional")]
@@ -3331,6 +3339,12 @@ def cmd_continuation_check(args):
                       "within limits.check_minutes, record what it shows, and run continuation-check again")
     if args.wake == "schedule" and out["watchdog"]:
         raise Refusal("run sync --no-watchdog before using a scheduled wake; only one mechanism may resume the lead")
+    if args.wake == "schedule":
+        grants = sibling("intake").current_grants(run, lifecycle_data(run))
+        matching = [g for g in grants if g["effect"] == "deny" or
+                    g["source"]["observation"]["digest"] == hashlib.sha256(args.authorized_by.encode()).hexdigest()]
+        if not lifecycle().authorize(None, "monitor", run.meta["runId"], matching, args.until)[0]:
+            raise Refusal("a scheduled wake needs a current observed monitor grant for this run and its exact words")
     report = continuation_check(run, out, local=[" ".join(text.split()) for text in args.local_command if text.strip()],
                                 wake=args.wake, until=args.until, authorized_by=(args.authorized_by or None))
     if report["verdict"] == "continue":
@@ -3346,6 +3360,7 @@ def launch_snapshot(run, queue, drift, data):
     pool = shared_capacity(run, limits["concurrent"])
     return {"runId": run.meta["runId"], "here": here, "pool": pool,
             "launchBudget": run.launch_budget(),
+            "authorityHolds": sibling("intake").launch_holds(run, data) | sibling("directives").design_holds(run),
             "elsewhere": pool["used"] - pool["byRun"].get(here, 0),
             "pause": run.pause and f"the owner paused this goal in {run.pause['source']}; record its release before launching",
             "ended": run.withdrawn() or getattr(run, "goal", {}).get("status", "open") != "open" or
@@ -4592,43 +4607,53 @@ def cmd_note(args):
         return {"ok": True}
 
 
+def cmd_intake(args):
+    with Lock(args.workspace):
+        run = open_run(args)
+        if run.lead["handle"] != args.writer or run.lead["status"] != "active" or run.goal["status"] != "open":
+            raise Refusal("only the current lead can route work in an open goal")
+        intake = sibling("intake")
+        data = lifecycle_data(run) if args.command == "assign-role" else None
+        result = args.transition(run, args, data) if data else args.transition(run, args)
+        changed = intake.save(run, args.command, data=data)
+        return {"ok": True, "unchanged": not changed, "receipt": result}
+
+
 def cmd_record(args):
     """Record a sourced instruction or a goal disposition, without granting authority for external actions."""
     store = sibling("persistence")
     with Lock(args.workspace):
         run = open_run(args)
         records = store.records_of(run.workspace)
-        goal, lead = store.lineage(run.workspace)
-        if not args.authenticated or not args.source_ref.strip() or not args.principal.strip():
-            raise Refusal("record requires the authenticated principal and source message")
-        event = {"kind": args.kind, "source": args.source_ref, "principal": args.principal, "text": args.text}
-        if args.kind == "resume":
-            if not args.pause_ref:
-                raise Refusal("resume requires --pause-ref naming the pause's source message")
-            event["pauseRef"] = args.pause_ref
-        elif args.pause_ref:
-            raise Refusal("--pause-ref belongs only to record --kind resume")
-        if args.kind == "withdraw":
-            event["run"] = run.workspace.name
+        goal, lead = run.goal, run.lead
+        intake = sibling("intake")
+        event = intake.event_for(run, args)
+        intake.remember(run, event["observation"])
         path = store.goal_path(records, goal["id"])
         record = goal
         if args.kind == "release-lead":
             record, path = lead, store.lead_path(records, lead["id"])
         events = record.setdefault("directives", [])
-        if any(all(e.get(k) == v for k, v in event.items()) for e in events):
-            return {"ok": True, "unchanged": True}
+        for prior in events:
+            if prior.get("id") == event["id"] and prior.get("run") == event.get("run"):
+                if not intake.same(prior["observation"], event["observation"]):
+                    raise Refusal("conflicting source part; inspect the original")
+                return {"ok": True, "unchanged": True, "id": prior["id"], "revision": prior["revision"]}
+        if args.kind in ("directive", "correction") and goal["status"] != "open":
+            raise Refusal("record new work against an open goal")
         if args.kind in ("pause", "resume"):
             if goal["status"] != "open" or lead["status"] != "active" or lead["handle"] != args.writer:
                 raise Refusal("only the current lead can pause or resume an open goal")
             if any(e["source"] == args.source_ref and e["kind"] in ("pause", "resume") for e in events):
                 raise Refusal("that source message already records a different control")
-            if args.kind == "resume" and (not run.pause or run.pause["source"] != args.pause_ref):
+            current = run.pauses.get(args.scope)
+            if args.kind == "resume" and (not current or current["source"] != args.pause_ref):
                 raise Refusal("--pause-ref must name the current pause, not an earlier or released pause")
         if args.kind in ("delivery", "withdraw") and goal["status"] != "open":
             raise Refusal(f"the goal is {goal['status']}; only an open goal is delivered or has runs withdrawn")
         if args.kind == "delivery":
-            if run.pause:
-                raise Refusal(f"the owner paused this goal in {run.pause['source']}; record its release before delivery")
+            if run.pauses:
+                raise Refusal("the owner paused this goal or a member run; record its release before delivery")
             out = run.overview()
             if not out.get("goalAccepted"):
                 raise Refusal("delivery requires current, independent coverage of the integrated result")
@@ -4651,6 +4676,9 @@ def cmd_record(args):
             goal["runs"] = [{"run": e["run"], "state": e["state"]} for e in out["goalWide"]["runs"]]
         elif args.kind == "withdraw":
             out = run.overview(across=False)
+            if any(sibling("directives").disposition(run, d["id"]).get("kind") not in ("unaffected", "transfer")
+                   for d in sibling("directives").obligations(goal)):
+                raise Refusal("transfer each directive to an active member or disclose why it no longer applies")
             busy = ([r["task"] for r in out["running"]] + [r["task"] for r in out["reserved"]]
                     + out.get("pendingEffects", []))
             if busy:
@@ -4667,12 +4695,9 @@ def cmd_record(args):
                     not Run(ws).overview(across=False).get("closeout") for ws in runs):
                 raise Refusal("resolve open goals and worker obligations before release or transfer the lead")
             lead["status"] = "released"
-        events.append({**event, "at": now()})
-        record["revision"] += 1
-        store.atomic_write(path, store.encode(record))
-        run.refresh_views()
-        store.saved(run.workspace)
-        return {"ok": True, "record": str(path), "revision": record["revision"], "status": record["status"]}
+        events.append({**event, "at": now(), "revision": record["revision"] + 1})
+        intake.save(run, "record")
+        return {"ok": True, "record": str(path), "id": event["id"], "revision": record["revision"], "status": record["status"]}
 
 
 def cmd_status(args):
@@ -4728,7 +4753,7 @@ def lifecycle_records(run):
             if run.tracks_closeout and latest and row["status"] == "running":
                 attempts[-1].update(startedAt=row["startedAt"], inspected=row["inspected"], reportGap=report_gap(run, row))
     kept = run.retention()
-    return {"runId": run.meta["runId"], "writer": run.meta["writer"], "authority": run.meta["authority"],
+    return {"runId": run.meta["runId"], "writer": run.meta["writer"], "authority": None,
             "attempts": attempts,
             "retained": [handle for handle, record in kept.items() if record["pending"]],
             "siblingHandles": sorted(sibling_handles(run)),
@@ -4759,7 +4784,7 @@ RECOVERY_HOLD = ("Hold external effects until a verified durable checkpoint exis
 def reconcile_host(run, data, storage):
     lc = lifecycle()
     at = run.at.isoformat()
-    report = lc.reconcile(lifecycle_records(run), data, at)
+    report = lc.reconcile(lifecycle_records(run), {**data, "grants": list(sibling("intake").current_grants(run, data))}, at)
     if run.settings.get("seatPlan"):
         for action in report["actions"][:]:
             if action["do"] != "archive":
@@ -4789,6 +4814,9 @@ def cmd_reconcile(args):
     run = Run(args.workspace)
     data = lifecycle_data(run)
     report = reconcile_host(run, data, sibling("persistence").run_health(run.workspace))
+    if hasattr(run, "goal"):
+        report["intakeRanges"] = sibling("routing").ranges(run)
+        report["intake"] = sibling("routing").pending(run, report["intakeRanges"])
     ws = shell_word(run.workspace.resolve())
     write = f"--writer {shell_word(run.meta['writer'])} --seen {run_token(run.workspace, run.ledger_file)}"
     commands = {
@@ -4848,22 +4876,29 @@ def cmd_grant(args):
     with Lock(args.workspace):
         run = open_run(args, plan=False)
         data = lifecycle_data(run)
-        if args.action == "transfer" and run.settings.get("seatPlan") and not args.recipient:
-            raise Refusal("bind the transfer grant to --recipient and the lead ID as --target")
+        if args.action == "transfer" and not args.recipient:
+            raise Refusal("bind the transfer grant to --recipient and the leadership as --target")
+        intake = sibling("intake")
         if args.revoke:
+            proof = intake.grant_source(run, args)
+            intake.remember(run, proof)
             grant = lc.revoke(data, args.revoke, args.source_ref)
-            lc.save(run.workspace, data)
+            grant["revoked"].setdefault("observation", proof)
+            intake.save(run, "revoke", data=data)
             return {"ok": True, "revoked": grant}
         missing = [flag for flag, value in (("--principal", args.principal), ("--action", args.action),
                                             ("--target", args.target), ("--source-channel", args.source_channel))
                    if not value]
         if missing:
             raise Refusal(f"a grant needs {', '.join(missing)}")
-        kind, entry = lc.record_grant(data, args.principal, args.action, args.target,
-                                      {"channel": args.source_channel, "ref": args.source_ref},
+        source = {"channel": args.source_channel, "ref": args.source_ref}
+        if args.authenticated and args.source_channel in lc.AUTHORITATIVE:
+            source["observation"] = intake.grant_source(run, args)
+            intake.remember(run, source["observation"])
+        kind, entry = lc.record_grant(data, args.principal, args.action, args.target, source,
                                       until=args.until, scope=args.recipient, effect="deny" if args.deny else "allow",
                                       authenticated=args.authenticated)
-        lc.save(run.workspace, data)
+        intake.save(run, "grant", data=data)
         out = {"ok": True, kind: entry}
         if kind == "quoted":
             out["warning"] = f"recorded as quoted evidence, not a grant: {entry['why']}"
@@ -4882,8 +4917,7 @@ def archive_gate(run, data, handle, at=None):
                 "worker. Adopt it first when it belongs to this work"), None
     if why:
         return f"{handle} is still needed: {why}", None
-    ok, reason, grant = lc.authorize(None, "archive", handle, data["grants"], at,
-                                     None if run.settings.get("seatPlan") or run.asks_first(record) else run.meta["authority"])
+    ok, reason, grant = lc.authorize(None, "archive", handle, sibling("intake").current_grants(run, data), at)
     if not ok:
         return reason, None
     row = run.rows.get(record["task"]) if record["task"] else None
@@ -4920,6 +4954,8 @@ def cmd_effect(args):
             raise Refusal("ownership changed since the last entry; run reconcile --entry as the new writer, observe "
                           "the workers, then repeat this command")
         if args.intend or args.check:
+            if run.pause:
+                raise Refusal("the owner paused this scope; collect receipts but do not execute effects")
             if run.settings.get("seatPlan") and args.check and not sibling("persistence").run_health(run.workspace).get("current"):
                 raise Refusal("hold the effect until its intent has a verified durable checkpoint")
             op = None
@@ -4941,7 +4977,7 @@ def cmd_effect(args):
                 if op and lc.archived_in(lc.latest_view(data, target)[0]):
                     raise Refusal("already archived; settle the receipt without executing the effect again")
             else:
-                allowed, why, grant = lc.authorize(None, action, target, data["grants"], legacy=None if run.settings.get("seatPlan") else run.meta["authority"])
+                allowed, why, grant = lc.authorize(None, action, target, sibling("intake").current_grants(run, data))
                 if not allowed:
                     raise Refusal(why)
             if op:
@@ -5067,16 +5103,15 @@ def cmd_transfer(args):
         if args.writer == old:
             return {"ok": True, "writer": old, "unchanged": True}
         data = lifecycle_data(run)
-        grant = next((g for g in data["grants"] if g["id"] == args.grant), None)
+        grant = next((g for g in sibling("intake").current_grants(run, data) if g["id"] == args.grant), None)
         if grant is None:
             raise Refusal(f"{args.grant} is not a recorded grant; a transfer needs the owner's authenticated grant "
                           "for transfer on this run, and knowing the writer's handle grants nothing")
         denies = [g for g in data["grants"] if g["effect"] == "deny"]
-        target = run.meta["runId"]
+        target = run.lead["id"] if run.settings.get("seatPlan") else run.meta["runId"]
+        if grant.get("scope") != args.writer or grant["target"] != target or grant["action"] != "transfer":
+            raise Refusal("transfer grant must name this lead and the exact new writer")
         if run.settings.get("seatPlan"):
-            target = run.lead["id"]
-            if grant.get("scope") != args.writer or grant["target"] != target or grant["action"] != "transfer":
-                raise Refusal("transfer grant must name this lead and the exact new writer")
             if not sibling("persistence").run_health(run.workspace)["current"]:
                 raise Refusal("transfer requires a current verified durable checkpoint")
         ok, why, _ = lc.authorize(None, "transfer", target, [grant] + denies)
@@ -5366,10 +5401,33 @@ def main(argv=None):
     p.add_argument("--remote", required=True)
     p.add_argument("--branch", required=True)
     p.add_argument("--commit", required=True)
+    sibling("routing").commands(command, cmd_intake)
+    p = command("link-ruling", cmd_intake, writes=True)
+    p.set_defaults(transition=sibling("directives").link)
+    p.add_argument("--decision", required=True)
+    p.add_argument("--purpose", choices=("amend", "budget", "design"), required=True)
+    p.add_argument("--source-ref", required=True)
+    p.add_argument("--principal", required=True)
+    p.add_argument("--conversation")
+    p.add_argument("--part", default="1")
+    p = command("resolve-directive", cmd_intake, writes=True)
+    p.set_defaults(transition=sibling("directives").resolve)
+    p.add_argument("--request", required=True)
+    p.add_argument("--reason", required=True)
+    p.add_argument("--disclosed")
+    resolution = p.add_mutually_exclusive_group(required=True)
+    resolution.add_argument("--amendment")
+    resolution.add_argument("--criterion")
+    resolution.add_argument("--unaffected", action="store_true")
+    resolution.add_argument("--transfer")
+    resolution.add_argument("--clarify", action="store_true")
     p = command("record", cmd_record, writes=True)
     p.add_argument("--kind", choices=("directive", "correction", "pause", "resume", "delivery", "withdraw", "cancel", "release-lead"),
                    required=True)
     p.add_argument("--pause-ref", help="on resume, the source message of the current pause")
+    p.add_argument("--scope", default="goal", help="goal or the affected member run's name")
+    p.add_argument("--conversation")
+    p.add_argument("--part", default="1")
     p.add_argument("--principal", required=True)
     p.add_argument("--source-ref", required=True)
     p.add_argument("--authenticated", action="store_true")
@@ -5542,6 +5600,8 @@ def main(argv=None):
     p.add_argument("--observed-at", help="when the host showed it, when that was not now")
     p.add_argument("--pages", type=int, default=1, help="how many pages the listing took")
     p = command("grant", cmd_grant, writes=True)
+    p.add_argument("--conversation")
+    p.add_argument("--part", default="1")
     p.add_argument("--recipient", help="the new handle authorized to take over this leadership")
     p.add_argument("--principal")
     p.add_argument("--action", help=f"one of {', '.join(sibling('lifecycle').GUARDED)}, or * for all")

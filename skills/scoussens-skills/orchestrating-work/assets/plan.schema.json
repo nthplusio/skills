@@ -6,6 +6,19 @@
   "required": ["goal", "rootSlug", "authority", "tasks"],
   "properties": {
     "determination": {"enum": ["low", "balanced", "high"]},
+    "mandates": {"type": "array", "items": {
+      "type": "object", "additionalProperties": false,
+      "required": ["role", "seat", "scope", "contribution", "discussion", "independence", "end"],
+      "properties": {
+        "role": {"$ref": "#/$defs/name"},
+        "seat": {"$ref": "#/$defs/text"},
+        "scope": {"$ref": "#/$defs/text"},
+        "contribution": {"$ref": "#/$defs/text"},
+        "discussion": {"$ref": "#/$defs/text"},
+        "independence": {"$ref": "#/$defs/text"},
+        "end": {"$ref": "#/$defs/text"}
+      }
+    }},
     "outcomes": {"type": "array", "items": {
       "type": "object", "required": ["outcome", "criteria"], "additionalProperties": false,
       "properties": {
@@ -85,6 +98,9 @@
       "required": ["name", "type", "scopedGoal"],
       "additionalProperties": false,
       "properties": {
+        "mandate": {"$ref": "#/$defs/name"},
+        "launchRule": {"$ref": "#/$defs/text"},
+        "request": {"$ref": "#/$defs/text"},
         "seat": {"enum": ["standard", "judgment", "mechanical", "worker", "worker_judgment", "worker_mechanical", "verifier", "sublead"]},
         "seatReason": {"$ref": "#/$defs/text"},
         "support": {"enum": ["planning", "decisions", "integration", "verification"]},

@@ -16,6 +16,7 @@ WAKES = {
     "follow-up": True, "retained-capacity": True, "close-worker": True, "ask-closure": True,
     "integrate": True, "locate": True, "launch": True, "reuse": True, "plan": True, "reassess": True,
     "review-decisions": True, "present": True, "evidence": True, "report": True, "diagnose": True,
+    "directive": True, "intake": True,
 }
 
 
@@ -62,7 +63,7 @@ def completion(out, holding):
              and not out["awaitingDecision"] and not out["toIntegrate"] and not out["unlocated"]
              and not any(item["gatesGoal"] for item in out["obligations"]["followUps"])
              and not host["observationGap"] and not host["discrepancies"] and not host["modelUnverified"]
-             and not out["pendingEffects"] and out["planning"]["acceptsGoal"])
+             and not out["pendingEffects"] and not out.get("directiveGaps") and out["planning"]["acceptsGoal"])
     closed = ((out["settled"] or retired) and not out["running"] and not out["reserved"] and not holding
               and not host["counts"]["openWorkers"] and (retired or not host["observationGap"])
               and not host["discrepancies"] and not out["pendingEffects"] and not out["unmatchedWorkers"])
@@ -82,6 +83,14 @@ def evaluate(snapshot, now):
             inputs = snapshot["tasks"].get(subject, subject)
         actions.append(action(scope, operation, subject, what, do, inputs, **fields))
 
+    for item in out.get("directiveGaps", []):
+        if item["waiting"]:
+            gates.append({"kind": "external", "what": f"Owner clarification for {item['source']}: {item['step']}",
+                          "party": "the owner", "recovery": f"Resolve {item['id']} after the owner clarifies it."})
+        else:
+            need("directive", item["id"], f"Unverified instruction from {item['source']}", item["step"], item)
+    for item in out.get("intake", []):
+        need("intake", item["id"], item["what"], item["do"], item)
     ledger = out["decisions"]
     broken = ledger and ledger["fault"]
     if broken:
@@ -277,6 +286,8 @@ def evaluate(snapshot, now):
             need("observe", "inventory", why, "Observe all worker pages and reconcile before reserving.")
         elif kind == "capacity-unknown":
             need("member-fault", "capacity", why, "Recover the unreadable run before allocating a shared slot.")
+        elif kind == "authority":
+            gates.append({"kind": "external", "what": why, "party": "the owner or host", "recovery": why})
         elif kind in ("shared-capacity", "launch-budget"):
             shared = kind == "shared-capacity"
             gates.append({"kind": "capacity" if shared else "budget", "subject": name, "condition": f"{name}: {why}",
@@ -437,10 +448,13 @@ def verdict(out, local_commands=(), wake=None, until=None, authorized_by=None, a
                        "recovery": item["recovery"]}
         else:
             verdict = "blocked"
-            why = "; ".join([f"{name}: {why}" for name, why in held.items()] +
-                            [f"{g['run']}: {g['what']}" for g in gates if g.get("run") and g["kind"] == "external"])
-            blocked = {"condition": f"external hold: {why}", "party": "whoever controls the gate",
-                       "recovery": collection["holdRecovery"]}
+            if gate := next((g for g in gates if g["kind"] == "external" and g.get("party")), None):
+                blocked = {"condition": gate["what"], "party": gate["party"], "recovery": gate["recovery"]}
+            else:
+                why = "; ".join([f"{name}: {why}" for name, why in held.items()] +
+                                [f"{g['run']}: {g['what']}" for g in gates if g.get("run") and g["kind"] == "external"])
+                blocked = {"condition": f"external hold: {why}", "party": "whoever controls the gate",
+                           "recovery": collection["holdRecovery"]}
     elif finished:
         verdict = "complete"
     elif local:

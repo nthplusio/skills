@@ -322,12 +322,17 @@ def task_scopes(plan, name):
 
 def block(record, plan, ledger, name):
     """The criteria block every brief of this task must hold verbatim. Its last line is its digest."""
-    scopes, _ = task_scopes(plan, name)
+    scopes, task = task_scopes(plan, name)
     extra = record["briefs"].get(name, {}).get("decisions", [])
     lines = ["## Criteria", "These criteria are quoted verbatim from the run's frozen record. Do not reword them; "
              "report against their ids."]
     for item in active(record, set(scopes)):
         lines.append(f"- {item['id']}: {item['text']}")
+    for mandate in plan.get("mandates", []):
+        if mandate["role"] == task.get("mandate"):
+            lines += [f"Mandate for {mandate['role']} in this goal:",
+                      *(f"- {k}: {mandate[k]}" for k in ("scope", "contribution", "discussion", "independence", "end")),
+                      "Forward owner requests with their original reference and revision. Do not expand this assignment."]
     rulings = scope_rulings(record, plan, ledger, set(scopes), extra)
     if rulings:
         lines.append("Rulings that apply:")
@@ -617,7 +622,7 @@ def observations(run):
 
 def final_inputs(run):
     """Inputs to the integrated check, independent of planning acknowledgements and worker closure."""
-    directives = [d for d in run.goal.get("directives", []) if d["kind"] in ("directive", "correction")]
+    directives = recorder().sibling("directives").inputs(run)
     inputs = {n: [run.tasks[n].get("scopedGoal"), r["attempts"], r["integration"]] for n, r in run.rows.items()
               if n in run.tasks and r["type"] != "verifier" and not run.superseded(n)}
     return sha([run.plan.get("goal"), run.plan.get("outcomes"), directives, inputs, criteria_digest(run.quality)])
@@ -770,6 +775,11 @@ def cmd_amend(args):
             scope = item["scope"]
         authorize_amendment(run.ledger, args.decision, scope)
         ruling = entry(run.ledger, args.decision)
+        source = None
+        if ruling["kind"] == "ask":
+            proof = recorder().sibling("directives").authority(run, args.decision, "amend",
+                                                              criterion=args.criterion or args.add_to)
+            source = proof["id"]
         if run.settings.get("seatPlan") and ruling["kind"] == "decided":
             policy = ruling.get("determination")
             frozen = run.settings["policy"]
@@ -795,7 +805,7 @@ def cmd_amend(args):
         record["amendments"].append({"id": ident, "action": action, "criterion": item["id"], "scope": scope,
                                      "from": before, "to": None if args.retire else item["text"],
                                      "decision": args.decision, "ruling": fingerprint(run.ledger, args.decision),
-                                     "source": None, "at": now()})
+                                     "source": source, "at": now()})
         save(run.workspace, record)
         return {"ok": True, "amendment": ident, "criterion": item["id"], "criteriaDigest": criteria_digest(record),
                 "originalDigest": record["originalDigest"], "drift": drift(record, run.plan),
@@ -842,6 +852,8 @@ def cmd_brief(args):
                 raise Refusal(f"{ident} is not in the decision ledger")
         previous = record["briefs"].get(args.task, {})
         cited = sorted(set(args.decision or []) | set(previous.get("decisions", [])))
+        for ident in cited:
+            recorder().sibling("directives").design(run, ident)
         brief = {"decisions": cited, "at": now()}
         row = run.rows[args.task]
         if run.final(row):
@@ -933,6 +945,8 @@ def cmd_check(args):
             found = entry(run.ledger, ident)
             if found and found.get("supersededBy"):
                 raise Refusal(f"{ident} was superseded by {found['supersededBy']['by']}")
+            if ident in (args.decision or []):
+                recorder().sibling("directives").design(run, ident)
         check = {"id": f"Q{len(record['checks']) + 1}", "criteria": {i: criteria[i]["digest"] for i in args.criterion},
                  "outcome": args.outcome, "expected": args.expected, "observed": args.observed,
                  "method": args.method, "reviewer": args.reviewer, "producers": sorted(made),
@@ -948,6 +962,8 @@ def cmd_check(args):
             check["inputs"] = final_inputs(run)
         if integrated and integrated != result:
             check["integratedFile"] = integrated
+        if args.directive:
+            check["directives"] = recorder().sibling("directives").bindings(run, args.directive, check["criteria"])
         record["checks"].append(check)
         save(run.workspace, record)
         return {"ok": True, "check": check["id"], "covers": list(check["criteria"]),
@@ -995,6 +1011,7 @@ def main(argv=None):
     p.add_argument("--writer", required=True)
     p.add_argument("--seen")
     p.add_argument("--criterion", nargs="+", required=True)
+    p.add_argument("--directive", action="append", help="the source part this independent check covers")
     p.add_argument("--outcome", choices=OUTCOMES, required=True)
     for name in ("expected", "observed", "method", "reviewer"):
         p.add_argument(f"--{name}", required=True)

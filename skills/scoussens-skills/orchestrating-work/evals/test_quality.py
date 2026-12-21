@@ -65,7 +65,7 @@ class Quality(Workspace):
         ident = f"D{self.ledger()['nextId'] - 1}"
         if ruling:
             self.decide("shown", ident, "--where", "this thread")
-            self.decide("answer", ident, "--ruling", ruling, "--source", "owner", "--where", "reply")
+            self.decide("answer", ident, "--ruling", ruling, "--source", "owner", "--where", f"reply-{ident}")
         return ident
 
     def decided(self):
@@ -172,6 +172,7 @@ class Amendments(Quality):
             self.assertIn(said, self.q_refused("amend", "--decision", ident, "--criterion", "R1", "--text", "x"))
         self.assertEqual(self.q_ok("status")["amendments"], [])
         answered = self.ask(ruling="Relax it to the staging check.")
+        self.link_answer(answered, criterion="R1")
         out = self.q_ok("amend", "--decision", answered, "--criterion", "R1", "--text", "it works on staging")
         self.assertEqual(out["amendment"], "A1")
         self.assertTrue(self.q_ok("status")["amended"])
@@ -195,9 +196,10 @@ class Briefs(Quality):
         old = self.brief_file("a")
         self.assertIn("- R1: it works\n- a.1: a holds\n", old.read_text())
         ruling = self.ask(ruling="Staging is enough.")
+        self.link_answer(ruling, criterion="R1")
         self.q_ok("amend", "--decision", ruling, "--criterion", "R1", "--text", "it works on staging")
         self.plan(task("a", acceptance=["a holds"]), acceptanceCriteria=["it works on staging"])
-        self.ok("sync")
+        self.ok("sync", seen=False)
         said = self.refused("dispatch", "--task", "a", "--handle-id", "T-a", "--brief", old)
         self.assertIn("quotes criteria digest", said)
         new = self.brief_file("a")
@@ -382,6 +384,7 @@ class Evidence(Quality):
         self.start(task("a", acceptance=["Keep the original date"]))
         self.q_ok("freeze")
         old = self.ask(ruling="Drop the date.")
+        self.link_answer(old, criterion="a.1")
         amend = ("amend", "--decision", old, "--criterion", "a.1", "--retire")
         self.q_ok(*amend)
         self.assertEqual(self.check("R1", extra=["--decision", old]).returncode, 0)

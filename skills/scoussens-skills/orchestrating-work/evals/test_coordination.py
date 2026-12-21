@@ -22,7 +22,7 @@ class WakePolicy(unittest.TestCase):
                     "reservation", "resend", "lead-task", "stalled-worker", "unverified-worker", "uninspected-worker",
                     "stale-worker", "unverified-wake", "plan-fix", "follow-up", "retained-capacity", "close-worker",
                     "ask-closure", "integrate", "locate", "launch", "reuse", "plan", "reassess", "review-decisions", "present",
-                    "evidence", "report", "diagnose"}
+                    "evidence", "report", "diagnose", "intake", "directive"}
         self.assertEqual(set(coordination.WAKES), manual | eligible | {"publication"})
         scope = {"run": "dates", "goal": "reconcile"}
         for op in coordination.WAKES:
@@ -41,6 +41,8 @@ class Entry:
         return result.stdout.strip()
 
     def control(self, kind, source, *args, call=None):
+        self.original(source, kind, f"{kind} this goal", release="owner lifts the hold",
+                      pauseRef=args[args.index("--pause-ref") + 1] if "--pause-ref" in args else None)
         return (call or self.ok)("record", "--kind", kind, "--source-ref", source, "--principal", "owner",
                                  "--authenticated", "--text", f"{kind} this goal", "--writer", "lead",
                                  "--seen", self.ok("next")["token"], *args)
@@ -352,6 +354,7 @@ class Controls(Entry, Checkpoint):
             self.assertIn("resume", self.entry("leads"))
             self.assertIn("sync --watchdog", self.entry("resume"))
             self.assertEqual(self.entry("leads", "--watchdog"), "")
+            self.original(instruction[:4], "correction", instruction)
             self.ok("record", "--kind", "correction", "--principal", "owner", "--authenticated", "--source-ref", instruction[:4],
                     "--text", instruction, "--writer", "lead", "--seen", self.ok("next")["token"])
             self.assertEqual(self.ok("next")["launchable"], ["a"])

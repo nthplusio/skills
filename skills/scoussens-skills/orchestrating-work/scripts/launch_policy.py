@@ -2,6 +2,7 @@
 
 import json
 
+import directives
 import persistence
 
 
@@ -67,7 +68,8 @@ def record(run, decision, ceiling):
         if history[-1].get("decision") == decision and history[-1]["ceiling"] == ceiling:
             return {"ok": True, "unchanged": True}
         raise persistence.Refusal("a change to this ceiling requires a new ruling")
-    history.append({"scope": goal["id"], "ceiling": ceiling, "decision": decision, "source": "owner",
+    proof = directives.authority(run, decision, "budget", scope="goal", ceiling=ceiling)
+    history.append({"scope": goal["id"], "ceiling": ceiling, "decision": decision, "source": "owner", "observation": proof,
                     "context": entry["question"], "ruling": entry["ruling"], "at": persistence.now()})
     goal["schemaVersion"] = persistence.SCHEMA_VERSION
     goal["revision"] += 1

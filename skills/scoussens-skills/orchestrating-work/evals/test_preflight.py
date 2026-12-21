@@ -116,6 +116,7 @@ class Preflight(GoalRuns):
     def test_uncertain_effect_only_holds_its_target(self):
         self.start(self.research, {**self.research, "name": "other"})
         self.enter()
+        self.permission("msg-1", "launch", "dates")
         self.ok("grant", "--action", "launch", "--target", "dates", "--principal", "owner", "--authenticated",
                 "--source-channel", "owner-direct", "--source-ref", "msg-1", *self.writer())
         operation = self.ok("effect", "--intend", "launch", "--target", "dates", *self.writer())["operation"]
