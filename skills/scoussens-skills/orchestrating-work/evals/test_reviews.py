@@ -298,6 +298,73 @@ class Cards(goals.GoalRuns):
         self.assertTrue(self.wide()["accepted"])
         self.deliver(self.ok)
 
+    def test_editing_the_veto_that_replaced_a_blocking_answer_prevents_delivery(self):
+        self.use("one")
+        self.plan(self.research, self.review, rootSlug="one", repoUrl=None, baseBranch=None,
+                  acceptanceCriteria=["Do not invent a date"], decisionIds=["D2"])
+        self.decide("add", "--question", "Which time zone?", *FIELDS, "--block", "one/dates")
+        self.decide("add", "--kind", "decided", "--question", "Use UTC.", "--why", "Dates agree.")
+        self.ok("init")
+        for key, source, text, kind in (("D1", "choice", "Use UTC", "ruling"),
+                                        ("D2", "objection", "Use local time", "veto")):
+            self.ok("review-decisions", "--impact", "Discuss date choices", "--area", "R1", "research", "dates")
+            card = self.claim(key)
+            self.reconcile(card, self.delivery(card))
+            self.reply(card, source, text, kind=kind)
+            self.decide("consequence", key, "--kind", "none", "--what", "Both sources agree")
+        self.decide("supersede", "D1", "--by", "D2")
+        # The disclosure is over. Only D1's task block now points to the veto.
+        self.plan(self.research, self.review, rootSlug="one", repoUrl=None, baseBranch=None,
+                  acceptanceCriteria=["Do not invent a date"])
+        self.ok("sync", seen=False)
+        self.ok("review-decisions", "--impact", "Use local time instead", "--area", "R1", "research", "dates")
+        self.assertTrue(self.accept()["goalAccepted"])
+        original = self.host_file.read_bytes()
+        self.original("objection", "veto", "Use UTC", decision="D2", card=card["card"], revision="v2", purpose="design")
+        self.enter()
+        self.observe()
+        view = self.ok("next")
+        self.assertFalse(view["goalWide"]["accepted"])
+        self.assertIn("D2", view["quality"]["gaps"]["R1"])
+        self.deliver(self.refused)
+        self.host_file.write_bytes(original)
+        self.assertTrue(self.wide()["accepted"])
+        self.deliver(self.ok)
+
+    def test_only_the_affected_criterion_needs_rechecking_after_a_replacement(self):
+        self.use("one")
+        self.plan(self.research, self.review, rootSlug="one", repoUrl=None, baseBranch=None,
+                  acceptanceCriteria=["Do not invent a date", "List both sources"])
+        self.ok("init")
+        self.enter()
+        self.observe()
+        self.decide("import", "--kind", "ask", "--question", "Which zone?", "--where", "choice",
+                    "--ruling", "Use UTC", "--at", ago(60))
+        self.link_answer("D1", purpose="design")
+        self.decide("consequence", "D1", "--kind", "none", "--what", "Both sources agree")
+        result = self.attempt("dates")
+        self.attempt("review")
+        self.check("--result-file", result, "--decision", "D1")
+        self.quality("check", "--criterion", "R1", "R2", "--result-file", result, "--reviewer", self.handles()[-1],
+                     "--outcome", "pass", "--method", "compare sources", "--expected", "two sources",
+                     "--observed", "both listed").check_returncode()
+        review = ("review-decisions", "--impact", "Dates accounted for", "--area", "R1", "settled", "Confirmed the zone",
+                  "--area", "R2", "settled", "Listed both sources")
+        self.ok(*review)
+        self.assertTrue(self.wide()["accepted"])
+        self.original("choice", "ruling", "Use local time", revision="v2", purpose="design")
+        self.assertEqual(list(self.ok("next")["quality"]["gaps"]), ["R1"])
+        self.decide("import", "--kind", "ask", "--question", "Which zone?", "--where", "changed",
+                    "--ruling", "Use local time", "--at", ago(1))
+        self.decide("consequence", "D2", "--kind", "none", "--what", "Both sources agree")
+        self.decide("supersede", "D1", "--by", "D2")
+        self.link_answer("D2", purpose="design")
+        self.ok(*review)
+        self.assertEqual(list(self.ok("next")["quality"]["gaps"]), ["R1"])
+        self.deliver(self.refused)
+        self.check("--result-file", result)
+        self.deliver(self.ok)
+
     def test_edited_original_reopens_the_check_that_cited_the_card(self):
         card = self.answer_dates()
         self.accept("--result-file", self.root / "one-dates-handoff.md", "--decision", "D1")

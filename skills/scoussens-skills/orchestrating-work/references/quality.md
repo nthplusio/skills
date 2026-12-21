@@ -57,11 +57,11 @@ If the sole producer declares one literal file and the brief lists it, omit the 
 
 For a pass, use the exact handle of a final verifier whose recorded handoff passed on this attempt. The reviewer must not have produced what it judges. That rules out every agent that worked the task and, for a run criterion, every worker and you, since you integrated the result. `--producer` adds anyone else. A producer may record `fail` or `inconclusive`, but never `pass`.
 
-Checks follow the answers that held the work and its prerequisites, including answers cited in the briefs the workers received. A run check covers its contributing tasks even when you omit those decision IDs.
+Each criterion follows the answers that held its work or its prerequisites, the decisions in the briefs the workers received and any replacement answers or vetoes. A run criterion covers its contributing tasks even when you omit those decision IDs.
 
-Use `--decision` for additional rulings. A cited owner answer applies to every criterion in that check and follows each one into later checks, even if you omit the citation or change verifiers. If only R1 depends on the answer, check R1 separately from R2.
+Use `--decision` for additional rulings. A citation applies to every criterion you name with it. If only R1 depends on the answer, cite it when checking R1 alone. A later check of R1 and R2 together inherits that citation for R1 alone, even with a different verifier. Editing the answer reopens R1. Changing the result both criteria share reopens both.
 
-The latest check determines the evidence state. [Findings](findings.md) survive later passes: check `blockingFindings` and `allCovered` before claiming coverage. A check goes stale, and its criteria reopen, in any of these cases:
+Each criterion's latest check determines its evidence state. [Findings](findings.md) survive later passes: check `blockingFindings` and `allCovered` before claiming coverage. Evidence goes stale for the affected criteria when:
 
 - its result's bytes or revision changed, or can no longer be observed;
 - its criterion was amended;
