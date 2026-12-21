@@ -268,6 +268,36 @@ class Cards(goals.GoalRuns):
         self.quality(*check).check_returncode()
         self.assertTrue(self.wide()["accepted"])
 
+    def test_omitting_a_disputed_citation_cannot_restore_delivery(self):
+        self.begin("one")
+        self.decide("import", "--kind", "ask", "--question", "Which time zone?", "--where", "choice",
+                    "--ruling", "Use UTC", "--at", ago(60))
+        self.link_answer("D1", purpose="design")
+        self.decide("consequence", "D1", "--kind", "none", "--what", "Both sources already use UTC")
+        result = self.root / "one-dates-handoff.md"
+        self.accept("--result-file", result, "--decision", "D1")
+        self.assertTrue(self.wide()["accepted"])
+        original = self.host_file.read_bytes()
+        self.original("choice", "ruling", "Use local time", revision="v2", purpose="design")
+        self.enter()
+        self.observe()
+        self.assertIn("D1", self.ok("next")["quality"]["gaps"]["R1"])
+        for fresh in (False, True):
+            if fresh:
+                result.write_text(result.read_text() + "\nSources agree.\n")
+                self.attempt("review")
+            refused = self.quality("check", "--criterion", "R1", "--reviewer", self.handles()[-1], "--outcome", "pass",
+                                   "--method", "compare sources", "--expected", "no date", "--observed", "none invented",
+                                   "--result-file", result)
+            self.assertEqual(refused.returncode, 1, refused.stdout)
+            self.assertIn("D1", refused.stderr)
+            self.assertFalse(self.wide()["accepted"])
+            self.deliver(self.refused)
+        self.host_file.write_bytes(original)
+        self.check("--result-file", result)
+        self.assertTrue(self.wide()["accepted"])
+        self.deliver(self.ok)
+
     def test_edited_original_reopens_the_check_that_cited_the_card(self):
         card = self.answer_dates()
         self.accept("--result-file", self.root / "one-dates-handoff.md", "--decision", "D1")
