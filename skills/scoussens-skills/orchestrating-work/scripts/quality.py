@@ -317,6 +317,15 @@ def authorize_amendment(ledger, ident, scope):
                       "changes a task criterion")
 
 
+def limitation_authority(run, key, ident):
+    # Check and handoff IDs are local to one member, even when siblings share the same goal and ledger.
+    authorize_amendment(run.ledger, ident, "run")
+    proof = recorder().sibling("directives").authority(run, ident, "limitation", scope=run.workspace.name, finding=key)
+    affected = run.quality["findings"][key]["report"]["criteria"]
+    return {"ruling": fingerprint(run.ledger, ident), "source": proof["id"], "revision": proof["revision"],
+            "criteria": {c["id"]: c["digest"] for c in run.quality["criteria"] if c["id"] in affected}}
+
+
 def scope_rulings(record, plan, ledger, scopes, extra=()):
     """The decisions a block for these scopes relies on: amendments of its criteria, answered asks that held
     its tasks, and any the lead named."""
@@ -612,9 +621,7 @@ def summary(record, plan, observed, live_scopes, *, details=False):
     checks = {c["id"]: c for c in record["checks"]}
     proofs = {key: current_proof(record, check, observed, checks) for key, check in checks.items()
               if check.get("addresses")}
-    rulings = {d["decision"]: fingerprint(observed["ledger"], d["decision"]) for item in record["findings"].values()
-               for d in item["history"][-1:] if d.get("decision")}
-    review = findings.view(record, observed, cover, proofs, rulings)
+    review = findings.view(record, observed, cover, proofs)
     if details:
         review["coverage"] = cover
     return {**review, "record": RECORD, "criteriaDigest": current, "originalDigest": record["originalDigest"],
@@ -735,7 +742,7 @@ def unfrozen(run):
     pending = findings.pending(run)
     legacy = legacy_sources(run)
     if pending or (legacy and hasattr(run, "goal")):
-        view = findings.view({"findings": pending, "criteria": []}, {"legacy": legacy}, {}, {}, {})
+        view = findings.view({"findings": pending, "criteria": []}, {"legacy": legacy}, {}, {})
         return {**view, "criteriaDigest": None, "allCovered": not (pending or view["legacyReviews"])}
 
 
@@ -745,6 +752,17 @@ def observe(run, observed=None):
                              and run.rows[name]["status"] != "pruned"}
     observed["completedTasks"] = sorted(name for name in observed["liveTasks"] if run.passed(run.rows[name]))
     observed["legacy"] = legacy_sources(run)
+    observed["limitations"] = set()
+    for key, item in (run.quality or {}).get("findings", {}).items():
+        latest = item["history"][-1] if item["history"] else {}
+        if latest.get("disposition") != "limitation":
+            continue
+        try:
+            current = limitation_authority(run, key, latest["decision"])
+        except (Refusal, recorder().sibling("persistence").Refusal):
+            continue  # Unavailable or changed originals reopen the finding without changing its history.
+        if all(latest.get(k) == value for k, value in current.items()):
+            observed["limitations"].add(key)
     if run.tracks_closeout:
         observed["reviewers"] = [r["agentId"] for r in run.rows.values() if run.final(r) and run.passed(r)
                                  and not run.superseded(r["name"]) and not run.stale(r) and not run.moved(r)]
@@ -1139,8 +1157,7 @@ def cmd_triage(args):
                 require("basis")
         elif action == "limitation":
             require("decision", "basis")
-            authorize_amendment(run.ledger, args.decision, "run")
-            decision["ruling"] = fingerprint(run.ledger, args.decision)
+            decision.update(limitation_authority(run, args.finding, args.decision))
         elif action == "reject":
             require("contrary")
         elif action == "resolve":

@@ -5627,7 +5627,7 @@ def main(argv=None):
     p = command("link-ruling", cmd_intake, writes=True)
     p.set_defaults(transition=sibling("directives").link)
     p.add_argument("--decision", required=True)
-    p.add_argument("--purpose", choices=("amend", "budget", "design"), required=True)
+    p.add_argument("--purpose", choices=("amend", "budget", "design", "limitation"), required=True)
     p.add_argument("--source-ref", required=True)
     p.add_argument("--principal", required=True)
     p.add_argument("--conversation")

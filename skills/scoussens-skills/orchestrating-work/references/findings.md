@@ -22,7 +22,7 @@ Run `quality.py triage <workspace> --writer <you> --seen <token> --finding <ID> 
 
 - `fix` or `investigate`: add scoped work with observable acceptance checks, sync and freeze, then link `--task <name>`. Use the normal reservation and verification flow.
 - `wait` or `defer`: give `--dependency`, `--party` and `--trigger`. For `defer`, also give `--basis` for excluding it from the current scope. Revisit on the trigger. A deferred defect still blocks acceptance.
-- `limitation`: cite the applicable answered owner `--decision D7` and explain its `--basis`. Never treat it as proof of a required criterion. Amend a changed requirement separately through the authorized amendment flow.
+- `limitation`: [link the original owner answer](intake.md) with `run.py link-ruling --purpose limitation` before citing `--decision D7` and explaining its `--basis`. The observed part must specify `purpose: limitation`, `scope` equal to this member workspace name and `finding` equal to the exact ID, such as `Q4:failure`. Siblings can have the same finding ID. A goal-wide or unrelated answer cannot waive it. The finding reopens if the source becomes unavailable, the ruling or source changes, or the affected criteria change. A limitation supplies no proof. Amend a changed requirement separately.
 - `reject`: cite `--contrary` evidence that disproves the claim.
 - `resolve`: first record a passing independent check of the corrected result with `--addresses <ID>` and all affected and repair criteria. For a verifier defect add distinct controls, for example `--control 'accept substitution' 'move 3 accepted' --control 'reject missing movement' 'missing move 3 detected'`. Inspect the observations yourself. Then cite `--proof Q9` in triage. Changed evidence reopens the finding.
 
