@@ -263,6 +263,12 @@ def authorize(principal, action, target, grants, at=None, legacy=None):
     return False, f"no authenticated grant allows {action} on {target}; hold it and ask the owner", None
 
 
+def launch_denial(grants, task, at):
+    """Only a live prohibition returns a refusal with a grant ID. Ordinary tasks need no positive grant."""
+    allowed, why, grant = authorize(None, "launch", task, grants, at)
+    return why if not allowed and grant else None
+
+
 # --------------------------------------------------------------------------
 # Epochs and observations
 # --------------------------------------------------------------------------
@@ -475,9 +481,9 @@ def reconcile(records, data, at=None):
         if claim and (claim["status"] != "done" or not match):
             holds.append({"task": item["task"], "why": f"reconcile {claim['id']} and its reserved title before release"})
             continue
-        if match and records.get("reservationHold"):
+        if match and (hold := records.get("reservationHold") or launch_denial(data["grants"], item["task"], at)):
             known.update(w["handle"] for w in match)
-            holds.append({"task": item["task"], "why": records["reservationHold"]})
+            holds.append({"task": item["task"], "why": hold})
             continue
         if match and records.get("seated"):
             known.update(w["handle"] for w in match)

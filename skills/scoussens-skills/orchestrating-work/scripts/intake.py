@@ -139,12 +139,15 @@ def current_grants(run, data):
 def launch_holds(run, data):
     """Only hold the dependent assignment. A discussion or a quotation never authorizes production."""
     held = {}
+    denials = [g for g in data["grants"] if g["effect"] == "deny"]
     if any(task.get("launchRule") for task in run.tasks.values()):
-        grants = list(current_grants(run, data or lifecycle.load(run.workspace)))
+        grants = list(current_grants(run, data))
     for name, task in run.tasks.items():
+        if denials and (why := lifecycle.launch_denial(denials, name, run.at.isoformat())):
+            held[name] = why
+            continue
         if rule := task.get("launchRule"):
-            matching = [g for g in grants if g["effect"] == "deny" or
-                        (g["source"]["channel"] == "host-rule" and g["source"]["ref"] == rule)]
+            matching = [g for g in grants if g["source"]["channel"] == "host-rule" and g["source"]["ref"] == rule]
             if not lifecycle.authorize(None, "launch", name, matching, run.at.isoformat())[0]:
                 held[name] = f"Recheck the kickoff rule {rule} and its effective restrictions before launching {name}."
         if request := task.get("request"):
