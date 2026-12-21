@@ -88,7 +88,7 @@ class Workspace(unittest.TestCase):
         self.env["ORCHESTRATE_OBSERVATIONS"] = str(self.host_file)
 
     def original(self, source, kind, words, *, conversation="lead", author="owner", part="1",
-                 at="2026-01-01T10:00:00+00:00", scope="goal", revision="v1", **permission):
+                 at="2026-01-01T10:00:00+00:00", observed_at=None, scope="goal", revision="v1", **permission):
         goal = json.loads((self.workspace / "parent.json").read_text())["goal"]
         lead = json.loads((self.workspace.parent / "leads/lead.json").read_text())
         host = json.loads(self.host_file.read_text()) if self.host_file.exists() else {
@@ -99,7 +99,7 @@ class Workspace(unittest.TestCase):
         if not message:
             message = {"conversation": conversation, "id": source, "parts": {}}
             host["messages"].append(message)
-        message.update(author=author, text=words, at=at, observedAt=ago(0), revision=revision)
+        message.update(author=author, text=words, at=at, observedAt=observed_at or ago(0), revision=revision)
         message["parts"][part] = {"kind": kind, "goal": goal, "scope": scope, **permission}
         self.host_file.write_text(json.dumps(host))
         return host
