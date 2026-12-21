@@ -1,4 +1,4 @@
-<!-- orchestration-plan: coord 36eda820b4ced9a31ab6c957a6bd553da577ab86d30dfe954759f8db70f8799e -->
+<!-- orchestration-plan: coord 27dcf96e3a0fc2960dfe2bbde91a5a1a81bb50a8c523f3d8d6bb344239c4b688 -->
 # Continuous coordination across seven phases
 
 Start the orchestration and implement all seven phases through verified completion
@@ -81,8 +81,20 @@ Start the orchestration and implement all seven phases through verified completi
   - Commit: 5ff67b43c8d08ef86a16bbe5262f0be0cde7f4aa
 - check (failed): Independently exercise the integrated candidate against all seven phases and controls. Identify any requirement not met. Verify claims only against the exact revision.
   - Depends on: core, gates, health, upgrade, intake, reviews, findings, operations, replay, routing, requests, controls, limits, permissions, sources, ceilings, claims
+- withdrawals (running): Reconcile attached implementation requests with superseding instructions and revalidate pause releases at read and use time. An owner withdrawal must prevent fresh work on the old request. An edited or missing release must not lift its pause. Preserve unrelated work, current valid releases and a recovery path. Own intake.py request and pause handling, run.py pause loading, routing and public CLI controls. Do not edit launch rule/deny handling or quality.py.
+  - Depends on: sources, controls
+  - Withdrawal and disputed releases prevent affected work across restart, without blocking unrelated work or a new valid release.
+- denials (running): Apply explicit effective owner denials to ordinary task launches even without a launchRule, through the shared preflight and all start paths including existing reservations and reuse. Keep evidence collection, unrelated work and absent-denial defaults intact. Own only the launch grant portion of intake.launch_holds, lifecycle authorization if necessary and your own tests and relevant reference. Other workers own request and pause logic and budget.
+  - Depends on: permissions, limits
+  - An explicit applicable launch denial prevents recommendation and start through every route while unrelated allowed tasks can start.
+- chronology (running): Ensure launch limits and releases reflect current owner chronology regardless of arrival order. An older authorization recorded later must not relax or replace a newer instruction. Cover ambiguity, explicit release, stale originals, replay and recovery. Focus on launch_policy.py, separate CLI tests and relevant documentation. Preserve consumption and reservation accounting.
+  - Depends on: ceilings
+  - Older permissions cannot override a newer owner ceiling; a valid later ruling can still change it.
+- dependencies (running): Make affected verification automatically depend on applicable owner answers, including a run-level check of work blocked by an answered task decision without explicit --decision. A changed original must reopen dependent acceptance; a fresh check or rerun cannot restore it until reconciled. Preserve unrelated evidence and legitimate legacy records. Own quality.py, directives design logic if needed, and relevant public CLI tests and quality reference. No changes to launch_policy.py or intake.py.
+  - Depends on: reviews, findings, claims
+  - Uncited but applicable changed answers block old and fresh acceptance until resolved; independent proof remains usable.
 - acceptance (running): Independently check all seven phases against docs/plans/continuous-coordination.md on the exact integrated revision. Exercise the public CLI, including normal and negative controls, edited answers and replaced directives, with disposable fixtures. Report each requirement in plain language. Keep detailed diagnostics and reproduction steps in your own thread.
-  - Depends on: core, gates, health, upgrade, intake, reviews, findings, operations, replay, routing, requests, controls, limits, permissions, sources, ceilings, claims
+  - Depends on: core, gates, health, upgrade, intake, reviews, findings, operations, replay, routing, requests, controls, limits, permissions, sources, ceilings, claims, withdrawals, denials, chronology, dependencies
   - A changed answer reopens only affected proof, and a replaced directive no longer permits new starts or excuses an unresolved finding.
 
 ## Outcomes
@@ -103,10 +115,10 @@ Start the orchestration and implement all seven phases through verified completi
 
 ## Planning coverage
 
-- R1 · All work views, reservations, pause controls and wake routes distinguish actionable repairs from genuine waits without loops. · research: acceptance
-- R2 · Runtime binding and staged upgrades protect current and fallback generations through interrupted recovery. · research: acceptance
-- R3 · Scoped specialist intake, original authority and changed requirements govern goal-wide acceptance. · research: acceptance
-- R4 · Decision planning tracks changed inputs, presentation, independent choices and affected descendants. · research: acceptance
-- R5 · Findings survive reruns and legacy delivery remains intact. · research: acceptance
-- R6 · Operational checks guard configured seats, reuse, resources and worker closure. · research: acceptance
+- R1 · All work views, reservations, pause controls and wake routes distinguish actionable repairs from genuine waits without loops. · research: denials
+- R2 · Runtime binding and staged upgrades protect current and fallback generations through interrupted recovery. · research: chronology
+- R3 · Scoped specialist intake, original authority and changed requirements govern goal-wide acceptance. · research: withdrawals
+- R4 · Decision planning tracks changed inputs, presentation, independent choices and affected descendants. · research: dependencies
+- R5 · Findings survive reruns and legacy delivery remains intact. · research: dependencies
+- R6 · Operational checks guard configured seats, reuse, resources and worker closure. · research: chronology
 - R7 · Deterministic public-interface replays and independent integrated verification cover the seven phases and controls. · research: acceptance
