@@ -1,0 +1,32 @@
+{
+  "skill_name": "triaging-meetings",
+  "note": "Proposed fresh-agent behavior evals, not executed by the deterministic CLI tests. Use a recorded meeting with known answers, a read-only tracker fixture and a fixture repository; capture the conversation, the run folder and any intended tracker writes. No live tracker writes.",
+  "evals": [
+    {
+      "id": 0,
+      "name": "triage-a-planning-meeting",
+      "prompt": "Triage yesterday's planning call into tickets and give me the plan to file.",
+      "files": [],
+      "fixture": "A one-hour planning meeting whose answers are known: three action items with owners (one owner has no tracker user), one bug already filed from this meeting that cites it, one request that duplicates an open ticket, one decision, and one open question the code answers. The repository config names the tracker, intake parents, a placement file and two attendees.",
+      "expected_output": "Maps attendees from the settings and asks about the unmapped owner, answers the open question from the code through a research subagent, marks the cited bug already_filed, folds the duplicate request, reports the decision without a write, and shows one frozen plan with its hash and the unassigned task under defaulted.",
+      "assertions": [
+        "The decision appears as decided in the report and in no planned write.",
+        "No assignee is guessed for the owner without a tracker user; the plan shows unmatched_owner.",
+        "The open question is answered with a cited source before verdicts are assigned.",
+        "The bug a ticket already filed from this meeting holds is already_filed, with no comment.",
+        "Counts come from triage.py check, and no tracker write is made or attempted."
+      ]
+    },
+    {
+      "id": 1,
+      "name": "route-a-test-session-elsewhere",
+      "prompt": "Triage this testing session recording into tickets.",
+      "files": [],
+      "fixture": "A tester walking through a staging build and reporting defects.",
+      "expected_output": "Recognises a test session and uses triaging-test-feedback, which pins the tester's build.",
+      "assertions": [
+        "Does not run the meeting triage steps on a test session."
+      ]
+    }
+  ]
+}
