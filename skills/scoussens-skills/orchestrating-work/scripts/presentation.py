@@ -16,6 +16,16 @@ def revision(entry):
     return intake.digest({key: entry[key] for key in decisions.SHOWN_FIELDS})
 
 
+def current_permission(run, proof):
+    """Recheck the original owner message before another member relies on it."""
+    try:
+        fresh = intake.observe(run, proof["source"], proof["conversation"], proof["part"], proof["author"],
+                               across_goal=True)
+    except Refusal:
+        return False
+    return intake.same(proof, fresh)
+
+
 def queue(run, scoped, ids, ready, review):
     goal = getattr(run, "goal", {})
     claims = getattr(run, "lead", {}).get("presentations", [])
@@ -23,41 +33,48 @@ def queue(run, scoped, ids, ready, review):
     reconcile = [c for c in pending if c["goal"] == goal.get("id") and c["run"] == run.workspace.name]
     occupied = {c["decision"] for c in pending}
     cards = {key: revision(e) for key, e in scoped.items() if e["status"] in decisions.ACTIVE}
+    entries = {e["id"]: e for e in (run.ledger or {}).get("entries", [])}
+    # Claims can hold a place in the conversation, never add a candidate to the current plan.
+    delivered = set()
     for c in claims:
         key = c["decision"]
-        if c["state"] == "delivered" and cards.get(key) == c["card"] and not scoped[key]["shown"]:
-            occupied.add(key)
-            if c["goal"] == goal.get("id") and c["run"] == run.workspace.name:
+        entry = entries.get(key)
+        if c["state"] != "delivered" or not entry or entry["status"] not in decisions.ACTIVE or revision(entry) != c["card"]:
+            continue
+        occupied.add(key)
+        if c["goal"] == goal.get("id"):
+            delivered.add(key)
+            if not entry["shown"] and c["run"] == run.workspace.name:
                 reconcile.append(c)
     replies = [p for p in goal.get("pendingReplies", {}).values() if p["run"] == run.workspace.name]
-    ids.update(c["decision"] for c in claims if c["goal"] == goal.get("id"))
-    entries = {e["id"]: e for e in (run.ledger or {}).get("entries", [])}
     opened = {e["id"] for e in run.asks}
-    deferred, active, candidates = [], [], []
+    deferred, active, presented = [], [], {}
+    candidate = None
     for summary in run.asks:
         key = summary["id"]
-        if key not in ids:
+        if key not in ids and key not in delivered:
             continue
         ask = entries[key]
         if ask["shown"]:
-            if goal.get("deferrals", {}).get(key, {}).get("permission", {}).get("card") == revision(ask):
+            presented[key] = ask["shown"]["where"]
+            proof = goal.get("deferrals", {}).get(key)
+            if proof and proof["permission"].get("card") == revision(ask) and current_permission(run, proof):
                 deferred.append(key)
             else:
                 active.append(key)
-        elif key not in occupied and not opened.intersection(ask["after"]):
-            candidates.append(key)
+        elif key in delivered:
+            active.append(key)
+        elif not candidate and key not in occupied and not opened.intersection(ask["after"]):
+            candidate = key
     active.extend(c["decision"] for c in pending if c["goal"] == goal.get("id") and c["kind"] == "ask")
     parallel = goal.get("parallel", {}).get("permission", {})
-    permitted = parallel.get("enabled") is True and parallel.get("scope") == "goal"
-    # During a scoped pause, rank the member's ready cards but keep claims and shown questions goal-wide.
-    candidate = next((key for key in candidates if not run.pauses or key in ready), None)
+    permitted = parallel.get("enabled") is True and parallel.get("scope") == "goal" and current_permission(run, goal["parallel"])
+    can_ask = not (run.pause or run.withdrawn() or review or goal.get("pendingReplies")) and (not active or permitted)
     return {"cardDigests": cards, "reconcileCards": reconcile, "pendingReplies": replies, "deferred": deferred,
             "activeQuestions": sorted(set(active)), "parallel": permitted,
-            "askNext": candidate if not run.pause and not review and not goal.get("pendingReplies") and candidate in ready
-                       and (not active or permitted) else None,
+            "askNext": candidate if can_ask and candidate in ready else None,
             "disclose": [i for i, e in scoped.items() if e["status"] == "standing" and not e["shown"] and i not in occupied],
-            "presentedAt": {key: e["shown"]["where"] for key, e in entries.items()
-                            if key in ids and key in opened and e["shown"]}}
+            "presentedAt": presented}
 
 
 def claim(run, args):

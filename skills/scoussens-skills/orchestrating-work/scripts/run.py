@@ -1203,7 +1203,7 @@ class Run:
                     other.plan_current()
                     if other.ledger_fault or other.quality_fault:
                         raise Refusal(other.ledger_fault or other.quality_fault)
-                    goal_ids.update(e["id"] for e in sibling("repo_plan").decisions(other))
+                    goal_ids.update(e["id"] for e in sibling("repo_plan").decisions(other) if not other.pause or e["shown"])
                 except (ValueError, OSError, Refusal, sibling("persistence").Refusal):
                     # goal_wide diagnoses the member. A broken sibling cannot authorize another send.
                     ready = []
