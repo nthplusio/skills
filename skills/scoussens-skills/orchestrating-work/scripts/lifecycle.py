@@ -1075,7 +1075,6 @@ def preflight(snapshot, assignment, handle, stage, at):
                         or binding.get("model") != assignment["model"] or claim != task.get("fit", {})):
                     return refuse("assignment", "restore the original plan, seat, proof limits and issued brief for "
                                   f"{name}. Do not send work or launch again")
-                assignment["brief"] = binding.get("brief") or assignment["brief"]
             if not assignment["brief"]:
                 return refuse("brief", "recover the original issued brief for this attempt. Do not send work again")
             if handle in assignment["excluded"]:
@@ -1260,7 +1259,8 @@ def preflight(snapshot, assignment, handle, stage, at):
             return refuse("worker-fit", "the authorized routes must match the task's fit")
         if stage == "prepare":
             original = reserved.get("assignment", {})
-            if original.get("criteria") and original["criteria"] != assignment["criteria"]:
+            criteria = original.get("criteria") or assignment["issued"].get("criteria")
+            if criteria and criteria != assignment["criteria"]:
                 return refuse("brief", "criteria or rulings changed; confirm non-delivery and release before rebriefing")
             if not assignment["brief"] or original.get("brief") and original["brief"] != assignment["brief"]:
                 return refuse("brief", "recover the current issued brief for this reservation before sending")

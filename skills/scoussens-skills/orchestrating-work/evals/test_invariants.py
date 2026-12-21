@@ -22,7 +22,8 @@ import unittest
 from test_acceptance import GoalRuns, WORKER
 from test_denials import OWNER
 from test_operations import ENV, FIT
-from test_run import SCRIPT
+import test_reviews
+from test_run import SCRIPT, task
 
 
 def sequence(seed):
@@ -41,7 +42,7 @@ def sequence(seed):
     if phase == "replacement":
         events.extend(("replace", "new", "dispatch-new"))
     if phase in ("early", "released"):
-        events.extend(("capture", rng.choice(("remove", "rename", "shrink", "expand", "seat"))))
+        events.extend(("capture", rng.choice(("remove", "rename", "shrink", "expand", "seat", "move-path"))))
     if rng.randrange(2):
         events.append("partial")
     events.append(rng.choice(("sibling", "working")))
@@ -59,6 +60,8 @@ def sequence(seed):
         else:
             start = max(0, start - int("partial" in events))
         events.insert(rng.randrange(start, len(events) + 1), event)
+    if phase in ("early", "released"):
+        events.insert(events.index("restore"), "shared-write")
     return tuple(events)
 
 
@@ -96,13 +99,14 @@ class Machine(GoalRuns):
         self.setUp()
         os.environ.update(self.env)
         self.ledger = self.root / ".nthplusio-skills/decisions.json"
-        self.task = {**self.research, "fit": FIT}
-        self.other = {**self.task, "name": "other", "fit": {**FIT, "bytes": 100}}
+        self.task = {**self.research, "fit": FIT, "pathsAllowed": ["reports/**"], "pathsForbidden": ["reports/raw/**"]}
+        self.other = {**self.research, "name": "other", "fit": {**FIT, "bytes": 100}}
         self.envs = [{**ENV, "proves": ["R1", "R2"], "locations": {"scratch": 160}}]
         self.plan(self.task, self.other, acceptanceCriteria=["One", "Two"])
         primary = cli("init", self.workspace, "--root", self.root, "--writer", "lead")
         self.use("second")
-        self.plan({**self.research, "name": "watch"}, rootSlug="second", acceptanceCriteria=["One", "Two"])
+        self.plan(task("watch", pathsAllowed=["reports/date.md"]), task("raw", pathsAllowed=["reports/raw/**"]),
+                  rootSlug="second", acceptanceCriteria=["One", "Two"])
         cli("init", self.workspace, "--root", self.root, "--writer", "lead", "--goal", primary["goal"])
         cli("reconcile", self.workspace, "--entry", "--writer", "lead")
         self.use("demo")
@@ -166,8 +170,9 @@ class Machine(GoalRuns):
             m.original, m.reserved = m.title, False
         elif event == "capture":
             m.captured = datetime.now(timezone.utc).isoformat()
-        elif event in ("remove", "rename", "shrink", "expand", "seat", "restore"):
+        elif event in ("remove", "rename", "shrink", "expand", "seat", "move-path", "restore"):
             task = {"remove": None, "rename": {**self.task, "name": "renamed"},
+                    "move-path": {**self.task, "pathsAllowed": ["notes/**"]},
                     "shrink": {**self.task, "fit": {**FIT, "bytes": 20}},
                     "expand": {**self.task, "fit": {**FIT, "proves": ["R1", "R2"]}},
                     "seat": {**self.task, "seat": "worker"}, "restore": self.task}[event]
@@ -176,6 +181,18 @@ class Machine(GoalRuns):
             if task and task["name"] == "dates":
                 updated = self.write_cmd("brief", "--task", "dates", main=quality.main)
                 (self.root / "updated.md").write_text(updated)
+        elif event == "shared-write":
+            self.assertTrue(m.seen, "a shared write needs a prior sighting")
+            self.use("second")
+            try:
+                view = cli("next", self.workspace)
+                self.write_cmd("reserve", "--task", "watch", token=view["token"], reject=True)
+                self.write_cmd("dispatch", "--task", "watch", "--handle-id", "T-watch", "--route", "shared",
+                               "--brief", self.brief("watch"), token=view["token"], reject=True)
+                if "raw" in view["launchable"]:
+                    self.assertEqual(view["preflight"]["watch"]["fresh"]["kind"], "path-conflict")
+            finally:
+                self.use("demo")
         elif event in ("empty", "new", "idle", "working", "sibling", "partial", "received"):
             handle = "T-new" if event == "new" else "T-old"
             worker = {**WORKER, "environment": "native", "routes": ["transfer"], "collect": ["wait"],
@@ -318,15 +335,15 @@ class Machine(GoalRuns):
         self.assertEqual([a["agentId"] for a in self.row("dates")["history"]], ["T-old"], "unresolved reservation")
         self.check_limits(m, cli("next", self.workspace))
 
-    def sweep(self, seeds):
+    def sweep(self, seeds, generate=sequence):
         initial = self.setup_runs()
         clean = self.snapshot()
-        paths = {seed: sequence(seed) for seed in seeds}
+        orders = {generate(i): i for i in seeds}
         prefix = ()
         states = [(clean, initial, self.check_step(initial))]
-        for index, (seed, events) in enumerate(sorted(paths.items(), key=lambda p: p[1])):
+        for index, (events, seed) in enumerate(sorted(orders.items())):
             if index and index % 50 == 0:
-                print(f"{index}/{len(paths)} passed", flush=True)
+                print(f"{index}/{len(orders)} passed", flush=True)
             while prefix and events[:len(prefix)] != prefix:
                 prefix = prefix[:-1]
                 states.pop()
@@ -344,7 +361,7 @@ class Machine(GoalRuns):
                 print(f"seed={seed} failing prefix={prefix}: {exc}", flush=True)
                 minimal = self.minimize(prefix, clean, initial, exc, prefix == events)
                 raise AssertionError(f"seed={seed} minimal sequence={minimal}") from exc
-        print(f"{len(paths)} seeds passed, {len(set(paths.values()))} distinct event orders")
+        print(f"{generate.__name__}: {len(seeds)} seeds passed, {len(orders)} distinct event orders")
 
     def minimize(self, events, clean, initial, exc, recover):
         """Drop one event at a time until no smaller replay produces this failure."""
@@ -368,6 +385,102 @@ class Machine(GoalRuns):
         return events
 
 
+def review_sequence(seed):
+    rng = random.Random(seed)
+    events = ["reserve"] if rng.randrange(2) else []
+    events.append("capture")
+    change = rng.choice(("edit-file", "owner-veto", "change-instructions"))
+    events.extend((change, "regenerate"))
+    events.insert(rng.randrange(events.index("capture") + 1, len(events) + 1), "listing")
+    if "reserve" not in events and change != "owner-veto" and events[-1] == "listing" and rng.randrange(2):
+        events.insert(-1, "reserve")  # the first sighting predates this reservation
+    if rng.randrange(2):
+        events.insert(rng.randrange(events.index("listing") + 1, len(events) + 1), "restart")
+    return tuple(events)
+
+
+@dataclass
+class Review(Model):
+    report: str = ""
+
+
+class ReviewMachine(Machine):
+    """An observed verifier may only attest to what its first assignment actually contained."""
+    write = test_reviews.Cards.write
+    decide = test_reviews.Cards.decide
+
+    def setup_runs(self):
+        self.setUp()
+        os.environ.update(self.env)
+        self.ledger = self.root / ".nthplusio-skills/decisions.json"
+        self.decide("add", "--kind", "decided", "--question", "Use UTC", "--why", "Sources agree")
+        primary = self.start({**self.research, "pathsAllowed": ["result.md"]}, self.review,
+                             decisionIds=["D1"], repoUrl=None, baseBranch=None)
+        self.enter()
+        self.observe()
+        self.result = self.root / "result.md"
+        self.result.write_text("original")
+        self.ok("review-decisions", "--impact", "Use UTC", "--area", "R1", "research", "dates")
+        self.card = test_reviews.Cards.claim(self, "D1")
+        test_reviews.Cards.reconcile(self, self.card, self.delivery(self.card))
+        self.attempt("dates")
+        self.integrate("dates")
+        self.envs = []
+        original = self.root / "original.md"
+        original.write_text(self.write_cmd("brief", "--task", "review", "--decision", "D1", main=quality.main))
+        self.revised = self.root / "revised.md"
+        return Review(primary["runId"] + " review a1", original)
+
+    def event(self, m, event, token):
+        if event == "reserve":
+            m.title = self.write_cmd("reserve", "--task", "review", token=token)["title"]
+            m.reserved = True
+        elif event == "listing":
+            self.listing([{"handle": "T-v", "title": m.title, "state": "working", "archived": False,
+                           "model": self.row("review")["model"], "routes": ["transfer"], "collect": ["wait"]}],
+                         captured=m.captured, token=token)
+            m.seen.add("T-v")
+        elif event == "edit-file":
+            self.result.write_text("revised")
+        elif event == "owner-veto":
+            test_reviews.Cards.reply(self, self.card, "objection", "Use local time", kind="veto")
+        elif event == "change-instructions":
+            m.report = "Report a different way."
+        elif event == "regenerate":
+            report = ["--report", m.report] if m.report else []
+            self.revised.write_text(self.write_cmd("brief", "--task", "review", *report, main=quality.main, token=token))
+            self.assertNotEqual(m.brief.read_bytes(), self.revised.read_bytes())
+        else:
+            super().event(m, event, token)
+
+    def check_step(self, m):
+        view = cli("next", self.workspace)
+        if m.seen:
+            self.assertNotIn("review", view["launchable"])
+            self.assertIn("reserve" if not m.reserved else "dispatch",
+                          [a["do"] for a in view["lifecycle"]["actions"] if a.get("task") == "review"])
+        return view["token"]
+
+    def recover(self, m):
+        self.assertTrue(self.revised.exists())
+        if not m.reserved:
+            self.write_cmd("reserve", "--task", "review", "--reuse", "T-v")
+        action, = [a for a in cli("reconcile", self.workspace)["actions"] if a.get("task") == "review"]
+        self.assertEqual(action["do"], "dispatch")
+        command = action["command"].replace("<original route>", "transfer").replace("<original collection>", "wait")
+        for brief in (self.revised, m.brief):
+            argv = shlex.split(command.replace("<the brief you sent>", shlex.quote(str(brief))))
+            cli(*argv[argv.index(str(SCRIPT)) + 1:], reject=brief == self.revised)
+        self.listing([{**WORKER, "handle": "T-v", "archived": False}])
+        report = self.root / "review.md"
+        report.write_text("## Verification\nunit-test-verified\n## Target\ndates\nFindings: []\n")
+        self.write_cmd("complete", "--task", "review", "--attempt", 1, "--handle-id", "T-v",
+                       "--result", "finished", "--handoff", report)
+        self.write_cmd("check", "--criterion", "R1", "--reviewer", "T-v", "--outcome", "pass", "--method", "compare",
+                       "--expected", "one", "--observed", "one", "--result-file", self.result,
+                       main=quality.main, reject=not m.report)
+
+
 class StartInvariants(unittest.TestCase):
     def test_generated_orders(self):
         subprocess.run([sys.executable, "-B", __file__], check=True)
@@ -379,8 +492,9 @@ if __name__ == "__main__":
     import quality
     import run
 
-    machine = Machine()
-    try:
-        machine.sweep(range(*map(int, sys.argv[1:])) if sys.argv[1:] else [1, 2, 10, 12, 13, 19, 31, 43])
-    finally:
-        machine.doCleanups()
+    seeds = range(*map(int, sys.argv[1:])) if sys.argv[1:] else [1, 2, 7, 10, 12, 13, 18, 19, 31, 43, 67, 113]
+    for machine, generate in ((Machine(), sequence), (ReviewMachine(), review_sequence)):
+        try:
+            machine.sweep(seeds, generate)
+        finally:
+            machine.doCleanups()

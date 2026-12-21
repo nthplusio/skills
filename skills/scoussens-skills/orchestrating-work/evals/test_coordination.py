@@ -64,7 +64,7 @@ class Repairs(Entry, GoalRuns):
     def review_plan(self):
         self.ok("review-decisions", "--impact", "Checked the new sources", "--area", "R1", "research", "alpha")
 
-    def assert_repair(self, kind):
+    def assert_repair(self, kind, hold=True):
         view = self.ok("next")
         report = self.verdict()
         self.assertEqual((report["verdict"], report["canEndTurn"]), ("continue", False), report)
@@ -83,7 +83,10 @@ class Repairs(Entry, GoalRuns):
         self.assertEqual(status["presentation"]["actions"][0]["id"], action["id"])
         self.assertEqual(status["presentation"]["gates"], view["gates"])
         self.assertIn(action["do"], (self.workspace / "report.md").read_text())
-        self.assertEqual(status["tasks"][0]["work"]["state"], "blocked")
+        states = {task["id"]: task["work"]["state"] for task in status["tasks"]}
+        self.assertEqual(states["dates"], "blocked" if hold else "cancelled")
+        for name in action["scopes"]:
+            self.assertEqual(states[name], "blocked", name)
         return action
 
     def exercise(self, hold):
@@ -92,12 +95,12 @@ class Repairs(Entry, GoalRuns):
         self.observe()
         self.edit(hold)
         self.review_plan()  # interruption: the early review cannot replace the freeze
-        first = self.assert_repair("freeze")
+        first = self.assert_repair("freeze", hold)
         self.assertEqual(first["scopes"], ["alpha", "beta"])
         card = json.loads(self.entry("resume"))
         self.assertIn(["freeze", "dates/alpha"], card["obligations"]["items"])
         self.observe()
-        again = self.assert_repair("freeze")
+        again = self.assert_repair("freeze", hold)
         self.assertEqual((first["id"], first["inputDigest"]), (again["id"], again["inputDigest"]))
         self.assertEqual(self.quality("freeze").returncode, 0)
         self.assertEqual(self.verdict()["refusals"][0]["type"], "review-decisions")

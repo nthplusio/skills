@@ -212,6 +212,22 @@ class Preflight(GoalRuns):
         result = self.ok("dispatch", "--task", "write", "--handle-id", "T-second", "--route", "transfer")
         self.assertIn("separate checkouts", result["warnings"][0])
 
+    def test_recording_an_early_shared_start_keeps_the_paths_it_was_given(self):
+        run = self.start(task("write", pathsAllowed=["reports/**"]))
+        self.ok("reconcile", "--entry", "--writer", "lead")
+        self.plan(task("write", pathsAllowed=["notes/**"]))
+        self.ok("sync", seen=False)
+        listing = self.root / "listing.json"
+        listing.write_text(json.dumps([{"handle": "T-write", "title": run["runId"] + " write a1",
+                                        "state": "working", "archived": False}]))
+        self.ok("observe", "--source", "host", "--file", listing, *self.writer())
+        self.ok("reserve", "--task", "write", "--reuse", "T-write")
+        self.dispatch("write", "--route", "shared")
+        self.use("second")
+        self.start(task("report", pathsAllowed=["reports/day.md"]), task("note", pathsAllowed=["notes/day.md"]),
+                   rootSlug="second")
+        self.parity({"report": "path-conflict", "note": None}, ["note"])
+
     def test_shared_dispatch_rechecks_its_reserved_paths_after_a_replan(self):
         self.start(task("first", pathsAllowed=["reports/**"]))
         self.dispatch("first", "--route", "shared")
