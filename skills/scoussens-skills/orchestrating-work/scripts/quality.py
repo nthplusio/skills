@@ -327,20 +327,44 @@ def limitation_authority(run, key, ident):
             "criteria": {c["id"]: c["digest"] for c in run.quality["criteria"] if c["id"] in affected}}
 
 
-def scope_rulings(record, plan, ledger, scopes, extra=(), *, related=()):
-    """The decisions a block for these scopes relies on: amendments of its criteria, answered asks that held
-    its tasks, and any the lead named."""
-    ids = {a["decision"] for a in record["amendments"] if a["decision"] and not a.get("void") and a["scope"] in scopes}
-    ids.update(extra)
-    blocks = {f"{plan.get('rootSlug')}/{scope}" for scope in scopes if scope != "run"}
-    entries = {e["id"]: e for e in (ledger or {}).get("entries", [])}
-    roots = {key for key, e in entries.items() if e["status"] == "answered" and blocks.intersection(e["blocks"])}
-    links = {key: [e["supersededBy"]["by"]] if e.get("supersededBy") else e["after"] for key, e in entries.items()}
-    for key in planning.descendants(links, roots.union(ids, related)):
-        found = entries.get(key)
-        if found and found["status"] == "answered" and not found.get("supersededBy"):
-            ids.add(key)
-    return sorted(ids, key=lambda ident: int(ident[1:]) if ident[1:].isdigit() else 0)
+class Rulings:
+    """Resolve every origin through the same prerequisites and replacements in this ledger snapshot."""
+
+    def __init__(self, record, plan, ledger, linked=()):
+        self.amendments = [a for a in record["amendments"] if a["decision"] and not a.get("void")]
+        self.blocks = {}
+        self.links = {}
+        # A missing ledger entry must not erase an answer whose original is on record.
+        self.current = set(linked)
+        self.replacements = set()
+        prefix = f"{plan.get('rootSlug')}/"
+        for item in (ledger or {}).get("entries", []):
+            key = item["id"]
+            if item["status"] == "answered":
+                for task in item["blocks"]:
+                    if task.startswith(prefix):
+                        self.blocks.setdefault(task[len(prefix):], set()).add(key)
+            if replacement := item.get("supersededBy"):
+                self.current.discard(key)
+                self.links[key] = [replacement["by"]]
+                self.replacements.add(replacement["by"])
+            else:
+                self.links[key] = item["after"]
+                if item["status"] in ("answered", "vetoed"):
+                    self.current.add(key)
+
+    def resolve(self, scopes, named, *, criterion=None, related=(), recorded=()):
+        ids = set(named)
+        ids.update(a["decision"] for a in self.amendments if a["scope"] in scopes
+                   and (criterion is None or a["criterion"] == criterion))
+        roots = ids.union(related)
+        for scope in scopes:
+            roots.update(self.blocks.get(scope, ()))
+        reached = planning.descendants(self.links, roots)
+        ids.update(reached.intersection(self.current))
+        # An older check stored fingerprints together. Match even a superseded one to its origin.
+        ids.update(reached.intersection(recorded))
+        return sorted(ids, key=lambda ident: int(ident[1:]) if ident[1:].isdigit() else 0)
 
 
 # --------------------------------------------------------------------------
@@ -371,7 +395,7 @@ def block(record, plan, ledger, name):
             lines += [f"Mandate for {mandate['role']} in this goal:",
                       *(f"- {k}: {mandate[k]}" for k in ("scope", "contribution", "discussion", "independence", "end")),
                       "Forward owner requests with their original reference and revision. Do not expand this assignment."]
-    rulings = scope_rulings(record, plan, ledger, set(scopes), extra)
+    rulings = Rulings(record, plan, ledger).resolve(scopes, extra)
     if rulings:
         lines.append("Rulings that apply:")
         lines += [ruling_line(ledger, ident) for ident in rulings]
@@ -553,35 +577,39 @@ def remember_citations(by_criterion, check):
         by_criterion.setdefault(key, set()).update(check.get("citations", check["rulings"]))
 
 
-def check_rulings(run, check, citations):
-    """Return applicable rulings and the replacements an older check may never have seen."""
+def check_provenance(run, check, citations, rulings):
+    """Map each criterion to its own governing decisions, even in a combined check."""
     record = run.quality
-    scopes = check_scopes(record, check["criteria"])
-    # The final verifier may also check unrelated work. Follow the producers' prerequisites, not its own.
-    sources = set(check["attempts"]) - {check.get("verifier")}
-    if target := check["result"].get("of"):
-        sources.add(target)
+    scopes = {c["id"]: c["scope"] for c in record["criteria"]}
     parents = {name: [leaf for dep in row["dependsOn"] for leaf in run.leaves(dep)] for name, row in run.rows.items()}
-    scopes.update(name for name in planning.descendants(parents, sources) if name in run.tasks and not run.superseded(name))
-    if check.get("verifier"):
-        scopes.add(check["verifier"])
-    related = set(run.plan.get("decisionIds", [])) if "run" in scopes else set()
-    cited = {ident for key in check["criteria"] for ident in citations.get(key, ())}
-    related.update(cited)
-    # An owner can replace an answer with a veto. Keep that dependency even though a veto isn't an ask.
-    required = cited.intersection(getattr(run, "goal", {}).get("rulings", {}))
-    current = set()
-    if required:
-        replacements = {e["id"]: [e["supersededBy"]["by"]] for e in (run.ledger or {}).get("entries", [])
-                        if e.get("supersededBy")}
-        current = planning.descendants(replacements, required) - replacements.keys()
-    for name in scopes.intersection(run.rows):
-        related.update(attempt_brief(record, run.rows[name]).get("decisions", []))
-    for key, item in run.meta.get("decisionReview", {}).get("coverage", {}).items():
-        if key in check["criteria"] and item["kind"] == "decision":
-            related.add(item["detail"])
-    extra = current.union(check["rulings"] if "rulings" in check else check["citations"])
-    return scope_rulings(record, run.plan, run.ledger, scopes, extra, related=related), current - required
+    review = run.meta.get("decisionReview", {}).get("coverage", {})
+    direct = check.get("citations", check.get("rulings", {}))
+    provenance = {}
+    for key in check["criteria"]:
+        scope = scopes[key]
+        sources = {scope}
+        related = set(citations.get(key, ()))
+        if scope == "run":
+            sources.update(set(check["attempts"]) - {check.get("verifier")})
+            related.update(run.plan.get("decisionIds", []))
+        if target := check["result"].get("of"):
+            sources.add(target)
+        for finding in check.get("addresses", []):
+            item = record["findings"][finding]
+            if key in item["report"]["criteria"] and (repair := last_repair(item)):
+                sources.add(repair["task"])
+        work = {name for name in planning.descendants(parents, sources) if name in run.tasks and not run.superseded(name)}
+        # The verifier's own brief applies, but it may also have verified unrelated producers.
+        if check.get("verifier"):
+            work.add(check["verifier"])
+        for name in work.intersection(run.rows):
+            related.update(attempt_brief(record, run.rows[name]).get("decisions", []))
+        if review.get(key, {}).get("kind") == "decision":
+            related.add(review[key]["detail"])
+        named = check.get("provenance", {}).get(key, direct)
+        provenance[key] = rulings.resolve(work | {scope}, named, criterion=key, related=related,
+                                          recorded=check.get("rulings", {}))
+    return provenance
 
 
 def ruling_gap(run, ident):
@@ -599,27 +627,56 @@ def ruling_gap(run, ident):
         return f"ruling {ident} is no longer current: {err}"
 
 
-def assess(record, check, seen, by_id, observed):
-    """(current, why not). observed has `ledger`, `attempts` {task: n}, `revisions` {scope: sha}, `at`."""
+def ruling_gaps(run):
+    """Compare each criterion's recorded basis with the ledger and the original owner messages."""
+    gaps = {}
+    if not run.quality or not run.quality["checks"]:
+        return gaps
+    linked = getattr(run, "goal", {}).get("rulings", {})
+    rulings = Rulings(run.quality, run.plan, run.ledger, linked)
+    citations, checked, fingerprints = {}, {}, {}
+    for check in run.quality["checks"]:
+        remember_citations(citations, check)
+        for key, ids in check_provenance(run, check, citations, rulings).items():
+            recorded = check.get("provenance", {}).get(key, check["rulings"])
+            for ident in ids:
+                if ident not in fingerprints:
+                    fingerprints[ident] = fingerprint(run.ledger, ident)
+                if ident in recorded and fingerprints[ident] != check["rulings"].get(ident):
+                    found = entry(run.ledger, ident)
+                    change = (f"was superseded by {found['supersededBy']['by']}" if found and found.get("supersededBy")
+                              else f"changed after the check (now {found['status'] if found else 'missing'})")
+                    gaps[check["id"], key] = f"ruling {ident} {change}"
+                    break
+                if ident not in recorded and ("provenance" in check or ident in rulings.replacements):
+                    gaps[check["id"], key] = f"verify again under ruling {ident}"
+                    break
+                # Pre-upgrade evidence need not invent an original. A later link must stay authentic.
+                if "citations" not in check and ident not in linked:
+                    continue
+                if ident not in checked:
+                    checked[ident] = ruling_gap(run, ident)
+                if checked[ident]:
+                    gaps[check["id"], key] = checked[ident]
+                    break
+    return gaps
+
+
+def assess(record, check, seen, by_id, observed, *, only=None):
+    """Evaluate the shared result and the requested criteria. A dependency on a whole check needs them all."""
     if check["id"] in seen:
         return False, "its dependencies loop"
     seen = seen | {check["id"]}
     criteria = {c["id"]: c for c in record["criteria"]}
     vetoes = observed.get("vetoes", {})
-    for ident, digest in check["criteria"].items():
+    for ident in check["criteria"] if only is None else only:
         if vetoes.get(ident, []) != check.get("vetoes", {}).get(ident, []):
             return False, f"a veto affected criterion {ident}; check the result again"
         item = criteria.get(ident)
-        if item is None or item["status"] != "active" or item["digest"] != digest:
+        if item is None or item["status"] != "active" or item["digest"] != check["criteria"][ident]:
             return False, f"criterion {ident} changed after the check"
-    for ident, print_ in check["rulings"].items():
-        if fingerprint(observed["ledger"], ident) != print_:
-            found = entry(observed["ledger"], ident)
-            if found and found.get("supersededBy"):
-                return False, f"ruling {ident} was superseded by {found['supersededBy']['by']}"
-            return False, f"ruling {ident} changed after the check (now {found['status'] if found else 'missing'})"
-    if reason := observed.get("rulingGaps", {}).get(check["id"]):
-        return False, reason
+        if reason := observed.get("rulingGaps", {}).get((check["id"], ident)):
+            return False, reason
     integrated = check.get("integratedFile")
     if integrated:
         for item in integrated.get("files", [integrated]):
@@ -662,7 +719,7 @@ def coverage(record, observed, scopes=None):
         if latest is None:
             out[item["id"]] = {"state": "missing", "check": None, "why": "no check covers it"}
             continue
-        ok, why = assess(record, latest, frozenset(), by_id, observed)
+        ok, why = assess(record, latest, frozenset(), by_id, observed, only=(item["id"],))
         if (ok and latest["outcome"] == "pass" and "reviewers" in observed
                 and latest["reviewer"] not in observed["reviewers"]):
             ok, why = False, "no current final verifier for this check"
@@ -729,7 +786,7 @@ def observations(run):
         for item in [check["result"], *integrated.get("files", [integrated])]:
             if item.get("path"):
                 paths.add(item["path"])
-    return {"ledger": run.ledger, "attempts": {n: r["attempts"] for n, r in run.rows.items()},
+    return {"attempts": {n: r["attempts"] for n, r in run.rows.items()},
             "vetoes": recorder().sibling("decisions").invalidated(run.ledger) if run.ledger else {},
             "revisions": revisions, "at": run.at, "files": {path: file_digest(path) for path in paths}}
 
@@ -768,7 +825,8 @@ def verifier_change(run, row, observed=None):
         if check.get("inputs") and check["inputs"] != final_inputs(run):
             return "the goal or integrated result changed since verification"
         observed = observed or observations(run)
-        ok, reason = assess(record, check, frozenset(), by_id, observed)
+        # A changed ruling reopens its criteria, not everything this handle verified.
+        ok, reason = assess(record, check, frozenset(), by_id, observed, only=())
         if not ok:
             return f"{check['id']} is stale: {reason}"
 
@@ -807,27 +865,7 @@ def unfrozen(run):
 
 def observe(run, observed=None):
     observed = observed or observations(run)
-    # An authority gap reopens the dependent check, not every result seen by the same verifier.
-    # Legacy evidence without a linked original keeps its existing limits.
-    linked = getattr(run, "goal", {}).get("rulings", {})
-    observed["rulingGaps"] = {}
-    checked = {}
-    if linked:
-        citations = {}
-        for check in (run.quality or {}).get("checks", []):
-            remember_citations(citations, check)
-            rulings, replacements = check_rulings(run, check, citations)
-            if missing := replacements - check["rulings"].keys():
-                observed["rulingGaps"][check["id"]] = f"verify again under replacement ruling {min(missing)}"
-                continue
-            for ident in rulings:
-                if ident not in linked:
-                    continue
-                if ident not in checked:
-                    checked[ident] = ruling_gap(run, ident)
-                if checked[ident]:
-                    observed["rulingGaps"][check["id"]] = checked[ident]
-                    break
+    observed["rulingGaps"] = ruling_gaps(run)
     observed["liveTasks"] = {name for name in run.tasks if name in run.rows and not run.superseded(name)
                              and run.rows[name]["status"] != "pruned"}
     observed["completedTasks"] = sorted(name for name in observed["liveTasks"] if run.passed(run.rows[name]))
@@ -1176,7 +1214,9 @@ def cmd_check(args):
         for prior in record["checks"]:
             remember_citations(citations, prior)
         check["citations"] = args.decision or []
-        rulings, _ = check_rulings(run, check, citations)
+        graph = Rulings(record, run.plan, run.ledger, getattr(run, "goal", {}).get("rulings", {}))
+        check["provenance"] = check_provenance(run, check, citations, graph)
+        rulings = dict.fromkeys(ident for ids in check["provenance"].values() for ident in ids)
         for ident in rulings:
             found = entry(run.ledger, ident)
             if found and found.get("supersededBy"):

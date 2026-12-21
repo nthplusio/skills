@@ -454,15 +454,53 @@ class Evidence(Quality):
         self.link_answer(other, purpose="design")
         self.check("R1", "R2", extra=("--decision", answer)).check_returncode()
         self.check("R2", "R3").check_returncode()
-        self.check("R3", extra=("--decision", other)).check_returncode()
         self.original("reply-D1", "ruling", "Use local time", revision="v2", purpose="design")
         cover = self.coverage()
-        self.assertEqual(cover["R3"]["state"], "pass")
+        self.assertEqual((cover["R3"]["state"], cover["R3"]["check"]), ("pass", "Q2"))
+        self.check("R3", extra=("--decision", other)).check_returncode()
         self.check("R3").check_returncode()
         for criterion in ("R1", "R2"):
             self.assertIn(answer, cover[criterion]["why"])
             self.check(criterion, outcome="inconclusive").check_returncode()
             self.assertIn(answer, self.check(criterion, extra=("--decision", other)).stderr)
+
+    def test_a_task_link_cannot_accept_an_unverified_replacement_veto(self):
+        self.start(task("a", acceptance=["dates agree"]), task("b", acceptance=["names agree"]),
+                   task("derived", dependsOn=["a"], acceptance=["dates summarized"]))
+        self.q_ok("freeze")
+        old = self.ask(ruling="Use UTC", block="demo/a")
+        self.link_answer(old, purpose="design")
+        self.check("a.1", "derived.1", "b.1", "R1").check_returncode()
+        replacement = self.decided()
+        self.decide("veto", replacement, "--ruling", "Use local time")
+        self.decide("supersede", old, "--by", replacement)
+        for key in ("a.1", "derived.1", "R1"):
+            refused = self.check(key)
+            self.assertEqual(refused.returncode, 1, refused.stdout)
+            self.assertIn(replacement, refused.stderr)
+        cover = self.coverage()
+        self.assertEqual({k: v["state"] for k, v in cover.items()},
+                         {"a.1": "stale", "derived.1": "stale", "b.1": "pass", "R1": "stale"})
+        self.check("b.1").check_returncode()
+
+    def test_combined_task_check_keeps_each_tasks_answers_and_shared_result(self):
+        self.start(task("a", acceptance=["dates agree"]), task("b", acceptance=["names agree"]))
+        self.q_ok("freeze")
+        first = self.ask(ruling="Use UTC", block="demo/a")
+        second = self.ask(ruling="Use full names", block="demo/b")
+        for answer in (first, second):
+            self.link_answer(answer, purpose="design")
+        self.check("a.1", "b.1").check_returncode()
+        original = self.host_file.read_bytes()
+        for answer, affected, independent in ((first, "a.1", "b.1"), (second, "b.1", "a.1")):
+            self.original(f"reply-{answer}", "ruling", "Changed", revision="v2", purpose="design")
+            cover = self.coverage()
+            self.assertIn(answer, cover[affected]["why"])
+            self.assertEqual(cover[independent]["state"], "pass")
+            self.host_file.write_bytes(original)
+        (self.root / "result.txt").write_text("different result")
+        cover = self.coverage()
+        self.assertEqual([cover[key]["state"] for key in ("a.1", "b.1")], ["stale", "stale"])
 
     def test_replacing_an_answer_cited_only_in_a_check_needs_an_authenticated_successor(self):
         self.start(task("a"))
