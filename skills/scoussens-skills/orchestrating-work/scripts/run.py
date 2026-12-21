@@ -1924,9 +1924,6 @@ class Run:
                            f"(--question, --recommendation, --why, --now, and --option or --step), writing each "
                            f"block of a task as {self.prefix or '<rootSlug>/'}<task>, then delete the old file.")
         for r in reserved:
-            if send := r["reserved"].get("send"):
-                notices.append(f"Inspect {send['handle']} for {send['id']} before dispatch or release. Do not resend.")
-                continue
             reason = preflight[r["name"]]["fresh"]
             if reason["kind"] != "reserved":
                 notices.append(reason["message"])
@@ -3213,8 +3210,10 @@ def cmd_sync(args):
         for name, row in list(run.rows.items()):
             if name in run.tasks or row["status"] == "pruned":
                 continue
-            if row["reserved"] and lifecycle().launch_claim(lifecycle_data(run), name, row["reserved"]):
-                raise Refusal(f"restore {name} to the plan and reconcile its launch before removing it")
+            if row["reserved"]:
+                state = reservation_states(run, lifecycle_data(run))[name]
+                if state["claim"] or state["gate"]:
+                    raise Refusal(f"restore {name} to the plan and reconcile its launch before removing it")
             if row["status"] == "running":
                 kept.append(name)
             elif row["status"] == "pending" and not row["attempts"]:
@@ -3443,18 +3442,19 @@ def launch_handles(run):
             | {e["agentId"] for e in run.adopted} | sibling_handles(run))
 
 
+def reservation_states(run, data):
+    reserved = run.reserved()
+    if not reserved:
+        return {}
+    known = launch_handles(run)
+    seated = run.settings.get("seatPlan")
+    return {r["name"]: lifecycle().reservation_state(data, r["name"], r["reserved"], seated, run.at.isoformat(),
+                                                    known, run.launch_model(r) if seated else None) for r in reserved}
+
+
 def launch_controls(run, data, budget):
-    receipts = {}
-    if not run.settings.get("seatPlan"):
-        known = None
-        for row in run.reserved():
-            op = lifecycle().launch_claim(data, row["name"], row["reserved"])
-            if op and op["status"] == "done":
-                if known is None:
-                    known = launch_handles(run)
-                receipts[row["name"]] = lifecycle().launch_receipt(data, op, known)
     return {"runId": run.meta["runId"], "operations": data["operations"], "launchBudget": budget,
-            "launchReceipts": receipts, "inventory": data if run.settings.get("seatPlan") else None,
+            "reservations": reservation_states(run, data), "inventory": data if run.settings.get("seatPlan") else None,
             "authorityHolds": sibling("intake").launch_holds(run, data) | sibling("directives").design_holds(run),
             "pause": run.pause and f"the owner paused this scope in {run.pause['source']}; record its release before launching",
             "ended": run.withdrawn() or getattr(run, "goal", {}).get("status", "open") != "open" or
@@ -3568,11 +3568,12 @@ def cmd_release(args):
         if not row["reserved"]:
             raise Refusal(f"{args.task} is not reserved; there is nothing to release")
         data = lifecycle_data(run)
-        claim = lifecycle().launch_claim(data, args.task, row["reserved"])
+        state = reservation_states(run, data)[args.task]
+        claim = state["claim"]
         if claim and claim["status"] != "done":
             raise Refusal(f"settle {claim['id']} against the host before releasing its reservation")
-        if claim and not run.settings.get("seatPlan"):
-            raise Refusal(lifecycle().launch_receipt(data, claim, launch_handles(run))["message"])
+        if state["state"] != "unstarted":
+            raise Refusal(state["gate"]["message"])
         reservation = row["reserved"]
         receipt = None
         if run.settings.get("seatPlan"):
@@ -3580,7 +3581,7 @@ def cmd_release(args):
             send = reservation.get("send")
             if not full or lifecycle().moment(full["at"]) < lifecycle().moment((send or reservation)["at"]):
                 raise Refusal("observe all workers after reservation before release")
-            matches = [w["handle"] for w in full["workers"] if w.get("title") == reservation["title"]]
+            matches = state["matches"]
             handle = send["handle"] if send else reservation.get("reuse")
             if not handle and len(matches) == 1 and matches[0] in {a["agentId"] for a in run.adopted}:
                 handle = matches[0]
@@ -3588,10 +3589,8 @@ def cmd_release(args):
                 raise Refusal("reconcile the reserved title before release; adopt any unused acknowledgement worker first")
             if handle:
                 worker, obs, _ = lifecycle().latest_view(data, handle, since=(send or reservation)["at"])
-                receipt = (worker or {}).get("delivery") or {}
                 if (not worker or not obs["complete"] or worker.get("state") not in ("idle", "blocked") or
-                        not (args.evidence or "").strip() or send and (receipt.get("id") != send["id"] or
-                        receipt.get("state") != "absent" or obs["id"] == send["observation"])):
+                        not (args.evidence or "").strip()):
                     raise Refusal(f"confirm {handle} is inactive and supply --evidence of observed non-delivery before release")
                 if send and not reservation.get("reuse"):
                     run.adopted.append({"agentId": handle, "handleKind": send["kind"], "note": args.evidence,
@@ -3670,8 +3669,11 @@ def cmd_dispatch(args):
         problem = model_problem(model)
         if problem:
             raise Refusal(f"model {problem}; pass the model the agent actually runs on")
-        brief = read_brief(run, row, task, args.brief, kind)
-        if run.quality and brief is not None and (not seated or args.prepare):
+        reserved = row["reserved"]
+        send = (reserved or {}).get("send")
+        launch = assignment.get("launchReceipt")
+        brief = read_brief(run, row, task, args.brief, kind, recording=bool(send or launch))
+        if run.quality and brief is not None and not send:
             if seated:
                 issued = run.quality["briefs"].get(args.task, {})
                 if row["history"] and (review := row["history"][-1].get("reassessment")):
@@ -3680,21 +3682,24 @@ def cmd_dispatch(args):
                 if (issued.get("digest") != sibling("quality").sha(brief.rstrip().encode()) or
                         issued.get("attempt") != row["attempts"] + 1 or issued.get("plan") != run.meta["planDigest"] or
                         issued.get("writer") != run.meta["writer"]):
+                    if launch:
+                        raise Refusal("recover the exact issued brief for this attempt. Do not send another brief")
                     raise Refusal("generate and send the exact current brief for this attempt before dispatch")
             stale = sibling("quality").brief_problem(run.quality, run.plan, run.ledger, args.task, brief, run.workspace)
             if stale:
+                if launch:
+                    raise Refusal(f"{stale}; reconcile the original brief. Do not send work again")
                 raise Refusal(f"{stale}; stop the agent you launched, send it that brief, then record the launch")
         top = top_of(run.meta["root"])
         evidence = None
-        if seated and not args.prepare:
-            evidence = row["reserved"]["send"]["candidate"]
+        if send:
+            evidence = send["candidate"]
         elif run.final(row) and top:  # a final check is bound to the candidate commit it was sent to check
             evidence = {"candidate": run.candidate_for(top, args.task, args.candidate_ref, brief), "checked": None}
         elif args.candidate_ref:
             raise Refusal("--candidate-ref goes with a final check (a verifier with no verifies) in a Git repository; "
                           f"{args.task} is not one")
-        reserved = row["reserved"]
-        if seated:
+        if args.prepare or send:
             binding = {"model": model, "handle": args.handle_id, "kind": kind["native"], "route": args.route,
                        "collect": args.collect, "brief": hashlib.sha256(brief.encode()).hexdigest(),
                        "candidate": evidence, "candidateRef": args.candidate_ref, "start": args.start_commit,
@@ -3707,7 +3712,7 @@ def cmd_dispatch(args):
                                                                         assignment["observation"])}
                 run.save()
                 return {"ok": True, "send": send, "next": "Send this brief once. Observe delivery before dispatch."}
-            if any(reserved["send"][k] != value for k, value in binding.items()):
+            if any(send[k] != value for k, value in binding.items()):
                 raise Refusal("dispatch must match the exact prepared assignment")
         if args.start_commit:
             start = commit_of(top, args.start_commit) if top else args.start_commit
@@ -3724,8 +3729,7 @@ def cmd_dispatch(args):
             row["whereabouts"] = None
         elif task.get("verifies"):
             row["verifiedAttempt"] = run.rows[task["verifies"]]["attempts"]
-        launch = assignment.get("launchReceipt")
-        started = reserved["send"]["at"] if seated else launch["startedAt"] if launch else now()
+        started = send["at"] if send else launch["startedAt"] if launch else now()
         row.update(status="running", agentId=args.handle_id, handleKind=kind["native"], handleTerm=kind["term"],
                    model=model, attempts=row["attempts"] + 1, startedAt=started,
                    finishedAt=None, lastUpdate=now(),
@@ -3748,7 +3752,8 @@ def cmd_dispatch(args):
                                "briefPath": str(stored.relative_to(run.workspace)) if stored else None})
         if run.settings.get("seatPlan"):
             row["history"][-1]["modelProfile"] = lifecycle().model_profile(run.settings)
-            row["history"][-1]["send"] = {**reserved["send"], "receipt": assignment["receipt"]}
+            if send:
+                row["history"][-1]["send"] = {**send, "receipt": assignment["receipt"]}
             if "claim" in reserved:
                 row["history"][-1]["claim"] = reserved["claim"]
         if new_input:
@@ -3763,7 +3768,7 @@ def cmd_dispatch(args):
                 "warnings": warnings}
 
 
-def read_brief(run, row, task, path, kind):
+def read_brief(run, row, task, path, kind, recording=False):
     """The text of the brief the lead sent for this attempt, or None for the lead's own work with none. Refuses
     a launch with no brief, and a brief the agent could not report from: it names the task and the lead, and a
     task's first brief holds the handoff headings the recorder reads."""
@@ -3771,6 +3776,8 @@ def read_brief(run, row, task, path, kind):
     if path is None:
         if kind["term"] == "lead":
             return None
+        if recording:
+            raise Refusal(f"{name} needs --brief FILE with the original brief. Do not send another brief")
         raise Refusal(f"{name} needs --brief FILE, the file holding the brief you sent its agent, unedited. Every task "
                       "goes to its agent as its own brief, also on an agent you already use: it names the task, names "
                       "you as the lead and gives the handoff format. If you only told the agent to carry on, send it "
@@ -3791,6 +3798,8 @@ def read_brief(run, row, task, path, kind):
             problems.append(f"it lacks the handoff format, which the recorder reads: no line `## "
                             f"{'`, `## '.join(missing)}`")
     if problems:
+        if recording:
+            raise Refusal(f"recover the original brief for {name}: {'; '.join(problems)}. Do not send another brief")
         raise Refusal(f"the brief for {name} cannot be recorded: {'; '.join(problems)}. Send the agent a corrected "
                       "brief, save what you sent to a file unedited, and pass that file with --brief")
     return text
@@ -4184,9 +4193,8 @@ def cmd_adopt(args):
             raise Refusal("another run owns this handle; reconcile it there instead of adopting it")
         if any(r["reserved"].get("send", {}).get("handle") == args.handle_id for r in run.reserved()):
             raise Refusal("this handle has a pending send; confirm delivery or non-delivery before adoption")
-        if (not run.settings.get("seatPlan")
-                and args.handle_id in lifecycle().reserved_launch_handles(lifecycle_data(run), run.reserved())):
-            raise Refusal("this worker has a confirmed launch; record dispatch instead of adopting it")
+        if any(args.handle_id in s["handles"] for s in reservation_states(run, lifecycle_data(run)).values()):
+            raise Refusal("this worker belongs to a reserved launch; reconcile it instead of adopting it")
         note = " ".join(args.note.split())
         if not note:
             raise Refusal("--note is empty; say what the agent did and where its work is, in a sentence the owner "
@@ -4960,9 +4968,12 @@ def sibling_handles(run, reserved_only=False):
         if ws != run.workspace.resolve():
             other = read_json(ws / "state.json", "state.json")
             reserved = [row for row in other["tasks"] if row.get("reserved")]
-            handles.update(r["reserved"]["send"]["handle"] for r in reserved if r["reserved"].get("send"))
-            if reserved and not other["run"]["settings"].get("seatPlan"):
-                handles.update(lifecycle().reserved_launch_handles(lifecycle().load(ws), reserved))
+            if reserved:
+                data = lifecycle().load(ws)
+                seated = other["run"]["settings"].get("seatPlan")
+                for row in reserved:
+                    state = lifecycle().reservation_state(data, row["name"], row["reserved"], seated, run.at.isoformat())
+                    handles.update(state["handles"])
             if reserved_only:
                 continue
             handles.update(e["agentId"] for row in other["tasks"] for e in row.get("history", []))
@@ -5066,7 +5077,8 @@ def cmd_reconcile(args):
     write = f"--writer {shell_word(run.meta['writer'])} --seen {run_token(run.workspace, run.ledger_file)}"
     commands = {
         "dispatch": lambda a: f"{CLI} dispatch {ws} {write} --task {a['task']} --handle-id {shell_word(a['handle'])} "
-                              "--brief <the brief you sent>",
+                              "--brief <the brief you sent>" + (" --route <original route> --collect <original collection>"
+                                                                if run.settings.get("seatPlan") else ""),
         "release": lambda a: f"{CLI} release {ws} {write} --task {a['task']}",
         "settle": lambda a: f"{CLI} effect {ws} {write} --settle {a['op']} --outcome {a['outcome']} "
                             f"--evidence {a.get('evidence', '<the observation that shows it>')}",
@@ -5097,9 +5109,7 @@ def cmd_observe(args):
             raise Refusal("--file must hold a list of workers, or an object whose workers field is one")
         data = lifecycle_data(run)
         at = args.observed_at
-        checked = any(op["action"] == "launch" and op.get("checkedAt") and op["status"] in ("intended", "uncertain")
-                      for op in data["operations"])
-        if (run.settings.get("seatPlan") or checked) and data["epoch"]["startedAt"]:
+        if (run.settings.get("seatPlan") or run.reserved()) and data["epoch"]["startedAt"]:
             captured = given.get("observedAt") if isinstance(given, dict) else None
             try:
                 times = [datetime.fromisoformat(t) for t in (captured, at, saved_at) if t is not None]
@@ -5289,6 +5299,8 @@ def cmd_effect(args):
                     title = launch_title(run, row)
             op, new = lc.intend(data, action, target, grant, detail=args.detail, commit=args.commit, title=title)
             if new and action == "launch":
+                if row["reserved"] and (gate := reservation_states(run, data)[target]["gate"]):
+                    raise Refusal(gate["message"])
                 budget = sibling("launch_policy").budget(run)
                 if budget and (why := budget["reservationHold" if row["reserved"] else "reason"]):
                     raise Refusal(why)
@@ -5330,16 +5342,20 @@ def cmd_effect(args):
                 raise Refusal(f"settling an archive as done needs a fresh observation showing {op['target']} "
                               f"archived: true; {why or 'the latest one shows it open'}. Observe it, then repeat")
         proof = None
-        if op["action"] == "launch" and op["status"] != "done" and not run.settings.get("seatPlan"):
-            if args.outcome == "done":
+        if op["action"] == "launch" and op["status"] != "done":
+            states = reservation_states(run, data)
+            state = states.get(op["target"])
+            seated = run.settings.get("seatPlan")
+            if args.outcome == "done" and not seated:
                 proof = lc.launch_proof(data, op, run.at.isoformat())
-                if not proof or proof["handle"] in launch_handles(run) | lc.reserved_launch_handles(data, run.reserved()):
+                if (not proof or not state or state["state"] != "observed" or proof["handle"] != state["gate"]["handle"]
+                        or any(proof["handle"] in s["handles"] for name, s in states.items() if name != op["target"])):
                     raise Refusal("after the launch check, observe all workers with exactly one new, unarchived "
                                   "handle working under the reserved title before settling done")
             elif args.outcome == "absent" and op.get("checkedAt"):
                 full, _ = lc.complete_view(data)
-                if (not full or lc.moment(full["at"]) < lc.moment(since)
-                        or any(w.get("title") == op["title"] for w in full["workers"])):
+                if (not state or state["state"] != "unstarted" or state["matches"]
+                        or not seated and (not full or lc.moment(full["at"]) < lc.moment(since))):
                     raise Refusal("confirm absence under the checked title in a fresh listing of all workers")
         lc.settle(data, op["id"], args.outcome, args.evidence)
         if proof:

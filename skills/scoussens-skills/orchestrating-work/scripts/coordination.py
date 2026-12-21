@@ -147,18 +147,16 @@ def evaluate(snapshot, now):
     for item in out["awaitingResend"]:
         need("resend", item["task"], f"{item['task']} needs a corrected handoff",
              "Request a corrected handoff and record it with complete without another dispatch.")
+    reservation_effects = set()
     for item in out["reserved"]:
-        if send := item.get("send"):
-            need("reservation", item["task"], f"{item['task']} awaits delivery confirmation on {send['handle']}",
-                 f"Inspect {send['id']} on that handle. Record dispatch or confirmed non-delivery. Do not resend.", send["id"])
-            continue
-        if item["task"] in snapshot["effectTargets"]:
-            continue  # The effect receipt determines whether this slot can be used or released.
         reason = out["preflight"][item["task"]]["fresh"]
-        if reason["kind"] in ("pending-effect", "launch-receipt", "launch-disputed"):
+        if reason["kind"] in ("pending-effect", "launch-receipt", "launch-disputed", "delivery"):
+            if reason["kind"] == "pending-effect":
+                reservation_effects.add(reason["operation"])
             what = (f"{item['task']} already started on {reason['handle']}" if reason["kind"] == "launch-receipt" else
-                    f"{item['task']} needs confirmation of {reason['operation']}")
-            need("reservation", item["task"], what, reason["message"], [reason["kind"], reason["operation"]])
+                    f"{item['task']} needs reconciliation of {reason['operation']}")
+            need("reservation", item["task"], what, reason["message"],
+                 [reason["kind"], reason["operation"], reason.get("handle"), reason.get("state")])
             continue
         if reason["kind"] != "reserved":
             hold = reason["message"]
@@ -238,6 +236,8 @@ def evaluate(snapshot, now):
         need("observe", "inventory", "the run's workers have not been observed since you entered it",
              "Observe all worker pages for this entry, then reconcile and run next again.")
     for op in out.get("pendingEffects", []):
+        if op in reservation_effects:
+            continue
         need("effect", op, f"effect {op} has no receipt",
              f"Inspect the actual destination for {op}, reconcile and settle the receipt before any retry.",
              snapshot["effects"][op])

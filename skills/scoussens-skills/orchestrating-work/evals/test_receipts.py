@@ -40,6 +40,145 @@ class ReservationReceipts(GoalRuns):
         rows = json.loads(Path(paths["status"]).read_text())["tasks"]
         return next(r["next_action"] for r in rows if r["id"] == name), Path(paths["report"]).read_text()
 
+    def ordinary(self):
+        self.start(task("build"), task("other"))
+        self.entry()
+        self.inventory()
+        test_operations.Operations.ceiling(self, 1, 1)
+        title = self.ok("reserve", "--task", "build")["title"]
+        self.worker = {"handle": "T-build", "state": "working", "title": title, "archived": False}
+        self.call = ("dispatch", "--task", "build", "--handle-id", "T-build")
+
+    def assert_accounting_only(self, name, observation):
+        handle = self.worker["handle"]
+        view = self.ok("next")
+        self.assertFalse(view["launchable"])
+        reason = view["preflight"][name]["fresh"]
+        self.assertEqual((reason["kind"], reason["handle"]), ("launch-receipt", handle))
+        action, = [a for a in self.ok("reconcile")["actions"] if a.get("task") == name]
+        self.assertEqual((action["do"], action["handle"]), ("dispatch", handle))
+        for advice in (view["notices"], view["actions"], view["doNow"], self.verdict(), *self.published_advice(name)):
+            self.assertIn(reason["message"], str(advice))
+            self.assertNotIn("dispatch --prepare", str(advice))
+        self.refused("adopt", "--handle-id", handle, "--note", "Possibly unused")
+        self.refused(*self.call, "--prepare")
+        self.refused("dispatch", "--task", name, "--handle-id", "T-other")
+        self.ok(*self.call)
+        self.refused(*self.call)
+        attempt, = self.row(name)["history"]
+        self.assertEqual((attempt["agentId"], attempt["startedAt"]), (handle, observation["at"]))
+        self.assertNotIn("send", attempt)
+        budget = self.ok("next")["launchBudget"]
+        self.assertEqual((budget["used"], budget["reserved"], budget["remaining"]), (1, 0, 0))
+
+    def test_ordinary_start_prevents_a_second_check_even_with_an_earlier_intent(self):
+        self.ordinary()
+        op = test_operations.Operations.launch_intent(self, "build")
+        self.inventory(self.worker)
+        advice = self.ok("next")["preflight"]["build"]["fresh"]["message"]
+        self.assertIn(op, advice)
+        self.assertIn(advice, self.write("effect", "--check", op, reject=True))
+        self.write("effect", "--settle", op, "--outcome", "failed", "--evidence", "never checked")
+        self.write("effect", "--intend", "launch", "--target", "build", reject=True)
+        self.ok(*self.call)
+
+    def test_denied_ordinary_start_keeps_the_only_slot_through_restart(self):
+        self.ordinary()
+        observation = self.inventory(self.worker)
+        self.deny("build")
+        self.refused("release", "--task", "build")
+        self.entry()
+        self.refused("release", "--task", "build")
+        self.assertIn("ceiling", self.refused("reserve", "--task", "other"))
+        self.assert_accounting_only("build", observation)
+        self.assertIn("ceiling", self.refused("dispatch", "--task", "other", "--handle-id", "T-other"))
+
+    def test_pause_does_not_erase_an_ordinary_start_or_free_its_slot(self):
+        self.ordinary()
+        observation = self.inventory(self.worker)
+        self.original("hold", "pause", "Wait", release="Owner says go")
+        self.record("pause", "hold", "Wait", "--scope", "goal")
+        self.refused("release", "--task", "build", "--evidence", "No send on record")
+        self.inventory()
+        self.refused("release", "--task", "build")
+        self.assert_accounting_only("build", observation)
+
+    def test_seated_work_already_under_way_is_not_an_unused_acknowledgement(self):
+        test_operations.Operations.assignment(self)
+        self.worker["state"] = "working"
+        observation = self.inventory({**self.worker, "routes": []})
+        self.assertEqual(self.ok("next")["preflight"]["dates"]["fresh"]["kind"], "launch-disputed")
+        self.refused(*self.call)
+        self.inventory(self.worker)
+        self.refused(*self.call, "--prepare")
+        self.assertNotIn("send", self.row("dates")["reserved"])
+        self.grant("allow", "launch", "dates")
+        self.write("effect", "--intend", "launch", "--target", "dates", reject=True)
+        self.inventory({**self.worker, "state": "idle"})
+        self.refused(*self.call, "--prepare")
+        self.deny("dates")
+        test_operations.Operations.ceiling(self, 1, 0)
+        self.refused("release", "--task", "dates", "--evidence", "Looks idle")
+        self.refused(*self.call, "--route", "shared")
+        self.assertIn("Do not send", self.refused(*self.call, "--brief", self.brief("dates")))
+        self.assert_accounting_only("dates", observation)
+
+    def test_checked_seated_start_cannot_be_settled_as_absent(self):
+        test_operations.Operations.assignment(self)
+        self.op = test_operations.Operations.launch_intent(self, "dates")
+        self.write("effect", "--check", self.op)
+        self.inventory({**self.worker, "state": "working"})
+        self.deny("dates")
+        self.settle("absent", reject=True)
+        self.settle()
+        self.refused(*self.call, "--prepare")
+        self.ok(*self.call)
+        self.assertEqual(self.row("dates")["attempts"], 1)
+
+    def test_a_prepared_send_still_requires_its_exact_delivery_after_a_start(self):
+        test_operations.Operations.assignment(self)
+        self.inventory(self.worker)
+        send = self.ok(*self.call, "--prepare")["send"]
+        self.inventory({**self.worker, "state": "working"})
+        self.deny("dates")
+        self.refused(*self.call)
+        self.refused("release", "--task", "dates", "--evidence", "No receipt")
+        self.inventory({**self.worker, "delivery": {"id": send["id"], "state": "absent"}})
+        self.refused("release", "--task", "dates", "--evidence", "Conflicting receipt")
+        self.inventory({**self.worker, "state": "working", "delivery": {"id": send["id"], "state": "received"}})
+        self.ok(*self.call)
+        self.assertEqual(self.row("dates")["attempts"], 1)
+
+    def test_partial_ordinary_start_requires_a_complete_listing_before_accounting(self):
+        self.ordinary()
+        path = self.root / "partial.json"
+        path.write_text(json.dumps([self.worker]))
+        self.write("observe", "--source", "host", "--file", path, "--partial")
+        self.refused("release", "--task", "build")
+        self.refused(*self.call)
+        self.inventory(self.worker)
+        self.use("sibling")
+        self.start(task("sibling"), rootSlug="sibling")
+        self.refused("dispatch", "--task", "sibling", "--handle-id", "T-build")
+        self.use("demo")
+        self.plan(task("other"))
+        self.assertIn("reconcile", self.refused("sync", seen=False))
+        self.plan(task("build"), task("other"))
+        self.ok(*self.call)
+
+    def test_ambiguous_ordinary_start_protects_the_slot_and_original_handle(self):
+        self.ordinary()
+        other = {**self.worker, "handle": "T-other"}
+        self.inventory(self.worker)
+        self.inventory(self.worker, other)
+        self.refused("release", "--task", "build")
+        self.refused(*self.call)
+        self.inventory(other)
+        self.refused("dispatch", "--task", "build", "--handle-id", "T-other")
+        self.assertFalse(any(a["do"] in ("dispatch", "release") for a in self.ok("reconcile")["actions"]))
+        self.inventory(self.worker)
+        self.ok(*self.call)
+
     def test_confirmed_launch_before_a_denial_survives_restart_and_counts_once(self):
         self.checked()
         observation = self.inventory(self.worker)
