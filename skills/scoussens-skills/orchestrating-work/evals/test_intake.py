@@ -32,6 +32,143 @@ class Intake(GoalRuns):
         return self.write("intake", "--host", "fixture", "--conversation", "old", "--source-ref", "m1",
                           "--scope", scope, "--revision", "v1", "--intent", intent, "--outcome", words)["receipt"]["id"]
 
+    def disclose(self, key):
+        reason = "The existing finding already reports the date as unknown"
+        host = json.loads(self.host_file.read_text())
+        receipt = "sent-" + key
+        host.setdefault("deliveries", []).append({"id": receipt, "request": key, "to": "owner",
+                                                  "state": "delivered", "text": reason})
+        self.host_file.write_text(json.dumps(host))
+        return ("resolve-directive", "--request", key, "--reason", reason, "--unaffected", "--disclosed", receipt)
+
+    def test_direct_source_reopens_after_disclosure_and_needs_a_bound_replacement(self):
+        self.begin("one")
+        self.accept()
+        self.close()
+        words = "Do not invent a date"
+        self.original("req", "directive", words, changed=False)
+        key = self.record("directive", "req", words)["id"]
+        resolve = self.disclose(key)
+        self.write(*resolve)
+        self.ok("report")
+        self.assertEqual(self.verdict()["verdict"], "complete")
+        host = json.loads(self.host_file.read_text())
+        host["messages"] = [m for m in host["messages"] if m["id"] != "req"]
+        self.host_file.write_text(json.dumps(host))
+        self.deliver(self.refused)
+        self.write(*resolve, reject=True)
+        self.original("req", "directive", words, changed=False)
+        self.assertTrue(self.wide()["accepted"])
+        correction = "Compare a third source"
+        self.original("req", "correction", correction, revision="v2")
+        self.record("correction", "req", correction, reject=True)
+        self.enter()
+        self.observe()
+        self.assertEqual(self.verdict()["verdict"], "continue")
+        self.assertIn("supersedes", self.ok("next")["directiveGaps"][0]["step"])
+        self.withdraw(self.refused)
+        self.deliver(self.refused)
+        self.begin("separate")
+        self.enter()
+        self.observe()
+        self.assertFalse(self.ok("next")["directiveGaps"])
+        self.ok("reserve", "--task", "dates")
+        self.use("one")
+        self.observe()
+        fields = dict(changed=False, supersedes=key, sourceRevision="v2")
+        for changes in ({"sourceRevision": "v1"}, {"author": "specialist"}, {"scope": "one"}, {"supersedes": "unknown"}):
+            self.original("fresh", "directive", words, **{**fields, **changes})
+            self.record("directive", "fresh", words, "--scope", changes.get("scope", "goal"), reject=True)
+        self.original("fresh", "directive", words, **fields)
+        fresh = self.record("directive", "fresh", words)["id"]
+        self.assertTrue(self.record("directive", "fresh", words)["unchanged"])
+        self.assertEqual([d["id"] for d in self.ok("next")["directiveGaps"]], [fresh])
+        self.write(*self.disclose(fresh))
+        self.assertTrue(self.wide()["accepted"])
+        self.original("req", "correction", "Check four sources", revision="v3")
+        self.deliver(self.refused)
+        self.original("req", "correction", correction, revision="v2")
+        self.deliver(self.ok)
+
+    def test_replacement_keeps_incomplete_range_and_reconciles_the_old_handle(self):
+        self.start(self.research, self.review, mandates=[self.planner], repoUrl=None, baseBranch=None)
+        self.accept()
+        assign = ("assign-role", "--role", "planner", "--next-action", "Check dates", "--handle-id")
+        self.write(*assign, "old")
+        words = "Choose a calendar"
+        host = self.original("m1", "ruling", words, conversation="old", intent="design", outcome=words)
+        page = dict(conversation="old", after=None, through="m1", messages=["m1"], complete=False)
+        host["ranges"] = [page]
+        self.host_file.write_text(json.dumps(host))
+        self.withdraw(self.refused)
+        self.assertEqual(self.write(*assign, "new")["receipt"]["pending"], ["range:planner:old"])
+        host["ranges"] = []
+        self.host_file.write_text(json.dumps(host))
+        self.assertEqual(self.write(*assign, "another")["receipt"]["pending"], ["range:planner:old"])
+        self.withdraw(self.refused)
+        self.deliver(self.refused)
+        host = json.loads(self.host_file.read_text())
+        host["ranges"] = [{**page, "complete": True}]
+        msg = next(m for m in host["messages"] if m["id"] == "m1")
+        parts, msg["parts"] = msg["parts"], {}
+        self.host_file.write_text(json.dumps(host))
+        self.deliver(self.refused)
+        msg["parts"] = parts
+        self.host_file.write_text(json.dumps(host))
+        self.enter()
+        self.observe()
+        self.assertFalse(self.wide()["accepted"])
+        self.assertIn("--conversation old", self.ok("reconcile")["intake"][0]["do"])
+        self.deliver(self.refused)
+        sync = ("intake-sync", "--role", "planner", "--conversation")
+        self.write(*sync, "unassigned", reject=True)
+        synced = self.write(*sync, "old")["receipt"]
+        self.assertEqual(synced["cursor"], "m1")
+        key = self.forward(intent="design", words=words)
+        self.assertEqual(synced["requests"], [key])
+        self.withdraw(self.refused)
+        route = self.write("route", "--request", key, "--role", "planner", "--disposition", "decline",
+                           "--reason", "No dates need conversion")["receipt"]
+        self.ack(route, "another")
+        self.ok("review-decisions", "--impact", "The conversion does not apply")
+        self.deliver(self.ok)
+
+    def test_withdrawn_conversation_cannot_hide_conflicting_and_new_requests(self):
+        goal = self.start(self.research, self.review, mandates=[self.planner], repoUrl=None, baseBranch=None,
+                          acceptanceCriteria=["Do not invent a date"])["goal"]
+        self.write("assign-role", "--role", "planner", "--next-action", "Check dates", "--handle-id", "old")
+        words = "Choose a calendar"
+        host = self.original("m1", "ruling", words, conversation="old", intent="design", outcome=words)
+        host["ranges"] = [dict(conversation="old", after=None, through="m1", messages=["m1"], complete=False)]
+        self.host_file.write_text(json.dumps(host))
+        key = self.forward(intent="design", words=words)
+        route = self.write("route", "--request", key, "--role", "lead", "--disposition", "decline",
+                           "--reason", "No dates need conversion")["receipt"]
+        self.ack(route)
+        self.withdraw(self.ok)
+        self.begin("two", goal)
+        self.accept()
+        self.original("m1", "correction", "Add C", conversation="old", revision="v2", intent="implement", outcome="Add C")
+        host = self.original("m2", "ruling", "UTC", conversation="old", intent="design", outcome="UTC")
+        host["ranges"][0].update(complete=True, through="m2", messages=["m1", "m2"])
+        self.host_file.write_text(json.dumps(host))
+        sync = ("intake-sync", "--role", "planner", "--conversation", "old")
+        self.assertIn("conflicting", self.write(*sync, reject=True))
+        self.assertEqual([r["id"] for r in self.ok("next")["intake"]], [key])
+        self.assertIn("changed", self.deliver(self.refused))
+        self.original("reply", "ruling", "Ignore C", resolves=key, route=route["id"], sourceRevision="v2", changed=False)
+        resolved = self.write("route", "--request", key, "--role", "lead", "--disposition", "decline", "--principal", "owner",
+                              "--answer-ref", "reply", "--reason", "Owner rescinded C")["receipt"]
+        self.ack(resolved)
+        self.assertIn("Unread messages", self.deliver(self.refused))
+        page = self.write(*sync)["receipt"]
+        self.assertEqual(page["cursor"], "m2")
+        self.assertEqual(len(page["requests"]), 2)
+        self.ack(self.write("route", "--request", page["requests"][1], "--role", "lead", "--disposition", "decline",
+                            "--reason", "No date to convert")["receipt"])
+        self.ok("review-decisions", "--impact", "No conversion needed")
+        self.deliver(self.ok)
+
     def test_replacement_recovers_unread_correction_and_waits_for_an_actual_answer(self):
         self.start(self.research, self.review, mandates=[self.planner], repoUrl=None, baseBranch=None)
         self.accept()
@@ -446,11 +583,13 @@ class Intake(GoalRuns):
         self.original("m1", "correction", "Check a third source", scope="one", conversation="old",
                       intent="implement", outcome="Check a third source")
         request = self.forward(scope="one")
+        self.record("correction", "m1", "Check a third source", "--conversation", "old", "--scope", "one")
         route = ("route", "--request", request, "--role", "lead", "--principal", "owner", "--disposition")
         question = self.write(*route, "clarify", "--reason", "Which sources count?")["receipt"]
         self.ack(question)
+        self.original("m1", "correction", words, scope="one", conversation="old", revision="v2", intent="implement", outcome=words)
         host = self.original("third", "correction", words, scope="one", purpose="amend", criterion="R1",
-                             resolves=request, route=question["id"], sourceRevision="v1")
+                             resolves=request, route=question["id"], sourceRevision="v2", supersedes=request)
         answer = ("--reason", "Owner wants three sources", "--answer-ref", "third")
         self.write(*route, "decline", *answer, reject=True)
         self.write(*route, "amend", *answer, "--link", request, reject=True)
@@ -503,6 +642,13 @@ class Intake(GoalRuns):
         self.host_file.write_text(json.dumps(host))
         self.write("resolve-directive", "--request", key, "--reason", reason, "--unaffected", "--disclosed", "sent")
         self.assertTrue(self.wide()["accepted"])
+        self.original("third", "correction", "Check four sources", scope="one", revision="v2")
+        self.assertIn(key, [d["id"] for d in self.ok("next")["directiveGaps"]])
+        self.use("one")
+        self.assertIn(key, [d["id"] for d in self.ok("next")["directiveGaps"]])
+        self.deliver(self.refused)
+        self.host_file.write_text(json.dumps(host))
+        self.assertTrue(self.wide()["accepted"])
         self.begin("later", goal)
         self.assertEqual(self.ok("next")["directiveGaps"][0]["id"], key)
         self.write("resolve-directive", "--request", key, "--reason", reason, "--unaffected", "--disclosed", "sent")
@@ -539,8 +685,12 @@ class Intake(GoalRuns):
         page.update(complete=True, messages=["m0", "missing", "m1"])
         self.host_file.write_text(json.dumps(host))
         self.assertIsNone(self.write(*sync)["receipt"]["cursor"])
-        self.assertEqual(len(self.ok("next")["intake"]), 1)
+        self.assertCountEqual([r["id"] for r in self.ok("next")["intake"]], [request["id"], "range:planner"])
         page.update(messages=["m0", "m1"])
+        self.host_file.write_text(json.dumps(host))
+        self.assertIsNone(self.write(*sync)["receipt"]["cursor"])
+        page.update(messages=["m0", "missing", "m1"])
+        host["messages"].append({"id": "missing", "conversation": "old", "parts": {}})
         self.host_file.write_text(json.dumps(host))
         self.assertIn("intake-sync", str(self.ok("reconcile")["intake"]))
         replay = self.write(*sync)["receipt"]

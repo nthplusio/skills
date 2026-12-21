@@ -57,7 +57,7 @@ def identity(host, conversation, source, part):
     return digest([host, conversation, source, part])[:24]
 
 
-def observe(run, source, conversation, part, principal, *, rule=False, words=None, host=None, across_goal=False):
+def observe(run, source, conversation, part, principal, *, rule=False, words=None, host=None, member=None):
     if host is None:
         host = adapter(run)
     conversation = "host-rule" if rule else conversation or run.lead["handle"]
@@ -80,9 +80,10 @@ def observe(run, source, conversation, part, principal, *, rule=False, words=Non
         raise Refusal("the observed author does not own this goal")
     parts = original.get("parts")
     permission = parts.get(part) if isinstance(parts, dict) else None
-    members = run.goal["members"] if across_goal else (run.workspace.name,)
+    if member and member != "goal" and member not in run.goal["members"]:
+        raise Refusal("the observed source belongs to another goal")
     if (not isinstance(permission, dict) or not text(permission.get("kind")) or permission.get("goal") != run.goal["id"]
-            or permission.get("scope") not in ("goal", *members)):
+            or permission.get("scope") not in ("goal", member or run.workspace.name)):
         raise Refusal("the observed source part does not authorize this goal or run")
     if rule and (original.get("active") is not True or not text(original.get("restrictions"))
                  or original.get("requiresOwner") is not False or permission.get("action") not in ("archive", "launch")):
@@ -181,8 +182,8 @@ def pauses(goal):
     return held
 
 
-def event_for(run, args):
-    proof = observe(run, args.source_ref, args.conversation, args.part, args.principal, words=args.text)
+def event_for(run, args, host):
+    proof = observe(run, args.source_ref, args.conversation, args.part, args.principal, words=args.text, host=host)
     require(proof, kind=args.kind, scope=args.scope)
     event = {"kind": args.kind, "source": args.source_ref, "principal": args.principal, "text": args.text,
              "scope": args.scope, "observation": proof, "id": proof["id"]}

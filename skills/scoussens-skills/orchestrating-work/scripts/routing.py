@@ -1,5 +1,7 @@
 """Optional goal mandates, specialist proposals, and acknowledgements. Only the lead writes these records."""
 
+from shlex import quote
+
 import intake
 import lifecycle
 import persistence as store
@@ -26,14 +28,19 @@ def check(plan, settings):
     return errors
 
 
-def requests(run):
-    """Keep one active reader for later edits to a withdrawn member's goal-wide originals."""
+def reader(run, name):
+    """Keep one active reader for a withdrawn member's conversations and goal-wide originals."""
     withdrawn = {w["run"] for w in run.goal.get("withdrawn", [])}
-    successor = next((name for name in run.goal["members"] if name not in withdrawn), None)
+    if name in withdrawn:
+        return next((member for member in run.goal["members"] if member not in withdrawn), None)
+    return name
+
+
+def requests(run):
     for item in run.lead.get("intake", {}).values():
         if item["goal"] != run.goal["id"]:
             continue
-        owner = successor if item["scope"] == "goal" and item["run"] in withdrawn else item["run"]
+        owner = reader(run, item["run"]) if item["scope"] == "goal" else item["run"]
         if owner == run.workspace.name:
             yield item
 
@@ -64,10 +71,11 @@ def assign(run, args, data):
         if current["handle"] and current["handle"] != args.handle_id:
             # The outgoing cursor and replacement share one journal entry.
             recover_range(run, current["handle"])
-    entry = {**fields, "previous": current and current["handle"], "pending": [r["id"] for r in pending(run, {})],
+    entry = {**fields, "previous": current and current["handle"],
              "goalRevision": run.goal["revision"], "assignedAt": store.now(),
              "routing": "direct" if args.handle_id else "unavailable: use bounded assignments and fresh briefs"}
     history.append(entry)
+    entry["pending"] = [r["id"] for r in pending(run, ranges(run, data))]
     return entry
 
 
@@ -103,32 +111,54 @@ def assignment(run, role):
     return history[-1]
 
 
+def conversations(run, role, data=None):
+    """Old handles lose presentation rights, not their unread messages."""
+    name = run.goal.get("assignments", {}).get(role)
+    if not name or reader(run, name) != run.workspace.name:
+        return []
+    if data is None or name != run.workspace.name:
+        data = lifecycle.load(run.workspace.parent / name)
+    history = data.get("assignments", {}).get(role, [])
+    return list(dict.fromkeys(item["handle"] for item in reversed(history)))
+
+
 def source_range(run, conversation):
-    gap = "No complete host range. Require direct forwarding and disclose the gap."
+    prior = run.goal.get("interruptedRanges", {}).get(conversation)
+    gap = {"gap": "No complete host range. Require direct forwarding and disclose the gap."}
+    if prior:
+        gap.update(interrupted=prior, cursor=prior["cursor"])
     try:
         host = intake.adapter(run)
     except Refusal:
-        return {"gap": gap}
-    if not conversation:
-        return {"gap": gap}
+        return gap
+    if not conversation or (prior and prior["host"] != host["host"]):
+        return gap
     key = intake.digest([host["host"], run.goal["id"], conversation])
     cursor = run.lead.get("cursors", {}).get(key)
+    gap["cursor"] = cursor
     ranges = [r for r in host.get("ranges", []) if r.get("conversation") == conversation and r.get("after") == cursor]
-    if len(ranges) != 1 or ranges[0].get("complete") is not True:
-        return {"cursor": cursor, "gap": gap}
-    ids = ranges[0].get("messages")
-    if (not isinstance(ids, list) or not all(map(intake.text, ids)) or len(ids) != len(set(ids)) or cursor in ids
-            or (ids[-1] if ids else cursor) != ranges[0].get("through")):
-        return {"cursor": cursor, "gap": gap}
+    if not ranges and not prior:
+        return gap
+    known = prior["messages"] if prior else []
+    expected = set(prior["requests"]) if prior else set()
+    page = ranges[0] if len(ranges) == 1 else {}
+    ids = page.get("messages")
+    valid = (isinstance(ids, list) and all(map(intake.text, ids)) and len(ids) == len(set(ids)) and cursor not in ids
+             and (ids[-1] if ids else cursor) == page.get("through"))
+    outstanding = list(dict.fromkeys(known + (ids if valid else [])))
+    gap["interrupted"] = {"host": host["host"], "cursor": cursor, "messages": outstanding, "requests": sorted(expected)}
+    complete = valid and page.get("complete") is True and set(known) <= set(ids)
+    if not complete and (not outstanding or ranges and not valid):
+        return gap
     parts, answers = [], []
-    for source in ids:
+    for source in ids if complete else outstanding:
         matches = [m for m in host.get("messages", []) if m.get("conversation") == conversation and m.get("id") == source]
         if len(matches) != 1 or not isinstance(matches[0].get("parts"), dict):
-            return {"cursor": cursor, "gap": gap}
+            return gap
         original = matches[0]
         for part, spec in original["parts"].items():
-            if not isinstance(spec, dict) or not spec.get("goal"):
-                return {"cursor": cursor, "gap": gap}
+            if not intake.text(part) or not isinstance(spec, dict) or not spec.get("goal"):
+                return gap
             if spec["goal"] == run.goal["id"]:
                 item = proposal(run, host["host"], conversation, source, part, original.get("revision"),
                                 spec.get("scope"), spec.get("intent"), spec.get("outcome"))
@@ -144,39 +174,60 @@ def source_range(run, conversation):
                 if route.get("answer") and current(run, route, host):
                     item = run.lead["intake"][item["id"]]
                 parts.append(item)
-    return {"cursor": cursor, "through": ranges[0]["through"], "key": key, "parts": parts, "answers": answers}
+    inbox = run.lead.get("intake", {})
+    seen = {p["id"] for p in parts}
+    if not complete or not expected <= seen | inbox.keys():
+        # Direct forwarding can account for known parts, but cannot advance an incomplete cursor.
+        gap["interrupted"]["requests"] = sorted(expected | seen)
+        gap["forwarded"] = all(inbox.get(key, {}).get("goal") == run.goal["id"] for key in expected | seen)
+        return gap
+    return {"cursor": cursor, "through": page["through"], "key": key, "parts": parts, "answers": answers}
 
 
 def sync(run, args):
-    return recover_range(run, assignment(run, args.role)["handle"])
+    if args.conversation is None:
+        return recover_range(run, assignment(run, args.role)["handle"])
+    if args.conversation not in conversations(run, args.role):
+        raise Refusal("cite a conversation assigned to this role and goal")
+    return recover_range(run, args.conversation)
 
 
 def recover_range(run, conversation):
     page = source_range(run, conversation)
     if "gap" in page:
+        if "interrupted" in page:
+            run.goal.setdefault("interruptedRanges", {})[conversation] = page["interrupted"]
         return page
     recovered = [record(run, part)["id"] for part in page["parts"]]
     if page["answers"]:
         return {"cursor": page["cursor"], "requests": recovered, "pendingAnswers": page["answers"]}
+    run.goal.get("interruptedRanges", {}).pop(conversation, None)
     run.lead.setdefault("cursors", {})[page["key"]] = page["through"]
     return {"cursor": page["through"], "requests": recovered}
 
 
-def ranges(run):
+def ranges(run, data=None):
     pages = {}
     inbox = run.lead.get("intake", {})
-    for role, name in run.goal.get("assignments", {}).items():
-        if name != run.workspace.name:
-            continue
-        try:
-            page = source_range(run, assignment(run, role)["handle"])
-            pages[role] = {k: v for k, v in page.items() if k in ("cursor", "through", "gap")}
+    for role in run.goal.get("assignments", {}):
+        for index, conversation in enumerate(conversations(run, role, data)):
+            historical = index or run.goal["assignments"][role] != run.workspace.name
+            if historical and not conversation:
+                continue
+            name = f"{role}:{conversation}" if historical else role
+            page = source_range(run, conversation)
+            info = pages[name] = {k: v for k, v in page.items() if k in ("cursor", "through", "gap")}
+            if "interrupted" in page and not page.get("forwarded"):
+                info["interrupted"] = True
+            if historical:
+                info.update(role=role, conversation=conversation)
             if "parts" in page:
-                # An existing request owns its own reconciliation. Repeating sync cannot resolve an edit.
-                pages[role]["needsSync"] = any(inbox.get(part["id"], {}).get("goal") != run.goal["id"]
-                                               for part in page["parts"])
-        except Refusal as err:
-            pages[role] = {"gap": str(err)}
+                # A conflicting part would reject the entire sync. Reconcile its request first.
+                conflicts = [p["id"] for p in page["parts"] if p["id"] in inbox
+                             and not p.items() <= inbox[p["id"]].items()]
+                if conflicts:
+                    info["conflicts"] = conflicts
+                info["needsSync"] = not conflicts and any(p["id"] not in inbox for p in page["parts"])
     return pages
 
 
@@ -337,9 +388,20 @@ def acknowledge(run, args):
 
 
 def pending(run, pages):
-    todo = [{"id": f"range:{role}", "what": f"Unread messages for {role} through {page['through']}",
-             "do": f"Run intake-sync --role {role} to recover missed requests before routing."}
-            for role, page in pages.items() if page.get("needsSync")]
+    todo = []
+    for name, page in pages.items():
+        command = f"intake-sync --role {quote(page.get('role', name))}"
+        if page.get("conversation"):
+            command += f" --conversation {quote(page['conversation'])}"
+        if any(run.lead["intake"][key]["goal"] != run.goal["id"] for key in page.get("conflicts", [])):
+            todo.append({"id": f"range:{name}", "what": f"Conflicting goal for a source part in {name}",
+                         "do": "Reconcile the original goal with the host and forward new work under a fresh source."})
+        elif page.get("interrupted"):
+            todo.append({"id": f"range:{name}", "what": f"Incomplete source range for {name}", "waiting": "the host",
+                         "do": f"Require direct forwarding or restore the complete range and run {command}."})
+        elif page.get("needsSync"):
+            todo.append({"id": f"range:{name}", "what": f"Unread messages for {name} through {page['through']}",
+                         "do": f"Run {command} to recover missed requests before routing."})
     local = list(requests(run))
     if not local:
         return todo
@@ -388,6 +450,7 @@ def commands(command, handler):
     p.add_argument("--part", default="1")
     p = write("intake-sync", sync)
     p.add_argument("--role", required=True)
+    p.add_argument("--conversation", help="an earlier conversation of this role with outstanding requests")
     p = write("route", route)
     p.add_argument("--request", required=True)
     p.add_argument("--disposition", choices=("clarify", "attach", "amend", "new-goal", "decline"), required=True)

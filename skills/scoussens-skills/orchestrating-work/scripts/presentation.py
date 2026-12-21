@@ -20,7 +20,7 @@ def current_permission(run, proof):
     """Recheck the original owner message before another member relies on it."""
     try:
         fresh = intake.observe(run, proof["source"], proof["conversation"], proof["part"], proof["author"],
-                               across_goal=True)
+                               member=proof["permission"]["scope"])
     except Refusal:
         return False
     return intake.same(proof, fresh)
