@@ -49,10 +49,11 @@ def queue(run, scoped, ids, ready, review):
     active.extend(c["decision"] for c in pending if c["goal"] == goal.get("id") and c["kind"] == "ask")
     parallel = goal.get("parallel", {}).get("permission", {})
     permitted = parallel.get("enabled") is True and parallel.get("scope") == "goal"
-    candidate = next(iter(candidates), None)
+    # During a scoped pause, rank the member's ready cards but keep claims and shown questions goal-wide.
+    candidate = next((key for key in candidates if not run.pauses or key in ready), None)
     return {"cardDigests": cards, "reconcileCards": reconcile, "pendingReplies": replies, "deferred": deferred,
             "activeQuestions": sorted(set(active)), "parallel": permitted,
-            "askNext": candidate if not review and not goal.get("pendingReplies") and candidate in ready
+            "askNext": candidate if not run.pause and not review and not goal.get("pendingReplies") and candidate in ready
                        and (not active or permitted) else None,
             "disclose": [i for i, e in scoped.items() if e["status"] == "standing" and not e["shown"] and i not in occupied],
             "presentedAt": {key: e["shown"]["where"] for key, e in entries.items()
