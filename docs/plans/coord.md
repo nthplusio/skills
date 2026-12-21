@@ -1,4 +1,4 @@
-<!-- orchestration-plan: coord f1b2e18d67088cdf2673e23edd0f31c476edf9d638d6d52c465a0575e10ab3b0 -->
+<!-- orchestration-plan: coord e3b8ffaa122c6575596bd10685dcb257ea75a10f3868ad27e042259d940627c7 -->
 # Continuous coordination across seven phases
 
 Start the orchestration and implement all seven phases through verified completion
@@ -67,8 +67,17 @@ Start the orchestration and implement all seven phases through verified completi
   - Depends on: findings, operations
   - Neither an unrelated or unverified ruling nor a repeated launch check authorizes action.
   - Commit: 91e7cdd02766e0e948c46c3bdd90f0384422f61e
-- check (running): Independently exercise the integrated candidate against all seven phases and controls. Identify any requirement not met. Verify claims only against the exact revision.
-  - Depends on: core, gates, health, upgrade, intake, reviews, findings, operations, replay, routing, requests, controls, limits, permissions
+- sources (running): Resolve second review findings 1 and 2. Revalidate direct directives and corrections, including unaffected dispositions, on current original facts. Preserve and reconcile incomplete ranges across replacement and withdrawal. Prove safe authentic recovery and protect unrelated work with public CLI regressions. Focus on directives, routing and intake.
+  - Depends on: requests
+  - A changed directive or interrupted source range cannot cause unsupported acceptance and has a verified recovery path.
+- ceilings (running): Resolve second review findings 3 and 4. Use current source authority and the same owner ceiling for all recommendations, reservations, preparations, dispatch and launch effects. Check migrated, missing and superseded sources, safe recovery and exact-slot controls. Focus on launch_policy, lifecycle and run.
+  - Depends on: permissions, limits
+  - Changed original limits block starts including launch effects until confirmed by applicable current authority.
+- claims (running): Resolve second review finding 5: confirmed absent claims on withdrawn members cannot hide an eligible question. Check both event orders, uncertain and delivered controls, paused siblings and stale permissions. Focus on presentation and decision queue inputs with public CLI regressions.
+  - Depends on: controls
+  - Historical absent claims never starve an eligible question and current claims cannot cause duplicate delivery.
+- check (failed): Independently exercise the integrated candidate against all seven phases and controls. Identify any requirement not met. Verify claims only against the exact revision.
+  - Depends on: core, gates, health, upgrade, intake, reviews, findings, operations, replay, routing, requests, controls, limits, permissions, sources, ceilings, claims
 
 ## Outcomes
 
@@ -78,7 +87,7 @@ Start the orchestration and implement all seven phases through verified completi
 - O4 · done (planned) · R4 · Decision flow · reviews
 - O5 · done (planned) · R5 · Evidence and findings · findings
 - O6 · done (planned) · R6 · Worker fit and cleanup · operations
-- O7 · current (planned) · R7 · Behavioral evidence · replay, check
+- O7 · upcoming (planned) · R7 · Behavioral evidence · replay, check · waits on sources, ceilings, claims
 
 ## Decisions
 
@@ -86,10 +95,10 @@ Start the orchestration and implement all seven phases through verified completi
 
 ## Planning coverage
 
-- R1 · All work views, reservations, pause controls and wake routes distinguish actionable repairs from genuine waits without loops. · settled: Paused first card now yields to a ready sibling; shared path overlap blocks competing writes.
-- R2 · Runtime binding and staged upgrades protect current and fallback generations through interrupted recovery. · settled: Migrated reservation needs a current ruling; a valid reserved slot counts once.
-- R3 · Scoped specialist intake, original authority and changed requirements govern goal-wide acceptance. · settled: Edited originals and unconfirmed clarification block delivery. Replacement and withdrawal preserve requests.
-- R4 · Decision planning tracks changed inputs, presentation, independent choices and affected descendants. · settled: A ready sibling question remains claimable during a member pause.
-- R5 · Findings survive reruns and legacy delivery remains intact. · settled: Unrelated authority cannot clear the failure and changed authority reopens it.
-- R6 · Operational checks guard configured seats, reuse, resources and worker closure. · settled: Second launch authorization refused, transfer remains independent, shared writers serialize.
-- R7 · Deterministic public-interface replays and independent integrated verification cover the seven phases and controls. · research: check
+- R1 · All work views, reservations, pause controls and wake routes distinguish actionable repairs from genuine waits without loops. · research: claims
+- R2 · Runtime binding and staged upgrades protect current and fallback generations through interrupted recovery. · research: ceilings
+- R3 · Scoped specialist intake, original authority and changed requirements govern goal-wide acceptance. · research: sources
+- R4 · Decision planning tracks changed inputs, presentation, independent choices and affected descendants. · research: claims
+- R5 · Findings survive reruns and legacy delivery remains intact. · settled: Rechecking the exact authority reopened a disputed finding correctly.
+- R6 · Operational checks guard configured seats, reuse, resources and worker closure. · research: ceilings
+- R7 · Deterministic public-interface replays and independent integrated verification cover the seven phases and controls. · settled: The independent acceptance standard still applies.
