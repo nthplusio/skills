@@ -90,6 +90,24 @@ class Triage(unittest.TestCase):
         writes = self.plan({**LEDGER, "findings": [LEDGER["findings"][0], api]}, tracker)["writes"]
         self.assertEqual([(w["fields"]["team"], w["fields"]["status"]) for w in writes], [("UI", "Backlog"), ("API", "Triage")])
 
+    def test_a_create_uses_the_trackers_own_names(self):
+        # Prevents: creates with no project or kind label, and a priority Linear reads back as P2, not medium.
+        tracker = {"values": {**TRACKER["values"], "project": "MLP", "teams": ["UI", "API"],
+                              "priority_scale": {"medium": "P2"}, "labels": {"bug": "Type › bug", "needs-info": "Needs info"}}}
+        verdict = {**LEDGER["findings"][0]["verdict"], "labels": ["needs-info", "grid"]}
+        frozen = self.plan({**LEDGER, "findings": [finding("N1", verdict, frames=LEDGER["findings"][0]["frames"])]}, tracker)
+        fields = frozen["writes"][0]["fields"]
+        self.assertEqual((fields["project"], fields["priority"], fields["labels"]), ("MLP", "P2", ["Needs info", "grid", "Type › bug"]))
+        ticket = {"title": fields["title"], "team": "UI", "parent": "UI-757", "priority": "P2", "status": "Triage",
+                  "project": "MLP", "labels": ["Needs info", "grid", "Type › bug"], "body": fields["body"], "attachments": ["N1.png"]}
+        self.assertEqual(triage.compare(frozen, "W1", ticket), [])
+        # An observation takes no kind label, and a tracker with no label names adds none.
+        observed = finding("N1", {**LEDGER["findings"][0]["verdict"]}, kind="observation")
+        self.assertNotIn("labels", self.plan({**LEDGER, "findings": [observed]}, tracker)["writes"][0]["fields"])
+        self.assertNotIn("labels", self.plan({**LEDGER, "findings": [LEDGER["findings"][0]]})["writes"][0]["fields"])
+        with self.assertRaisesRegex(ValueError, "team DEVOPS is not one of tracker.teams"):
+            self.plan({**LEDGER, "findings": [finding("N1", {**verdict, "team": "DEVOPS"})]}, tracker)
+
     def test_approval_covers_one_frozen_plan(self):
         # Prevents: filing something the approved plan did not list, such as an unplanned retitle.
         frozen = self.plan()

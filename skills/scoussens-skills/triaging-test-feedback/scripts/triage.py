@@ -138,9 +138,12 @@ def plan(ledger, tracker, settings=None):
     frames = settings.get("values", settings).get("evidence", {}).get("frames", "link")
     if frames == "attach" and (tracker.get("capabilities") or {}).get("attachment") != "native":
         frames = "link"
+    teams, scale, names = tracker.get("teams") or [], tracker.get("priority_scale") or {}, tracker.get("labels") or {}
     writes, reported = [], []
     for finding in ledger["findings"]:
         verdict = finding["verdict"]
+        if verdict["type"] == "new" and teams and verdict["team"] not in teams:
+            fail(f"finding {finding['id']}: team {verdict['team']} is not one of tracker.teams ({', '.join(teams)})")
         action = ACTIONS.get(verdict["type"])
         if not action:
             reported.append({"finding": finding["id"], "verdict": verdict})
@@ -152,7 +155,16 @@ def plan(ledger, tracker, settings=None):
                  if "link" in e and e["link"] not in (verdict.get("body") or verdict.get("comment") or "")]
         mark = "\n\n".join(filter(None, ["\n".join(links), write["key"]]))
         if action == "create":
-            fields = {k: verdict[k] for k in ("team", "parent", "priority", "title", "labels", "related") if verdict.get(k)}
+            fields = {k: verdict[k] for k in ("team", "parent", "title", "related") if verdict.get(k)}
+            # The plan writes the tracker's own names, so approval and readback see what the ticket will show.
+            fields["priority"] = scale.get(verdict["priority"]) or verdict["priority"]
+            if tracker.get("project"):
+                fields["project"] = tracker["project"]
+            # A bug or feature takes the configured label for its kind; a verdict's label key maps the same way.
+            labels = [names.get(name, name) for name in [*(verdict.get("labels") or []), finding["kind"]]
+                      if name != finding["kind"] or name in names]
+            if labels:
+                fields["labels"] = list(dict.fromkeys(labels))
             # An open field takes the configured default, and the plan says so, so approval covers it.
             defaulted = [k for k in ("assignee", "status") if not verdict.get(k)]
             # Statuses often belong to a team, so a team's own default wins over the tracker-wide one.
