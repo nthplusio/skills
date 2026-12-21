@@ -647,7 +647,7 @@ def launch_slots(snapshot, handle=None, row=None, stop=""):
         return 0, {"kind": kind, "message": message}
 
     reserved = row and row["reserved"]
-    budget = None if reserved else snapshot.get("launchBudget")
+    budget = snapshot.get("launchBudget")
     remaining = budget.get("remaining") if budget else None
     if budget and (budget.get("reason") or remaining == 0):
         return blocked("launch-budget", budget.get("reason") or "ask the owner before raising the launch ceiling")

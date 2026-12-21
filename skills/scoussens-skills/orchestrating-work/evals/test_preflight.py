@@ -20,7 +20,7 @@ import sys
 import tempfile
 
 from test_acceptance import GoalRuns, WORKER
-from test_lifecycle import lc
+import test_continuation
 from test_run import SCRIPT, task
 
 
@@ -190,6 +190,54 @@ class Preflight(GoalRuns):
         self.parity({"a": "reserved", "b": "shared-capacity"}, [])
         self.dispatch("a")
 
+    def test_sibling_path_claim_survives_dispatch_and_is_not_hidden_by_the_same_task_name(self):
+        self.start(task("write", pathsAllowed=["reports/**"], pathsForbidden=["reports/raw/**"]))
+        self.use("second")
+        self.start(task("write", pathsAllowed=["reports/dates.md"]), task("raw", pathsAllowed=["reports/raw/**"]),
+                   rootSlug="second")
+        token = self.ok("next")["token"]
+        self.use("demo")
+        self.ok("reserve", "--task", "write")
+        self.use("second")
+        self.assertIn("demo/write", self.refused("reserve", "--task", "write", seen=token))
+        self.assertEqual(json.loads(self.last.stdout)["reason"]["kind"], "path-conflict")
+        self.use("demo")
+        self.dispatch("write", "--route", "shared")
+        self.use("second")
+        view = self.parity({"write": "path-conflict", "raw": None}, ["raw"])
+        self.assertEqual(view["serialized"], {"write": "demo/write"})
+        self.refused("dispatch", "--task", "write", "--handle-id", "T-second", "--route", "shared")
+        self.assertEqual(json.loads(self.last.stdout)["reason"]["task"], "demo/write")
+        self.assertEqual(self.row("write")["attempts"], 0)
+        result = self.ok("dispatch", "--task", "write", "--handle-id", "T-second", "--route", "transfer")
+        self.assertIn("separate checkouts", result["warnings"][0])
+
+    def test_shared_dispatch_rechecks_its_reserved_paths_after_a_replan(self):
+        self.start(task("first", pathsAllowed=["reports/**"]))
+        self.dispatch("first", "--route", "shared")
+        self.use("second")
+        self.start(task("second", pathsAllowed=["notes/**"]), rootSlug="second")
+        self.ok("reserve", "--task", "second")
+        self.plan(task("second", pathsAllowed=["reports/current.md"]), rootSlug="second")
+        self.ok("sync", seen=False)
+        self.assertIn("demo/first", self.refused("dispatch", "--task", "second", "--handle-id", "T-second",
+                                                 "--route", "shared"))
+        self.assertIsNotNone(self.row("second")["reserved"])
+        self.use("demo")
+        self.finish("first")
+        self.use("second")
+        self.dispatch("second", "--route", "shared")
+        self.assertEqual(self.row("second")["attempts"], 1)
+
+    def test_isolated_sibling_does_not_own_the_shared_checkout(self):
+        self.start(task("one", pathsAllowed=["reports/**"]))
+        self.dispatch("one", "--route", "transfer")
+        self.use("second")
+        self.start(task("two", pathsAllowed=["reports/**"]), rootSlug="second")
+        self.assertEqual(self.ok("next")["overlaps"], {"two": "demo/one"})
+        self.ok("reserve", "--task", "two")
+        self.assertIn("separate checkouts", self.dispatch("two", "--route", "shared")["warnings"][0])
+
     def test_hours_expire_at_the_exact_deadline(self):
         self.start(task("a"))
         deadline = datetime.fromisoformat(self.state()["run"]["startedAt"]) + timedelta(hours=1)
@@ -197,11 +245,25 @@ class Preflight(GoalRuns):
         self.parity({"a": "hours"}, [], deadline)
 
     def test_a_launch_ceiling_counts_reuse_but_not_dispatch_of_a_reserved_attempt(self):
-        snapshot = {"limits": {"concurrent": 4}, "busy": 1, "holding": ["old"], "elsewhere": 0, "hoursLeft": 1,
-                    "pool": {"unreadable": []}, "inventory": None, "launchBudget": {"remaining": 1, "reason": None}}
-        self.assertEqual(lc.launch_slots(snapshot), (1, None))
-        snapshot["launchBudget"] = {"remaining": 0, "reason": "Owner allowed one start"}
-        for handle in (None, "old"):
-            self.assertEqual(lc.launch_slots(snapshot, handle),
-                             (0, {"kind": "launch-budget", "message": "Owner allowed one start"}))
-        self.assertIsNone(lc.launch_slots(snapshot, "new", {"reserved": {"title": "demo a a1"}})[1])
+        self.start(self.research, {**self.research, "name": "other"})
+        self.enter()
+        self.ok("adopt", "--handle-id", "T-old", "--note", "Retain the prior finding")
+        self.ledger = self.root / ".nthplusio-skills/decisions.json"
+        test_continuation.Checkpoint.decide(self, "import", "--kind", "ask", "--question", "Launch ceiling?",
+                                            "--where", "owner-1", "--at", "2026-01-01T12:00:00Z", "--ruling", "One start")
+        self.link_answer("D1", "budget", ceiling=1)
+        self.ok("budget", "--decision", "D1", "--ceiling", 1, *self.writer())
+        worker = {**WORKER, "handle": "T-old", "archived": False, "routes": ["transfer"], "collect": ["wait"]}
+        listing = self.root / "workers.json"
+        listing.write_text(json.dumps([worker]))
+        self.ok("observe", "--source", "host", "--file", listing, *self.writer())
+        self.assertEqual(self.ok("next")["free"], 1)
+        brief = self.root / "work.md"
+        brief.write_text(self.quality("brief", "--task", "dates").stdout)
+        title = self.ok("reserve", "--task", "dates")["title"]
+        for route in ([], ["--reuse", "T-old"]):
+            self.assertIn("ceiling", self.refused("reserve", "--task", "other", *route))
+        listing.write_text(json.dumps([worker, {**worker, "handle": "T-new", "title": title}]))
+        self.ok("observe", "--source", "host", "--file", listing, *self.writer())
+        self.ok("dispatch", "--task", "dates", "--handle-id", "T-new", "--brief", brief, "--route", "transfer",
+                "--collect", "wait", "--prepare")

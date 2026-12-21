@@ -142,6 +142,30 @@ class Upgrade(base.Workspace):
         self.assertEqual(self.ok("next")["decisionQueue"]["open"], ["D1"])
         self.assertIn("closed", self.recover("rollback", *self.apply, code=1))
 
+    def test_migrated_reservation_waits_for_a_current_ruling_and_fits_the_exact_ceiling(self):
+        self.recover("migrate", *self.apply)
+        brief = Path(self.briefs.name) / "b.md"
+        generated = self.cli("brief", self.workspace, "--task", "b", "--writer", "lead", "--seen",
+                             self.ok("next")["token"], script="quality", code=None)
+        generated.check_returncode()
+        brief.write_text(generated.stdout)
+        args = ("dispatch", "--task", "b", "--handle-id", "B", "--route", "transfer", "--brief", brief)
+        if self.legacy:
+            self.assertIn("Confirm the former launch limit", self.refused(*args))
+        for day in (15, 16):
+            self.decision("import", "--kind", "ask", "--question", "Launch ceiling?", "--where", f"owner message {day}",
+                          "--ruling", "Two across the goal", "--at", f"2026-12-{day}T12:00:00Z")
+        self.link_answer("D2", "budget", ceiling=2)
+        self.write("budget", "--decision", "D2", "--ceiling", 2)
+        self.decision("supersede", "D2", "--by", "D3")
+        self.assertIn("replaced", self.refused(*args))
+        self.assertEqual(self.row("b")["attempts"], 0)
+        self.link_answer("D3", "budget", ceiling=2)
+        self.write("budget", "--decision", "D3", "--ceiling", 2)
+        self.ok(*args)
+        budget = self.ok("next")["launchBudget"]
+        self.assertEqual((budget["used"], budget["reserved"], budget["remaining"]), (2, 0, 0))
+
     def test_ceiling_counts_starts_and_reservations_in_successor_runs(self):
         self.recover("migrate", *self.apply)
         self.decision("import", "--kind", "ask", "--question", "How many launches?", "--where", "owner message",
