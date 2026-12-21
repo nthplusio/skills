@@ -151,24 +151,28 @@ def evaluate(run):
             for ref in item.get("after", []):
                 if DECISION.fullmatch(ref):
                     if ref not in entries:
-                        faults.append(f"{ident}: after names {ref}, which is not in the decision ledger")
+                        fault = f"{ident}: after names {ref}, which is not in the decision ledger"
+                        faults.append(fault)
+                        blockers.append(ref)
+                        actionable.append({"id": f"{ident}:{ref}", "criteria": item["criteria"],
+                                           "what": f"the outcome breakdown is inconsistent: {fault}",
+                                           "do": "Correct plan.outcomes or the ledger, then sync."})
                     elif ref in opened:
                         blockers.append(ref)
                 else:
                     blockers += [leaf for leaf in run.uncleared(ref) if leaf not in blockers]
             state = "blocked" if blockers else "unplanned"
             if state == "unplanned":
-                actionable.append({"what": f"{ident} ({criteria}) has no tasks and nothing in its way: "
+                actionable.append({"id": ident, "criteria": item["criteria"],
+                                   "what": f"{ident} ({criteria}) has no tasks and nothing in its way: "
                                            f"{' '.join(item['outcome'].split())}", "do": PLAN_IT})
         if unchecked:
-            actionable.append({"what": f"{ident} ({criteria}): no check covers {', '.join(unchecked)}",
+            actionable.append({"id": ident, "criteria": item["criteria"],
+                               "what": f"{ident} ({criteria}): no check covers {', '.join(unchecked)}",
                                "do": "Add them to the final check's dependsOn or give them a verifier, then sync, "
                                      "so their result is checked before the goal is accepted."})
         outcomes.append({"id": ident, "outcome": item["outcome"], "criteria": item["criteria"], "horizon": horizon,
                          "state": state, "tasks": tasks, "blockers": blockers, "unchecked": unchecked})
-    for fault in faults:
-        actionable.append({"what": f"the outcome breakdown is inconsistent: {fault}",
-                           "do": "Correct plan.outcomes or the ledger, then sync."})
     return {"outcomes": outcomes, "blockers": {o["id"]: o["blockers"] for o in outcomes if o["blockers"]},
             "actionable": actionable, "fault": "; ".join(faults) or None,
             "acceptsGoal": not faults and all(o["horizon"] == "done" and not o["unchecked"] for o in outcomes)}
