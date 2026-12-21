@@ -394,7 +394,7 @@ def complete_view(data, at=None):
 # Operations and receipts
 # --------------------------------------------------------------------------
 
-def intend(data, action, target, grant, at=None, detail=None, commit=None):
+def intend(data, action, target, grant, at=None, detail=None, commit=None, title=None):
     """Save the intent of an external effect before it runs. (operation, new). An open operation on the same
     action and target is returned instead of a second one, so a repeated intent never duplicates the effect."""
     if data["epoch"]["needsEntry"]:
@@ -403,6 +403,8 @@ def intend(data, action, target, grant, at=None, detail=None, commit=None):
         if op["action"] == action and op["target"] == target and op["status"] in ("intended", "uncertain", "done"):
             if op["status"] == "done" and commit and op.get("commit") and commit != op["commit"]:
                 continue
+            if op["status"] == "done" and title and op.get("title") != title:
+                continue  # This attempt or reservation has its own launch check.
             return op, False
     op = {"id": short_id("op", action, target, len(data["operations"])), "action": action, "target": target,
           "grant": grant, "detail": detail, "epoch": data["epoch"]["id"], "intendedAt": at or now(),
@@ -418,6 +420,56 @@ def launch_claim(data, task, reservation):
     return next((op for op in reversed(data["operations"]) if op["action"] == "launch" and op["target"] == task
                  and (op["status"] in ("intended", "uncertain") or
                       op["status"] == "done" and op.get("title") == reservation["title"])), None)
+
+
+def launch_proof(data, op, at):
+    """Bind an unseated launch to the one worker seen doing the work after the check."""
+    full, _ = complete_view(data, at)
+    if not full or not op.get("checkedAt") or moment(full["at"]) < moment(op["checkedAt"]):
+        return None
+    matches = [w for w in full["workers"] if w.get("title") == op["title"]]
+    if len(matches) != 1:
+        return None
+    handle = matches[0]["handle"]
+    worker, obs, _ = latest_view(data, handle, at, since=op["checkedAt"])
+    if (not worker or not obs["complete"] or worker.get("title") != op["title"]
+            or worker.get("state") != "working" or worker.get("archived") is not False):
+        return None
+    return {"handle": handle, "observation": obs["id"], "startedAt": obs["at"]}
+
+
+def confirmed_launch(data, op):
+    receipt = op["receipt"]
+    if proof := receipt.get("launch"):
+        return proof
+    # Older receipts stored only free text. Recover from the listing available at settlement.
+    prior = {"epoch": {"id": receipt["epoch"]}, "observations": [o for o in data["observations"]
+             if moment(o["recordedAt"]) <= moment(receipt["at"])]}
+    return launch_proof(prior, op, receipt["at"])
+
+
+def reserved_launch_handles(data, rows):
+    handles = set()
+    for row in rows:
+        op = launch_claim(data, row["name"], row["reserved"])
+        if op and op["status"] == "done" and (proof := confirmed_launch(data, op)):
+            handles.add(proof["handle"])
+    return handles
+
+
+def launch_receipt(data, op, known):
+    """A newer listing can dispute a receipt but never replace it. Entry clears neither."""
+    proof = confirmed_launch(data, op)
+    latest = max((o for o in reversed(data["observations"]) if o["scope"] == "workers"),
+                 key=lambda o: moment(o["at"]), default=None)
+    matches = [w["handle"] for w in (latest or {}).get("workers", []) if w.get("title") == op["title"]]
+    if (not proof or proof["handle"] in known or not latest or not latest["complete"]
+            or matches and matches != [proof["handle"]]):
+        return {"kind": "launch-disputed", "operation": op["id"], "handle": (proof or {}).get("handle"),
+                "message": f"Reconcile {op['id']} against a complete listing under `{op['title']}`. Do not launch again."}
+    return {"kind": "launch-receipt", "operation": op["id"], **proof,
+            "message": f"Record {op['id']} with dispatch for {op['target']} on {proof['handle']} only. "
+                       "Do not send work or launch again."}
 
 
 def settle(data, op_id, outcome, evidence, at=None):
@@ -503,18 +555,25 @@ def reconcile(records, data, at=None):
             actions.append({"do": "inspect", "task": item["task"], "handle": send["handle"],
                             "why": f"inspect delivery of {send['id']}; do not send it again"})
             continue
+        match = [w for w in observed.values() if w.get("title") == item["title"]]
+        if gate := launch_barrier(records["controls"], item["task"], item):
+            if gate["kind"] == "launch-receipt":
+                known.add(gate["handle"])
+                actions.append({"do": "dispatch", "task": item["task"], "handle": gate["handle"], "why": gate["message"]})
+            else:
+                known.update(w["handle"] for w in match)
+                holds.append({"task": item["task"], "why": gate["message"]})
+            continue
         if item.get("reuse"):
             actions.append({"do": "inspect", "task": item["task"], "handle": item["reuse"],
                             "why": "verify delivery on the original handle; a reused agent keeps its old title"})
             continue
-        match = [w for w in observed.values() if w.get("title") == item["title"]]
         claim = launch_claim(data, item["task"], item)
-        if claim and (claim["status"] != "done" or not match):
+        if claim and not match:
             holds.append({"task": item["task"], "why": f"reconcile {claim['id']} and its reserved title before release"})
             continue
-        if match and (hold := records.get("reservationHold") or launch_denial(data["grants"], item["task"], at)):
-            known.update(w["handle"] for w in match)
-            holds.append({"task": item["task"], "why": hold})
+        if len(match) > 1:
+            holds.append({"task": item["task"], "why": f"resolve multiple workers under `{item['title']}`"})
             continue
         if match and records.get("seated"):
             known.update(w["handle"] for w in match)
@@ -735,6 +794,28 @@ def launch_slots(snapshot, handle=None, row=None, stop=""):
     return (min(free, remaining) if remaining is not None else free), None
 
 
+def launch_barrier(snapshot, name, reserved, handle=None, effect=None):
+    """Both reconciliation and preflight must distinguish accounting from permission to start."""
+    for op in snapshot["operations"]:
+        if (op["status"] in ("uncertain", "intended") and op["target"] in (name, snapshot["runId"], handle)
+                and op["id"] != effect):
+            return {"kind": "pending-effect", "operation": op["id"],
+                    "message": "resolve the outstanding effect on this assignment before launching: "
+                               f"reconcile {op['id']} against the host"}
+    if receipt := snapshot["launchReceipts"].get(name):
+        return receipt
+    if snapshot["ended"]:
+        return {"kind": "ended", "message": "this goal, this run or leadership has ended; no new launch belongs here"}
+    if snapshot["pause"]:
+        return {"kind": "pause", "message": snapshot["pause"]}
+    if reserved:
+        if authority := snapshot["authorityHolds"].get(name):
+            return {"kind": "authority", "message": authority}
+        if hold := (snapshot["launchBudget"] or {}).get("reservationHold"):
+            return {"kind": "launch-budget", "message": hold}
+    return None
+
+
 def preflight(snapshot, assignment, handle, stage, at):
     """First refusal for this attempt, or None. A launch effect starts a new worker under
     the reserved title. A seated dispatch instead needs that worker to be present."""
@@ -762,14 +843,11 @@ def preflight(snapshot, assignment, handle, stage, at):
                           "a queued switch or idle handle is not a receipt")
         assignment["receipt"] = obs["id"]
         return None
-    for op in snapshot["operations"]:
-        if (op["status"] in ("uncertain", "intended") and op["target"] in (name, snapshot["runId"], handle)
-                and op["id"] != assignment.get("launchEffect")):
-            return refuse("pending-effect", "resolve the outstanding effect on this assignment before launching: "
-                          f"reconcile {op['id']} against the host", operation=op["id"])
-    authority = snapshot.get("authorityHolds", {}).get(name)
-    if reserved and authority:
-        return refuse("authority", authority)
+    if gate := launch_barrier(snapshot, name, reserved, handle, assignment.get("launchEffect")):
+        if gate["kind"] == "launch-receipt" and stage == "dispatch" and gate["handle"] == handle:
+            assignment["launchReceipt"] = gate
+            return None
+        return gate
     if data and reserved and stage == "dispatch":
         return refuse("delivery", "use dispatch --prepare before sending work; reconcile the original handle")
     if reserved and stage == "reserve":
@@ -777,10 +855,6 @@ def preflight(snapshot, assignment, handle, stage, at):
                       "record its launch with dispatch, or release it when nothing was launched")
     if reserved and stage == "launch" and (reserved.get("send") or reserved.get("reuse")):
         return refuse("delivery", "reconcile the assigned worker instead of launching another one")
-    if snapshot["ended"]:
-        return refuse("ended", "this goal, this run or leadership has ended; no new launch belongs here")
-    if snapshot.get("pause"):
-        return refuse("pause", snapshot["pause"])
     if task is None:
         return refuse("missing-task", f"{name} is no longer in plan.json; run sync")
     if row["status"] == "running":
@@ -820,7 +894,7 @@ def preflight(snapshot, assignment, handle, stage, at):
                       decisions=[ask["id"] for ask in asks])
     if name in snapshot["heldForReview"]:
         return refuse("decision-review", f"{name} depends on a changed decision; {stop}review-decisions before launching")
-    if authority:
+    if authority := snapshot["authorityHolds"].get(name):
         return refuse("authority", authority)
     held = assignment["integration"]
     unmet = [other for other in assignment["unmet"] if other not in held]
@@ -852,8 +926,10 @@ def preflight(snapshot, assignment, handle, stage, at):
     if dispatch:
         if data and not reserved:
             return refuse("reservation-required", "reserve this attempt before launching it")
-        if data and handle in snapshot["siblings"]:
+        if handle in snapshot["siblings"]:
             return refuse("sibling-handle", "another run owns this handle")
+        if any(r["handle"] == handle for r in snapshot["launchReceipts"].values()):
+            return refuse("busy-handle", f"record the confirmed launch on {handle} before reassigning it")
         if handle in snapshot["closed"]:
             return refuse("closed", f"{handle} is recorded as closed, so it cannot work on {name}; stop the agent "
                           "you launched if that handle is not new, and record the handle of an open agent")

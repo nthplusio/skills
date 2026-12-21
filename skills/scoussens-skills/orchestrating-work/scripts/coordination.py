@@ -155,14 +155,19 @@ def evaluate(snapshot, now):
         if item["task"] in snapshot["effectTargets"]:
             continue  # The effect receipt determines whether this slot can be used or released.
         reason = out["preflight"][item["task"]]["fresh"]
-        if reason["kind"] == "pending-effect":
-            need("reservation", item["task"], reason["message"], reason["message"], reason["operation"])
+        if reason["kind"] in ("pending-effect", "launch-receipt", "launch-disputed"):
+            what = (f"{item['task']} already started on {reason['handle']}" if reason["kind"] == "launch-receipt" else
+                    f"{item['task']} needs confirmation of {reason['operation']}")
+            need("reservation", item["task"], what, reason["message"], [reason["kind"], reason["operation"]])
             continue
-        hold = reason["message"] if reason["kind"] == "authority" else (out.get("launchBudget") or {}).get("reservationHold")
-        if hold:
-            need("reservation", item["task"], hold,
-                 f"Hold {item['task']}. Inspect the reservation and release only after confirming no launch. {hold}",
-                 [item["title"], hold])
+        if reason["kind"] != "reserved":
+            hold = reason["message"]
+            step = "Inspect the reservation and release only after confirming no launch."
+            if snapshot["seated"]:
+                step = ("Confirm non-delivery on the original handle before release." if item.get("reuse") else
+                        "If no brief was sent, adopt any unused acknowledgement worker and release the slot.")
+            need("reservation", item["task"], f"{item['task']} remains reserved",
+                 f"Hold {item['task']}: {hold.rstrip('.')}. {step}", [item["title"], hold])
             continue
         if snapshot["seated"]:
             target = item.get("reuse") or item["title"]
@@ -405,7 +410,7 @@ def evaluate(snapshot, now):
             safe.update(("close-worker", "ask-closure"))
         actions = [item for item in actions if item["type"] in safe]
         for item in actions:
-            if item["type"] in ("reservation", "stalled-worker", "unverified-worker"):
+            if item["type"] in ("stalled-worker", "unverified-worker"):
                 item["do"] = f"Inspect {item['subject']}, preserve any result and reconcile receipts. Do not restart or launch."
             item["wakes"] = False
         gates = [paused] if paused else []
