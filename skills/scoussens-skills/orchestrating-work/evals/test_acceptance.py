@@ -214,7 +214,8 @@ class Contributing(GoalRuns):
         self.original("msg-3", "correction", "Check the third source too")
         self.ok("record", "--kind", "correction", "--principal", "owner", "--source-ref", "msg-3",
                 "--authenticated", "--text", "Check the third source too", *self.writer())
-        self.ok("review-decisions", "--impact", "Check again", "--area", "R1", "settled", "Use all three")
+        self.assertIn("resolve-directive", self.refused("review-decisions", "--impact", "Check again",
+                                                       "--area", "R1", "settled", "Use all three"))
         self.assertIn("stale", self.ok("next")["quality"]["gaps"]["R1"])
         self.deliver(self.refused)
         self.assertEqual(self.quality("brief", "--task", "review").returncode, 0)

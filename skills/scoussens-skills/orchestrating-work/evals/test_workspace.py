@@ -41,8 +41,11 @@ class Assignment(Workspace):
         self.ok("record", "--kind", "correction", "--principal", "owner", "--source-ref", "msg-3",
                 "--authenticated", "--text", "Use publication dates only", "--writer", "lead",
                 "--seen", self.ok("next")["token"])
-        self.assertIn(["review-decisions", "demo"], self.enter()["obligations"]["items"])
-        self.assertEqual(self.ok("next")["decisionQueue"]["gaps"], ["R1"])
+        obligations = self.enter()["obligations"]["items"]
+        queue = self.ok("next")["decisionQueue"]
+        self.assertTrue(queue["reviewRequired"])
+        self.assertEqual(queue["gaps"], ["R1"])
+        self.assertIn(["directive", "demo/" + queue["unresolvedDirectives"][0]], obligations)
 
     def test_old_inventory_cannot_be_reused_on_reentry(self):
         self.start(self.research)

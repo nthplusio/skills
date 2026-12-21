@@ -61,6 +61,7 @@ def completion(out, holding):
     queue = out["decisionQueue"]
     proof = (not retired and out["allPassed"] and out["quality"].get("allCovered") and not queue.get("fault")
              and not queue["reviewRequired"] and not queue["open"] and not queue["disclose"]
+             and not queue.get("reconcileCards") and not queue.get("pendingReplies")
              and not out["awaitingDecision"] and not out["toIntegrate"] and not out["unlocated"]
              and not any(item["gatesGoal"] for item in out["obligations"]["followUps"])
              and not host["observationGap"] and not host["discrepancies"] and not host["modelUnverified"]
@@ -254,7 +255,8 @@ def evaluate(snapshot, now):
             unasked.append(item["agentId"])
     if unasked:
         need("ask-closure", "batch", f"closing {', '.join(unasked)} takes the owner's leave",
-             "Ask once through decision-needed with each worker's closureBlock from toClose as --block. Record shown.",
+             "Use each worker's closureBlock as --block on one decision-needed card. Link it in plan.decisionIds, "
+             "sync and review. Claim it before sending and reconcile the delivery.",
              sorted(unasked), kind="pending-closure")
     for name in out["toIntegrate"]:
         need("integrate", name, f"{name} passed and is not integrated", "Receipt it, merge it, record integrate.",
@@ -311,16 +313,25 @@ def evaluate(snapshot, now):
                         in publication["pendingBlocks"] for name in snapshot["tasks"]))
         need("publication", "page", "the decision page is not current", f"Use decision-needed: {publication['action']}",
              publication["revision"], kind="pending-closure", relevant=relevant)
+    for reply in queue.get("pendingReplies", []):
+        proof = reply["observation"]
+        need("reconcile", proof["id"], f"finish recording the reply to {reply['decision']}",
+             f"Run reply-card again with the original {proof['source']} from {proof['conversation']}. Do not resend.", reply)
+    for claim in queue.get("reconcileCards", []):
+        need("reconcile", claim["id"], f"check delivery of {claim['decision']} in {claim['destination']}",
+             f"Inspect {claim['destination']} before resending. Record delivery or confirmed absence with "
+             f"`{snapshot['reconcileCard']} --claim {claim['id']} --receipt <host receipt>`.", claim)
     if queue.get("fault") and not broken and not quality.get("fault"):
         need("queue-fault", "decisions", "decision planning is blocked", queue["fault"])
-    elif active and queue.get("reviewRequired") and not relevant:
+    elif active and queue.get("reviewRequired") and not relevant and not queue.get("unresolvedDirectives"):
         if not issues or any(i["kind"] in ("conflict", "removed") for i in issues) or snapshot["repairAsk"]:
             need("review-decisions", "review", "decision planning needs review",
                  "Follow decisionQueue in next, then review-decisions before pausing.", snapshot["review"],
                  repairsChecks=snapshot["repairAsk"])
-    elif active and cards and not stale:
+    elif active and cards and not stale and not queue.get("reviewRequired"):
         need("present", cards[0], f"the owner has not seen {', '.join(cards)}",
-             f"Print only `{snapshot['card']}`, then record shown for those IDs.", [cards, snapshot["review"]],
+             f"Claim {', '.join(cards)} with `{snapshot['claimCard']}` before sending `{snapshot['card']}` once. "
+             "After delivery, use reconcile-card with each host receipt.", [cards, snapshot["review"]],
              repairsChecks=snapshot["repairAsk"])
     for name, asks in out["awaitingDecision"].items():
         gates.append({"kind": "owner", "what": f"{name} waits on the owner's answer", "asks": asks})

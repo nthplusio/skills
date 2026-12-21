@@ -15,6 +15,9 @@ def link(run, args):
         raise Refusal("the ruling does not cite the original message and time")
     if proof["permission"]["kind"] not in ("ruling", "directive", "correction"):
         raise Refusal("the source is not a ruling")
+    if "card" in proof["permission"] or any(c["decision"] == args.decision for c in run.lead.get("presentations", [])):
+        import presentation
+        presentation.verify_reply(run, entry, proof)
     intake.require(proof, purpose=args.purpose)
     if proof["permission"]["kind"] != "ruling" and not any(d["id"] == proof["id"] for d in obligations(run.goal)):
         raise Refusal("record the authenticated instruction before using it as a ruling")

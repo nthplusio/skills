@@ -61,6 +61,15 @@ WRITES = ("init", "sync", "dispatch", "complete", "integrate", "note", "reserve"
 BRIEF = "## Status\n## Branch\n## Verification\n## Target\nYou are a worker in this run. Your task is {task}. The lead is {writer}.\n"
 
 
+def review_flags(queue, impact):
+    flags = []
+    for item in queue.get("changes", []):
+        flags.extend(("--change", item["id"], item["digest"], "revise", f"{item['id']} basis: {impact}"))
+    for key in queue.get("reconsider", []):
+        flags.extend(("--reconsider", key, "retain", f"{key} remains valid: {impact}"))
+    return flags
+
+
 class Workspace(unittest.TestCase):
     """A scratch repository root with its own settings, and a run workspace inside it."""
 
@@ -108,6 +117,15 @@ class Workspace(unittest.TestCase):
         self.original(source, "grant", f"{effect} {action} on {target}", action=action, target=target,
                       effect=effect, **extra)
 
+    def delivery(self, claim, state="delivered", **extra):
+        host = json.loads(self.host_file.read_text()) if self.host_file.exists() else self.original("hello", "status", "Hi")
+        deliveries = host.setdefault("deliveries", [])
+        receipt = {"id": f"receipt-{len(deliveries)}", "claim": claim["id"], "card": claim["card"],
+                   "to": claim["destination"], "where": "reply 3", "at": ago(0), "state": state, **extra}
+        deliveries.append(receipt)
+        self.host_file.write_text(json.dumps(host))
+        return receipt["id"]
+
     def link_answer(self, decision, purpose="amend", **permission):
         ledger = json.loads((self.root / ".nthplusio-skills/decisions.json").read_bytes())
         ruling = next(e["ruling"] for e in ledger["entries"] if e["id"] == decision)
@@ -151,6 +169,10 @@ class Workspace(unittest.TestCase):
         return path
 
     def ok(self, command, *args, **kwargs):
+        if command == "review-decisions" and "--change" not in args:
+            view = self.ok("next")
+            args = (*args, *review_flags(view["decisionQueue"], args[args.index("--impact") + 1]))
+            kwargs.setdefault("seen", view["token"])
         done = self.run_cli(command, *args, **kwargs)
         self.assertEqual(done.returncode, 0, done.stderr)
         return json.loads(done.stdout)
@@ -2713,7 +2735,9 @@ class Decisions(Workspace):
         commands = [c for step in found["doNow"] for c in re.findall(r"`([^`]+)`", step) if str(DECISIONS) in c]
         rule = next(rule for rule in found["rules"] if "summary line" in rule)
         commands += re.findall(r"`([^`]+)`", rule)
-        self.assertGreaterEqual(len(commands), 3)
+        self.assertGreaterEqual(len(commands), 2)
+        self.assertTrue(any(" card " in c for c in commands))
+        self.assertFalse(any(" shown " in c or " answer " in c for c in commands))
         for command in commands:
             self.assertIn(f"--ledger {self.ledger}", command)
             self.assertNotIn(str(self.workspace), command)
@@ -2823,6 +2847,12 @@ class Decisions(Workspace):
         self.decide("add", "--question", "Child?", *FIELDS, "--after", "D1", "--block", "demo/a")
         self.decide("shown", "D1", "--where", "reply 1")
         self.assertIn("already shown", self.refused("review-decisions", "--impact", "Later", "--defer", "D2"))
+        self.assertIn("reply-card", self.refused("review-decisions", "--impact", "Later", "--defer", "D1"))
+        view = self.ok("next")
+        self.original("later", "defer", "Come back to this", decision="D1", at=ago(0),
+                      card=view["decisionQueue"]["cardDigests"]["D1"])
+        self.ok("reply-card", "--source-ref", "later", "--principal", "owner", "--text", "Come back to this",
+                "--writer", "lead", "--seen", view["token"])
         self.ok("review-decisions", "--impact", "Owner deferred the branch", "--defer", "D1")
         state = self.ok("next")
         self.assertEqual(state["decisionQueue"]["askNext"], "D2")
@@ -2897,9 +2927,10 @@ class Decisions(Workspace):
         self.assertFalse(found["settled"])  # held tasks still have to run
         steps = found["doNow"]
         self.assertFalse(any(step.startswith("The run is settled") for step in steps))
-        show = next(step for step in steps if step.startswith("Show the owner"))
+        show = next(step for step in steps if step.startswith("Claim D1"))
         self.assertIn("D1, D3", show)
-        card, shown = re.findall(r"`([^`]+)`", show)
+        claim, card = re.findall(r"`([^`]+)`", show)
+        claims = json.loads(self.shell(claim).stdout)["receipt"]
         self.assertIn(f"{DECISIONS} card D1 D3", card)
         printed = self.shell(card).stdout  # the text the lead puts in front of the owner
         self.assertNotIn("Ship the docs?", printed)
@@ -2910,20 +2941,24 @@ class Decisions(Workspace):
         for part in ("D1 holds a", "D2 holds b", self.decide("summary"), "answer"):
             self.assertIn(part, wait)
         self.assertFalse(any("Wait for the running agents" in step for step in steps))
-        self.shell(shown.replace("<a link to your reply, or this thread's link or id>", "'reply 3'"))
+        for item in claims:
+            step = next(s for s in self.ok("next")["doNow"] if item["id"] in s)
+            self.shell(step.split("`")[1].replace("<host receipt>", self.delivery(item)))
         self.assertIn("D2", self.decide("list", "--unshown"))
         steps = self.ok("next")["doNow"]
-        self.assertFalse(any(step.startswith("Show the owner") for step in steps))
+        self.assertFalse(any(step.startswith("Claim D") for step in steps))
+        self.assertTrue(any("D1: reply 3" in step for step in steps))
         self.assertTrue(any(step.startswith("Nothing else can start") for step in steps))
         answer = re.findall(r"`([^`]+)`", next(s for s in steps if s.startswith("Nothing")))[0]
-        self.shell(answer.replace("<id>", "D1").replace("<message>", "'owner message'")
+        self.original("owner message", "ruling", "Go ahead.", decision="D1", card=claims[0]["card"], purpose="design", at=ago(0))
+        self.shell(answer.replace("<owner>", "owner").replace("<message>", "'owner message'")
                    .replace("<their words>", "'Go ahead.'"))
         self.assertEqual(self.ok("next")["decisionQueue"]["changed"], ["D1"])
         self.ok("review-decisions", "--impact", "Docs still need a ruling")
-        self.assertIn("link-ruling", self.refused("reserve", "--task", "a"))
-        self.link_answer("D1", "design")
         self.assertEqual(self.ok("next")["decisionQueue"]["askNext"], "D2")
-        self.decide("veto", "D3", "--ruling", "Test in a browser")
+        self.original("objection", "veto", "Test in a browser", decision="D3", card=claims[1]["card"], at=ago(0))
+        self.ok("reply-card", "--source-ref", "objection", "--principal", "owner", "--text", "Test in a browser",
+                "--writer", "lead", "--seen", self.ok("next")["token"])
         self.assertEqual(self.ok("next")["decisionQueue"]["changed"], ["D3"])
         steps = self.ok("next")["doNow"]
         self.assertTrue(steps[0].startswith("Launch a:"))

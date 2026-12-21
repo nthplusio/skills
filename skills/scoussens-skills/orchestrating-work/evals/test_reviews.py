@@ -1,0 +1,234 @@
+"""Separate recorder processes share only the durable records and the host's observations."""
+
+import json
+import shutil
+import subprocess
+import sys
+
+import test_acceptance as goals
+import test_continuation as checkpoint
+from test_run import FIELDS, SCRIPT, ago, review_flags, task
+
+
+class Cards(goals.GoalRuns):
+    decide = checkpoint.Checkpoint.decide
+
+    def setUp(self):
+        super().setUp()
+        self.ledger = self.root / ".nthplusio-skills/decisions.json"
+
+    def write(self, command, *args, reject=False):
+        return (self.refused if reject else self.ok)(command, *args, *self.writer())
+
+    def claim(self, key, *args):
+        return self.write("claim-card", "--decision", key, *args)["receipt"][0]
+
+    def reconcile(self, item, receipt, reject=False):
+        return self.write("reconcile-card", "--claim", item["id"], "--receipt", receipt, reject=reject)
+
+    def reply(self, item, source, text, *, reject=False, conversation="lead", kind="ruling"):
+        self.original(source, kind, text, conversation=conversation, decision=item["decision"], card=item["card"],
+                      at=ago(0), purpose="design")
+        return self.write("reply-card", "--source-ref", source, "--principal", "owner", "--conversation", conversation,
+                          "--text", text, reject=reject)
+
+    def test_claim_survives_restore_and_only_inspected_absence_permits_transfer(self):
+        mandate = {"role": "planner", "scope": "calendar", "seat": "worker_judgment", "contribution": "research",
+                   "discussion": "calendar options", "independence": "do not approve own work", "end": "date agreed"}
+        self.decide("add", "--question", "Which calendar?", *FIELDS)
+        goal = self.start(self.research, self.review, mandates=[mandate], decisionIds=["D1"])["goal"]
+        self.enter()
+        self.write("assign-role", "--role", "planner", "--handle-id", "specialist", "--next-action", "Check dates")
+        self.ok("review-decisions", "--impact", "The calendar determines how to compare dates",
+                "--area", "R1", "settled", "The report requires sources")
+        host = self.original("hi", "status", "Show me the dates", conversation="specialist")
+        self.assertIn("verifiable", self.write("claim-card", "--decision", "D1", "--role", "planner", reject=True))
+        host["destinations"] = [{"owner": "owner", "goal": goal, "conversation": "specialist", "canVerify": True}]
+        self.host_file.write_text(json.dumps(host))
+        claim = self.claim("D1", "--role", "planner")
+        self.assertEqual(claim["destination"], "specialist")
+        self.assertIsNone(json.loads(self.ledger.read_bytes())["entries"][0]["shown"])
+        shutil.rmtree(self.workspace.parent)
+        subprocess.run([sys.executable, "-B", SCRIPT, "restore", "--handle", "lead"], env=self.env,
+                       check=True, capture_output=True)
+        self.enter()
+        view = self.ok("next")
+        self.assertEqual(view["decisionQueue"]["reconcileCards"], [claim])
+        self.assertIsNone(view["decisionQueue"]["askNext"])
+        self.assertTrue(any(a["subject"] == claim["id"] for a in view["actions"]))
+        self.write("claim-card", "--decision", "D1", reject=True)
+        self.reconcile(claim, "missing", reject=True)
+        self.reconcile(claim, self.delivery(claim, "absent"), reject=True)
+        self.reconcile(claim, self.delivery(claim, "absent", complete=True))
+        lead = self.claim("D1")
+        self.assertNotEqual(claim["id"], lead["id"])
+        self.assertEqual(lead["destination"], "lead")
+        self.reconcile(lead, self.delivery(lead, to="specialist"), reject=True)
+        receipt = self.delivery(lead)
+        self.reconcile(lead, receipt)
+        shown = self.ledger.read_bytes()
+        self.assertTrue(self.reconcile(lead, receipt)["unchanged"])
+        self.assertEqual(self.ledger.read_bytes(), shown)
+        self.write("claim-card", "--decision", "D1", "--role", "planner", reject=True)
+        self.reply(lead, "choice", "Use the solar calendar", conversation="specialist")
+        self.assertEqual(json.loads(self.ledger.read_bytes())["entries"][0]["ruling"]["text"], "Use the solar calendar")
+
+    def test_one_active_card_across_siblings_until_the_owner_requests_parallel_discussion(self):
+        goal = self.begin("one")["goal"]
+        self.begin("two", goal)
+        for name in ("one", "two"):
+            self.decide("add", "--question", f"Calendar for {name}?", *FIELDS, "--block", f"{name}/dates")
+        for name in ("two", "one"):
+            self.use(name)
+            self.ok("review-decisions", "--impact", "Confirm dates in order", "--area", "R1", "research", "dates")
+        sibling = self.workspace.parent / "two" / "plan.json"
+        original = sibling.read_bytes()
+        writer = self.writer()
+        sibling.write_text(json.dumps({**json.loads(original), "goal": "Change the reporting period"}))
+        self.assertIn("unclaimed", self.refused("claim-card", "--decision", "D1", *writer))
+        sibling.write_bytes(original)
+        first = self.claim("D1")
+        self.use("two")
+        self.assertIsNone(self.ok("next")["decisionQueue"]["askNext"])
+        self.use("one")
+        self.reconcile(first, self.delivery(first))
+        self.use("two")
+        self.assertEqual(self.ok("next")["decisionQueue"]["presentedAt"], {"D1": "reply 3"})
+        self.write("claim-card", "--decision", "D2", reject=True)
+        self.original("both", "parallel", "Ask both now", enabled=True)
+        self.write("reply-card", "--source-ref", "both", "--principal", "owner", "--text", "Ask both now")
+        self.assertEqual(self.claim("D2")["decision"], "D2")
+
+    def test_old_receipt_does_not_show_revised_options_or_authorize_a_late_reply(self):
+        self.decide("add", "--question", "What is the date?", *FIELDS)
+        self.start(self.research, self.review, decisionIds=["D1"])
+        self.ok("review-decisions", "--impact", "Question needs the owner", "--area", "R1", "research", "dates")
+        old = self.claim("D1")
+        self.decide("edit", "D1", "--option", "Publish today", "--option", "Publish next month")
+        self.reconcile(old, self.delivery(old))
+        self.assertIsNone(json.loads(self.ledger.read_bytes())["entries"][0]["shown"])
+        self.ok("review-decisions", "--impact", "Publish dates now differ")
+        current = self.claim("D1")
+        self.assertNotEqual(old["card"], current["card"])
+        self.reconcile(current, self.delivery(current, where="reply 4"))
+        self.assertIn("clarify", self.reply(old, "late", "Option B", reject=True))
+        self.assertEqual(self.ok("next")["decisionQueue"]["open"], ["D1"])
+        self.reply(current, "confirmed", "Publish next month")
+        self.assertFalse(self.ok("next")["decisionQueue"]["open"])
+
+    def test_manual_ledger_writes_cannot_bypass_an_unreconciled_claim(self):
+        self.decide("add", "--question", "What is the date?", *FIELDS)
+        self.start(self.research, self.review, decisionIds=["D1"])
+        self.ok("review-decisions", "--impact", "Confirm the deadline", "--area", "R1", "research", "dates")
+        claim = self.claim("D1")
+        receipt = self.delivery(claim)
+        at = json.loads(self.host_file.read_text())["deliveries"][-1]["at"]
+        self.decide("shown", "D1", "--where", "reply 3", "--at", at)
+        self.decide("answer", "D1", "--source", "owner", "--where", "deadline", "--at", at, "--ruling", "Today")
+        self.original("deadline", "ruling", "Today", decision="D1", card=claim["card"], at=at, purpose="design")
+        link = ("link-ruling", "--decision", "D1", "--purpose", "design", "--source-ref", "deadline", "--principal", "owner")
+        self.assertIn("reconcile-card", self.write(*link, reject=True))
+        self.reconcile(claim, receipt)
+        self.write(*link)
+
+
+class Reviews(checkpoint.Checkpoint):
+    def test_interrupted_shown_and_answer_reconcile_by_source_without_another_ledger_write(self):
+        self.env.pop("ORCHESTRATE_STORE", None)
+        self.start(task("report"))
+        self.ask("report")
+        self.ok("review-decisions", "--impact", "Confirm the publication branch")
+        claim = self.ok("claim-card", "--decision", "D1", "--writer", "lead",
+                        "--seen", self.ok("next")["token"])["receipt"][0]
+
+        def interrupt(command, args, step, field):
+            # With no store: journal, backup and replace each private record, clear journal, then the ledger write.
+            token = self.ok("next")["token"]
+            self.env["ORCHESTRATE_CRASH_AT"] = str(step)
+            result = self.run_cli(command, *args, "--writer", "lead", "--seen", token)
+            self.env.pop("ORCHESTRATE_CRASH_AT")
+            self.assertEqual(result.returncode, 75, result.stderr)
+            ledger = self.ledger.read_bytes()
+            self.assertIsNotNone(json.loads(ledger)["entries"][0][field])
+            self.assertTrue(any(item[0] == "reconcile" for item in self.resumed_items()))
+            self.assertIsNone(self.ok("next")["decisionQueue"]["askNext"])
+            self.ok(command, *args, "--writer", "lead", "--seen", self.ok("next")["token"])
+            self.assertEqual(self.ledger.read_bytes(), ledger)
+            self.assertFalse(any(item[0] == "reconcile" for item in self.resumed_items()))
+
+        interrupt("reconcile-card", ("--claim", claim["id"], "--receipt", self.delivery(claim)), 5, "shown")
+        self.original("confirmed", "ruling", "Use main", decision="D1", card=claim["card"], purpose="design", at=ago(0))
+        interrupt("reply-card", ("--source-ref", "confirmed", "--principal", "owner", "--text", "Use main"), 7, "ruling")
+        self.ok("review-decisions", "--impact", "Main confirmed by owner")
+        self.assertEqual(self.ok("next")["launchable"], ["report"])
+
+    def test_changed_inputs_and_every_affected_descendant_need_a_current_disposition(self):
+        self.decide("add", "--question", "Which audience?", *FIELDS, "--block", "demo/report")
+        self.decide("add", "--question", "Which deadline?", *FIELDS)
+        tasks = [task("report"), task("check", "verifier", dependsOn=["report"]), task("other")]
+        plan = dict(decisionIds=["D1", "D2"], decisionAreas=["Audience", "Deadline", "Translation", "Dates"])
+        self.start(*tasks, **plan, decisionRoutes=[{"topic": "Translation", "after": ["D1"]}])
+        review = ("review-decisions", "--impact", "Translation depends on audience")
+        audience = ("--area", "A1", "decision", "D1")
+        areas = (*audience, "--area", "A2", "decision", "D2", "--area", "A3", "conditional", "Translation",
+                 "--area", "A4", "fact", "archive: dates match")
+        before = self.ok("next")["decisionQueue"]
+        self.assertEqual(before["open"], ["D1", "D2"])
+        flags = review_flags(before, "Record independent questions")
+        self.assertIn("--change", self.refused(*review, *areas))
+        self.assertIn("--change", self.refused(*review, *areas, *flags[5:]))
+        self.assertIn("repeated", self.refused(*review, *areas, *flags, *flags[:5]))
+        self.ok(*review, *areas, *flags)
+        self.assertIn("current", self.refused(*review, *areas, *flags))
+        self.assertEqual(self.ok("next")["decisionQueue"]["askNext"], "D1")
+        self.dispatch("other")
+        self.finish("other")
+        self.decide("render")
+        self.decide("shown", "D1", "--where", "reply 1")
+        self.decide("answer", "D1", "--source", "owner", "--where", "message", "--ruling", "Internal only")
+        self.link_answer("D1", "design")
+        self.assertIn("Translation", self.refused(*review))
+        self.plan(*tasks, **plan)
+        self.ok("sync", seen=False)
+        after = self.ok("next")["decisionQueue"]
+        self.assertEqual(after["gaps"], ["A1", "A3"])
+        self.assertEqual(after["coverage"]["A4"]["detail"], "archive: dates match")
+        self.assertIn("task:check", after["reconsider"])
+        self.assertNotIn("D2", after["reconsider"])
+        resolution = (*audience, "--area", "A3", "settled", "Internal reports need no translation")
+        self.assertIn("stale", self.refused(*review, *resolution, *flags))
+        fresh = review_flags(after, "Internal only, no translation")
+        self.assertIn("--reconsider", self.refused(*review, *resolution, *fresh[:-4]))
+        self.ok(*review, *resolution, *fresh)
+        out = self.ok("next")
+        self.assertIn("other", out["toIntegrate"])
+        self.assertEqual(out["decisionQueue"]["askNext"], "D2")
+        self.assertIn("present", [a["type"] for a in out["actions"]])
+        self.plan(*tasks, **{**plan, "goal": "Prepare a public report"})
+        self.ok("sync", seen=False)
+        goal = self.ok("next")["decisionQueue"]
+        self.assertIn("D1", goal["reviewIds"])
+        self.assertEqual(json.loads(self.ledger.read_bytes())["entries"][0]["ruling"]["text"], "Internal only")
+        self.assertIn("--change", self.refused(*review, *areas[:8], *resolution[4:], *areas[-4:]))
+
+    def test_modified_handoff_at_the_same_path_reopens_only_its_basis(self):
+        self.start(task("research"), decisionAreas=["Date", "Audience"],
+                   outcomes=[{"outcome": "Confirm date", "criteria": ["A1"], "tasks": ["research"]}])
+        self.dispatch("research")
+        self.finish("research")
+        self.ok("review-decisions", "--impact", "Read both sources", "--area", "A1", "fact", "source: June",
+                "--area", "A2", "settled", "The request names readers")
+        path = self.workspace / self.row("research")["handoffPath"]
+        path.write_text(path.read_text() + "The event was actually in July.\n")
+        queue = self.ok("next")["decisionQueue"]
+        self.assertEqual(queue["gaps"], ["A1"])
+        self.assertEqual([c["id"] for c in queue["changes"]], ["result:research"])
+
+    def test_merged_cycle_is_a_fault_even_when_one_parent_is_outside_the_run(self):
+        self.ask("report")
+        self.decide("add", "--question", "Other?", *FIELDS, "--after", "D1")
+        self.start(task("report"))
+        ledger = json.loads(self.ledger.read_bytes())
+        ledger["entries"][0]["after"] = ["D2"]
+        self.ledger.write_text(json.dumps(ledger))
+        self.assertIn("cycle", self.ok("next")["decisionQueue"]["fault"])

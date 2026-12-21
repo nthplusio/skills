@@ -175,10 +175,22 @@
             "goal": {"type": "string"},
             "inputs": {"type": "object", "additionalProperties": {"type": "string"}},
             "proposals": {"type": "object", "additionalProperties": {"type": "string"}},
+            "edges": {"type": "object", "additionalProperties": {"type": "array", "items": {"type": "string"}}},
+            "links": {"type": "object", "additionalProperties": {"type": "object"}},
+            "changes": {"type": "array", "items": {
+              "type": "object", "required": ["id", "before", "content", "digest", "areas", "affected"]
+            }},
+            "dispositions": {"type": "object", "additionalProperties": {
+              "type": "object", "required": ["action", "reason"], "additionalProperties": false,
+              "properties": {
+                "action": {"enum": ["retain", "revise", "supersede", "retire"]},
+                "reason": {"type": "string", "minLength": 1}
+              }
+            }},
             "coverage": {"type": "object", "additionalProperties": {
               "type": "object", "required": ["kind", "detail"], "additionalProperties": false,
               "properties": {
-                "kind": {"enum": ["decision", "conditional", "research", "settled"]},
+                "kind": {"enum": ["decision", "conditional", "research", "settled", "fact"]},
                 "detail": {"type": "string", "minLength": 1}
               }
             }},

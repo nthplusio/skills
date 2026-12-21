@@ -78,8 +78,10 @@ class Upgrade(base.Workspace):
         self.assertEqual(done.returncode, 0, done.stderr)
 
     def write(self, command, *argv, skill=base.SKILL, code=0):
-        token = self.cli("next", self.workspace, skill=skill)["token"]
-        return self.cli(command, self.workspace, "--writer", "lead", "--seen", token, *argv, skill=skill, code=code)
+        view = self.cli("next", self.workspace, skill=skill)
+        if command == "review-decisions":
+            argv = (*argv, *base.review_flags(view["decisionQueue"], argv[argv.index("--impact") + 1]))
+        return self.cli(command, self.workspace, "--writer", "lead", "--seen", view["token"], *argv, skill=skill, code=code)
 
     def recover(self, *args, **kwargs):
         return self.cli(*args, *self.common, script="recover", **kwargs)
