@@ -663,6 +663,7 @@
               "properties": {
                 "reuse": {"type": "string", "minLength": 1},
                 "claim": {"type": "object"},
+                "assignment": {"type": "object"},
                 "send": {"type": "object"},
                 "at": {
                   "$ref": "#/$defs/moment"
@@ -833,6 +834,7 @@
         },
         "newInput": {"type": "boolean"},
         "modelProfile": {"enum": ["primary", "backup"]},
+        "reservation": {"type": "object"},
         "claim": {"type": "object"},
         "send": {"type": "object"},
         "agentId": {

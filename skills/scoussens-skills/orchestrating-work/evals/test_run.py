@@ -336,7 +336,12 @@ class Dispatch(Workspace):
     def test_the_model_that_ran_is_recorded(self):
         self.start(task("a"), task("b"))
         self.dispatch("a", "--model", f"{OPUS}@high", "--handle-kind", "subagent")
-        self.assertEqual(self.row("a")["history"],
+        history = self.row("a")["history"]
+        reservation = history[0].pop("reservation")
+        self.assertEqual(reservation["title"], f"{self.state()['run']['runId']} a a1")
+        self.assertLessEqual(reservation["at"], history[0]["startedAt"])
+        self.assertEqual(reservation["brief"], hashlib.sha256(self.brief("a").read_bytes().rstrip()).hexdigest())
+        self.assertEqual(history,
                          [{"attempt": 1, "agentId": "T-a", "handleKind": "subagent", "term": "helper",
                            "model": f"{OPUS}@high", "startedAt": self.row("a")["startedAt"], "where": None,
                            "route": None, "collect": None, "onLeadModel": False, "closed": None,
@@ -2049,9 +2054,8 @@ class Slots(Workspace):
         self.one_finished_one_running(authority=CLOSES)
         self.refused("reserve", "--task", "c")
         self.ok("reserve", "--task", "c", "--reuse", "T-a")
-        # Launched on a new agent after all: T-a is still open, so that makes three.
-        self.assertIn("T-a finished and is still open", self.refused("dispatch", "--task", "c", "--handle-id", "T-new",
-                                                                     "--handle-kind", "thread"))
+        self.assertIn("reserved for T-a", self.refused("dispatch", "--task", "c", "--handle-id", "T-new",
+                                                       "--handle-kind", "thread"))
         self.ok("dispatch", "--task", "c", "--handle-id", "T-a", "--handle-kind", "thread")
         found = self.ok("next")
         self.assertEqual((found["workers"], found["toClose"]),

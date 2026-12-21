@@ -7,6 +7,7 @@ from test_acceptance import GoalRuns, WORKER
 import test_denials
 import test_intake
 import test_operations
+from test_operations import ENV, FIT
 from test_run import task
 
 
@@ -71,6 +72,18 @@ class ReservationReceipts(GoalRuns):
         budget = self.ok("next")["launchBudget"]
         self.assertEqual((budget["used"], budget["reserved"], budget["remaining"]), (1, 0, 0))
 
+    def bind(self, name, handle):
+        self.refused("dispatch", "--task", name, "--handle-id", handle)
+        self.refused("reserve", "--task", name, "--reuse", "T-wrong")
+        step, = [a for a in self.ok("reconcile")["actions"] if a.get("task") == name]
+        self.assertEqual(step["do"], "reserve")
+        for advice in (step["command"], self.ok("next")["doNow"], self.verdict()["next"]):
+            self.assertIn(f"--reuse {handle}", str(advice))
+            self.assertNotIn("dispatch --prepare", str(advice))
+        result = self.ok("reserve", "--task", name, "--reuse", handle)
+        self.assertIn("Do not send", result["next"])
+        return result
+
     def test_unreserved_start_owns_the_only_slot_before_any_launch_intent(self):
         self.start(task("build"), task("other"))
         self.entry()
@@ -91,6 +104,7 @@ class ReservationReceipts(GoalRuns):
         self.inventory()
         self.refused("release", "--task", "build")
         self.assertIn("ceiling", self.refused("dispatch", "--task", "other", "--handle-id", "T-other"))
+        self.bind("build", "T-build")
         self.assert_accounting_only("build", observation)
 
     def test_delayed_listing_captured_before_reservation_blocks_the_unchecked_intent(self):
@@ -120,11 +134,13 @@ class ReservationReceipts(GoalRuns):
         self.plan(task("build"), task("other"))
         self.ok("sync", seen=False)
         self.refused("reserve", "--task", "build")
+        self.ok("reserve", "--task", "build", "--reuse", "T-build")
         self.dispatch("build")
         self.inventory({**first, "handle": "T-next", "title": f"{title} a2"})
         self.inventory()
         self.ok("complete", "--task", "build", "--result", "error")
         self.refused("reserve", "--task", "build")
+        self.ok("reserve", "--task", "build", "--reuse", "T-next")
         self.ok("dispatch", "--task", "build", "--handle-id", "T-next")
         self.assertEqual([a["agentId"] for a in self.row("build")["history"]], ["T-build", "T-next"])
 
@@ -149,7 +165,197 @@ class ReservationReceipts(GoalRuns):
         self.original("hold", "pause", "Wait", release="Owner says go")
         self.record("pause", "hold", "Wait", "--scope", "goal")
         self.refused("release", "--task", "dates", "--evidence", "No reservation")
+        self.bind("dates", "T-one")
         self.assert_accounting_only("dates", observation)
+
+    def test_early_scarce_worker_holds_space_and_recovers_once_after_denial(self):
+        self.start({**self.research, "fit": FIT}, {**self.research, "name": "other", "fit": FIT})
+        self.enter()
+        self.inventory(environments=[ENV])
+        brief = self.root / "work.md"
+        brief.write_text(self.quality("brief", "--task", "dates").stdout)
+        self.call = ("dispatch", "--task", "dates", "--handle-id", "T-one", "--brief", brief,
+                     "--route", "transfer", "--collect", "wait")
+        self.worker = {**WORKER, "handle": "T-one", "state": "working", "archived": False, "environment": "native",
+                       "title": f"{self.state()['run']['runId']} dates a1", "routes": ["transfer"], "collect": ["wait"]}
+        observation = self.inventory(self.worker, environments=[ENV])
+        self.refused("reserve", "--task", "other")
+        self.refused(*self.call)
+        self.deny("dates")
+        self.enter()
+        self.inventory(self.worker, environments=[ENV])
+        reservation = self.bind("dates", "T-one")
+        self.assertEqual(reservation["claim"], {**FIT, "location": "scratch"})
+        self.refused("reserve", "--task", "other")
+        test_operations.Operations.ceiling(self, 1, 1)
+        self.assert_accounting_only("dates", observation)
+        self.assertEqual(self.row("dates")["history"][0]["claim"], reservation["claim"])
+
+    def test_two_early_workers_can_bind_in_turn_without_overbooking_storage(self):
+        names = ("dates", "other")
+        self.start(*({**self.research, "name": name, "fit": FIT} for name in names))
+        self.enter()
+        self.inventory(environments=[ENV])
+        workers = []
+        for name in names:
+            self.quality("brief", "--task", name).check_returncode()
+            workers.append({**WORKER, "handle": f"T-{name}", "state": "working", "archived": False,
+                            "environment": "native", "title": f"{self.state()['run']['runId']} {name} a1",
+                            "routes": ["transfer"], "collect": ["wait"]})
+        self.inventory(*workers, environments=[ENV])
+        self.ok("reserve", "--task", "dates", "--reuse", "T-dates")
+        second = ("reserve", "--task", "other", "--reuse", "T-other")
+        self.assertIn("more bytes", self.refused(*second))
+        self.inventory(*workers, environments=[{**ENV, "locations": {"scratch": 160}}])
+        self.assertEqual(self.ok(*second)["claim"], {**FIT, "location": "scratch"})
+        self.assertEqual(self.ok("reconcile")["capacity"]["used"], 2)
+
+    def test_early_verifier_must_match_the_environment_and_can_only_prove_its_criteria(self):
+        self.start(self.research, {**self.review, "fit": FIT}, acceptanceCriteria=["One", "Two"])
+        self.enter()
+        self.observe()
+        result = self.attempt("dates")
+        brief = self.root / "check.md"
+        brief.write_text(self.quality("brief", "--task", "review").stdout)
+        call = ("dispatch", "--task", "review", "--handle-id", "T-check", "--brief", brief,
+                "--route", "transfer", "--collect", "wait")
+        worker = {"model": self.row("review")["model"], "handle": "T-check", "state": "working", "archived": False,
+                  "title": f"{self.state()['run']['runId']} review a1", "routes": ["transfer"], "collect": ["wait"]}
+        self.inventory({**worker, "environment": "portable"}, environments=[ENV])
+        self.refused(*call)
+        self.refused("reserve", "--task", "review", "--reuse", "T-check")
+        self.inventory({**worker, "environment": "native"}, environments=[ENV])
+        self.refused(*call)
+        self.ok("reserve", "--task", "review", "--reuse", "T-check")
+        self.inventory({**worker, "environment": "portable"}, environments=[ENV])
+        self.refused(*call)
+        self.inventory({**worker, "environment": "native"}, environments=[ENV])
+        self.refused(*call, "--route", "shared")
+        self.refused(*call, "--brief", self.brief("review"))
+        self.ok(*call)
+        self.observe()
+        report = self.root / "report.md"
+        report.write_text("## Verification\nunit-test-verified\n## Target\ndates\nFindings: []\n")
+        self.ok("complete", "--task", "review", "--result", "finished", "--handoff", report, "--attempt", 1,
+                "--handle-id", "T-check")
+        rejected = self.quality("check", "--criterion", "R1", "--criterion", "R2", "--reviewer", "T-check",
+                                "--outcome", "pass", "--method", "compare", "--expected", "one", "--observed", "one",
+                                "--result-file", result)
+        self.assertIn("cannot prove", rejected.stderr)
+        self.check("--result-file", result)
+
+    def test_sibling_listing_protects_the_original_reservation_and_the_goals_only_slot(self):
+        self.ordinary()
+        goal = json.loads((self.workspace / "parent.json").read_text())["goal"]
+        self.use("second")
+        self.plan(task("second"), rootSlug="second")
+        self.ok("init", "--goal", goal)
+        self.entry()
+        observation = self.inventory(self.worker)
+        self.use("demo")
+        self.refused("release", "--task", "build")
+        self.use("second")
+        self.refused("dispatch", "--task", "second", "--handle-id", "T-second")
+        self.use("demo")
+        self.assert_accounting_only("build", observation)
+
+    def test_a_later_sibling_sighting_of_the_dispatched_handle_holds_retry_without_another_charge(self):
+        goal = self.start(task("build"))["goal"]
+        self.entry()
+        self.inventory()
+        self.dispatch("build")
+        self.ok("complete", "--task", "build", "--result", "error")
+        self.use("second")
+        self.plan(task("second"), rootSlug="second")
+        self.ok("init", "--goal", goal)
+        self.entry()
+        self.inventory({"handle": "T-build", "state": "working", "archived": False})
+        self.use("demo")
+        self.inventory()
+        self.assertIn("T-build", self.refused("reserve", "--task", "build"))
+        self.refused("dispatch", "--task", "build", "--handle-id", "T-new")
+        self.assertEqual(self.ok("reconcile")["capacity"]["used"], 1)
+        budget = test_operations.Operations.ceiling(self, 1, 2)
+        self.assertEqual((budget["used"], budget["reserved"], budget["remaining"]), (1, 0, 1))
+        self.inventory({"handle": "T-build", "state": "idle", "archived": False})
+        self.assertEqual(self.ok("reserve", "--task", "build")["attempt"], 2)
+
+    def test_late_listing_reclaims_the_released_slot_before_a_second_check(self):
+        self.ordinary()
+        self.ok("release", "--task", "build")
+        op = test_operations.Operations.launch_intent(self, "build")
+        observation = self.inventory(self.worker)
+        self.write("effect", "--check", op, reject=True)
+        self.write("effect", "--settle", op, "--outcome", "failed", "--evidence", "never checked")
+        self.write("effect", "--intend", "launch", "--target", "build", reject=True)
+        self.refused("reserve", "--task", "other")
+        self.assert_accounting_only("build", observation)
+
+    def test_late_sibling_listing_restores_the_seat_and_prevents_a_second_send(self):
+        test_operations.Operations.assignment(self, fit=FIT)
+        self.worker.update(environment="native", state="working")
+        self.inventory(environments=[ENV])
+        self.ok("release", "--task", "dates")
+        goal = self.ok("next")["goalId"]
+        self.use("second")
+        self.plan({**self.research, "name": "second", "fit": FIT}, rootSlug="second")
+        self.ok("init", "--goal", goal)
+        self.enter()
+        observation = self.inventory(self.worker, environments=[ENV])
+        self.refused("reserve", "--task", "second")
+        self.refused("adopt", "--handle-id", "T-one", "--note", "Unclaimed worker")
+        test_operations.Operations.ceiling(self, 1, 1)
+        self.assertEqual(self.ok("next")["launchBudget"]["reserved"], 1)
+        self.use("demo")
+        self.inventory(environments=[ENV])
+        self.assert_accounting_only("dates", observation)
+        self.assertEqual(self.row("dates")["history"][0]["claim"], {**FIT, "location": "scratch"})
+
+    def test_late_sighting_blocks_an_already_reserved_sibling_send(self):
+        test_operations.Operations.assignment(self)
+        test_operations.Operations.ceiling(self, 1, 1)
+        self.inventory()
+        self.ok("release", "--task", "dates")
+        goal = self.ok("next")["goalId"]
+        self.use("second")
+        self.plan({**self.research, "name": "second"}, rootSlug="second")
+        self.ok("init", "--goal", goal)
+        self.enter()
+        self.inventory()
+        brief = self.root / "second.md"
+        brief.write_text(self.quality("brief", "--task", "second").stdout)
+        title = self.ok("reserve", "--task", "second")["title"]
+        idle = {**self.worker, "handle": "T-two", "title": title}
+        self.inventory(idle, {**self.worker, "state": "working"})
+        self.inventory(idle)
+        self.assertIn("ceiling", self.refused("dispatch", "--prepare", "--task", "second", "--handle-id", "T-two",
+                                              "--brief", brief, "--route", "transfer", "--collect", "wait"))
+        self.ok("adopt", "--handle-id", "T-two", "--note", "Unused acknowledgement")
+        self.ok("release", "--task", "second", "--evidence", "No brief sent")
+        self.use("demo")
+        self.ok(*self.call)
+        self.assertEqual(self.ok("next")["launchBudget"]["used"], 1)
+
+    def test_released_reuse_follows_the_handle_even_under_its_original_title(self):
+        self.start(self.research)
+        self.enter()
+        self.ok("adopt", "--handle-id", "T-old", "--note", "Prior research")
+        worker = {**WORKER, "handle": "T-old", "archived": False, "title": "prior research",
+                  "routes": ["transfer"], "collect": ["wait"]}
+        self.inventory(worker)
+        brief = self.root / "work.md"
+        brief.write_text(self.quality("brief", "--task", "dates").stdout)
+        self.ok("reserve", "--task", "dates", "--reuse", "T-old")
+        self.inventory(worker)
+        self.ok("release", "--task", "dates", "--evidence", "No message")
+        self.inventory({**worker, "state": "working"})
+        self.refused("reserve", "--task", "dates")
+        self.assertEqual(self.ok("reconcile")["capacity"]["used"], 1)
+        call = ("dispatch", "--task", "dates", "--handle-id", "T-old", "--brief", brief,
+                "--route", "transfer", "--collect", "wait")
+        self.refused(*call, "--prepare")
+        self.ok(*call)
+        self.assertEqual(self.row("dates")["attempts"], 1)
 
     def assert_settle_then_dispatch(self, name, observation):
         self.settle("absent", reject=True)
@@ -397,8 +603,9 @@ class ReservationReceipts(GoalRuns):
         self.assertNotEqual(title, self.worker["title"])
         self.deny("build")
         self.inventory(self.worker)
-        self.refused(*self.call)
-        self.ok("release", "--task", "build")
+        self.refused("release", "--task", "build")
+        self.ok(*self.call)
+        self.assertEqual(self.row("build")["attempts"], 1)
 
     def dispute_release(self):
         self.original("hold", "pause", "Wait", release="Owner says go")
