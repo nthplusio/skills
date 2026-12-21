@@ -4732,7 +4732,7 @@ def standing_rules(workspace):
             "Save each agent's final message to a file unedited and pass that file to complete.",
             "Running only means dispatched: before calling a task running, inspect its agent; idle with no handoff "
             "is stalled.",
-            "Run next before each write. Pass its fresh token as --seen.",
+            "Every write needs --seen with the token from a next run after the last change.",
             "Ask the owner anything only through the decision-needed skill.",
             f"Decisions: `{record}`. Use claim-card before sending, reconcile-card after delivery and reply-card "
             "for answers. Give the summary line.",
