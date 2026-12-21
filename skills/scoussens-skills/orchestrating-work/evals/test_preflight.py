@@ -110,7 +110,7 @@ class Preflight(GoalRuns):
         title = self.ok("reserve", "--task", "dates")["title"]
         self.observe_title(title)
         self.parity({"dates": "reserved"}, [])
-        self.ok("dispatch", "--task", "dates", "--handle-id", "T-existing", "--brief", brief, "--route", "transfer")
+        self.send_assignment("dates", "T-existing", "--brief", brief, "--route", "transfer", "--collect", "wait")
         self.assertEqual(self.row("dates")["attempts"], 1)
 
     def test_uncertain_effect_only_holds_its_target(self):
@@ -130,7 +130,7 @@ class Preflight(GoalRuns):
         self.enter()
         for handle in ("T-old", "T-busy"):
             self.ok("adopt", "--handle-id", handle, "--note", "Retain the prior finding")
-        workers = [{**WORKER, "handle": "T-old", "archived": False},
+        workers = [{**WORKER, "handle": "T-old", "archived": False, "routes": ["transfer"], "collect": ["wait"]},
                    {**WORKER, "handle": "T-busy", "state": "working"}]
         path = self.root / "inventory.json"
         path.write_text(json.dumps(workers))
@@ -139,10 +139,14 @@ class Preflight(GoalRuns):
         brief = self.root / "brief.md"
         brief.write_text(self.quality("brief", "--task", "dates").stdout)
         self.ok("reserve", "--task", "dates", "--reuse", "T-old")
-        args = ("dispatch", "--task", "dates", "--handle-id", "T-old", "--brief", brief, "--route", "transfer")
+        args = ("dispatch", "--task", "dates", "--handle-id", "T-old", "--brief", brief, "--route", "transfer",
+                "--collect", "wait")
         self.refused(*args)
         self.assertEqual(json.loads(self.last.stdout)["reason"]["kind"], "delivery")
-        workers[0]["state"] = "working"
+        path.write_text(json.dumps(workers))
+        self.ok("observe", "--source", "host", "--file", path, *self.writer())
+        send = self.ok(*args, "--prepare")["send"]
+        workers[0].update(state="working", delivery={"id": send["id"], "state": "received"})
         path.write_text(json.dumps(workers))
         self.ok("observe", "--source", "host", "--file", path, *self.writer())
         self.ok(*args)

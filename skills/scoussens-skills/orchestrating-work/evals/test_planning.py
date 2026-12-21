@@ -13,7 +13,7 @@ from test_run import AMP_LIKE, FIELDS, task
 from test_continuation import Checkpoint, later
 
 WORKER = {"handle": "T-dates", "model": "anthropic/claude-opus-5-5", "effort": "medium", "state": "working",
-          "archived": False}
+          "archived": False, "uniqueEvidence": []}
 
 
 def outcome(text, *criteria, **extra):
@@ -190,8 +190,8 @@ class SeatedCriteria(base.Workspace):
         brief = self.root / "dates.brief.md"
         brief.write_text(self.quality("brief", "--task", "dates"))
         self.ok("reserve", "--task", "dates")
-        self.ok("dispatch", "--task", "dates", "--handle-id", "T-dates", "--handle-kind", "thread", "--brief", brief,
-                "--route", "transfer", "--collect", "report")
+        self.send_assignment("dates", "T-dates", "--handle-kind", "thread", "--brief", brief, "--route", "transfer",
+                             "--collect", "report")
         self.observe(WORKER)
         self.ok("inspect", "--task", "dates", "--state", "working")
 
@@ -291,8 +291,8 @@ class SeatedCriteria(base.Workspace):
         brief = self.root / "review.brief.md"
         brief.write_text(self.quality("brief", "--task", "review"))
         self.ok("reserve", "--task", "review")
-        self.ok("dispatch", "--task", "review", "--handle-id", "T-review", "--handle-kind", "thread", "--brief", brief,
-                "--route", "transfer")
+        self.send_assignment("review", "T-review", "--handle-kind", "thread", "--brief", brief, "--route", "transfer",
+                             "--collect", "wait")
         workers = [{**WORKER, "state": "idle"}, {**WORKER, "handle": "T-review", "state": "idle"}]
         self.observe(*workers)
         report = self.root / "review.md"

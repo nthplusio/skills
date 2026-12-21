@@ -142,6 +142,16 @@ def evaluate(snapshot, now):
         need("resend", item["task"], f"{item['task']} needs a corrected handoff",
              "Request a corrected handoff and record it with complete without another dispatch.")
     for item in out["reserved"]:
+        if send := item.get("send"):
+            need("reservation", item["task"], f"{item['task']} awaits delivery confirmation on {send['handle']}",
+                 f"Inspect {send['id']} on that handle. Record dispatch or confirmed non-delivery. Do not resend.", send["id"])
+            continue
+        if snapshot["seated"]:
+            target = item.get("reuse") or item["title"]
+            need("reservation", item["task"], f"{item['task']} is reserved for {target}",
+                 "Confirm the idle worker's effective model, effort and routes without task work. Observe and run "
+                 "dispatch --prepare immediately before sending the brief once.", [target, item.get("claim")])
+            continue
         if item.get("reuse"):
             need("reservation", item["task"], f"{item['task']} is reserved for {item['reuse']}",
                  "Inspect that handle for delivery and its effective model before dispatch or release.")
@@ -230,6 +240,11 @@ def evaluate(snapshot, now):
                "task:<name>|decision:<id>|follow-up:<id>` naming what it still waits for.")
     unasked = []
     for item in out["toClose"]:
+        if item["agentId"] in snapshot["effectTargets"]:
+            continue
+        if item.get("closureAsks") and item["agentId"] in out.get("closureApprovals", []):
+            gates.append({"kind": "owner", "what": f"leave to close {item['agentId']}", "asks": item["closureAsks"]})
+            continue
         kept = item.get("retained")
         if kept:
             what = (f"{item['agentId']} was kept until {', '.join(kept['until'])}, which has cleared" if kept["until"]
@@ -237,8 +252,6 @@ def evaluate(snapshot, now):
                          + (f" (review: {kept['review']})" if kept.get("review") else ""))
             need("close-worker", item["agentId"], what, revisit + (" A review time wakes nobody." if not kept["until"] else ""),
                  kept["until"], kind="pending-closure")
-            continue
-        if item["agentId"] in snapshot["effectTargets"]:
             continue
         if "lifecycle" in out:  # lifecycle.json owns closing: an archive needs intent, a grant and a receipt
             need("close-worker", item["agentId"], f"{item['agentId']} finished and is still open",
@@ -266,7 +279,8 @@ def evaluate(snapshot, now):
         if name not in held:
             need("launch", name, f"{name} can launch now",
                  f"With a current brief, run `{snapshot['reserve']} --task {name}`. Refresh next after any write. "
-                 "Launch under the reserved title and record dispatch.",
+                 + ("Confirm the seat without task work before dispatch --prepare." if snapshot["seated"] else
+                    "Launch under the reserved title and record dispatch."),
                  [snapshot["tasks"][name], quality.get("criteriaDigest"), out["free"], out.get("activeSeats")])
     candidates = out["ready"] + [item["task"] for item in out["retry"]]
     for name in candidates:
@@ -279,7 +293,7 @@ def evaluate(snapshot, now):
         if reuse:
             need("reuse", name, f"{name} can reuse {', '.join(reuse)}",
                  f"Before closing it, reserve `{snapshot['reserve']} --task {name} --reuse {shlex.quote(reuse[0])}` "
-                 "and confirm delivery on that worker. Do not launch another.",
+                 "and observe the seat again before dispatch --prepare. Do not launch another.",
                  [snapshot["tasks"][name], quality.get("criteriaDigest"), reuse], handles=reuse)
         elif kind == "matching-title":
             need("reconcile", name, f"{name}: {why}", "Inspect the matching worker, collect any result, then reconcile.")
@@ -289,6 +303,10 @@ def evaluate(snapshot, now):
             need("member-fault", "capacity", why, "Recover the unreadable run before allocating a shared slot.")
         elif kind == "authority":
             gates.append({"kind": "external", "what": why, "party": "the owner or host", "recovery": why})
+        elif kind in ("environment", "provider") or (kind == "storage" and reason["candidates"]):
+            need("reconcile", name, f"{name}: {why}", why, reason)
+        elif kind in ("worker-fit", "storage"):
+            gates.append({"kind": "external", "what": why, "party": "environment owner", "recovery": why})
         elif kind in ("shared-capacity", "launch-budget"):
             shared = kind == "shared-capacity"
             gates.append({"kind": "capacity" if shared else "budget", "subject": name, "condition": f"{name}: {why}",

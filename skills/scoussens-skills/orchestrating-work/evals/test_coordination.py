@@ -155,8 +155,8 @@ class Repairs(Entry, GoalRuns):
                 self.assertEqual(current["id"], first["id"])
                 subprocess.run(shlex.split(current["do"].split("`")[1]), env=self.env, capture_output=True, check=True)
             elif op == "reservation":
-                self.dispatch(subject, "--handle-kind", "thread", "--brief", self.root / f"{subject}.md",
-                              "--route", "transfer", "--collect", "report")
+                self.send_assignment(subject, f"T-{subject}", "--handle-kind", "thread", "--brief", self.root / f"{subject}.md",
+                                     "--route", "transfer", "--collect", "report")
                 inventory = self.root / "inventory.json"
                 inventory.write_text(json.dumps([{**WORKER, "handle": h, "state": "working"} for h in self.handles()]))
                 self.ok("observe", "--source", "fake host", "--file", inventory, *self.writer())
@@ -247,7 +247,7 @@ class Repairs(Entry, GoalRuns):
         brief = self.root / "dates.md"
         brief.write_text(self.quality("brief", "--task", "dates").stdout)
         self.ok("reserve", "--task", "dates")
-        self.dispatch("dates", "--brief", brief, "--route", "transfer", "--collect", "wait")
+        self.send_assignment("dates", "T-dates", "--brief", brief, "--route", "transfer", "--collect", "wait")
         self.use("first")
         self.observe()
         self.control("pause", "p1")

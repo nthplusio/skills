@@ -713,7 +713,8 @@ class WatchdogOwnership(Checkpoint):
 
 
 class SeatedRun(Checkpoint):
-    worker = {"handle": "T-dates", "model": "anthropic/claude-opus-5-5", "effort": "medium", "state": "idle", "archived": False}
+    worker = {"handle": "T-dates", "model": "anthropic/claude-opus-5-5", "effort": "medium", "state": "idle",
+              "archived": False, "uniqueEvidence": []}
 
     def setUp(self):  # work with no repository: its final check has no candidate commit to bind
         base.Workspace.setUp(self)
@@ -736,7 +737,7 @@ class SeatedRun(Checkpoint):
         brief = self.root / f"{name}.brief.md"
         brief.write_text(self.quality("brief", "--task", name))
         self.ok("reserve", "--task", name)
-        self.dispatch(name, "--brief", brief, "--handle-id", handle, "--route", "transfer", "--collect", "wait")
+        self.send_assignment(name, handle, "--brief", brief, "--route", "transfer", "--collect", "wait")
         self.observe(*workers)
         handoff = self.root / f"{name}.md"
         handoff.write_text(text + "\nFindings: []\n")

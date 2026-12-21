@@ -18,11 +18,16 @@ class Assignment(Workspace):
         self.assertFalse(card["faults"])
         return card
 
-    def observe(self, *workers):
+    def observe(self, *workers, profiles=None):
         path = self.root / "inventory.json"
-        path.write_text(json.dumps(workers))
+        path.write_text(json.dumps({"workers": workers, "profiles": profiles or {}}))
         return self.ok("observe", "--writer", "lead", "--seen", self.ok("next")["token"],
                        "--source", "fake host", "--file", path)
+
+    def provider(self, event, evidence, *workers):
+        profile, state = event.split("-")
+        self.observe(*workers, profiles={profile: {"state": state, "evidence": evidence}})
+        return self.ok("sync", "--model-event", event, "--evidence", evidence)
 
     def quality(self, command, *args):
         return subprocess.run([sys.executable, "-B", SCRIPT.with_name("quality.py"), command, self.workspace,
@@ -67,7 +72,7 @@ class Assignment(Workspace):
         self.permission("msg-1", "archive", "T-old")
         write(self.ok, "grant", "--action", "archive", "--target", "T-old", "--principal", "owner",
               "--authenticated", "--source-channel", "owner-direct", "--source-ref", "msg-1")
-        worker = {"handle": "T-old", "state": "idle", "archived": False}
+        worker = {"handle": "T-old", "state": "idle", "archived": False, "uniqueEvidence": []}
         self.observe(worker)
         self.assertIn("durable checkpoint", self.ok("reconcile")["holds"][0]["why"])
         self.env["ORCHESTRATE_STORE"] = self.briefs.name
@@ -109,8 +114,10 @@ class Assignment(Workspace):
         primary = self.ok("reserve", "--task", "dates")["model"]
         limited = ("sync", "--model-event", "primary-limited", "--evidence", "host: weekly quota reached")
         self.assertIn("reservation", self.refused(*limited))
-        self.dispatch("dates", "--brief", brief, "--route", "transfer", "--collect", "wait")
-        self.assertEqual(self.ok(*limited)["activeSeats"], backup)
+        self.send_assignment("dates", "T-dates", "--brief", brief, "--route", "transfer", "--collect", "wait")
+        healthy = {"handle": "T-dates", "state": "working", "model": primary, "archived": False}
+        self.assertIn("observe primary-limited", self.refused(*limited))
+        self.assertEqual(self.provider("primary-limited", limited[-1], healthy)["activeSeats"], backup)
         self.assertEqual(self.row("dates")["model"], primary)
         self.assertIn("weekly quota", self.state()["attention"][-1]["message"])
         self.assertIn("does not apply", self.refused(*limited))
@@ -126,6 +133,12 @@ class Assignment(Workspace):
         self.ok("complete", "--task", "dates", "--attempt", "1", "--handle-id", "T-dates", "--result", "error")
         self.assertEqual(self.ok("next")["retry"][0]["suggestedModel"], "other/research@high")
         brief.write_text(self.quality("brief", "--task", "dates"))
+        self.assertIn("inactive", self.refused("reserve", "--task", "dates", "--reuse", "T-dates"))
+        worker.update(state="idle", routes=["transfer"], collect=["wait"])
+        self.observe(worker)
+        self.assertIn("confirm other/research@high", self.refused("reserve", "--task", "dates", "--reuse", "T-dates"))
+        worker.update(model="other/research@high")
+        self.observe(worker)
         reserved = self.ok("reserve", "--task", "dates", "--reuse", "T-dates")
         self.assertEqual((reserved["attempt"], reserved["model"]), (2, "other/research@high"))
         self.enter()
@@ -137,12 +150,14 @@ class Assignment(Workspace):
         self.assertEqual(self.ok("reserve", "--task", "dates", "--reuse", "T-dates")["attempt"], 2)
         dispatch = ("dispatch", "--task", "dates", "--handle-id", "T-dates", "--brief", brief,
                     "--route", "transfer", "--collect", "wait")
-        for observation in (worker, {**worker, "model": reserved["model"]}, {**worker, "state": "working"},
-                            {**worker, "state": "idle", "model": reserved["model"]}):
+        self.observe(worker)
+        send = self.ok(*dispatch, "--prepare")["send"]
+        for observation in (worker, {**worker, "state": "working"}, {**worker, "state": "working", "model": primary,
+                            "delivery": {"id": send["id"], "state": "received"}}):
             self.observe(observation)
             self.assertIn("queued switch", self.refused(*dispatch))
         self.assertEqual(self.row("dates")["attempts"], 1)
-        self.observe({**worker, "state": "working", "model": reserved["model"]})
+        self.observe({**worker, "state": "working", "delivery": {"id": send["id"], "state": "received"}})
         self.assertIn("expected other/research@high", self.refused(*dispatch, "--model", primary))
         self.assertEqual(self.ok(*dispatch)["model"], reserved["model"])
         self.ok("complete", "--task", "dates", "--attempt", "2", "--handle-id", "T-dates", "--result", "error")
@@ -151,7 +166,8 @@ class Assignment(Workspace):
         config.write_text(json.dumps(settings))
         self.ok("sync", "--refresh-settings")
         self.assertEqual(self.ok("next")["retry"][0]["suggestedModel"], "other/replacement@medium")
-        self.ok("sync", "--model-event", "primary-restored", "--evidence", "host: allowance available")
+        self.assertIn("predicted reset", self.refused("sync", "--model-event", "primary-restored", "--evidence", "midnight"))
+        self.provider("primary-restored", "host: allowance available", worker)
         self.assertEqual(self.ok("next")["retry"][0]["suggestedModel"], primary)
         self.assertEqual([(h["modelProfile"], h["model"]) for h in self.row("dates")["history"]],
                          [("primary", primary), ("backup", "other/research@high")])
@@ -161,7 +177,7 @@ class Assignment(Workspace):
         self.enter()
         self.observe()
         self.assertIn("--evidence", self.refused("sync", "--model-event", "primary-limited"))
-        self.ok("sync", "--model-event", "primary-limited", "--evidence", "host quota exhausted")
+        self.provider("primary-limited", "host quota exhausted")
         self.assertIn("dates", self.ok("next")["modelHolds"])
         self.assertIn("backup_seats", self.refused("reserve", "--task", "dates"))
         config = self.root / ".nthplusio-skills" / "config.json"
@@ -172,14 +188,14 @@ class Assignment(Workspace):
             if model != "other/model@high":
                 self.assertIn("model@effort", self.refused("sync", "--refresh-settings"))
         self.assertFalse(self.ok("sync", "--refresh-settings")["externalHolds"])
-        self.ok("sync", "--model-event", "backup-limited", "--evidence", "backup quota exhausted")
+        self.provider("backup-limited", "backup quota exhausted")
         self.assertFalse(self.ok("next")["launchable"])
         self.assertIn("Both model profiles", self.refused("reserve", "--task", "dates"))
-        self.ok("sync", "--model-event", "primary-restored", "--evidence", "host primary recovered")
+        self.provider("primary-restored", "host primary recovered")
         self.assertEqual(self.ok("next")["modelLimits"], {"backup": "backup quota exhausted"})
-        self.ok("sync", "--model-event", "primary-limited", "--evidence", "new quota exhausted")
+        self.provider("primary-limited", "new quota exhausted")
         self.assertEqual(self.ok("next")["modelProfile"], "blocked")
-        self.ok("sync", "--model-event", "backup-restored", "--evidence", "host quota restored")
+        self.provider("backup-restored", "host quota restored")
         self.assertEqual(self.ok("reserve", "--task", "dates")["model"], "other/model@high")
 
     def test_support_is_advisory_and_returns_to_the_lead_after_resume(self):
@@ -198,7 +214,7 @@ class Assignment(Workspace):
         seat = self.ok("reserve", "--task", "dates")["model"]
         self.assertIn("support", self.refused("dispatch", "--task", "dates", "--handle-id", "H-dates",
                                              "--handle-kind", "subagent", "--brief", brief))
-        self.dispatch("dates", "--brief", brief, "--route", "transfer", "--collect", "wait")
+        self.send_assignment("dates", "T-dates", "--brief", brief, "--route", "transfer", "--collect", "wait")
         self.observe({"handle": "T-dates", "model": seat, "state": "idle"})
         handoff = self.root / "proposal.md"
         handoff.write_text("## Status\nsuccess\n## Branch\n(no branch)\n## Verification\nunit-test-verified\nFindings: []\n")
@@ -255,7 +271,7 @@ class Assignment(Workspace):
         self.assertIn("Do not invent a date", brief.read_text())
         self.assertIn("before", self.refused("reserve", "--task", "dates", seen=before["token"]))
         self.ok("reserve", "--task", "dates")
-        self.dispatch("dates", "--brief", brief, "--route", "transfer", "--collect", "wait")
+        self.send_assignment("dates", "T-dates", "--brief", brief, "--route", "transfer", "--collect", "wait")
         worker = {"handle": "T-dates", "model": "anthropic/claude-opus-5-5", "effort": "medium", "state": "idle"}
         self.observe(worker)
         card = self.enter()
@@ -270,7 +286,7 @@ class Assignment(Workspace):
         self.assertFalse(self.ok("next")["goalAccepted"])
         brief.write_text(self.quality("brief", "--task", "review"))
         self.ok("reserve", "--task", "review")
-        self.dispatch("review", "--brief", brief, "--route", "transfer", "--collect", "wait")
+        self.send_assignment("review", "T-review", "--brief", brief, "--route", "transfer", "--collect", "wait")
         reviewer = {**worker, "handle": "T-review"}
         self.observe(worker, reviewer)
         report = self.root / "review.md"
@@ -325,7 +341,7 @@ class Assignment(Workspace):
         brief = self.root / "brief.md"
         brief.write_text(self.quality("brief", "--task", "dates"))
         self.ok("reserve", "--task", "dates")
-        self.dispatch("dates", "--brief", brief, "--route", "transfer", "--collect", "wait")
+        self.send_assignment("dates", "T-dates", "--brief", brief, "--route", "transfer", "--collect", "wait")
         self.workspace = self.workspace.parent / "continuation"
         self.workspace.mkdir()
         self.plan(self.research, rootSlug="continuation", repoUrl=None, baseBranch=None)
