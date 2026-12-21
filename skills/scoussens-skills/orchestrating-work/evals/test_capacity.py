@@ -2,10 +2,11 @@
 
 import shlex
 import subprocess
+import sys
 
 from test_acceptance import GoalRuns, WORKER
 from test_operations import ENV, FIT
-from test_run import task
+from test_run import DECISIONS, ago, task
 import test_operations
 import test_receipts
 
@@ -67,6 +68,28 @@ class Capacity(GoalRuns):
 
     def test_sibling_sighting_counts_the_old_handle_once(self):
         self.replacement(sibling=True)
+
+    def test_original_must_finish_before_a_retry_but_still_counts_after_it(self):
+        self.retry_after_idle("T-retry")
+
+    def test_reusing_a_displaced_handle_does_not_refund_its_first_start(self):
+        self.retry_after_idle("T-old")
+
+    def retry_after_idle(self, handle):
+        self.release_build(3)
+        title = self.ok("reserve", "--task", "build")["title"]
+        self.inventory({**self.old, "handle": "T-new", "title": title})
+        self.ok("dispatch", "--task", "build", "--handle-id", "T-new")
+        self.ok("complete", "--task", "build", "--result", "error")
+        self.inventory(self.old)
+        self.entry()
+        self.inventory()
+        self.assertIn("T-old", self.refused("reserve", "--task", "build"))
+        self.inventory({**self.old, "state": "idle"})
+        self.ok("reserve", "--task", "build")
+        self.ok("dispatch", "--task", "build", "--handle-id", handle)
+        self.assertEqual(self.ok("next")["launchBudget"]["used"], 3)
+        self.assertIn("ceiling", self.refused("reserve", "--task", "other"))
 
     def test_two_handles_with_one_title_hold_two_slots_without_fabricating_a_receipt(self):
         self.release_build(2)
@@ -209,31 +232,96 @@ class Capacity(GoalRuns):
         subprocess.run(shlex.split(action["command"]), capture_output=True, env=self.env, check=True)
 
     def test_changed_verifier_limits_never_recommend_an_unrecordable_dispatch(self):
+        self.changed_verifier(early=False)
+
+    def test_late_listing_cannot_expand_an_early_verifiers_scope(self):
+        self.changed_verifier(early=True)
+
+    def test_observed_verifier_can_be_recorded_after_a_veto_but_cannot_certify_it(self):
+        self.start(self.research, self.review)
+        self.enter()
+        self.observe()
+        result = self.attempt("dates")
+
+        def decide(*args):
+            subprocess.run([sys.executable, "-B", DECISIONS, *args, "--ledger",
+                            self.root / ".nthplusio-skills/decisions.json"], check=True, capture_output=True, env=self.env)
+
+        decide("add", "--kind", "decided", "--question", "Use UTC", "--why", "Compare dates")
+        original = self.root / "original.md"
+        original.write_text(self.quality("brief", "--task", "review", "--decision", "D1").stdout)
+        title = self.ok("reserve", "--task", "review")["title"]
+        worker = {"model": self.row("review")["model"], "handle": "T-check", "state": "idle", "archived": False,
+                  "title": title, "routes": ["transfer"], "collect": ["wait"]}
+        self.inventory(worker)
+        captured = ago(0)
+        decide("veto", "D1", "--ruling", "Use local time")
+        call = ("dispatch", "--task", "review", "--handle-id", "T-check", "--route", "transfer", "--collect", "wait")
+        self.refused(*call, "--prepare", "--brief", original)
+        self.assertNotIn("dispatch --prepare", str(self.ok("reconcile")["actions"]))
+        self.inventory({**worker, "state": "working"}, observedAt=captured)
+        updated = self.root / "updated.md"
+        updated.write_text(self.quality("brief", "--task", "review").stdout)
+        self.assertNotEqual(original.read_text(), updated.read_text())
+        self.deny("review")
+        self.entry()
+        self.refused(*call, "--brief", updated)
+        self.ok(*call, "--brief", original)
+        self.observe()
+        report = self.root / "review.md"
+        report.write_text("## Verification\nunit-test-verified\n## Target\ndates\nFindings: []\n")
+        self.ok("complete", "--task", "review", "--result", "finished", "--handoff", report, "--attempt", 1,
+                "--handle-id", "T-check")
+        rejected = self.quality("check", "--criterion", "R1", "--reviewer", "T-check", "--outcome", "pass",
+                                "--method", "compare", "--expected", "one", "--observed", "one", "--result-file", result)
+        self.assertIn("current final verifier", rejected.stderr)
+
+    def changed_verifier(self, early):
         review = {**self.review, "fit": FIT}
         self.start(self.research, review, acceptanceCriteria=["One", "Two"])
         self.enter()
         self.observe()
-        self.attempt("dates")
+        result = self.attempt("dates")
         self.inventory(environments=[ENV])
         brief = self.root / "original.md"
         brief.write_text(self.quality("brief", "--task", "review").stdout)
-        title = self.ok("reserve", "--task", "review")["title"]
-        self.inventory(environments=[ENV])
-        self.ok("release", "--task", "review")
+        if early:
+            title = f"{self.state()['run']['runId']} review a1"
+        else:
+            title = self.ok("reserve", "--task", "review")["title"]
+            self.inventory(environments=[ENV])
+            self.ok("release", "--task", "review")
+        captured = ago(0)
         changed = {**review, "fit": {**FIT, "proves": ["R1", "R2"]}}
         self.plan(self.research, changed, acceptanceCriteria=["One", "Two"])
         self.ok("sync", seen=False)
         self.inventory({"model": self.row("review")["model"], "handle": "T-check", "state": "working", "archived": False,
-                        "title": title, "environment": "native", "routes": ["transfer"], "collect": ["wait"]}, environments=[ENV])
+                        "title": title, "environment": "native", "routes": ["transfer"], "collect": ["wait"]},
+                       observedAt=captured, environments=[{**ENV, "proves": ["R1", "R2"]}])
         call = ("dispatch", "--task", "review", "--handle-id", "T-check", "--route", "transfer", "--collect", "wait")
         self.refused(*call, "--brief", brief)
         updated = self.root / "updated.md"
         updated.write_text(self.quality("brief", "--task", "review").stdout)
+        bind = ("reserve", "--task", "review", "--reuse", "T-check")
+        self.refused(*bind)
         self.refused(*call, "--brief", updated)
         self.held("review", "original", "with dispatch for review")
         self.plan(self.research, review, acceptanceCriteria=["One", "Two"])
         self.ok("sync", seen=False)
         self.assertEqual(self.quality("brief", "--task", "review").stdout, brief.read_text())
+        if early:
+            self.ok(*bind)
         self.assertIn("with dispatch for review", str(self.ok("reconcile")["actions"]))
+        self.refused(*call, "--brief", updated)
         self.ok(*call, "--brief", brief)
         self.assertEqual(self.row("review")["history"][0]["claim"]["proves"], ["R1"])
+        self.observe()
+        report = self.root / "report.md"
+        report.write_text("## Verification\nunit-test-verified\n## Target\ndates\nFindings: []\n")
+        self.ok("complete", "--task", "review", "--result", "finished", "--handoff", report, "--attempt", 1,
+                "--handle-id", "T-check")
+        rejected = self.quality("check", "--criterion", "R1", "--criterion", "R2", "--reviewer", "T-check",
+                                "--outcome", "pass", "--method", "compare", "--expected", "one", "--observed", "one",
+                                "--result-file", result)
+        self.assertIn("cannot prove", rejected.stderr)
+        self.check("--result-file", result)

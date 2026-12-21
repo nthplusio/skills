@@ -969,6 +969,7 @@ def resolved_task(task, settings):
 
 def new_row(task, plan):
     return {"name": task["name"], "type": task["type"],
+            "offer": launch_terms(task),
             "branch": f"orch/{plan['rootSlug']}/{task['name']}",
             "startingRef": task.get("startingRef") or plan.get("baseBranch", "workspace"), "startCommit": None,
             "dependsOn": needs(task), "model": task["model"], "agentId": None, "handleKind": None,
@@ -976,6 +977,17 @@ def new_row(task, plan):
             "finishedAt": None, "lastUpdate": None, "note": None, "attempts": 0, "prNumber": None,
             "verification": None, "verifiedAttempt": None, "integration": None, "reserved": None, "paths": None,
             "whereabouts": None, "inspected": None, "headCommit": None, "history": []}
+
+
+def launch_terms(task):
+    return {k: task[k] for k in ("seat", "model", "fit") if k in task}
+
+
+def issued_brief(run, row):
+    issued = (run.quality or {}).get("briefs", {}).get(row["name"], {})
+    if (issued.get("attempt") == row["attempts"] + 1 and issued.get("plan") == run.meta["planDigest"]
+            and issued.get("writer") == run.meta["writer"]):
+        return issued.get("digest")
 
 
 class Run:
@@ -1355,6 +1367,8 @@ class Run:
         ev = self.evidence(row)
         if not self.final(row) or row["status"] != "handed-off" or row["resultStatus"] != "success":
             return None
+        if row["history"][-1].get("reservation", {}).get("staleBrief"):
+            return "the verifier started under earlier criteria or rulings; verify against the current brief"
         if self.tracks_closeout and (why := sibling("quality").verifier_change(self, row, observed)):
             return why
         if ev is None:
@@ -1485,10 +1499,11 @@ class Run:
             return f"its handoff reported {row['resultStatus']}"
         return None
 
-    def suggested_model(self, row):
+    def suggested_model(self, row, task=None):
         """One effort step up to the configured ceiling, then the step-up seat, then nothing.
         A verifier keeps its seat: it runs again because the work changed, not because it fell short."""
-        task = self.tasks.get(row["name"], {})
+        if task is None:
+            task = self.tasks.get(row["name"], {})
         if task.get("modelHold"):
             return None
         model, step_up = row["model"], lifecycle().active_seats(self.settings).get("step_up")
@@ -2438,18 +2453,6 @@ class Run:
                              and a["run"] == self.workspace.name)
                 continue
             row = self.rows[item["task"]]
-            gate = out["externalHolds"].get(item["task"])
-            if gate or item["task"] in out["superseded"]:
-                what = f"plan.json holds it: {gate}" if gate else "plan.json now supersedes it"
-                steps.append(f"{item['task']} is reserved, and {what}. If you launched an agent titled "
-                             f"`{item['title']}`, stop it; then `{cli('release', '--task', item['task'])}`.")
-                continue
-            asks = out["awaitingDecision"].get(item["task"])
-            if asks:
-                steps.append(f"{item['task']} is reserved, and open decision {', '.join(asks)} now holds it. If you "
-                             f"launched an agent titled `{item['title']}`, stop it; then "
-                             f"`{cli('release', '--task', item['task'])}`.")
-                continue
             if item.get("reuse"):
                 steps.append(f"Inspect {item['reuse']} for delivery of {item['task']}'s new brief and verify its "
                              "model and effort before dispatch. A queued model change is not a restart. "
@@ -3143,10 +3146,13 @@ def cmd_sync(args):
         required = run.settings.get("ledgerRequired", False)
         seat_plan = run.settings.get("seatPlan", False)
         limited = run.settings.get("modelLimits", {})
-        if seat_plan and run.plan_edited() and any(
-                not slot.get("releasedAt") or slot.get("assignment", {}).get("plan") != plan_digest(run.plan)
-                for slot in run.slots.values()):
-            raise Refusal("save the edits separately and restore the last synced plan; reconcile reservations before editing")
+        if seat_plan and run.plan_edited():
+            if any("offer" not in r and r["status"] != "pruned" for r in run.rows.values()):
+                raise Refusal("restore and sync the last plan once to preserve its original launch terms before editing")
+            prior = {s.get("assignment", {}).get("plan") for s in run.slots.values() if s.get("releasedAt")}
+            if (any(r["reserved"] for r in run.rows.values()) or any(not s.get("releasedAt") for s in run.slots.values())
+                    or prior and plan_digest(run.plan) not in prior):
+                raise Refusal("save the edits separately and restore the last synced plan; reconcile reservations before editing")
         if seat_plan and run.reserved() and (args.model_event or args.refresh_settings):
             raise Refusal("reconcile every reservation with dispatch or release before changing plan or model settings")
         if args.model_event or args.evidence is not None:
@@ -3210,12 +3216,27 @@ def cmd_sync(args):
                 run.attention(late)
                 warnings.append(late)
         added, pruned, kept, restored = [], [], [], []
+        # Host listings can arrive after a sync. Retire the old title with its original
+        # terms before replacing the offer, even if the worker started before reserve.
+        if run.plan_edited():
+            for row in run.rows.values():
+                if row["reserved"] or row["status"] in ("running", "pruned"):
+                    continue
+                terms = row.get("offer", {"model": row["model"]})
+                model = terms["model"] if row["status"] == "pending" else run.suggested_model(row, terms) or row["model"]
+                offer = {"title": lifecycle().launch_title(run.meta["runId"], row), "task": terms,
+                         "model": model, "brief": issued_brief(run, row)}
+                if "fit" in terms:
+                    offer["claim"] = terms["fit"]
+                slot = reservation(run, row, offer)
+                row.setdefault("releases", []).append({**slot, "releasedAt": slot["at"], "unbound": True})
         for name, task in run.tasks.items():
             row = run.rows.get(name)
             if row is None:
                 run.rows[name] = new_row(task, run.plan)
                 added.append(name)
                 continue
+            row["offer"] = launch_terms(task)
             if row["status"] == "pruned":
                 # Put back in the plan: it runs again, and the attempts it already spent still count.
                 row.update(status="pending", resultStatus=None, verification=None, verifiedAttempt=None,
@@ -3238,9 +3259,6 @@ def cmd_sync(args):
                 raise Refusal(f"restore {name} to the plan and reconcile its launch before removing it")
             if row["status"] == "running":
                 kept.append(name)
-            elif row["status"] == "pending" and not row["attempts"] and not row.get("releases"):
-                del run.rows[name]
-                pruned.append(name)
             else:
                 row.update(status="pruned", reserved=None)
                 pruned.append(name)
@@ -3534,12 +3552,14 @@ def launch_assignment(run, snapshot, row, shared=True):
     conflicts = [(other, glob, shared and shares) for other, theirs, shares in snapshot["paths"]
                  if other != name and (glob := path_clash(paths, theirs))]
     slot = run.slots.get(name)
-    issued = (run.quality or {}).get("briefs", {}).get(name, {})
-    current = (issued.get("attempt") == row["attempts"] + 1 and issued.get("plan") == run.meta["planDigest"]
-               and issued.get("writer") == run.meta["writer"])
+    brief = issued_brief(run, row)
+    criteria = None
+    if brief and task and snapshot["inventory"] and not run.ledger_fault:
+        quality = sibling("quality")
+        criteria = quality.sha(quality.block(run.quality, run.plan, run.ledger, name))
     return {"row": {**row, "reserved": slot}, "task": task,
             "claimKeys": {key for key, (_, bound) in run.allocation.pending.items() if bound is slot},
-            "brief": issued.get("digest") if current else None,
+            "brief": brief, "criteria": criteria, "plan": run.meta["planDigest"],
             "title": slot["title"] if slot else lifecycle().launch_title(run.meta["runId"], row),
             "excluded": {e["agentId"] for n in independent if n in run.rows for e in run.rows[n]["history"]},
             "model": run.launch_model(row) if task and snapshot["inventory"] else None,
@@ -3588,6 +3608,14 @@ def reservation_advice(run, snapshot, name, slot):
                            evidence=state.get("result"), prepare=stage == "prepare")
     except Refusal as err:
         reason = err.report["reason"] if err.report else {"kind": "worker-fit", "message": str(err)}
+        if not snapshot["inventory"] and not gate and reason["kind"] in ("decision", "plan-hold", "superseded"):
+            why = (f"open decision {', '.join(reason['decisions'])} now holds it" if reason.get("decisions")
+                   else reason["message"].split(";", 1)[0])
+            release = (f"{CLI} release {shell_word(run.workspace.resolve())} --writer {shell_word(run.meta['writer'])} "
+                       f"--seen {run.token} --task {name}")
+            return {"kind": "unused", "operation": slot["title"], "blockedBy": reason,
+                    "message": f"{name} is reserved, and {why}. Confirm nothing started under `{slot['title']}`, "
+                               f"then run `{release}`."}
         return {"kind": "reserved", "handle": handle, "operation": slot["title"], "blockedBy": reason,
                 "message": f"Hold {name} on {handle or slot['title']}: {reason['message'].rstrip('.')}. Recheck with next."}
     if stage == "prepare":
@@ -3638,6 +3666,8 @@ def reservation(run, row, assignment, reuse=None):
     binding = {"run": run.meta["runId"], "task": row["name"], "attempt": row["attempts"] + 1,
                "plan": run.meta["planDigest"],
                "seat": assignment["task"].get("seat"), "model": assignment["model"], "brief": assignment["brief"]}
+    if assignment.get("criteria"):
+        binding["criteria"] = assignment["criteria"]
     slot = {"at": now(), "title": assignment["title"], "assignment": binding}
     if "claim" in assignment:
         slot["claim"] = assignment["claim"]
@@ -3778,20 +3808,20 @@ def cmd_dispatch(args):
         send = reserved.get("send")
         launch = assignment.get("launchReceipt")
         brief = read_brief(run, row, task, args.brief, kind, recording=bool(send or launch))
-        if run.quality and brief is not None and not send:
-            if seated:
+        digest = hashlib.sha256(brief.rstrip().encode()).hexdigest() if brief is not None else None
+        stale = None
+        if run.quality and brief is not None:
+            expected = reserved.get("assignment", {}).get("brief") or assignment["brief"]
+            if launch and expected and digest != expected:
+                raise Refusal("recover the exact issued brief for this attempt. Do not send another brief")
+            if seated and not (send or launch):
                 if row["history"] and (review := row["history"][-1].get("reassessment")):
                     if review["approach"] not in brief or review["evidence"] not in brief:
                         raise Refusal("regenerate the full brief after reassessment and send the revised approach")
-                expected = reserved.get("assignment", {}).get("brief") or assignment["brief"]
-                if expected != assignment["brief"] or expected != sibling("quality").sha(brief.rstrip().encode()):
-                    if launch:
-                        raise Refusal("recover the exact issued brief for this attempt. Do not send another brief")
+                if digest != assignment["brief"]:
                     raise Refusal("generate and send the exact current brief for this attempt before dispatch")
             stale = sibling("quality").brief_problem(run.quality, run.plan, run.ledger, args.task, brief, run.workspace)
-            if stale:
-                if launch:
-                    raise Refusal(f"{stale}; reconcile the original brief. Do not send work again")
+            if stale and not (send or launch and expected):
                 raise Refusal(f"{stale}; stop the agent you launched, send it that brief, then record the launch")
         top = top_of(run.meta["root"])
         evidence = None
@@ -3850,7 +3880,6 @@ def cmd_dispatch(args):
             stored = run.workspace / "briefs" / f"{args.task}.{row['attempts']}.md"
             stored.parent.mkdir(exist_ok=True)
             sibling("persistence").atomic_write(stored, brief.encode())
-        digest = hashlib.sha256(brief.rstrip().encode()).hexdigest() if brief is not None else None
         row["history"].append({"attempt": row["attempts"], "agentId": args.handle_id, "handleKind": kind["native"],
                                "term": kind["term"], "model": model, "startedAt": row["startedAt"],
                                "reservation": {"title": reserved["title"], "at": reserved["at"],
@@ -3858,6 +3887,8 @@ def cmd_dispatch(args):
                                "where": args.where, "route": args.route, "collect": args.collect,
                                "onLeadModel": on_lead_model(kind), "closed": None,
                                "briefPath": str(stored.relative_to(run.workspace)) if stored else None})
+        if stale:
+            row["history"][-1]["reservation"]["staleBrief"] = True
         if run.settings.get("seatPlan"):
             row["history"][-1]["modelProfile"] = lifecycle().model_profile(run.settings)
             if send:
@@ -5125,11 +5156,11 @@ def shared_capacity(run, pool, claims=None, disposals=None, paths=None):
             if claims is not None:
                 for key, (name, binding) in (allocation.active | allocation.pending).items():
                     claim = binding.get("claim")
-                    if binding.get("unbound"):
-                        claim = other.tasks.get(name, {}).get("fit")
-                    if claim:
-                        if claims.setdefault(key, claim) != claim:
-                            raise Refusal(f"reconcile conflicting claims for worker {key}")
+                    if binding.get("unbound") and "offer" not in other.rows[name]:
+                        other.plan_current()
+                        claim = other.tasks[name].get("fit")
+                    if claim and claims.setdefault(key, claim) != claim:
+                        raise Refusal(f"reconcile conflicting claims for worker {key}")
                 disposals.extend({**op, "sibling": other is not run} for op in lifecycle_data(other)["operations"]
                                  if op["action"] == "delete")
             # Keyed by workspace: two runs under one root can carry the same run ID.

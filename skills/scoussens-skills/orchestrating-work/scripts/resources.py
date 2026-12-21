@@ -116,7 +116,7 @@ def fit(obs, assignment, claims, operations):
         elif other.get("bytes") and not other.get("location") and not slot.get("unbound"):
             # Pending claims block new work. Recover existing workers one at a time against bound claims.
             return {"kind": "environment", "message": f"bind the observed worker on {name} before allocating more space"}
-    reserved = slot.get("claim")
+    reserved = None if slot.get("unbound") else slot.get("claim")
     if blocked and (not available or reserved and reserved["location"] in blocked):
         return {"kind": "pending-effect", "message": f"reconcile resource disposal in {name} before use"}
     if reserved:
