@@ -44,6 +44,8 @@ Usage:
 The last seven keep the run's worker lifecycle and authority in lifecycle.json beside state.json, through
 scripts/lifecycle.py: see references/lifecycle.md.
   run.py leads --root DIR [--handle ID] [--paths | --watchdog | --pause-watchdog] [--store DIR] [--hook HARNESS]
+  run.py diagnostic <workspace> --writer ID --seen TOKEN --action ID --input-digest DIGEST
+                    (--failed COMMAND [--reason refused|exception|timeout] | --repaired CHECK)
   run.py resume --root DIR --handle ID [--store DIR] [--hook HARNESS] [--page N]
   run.py checkpoint --root DIR --handle ID
   run.py restore --handle ID [--root DIR] [--store DIR]
@@ -4484,66 +4486,149 @@ def cmd_handoff(args):
             "branch": found["branch"], "commit": found["commit"], "checked": found["checked"], "problems": []}
 
 
+def cmd_diagnostic(args):
+    health = sibling("health")
+    with Lock(args.workspace):
+        run = open_run(args)
+        try:
+            if args.repaired is not None:
+                if not args.repaired.strip() or not health.repair(run.workspace, args.writer, args.action, args.input_digest):
+                    raise Refusal("supply a successful repair check and the exact current fault's action and input digest")
+                return {"ok": True, "cleared": args.action}
+            actions = continuation_check(run, run.overview(across=False))["refusals"]
+            if not any(item.get("id") == args.action and item.get("inputDigest") == args.input_digest for item in actions):
+                raise Refusal("the same action and prerequisites did not recur on reload; follow next instead")
+            health.record(run.workspace, args.writer, args.action, args.input_digest, args.failed, args.reason)
+            return {"ok": True, "suppressed": args.action, "party": "recorder maintainer"}
+        except OSError as err:
+            raise Refusal(health.diagnostics.MANUAL) from err
+
+
+def scan_member(args, run, leading, pointers, limits, progress):
+    marker = run.workspace / "watchdog.paused"
+    if args.pause_watchdog:
+        if args.handle and run.meta.get("watchdog") is True and not marker.exists():
+            marker.touch(exist_ok=False)
+        return True
+    ws = shell_word(run.workspace.resolve())
+    if args.watchdog:
+        if not args.handle or not run.watchdog_enabled() or run.hours_left() == 0:
+            return False  # a skipped evaluation cannot clear a previous fault
+        edited = run.plan_edited()
+        if edited:
+            pointers.append(f"{ws} (review unsynced plan before continuing)")
+        else:
+            out = run.overview(across=False)
+            report = continuation_check(run, out, automatic=True)
+            progress[run.workspace.name] = run.progress(out)
+            if report["verdict"] != "continue":
+                return True
+            kinds = sorted({item["kind"] for item in report["refusals"]})
+            if out["reserved"]:
+                kinds.append("reserved")
+            first = report["refusals"][0]
+            action = f"; first: {first['type']} {first['id']}" if "type" in first else ""
+            pointers.append(f"{ws} ({', '.join(kinds)}{action})")
+        limits.append(run.watchdog_limit())
+        return not edited
+    if marker.exists() and not args.paths:
+        pointers.append(f"{ws}: watchdog.paused suspends automatic recovery only. Check the full instruction. "
+                        "Use sync --watchdog only if continued monitoring is confirmed.")
+    if run.meta["writer"] not in leading and not run.overview(across=False)["settled"]:
+        pointers.append(str(run.workspace.resolve()) if args.paths else
+                        f"You lead orchestrated run {run.meta['runId']} as {run.meta['writer']}, and it is not "
+                        f"finished. Before anything else run `{CLI} next {ws}`: its output restores the run's "
+                        f"state, rules and next steps. Read {SKILL_TEXT} if you no longer hold the skill's text.")
+    return True
+
+
 def cmd_leads(args):
-    """One pointer per lead with a record under root, idle or not, or a recovery fault for one, then one per
-    unsettled run under root that handle leads and no lead record covers. With --watchdog, only the opted-in runs
-    of handle that need continuing, as JSON for a turn-end hook; with --pause-watchdog, pause those runs. Writes
-    only that explicit pause, which never changes a run's token, and never fails."""
-    pointers, limits, leading, progress = [], [], set(), {}
-    if not (args.watchdog or args.pause_watchdog):
-        texts, paths, leading = sibling("persistence").pointers(args.root, args.handle, CLI, SKILL_TEXT, args.store,
-                                                                args.hook)
+    """Keep the plain CLI contract. Protocol 2 adapters require a positive receipt even for an empty scan."""
+    if args.hook_protocol is not None or args.hook_skill:
+        if args.hook_protocol != 2 or not args.hook_skill or Path(args.hook_skill).resolve() != SKILL:
+            raise Refusal("hook binding mismatch")
+    store, diag = sibling("persistence"), sibling("health").diagnostics
+    records = Path(args.root) / ".orchestrate"
+    mode = "watchdog" if args.watchdog else "pause" if args.pause_watchdog else "paths" if args.paths else "entry"
+    pointers, limits, leading, progress, faults = [], [], set(), {}, []
+    if mode in ("entry", "paths"):
+        texts, paths, leading = store.pointers(args.root, args.handle, CLI, SKILL_TEXT, args.store, args.hook,
+                                              args.hook_protocol, args.hook_skill)
         pointers = paths if args.paths else texts
     try:
-        found = sorted((Path(args.root) / ".orchestrate").glob("*/state.json"))
-    except OSError:
-        found = []
-    for path in found:
+        previous = diag.read(records, args.handle)
+        manual = False
+    except diag.ERRORS:
+        previous, manual = [], True
+    held = {item["scope"] for item in previous if item["operation"].endswith("-pause")}
+    if mode == "entry" and not args.hook_protocol:
+        pointers.extend(diag.notices(records, args.handle))
+    expected = set()
+    if args.handle:
+        lead, _, _ = store.find_lead(records, args.handle)
+        if lead:
+            goals, _ = store.goals_of(records, lead["id"])
+            expected = {name for goal in goals for name in goal.get("members", [])
+                        if name and name != ".." and Path(name).name == name}
+    try:
+        found = {path.name for path in records.iterdir() if (path / "state.json").exists()}
+    except FileNotFoundError:
+        found = set()
+    operation = f"scan-{mode}"
+    for name in sorted(expected | found):
+        workspace = records / name
+        scope = diag.identity(name)
+        if args.watchdog and ("lead" in held or scope in held):
+            continue  # a failed suspension cannot authorize another automatic continuation
+        owned = name in expected or args.handle is None
         try:
-            run = Run(path.parent)
-            if args.handle is not None and run.meta["writer"] != args.handle:
-                continue
-            if args.pause_watchdog:
-                if args.handle and run.meta.get("watchdog") is True and not path.parent.is_symlink():
-                    (path.parent / "watchdog.paused").touch(exist_ok=False)
-                continue
-            if args.watchdog:
-                if not args.handle or not run.watchdog_enabled() or run.hours_left() == 0:
+            if workspace.is_symlink():
+                raise ValueError
+            if not owned:
+                owned = json.loads((workspace / "state.json").read_bytes())["run"]["writer"] == args.handle
+                if not owned:
                     continue
-                ws = shell_word(run.workspace.resolve())
-                if run.plan_edited():
-                    pointers.append(f"{ws} (review unsynced plan before continuing)")
-                else:
-                    out = run.overview()
-                    progress[path.parent.name] = run.progress(out)
-                    report = continuation_check(run, out, automatic=True)
-                    if report["verdict"] != "continue":
-                        continue
-                    kinds = sorted({item["kind"] for item in report["refusals"]})
-                    if out["reserved"]:
-                        kinds.append("reserved")
-                    pointers.append(f"{ws} ({', '.join(kinds)})")
-                limits.append(run.watchdog_limit())
+            run = Run(workspace)
+            if args.handle is not None and run.meta["writer"] != args.handle:
+                raise ValueError
+            checked = scan_member(args, run, leading, pointers, limits, progress)
+        except Exception:
+            if not owned:  # no writer or membership links it to this handle
                 continue
-            if run.meta["writer"] in leading or (path.parent / "watchdog.paused").exists():
+            if not args.handle:  # an inventory has no single lead whose private storage it can change
+                if mode == "entry":
+                    pointers.append(f"Orchestrating-work recovery fault: check {shell_word(workspace)} manually.")
                 continue
-            if run.overview()["settled"]:
-                continue
-            if args.paths:
-                pointers.append(str(run.workspace.resolve()))
-                continue
-            ws = shell_word(run.workspace.resolve())
-            pointers.append(f"You lead orchestrated run {run.meta['runId']} as {run.meta['writer']}, and it is not "
-                            f"finished. Before anything else run `{CLI} next {ws}`: its output restores the run's "
-                            f"state, rules and next steps. Read {SKILL_TEXT} if you no longer hold the skill's text.")
-        except Exception:  # a workspace it cannot read is skipped, never an error for the hook calling this
-            continue
-    if limits:
+            try:
+                fault = diag.save(records, args.handle, operation, scope, "unchecked")
+                faults.append(fault)
+                if mode == "entry":
+                    pointers.append(f"{shell_word(workspace)}: {diag.describe(fault)}")
+            except OSError:
+                manual = True
+        else:
+            if checked and previous:
+                try:
+                    diag.clear(records, args.handle, operation, scope)
+                except OSError:
+                    manual = True
+    result = None
+    if limits and not manual:
         message = ("Orchestration watchdog: respect any pause or stop request. Read next and continuation-check for "
                    "these runs. Reconcile existing launches and collect results before retrying. Continue within the "
                    "original authority and limits, or report the blocker.\n" + "\n".join(pointers))
-        return json.dumps({"message": message, "limit": min(limits), "progress": plan_digest(progress)})
-    return ("\n" if args.paths else "\n\n").join(pointers)
+        result = {"message": message, "limit": min(limits), "progress": plan_digest(progress)}
+    elif mode in ("entry", "paths"):
+        result = ("\n" if args.paths else "\n\n").join(pointers)
+    if args.hook_protocol:
+        return json.dumps({"hookProtocol": 2, "result": result, "faults": faults, "manual": manual})
+    if manual:
+        return diag.MANUAL
+    if mode in ("watchdog", "pause"):
+        if faults:
+            return json.dumps({**(result or {}), "faults": faults})
+        return json.dumps(result) if result else ""
+    return result
 
 
 def run_overview(workspace):
@@ -5487,6 +5572,13 @@ def main(argv=None):
     q.add_argument("--ran", action="append", default=[], help="a line for What I ran; repeat")
     q.add_argument("--finding", action="append", default=[], help="a line for Findings; repeat")
     p.set_defaults(func=cmd_handoff)
+    p = command("diagnostic", cmd_diagnostic, writes=True)
+    p.add_argument("--action", required=True)
+    p.add_argument("--input-digest", required=True)
+    mode = p.add_mutually_exclusive_group(required=True)
+    failed = mode.add_argument("--failed", metavar="COMMAND", help="recorder command name, without arguments")
+    mode.add_argument("--repaired", metavar="CHECK", help="the successful manual check for this exact failure")
+    p.add_argument("--reason", choices=("refused", "exception", "timeout"), default="refused")
     p = sub.add_parser("leads", help="for harness hooks: a pointer to each unsettled run this handle leads")
     p.add_argument("--root", default=".", help="the repository that holds .orchestrate/")
     p.add_argument("--handle", help="the lead's handle; without it, every unsettled run")
@@ -5496,12 +5588,16 @@ def main(argv=None):
     mode.add_argument("--pause-watchdog", action="store_true", help="suspend automatic recovery for --handle until sync --watchdog")
     p.add_argument("--store", help="the lead's store, to report a lead whose record is gone; defaults to ORCHESTRATE_STORE")
     p.add_argument("--hook", metavar="HARNESS", help="the harness whose hook asks, named in the resume command it prints")
+    p.add_argument("--hook-protocol", type=int)
+    p.add_argument("--hook-skill")
     p.set_defaults(func=cmd_leads)
     p = sub.add_parser("resume", help="the lead's resume card, also with no run open; run it first after any restart")
     p.add_argument("--root", default=".", help="the folder that holds .orchestrate/")
     p.add_argument("--handle", required=True, help="the lead's own handle")
     p.add_argument("--store", help="the lead's store; defaults to the one its record names, then ORCHESTRATE_STORE")
     p.add_argument("--hook", metavar="HARNESS", help="set when a hook's pointer brought you here, to record it works")
+    p.add_argument("--hook-protocol", type=int)
+    p.add_argument("--hook-skill")
     p.add_argument("--page", type=int, help="print this page of obligations instead of the card")
     p.set_defaults(func=cmd_resume)
     p = sub.add_parser("checkpoint", help="checkpoint the lead's records to its store now")
@@ -5566,6 +5662,7 @@ def main(argv=None):
     p.add_argument("--grant", required=True, help="the owner's transfer grant on this run")
     p.add_argument("--checkpoint", required=True, help="the checkpoint reconcile printed, after you verified it")
 
+    failed.choices = (*sub.choices, "freeze", "amend", "brief")
     args = parser.parse_args(argv)
     if not args.command:
         print(__doc__)
@@ -5573,8 +5670,10 @@ def main(argv=None):
     if args.command == "leads":
         try:
             text = args.func(args)
-        except Exception as err:  # silence would hide a lead; the hook passes this on
-            text = f"Orchestrating-work recovery fault: run.py leads failed ({err.__class__.__name__}: {err})."
+        except Exception:
+            if args.hook_protocol is not None:
+                return 1  # the supervising adapter records this independently of the failed recorder
+            text = "Orchestrating-work recovery fault: run.py leads failed. Check the recorder and run resume manually."
         if text:
             print(text)
         return 0
