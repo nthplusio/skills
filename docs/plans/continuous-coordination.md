@@ -275,6 +275,19 @@ Include new durable facts in checkpoint and restore coverage. Keep recovery stor
 
 Keep host operations in adapters. Declare new capability needs in skill metadata and resolve them through `harness-discovery`. If the shared ledger format must change, update `decision-needed` first and refresh its checked copies in `orchestrating-work`, `tracking-projects`, `consolidating-orchestration`, and `pr-review-round`. Prefer keeping private routing claims out of the ledger. Preserve existing dashboard and CLI contracts. Preview migration on a disposable old run before any live upgrade. Publishing a skill, changing hooks and upgrading a running engagement are distinct actions.
 
+## Accepted with known limits
+
+Under the owner's stop rule (D73), the design merged after one fix pass that followed the eighth independent review. The ninth review, of `380ea03`, met 25 of 39 criteria. Repository verification, both full launch-order sweeps and every repair from the eighth review passed. Normal prepared sends, shared write paths, upgrades, intake, decision routing, findings and closure all held.
+
+The 14 unmet criteria share one root cause. Recovery has no reliable evidence of which brief a worker actually received. When an attempt's brief is regenerated, reserved late, released and rebriefed, or observed before its first full brief, recovery can:
+
+- repeat a recovery step it has already refused, or demand an unused first draft (R1, core.1, gates.1, observations.1, capacity.1)
+- credit an earlier verifier with a changed file, a later veto or a replacement ruling (R4, R6, reviews.1, provenance.1, receipts.1)
+- give the original start the replacement launch's terms (identity.1, terms.1)
+- miss these combinations in generated event orders (R7, invariants.1)
+
+Treat recovery after a rebrief as advisory: before you accept such a recovery, confirm by hand which brief the worker saved in its inbox. A follow-up goal will record a content digest of each brief as it is sent and add the combined release-and-rebrief order to the generator. The verifier's handoff lists every scenario.
+
 ## Decisions
 
 The owner requested a domain-independent, persistent operating model. The four linked ADRs remain in force. The new design is proposed, not an owner ruling or authorization to implement.
