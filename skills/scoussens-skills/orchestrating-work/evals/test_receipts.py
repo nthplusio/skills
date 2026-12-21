@@ -3,7 +3,7 @@
 import json
 from pathlib import Path
 
-from test_acceptance import GoalRuns
+from test_acceptance import GoalRuns, WORKER
 import test_denials
 import test_intake
 import test_operations
@@ -70,6 +70,129 @@ class ReservationReceipts(GoalRuns):
         self.assertNotIn("send", attempt)
         budget = self.ok("next")["launchBudget"]
         self.assertEqual((budget["used"], budget["reserved"], budget["remaining"]), (1, 0, 0))
+
+    def test_unreserved_start_owns_the_only_slot_before_any_launch_intent(self):
+        self.start(task("build"), task("other"))
+        self.entry()
+        self.inventory()
+        test_operations.Operations.ceiling(self, 1, 1)
+        title = f"{self.state()['run']['runId']} build a1"
+        self.worker = {"handle": "T-build", "title": title, "state": "working", "archived": False}
+        self.call = ("dispatch", "--task", "build", "--handle-id", "T-build")
+        observation = self.inventory(self.worker)
+        view = self.ok("next")
+        self.assertEqual(view["launchable"], [])
+        self.assertEqual((self.ok("reconcile")["capacity"]["used"], view["launchBudget"]["reserved"]), (1, 1))
+        self.refused("reserve", "--task", "build")
+        self.grant("allow", "launch", "build")
+        self.write("effect", "--intend", "launch", "--target", "build", reject=True)
+        self.deny("build")
+        self.entry()
+        self.inventory()
+        self.refused("release", "--task", "build")
+        self.assertIn("ceiling", self.refused("dispatch", "--task", "other", "--handle-id", "T-other"))
+        self.assert_accounting_only("build", observation)
+
+    def test_delayed_listing_captured_before_reservation_blocks_the_unchecked_intent(self):
+        self.start(task("build"))
+        self.entry()
+        captured = self.inventory()["at"]
+        title = self.ok("reserve", "--task", "build")["title"]
+        self.op = test_operations.Operations.launch_intent(self, "build")
+        worker = {"handle": "T-build", "title": title, "state": "working", "archived": False}
+        observation = self.inventory(worker, observedAt=captured)
+        self.inventory()
+        self.write("effect", "--check", self.op, reject=True)
+        step, = self.ok("reconcile")["actions"]
+        self.assertEqual((step["do"], step["op"], step["outcome"]), ("settle", self.op, "failed"))
+        self.settle("failed")
+        self.refused("release", "--task", "build")
+        self.dispatch("build")
+        self.assertEqual(self.row("build")["history"][0]["startedAt"], observation["at"])
+
+    def test_sync_and_retry_do_not_forget_workers_seen_before_the_task_became_ready(self):
+        self.start(task("other"))
+        self.entry()
+        title = f"{self.state()['run']['runId']} build"
+        first = {"handle": "T-build", "title": f"{title} a1", "state": "working", "archived": False}
+        self.inventory(first)
+        self.inventory()
+        self.plan(task("build"), task("other"))
+        self.ok("sync", seen=False)
+        self.refused("reserve", "--task", "build")
+        self.dispatch("build")
+        self.inventory({**first, "handle": "T-next", "title": f"{title} a2"})
+        self.inventory()
+        self.ok("complete", "--task", "build", "--result", "error")
+        self.refused("reserve", "--task", "build")
+        self.ok("dispatch", "--task", "build", "--handle-id", "T-next")
+        self.assertEqual([a["agentId"] for a in self.row("build")["history"]], ["T-build", "T-next"])
+
+    def test_seated_start_before_reservation_blocks_a_pending_check_and_survives_pause(self):
+        self.start(self.research)
+        self.enter()
+        self.inventory()
+        test_operations.Operations.ceiling(self, 1, 1)
+        brief = self.root / "work.md"
+        brief.write_text(self.quality("brief", "--task", "dates").stdout)
+        self.call = ("dispatch", "--task", "dates", "--handle-id", "T-one", "--brief", brief,
+                     "--route", "transfer", "--collect", "wait")
+        self.op = test_operations.Operations.launch_intent(self, "dates")
+        title = f"{self.state()['run']['runId']} dates a1"
+        self.worker = {**WORKER, "handle": "T-one", "title": title, "state": "working", "archived": False,
+                       "routes": ["transfer"], "collect": ["wait"]}
+        observation = self.inventory(self.worker)
+        self.inventory({**self.worker, "state": "idle", "archived": True})
+        self.write("effect", "--check", self.op, reject=True)
+        self.settle("failed")
+        self.refused("reserve", "--task", "dates")
+        self.original("hold", "pause", "Wait", release="Owner says go")
+        self.record("pause", "hold", "Wait", "--scope", "goal")
+        self.refused("release", "--task", "dates", "--evidence", "No reservation")
+        self.assert_accounting_only("dates", observation)
+
+    def assert_settle_then_dispatch(self, name, observation):
+        self.settle("absent", reject=True)
+        self.refused("release", "--task", name)
+        self.refused(*self.call)
+        step, = [a for a in self.ok("reconcile")["actions"] if a.get("op") == self.op]
+        self.assertEqual((step["do"], step["outcome"], step["evidence"]), ("settle", "done", observation["id"]))
+        view = self.ok("next")
+        for advice in (view["notices"], view["doNow"], view["actions"], self.verdict(), *self.published_advice(name)):
+            self.assertIn(f"--settle {self.op} --outcome done", str(advice))
+            self.assertNotIn("dispatch --prepare", str(advice))
+        self.write("effect", "--settle", step["op"], "--outcome", step["outcome"], "--evidence", step["evidence"])
+        self.assert_accounting_only(name, observation)
+
+    def test_checked_worker_finishes_before_settlement_and_disappears_after_restart(self):
+        self.checked(task("other"))
+        test_operations.Operations.ceiling(self, 1, 1)
+        observation = self.inventory(self.worker)
+        self.inventory({**self.worker, "state": "idle"})
+        self.deny("build")
+        self.entry()
+        self.inventory()
+        self.assertIn("ceiling", self.refused("reserve", "--task", "other"))
+        self.assert_settle_then_dispatch("build", observation)
+
+    def test_checked_idle_worker_can_be_settled_without_a_later_hold(self):
+        self.checked()
+        observation = self.inventory(self.worker)
+        self.inventory({**self.worker, "state": "idle"})
+        self.settle()
+        self.ok(*self.call)
+        self.assertEqual(self.row("build")["history"][0]["startedAt"], observation["at"])
+
+    def test_checked_seated_worker_archived_before_the_pause_can_be_recorded(self):
+        test_operations.Operations.assignment(self)
+        test_operations.Operations.ceiling(self, 1, 1)
+        self.op = test_operations.Operations.launch_intent(self, "dates")
+        self.write("effect", "--check", self.op)
+        observation = self.inventory({**self.worker, "state": "working"})
+        self.inventory({**self.worker, "archived": True})
+        self.original("hold", "pause", "Wait", release="Owner says go")
+        self.record("pause", "hold", "Wait", "--scope", "goal")
+        self.assert_settle_then_dispatch("dates", observation)
 
     def test_ordinary_start_prevents_a_second_check_even_with_an_earlier_intent(self):
         self.ordinary()
@@ -146,6 +269,7 @@ class ReservationReceipts(GoalRuns):
         self.inventory({**self.worker, "delivery": {"id": send["id"], "state": "absent"}})
         self.refused("release", "--task", "dates", "--evidence", "Conflicting receipt")
         self.inventory({**self.worker, "state": "working", "delivery": {"id": send["id"], "state": "received"}})
+        self.inventory()
         self.ok(*self.call)
         self.assertEqual(self.row("dates")["attempts"], 1)
 

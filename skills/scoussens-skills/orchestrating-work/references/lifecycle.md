@@ -42,7 +42,9 @@ Then run `run.py reconcile <workspace>`. It changes nothing and prints:
 
 Reserve one assignment at a time. Run `next` after each write. If the host already shows the attempt title, reconcile it before sending any brief. If a check fails under lock, read `reason` and refresh `next`. For a plan without seats, record the launch with `dispatch` as before.
 
-An agent working under the reserved title has already started, even without a separate launch effect. Observe all workers. A `launch-receipt` identifies the one new, unarchived working handle. Record it once with `dispatch`, using the brief already sent and, for a seat, the original routes and effective model and effort. This only accounts for the start. Never prepare another send, start a replacement or release its slot. A later pause, denial, lower ceiling, restart or idle listing cannot undo that start.
+Observe all workers. A complete listing that shows an agent working under the exact attempt title holds its slot even if you have not run `reserve` or checked a launch effect. A later pause, denial, lower ceiling or restart cannot undo the start. Neither can a listing that shows the worker idle, archived or missing.
+
+Follow any `settle` action in `reconcile` first. A `launch-receipt` identifies the one new handle observed doing the work. Record it once with `dispatch`, using the brief already sent and, for a seat, the original routes and effective model and effort. This only accounts for the start. Never prepare another send, start a replacement or release its slot.
 
 For `launch-disputed`, resolve the conflicting or incomplete listing before recording the start. A prepared send still requires the exact delivery receipt below. An idle acknowledgement alone counts as no start.
 
@@ -99,7 +101,7 @@ run.py effect <workspace> --writer <you> --seen <token> --settle <op> --outcome 
 
 For `effect --intend launch --target <task>`, refresh the original grant and any owner ceiling before `--check`. The check takes the task's existing slot or reserves one under the same launch rules. It consumes permission before returning `operation.title`. Launch once under that title. For seated work, ask only for acknowledgement, settle the launch and follow the seated dispatch steps above.
 
-Without a configured seat, observe all workers after the check. To settle `done`, show exactly one new handle under `operation.title` with `state: "working"` and `archived: false`. Record the resulting `launch-receipt` as above. To settle `absent`, confirm that the launch never happened and the complete listing has no worker under that title.
+Without a configured seat, observe all workers after the check. To settle `done`, cite the complete listing that showed exactly one new handle under `operation.title` with `state: "working"` and `archived: false`. After re-entry, refresh the listing even if the worker has finished. `reconcile` supplies the original observation ID for `--evidence`. Record the resulting `launch-receipt` as above. To settle `absent`, confirm that the launch never happened and the complete listing has no worker under that title.
 
 If you lose the reply, inspect the host for the reserved title. Never repeat `--check` to recover permission. Settle `done` for an observed launch. Only confirmed non-execution permits `absent`, then a new intent or an observed release of the reservation.
 
