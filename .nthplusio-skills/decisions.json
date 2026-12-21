@@ -2146,11 +2146,32 @@
           "The independent reviewer stopped permanently. Its replacement requires owner permission and one open worker slot."
         ]
       },
-      "consequences": [],
+      "consequences": [
+        {
+          "id": "D72.1",
+          "kind": "work",
+          "what": "Archive only the stopped reviewer and complete an independent review with GPT-6.3 Astra high.",
+          "tasks": [
+            "coord/check"
+          ],
+          "party": "",
+          "next": "",
+          "state": "open",
+          "added": "2026-12-21T13:10:40.489+00:00",
+          "implemented": null,
+          "verified": null,
+          "resolved": null,
+          "dropped": null
+        }
+      ],
       "supersededBy": null,
       "legacy": false,
-      "status": "open",
-      "ruling": null,
+      "status": "answered",
+      "ruling": {
+        "text": "D72a. Archive the reviewer and continue through verified completion.",
+        "at": "2026-12-21T13:10:40.388+00:00",
+        "where": "https://ampcode.com/threads/T-01a28aed-6818-752c-aa1a-ea61ad2dd7e9 (owner reply to D72, 21 December)"
+      },
       "withdrawn": null,
       "shown": {
         "at": "2026-12-21T08:34:49.168+00:00",
@@ -2160,7 +2181,7 @@
     }
   ],
   "documentRequired": true,
-  "publishedRevision": "2dc7af7534d8e9a39a62f0ef331741ff06f8529ef58e5b16d1f32feb17d7c2d1",
+  "publishedRevision": "653d4d2b35baabc2b72c25735d987e391548f00d82470b73d499ac188de60a73",
   "publishedBlockers": [
     "66690c66601ea3d017a021ec6857588a510547bd435c4e94d01561c7744a440f",
     "2e17d4783c76f0c9e17d7060ac1b4af7874d08c275ec8673c84c1d5b925a7661",
@@ -2171,6 +2192,6 @@
     "f6fcaf0acad25e2247742220b7fd6d2836ca63f9d8b995eace55d1a2777b6914",
     "d33be479cf4891c28576fd7c25e4f019a66a44189ad2a657dcd1b9c22e2c8676",
     "0663fa2478df8f4b75bef3e3c57f718f2e4d3ff286e8b6edb48680ed8a9a09b0",
-    "fcc3d1e546237477efbdd2054730706dadc431f0f26c8fe18cfe0baaa5860e78"
+    "dce2239650271ea798447bf53f986cfe13dba6a3f5d92e5a185bb6565824ae40"
   ]
 }
