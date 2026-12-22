@@ -3701,10 +3701,6 @@ def checked_assignment(run, snapshot, row, handle, *, kind=None, route=None, col
     if reason:
         raise Refusal(reason["message"], {"ok": False, "task": row["name"], "handle": handle,
                                           "stage": stage, "reason": reason})
-    # A receipt records a launch that already happened. Never change its original collection method.
-    if kind and not assignment["lead"] and collect == "wait" and not (send or assignment.get("launchReceipt")):
-        raise Refusal("use --collect report for workers, including --route transfer; --collect wait is only for "
-                      "short local commands the lead runs")
     if kind and not snapshot["push"]:
         if route == "push":
             raise Refusal("--route push says the agent's starting work reached it on a pushed branch, and this run's "

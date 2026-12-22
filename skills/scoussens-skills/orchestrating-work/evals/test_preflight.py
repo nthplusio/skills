@@ -110,7 +110,7 @@ class Preflight(GoalRuns):
         title = self.ok("reserve", "--task", "dates")["title"]
         self.observe_title(title)
         self.parity({"dates": "reserved"}, [])
-        self.send_assignment("dates", "T-existing", "--brief", brief, "--route", "transfer", "--collect", "wait")
+        self.send_assignment("dates", "T-existing", "--brief", brief, "--route", "transfer", "--collect", "report")
         self.assertEqual(self.row("dates")["attempts"], 1)
 
     def test_uncertain_effect_only_holds_its_target(self):
@@ -125,12 +125,22 @@ class Preflight(GoalRuns):
         out = self.parity({"dates": "pending-effect", "other": None}, ["other"])
         self.assertEqual(out["preflight"]["dates"]["fresh"]["operation"], operation["id"])
 
+    def test_a_wait_only_handle_cannot_take_a_reuse_reservation(self):
+        self.start(self.research)
+        self.enter()
+        self.ok("adopt", "--handle-id", "T-old", "--note", "Retain the prior finding")
+        worker = {**WORKER, "handle": "T-old", "archived": False, "routes": ["transfer"], "collect": ["wait"]}
+        path = self.root / "inventory.json"
+        path.write_text(json.dumps([worker]))
+        self.ok("observe", "--source", "host", "--file", path, *self.writer())
+        self.parity({"dates": None}, ["dates"], reuse={"T-old": {"dates": "worker-fit"}})
+
     def test_reuse_in_a_full_pool_and_delivery_in_the_reserved_slot(self):
         self.start(self.research)
         self.enter()
         for handle in ("T-old", "T-busy"):
             self.ok("adopt", "--handle-id", handle, "--note", "Retain the prior finding")
-        workers = [{**WORKER, "handle": "T-old", "archived": False, "routes": ["transfer"], "collect": ["wait"]},
+        workers = [{**WORKER, "handle": "T-old", "archived": False, "routes": ["transfer"], "collect": ["report"]},
                    {**WORKER, "handle": "T-busy", "state": "working"}]
         path = self.root / "inventory.json"
         path.write_text(json.dumps(workers))
@@ -140,7 +150,7 @@ class Preflight(GoalRuns):
         brief.write_text(self.quality("brief", "--task", "dates").stdout)
         self.ok("reserve", "--task", "dates", "--reuse", "T-old")
         args = ("dispatch", "--task", "dates", "--handle-id", "T-old", "--brief", brief, "--route", "transfer",
-                "--collect", "wait")
+                "--collect", "report")
         self.refused(*args)
         self.assertEqual(json.loads(self.last.stdout)["reason"]["kind"], "delivery")
         path.write_text(json.dumps(workers))
@@ -269,7 +279,7 @@ class Preflight(GoalRuns):
                                             "--where", "owner-1", "--at", "2026-01-01T12:00:00Z", "--ruling", "One start")
         self.link_answer("D1", "budget", ceiling=1)
         self.ok("budget", "--decision", "D1", "--ceiling", 1, *self.writer())
-        worker = {**WORKER, "handle": "T-old", "archived": False, "routes": ["transfer"], "collect": ["wait"]}
+        worker = {**WORKER, "handle": "T-old", "archived": False, "routes": ["transfer"], "collect": ["report"]}
         listing = self.root / "workers.json"
         listing.write_text(json.dumps([worker]))
         self.ok("observe", "--source", "host", "--file", listing, *self.writer())
@@ -282,4 +292,4 @@ class Preflight(GoalRuns):
         listing.write_text(json.dumps([worker, {**worker, "handle": "T-new", "title": title}]))
         self.ok("observe", "--source", "host", "--file", listing, *self.writer())
         self.ok("dispatch", "--task", "dates", "--handle-id", "T-new", "--brief", brief, "--route", "transfer",
-                "--collect", "wait", "--prepare")
+                "--collect", "report", "--prepare")
