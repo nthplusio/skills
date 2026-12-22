@@ -6,7 +6,7 @@
 
 **Ask what discovery cannot settle:**
 
-- The intake parents for action items, defects and requests, if no open umbrella ticket is obvious.
+- The intake parents for action items, defects and requests, if no open umbrella ticket is obvious. A defects or suggestions parent does not take action items; when nothing fits `intake.task`, say so and let the owner name or create one.
 - The placement rules. Put them in a repository Markdown file and point `placement` at it. Cover which parents may take children (never a done one), which action items deserve a ticket (for example, only ones with an owner), and which team owns which area.
 - `attendees`: the tracker user for each regular attendee. A personal file is a good home when the list differs by person.
 - `tracker.create`: the status and assignee a filed ticket takes when the plan leaves them open. Read each team's statuses from the tracker first, and set `tracker.create.teams.<team>` where a team lacks the default.
