@@ -35,20 +35,23 @@ code_exec: import { find_thread } from "amp"; text(await find_thread({ query: "p
 
 ## Verify original messages
 
-For [specialist intake](intake.md), look up the original on the lead's host. A relay can carry the owner's `fromUserID`. Neither that field alone nor a thread summary proves that the owner sent it. For a direct web or app message, filter the export in memory. Use the source thread, stable message ID and independently verified goal owner ID. Never print or save the full export.
+For a cancellation, grant or revocation, run `python3 -B <skill>/scripts/intake.py amp-sources <workspace>` in the current lead thread. It lists verified message IDs, authors, revisions, times and kinds without the text. Leave `ORCHESTRATE_OBSERVATIONS` unset. The recorder builds that snapshot in memory from `amp threads export` and refreshes it on each lookup, including before an effect. Never save, print or forward the export.
 
-```sh
-amp threads export "$thread" | jq -e --arg thread "$thread" --arg id "$message" --arg owner "$owner" '
-  [.messages[] | select(.protocolMessageID == $id)] | select(length == 1) | .[0]
-  | select(.role == "user" and .meta.fromWebOrApp == true and .meta.fromExecutorThreadID == null
-           and .meta.fromUserID == $owner and .protocolMessageVersion != null)
-  | [.content[] | select(.hidden != true)] as $visible
-  | select(($visible | length) == 1 and $visible[0].type == "text")
-  | {conversation:$thread, id:$id, author:.meta.fromUserID, revision:(.protocolMessageVersion|tostring),
-     at:.createdAt, text:$visible[0].text}'
+The owner must be the thread creator and authenticated Amp user. A relay can carry the owner's `fromUserID`. The adapter requires a unique, unedited web or app message in the lead thread with one visible text block. It takes scope from the whole message, never from the flags. Use the goal ID from `parent.json`. If scope is missing, ask once for a direct confirmation in one of these forms:
+
+```text
+Cancel goal <goal-id>
+Allow <action> on <target> for goal <goal-id> [run <workspace-name>] [to <recipient>] [until <ISO-time-with-offset>]
+Deny <action> on <target> for goal <goal-id> [run <workspace-name>] [to <recipient>] [until <ISO-time-with-offset>]
+Revoke <grant-id> for goal <goal-id> [run <workspace-name>]
 ```
 
-Keep the result private. Add the actual observation time and scoped parts from the owner's words to the lead's `ORCHESTRATE_OBSERVATIONS` snapshot. Refresh it before use. A single lookup proves no complete range. For attachments, other clients, missing or ambiguous originals and incomplete exports, require a verified direct event or keep the request as a proposal. Recheck an outgoing card or acknowledgement in its destination before recording delivery. A queued send is insufficient.
+Use one word per placeholder. Include `to` only for a transfer, where it is required. Match `id` to `--source-ref` and `author` to `--principal`. Pass `--writer "$AMP_CURRENT_THREAD_ID" --seen <fresh-token>` on each write:
+
+- Run `run.py record <workspace> --kind cancel --scope goal --text 'Cancel goal <goal-id>'` with the exact original words and source flags. Stop affected work immediately even if verification is pending.
+- Run `run.py grant <workspace> --source-channel owner-direct --authenticated --action <action> --target <target>` with the source flags and any matching `--deny`, `--recipient` and `--until`. For revocation replace the action and target with `--revoke <grant-id>`. Require a grant or revocation receipt. A quotation gives no permission.
+
+For other [specialist intake](intake.md), use a trusted host adapter with the required evidence. A lookup proves no complete range or delivery. If the export is incomplete or the original is ambiguous, retain the proposal and hold only dependent work. Recheck acknowledgements in their destinations before recording delivery.
 
 ## Turn-end watchdog
 
