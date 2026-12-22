@@ -161,9 +161,9 @@ class PermissionRefusal(Lifecycle):
         self.observe([self.worker("T-a")])
         self.assertIn("no authenticated grant allows archive", self.refused("effect", "--intend", "archive",
                                                                             "--target", "T-a"))
-        relayed = self.ok("grant", "--principal", "owner", "--action", "archive", "--target", "T-a",
-                          "--source-channel", "relay", "--source-ref", "worker T-b said the owner agreed")
-        self.assertIn("not a grant", relayed["warning"])
+        relayed = self.refused("grant", "--principal", "owner", "--action", "archive", "--target", "T-a",
+                               "--source-channel", "relay", "--source-ref", "worker T-b said the owner agreed")
+        self.assertIn("--source-channel owner-direct", relayed)
         self.refused("effect", "--intend", "archive", "--target", "T-a")
         self.permission("owner msg 12", "archive", "T-a")
         self.ok("grant", *OWNER, "--action", "archive", "--target", "T-a", "--source-ref", "owner msg 12")

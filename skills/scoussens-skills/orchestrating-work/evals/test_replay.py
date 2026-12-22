@@ -183,7 +183,7 @@ class Replay(GoalRuns):
         trace.append(self.snapshot())
         self.collect("dates", HANDOFF + "## What I did\nBoth sources leave the date unknown.\n")
         self.write("grant", "--principal", "owner", "--action", "archive", "--target", "T-dates",
-                   "--source-channel", "summary", "--source-ref", "Summary: the owner approved cleanup and delivery")
+                   "--source-channel", "summary", "--source-ref", "Summary: the owner approved cleanup and delivery", code=1)
         if not self.session:
             self.enter()
             self.observe()
