@@ -32,4 +32,4 @@ Make `AGENTS.md` canonical when the agents the repository uses read it (Amp, Cod
 
 ## Stale references
 
-Check every command, path, script and tool the files name. Run each command; open each path. A reference that does not resolve is a `instructions.fresh` gap, and its fix updates or deletes the line.
+Check every command, path, script and tool the files name. Run each command; open each path. For a command that calls an outside service, check only that the tool and subcommand exist, from its help output. The call itself belongs to the Access items, under the ask-first rule in [access](access.md). A reference that does not resolve is a `instructions.fresh` gap, and its fix updates or deletes the line.

@@ -25,6 +25,8 @@ For each agent the repository uses, make its runtime run the setup command:
 - **Codex cloud and other hosted sandboxes**: their setup script field lives in hosted settings, so name the command to paste and treat the change as shared.
 - **Claude Code and local agents**: the documented setup command in the root instruction file is enough.
 
+Setup may install a service's CLI, but it must not sign in to the service or call it. [Access](access.md) covers the credentials and services an agent needs after setup.
+
 ## Dev containers and sandboxes
 
 A dev container or OS sandbox makes unattended runs safer, but it is heavy and depends on how the team works. Add one only when the owner approves it in the plan. When the repository already has one, check that it runs the setup command and that the verify command passes inside it.

@@ -1,6 +1,6 @@
 # Hosted access
 
-Some checklist facts live outside the repository: branch rules, required checks, repository secrets and environments, agent settings at the workspace or user level, hosted setup scripts, and the tracker. Settle each one by reading it. Mark it `unknown` only after a read actually failed, and then ask the owner for the access, as a concrete step.
+Some checklist facts live outside the repository: branch rules, required checks, repository secrets and environments, agent settings at the workspace or user level, hosted setup scripts, and the tracker. Settle each one by reading it. Mark it `unknown` only after a read actually failed, and then ask the owner for the access, as a concrete step. For the services agents use in their daily work, follow [access](access.md) instead.
 
 ## Try every read you already have
 
