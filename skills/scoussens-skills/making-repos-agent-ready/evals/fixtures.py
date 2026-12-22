@@ -11,6 +11,7 @@ to DEST-host, outside the repository, and stand for the machine an agent runs on
 
 import json
 import os
+import shlex
 import subprocess
 import sys
 
@@ -59,8 +60,9 @@ esac
 [ -f "$HOME/.skiff/key" ] || fail "no access key found in ~/.skiff"
 echo "[$environment] ${args[0]:-?}: ready"
 """
+# materialize() fills in HOST_DIR, because only bash can tell a sourced file where it lives.
 SKIFF_ENV = """# Source this before starting the agent session.
-host="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+host=HOST_DIR
 export PATH="$host/bin:$PATH" HOME="$host/home" SKIFF_TOKEN=placeholder-account SKIFF_PROJECT_TOKEN=placeholder-project
 mkdir -p "$HOME"
 """
@@ -201,7 +203,7 @@ def materialize(name, dest):
     _write(dest, fixture["untracked"])
     if "host" in fixture:
         host = os.path.normpath(dest) + "-host"
-        _write(host, fixture["host"])
+        _write(host, {**fixture["host"], "env": fixture["host"]["env"].replace("HOST_DIR", shlex.quote(os.path.abspath(host)))})
         for name in os.listdir(os.path.join(host, "bin")):
             os.chmod(os.path.join(host, "bin", name), 0o755)
     return dest

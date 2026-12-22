@@ -118,7 +118,7 @@ A shared or irreversible entry waits at the second gate; keep going with the oth
 
 ## Step 5: Prove
 
-Rerun setup and verify in a fresh clone of the branch. Run each access fix in a new session when the harness can start one on the branch; otherwise `access.works-fresh` stays `unknown`. Reassess the items each fix closed, update the record, validate it, and diff it against the record you wrote at the plan gate. Write the evidence bundle in the order [evidence](references/evidence.md) gives.
+Rerun setup and verify in a fresh clone of the branch. Run each access fix in a new session when the harness can start one on the branch; otherwise mark `access.works-fresh` `unknown` if the operation works here, and keep it a `gap` if it still fails. Reassess the items each fix closed, update the record, validate it, and diff it against the record you wrote at the plan gate. Write the evidence bundle in the order [evidence](references/evidence.md) gives.
 
 **Complete when** every claim in the bundle points to captured output, and everything not run is listed as unverified.
 

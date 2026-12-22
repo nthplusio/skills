@@ -12,7 +12,7 @@ Read [instructions](instructions.md) before planning fixes in this area.
 - **`instructions.lean`** The root file is about 100 lines or fewer and holds only what an agent cannot find by looking: commands, traps where the code misleads, decisions made outside the repository, and rules corrected more than once. No repository overview, no style rules a formatter or linter owns.
 - **`instructions.commands`** The root file names the verify command and the single-test command near the top, and both commands work exactly as written.
 - **`instructions.map`** Longer material lives in `docs/` or path-scoped files, and the root file points to it. Nested instruction files exist only where rules differ from the root.
-- **`instructions.fresh`** Every command, path and tool the instruction files name exists. A stale command counts as a gap.
+- **`instructions.fresh`** Every command, path and tool the instruction files name exists. A stale command counts as a gap. Before running a command that calls an outside service, apply the ask-first rule in [access](access.md).
 
 ## Guardrails
 
@@ -70,7 +70,7 @@ Read [environment](environment.md) before planning fixes in this area.
 
 ## Access
 
-Read [access](access.md) before trying an operation or planning fixes in this area. An operation is one thing the repository expects an agent to do through an outside tool or service, such as reading staging logs. Each item takes the status of its worst operation.
+Read [access](access.md) before trying an operation or planning fixes in this area. An operation is one thing the repository expects an agent to do through an outside tool or service, such as reading staging logs. Each item takes the status of its worst operation; only `access.works-fresh` depends on running it.
 
 - **`access.works-fresh`** Every operation the repository expects of an agent succeeds in a new session, in each environment its agents use, with only committed files and named stored credentials. An installed CLI, a present token or a passing login check is not evidence; run the operation itself.
 - **`access.limits`** For each operation, the docs say what its credential can reach, which uses need approval, and whether the credential enforces that or only a written rule does. No command defaults to production, and no setup or resume script signs in to a service.

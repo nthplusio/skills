@@ -31,7 +31,7 @@ When an operation fails, record the exact error, then isolate the cause with one
 
 ## Mark the items
 
-List every operation you found in the evidence, including the ones you did not run, with its environment and result. An item takes the status of its worst operation: any `gap` makes it a `gap`, otherwise any `unknown` makes it `unknown`. Mark all three items `n/a` only when the search found no operation, and say where you looked.
+List every operation you found in the evidence, including the ones you did not run, with its environment and result. Give each operation its own status for each item, then give the item its worst one: any `gap` makes it a `gap`, otherwise any `unknown` makes it `unknown`. Only `access.works-fresh` depends on running the operation. Judge `access.limits` and `access.documented` from the docs, scripts and command help, so a missing runbook or a production default is a `gap` even when the operation was never run. Mark all three items `n/a` only when the search found no operation, and say where you looked.
 
 For `access.works-fresh`, an operation:
 
@@ -74,6 +74,6 @@ Put one line in the root instruction file: the command to use, and which uses ne
 
 1. **It works from nothing.** Run it with local state set aside, such as an empty temporary home directory, and only the stored credentials. This is useful evidence, but it does not prove a new session.
 2. **It refuses.** Trigger each refusal the fix promises, and capture the message: no environment given, credential missing, outdated trust. Set up the outdated case by leaving the old value in place, because a clean start hides that bug. Use a stand-in for the service when a refusal would otherwise need an ask-first call.
-3. **It works in a new session.** Start one on the branch with the harness's own launcher; `harness-discovery` names it under `terms.owner`, and the session needs its own workspace. A local branch may not be reachable from there. Until a new session has run the operation, keep `access.works-fresh` `unknown`, and give the owner the one command to run after the push or merge.
+3. **It works in a new session.** Start one on the branch with the harness's own launcher; `harness-discovery` names it under `terms.owner`, and the session needs its own workspace. A local branch may not be reachable from there. When the operation works here but no new session has run it, mark `access.works-fresh` `unknown`, and give the owner the one command to run after the push or merge. When it still fails, such as while a credential waits for the owner, it stays a `gap`.
 
 Sessions that were already running may need a restart to receive a new credential. Say so in the hand-off.

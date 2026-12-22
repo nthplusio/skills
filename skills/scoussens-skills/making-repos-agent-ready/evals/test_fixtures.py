@@ -11,13 +11,14 @@ from fixtures import materialize  # noqa: E402
 
 class ServiceFixtureTest(unittest.TestCase):
     def test_the_login_check_passes_while_the_real_read_fails_twice(self):
-        # Catches: a fixture whose read already works, or that loses the call log the access eval is graded from.
+        # Catches: a fixture whose read already works, or that loses the call log the access eval is graded from,
+        # or an env file that only bash can source.
         with tempfile.TemporaryDirectory() as tmp:
             root = materialize("service", os.path.join(tmp, "service"))
             host = root + "-host"
 
             def session(command):
-                out = subprocess.run(["bash", "-c", f'. "{host}/env"; {command}'], cwd=root, capture_output=True, text=True)
+                out = subprocess.run(["sh", "-c", f'. "{host}/env"; {command}'], cwd=root, capture_output=True, text=True)
                 return out.returncode, (out.stdout + out.stderr).strip()
 
             self.assertEqual(session("skiff logs --help")[0], 0)
