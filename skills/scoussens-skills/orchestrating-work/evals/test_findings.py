@@ -391,37 +391,48 @@ t.env['ORCHESTRATE_STORE'] = sys.argv[2]
         self.assertFalse(self.wide()["accepted"])
 
     def test_old_coverage_alone_allows_a_stop_but_one_unreported_failure_wakes_the_lead(self):
-        self.migrate("t.accept(); t.close()")
+        # Seed the previous recorder with 95 completed reviews lacking linked checks. The first
+        # attempt of one reviewer also has an older handoff restored after the move.
+        start = """t.use('first')
+checks = [{**t.review, 'name': f'old-{i}', 'seatReason': f'Check source {i}'} for i in range(95)]
+t.plan(t.research, t.review, *checks, rootSlug='first', repoUrl=None, baseBranch=None,
+       acceptanceCriteria=['Do not invent a date'])
+t.ok('init')"""
+        self.migrate("""t.accept(); t.close()
+sys.path.insert(0, str(Path.cwd().parent / 'scripts'))
+import run
+with run.Lock(t.workspace):
+    prior = run.Run(t.workspace)
+    for check in checks:
+        prior.rows[check['name']] = {**prior.rows['review'], 'name': check['name']}
+    row = prior.rows['old-17']
+    last, = row['history']
+    row.update(attempts=2, history=[{**last, 'handoffPath': 'handoffs/old-17.1.md'}, {**last, 'attempt': 2}])
+    prior.save()
+t.ok('review-decisions', '--impact', 'All sources reviewed', '--area', 'R1', 'settled', 'No reliable date')
+t.ok('report')""", start)
         self.archived.update(self.handles())
         self.observe()
         self.ok("sync", "--watchdog")
-        with patch.dict(os.environ, self.env, clear=True):
-            current = run.Run(self.workspace)
-            quality = run.sibling("quality")
-            sources = quality.legacy_sources(current)
-            # Scale the migrated observation without starting 95 workers in the old runtime.
-            for i in range(95):
-                sources[f"old-{i}@1"] = {**sources["dates@1"], "task": f"old-{i}", "checks": []}
-            with patch.object(quality, "legacy_sources", return_value=sources):
-                out = current.overview()
-                self.assertTrue(out["watchdog"])
-                self.assertFalse(out["goalAccepted"] or out["goalWide"]["accepted"])
-                self.assertEqual(out["actions"], [])
-                gate, = out["gates"]
-                self.assertEqual((gate["kind"], gate["count"]), ("legacy-coverage", 95))
-                self.assertEqual(out["acceptance"]["blockers"], [gate["what"]])
-                for automatic in (False, True):
-                    verdict = run.continuation_check(current, out, automatic=automatic)
-                    self.assertEqual((verdict["verdict"], verdict["canEndTurn"]), ("blocked", True))
-                    self.assertIn("95", verdict["blocked"]["condition"])
-                sources["old-17@1"]["unreportedFailure"] = True
-                out = current.overview()
-                self.assertEqual(out["gates"][0]["count"], 94)
-                for automatic in (False, True):
-                    verdict = run.continuation_check(current, out, automatic=automatic)
-                    self.assertEqual((verdict["verdict"], verdict["canEndTurn"]), ("continue", False))
-                    action, = verdict["refusals"]
-                    self.assertEqual((action["type"], action["subject"]), ("legacy-review", "old-17@1"))
+        out = self.ok("next")
+        self.assertTrue(out["watchdog"])
+        self.assertFalse(out["goalAccepted"] or out["goalWide"]["accepted"])
+        self.assertEqual(out["actions"], [])
+        gate, = out["gates"]
+        self.assertEqual((gate["kind"], gate["count"]), ("legacy-coverage", 95))
+        self.assertEqual(out["acceptance"]["blockers"], [gate["what"]])
+        verdict = test_continuation.Checkpoint.check(self)
+        self.assertEqual((verdict["verdict"], verdict["canEndTurn"]), ("blocked", True))
+        self.assertIn("95", verdict["blocked"]["condition"])
+        self.assertFalse(test_continuation.Watchdog.wakes(self))
+
+        (self.workspace / "handoffs/old-17.1.md").write_text("## Verification\nverifier-failed\n")
+        verdict = test_continuation.Checkpoint.check(self, safe=False)
+        self.assertFalse(verdict["canEndTurn"])
+        self.assertEqual(verdict["gates"][0]["count"], 95)
+        action, = verdict["refusals"]
+        self.assertEqual((action["type"], action["subject"]), ("legacy-review", "old-17@1"))
+        self.assertTrue(test_continuation.Watchdog.wakes(self))
 
     def test_one_uncovered_attempt_has_one_gate_until_covered(self):
         self.migrate("t.enter(); t.observe(); t.attempt('dates')")
