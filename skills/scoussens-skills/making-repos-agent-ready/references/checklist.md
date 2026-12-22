@@ -12,7 +12,7 @@ Read [instructions](instructions.md) before planning fixes in this area.
 - **`instructions.lean`** The root file is about 100 lines or fewer and holds only what an agent cannot find by looking: commands, traps where the code misleads, decisions made outside the repository, and rules corrected more than once. No repository overview, no style rules a formatter or linter owns.
 - **`instructions.commands`** The root file names the verify command and the single-test command near the top, and both commands work exactly as written.
 - **`instructions.map`** Longer material lives in `docs/` or path-scoped files, and the root file points to it. Nested instruction files exist only where rules differ from the root.
-- **`instructions.fresh`** Every command, path and tool the instruction files name exists. A stale command counts as a gap. Before running a command that calls an outside service, apply the ask-first rule in [access](access.md).
+- **`instructions.fresh`** Every command, path and tool the instruction files name exists. A stale command counts as a gap. For a command that calls an outside service, help output showing that the tool and subcommand exist is enough evidence here; do not make the call. Whether it works belongs to the Access items.
 
 ## Guardrails
 
