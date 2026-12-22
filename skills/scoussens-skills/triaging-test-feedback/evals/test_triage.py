@@ -137,7 +137,7 @@ class Triage(unittest.TestCase):
 
     def test_every_copy_of_the_shared_core_matches(self):
         # Prevents: a skill filing through an older triage.py than the one this skill's tests cover.
-        for path in ("scripts/triage.py", "references/filing.md", "references/findings-ledger.md"):
+        for path in ("scripts/triage.py", "references/filing.md", "references/findings-ledger.md", "references/trackers.md"):
             for copy_ in sorted(SKILL.parent.glob(f"*/{path}")):
                 if copy_.parent.parent != SKILL:
                     with self.subTest(copy=str(copy_.relative_to(SKILL.parent))):

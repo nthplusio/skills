@@ -40,7 +40,7 @@ For a UI finding, download the frames at that offset and look at them. Save fram
 
 ## 3. Snapshot what already exists
 
-Collect once into `$RUN/candidates.json` as `{"tickets": [...], "queries": [...]}`, so matching never needs a per-term sweep:
+Collect once into `$RUN/candidates.json` as `{"tickets": [...], "queries": [...]}`, so matching never needs a per-term sweep. Read the `tracker.kind` section of [`references/trackers.md`](references/trackers.md) first; when the tracker can search ticket text, search it for the recording id before any sweep.
 
 - Tracker tickets in the configured project and teams, open plus closed within `candidates.window_days`, with identifier, title, full description, state, team, parent and url. List any query that failed or hit a limit; an unsearched team is a gap, not a clean result. Tracker tools may truncate descriptions in list results and cap calls per run: list first, then fetch full text in batches under the cap, writing each batch to the run folder so the text never passes through your context. Do not relay ticket data through a third-party sandbox without the owner's yes.
 - Changes merged after the tester's build, such as `git log <build>..origin/<branch>` and the forge's PR search.

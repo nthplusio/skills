@@ -55,7 +55,7 @@ Before any verdict, check every claim and open question against the code, docs a
 
 ## 4. Snapshot what already exists
 
-Collect once into `$RUN/candidates.json` as `{"tickets": [...], "queries": [...]}`:
+Collect once into `$RUN/candidates.json` as `{"tickets": [...], "queries": [...]}`. Read the `tracker.kind` section of [`references/trackers.md`](references/trackers.md) first; when the tracker can search ticket text, search it for the meeting id before any sweep.
 
 - Tracker tickets in the configured project and teams, open plus closed within `candidates.window_days`, with identifier, title, full description, state, team, parent and url. List any query that failed or hit a limit; an unsearched team is a gap, not a clean result. List first, then fetch full text in batches, writing each batch to the run folder.
 - Changes merged since the meeting, such as `git log <commit at the meeting>..origin/<branch>` and the forge's PR search.
