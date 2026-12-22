@@ -3,14 +3,15 @@
 
   triage.py cited CANDIDATES --recording ID           tickets that already cite the recording
   triage.py check LEDGER                              validate findings and verdicts; print counts
-  triage.py plan LEDGER --tracker TRACKER.json --triage TRIAGE.json   print the frozen plan with its hash
+  triage.py plan LEDGER --tracker TRACKER.json --settings SKILL.json  print the frozen plan with its hash
   triage.py pending PLAN --approved HASH --filed LOG --tracker TRACKER.json
                                                       writes the approval covers and the log has not finished
   triage.py record LOG --plan PLAN --write W1 --status done|existing|failed [--ticket ID] [--url URL] [--note TEXT]
   triage.py marked PLAN --write W1 --readback TICKETS.json   tickets read back that already hold the write's marker
   triage.py compare PLAN --write W1 --readback TICKET.json
 
-TRACKER.json and TRIAGE.json are `skills_config.py get` output. LOG is a JSON Lines filing log keyed by each
+TRACKER.json and SKILL.json (the calling skill's own section, such as triage) are `skills_config.py get` output.
+This file is shared: triaging-test-feedback owns it, and every copy must match. LOG is a JSON Lines filing log keyed by each
 write's marker, so a rerun of a revised plan resumes by finding, not by write number. No command contacts a tracker.
 """
 import argparse
@@ -34,11 +35,14 @@ VERDICTS = {
     "confirms_fix": ("ticket",),
     # A ticket filed from this same recording already holds the finding; filing writes nothing.
     "already_filed": ("ticket",),
+    # A decision someone made is not work: the plan reports it and the tracker gets nothing.
+    "decided": ("decision",),
     "no_ticket": ("reason",),
 }
-OPTIONAL = {"new": ("assignee", "status", "labels", "related")}
-FINDING = ("id", "quote", "speaker", "at", "area", "kind", "verdict", "confidence")
-KINDS = ("bug", "feature", "observation")
+OPTIONAL = {"new": ("assignee", "owner", "status", "labels", "related")}
+# A finding also needs `at`, a recording offset, or `link`, where it was said when the source has no offsets.
+FINDING = ("id", "quote", "speaker", "area", "kind", "verdict", "confidence")
+KINDS = ("bug", "feature", "task", "decision", "observation")
 CONFIDENCE = ("high", "medium", "low")
 # Which verdicts write, and how. Everything else is reported, not filed.
 ACTIONS = {"new": "create", "fold_into": "comment", "tracker_lags": "close", "merge_tickets": "mark_duplicate"}
@@ -67,7 +71,9 @@ def check(ledger):
         if finding["id"] in seen:
             fail(f"{where}: duplicate id")
         seen.add(finding["id"])
-        if not re.fullmatch(r"\d+:\d{2}(:\d{2})?", finding["at"]):
+        if not finding.get("at") and not finding.get("link"):
+            fail(f"{where}: expected at, a recording offset, or link, where it was said")
+        if finding.get("at") and not re.fullmatch(r"\d+:\d{2}(:\d{2})?", str(finding["at"])):
             fail(f"{where}: at must be a recording offset such as 1:23:45")
         if finding["kind"] not in KINDS or finding["confidence"] not in CONFIDENCE:
             fail(f"{where}: kind is {', '.join(KINDS)}; confidence is {', '.join(CONFIDENCE)}")
@@ -114,8 +120,10 @@ def key(ledger, finding):
 def evidence(ledger, finding, frames):
     """The recording link and frames a write carries. They are part of the write, so the hash covers them."""
     items = []
-    if ledger["recording"].get("url"):
+    if finding.get("at") and ledger["recording"].get("url"):
         items.append({"link": ledger["recording"]["url"], "at": finding["at"]})
+    elif finding.get("link"):
+        items.append({"link": finding["link"]})
     for frame in finding.get("frames") or []:
         if frames == "none":
             break
@@ -166,10 +174,15 @@ def plan(ledger, tracker, settings=None):
             if labels:
                 fields["labels"] = list(dict.fromkeys(labels))
             # An open field takes the configured default, and the plan says so, so approval covers it.
-            defaulted = [k for k in ("assignee", "status") if not verdict.get(k)]
+            # An owner named in the source becomes the assignee through the ledger's attendees map; a name with
+            # no tracker user stays open, so approval sees the gap instead of a guess.
+            assignee = verdict.get("assignee") or (ledger.get("attendees") or {}).get(verdict.get("owner"))
+            defaulted = [k for k, v in (("assignee", assignee), ("status", verdict.get("status"))) if not v]
             # Statuses often belong to a team, so a team's own default wins over the tracker-wide one.
             team = {**defaults, **(defaults.get("teams") or {}).get(verdict["team"], {})}
-            fields.update({k: verdict.get(k) or team.get(k) for k in ("assignee", "status")})
+            fields.update(assignee=assignee or team.get("assignee"), status=verdict.get("status") or team.get("status"))
+            if verdict.get("owner") and not assignee:
+                write["unmatched_owner"] = verdict["owner"]
             fields["body"] = f"{verdict['body'].rstrip()}\n\n{mark}"
             write.update(fields=fields, defaulted=defaulted)
         elif action == "comment":
@@ -313,7 +326,7 @@ def main():
     make = sub.add_parser("plan")
     make.add_argument("ledger")
     make.add_argument("--tracker", required=True)
-    make.add_argument("--triage", required=True)
+    make.add_argument("--settings", "--triage", dest="settings", required=True)
     wait = sub.add_parser("pending")
     wait.add_argument("plan")
     wait.add_argument("--approved", required=True)
@@ -341,7 +354,7 @@ def main():
         elif args.command == "cited":
             result = cited(read(args.candidates), args.recording)
         elif args.command == "plan":
-            result = plan(read(args.ledger), read(args.tracker), read(args.triage))
+            result = plan(read(args.ledger), read(args.tracker), read(args.settings))
         elif args.command == "pending":
             result = pending(read(args.plan), args.approved, args.filed, read(args.tracker))
         elif args.command == "record":

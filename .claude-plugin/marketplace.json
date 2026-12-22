@@ -296,6 +296,15 @@
       "homepage": "https://github.com/nthplusio/skills/tree/main/skills/scoussens-skills/tracking-projects"
     },
     {
+      "name": "triaging-meetings",
+      "source": "./skills/scoussens-skills/triaging-meetings",
+      "description": "Turns one meeting's action items, defects, requests, decisions and open questions into a researched, placed and deduplicated ticket plan, checked against existing tickets and the code, then files the approved plan in the repository's configured tracker and reads every write back. Use when asked to triage a meeting, file tickets or action items from a call, or turn meeting notes into work.",
+      "version": "0.0.0",
+      "category": "productivity",
+      "strict": false,
+      "homepage": "https://github.com/nthplusio/skills/tree/main/skills/scoussens-skills/triaging-meetings"
+    },
+    {
       "name": "triaging-test-feedback",
       "source": "./skills/scoussens-skills/triaging-test-feedback",
       "description": "Turns testing recordings and tester feedback into a prioritized, placed and deduplicated ticket plan, checked against existing tickets and the code the tester actually ran, then files the approved plan in the repository's configured tracker and reads every write back. Use when asked to triage a test session, audit tickets from a recording, or file tickets from tester feedback. Not for a meeting summary or for working a ticket.",

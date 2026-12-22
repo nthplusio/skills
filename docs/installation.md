@@ -75,7 +75,7 @@ npm run check:installed
 release). `dist/` is ignored by Git and source discovery. The build replaces only
 a directory marked as its own output. It produces:
 
-- `dist/plugins/nthplusio-coding-agent/`: 31 skills with required companions,
+- `dist/plugins/nthplusio-coding-agent/`: 33 skills with required companions,
   excluding the Amp-only picker.
 - `dist/plugins/nthplusio-conversation/`: `speak-clearly`, session-only
   `writing-in-voice`, `explain-to` chat, and conversation-only `agent-handoff`.

@@ -1,0 +1,4 @@
+interface:
+  display_name: triaging-meetings
+policy:
+  allow_implicit_invocation: true
