@@ -18,7 +18,9 @@ Earlier observations cannot authorize a new action. They still identify work tha
 run.py observe <workspace> --writer <you> --seen <token> --source "<the tool you used>" --file <listing.json> [--pages N] [--partial]
 ```
 
-`listing.json` holds `{"workers": [{"handle", "title", "kind", "model", "effort", "state", "archived", "parent"}]}`. List every page, archived workers included. Pass `--partial` when you could not, because a partial listing never shows that a worker is gone. An observation counts for `--fresh-minutes` (15 by default) and only in its epoch. It also stops counting for a worker once that worker's task changes after the observation.
+`listing.json` holds a `workers` array. For each worker record `handle`, `title`, `kind`, `model`, `effort`, `state`, `archived`, `parent` and `uniqueEvidence`. List anything that exists only with that worker, for example `"uniqueEvidence": ["unpublished changes", "inspection log"]`. Use `[]` only after preserving the changes, handoff and every sole copy outside the worker. Omit the field if you cannot confirm the inventory. That blocks a new archive.
+
+List every page, archived workers included. Pass `--partial` when you could not, because a partial listing never shows that a worker is gone. An observation counts for `--fresh-minutes` (15 by default) and only in its epoch. Observe again after the worker's task changes before you act.
 
 Fetch a new listing on each entry. Preserve its ISO timestamp with timezone in `observedAt` when transforming the listing. The recorder takes the earliest of that timestamp, `--observed-at` and file modification time. Never refresh cached results by rewriting the file.
 
@@ -31,7 +33,7 @@ Then run `run.py reconcile <workspace>`. It changes nothing and prints:
 - `pendingApprovals`: closures that need the owner. Ask once, for all of them, through `decision-needed`.
 - `idle`: why each idle worker is open. Collect missing handoffs, integrate completed work, review expired holds and settle outstanding closures. Leave unknown workers untouched.
 - `actions`: what you may do now, each with its `command`.
-- `wake`: running attempts without a report path. In a seated run, permission to monitor does not schedule a check. Use a bounded wait or set an authorized check before yielding.
+- `wake`: running attempts without a report path. Inspect them without blocking and recover any results. Permission to monitor does not schedule a check.
 - `counts`: open workers, finished workers still open, reservations, pending approvals, retained workers, unknown workers and uncertain operations. They are counted once per handle.
 - `capacity`: worker slots every run under the same `.orchestrate/` directory holds. `reserve` and `dispatch` refuse a launch that would overfill the shared pool.
 - `checkpoint`: the digest of `state.json` as it stands, which `transfer` needs.
@@ -50,7 +52,9 @@ A title identifies one assignment. When `sync` replaces or removes a task, the r
 
 The recorder checks the proposed recovery against the same inventory and limits as the write. If `next.preflight[task].fresh.blockedBy` names a shortage, restore space at the claimed location and observe again. If it names a changed assignment, restore and sync the original plan and recover the exact issued brief. Never expand a verifier's proof limits to fit a later plan.
 
-Follow any `settle` action in `reconcile` first. For `unbound`, the host saw the exact title before reservation. In the owning run, use `reserve --task <task> --reuse <handle>` with the handle `reconcile` names. This binds the existing worker to the issued brief, seat, routes, resource claim and proof limits. It gives no permission to send anything.
+Follow any `settle` action in `reconcile` first. A working title holds capacity and write paths, but cannot identify a delivered brief. For a seated start without a prepared send, retrieve the unedited file the worker saved in its inbox. Add `--inbox <handle> <file>` to `observe` with a complete listing of that worker. Repeat the option for separate workers. Never substitute a lead draft, even if only one exists.
+
+For `unbound`, the host saw the exact title before reservation. In the owning run, use `reserve --task <task> --reuse <handle>` with the handle `reconcile` names. This binds the existing worker to the issued brief, seat, routes, resource claim and proof limits. It gives no permission to send anything.
 
 For `launch-receipt`, record the named handle once with `dispatch`, using the brief already sent and, for a seat, the original routes and effective model and effort. Use the original brief even if an owner veto changed a ruling. This records a start, not approval for a new send. A verifier that started under a stale ruling cannot certify the new one. Never prepare another send, start a replacement or release the slot for an observed start.
 
@@ -62,7 +66,7 @@ For a seated task that needs specific tools, inputs, scratch space or proof, dec
 
 ```json
 {"environment":"native","tools":["simulator"],"inputs":["candidate"],"bytes":800000000,
- "route":"transfer","collect":"wait","proves":["R2"],"independentOf":["build"]}
+ "route":"transfer","collect":"report","proves":["R2"],"independentOf":["build"]}
 ```
 
 Include `environments` in the complete listing. Each entry names `name`, lists `tools`, `inputs`, `routes`, `collect` and `proves`, and maps safe scratch `locations` to available bytes. Mark scarce environments `scarce: true`. Use stable identities across runs. Check other reservations and use the returned `claim.location`. A portable result cannot cover a native criterion. Verifiers cannot check their own contributions. Use `independentOf` for additional task names whose contributors must sit out.
@@ -72,7 +76,7 @@ Include `environments` in the complete listing. Each entry names `name`, lists `
 1. Generate the current brief. Run `reserve --task <task>` for a new worker or add `--reuse <handle>` for an idle worker on the right model and effort. Check the host's effective configuration first. If an authorized switch requires a message, use one acknowledgement with no task work where supported. If you cannot confirm it, choose a compatible worker or record the hold.
 2. For a new worker, use the reserved title and request only acknowledgement. Observe all workers after reservation. Include the idle handle, `archived: false`, effective `model` and `effort`, available `routes` and `collect` arrays and its `environment` or scarce status. Mark a pending change `queued: true`. Do not count it as effective.
 3. Immediately before sending, run `dispatch --prepare` with the exact task, handle, brief, route, collection method and any branch or candidate arguments. Only success authorizes sending that brief once. Correlate the returned `send.id` with the host message. Do not prepare again if the response or send is uncertain.
-4. Inspect the original handle. Observe its effective seat and `delivery: {"id":"<send.id>","state":"received"}` only when the host confirms that message. It must be working, or already idle with a new `delivery.result` reference that you also pass as `--evidence`. Repeat the same `dispatch` arguments without `--prepare` to record the receipt.
+4. Inspect the original handle. Observe its effective seat and `delivery: {"id":"<send.id>","state":"received"}` only when the host confirms that message. If the receipt is missing, use `observe --inbox` with the worker's saved copy. Its SHA-256 must match `send.brief` byte for byte. The worker must be working, or already idle with a new `delivery.result` reference that you also pass as `--evidence`. Follow `reconcile` to record `dispatch` with the prepared arguments, without `--prepare`.
 5. After interruption, use `next.reserved` and inspect the same message before replacing anyone. Idle alone proves nothing. Only confirmed non-delivery permits `release --task <task> --evidence <reference>` after preparation: observe `delivery.state: "absent"` for the same ID. Account for unused acknowledgement workers through adoption and normal closure.
 
 ## Verify the original message or rule
@@ -94,11 +98,19 @@ For `launch`, target the task name. A current prohibition blocks new starts and 
 
 If the owner pauses work or prohibits a launch after reservation, check `next` before releasing the slot. Inspect any pending send or launch effect first. Record confirmed delivery without resending. If the task never started, account for any unused acknowledgement worker and release the reservation. A disputed release keeps the pause in force.
 
-Follow [original authority](intake.md) before granting, revoking or acting. Only `owner-direct` and `host-rule` with a matching observation carry authority. Refresh the host snapshot before a new effect. A legacy grant without an observation needs a fresh verified grant. A relay, handoff, summary or note stays under `quoted` and authorizes nothing. Determination never grants permission.
+Follow [original authority](intake.md) before granting, revoking or acting. Only `owner-direct` and `host-rule` with a matching observation carry authority. Refresh the host snapshot before a new effect. A legacy grant without an observation needs a fresh verified grant. For a quotation or unauthenticated source, `grant` exits nonzero and saves nothing. Retry with the authenticated original and check the returned grant ID. Determination never grants permission.
 
 ## Each effect runs once: intent, check, execute, settle
 
-Check `next.storage.current` before new effects. If recovery is local-only, use `resume --store` with an approved [private store](recovery.md) and observe again. Without one, report the held targets and remaining capacity. For archive, preserve the handoff and unique evidence first. Confirm a complete observation shows the worker idle, explicitly unarchived and `uniqueEvidence: []`. If already archived, reconcile the receipt without another host call.
+**Already archived:** follow `reconcile` to record the receipt. One command records every known inactive worker whose latest fresh, complete observation is this listing and shows `archived: true`. It also settles matching archive intents. For a single pending intent, `reconcile` offers `effect --settle` directly. Neither path requires releasing retention, proving an empty inventory, getting permission or calling the host again. Repeating the record with a current token makes no second close. Resolve active assignments and unknown identities separately.
+
+```
+run.py record-close <workspace> --writer <you> --seen <token> --evidence <observation id>
+```
+
+**New effects:** check `next.storage.current`. If recovery is local-only, use `resume --store` with an approved [private store](recovery.md) and observe again. Without one, report the held targets and remaining capacity.
+
+You can archive a worker this run dispatched once `reconcile` offers `archive`. Preserve its handoffs and unique evidence first. A fresh, complete observation must show `state: "idle"`, `archived: false` and `uniqueEvidence: []`. Adopted workers and plans with `"closeWorkers": false` require the owner's verified grant. Respect prohibitions and host restrictions even with a grant. Permission to archive does not authorize reassignment.
 
 ```
 run.py effect <workspace> --writer <you> --seen <token> --intend archive --target T-abc
@@ -146,7 +158,9 @@ An outside party's work is `referred`. Work that an unfinished task still carrie
 
 ### Keep a worker only while a condition holds
 
-For a finished, open worker, use `classify --as retained --until task:<name>|decision:<id>|follow-up:<id>`. Repeat `--until` for multiple pending conditions. A review time alone cannot keep a worker open. While any condition holds, `obligations.retained` lists it, `toClose` and `reconcile` omit it from closures, and even a grant cannot authorize an archive. Once the last condition clears, revisit the worker in `toClose`.
+For a finished, open worker, use `classify --as retained --until task:<name>|decision:<id>|follow-up:<id>`. Repeat `--until` for multiple pending conditions. A review time alone cannot keep a worker open. While any condition holds, even a grant cannot authorize a new archive. Once the last condition clears, revisit the worker in `toClose`.
+
+Read `obligations.retained[].pending` for the current conditions. If a task splits into two replacements, the hold follows both, including later replacements. It clears when the last successor finishes or the owner retires the work by cancellation, withdrawal or acceptance with limits. Running successors still hold context. Releasing context never changes a review verdict.
 
 A referral only holds closure when you explicitly retain a worker for it. The lead waits on the named party, records the answer with `decisions.py resolve <id> --outcome <evidence>`, then revisits the worker.
 
@@ -158,7 +172,7 @@ For legacy `close`, use one owner question with `--block` for each `closureBlock
 
 After `resume`, observe the workers again. A seated run uses the newest observation by capture time in this epoch, including a single-worker lookup. An inspection after that lookup can confirm a restart. It cannot explain away a missing or archived worker or a model conflict. Resolve `obligations.workerChecks` and recover stalled workers before waiting.
 
-Only a working agent dispatched with `--collect report` on a reporting route can bring the lead back by report in a seated run. Its `deadline` is advisory. No clock resumes the lead then. Otherwise keep the turn open with `--wake wait --until <time>` within `limits.check_minutes`, or set an owner-authorized `--wake schedule`. Run `continuation-check` again when the wait returns.
+New workers default to `--collect report`, including on `--route transfer`. Confirm the worker can report and the [standing monitor](coordination.md#standing-monitor) covers its current attempt before yielding. If either is missing, set an owner-authorized `--wake schedule` or keep working. A report deadline cannot wake the lead. Reserve `--collect wait` for short local commands the lead runs.
 
 ## Models and seats
 

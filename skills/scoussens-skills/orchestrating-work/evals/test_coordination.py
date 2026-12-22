@@ -53,10 +53,12 @@ class Repairs(Entry, GoalRuns):
 
     def edit(self, hold, missing=(), repaired=(), **extra):
         names = ["alpha", "beta", *missing, *repaired]
-        work = [{**self.research, "name": name, **({} if name in missing else {"acceptance": [f"Check {name}"]})}
+        work = [{**self.research, "name": name,
+                 "seatReason": self.research["seatReason"] if name == "dates" else f"Resolve conflicting sources for {name}",
+                 **({} if name in missing else {"acceptance": [f"Check {name}"]})}
                 for name in names]
         if hold:
-            work.append({**self.research, "hold": "Device operator supplies a result"})
+            work.append({**self.research, "hold": {"party": "Device operator", "release": "supplies a result"}})
         self.plan(*work, {**self.review, "dependsOn": [t["name"] for t in work]}, rootSlug=self.workspace.name,
                   repoUrl=None, baseBranch=None, acceptanceCriteria=["Do not invent a date"], **extra)
         self.ok("sync", "--watchdog", seen=False)
@@ -116,7 +118,7 @@ class Repairs(Entry, GoalRuns):
     def test_two_new_scopes_without_a_gate(self):
         self.exercise(False)
 
-    def test_follow_first_actions_to_verified_wait_with_one_review(self):
+    def test_follow_first_actions_to_missing_monitor_with_one_review(self):
         self.harness = "Amp"
         self.discover("Amp", **AMP_LIKE)
         self.ledger = self.root / ".nthplusio-skills" / "decisions.json"
@@ -126,16 +128,17 @@ class Repairs(Entry, GoalRuns):
         ident = Checkpoint.decide(self, "add", "--question", "Which branch?", *FIELDS).split()[0]
         self.edit(True, decisionIds=[ident])
         seen, steps = set(), []
-        for _ in range(10):  # freeze, review, present, two reservations, dispatches and observations, then wait
+        for _ in range(10):  # freeze, review, present, two reservations, dispatches and observations, then monitor
             view, report = self.ok("next"), self.verdict()
-            if report["canEndTurn"]:
-                self.assertEqual(report["verdict"], "awaiting_event", report)
-                self.assertEqual(report["return"]["mechanism"], "report")
+            self.assertFalse(report["canEndTurn"])
+            first = report["refusals"][0]
+            self.assertEqual(first, view["actions"][0])
+            if first["type"] == "unverified-wake":
+                self.assertEqual(report["verdict"], "continue", report)
+                self.assertEqual([r["subject"] for r in report["refusals"]], ["monitor"])
                 self.assertEqual({w["task"] for w in report["workers"] if w["reports"]}, {"alpha", "beta"})
                 self.assertEqual({g["kind"] for g in report["gates"]}, {"external", "owner"})
                 break
-            first = report["refusals"][0]
-            self.assertEqual(first, view["actions"][0])
             key = first["id"], first["inputDigest"]
             self.assertNotIn(key, seen, steps)
             seen.add(key)
@@ -168,7 +171,7 @@ class Repairs(Entry, GoalRuns):
             else:
                 self.fail(first)
         else:
-            self.fail(f"no verified wait within the bound: {steps}")
+            self.fail(f"did not reach the monitor check within the bound: {steps}")
         self.assertEqual(steps[:3], ["freeze", "review-decisions", "present"])
         self.assertEqual(steps.count("review-decisions"), 1)
         self.assertEqual(steps.count("launch"), 2)
@@ -190,7 +193,7 @@ class Repairs(Entry, GoalRuns):
         self.ok("reserve", "--task", "beta")  # an independent launch need not wait for a review
 
     def test_sibling_repair_survives_a_local_hold_and_stays_in_its_goal(self):
-        self.research = {**self.research, "hold": "Waiting for the lab"}
+        self.research = {**self.research, "hold": {"party": "lab", "release": "provides test data"}}
         goal = self.begin("first")["goal"]
         self.begin("other")
         self.begin("second", goal)
@@ -250,7 +253,7 @@ class Repairs(Entry, GoalRuns):
         brief = self.root / "dates.md"
         brief.write_text(self.quality("brief", "--task", "dates").stdout)
         self.ok("reserve", "--task", "dates")
-        self.send_assignment("dates", "T-dates", "--brief", brief, "--route", "transfer", "--collect", "wait")
+        self.send_assignment("dates", "T-dates", "--brief", brief, "--route", "transfer")
         self.use("first")
         self.observe()
         self.control("pause", "p1")
@@ -292,14 +295,13 @@ class Controls(Entry, Checkpoint):
         self.assertIn("--reuse T-old", row["next_action"])
         self.assertIn(row["next_action"], view["doNow"])
 
-    def test_a_pause_cannot_end_a_bounded_collection_wait(self):
+    def test_a_pause_and_timeout_do_not_cover_an_uninspected_legacy_worker(self):
         self.start(task("a"))
-        self.launch("a", "thread", "--collect", "wait")
+        self.legacy_wait()
         self.control("pause", "p1")
-        report = self.check("--wake", "wait", "--until", later(5))
-        self.assertEqual(report["verdict"], "awaiting_event")
+        report = self.check("--wake", "wait", "--until", later(5), safe=False)
         self.assertFalse(report["canEndTurn"])
-        self.assertEqual(report["return"]["mechanism"], "wait")
+        self.assertIn("uninspected-worker", self.kinds_of(report))
         self.assertEqual(report["gates"][0]["kind"], "pause")
 
     def test_conflicting_or_removed_checks_never_authorize_a_partial_freeze(self):
@@ -374,7 +376,8 @@ class Controls(Entry, Checkpoint):
         self.assertTrue(self.entry("leads", "--watchdog"))
 
     def test_unseated_repair_wakes_even_beside_a_manual_fault(self):
-        self.plan(task("a", hold="needs the hardware"))
+        hardware = task("a", hold={"party": "device operator", "release": "supplies the hardware"})
+        self.plan(hardware)
         self.ok("init", "--watchdog")
         self.assertEqual(self.check()["verdict"], "blocked")
         subprocess.run([sys.executable, "-B", SCRIPT.with_name("quality.py"), "freeze", self.workspace,
@@ -382,7 +385,7 @@ class Controls(Entry, Checkpoint):
         self.ledger.write_text("{bad ledger")
         self.assertEqual(self.entry("leads", "--watchdog"), "")
         self.assertFalse(self.check(safe=False)["refusals"][0]["wakes"])
-        self.plan(task("a", hold="needs the hardware"), task("b", acceptance=["b works"]))
+        self.plan(hardware, task("b", acceptance=["b works"]))
         self.ok("sync", seen=False)
         self.assertEqual(self.ok("next")["launchable"], [])
         actions = self.check(safe=False)["refusals"]

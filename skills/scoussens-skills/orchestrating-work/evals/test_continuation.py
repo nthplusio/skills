@@ -16,6 +16,7 @@ CRON = dict(owner=[kind("thread", workspace="selectable", completion="each"),
                    kind("cron", workspace="selectable", completion="pull")],
             helper=[kind("subagent", model=False, completion="together")])
 VERIFIED = "## Verification\nunit-test-verified\n"
+APPROVAL = {"party": "lab operator", "release": "approves the test window"}
 
 
 def later(minutes):
@@ -64,6 +65,10 @@ class Checkpoint(base.Workspace):
 
     def launch(self, name, handle="thread", *args):
         self.dispatch(name, "--handle-kind", handle, *args)
+
+    def legacy_wait(self):
+        self.launch("a", "thread", "--collect", "report")
+        self.edit_state(lambda state: state["tasks"][0]["history"][0].update(collect="wait"))
 
     def seen(self, *names, state="working", note=None):
         extra = ["--note", note] if note else []
@@ -128,7 +133,7 @@ class Watchdog(Checkpoint):
         self.assertIn("handoffs/final.1.md", " ".join(self.ok("next")["doNow"]))
         self.assertTrue(self.wakes())
 
-        self.plan(work, {**final, "hold": "owner paused the investigation"}, authority=CLOSES)
+        self.plan(work, {**final, "hold": {"party": "owner", "release": "supplies the rows"}}, authority=CLOSES)
         self.ok("sync")
         self.assertIn(["finding", "demo/final@1:failure"], self.resumed_items())
 
@@ -189,7 +194,7 @@ class Watchdog(Checkpoint):
         self.assertFalse(self.wakes())
 
     def test_last_answer_wakes_for_publication_without_launchable_work(self):
-        self.plan(task("a", hold="external approval"))
+        self.plan(task("a", hold=APPROVAL))
         self.ok("init", "--watchdog")
         ident = self.ask("a")
         url = "https://example.org/decisions"
@@ -232,7 +237,7 @@ class Watchdog(Checkpoint):
         self.assertTrue(self.wakes())
 
     def test_gates_and_takeover(self):
-        self.plan(task("a", hold="external approval"), task("b"))
+        self.plan(task("a", hold=APPROVAL), task("b"))
         self.ok("init", "--watchdog")
         ident = self.ask("b")
         self.show(ident)
@@ -243,17 +248,17 @@ class Watchdog(Checkpoint):
         self.ok("takeover", "--from", "lead", writer="new")
         self.assertFalse(self.wakes("new"))
 
-    def test_ending_the_turn_instead_of_waiting_needs_recovery(self):
+    def test_ending_the_turn_with_a_legacy_wait_needs_recovery(self):
         self.plan(task("a"))
         self.ok("init", "--watchdog")
-        self.launch("a", "thread", "--collect", "wait")
+        self.legacy_wait()
         self.seen("a")
         self.assertTrue(self.wakes())
         self.assertIn("--no-watchdog", self.refused("continuation-check", "--wake", "schedule", "--until", later(5),
                                                    "--authorized-by", "check again later"))
 
     def test_unrelated_decisions_and_bad_ledgers_do_not_wake(self):
-        self.plan(task("a", hold="external approval"))
+        self.plan(task("a", hold=APPROVAL))
         self.ok("init", "--watchdog")
         self.ask("elsewhere")
         self.assertFalse(self.wakes())
@@ -406,28 +411,27 @@ class LegitimateWait(Checkpoint):
 
     def test_a_result_collected_by_an_explicit_wait_does_not_wake_a_lead_that_ends_its_turn(self):
         self.start(task("a"))
-        self.launch("a", "thread", "--collect", "wait")
+        self.legacy_wait()
         self.seen("a")
         report = self.check(safe=False)
         self.assertEqual(self.kinds_of(report), ["unverified-wake"])
         self.assertIn("explicit wait, which holds your turn open", report["refusals"][0]["what"])
-        until = later(10)
-        waiting = self.check("--wake", "wait", "--until", until)
-        self.assertEqual((waiting["verdict"], waiting["canEndTurn"]), ("awaiting_event", False))
-        self.assertEqual(waiting["return"], {"mechanism": "wait", "deadline": until,
-                                             "deadlineMeans": waiting["return"]["deadlineMeans"]})
-        self.assertIn("Do not end your turn: wait on a", waiting["next"]["do"])
+        waiting = self.check("--wake", "wait", "--until", later(10), safe=False)
+        self.assertEqual(self.kinds_of(waiting), ["unverified-wake"])
+        self.assertIn("--collect report", waiting["next"]["do"])
 
-    def test_a_wait_reads_state_so_it_needs_no_earlier_inspection_but_still_refuses_a_stalled_worker(self):
+    def test_a_local_timeout_does_not_cover_worker_inspection_or_a_stall(self):
         self.start(task("a"), task("b"))
-        self.launch("a", "thread", "--collect", "wait")
-        self.launch("b", "thread", "--collect", "wait")
-        self.assertEqual(self.check("--wake", "wait", "--until", later(5))["verdict"], "awaiting_event")
+        self.launch("a", "thread", "--collect", "report")
+        self.launch("b", "thread", "--collect", "report")
+        report = self.check("--wake", "wait", "--until", later(5), safe=False)
+        self.assertEqual(self.kinds_of(report), ["uninspected-worker"] * 2)
+        self.seen("a")
         self.seen("b", state="blocked", note="waits on an approval dialog")
         report = self.check("--wake", "wait", "--until", later(5), safe=False)
         self.assertEqual(self.kinds_of(report), ["stalled-worker"])
 
-    def test_a_kind_that_reports_nothing_is_waited_on_or_checked_by_an_authorized_schedule_only(self):
+    def test_a_kind_that_reports_nothing_needs_an_authorized_schedule(self):
         self.start(task("a"))
         self.launch("a", "cron", "--collect", "check")
         self.seen("a")
@@ -564,7 +568,7 @@ class Gates(Checkpoint):
         self.assertEqual(self.kinds_of(self.check(safe=False)), ["actionable-work"])  # a can launch now
 
     def test_running_workers_and_both_kinds_of_gate_at_once(self):
-        self.start(task("a"), task("b", hold="Awaiting environment approval"), task("look", pathsAllowed=[]), authority=CLOSES)
+        self.start(task("a"), task("b", hold=APPROVAL), task("look", pathsAllowed=[]), authority=CLOSES)
         self.show(self.ask("a"))
         self.launch("look", "thread", "--collect", "report")
         self.seen("look")
@@ -579,13 +583,37 @@ class Gates(Checkpoint):
         self.assertEqual([gate["kind"] for gate in both["gates"]], ["owner", "external"])
         self.assertEqual(both["refusals"], [])
 
+    def test_parking_work_requires_a_lead_action_until_an_outside_gate_is_named(self):
+        self.start(task("a"))
+        for hold in ("Schedule implementation", {}, {"party": "vendor"}, {"release": "available"},
+                     {"party": "lead", "release": "schedule implementation"}, {"party": "vendor", "release": " "}):
+            with self.subTest(hold=hold):
+                self.plan(task("a", hold=hold))
+                synced = self.ok("sync", seen=False)
+                out = self.ok("next")
+                self.assertEqual((synced["externalHolds"], out["externalHolds"], out["launchable"]), ({}, {}, []))
+                self.assertFalse(out["settled"])
+                action, = self.check(safe=False)["refusals"]
+                self.assertEqual((action["type"], action["subject"]), ("diagnose", "a"))
+                self.assertIn("Schedule a", action["do"])
+                self.assertIn("hold.release", action["do"])
+                self.assertIn("on hold", self.refused("reserve", "--task", "a"))
+                self.assertIn("on hold", self.refused("dispatch", "--task", "a", "--handle-id", "T-a"))
+        self.plan(task("a", hold=APPROVAL))
+        self.assertIn("a", self.ok("sync", seen=False)["externalHolds"])
+        self.assertEqual(self.check()["verdict"], "blocked")
+        self.assertIn("on hold", self.refused("reserve", "--task", "a"))
+        self.plan(task("a"))
+        self.ok("sync", seen=False)
+        self.assertEqual(self.ok("next")["launchable"], ["a"])
+
     def test_an_external_hold_alone_blocks_with_the_condition_the_party_and_the_way_out(self):
-        self.start(task("a", hold="needs the approved Test window"))
+        self.start(task("a", hold=APPROVAL))
         report = self.check()
         self.assertEqual(report["verdict"], "blocked")
-        self.assertEqual(report["blocked"], {"condition": "external hold: a: needs the approved Test window",
-                                             "party": "whoever controls the gate",
-                                             "recovery": "When the gate clears, remove the hold in plan.json and run sync."})
+        self.assertEqual(report["blocked"], {"condition": "a is held: lab operator: approves the test window",
+                                             "party": "lab operator",
+                                             "recovery": "Once confirmed, remove the hold on a in plan.json and run sync."})
         self.assertEqual(report["refusals"], [])
         self.assertIn("Then end your turn", report["next"]["do"])
         until = later(60)
@@ -612,7 +640,7 @@ class Gates(Checkpoint):
         report = self.check(safe=False)
         self.assertEqual([item["what"] for item in report["refusals"]], ["a needs review after 1 attempt(s)"])
         self.assertIn("demo/a", report["refusals"][0]["do"])
-        self.plan(task("a", hold="needs the approved Test window"))
+        self.plan(task("a", hold=APPROVAL))
         self.ok("sync", seen=False)
         self.assertEqual(self.check()["verdict"], "blocked")
         self.plan(task("a"))
@@ -737,7 +765,7 @@ class SeatedRun(Checkpoint):
         brief = self.root / f"{name}.brief.md"
         brief.write_text(self.quality("brief", "--task", name))
         self.ok("reserve", "--task", name)
-        self.send_assignment(name, handle, "--brief", brief, "--route", "transfer", "--collect", "wait")
+        self.send_assignment(name, handle, "--brief", brief, "--route", "transfer", "--collect", "report")
         self.observe(*workers)
         handoff = self.root / f"{name}.md"
         handoff.write_text(text + "\nFindings: []\n")

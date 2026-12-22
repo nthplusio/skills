@@ -7,9 +7,10 @@ Usage:
   run.py sync <workspace> --writer ID [--refresh-settings] [--root DIR] [--watchdog | --no-watchdog]
               [--model-event primary-limited|backup-limited|primary-restored|backup-restored --evidence TEXT]
   run.py next <workspace>
-  run.py reassess <workspace> --writer ID --seen TOKEN --task NAME --evidence TEXT --approach TEXT
+  run.py reassess <workspace> --writer ID --seen TOKEN --task NAME --evidence TEXT --approach TEXT [--capability-failure]
   run.py review-decisions <workspace> --writer ID --seen TOKEN --impact TEXT [--area ID KIND DETAIL ...]
               [--change ID DIGEST ACTION REASON ...] [--reconsider ID ACTION REASON ...]
+  run.py accept-limits <workspace> --writer ID --seen TOKEN --decision ID
   run.py claim-card <workspace> --writer ID --seen TOKEN --decision ID ... [--role ROLE]
   run.py reconcile-card <workspace> --writer ID --seen TOKEN --claim ID --receipt ID
   run.py reply-card <workspace> --writer ID --seen TOKEN --source-ref ID --principal ID --text TEXT [--conversation ID]
@@ -36,7 +37,8 @@ Usage:
   run.py reconcile <workspace> [--entry --writer ID]
   run.py observe <workspace> --writer ID --source TEXT --file FILE [--partial] [--scope workers|handle:ID]
                  [--fresh-minutes N] [--observed-at TIME] [--pages N]
-  run.py grant <workspace> --writer ID --principal P --source-channel C --source-ref REF [--authenticated]
+  run.py record-close <workspace> --writer ID --seen TOKEN --evidence OBSERVATION
+  run.py grant <workspace> --writer ID --seen TOKEN --principal P --source-channel C --source-ref REF --authenticated
                (--action A --target T [--deny] [--until TIME] | --revoke GRANT)
   run.py effect <workspace> --writer ID (--intend ACTION --target T [--detail TEXT] |
                 --settle OP --outcome done|absent|failed --evidence TEXT)
@@ -45,7 +47,7 @@ Usage:
   run.py except <workspace> --writer ID --task NAME --reason TEXT
   run.py transfer <workspace> --writer NEW --from OLD --grant GRANT --checkpoint DIGEST
 
-The last seven keep the run's worker lifecycle and authority in lifecycle.json beside state.json, through
+The last eight keep the run's worker lifecycle and authority in lifecycle.json beside state.json, through
 scripts/lifecycle.py: see references/lifecycle.md.
   run.py leads --root DIR [--handle ID] [--paths | --watchdog | --pause-watchdog] [--store DIR] [--hook HARNESS]
   run.py diagnostic <workspace> --writer ID --seen TOKEN --action ID --input-digest DIGEST
@@ -63,8 +65,8 @@ decision-weights.json, report.md, status.json, report-cursor.json, handoffs/ and
 writes. Every save refreshes report.md and status.json, the run's one generated view (references/status.md);
 report-cursor.json keeps the owner's cursor and the link prefix, which a refresh never moves. It never launches, messages or stops
 an agent: the lead does that with the harness's own tools and records the
-result here. So a task it shows as running is one the lead dispatched; only
-inspect, which records what the lead saw of the agent, says it is at work. Every writing command but init takes --seen TOKEN, the token the
+result here. A running task was dispatched. A fresh host listing or a direct
+inspection shows whether its agent is at work. Every writing command but init takes --seen TOKEN, the token the
 latest next printed; a write, or an edit to plan.json, makes the token stale.
 continuation-check reads only. Run it before you end a turn, and after each interruption: it says continue,
 awaiting_event, awaiting_owner, blocked or complete, what to do next and, when you wait, how you come back and by
@@ -115,6 +117,7 @@ import argparse
 import hashlib
 import json
 from contextlib import contextmanager
+from copy import copy
 import os
 import re
 import shlex
@@ -766,8 +769,11 @@ def check_plan(plan, settings, depth, kinds=None, quality=None):
         warnings.append(f"plan.{key} is not a field this skill reads")
     if not plan.get("acceptanceCriteria"):
         warnings.append("plan.acceptanceCriteria is empty; the final check has nothing to check against")
-    if any(path[:1] in (("tasks",), ("outcomes",)) for path, _ in shape):
+    if any(path[:1] in (("tasks",), ("outcomes",), ("leadModel",)) for path, _ in shape):
         return errors, warnings
+    seat_errors, seat_warnings = sibling("planning").check_seats(plan, settings, lifecycle())
+    errors.extend(seat_errors)
+    warnings.extend(seat_warnings)
     if any(t.get("seat") for t in tasks) and (not all(t.get("seat") for t in tasks) or not plan.get("acceptanceCriteria")):
         errors.append("every task needs a configured seat and the goal needs acceptanceCriteria")
     names = [task["name"] for task in tasks]
@@ -993,6 +999,33 @@ def issued_brief(run, row, first=False):
     return {}
 
 
+def remember_issues(run, row, slot):
+    """Keep the issue terms that a later draft for the next title would overwrite."""
+    binding = slot["assignment"]
+    for issued in (issued_brief(run, row, first=True), issued_brief(run, row)):
+        if (issued and issued["title"] == slot["title"] and issued != binding.get("issued")
+                and issued not in binding.get("drafts", [])):
+            binding.setdefault("drafts", []).append(issued)
+
+
+def inbox_issue(run, row, slot, state):
+    """A listing bounds when the brief could have been sent. Only the inbox identifies it."""
+    inbox = state.get("inbox")
+    if not inbox:
+        return {}
+    binding = slot.get("assignment", {})
+    history = (run.quality or {}).get("issuedBriefs", {}).get(row["name"], {})
+    candidates = [binding.get("issued"), *binding.get("drafts", []), issued_brief(run, row, first=True),
+                  issued_brief(run, row), *history.get(inbox["digest"], [])]
+    started = lifecycle().moment(state["gate"]["startedAt"])
+    matches = [b for b in candidates if b and b["digest"] == inbox["digest"] and b["title"] == slot["title"]
+               and b["attempt"] == row["attempts"] + 1 and b["plan"] == run.meta["planDigest"]
+               and b["writer"] == run.meta["writer"] and lifecycle().moment(b["at"]) <= started]
+    # Identical text can still have different final inputs. Do not break a tie by draft order.
+    terms = [{k: v for k, v in b.items() if k != "at"} for b in matches]
+    return matches[0] if matches and all(t == terms[0] for t in terms) else {}
+
+
 class Run:
     """plan.json and state.json of one workspace, with the rules that read them."""
 
@@ -1006,6 +1039,10 @@ class Run:
         self.upgraded = self.upgraded_from is not None
         self.meta = self.state["run"]
         self.settings = self.meta["settings"]
+        if self.settings.get("seatPlan") and "model_ranks" not in self.settings:
+            # Migrated seat plans predate model ranks. Keep their frozen seats, even if local settings changed.
+            config = sibling("skills_config")
+            self.settings["model_ranks"] = config.defaults(config.load_declaration(DECLARATION)["properties"]["model_ranks"])
         tasks = self.plan.get("tasks")
         self.tasks = {t["name"]: resolved_task(t, self.settings) for t in (tasks if isinstance(tasks, list) else [])
                       if isinstance(t, dict) and isinstance(t.get("name"), str)}
@@ -1042,6 +1079,11 @@ class Run:
         self.asks = sibling("decisions").open_asks(self.ledger, self.ledger_file) if self.ledger else []
         slug = self.plan.get("rootSlug")
         self.prefix = f"{slug}/" if isinstance(slug, str) else None  # a block names this run's task after it
+        self.limits = None
+        if getattr(self, "goal", {}).get("status") == "accepted-with-limits":
+            self.limits = sibling("findings").current_limits(self)
+            if self.limits is None:
+                self.goal["status"] = "open"
 
     def ledger_path(self):
         """The ledger for this run's authorized workspace."""
@@ -1089,8 +1131,28 @@ class Run:
     def plan_hold(self, row):
         """A plan or model gate holds only future attempts, never a running worker."""
         task = self.tasks.get(row["name"], {})
-        reason = task.get("modelHold") or task.get("hold")
-        return reason.strip() if isinstance(reason, str) and reason.strip() and self.holdable(row) else None
+        hold = task.get("modelHold") or task.get("hold")
+        if hold is None or not self.holdable(row):
+            return None
+        if isinstance(hold, dict):
+            parts = (hold.get(key, "").strip() for key in ("party", "release"))
+            return ": ".join(filter(None, parts)) or "unspecified gate"
+        return hold.strip()
+
+    def plan_holds(self):
+        external, lead = {}, {}
+        for name, row in self.rows.items():
+            if not (reason := self.plan_hold(row)):
+                continue
+            task = self.tasks[name]
+            hold = task.get("hold")
+            outside = (isinstance(hold, dict) and hold.get("release", "").strip()
+                       and hold.get("party", "").strip().casefold() not in ("", "lead", "the lead", self.meta["writer"].casefold()))
+            if task.get("modelHold") or outside:
+                external[name] = reason
+            else:
+                lead[name] = reason
+        return {"externalHolds": external, "leadHolds": lead}
 
     def decision_weights(self):
         """What decisions.py reads of this run to order the open asks: each task with an attempt still to make,
@@ -1168,12 +1230,24 @@ class Run:
             return {"fault": "Use distinct conditional topics; list all prerequisites together for each topic."}
         research = [name for name, row in self.rows.items() if row["status"] in ("pending", "running")]
         labels = self.meta.get("planKeys", {}).get("labels", {})
+        coordination = sibling("coordination")
         proposals = {name: row["handoffPath"] for name, row in self.rows.items()
                      if self.tasks.get(name, {}).get("support") and not self.superseded(name)
+                     and not coordination.is_monitor(self.tasks[name])
                      and row["status"] == "handed-off" and row["handoffPath"]}
+        # The ledger preserves the original words. An edited source must invalidate the same descendants as an edit there.
+        review_run = self
+        rulings = getattr(self, "goal", {}).get("rulings", {})
+        disputed = {e["id"] for e in (self.ledger or {}).get("entries", [])
+                    if e["id"] in rulings and not e.get("supersededBy")
+                    and not sibling("presentation").current_permission(self, rulings[e["id"]]["observation"])}
+        if disputed:
+            review_run = copy(self)
+            review_run.ledger = {**self.ledger, "entries": [dict(e, disputed=True) if e["id"] in disputed else e
+                                                          for e in self.ledger["entries"]]}
         try:
             snapshot, changes, affected, unresolved = planning.review(
-                self, entries, areas, labels, proposals, sibling("directives").inputs(self), plan_digest)
+                review_run, entries, areas, labels, proposals, sibling("directives").inputs(self), plan_digest)
         except ValueError as err:
             return {"fault": str(err)}
         ids = {c["id"] for c in changes}
@@ -1313,8 +1387,9 @@ class Run:
         if not self.final(row) or row["resultStatus"] != "success" or not row["startedAt"]:
             return []
         began = datetime.fromisoformat(row["startedAt"])
+        coordination = sibling("coordination")
         return [r["name"] for r in self.rows.values() if r["type"] != "verifier" and r["status"] != "pruned"
-                and not self.superseded(r["name"])
+                and not self.superseded(r["name"]) and not coordination.is_monitor(self.tasks.get(r["name"]))
                 and r["finishedAt"] and datetime.fromisoformat(r["finishedAt"]) > began]
 
     def final_hold(self, row):
@@ -1433,7 +1508,9 @@ class Run:
         finals = [r for r in live if self.final(r)]
         blockers = [f"{r['name']} has not passed" for r in live if r["type"] != "verifier" and not self.passed(r)]
         blockers += [f"finding {key} remains open" for key in (quality or {}).get("findingBlockers", [])]
-        blockers += [f"review legacy contribution {key}" for key in (quality or {}).get("legacyReviews", [])]
+        blockers += [f"{key} reported a failure that needs triage" for key in (quality or {}).get("legacyFailures", [])]
+        if coverage := (quality or {}).get("legacyCoverage"):
+            blockers.append(coverage["what"])
         blockers += [f"{r['name']} passed but is not integrated" for r in files
                      if self.passed(r) and not self.integrated(r)]
         if files and not finals:
@@ -1503,21 +1580,20 @@ class Run:
         return None
 
     def suggested_model(self, row, task=None):
-        """One effort step up to the configured ceiling, then the step-up seat, then nothing.
-        A verifier keeps its seat: it runs again because the work changed, not because it fell short."""
+        """Only a capability diagnosis on the last attempt can justify a step on its seat ladder."""
         if task is None:
             task = self.tasks.get(row["name"], {})
         if task.get("modelHold"):
             return None
+        last = row["history"][-1]
+        if (not last.get("reassessment", {}).get("capabilityFailure") or row["type"] == "verifier"
+                or last.get("reservation", {}).get("seat") != task.get("seat")
+                or last.get("modelProfile", "primary") != lifecycle().model_profile(self.settings)):
+            return task.get("model", row["model"])
         model, step_up = row["model"], lifecycle().active_seats(self.settings).get("step_up")
         name, _, effort = model.partition("@")
-        if task.get("seat"):
-            previous = row["history"][-1].get("modelProfile", "primary")
-            if (previous != lifecycle().model_profile(self.settings) or row["type"] == "verifier"
-                    or (model != step_up and name != task["model"].partition("@")[0])):
-                return task["model"]
-        if row["type"] == "verifier":
-            return model
+        if model != step_up and name != task["model"].partition("@")[0]:
+            return task["model"]
         ceiling = EFFORTS.index(self.settings["retry"]["effort_ceiling"])
         if effort in EFFORTS and EFFORTS.index(effort) < ceiling:
             return f"{name}@{EFFORTS[EFFORTS.index(effort) + 1]}"
@@ -1642,12 +1718,15 @@ class Run:
                     return record, f"{r['name']}: {why}"
         return record, hold
 
+    def retired_for_cleanup(self):
+        return self.withdrawn() or getattr(self, "goal", {}).get("status") in ("cancelled", "accepted-with-limits")
+
     def done_with(self, row):
         """Why the agent of row's latest attempt is still needed, or None: the recorder will not offer
         the task again and its work, when it changes files, is in the result."""
         if row["status"] == "running":
             return "it is still running"
-        if self.withdrawn():
+        if self.retired_for_cleanup():
             return None
         if row["status"] in ("pruned", "cancelled") or self.superseded(row["name"]):
             return None
@@ -1746,17 +1825,19 @@ class Run:
         return (step + f"`{self.decisions_cli('verified', ident, '--evidence <a check that is not the change>')}`. "
                 f"If the owner ruled it out, `{self.decisions_cli('drop', ident, '--reason <their words>')}`.")
 
-    def condition_cleared(self, condition, owed):
-        """Whether a retention condition (task:<name>, decision:<id> or follow-up:<id>) no longer holds."""
+    def pending_conditions(self, condition, owed):
+        """A task hold follows the live successors. Retiring work releases context, never proof."""
         kind, _, value = condition.partition(":")
         if kind == "task":
-            return value not in self.tasks or self.finished(value)
+            return [f"task:{name}" for name in self.leaves(value) if name in self.tasks
+                    and (self.rows[name]["status"] == "running" or
+                         (not self.retired_for_cleanup() and not self.finished(name)))]
         if self.ledger_fault:
-            return False
+            return [condition]
         if kind == "decision":
             entry = next((e for e in (self.ledger or {}).get("entries", []) if e["id"] == value), None)
-            return entry is None or entry["status"] != "open"
-        return value not in owed
+            return [condition] if entry and entry["status"] == "open" else []
+        return [condition] if value in owed else []
 
     def retention(self):
         """Each finished worker still open that the lead keeps on purpose: the conditions it is kept until, those
@@ -1771,15 +1852,17 @@ class Run:
             if record["handle"] in closed:
                 continue
             until = list(record.get("until") or [])
-            pending = [c for c in until if not self.condition_cleared(c, owed)]
+            pending = list(dict.fromkeys(c for condition in until for c in self.pending_conditions(condition, owed)))
             out[record["handle"]] = {"handle": record["handle"], "reason": record.get("reason"), "until": until,
                                      "pending": pending, "cleared": bool(until) and not pending, "review": record.get("review")}
         return out
 
-    def asks_first(self, record):
-        """Whether closing this agent takes the owner's leave: authority says to ask, or the run never
-        dispatched it, so nothing here shows that its work is saved."""
-        return not self.may_close() or record.get("adopted") is not None
+    def asks_first(self, record, *, archive=False):
+        """Adoption never confers archive authority, even after the worker takes another task.
+        Legacy manual close still follows the last dispatch."""
+        if not self.may_close() or record.get("adopted") is not None:
+            return True
+        return (archive or self.tracks_closeout) and any(a["agentId"] == record["agentId"] for a in self.adopted)
 
     def closure_block(self, item):
         """Identify one worker in the shared ledger without publishing its private handle."""
@@ -1844,7 +1927,9 @@ class Run:
         free, _ = lc.launch_slots(snapshot)
         ready, waiting, retry, exhausted, needs_integration, held = [], {}, [], [], {}, {}
         fixes, assignments, preflight = {}, {}, {}
-        awaiting, external, superseded = {}, {}, {}
+        awaiting, superseded = {}, {}
+        holds = self.plan_holds()
+        external = holds["externalHolds"]
         for row in self.rows.values():
             if row["status"] == "pruned":
                 continue
@@ -1868,8 +1953,6 @@ class Run:
             if asks:
                 awaiting[name] = asks
             why = assignment["hold"]
-            if why:
-                external[name] = why
             if name in self.slots or name in superseded:
                 continue
             hold = assignment["finalHold"]
@@ -1994,7 +2077,7 @@ class Run:
                       for r in running if sightings[r["name"]] == "unknown" and check_minutes and unseen(r) >= check_minutes]
         resend = [{"task": r["name"], "attempt": r["attempts"], "agentId": r["agentId"], "handleKind": r["handleKind"],
                    "handoff": r["handoffPath"]} for r in self.rows.values() if self.unread(r)]
-        settled = not (running or reserved or ready or retry or exhausted or waiting or held or awaiting or external or resend)
+        settled = not (running or reserved or ready or retry or exhausted or waiting or held or awaiting or any(holds.values()) or resend)
         owed = self.owed_work()
         candidates = [n for n in ready + [r["task"] for r in retry] if n not in serialized]
         if candidates and not (free or running or reserved or to_close or self.ledger_fault) and snapshot["hoursLeft"] != 0:
@@ -2037,7 +2120,7 @@ class Run:
             "launches": {"used": spent},
             "launchBudget": budget,
             "policyRevision": self.meta.get("policyRevision"),
-            "externalHolds": external, "superseded": superseded,
+            **holds, "superseded": superseded,
             "preflight": preflight,
             "free": free, "launchable": launchable, "serialized": serialized, "overlaps": overlaps,
             "ready": ready, "retry": retry, "waiting": waiting, "needsIntegration": needs_integration,
@@ -2091,7 +2174,7 @@ class Run:
                     action = "Check the worker on the host, observe its current model and state, then reconcile."
                 checks[issue["task"]] = {"what": f"{issue['handle']}: {reason}", "do": action}
             out["obligations"]["workerChecks"] = checks
-            if settled and out["allPassed"] and gaps and self.goal["status"] != "cancelled" and not self.withdrawn():
+            if settled and out["allPassed"] and gaps and not self.retired_for_cleanup():
                 out["obligations"]["evidence"] = (f"Record the independent checks for {', '.join(gaps)} "
                                                   "with quality.py check. If the evidence is stale, have a verifier "
                                                   "check the current result first.")
@@ -2132,6 +2215,8 @@ class Run:
                                         f"--scope {shell_word(scope)}."}
         if hasattr(self, "goal"):
             out["delivery"] = self.goal["status"]
+            if self.limits:
+                out["acceptedLimits"] = self.limits
             out["directiveGaps"] = sibling("directives").pending(self, quality)
             out["intakeRanges"] = sibling("routing").ranges(self)
             out["intake"] = sibling("routing").pending(self, out["intakeRanges"])
@@ -2430,24 +2515,22 @@ class Run:
             return " ".join([CLI, command, ws] + (["--writer", shell_word(writer), "--seen", self.token] if writes else [])
                             + list(rest))
         actions = out["actions"]
+        receipts = [a for a in out.get("lifecycle", {}).get("actions", []) if a["do"] == "record-close"]
+        recorded = {handle for a in receipts for handle in a["handles"]}
+        steps = []
         faults = [gate for gate in out["gates"] if gate["kind"] in ("pause", "recorder-fault")]
-        if faults or out.get("withdrawn") or out.get("delivery") == "cancelled":
-            steps = [item["do"] for item in actions]
+        if faults or self.retired_for_cleanup():
+            steps += [item["do"] for item in actions]
             steps += [f"{gate['condition']}. {gate['party']}: {gate['recovery']}" for gate in faults]
             return steps or ["No further work is authorized for this run."]
         local = {item["type"] for item in actions if item["run"] == self.workspace.name}
         direct = {"freeze", "add-checks", "restore-checks", "quality-fault", "observe", "effect", "classify",
                   "reconcile", "diagnose", "member-fault", "finding", "legacy-review", "intake", "directive"}
-        steps = [item["do"] for item in actions if item["type"] in direct or item["run"] != self.workspace.name]
+        steps += [item["do"] for item in actions if item["type"] in direct or item["run"] != self.workspace.name]
         ledger = out["decisions"]
         if out["watchdog"] and (out["launchable"] or out["reserved"]):
-            if out["monitoring"]["wait"]:
-                steps.append("Check monitoring.wait and the adapter for each new owner. Only if a bounded wait is available, "
-                             "use --collect wait without requesting a report. Otherwise use the owner's discovery "
-                             "collection path. Keep existing collection paths.")
-            else:
-                steps.append("Missing monitoring.wait. Check live tools and report the gap before relying on a wait. "
-                             "Run harness-discovery and sync. Keep existing collection paths.")
+            steps.append("Request --collect report for new workers, including --route transfer. The watchdog does not "
+                         "replace a live monitor. Preserve existing collection records.")
         if ledger and ledger["fault"]:
             steps.append(f"Repair the decision ledger, which no task may start without: {ledger['fault']}. Once "
                          f"`{self.decisions_cli('check')}` prints ok, run `{cli('next', writes=False)}` again.")
@@ -2520,9 +2603,10 @@ class Run:
                          f"`{cli('complete', '--task', item['task'])}{assignment} --result finished --handoff <the resent file>`. "
                          "A resend takes no launch, so do not dispatch the task again. If its agent is gone, record "
                          "complete --result error instead, and the task becomes a retry.")
-        if "lifecycle" in out and "close-worker" in local:
+        if "lifecycle" in out and "close-worker" in local and any(i["agentId"] not in recorded for i in out["toClose"]):
             steps.append(f"Retain evidence, then `{cli('reconcile', writes=False)}`. Batch pending approvals. "
-                         + ("Use effect --intend archive, --check, observe and --settle. Never infer closure from idle."
+                         + ("For a new archive confirm uniqueEvidence: [] first, then use effect --intend archive, "
+                            "--check, observe and --settle. Never infer closure from idle."
                             if out["storage"].get("current") else RECOVERY_HOLD))
         asked = [item for item in out["toClose"] if "closureBlock" in item and not item["closureAsks"]
                  and (not self.tracks_closeout or item["agentId"] in out["closureApprovals"])]
@@ -2549,6 +2633,8 @@ class Run:
             if item["state"] == "actionable":
                 steps.append(f"Follow-up {item['id']} ({item['what']}): " + self.follow_up_step(item))
         for kept in out["obligations"]["retained"]:
+            if kept["handle"] in recorded:
+                continue
             if kept.get("reconsider"):
                 steps.append(kept["reconsider"])
             elif kept["pending"]:
@@ -2575,10 +2661,10 @@ class Run:
             if self.settings.get("seatPlan"):
                 steps.append(f"Reserve {name}: save its brief to a file, `{cli('reserve', '--task', name)}`. "
                              "Use the reserved title for an acknowledgement without task work. Observe the effective "
-                             "seat before dispatch --prepare. Send only after that check." + pin)
+                             "seat before dispatch --prepare --collect report. Send only after that check." + pin)
                 continue
-            steps.append(f"Launch {name}: save its brief to a file, `{cli('reserve', '--task', name)}`, start the "
-                         f"agent with that brief under the title it prints, then run `{cli('next', writes=False)}` and record the launch with the dispatch "
+            steps.append(f"Launch {name}: save its brief with a report-back request to a file, `{cli('reserve', '--task', name)}`, "
+                         f"start the agent with that brief under the title it prints, then run `{cli('next', writes=False)}` and record the launch with the dispatch "
                          f"command its doNow prints" + (f", adding{seat}" if seat else "") + "." + pin)
         for name in out["toIntegrate"]:
             row = self.rows[name]
@@ -2616,7 +2702,8 @@ class Run:
                 steps.append("Before asking or pausing, review the goal and affected rulings, resolve due routes, "
                              "and record every independent choice. Sync edits, then run "
                              f"`{cli('review-decisions')} --impact <what changed or why nothing remains>` "
-                             "with --area ID KIND DETAIL per gap, --change ID DIGEST ACTION REASON per change "
+                             "with --area ID KIND DETAIL only for decisionQueue.gaps (keep existing coverage), "
+                             "--change ID DIGEST ACTION REASON per change "
                              "and --reconsider ID ACTION REASON per affected descendant in decisionQueue.reconsider. "
                              "Run next and ask the next question in this reply.")
             elif not queue.get("fault") and not queue["reviewRequired"]:
@@ -2646,7 +2733,7 @@ class Run:
                          "that no longer matters.")
         if (out.get("launchBudget") or {}).get("reason") and (out["ready"] or out["retry"]):
             steps.append(out["launchBudget"]["reason"] + f" Use `{cli('budget')} --decision D#` with --ceiling N or --unlimited.")
-        if out["externalHolds"] and not (out["running"] or out["reserved"] or out["launchable"]):
+        if out["externalHolds"] and not (out["leadHolds"] or out["running"] or out["reserved"] or out["launchable"]):
             gates = "; ".join(f"{name}: {why}" for name, why in out["externalHolds"].items())
             steps.append(f"Nothing else can start until an outside gate clears: {gates}. "
                          + (MODEL_RECOVERY if out["modelHolds"] else "When the gate clears, remove the hold in plan.json and run sync."))
@@ -2660,9 +2747,6 @@ class Run:
             steps.append(f"Then run `{cli('next', writes=False)}` again." + once)
         elif actions:
             steps.extend(item["do"] for item in actions)
-        elif out["collection"]["workers"]:
-            steps.append(f"Nothing to start now. Wait for the running agents (see notices), record each result with "
-                         f"complete, then run `{cli('next', writes=False)}` again.")
         else:
             steps.append(continuation_check(self, out)["next"]["do"])
         if out["settled"] and not out["acceptance"]["release"]:
@@ -3065,7 +3149,7 @@ def receipt_refusal(report):
 def plan_or_refuse(plan, settings, depth, kinds=None, quality=None):
     errors, warnings = check_plan(plan, settings, depth, kinds, quality)
     if errors:
-        raise Refusal("plan.json has problems:\n  " + "\n  ".join(errors))
+        raise Refusal("plan.json has problems:\n  " + "\n  ".join(errors + warnings))
     return warnings
 
 
@@ -3285,7 +3369,7 @@ def cmd_sync(args):
                 run.write_cursor(cursor)
         return {"ok": True, "added": added, "restored": restored, "pruned": pruned, "stillRunning": kept,
                 "modelProfile": lifecycle().model_profile(run.settings), "activeSeats": lifecycle().active_seats(run.settings),
-                "externalHolds": {name: run.plan_hold(row) for name, row in run.rows.items() if run.plan_hold(row)},
+                **run.plan_holds(),
                 "warnings": warnings, "schemaVersion": SCHEMA_VERSION, "upgradedFrom": run.upgraded_from,
                 "authority": run.meta["authority"], "limits": limits if args.refresh_settings else run.settings["limits"],
                 "handleKinds": [kind["native"] for kind in run.meta["agents"]["kinds"]] + ["lead"]}
@@ -3300,12 +3384,12 @@ def cmd_next(args):
     if run.meta["root"] and top_of(run.meta["root"]):
         record = sibling("repo_plan").inspect(run, git)
         out["repositoryPlan"] = record
-        cancelled = out.get("delivery") == "cancelled"
+        retired = out.get("delivery") in ("cancelled", "accepted-with-limits")
         open_ids = {entry["id"] for entry in run.asks}
         record["readyToConsolidate"] = bool(
             not run.pause and record["state"] == "current" and record["committed"] and out.get("goalWide", {}).get("closeout")
-            and (cancelled or (out["goalAccepted"] and out["goalWide"]["accepted"]
-                               and not open_ids.intersection(record["decisionIds"]))))
+            and (retired or (out["goalAccepted"] and out["goalWide"]["accepted"]
+                             and not open_ids.intersection(record["decisionIds"]))))
         if record["readyToConsolidate"]:
             out["doNow"].insert(0, "Check all contributing runs before using consolidating-orchestration for the outcome and ADRs.")
         if record["state"] == "blocked":
@@ -3455,7 +3539,7 @@ def cmd_continuation_check(args):
             raise Refusal(f"--until {args.until} has passed; give the deadline of the wait you are about to make")
     if args.wake == "schedule" and not (args.authorized_by or "").strip():
         raise Refusal("--wake schedule needs --authorized-by, the owner's words asking for monitoring or a scheduled "
-                      "check: without that request, rely on reports, an explicit wait or the owner")
+                      "check: without that request, rely on reports with a live monitor or the owner")
     if args.authorized_by and args.wake != "schedule":
         raise Refusal("--authorized-by goes with --wake schedule")
     run = Run(args.workspace, at)
@@ -3553,11 +3637,12 @@ def launch_assignment(run, snapshot, row, shared=True):
     state = snapshot["reservations"].get(name, {})
     recording = state.get("state") in ("unbound", "observed")
     binding = slot.get("assignment", {}) if slot else {}
-    issued = binding.get("issued") if recording or not snapshot["inventory"] else None
-    started = (state.get("gate") or {}).get("startedAt")
-    # A late host page can prove the worker was already working before reserve.
-    if not issued or (started and lifecycle().moment(started) < lifecycle().moment(issued["at"])):
-        issued = issued_brief(run, row, first=recording)
+    if recording and snapshot["inventory"]:
+        issued = binding.get("issued", {}) if slot.get("send") else inbox_issue(run, row, slot, state)
+    elif not snapshot["inventory"] and binding.get("issued"):
+        issued = binding["issued"]
+    else:
+        issued = issued_brief(run, row)
     legacy = binding.get("brief") if recording and "issued" not in binding else None
     paths = binding["paths"] if recording and "paths" in binding else task_paths(task or {})
     independent = set((task or {}).get("fit", {}).get("independentOf", []))
@@ -3613,12 +3698,14 @@ def reservation_advice(run, snapshot, name, slot):
         worker = lc.latest_view(snapshot["inventory"], handle, at)[0] or {}
     routes = worker.get("routes") or []
     route = send.get("route") or fit.get("route") or next((r for r in ("transfer", "shared", "push") if r in routes), None)
-    methods = worker.get("collect") or []
-    collect = send.get("collect") or fit.get("collect") or next((c for c in ("wait", "report", "check") if c in methods), None)
+    collect = send.get("collect", fit.get("collect"))
+    if gate and gate["kind"] == "launch-receipt" and not collect:
+        # Probe recovery against an observed route. The writer still records the original method.
+        collect = next(iter(worker.get("collect") or []), None)
     try:
         kind = agent_kind(run, send.get("kind")) if stage != "reserve" else None
-        checked_assignment(run, snapshot, run.rows[name], handle, kind=kind, route=route, collect=collect,
-                           evidence=state.get("result"), prepare=stage == "prepare")
+        assignment = checked_assignment(run, snapshot, run.rows[name], handle, kind=kind, route=route, collect=collect,
+                                        evidence=state.get("result"), prepare=stage == "prepare")
     except Refusal as err:
         reason = err.report["reason"] if err.report else {"kind": "worker-fit", "message": str(err)}
         if not snapshot["inventory"] and not gate and reason["kind"] in ("decision", "plan-hold", "superseded"):
@@ -3633,7 +3720,8 @@ def reservation_advice(run, snapshot, name, slot):
                 "message": f"Hold {name} on {handle or slot['title']}: {reason['message'].rstrip('.')}. Recheck with next."}
     if stage == "prepare":
         return {"kind": "reserved", "handle": handle, "operation": slot["title"], "prepare": True,
-                "message": f"Confirm the idle worker {handle}, then run dispatch --prepare for {name} before sending once."}
+                "message": f"Confirm the idle worker {handle}, then run dispatch --prepare --collect {assignment['collect']} "
+                           f"for {name} before sending once."}
     return gate
 
 
@@ -3652,6 +3740,9 @@ def checked_assignment(run, snapshot, row, handle, *, kind=None, route=None, col
         stage = "launch"
         assignment["launchEffect"] = effect
     if kind:
+        send = run.slots.get(row["name"], {}).get("send", {})
+        if kind["term"] != "lead" and collect is None:
+            collect = send.get("collect", "report")
         assignment.update(lead=kind["term"] == "lead", evidence=(evidence or "").strip(), route=route, collect=collect)
     reason = lifecycle().preflight(snapshot, assignment, handle, stage, run.at.isoformat())
     if reason:
@@ -3683,6 +3774,7 @@ def reservation(run, row, assignment, reuse=None):
     if issued:
         binding["issued"] = issued
     slot = {"at": now(), "title": assignment["title"], "assignment": binding}
+    remember_issues(run, row, slot)
     if "claim" in assignment:
         slot["claim"] = assignment["claim"]
     if reuse:
@@ -3697,12 +3789,16 @@ def cmd_reserve(args):
         run = open_run(args)
         row, task = run.row(args.task), run.tasks.get(args.task)
         assignment = launch_gate(run, row, args.reuse)
+        errors, warnings = sibling("planning").check_seats(run.plan, run.settings, lifecycle(),
+                                                            {args.task: run.launch_model(row)})
+        if errors:
+            raise Refusal("cannot reserve:\n  " + "\n  ".join(errors + warnings))
         row["reserved"] = reservation(run, row, assignment, args.reuse)
         row["lastUpdate"] = now()
         run.save()
         return {"ok": True, "task": args.task, "attempt": row["attempts"] + 1, "title": assignment["title"],
                 "seat": task.get("seat"), "seatReason": task.get("seatReason"), "model": run.launch_model(row),
-                "modelProfile": lifecycle().model_profile(run.settings),
+                "modelProfile": lifecycle().model_profile(run.settings), "warnings": warnings,
                 "claim": assignment.get("claim"),
                 "next": (f"Record dispatch on {args.reuse} only. Do not send work or launch again."
                          if assignment.get("recovery") else
@@ -3757,6 +3853,8 @@ def cmd_release(args):
                                     "at": now(), "closed": None})
             reservation["reuse"] = handle
             run.attention(f"Released {args.task} on {handle} ({receipt}): {args.evidence}")
+        if "assignment" in reservation:
+            remember_issues(run, row, reservation)
         row.setdefault("releases", []).append({**reservation, "releasedAt": now(), "evidence": args.evidence,
                                                 "receipt": receipt})
         row["reserved"] = None
@@ -3823,6 +3921,10 @@ def cmd_dispatch(args):
         launch = assignment.get("launchReceipt")
         brief = read_brief(run, row, task, args.brief, kind, recording=bool(send or launch))
         digest = hashlib.sha256(brief.rstrip().encode()).hexdigest() if brief is not None else None
+        exact = hashlib.sha256(brief.encode()).hexdigest() if brief is not None else None
+        inbox = assignment.get("inbox")
+        if inbox and exact != inbox["brief"]:
+            raise Refusal("recover the worker's exact saved inbox brief. Do not send another brief")
         stale = None
         expected = assignment["brief"]
         if expected and (launch or not seated and row["reserved"]) and digest != expected:
@@ -3849,21 +3951,26 @@ def cmd_dispatch(args):
         elif args.candidate_ref:
             raise Refusal("--candidate-ref goes with a final check (a verifier with no verifies) in a Git repository; "
                           f"{args.task} is not one")
-        if args.prepare or send:
+        if args.prepare or send or inbox:
             binding = {"model": model, "handle": args.handle_id, "kind": kind["native"], "route": args.route,
-                       "collect": args.collect, "brief": hashlib.sha256(brief.encode()).hexdigest(),
+                       "collect": assignment["collect"], "brief": exact,
                        "candidate": evidence, "candidateRef": args.candidate_ref, "start": args.start_commit,
                        "branch": args.branch}
+            identity = {"run": run.meta["runId"], "task": args.task, "attempt": row["attempts"] + 1,
+                        "title": reserved["title"]}
             if args.prepare:
                 if args.start_commit and top and not commit_of(top, args.start_commit):
                     raise Refusal("confirm the starting commit before sending")
                 reserved["assignment"].update(issued=assignment["issued"], brief=digest)
-                send = reserved["send"] = {**binding, "at": now(), "observation": assignment["observation"],
+                send = reserved["send"] = {**identity, **binding, "at": now(), "observation": assignment["observation"],
                                             "id": lifecycle().short_id("send", reserved["title"], run.meta["revision"],
                                                                         assignment["observation"])}
                 run.save()
                 return {"ok": True, "send": send, "next": "Send this brief once. Observe delivery before dispatch."}
-            if any(send[k] != value for k, value in binding.items()):
+            if inbox:
+                send = {**identity, **binding, "at": launch["startedAt"], "observation": launch["observation"],
+                        "id": inbox["id"]}
+            elif any(send[k] != value for k, value in binding.items()):
                 raise Refusal("dispatch must match the exact prepared assignment")
         if args.start_commit:
             start = commit_of(top, args.start_commit) if top else args.start_commit
@@ -3902,7 +4009,7 @@ def cmd_dispatch(args):
                                "term": kind["term"], "model": model, "startedAt": row["startedAt"],
                                "reservation": {"title": reserved["title"], "at": reserved["at"],
                                                "seat": task.get("seat"), "brief": digest, "paths": mine},
-                               "where": args.where, "route": args.route, "collect": args.collect,
+                               "where": args.where, "route": args.route, "collect": assignment["collect"],
                                "onLeadModel": on_lead_model(kind), "closed": None,
                                "briefPath": str(stored.relative_to(run.workspace)) if stored else None})
         if digest and digest == assignment["issued"].get("digest"):
@@ -3942,8 +4049,8 @@ def read_brief(run, row, task, path, kind, recording=False):
                       "you as the lead and gives the handoff format. If you only told the agent to carry on, send it "
                       "a brief now, then record the launch with that file")
     try:
-        text = Path(path).read_text(encoding="utf-8")
-    except OSError as err:
+        text = Path(path).read_bytes().decode("utf-8")
+    except (OSError, UnicodeError) as err:
         raise Refusal(f"cannot read the brief file: {err}")
     problems = []
     if not re.search(rf"(?<![\w-]){re.escape(name)}(?![\w-])", text):
@@ -3979,6 +4086,15 @@ def cmd_inspect(args):
         if args.state in ("blocked", "unreachable") and not note:
             raise Refusal(f"--state {args.state} needs --note saying what you saw: what blocks the agent, or how you "
                           "tried to reach it")
+        if run.tracks_closeout and not note:
+            view = run.overview(across=False)
+            inspections = view["lifecycle"]["inspections"]
+            # A repeat of the listing must not advance the inspection clock or erase a later direct report.
+            if all((seen := inspections.get(row["name"])) and seen != row["inspected"] and seen["state"] == args.state
+                   and row["name"] not in view["obligations"]["workerChecks"]
+                   and run.sighting({**row, "inspected": seen}) != "unknown" for row in rows):
+                return {"ok": True, "unchanged": True, "tasks": [row["name"] for row in rows], "state": args.state,
+                        "inspected": inspections[rows[0]["name"]]["at"], "advice": []}
         for row in rows:
             row["inspected"] = {"at": now(), "state": args.state, "note": note}
             row["lastUpdate"] = now()
@@ -4316,7 +4432,7 @@ def cmd_close(args):
         if run.tracks_closeout or (run.workspace / "lifecycle.json").exists() and any(
                 lifecycle_data(run)[key] for key in ("grants", "operations")):
             # A legacy run whose lifecycle.json holds only classifications, such as a retained worker, still closes here.
-            raise Refusal("use effect --intend archive and settle with an observed receipt, not close")
+            raise Refusal("reconcile first: use record-close for an observed archive, effect --intend archive for a new one")
         record, why = run.close_check(args.handle_id)
         if record is None:
             raise Refusal(f"{args.handle_id} is not a handle any dispatch recorded; pass the handle next lists under "
@@ -4326,8 +4442,8 @@ def cmd_close(args):
         if args.handle_id in run.closed_handles():
             return {"ok": True, "agentId": args.handle_id, "unchanged": True}
         if why:
-            raise Refusal(f"{args.handle_id} is not safe to close yet: {why}. If you already closed it, say so in a "
-                          "note; the recorder lists it under toClose once nothing more is needed from it")
+            raise Refusal(f"{args.handle_id} is not safe to close yet: {why}. If already archived, observe its "
+                          "archive status and reconcile the receipt without another effect")
         if run.asks_first(record) and not args.owner_agreed:
             why = "this run did not dispatch it, so nothing here shows that its work is saved" \
                 if record.get("adopted") is not None else "this run's authority says to ask before you close a worker"
@@ -4418,7 +4534,7 @@ def report_text(run, out):
             trouble.setdefault(r["name"], f"its handoff could not be read ({r['handoffPath']}); ask for a resend")
         elif r["status"] == "error":
             trouble.setdefault(r["name"], "its last attempt ended in an error")
-    for name, why in out["held"].items():
+    for name, why in (out["held"] | out["leadHolds"]).items():
         trouble.setdefault(name, why)
     for name in out["unlocated"]:
         trouble.setdefault(name, "passed with no branch outside your checkout, so where its work is is unknown")
@@ -4570,7 +4686,7 @@ def report_text(run, out):
         for item in out["actions"]:
             kind, subject = item["type"], item["subject"]
             label = item["what"]
-            if item["run"] == run.workspace.name and not (out.get("pause") or out.get("withdrawn") or out.get("delivery") == "cancelled"):
+            if item["run"] == run.workspace.name and not (out.get("pause") or run.retired_for_cleanup()):
                 if kind == "launch" and subject in retries:
                     retry = retries[subject]
                     label = f"Retry: {subject} (attempt {retry['attempt']} of {retry['of']})"
@@ -4887,9 +5003,13 @@ def cmd_leads(args):
 
 
 def run_overview(workspace, at=None):
-    """What resume reads of one run: next's overview and the revision of its settings."""
+    """Project this run's outstanding obligations for the resume card."""
     run = Run(workspace, at)
-    return {**run.overview(across=False), "settingsRevision": run.meta["settingsRevision"]}
+    out = run.overview(across=False)
+    if run.limits:
+        # Resume reads quality solely to request missing evidence. next still shows every failed check.
+        out.pop("quality")
+    return {**out, "settingsRevision": run.meta["settingsRevision"]}
 
 
 def cmd_resume(args):
@@ -4978,6 +5098,8 @@ def cmd_reassess(args):
                                                 for a in row["history"]):
             raise Refusal("this attempt was already reassessed or the approach was already tried; replan")
         previous["reassessment"] = {"evidence": evidence, "approach": approach}
+        if args.capability_failure:
+            previous["reassessment"]["capabilityFailure"] = True
         run.attention(f"Reassessed {args.task} after attempt {row['attempts']}: {evidence}. Next: {approach}")
         run.save()
         return {"ok": True, "task": args.task, "approach": approach}
@@ -5146,21 +5268,22 @@ def lifecycle_records(run):
             latest = entry is row["history"][-1]
             attempts.append({"task": row["name"], "attempt": entry["attempt"], "handle": entry["agentId"],
                              "kind": entry["handleKind"], "term": entry["term"], "model": entry["model"],
+                             "startedAt": entry["startedAt"],
                              "running": latest and row["status"] == "running", "latest": latest,
                              "closed": bool(entry["closed"]), "collect": entry["collect"],
                              "completion": (run.kind_of(entry["handleKind"]) or {}).get("completion")})
             if run.tracks_closeout and latest and row["status"] == "running":
-                attempts[-1].update(startedAt=row["startedAt"], inspected=row["inspected"], reportGap=report_gap(run, row))
+                attempts[-1].update(inspected=row["inspected"], reportGap=report_gap(run, row))
     kept = run.retention()
-    return {"runId": run.meta["runId"], "writer": run.meta["writer"], "authority": None,
+    return {"runId": run.meta["runId"], "writer": run.meta["writer"], "authority": run.meta["authority"],
             "seated": run.settings.get("seatPlan"), "idleReasons": {h: run.close_check(h, kept)[1] for h in run.holding()},
-            "attempts": attempts,
+            "attempts": attempts, "busy": run.allocation.active.keys() | run.allocation.handles,
             "retained": [handle for handle, record in kept.items() if record["pending"]],
             "siblingHandles": sorted(sibling_handles(run)),
             "pendingCount": len(run.allocation.pending), "detached": run.allocation.detached(),
             "reserved": [{"task": r["name"], **r["reserved"]} for r in run.reserved()],
-            "adopted": [{"handle": e["agentId"], "closed": bool(e["closed"])} for e in run.adopted],
-            "toClose": [{"agentId": item["agentId"], "task": item["task"], "askOwner": run.settings.get("seatPlan") or run.asks_first(item)}
+            "adopted": [{"handle": e["agentId"], "at": e["at"], "closed": bool(e["closed"])} for e in run.adopted],
+            "toClose": [{"agentId": item["agentId"], "task": item["task"], "askOwner": run.asks_first(item, archive=True)}
                         for item in run.to_close(kept)]}
 
 
@@ -5209,9 +5332,12 @@ def reconcile_host(run, data, storage, controls):
                 release_receipt(run, data, run.slots[name], controls["reservations"][name], action.get("evidence"))
             except Refusal as err:
                 reason = str(err)
-        elif action["do"] in ("archive", "record-close"):
+        elif action["do"] == "archive":
             why, _ = archive_gate(run, data, action["handle"], at)
             reason = controls["pause"] or why or (run.tracks_closeout and not storage.get("current") and RECOVERY_HOLD)
+        elif action["do"] == "record-close":
+            action["command"] = (f"{CLI} record-close {shell_word(run.workspace.resolve())} "
+                                 f"--writer {shell_word(run.meta['writer'])} --seen {run.token} --evidence {action['evidence']}")
         if reason:
             report["actions"].remove(action)
             report["holds"].append({**{k: action[k] for k in ("handle", "task") if k in action}, "why": reason})
@@ -5242,17 +5368,28 @@ def cmd_reconcile(args):
         report["intake"] = sibling("routing").pending(run, report["intakeRanges"])
     ws = shell_word(run.workspace.resolve())
     write = f"--writer {shell_word(run.meta['writer'])} --seen {run_token(run.workspace, run.ledger_file)}"
+
+    def dispatch(action):
+        name = action["task"]
+        command = (f"{CLI} dispatch {ws} {write} --task {name} --handle-id {shell_word(action['handle'])} "
+                   "--brief <the brief you sent>")
+        if send := run.slots[name].get("send"):
+            values = {"handle-kind": send["kind"], "route": send["route"], "collect": send["collect"],
+                      "candidate-ref": send["candidateRef"], "start-commit": send["start"], "branch": send["branch"],
+                      "evidence": controls["reservations"][name]["result"]}
+            return command + "".join(f" --{flag} {shell_word(value)}" for flag, value in values.items() if value is not None)
+        if run.settings.get("seatPlan"):
+            command += " --route <original route> --collect <original collection>"
+        return command
+
     commands = {
         "reserve": lambda a: f"{CLI} reserve {ws} {write} --task {a['task']} --reuse {shell_word(a['handle'])}",
-        "dispatch": lambda a: f"{CLI} dispatch {ws} {write} --task {a['task']} --handle-id {shell_word(a['handle'])} "
-                              "--brief <the brief you sent>" + (" --route <original route> --collect <original collection>"
-                                                                if run.settings.get("seatPlan") else ""),
+        "dispatch": dispatch,
         "release": lambda a: f"{CLI} release {ws} {write} --task {a['task']}" +
                              (f" --evidence {a['evidence']}" if a.get("evidence") else ""),
         "settle": lambda a: f"{CLI} effect {ws} {write} --settle {a['op']} --outcome {a['outcome']} "
                             f"--evidence {a.get('evidence', '<the observation that shows it>')}",
         "archive": lambda a: f"{CLI} effect {ws} {write} --intend archive --target {shell_word(a['handle'])}",
-        "record-close": lambda a: f"{CLI} effect {ws} {write} --intend archive --target {shell_word(a['handle'])}",
         "adopt": lambda a: f"{CLI} adopt {ws} {write} --handle-id {shell_word(a['handle'])} --note <where its work is>",
     }
     for action in report["actions"]:
@@ -5272,7 +5409,8 @@ def cmd_observe(args):
             saved_at = datetime.fromtimestamp(path.stat().st_mtime, timezone.utc).isoformat(timespec="milliseconds")
         except (OSError, ValueError) as err:
             raise Refusal(f"--file {args.file} cannot be read as JSON ({err}); save the host's listing as "
-                          '{"workers": [{"handle": ..., "title": ..., "model": ..., "state": ..., "archived": ...}]}')
+                          '{"workers": [{"handle": ..., "title": ..., "model": ..., "state": ..., "archived": ..., '
+                          '"uniqueEvidence": [...]}]}')
         workers = given.get("workers") if isinstance(given, dict) else given
         if not isinstance(workers, list):
             raise Refusal("--file must hold a list of workers, or an object whose workers field is one")
@@ -5292,6 +5430,18 @@ def cmd_observe(args):
         obs = lifecycle().record_observation(data, args.source, workers, at=at, scope=args.scope,
                                              complete=not args.partial, fresh_minutes=args.fresh_minutes,
                                              pages=args.pages)
+        for handle, path in args.inbox:
+            worker = next((w for w in obs["workers"] if w["handle"] == handle), None)
+            if (not worker or not obs["complete"] or obs["scope"] not in ("workers", f"handle:{handle}")
+                    or "inbox" in worker):
+                raise Refusal(f"supply one saved inbox brief for {handle} in a complete observation of that worker")
+            try:
+                raw = Path(path).read_bytes()
+                digest = hashlib.sha256(raw.decode("utf-8").rstrip().encode()).hexdigest()
+            except (OSError, UnicodeError) as err:
+                raise Refusal(f"cannot read the saved inbox brief for {handle}: {err}")
+            exact = hashlib.sha256(raw).hexdigest()
+            worker["inbox"] = {"id": lifecycle().short_id("inbox", handle, exact), "brief": exact, "digest": digest}
         if isinstance(given, dict):
             try:
                 sibling("resources").inventory(data, obs, given, run.meta["runId"])
@@ -5309,30 +5459,26 @@ def cmd_grant(args):
         data = lifecycle_data(run)
         if args.action == "transfer" and not args.recipient:
             raise Refusal("bind the transfer grant to --recipient and the leadership as --target")
-        intake = sibling("intake")
-        if args.revoke:
-            proof = intake.grant_source(run, args)
-            intake.remember(run, proof)
-            grant = lc.revoke(data, args.revoke, args.source_ref, observation=proof)
-            intake.save(run, "revoke", data=data)
-            return {"ok": True, "revoked": grant}
         missing = [flag for flag, value in (("--principal", args.principal), ("--action", args.action),
                                             ("--target", args.target), ("--source-channel", args.source_channel))
                    if not value]
-        if missing:
+        if not args.revoke and missing:
             raise Refusal(f"a grant needs {', '.join(missing)}")
-        source = {"channel": args.source_channel, "ref": args.source_ref}
-        if args.authenticated and args.source_channel in lc.AUTHORITATIVE:
-            source["observation"] = intake.grant_source(run, args)
-            intake.remember(run, source["observation"])
+        intake = sibling("intake")
+        proof = intake.grant_source(run, args)
+        intake.remember(run, proof)
+        if args.revoke:
+            grant = lc.revoke(data, args.revoke, args.source_ref, observation=proof)
+            intake.save(run, "revoke", data=data)
+            return {"ok": True, "revoked": grant}
+        source = {"channel": args.source_channel, "ref": args.source_ref, "observation": proof}
         kind, entry = lc.record_grant(data, args.principal, args.action, args.target, source,
                                       until=args.until, scope=args.recipient, effect="deny" if args.deny else "allow",
                                       authenticated=args.authenticated)
+        if kind != "grant":
+            raise Refusal(entry["why"])
         intake.save(run, "grant", data=data)
-        out = {"ok": True, kind: entry}
-        if kind == "quoted":
-            out["warning"] = f"recorded as quoted evidence, not a grant: {entry['why']}"
-        return out
+        return {"ok": True, "grant": entry}
 
 
 def archive_gate(run, data, handle, at=None):
@@ -5347,37 +5493,77 @@ def archive_gate(run, data, handle, at=None):
                 "worker. Adopt it first when it belongs to this work"), None
     if why:
         return f"{handle} is still needed: {why}", None
-    ok, reason, grant = lc.authorize(None, "archive", handle, sibling("intake").current_grants(run, data), at)
+    if handle in run.closed_handles() or handle in data.get("archiveReceipts", {}):
+        return "already recorded closed; reconcile before taking any other action", None
+    if handle == run.meta["writer"] or handle in run.allocation.handles:
+        return "never archive the lead or a worker with a pending assignment", None
+    grants = list(sibling("intake").current_grants(run, data))
+    ok, reason, grant = lc.archive_authority(handle, grants, at, run.meta["authority"], run.asks_first(record, archive=True))
     if not ok:
         return reason, None
+    if any(g["source"]["channel"] == "host-rule" and lc.covers(g["action"], "archive")
+           and lc.covers(g["target"], handle) and g not in grants for g in data["grants"]):
+        return "recheck the host rule and its restrictions before archiving", None
     row = run.rows.get(record["task"]) if record["task"] else None
     worker, obs, stale = lc.latest_view(data, handle, at, since=row["lastUpdate"] if row else None)
     if obs is None:
         return f"closing needs a fresh host observation of {handle}: {stale}; observe it, then repeat", None
     if worker is None:
         return f"observation {obs['id']} does not list {handle}; a missing observation is not a closure", None
-    if run.settings.get("seatPlan") and not lc.archived_in(worker) and (
-            not obs["complete"] or worker.get("state") != "idle" or worker.get("archived") is not False):
+    if lc.archived_in(worker):
+        return "already archived; reconcile the receipt without executing the effect again", None
+    if not obs["complete"] or worker.get("state") != "idle" or worker.get("archived") is not False:
         return "archive needs a complete observation showing the worker idle and unarchived", None
-    if run.tracks_closeout and not lc.archived_in(worker):
-        if worker.get("uniqueEvidence") != []:
-            return "preserve unique evidence and observe uniqueEvidence: [] before archiving", None
-        if any(r["agentId"] == handle and r["handoffPath"] and not (run.workspace / r["handoffPath"]).is_file()
-               for r in run.rows.values()):
-            return "recover the missing handoff before archiving", None
+    if worker.get("parent") not in (None, run.meta["writer"]) and not any(
+            g["id"] == grant and g["source"]["channel"] == "owner-direct" for g in grants):
+        return "the worker belongs to another parent; confirm ownership before archiving", None
+    if worker.get("uniqueEvidence") != []:
+        return "preserve unique evidence and observe uniqueEvidence: [] before archiving", None
+    for r in run.rows.values():
+        for entry in r["history"]:
+            if entry["agentId"] != handle:
+                continue
+            path = entry.get("handoffPath") or (r["handoffPath"] if entry is r["history"][-1] else None)
+            if (path and not (run.workspace / path).is_file()) or (not path and entry.get("result") == "finished"):
+                return "recover the missing handoff before archiving", None
     return None, grant
 
 
-def close_entries(run, handle, agreed):
-    closed = {"at": now(), "ownerAgreed": agreed}
+def close_entries(run, data, batch):
+    owner_grants = {g["id"] for g in data["grants"] if g["source"]["channel"] == "owner-direct"}
+    at = now()
     changed = False
     for entry in [entry for row in run.rows.values() for entry in row["history"]] + run.adopted:
-        if entry["agentId"] == handle and not entry["closed"]:
-            entry["closed"] = dict(closed)
+        if entry["agentId"] in batch and not entry["closed"]:
+            op = batch[entry["agentId"]]
+            entry["closed"] = {"at": at, "ownerAgreed": bool(op and op["grant"] in owner_grants)}
             changed = True
     if changed:
         run.save()
     return changed
+
+
+def cmd_record_close(args):
+    """Record one observation's confirmed archives, without inventing grants or intents."""
+    lc = lifecycle()
+    with Lock(args.workspace):
+        run = open_run(args, plan=False)
+        data = lifecycle_data(run)
+        batch = lc.archive_receipts(lifecycle_records(run), data, run.at.isoformat()).get(args.evidence, {})
+        receipts = data.setdefault("archiveReceipts", {})
+        if not batch and args.evidence not in receipts.values() and not any(
+                op["action"] == "archive" and op["status"] == "done" and op["receipt"]["evidence"] == args.evidence
+                for op in data["operations"]):
+            raise Refusal("cite a fresh complete observation showing archived: true for a known inactive worker")
+        for handle, op in batch.items():
+            if op:
+                lc.settle(data, op["id"], "done", args.evidence)
+            else:
+                receipts.setdefault(handle, args.evidence)
+        if batch:
+            lc.save(run.workspace, data)
+            close_entries(run, data, batch)
+        return {"ok": True, "recorded": list(batch), "evidence": args.evidence}
 
 
 def cmd_effect(args):
@@ -5410,11 +5596,14 @@ def cmd_effect(args):
             if not target:
                 raise Refusal("--intend needs --target")
             if action == "archive":
+                done = next((o for o in data["operations"] if o["action"] == action and o["target"] == target
+                             and o["status"] == "done"), None)
+                if done:
+                    return {"ok": True, "operation": done, "duplicate": True,
+                            "advice": "Archive already settled. Reconcile the receipt; do not execute again."}
                 why, grant = archive_gate(run, data, target)
                 if why:
                     raise Refusal(why)
-                if op and lc.archived_in(lc.latest_view(data, target)[0]):
-                    raise Refusal("already archived; settle the receipt without executing the effect again")
             elif action == "delete":
                 full, _ = lc.complete_view(data)
                 claims, disposals = {}, []
@@ -5435,7 +5624,7 @@ def cmd_effect(args):
             if op:
                 if op["grant"] != grant:
                     raise Refusal("the original grant no longer applies; reconcile the intent before acting")
-                if action in ("launch", "delete") or (action == "archive" and run.tracks_closeout):
+                if action in ("launch", "delete", "archive"):
                     if op.get("checkedAt"):
                         raise Refusal("this effect was checked already; inspect the destination and settle before retrying")
                     if action == "launch":
@@ -5480,8 +5669,6 @@ def cmd_effect(args):
             if new and action == "delete":
                 op["location"] = full["resources"][target]["location"]
             if not new:
-                if op["status"] == "done" and action == "archive":  # the receipt was saved and the close was not
-                    close_entries(run, target, agreed=op["grant"] is not None)
                 return {"ok": True, "operation": op, "duplicate": True,
                         "advice": f"{op['id']} is already on record as {op['status']}; do not run the effect again. "
                                   + ("Settle it with what the host shows." if op["status"] != "done" else "")}
@@ -5504,16 +5691,15 @@ def cmd_effect(args):
             if (not item or lc.moment(full["at"]) < lc.moment(since) or args.evidence != full["id"]
                     or item["present"] != (args.outcome != "done")):
                 raise Refusal("cite a fresh observation ID showing the exact generation absent for done, present otherwise")
-        if run.tracks_closeout and op["action"] == "archive":
+        if op["action"] == "archive":
             worker, obs, _ = lc.latest_view(data, op["target"], since=since)
             if not worker or not obs["complete"] or worker.get("archived") is not (args.outcome == "done"):
-                raise Refusal("observe the worker's explicit archive status after the effect before settling")
+                raise Refusal("observe the worker's explicit archive status after the effect: archived: true for done, "
+                              "false otherwise")
+            if args.outcome == "done" and op["status"] != "done" and op["target"] not in lc.archive_receipts(
+                    lifecycle_records(run), data, run.at.isoformat()).get(obs["id"], {}):
+                raise Refusal("confirm the archived worker's identity and reconcile active assignments first")
             args.evidence = obs["id"]
-        if op["action"] == "archive" and args.outcome == "done":
-            worker, obs, why = lc.latest_view(data, op["target"], since=op["intendedAt"])
-            if not lc.archived_in(worker):
-                raise Refusal(f"settling an archive as done needs a fresh observation showing {op['target']} "
-                              f"archived: true; {why or 'the latest one shows it open'}. Observe it, then repeat")
         proof = None
         if op["action"] == "launch" and op["status"] != "done":
             states = reservation_states(run, data)
@@ -5532,7 +5718,7 @@ def cmd_effect(args):
             op["receipt"]["launch"] = proof
         lc.save(run.workspace, data)  # the receipt first: a crash before the next line leaves record-close to do
         closed = op["action"] == "archive" and op["status"] == "done" and \
-            close_entries(run, op["target"], agreed=op["grant"] is not None)
+            close_entries(run, data, {op["target"]: op})
         return {"ok": True, "operation": op, "recordedClose": bool(closed)}
 
 
@@ -5585,7 +5771,7 @@ def retention_condition(run, text):
             raise Refusal(f"--until {text}: the decision ledger holds no {kind} {value}")
     else:
         raise Refusal(f"--until {text} is not a condition: use task:<name>, decision:<id> or follow-up:<id>")
-    if run.condition_cleared(text, {item["id"] for item in run.owed_work()}):
+    if not run.pending_conditions(text, {item["id"] for item in run.owed_work()}):
         raise Refusal(f"--until {text} is not pending in this run; name a condition that still holds")
     return text
 
@@ -5770,7 +5956,7 @@ def work_status(run, row, out):
             if gate["kind"] == "pause" or (gate["kind"] == "recorder-fault" and gate.get("run") == run.workspace.name
                                            and gate.get("subject") == name):
                 return ({"state": "blocked", "summary": "On hold.", "reason": gate["condition"]}, gate["recovery"])
-        if out.get("withdrawn") or out.get("delivery") in ("cancelled", "delivered"):
+        if run.retired_for_cleanup() or out.get("delivery") == "delivered":
             return ({"state": "blocked", "summary": "No new work.", "reason": "The run is no longer open."}, None)
         if out.get("quality", {}).get("issues"):
             return ({"state": "blocked", "summary": "Checks need repair.",
@@ -5778,6 +5964,9 @@ def work_status(run, row, out):
     if name in out["externalHolds"]:
         return ({"state": "blocked", "summary": "On hold.", "reason": out["externalHolds"][name]},
                 "Clear the hold and sync the plan once the condition is met.")
+    if name in out["leadHolds"]:
+        return ({"state": "blocked", "summary": "Waiting for the lead.", "reason": out["leadHolds"][name]},
+                "The lead schedules the work or names the outside gate and release condition.")
     asks = run.decision_hold(row)
     if asks:
         return ({"state": "needs_decision", "summary": "Waiting for the owner's decision.",
@@ -5806,7 +5995,7 @@ def work_status(run, row, out):
         look, seen = row["inspected"], run.sighting(row)
         since = f"Attempt {row['attempts']} running since {row['startedAt']}"
         if seen == "stalled":
-            if out.get("pause") or out.get("withdrawn") or out.get("delivery") == "cancelled":
+            if out.get("pause") or run.retired_for_cleanup():
                 return ({"state": "blocked", "summary": "Worker stalled.", "reason": "New launches are on hold."},
                         "Inspect the worker and collect any result without restarting it.")
             return ({"state": "blocked", "summary": "Its agent stopped before finishing and has not been restarted.",
@@ -5929,6 +6118,9 @@ def main(argv=None):
     p.add_argument("--commit", required=True)
     sibling("routing").commands(command, cmd_intake)
     sibling("presentation").commands(command, cmd_intake)
+    p = command("accept-limits", cmd_intake, writes=True)
+    p.set_defaults(transition=sibling("findings").accept_limits)
+    p.add_argument("--decision", required=True)
     p = command("link-ruling", cmd_intake, writes=True)
     p.set_defaults(transition=sibling("directives").link)
     p.add_argument("--decision", required=True)
@@ -5963,8 +6155,8 @@ def main(argv=None):
     p.add_argument("--local-command", action="append", default=[], metavar="TEXT",
                    help="a command you started on this machine whose result you have not read; repeat for each")
     p.add_argument("--wake", choices=WAKES,
-                   help="how you will be brought back: report (a worker's message), wait (you hold your turn in the "
-                        "harness's explicit wait) or schedule (a check the owner asked for); without it, reports")
+                   help="report (default, a worker's message with live monitoring), wait (short local commands only) "
+                        "or schedule (a check the owner asked for)")
     p.add_argument("--until", metavar="MOMENT", help="with --wake wait or schedule: when the wait times out or the check fires")
     p.add_argument("--authorized-by", metavar="TEXT", help="with --wake schedule: the owner's words asking for monitoring")
     for name, func in (("reserve", cmd_reserve), ("release", cmd_release)):
@@ -5990,7 +6182,8 @@ def main(argv=None):
                    help="how the starting work reached it: it shares your checkout, a pushed branch, or the harness's "
                         "file transfer")
     p.add_argument("--collect", choices=("report", "wait", "check"),
-                   help="how you learn its result: it reports back, you wait on the call, or you must check it")
+                   help="report (default for workers, including transfers), check (inspect the result yourself) or "
+                        "wait (short local commands run by the lead only)")
     p.add_argument("--brief", metavar="FILE",
                    help="the file holding the brief you sent the agent, unedited; required unless --handle-kind lead")
     p.add_argument("--candidate-ref", metavar="REF",
@@ -6032,6 +6225,8 @@ def main(argv=None):
     p.add_argument("--task", required=True)
     p.add_argument("--evidence", required=True)
     p.add_argument("--approach", required=True)
+    p.add_argument("--capability-failure", action="store_true",
+                   help="the evidence shows the prior worker lacked capability; request one step up for this retry")
     p = command("note", cmd_note, writes=True)
     p.add_argument("--message", required=True)
     p = command("status", cmd_status)
@@ -6122,11 +6317,15 @@ def main(argv=None):
     p = command("observe", cmd_observe, writes=True)
     p.add_argument("--source", required=True, help="what showed the workers, such as the host tool that listed them")
     p.add_argument("--file", required=True, help="JSON: the workers as the host listed them")
+    p.add_argument("--inbox", nargs=2, action="append", default=[], metavar=("HANDLE", "FILE"),
+                   help="recover an unprepared start with the unedited brief saved by this worker")
     p.add_argument("--partial", action="store_true", help="the listing missed pages or workers the host could not show")
     p.add_argument("--scope", default="workers", help="workers for every related worker, or handle:<id> for one")
     p.add_argument("--fresh-minutes", type=int, default=15, help="how long the observation may be relied on")
     p.add_argument("--observed-at", help="when the host showed it, when that was not now")
     p.add_argument("--pages", type=int, default=1, help="how many pages the listing took")
+    p = command("record-close", cmd_record_close, writes=True)
+    p.add_argument("--evidence", required=True, help="complete observation ID confirming one or more archived workers")
     p = command("grant", cmd_grant, writes=True)
     p.add_argument("--conversation")
     p.add_argument("--part", default="1")
@@ -6134,10 +6333,10 @@ def main(argv=None):
     p.add_argument("--principal")
     p.add_argument("--action", help=f"one of {', '.join(sibling('lifecycle').GUARDED)}, or * for all")
     p.add_argument("--target", help="a handle, run ID or other target; a trailing * covers a prefix")
-    p.add_argument("--source-channel", help="owner-direct or host-rule carry authority; relay, handoff, summary, "
-                                            "note and copied are quoted as evidence")
+    p.add_argument("--source-channel", help="use owner-direct or host-rule with --authenticated and the original "
+                                            "--source-ref; quotations are refused without saving")
     p.add_argument("--source-ref", required=True, help="the message the grant came from")
-    p.add_argument("--authenticated", action="store_true", help="the host authenticated the message's sender")
+    p.add_argument("--authenticated", action="store_true", help="required: the host authenticated the original sender")
     p.add_argument("--deny", action="store_true", help="a prohibition, which wins over every grant")
     p.add_argument("--until", help="when the grant expires")
     p.add_argument("--revoke", metavar="GRANT", help="revoke a recorded grant")

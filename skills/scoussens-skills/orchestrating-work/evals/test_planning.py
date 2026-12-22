@@ -1,16 +1,23 @@
 """Run with python3 -B -m unittest discover -s <this directory> -v.
 
 The outcome breakdown in plan.json: whether planning, not only a decision reference, accounts for the goal before the
-lead may wait. Every case drives run.py as a lead does, one process per command, so nothing survives in memory."""
+lead may wait. Seat checks use the same frozen settings and seat resolver as run.py."""
 
 import json
 import subprocess
 import sys
 import unittest
 
+import test_acceptance as goals
+import test_operations
 import test_run as base
 from test_run import AMP_LIKE, FIELDS, task
 from test_continuation import Checkpoint, later
+
+sys.path.insert(0, str(base.SCRIPT.parent))
+import lifecycle
+import planning
+import skills_config
 
 WORKER = {"handle": "T-dates", "model": "anthropic/claude-opus-5-5", "effort": "medium", "state": "working",
           "archived": False, "uniqueEvidence": []}
@@ -18,6 +25,106 @@ WORKER = {"handle": "T-dates", "model": "anthropic/claude-opus-5-5", "effort": "
 
 def outcome(text, *criteria, **extra):
     return {"outcome": text, "criteria": list(criteria or ["R1"]), **extra}
+
+
+class SeatBalance(goals.GoalRuns):
+    settings = {"seats": {"lead": "openai/gpt-6.3-astra@high", "worker": "openai/gpt-6.3-astra@high",
+                          "worker_judgment": "openai/gpt-6.3-astra@xhigh", "worker_mechanical": "openai/gpt-6.3-astra@medium",
+                          "verifier": "openai/gpt-6.3-astra@high"}}
+
+    def workers(self, above, total):
+        return [{"name": f"part{i}", "type": "worker", "scopedGoal": f"Resolve conflict {i}",
+                 "seat": "worker_judgment" if i < above else "worker",
+                 "seatReason": f"Conflicting rules in section {i}"} for i in range(total)]
+
+    def setUp(self):
+        super().setUp()
+        self.settings = skills_config.resolve(self.root, "orchestrate", base.SKILL / "config/orchestrate.section.json",
+                                              personal=self.root / "absent.json")["values"]
+
+    def check(self, tasks, overrides=None, **top):
+        return planning.check_seats({"tasks": tasks, **top}, self.settings, lifecycle, overrides)
+
+    def test_coordination_plan_refused_even_with_reasons(self):
+        tasks = self.workers(20, 31)
+        tasks.extend({"name": name, "type": "verifier", "seat": "verifier", "seatReason": "Independent check"}
+                     for name in ("first", "final"))
+        errors, warnings = self.check(tasks)
+        self.assertIn("20 of 31", errors[0])
+        self.assertEqual(len(warnings), 20)
+
+    def test_init_sync_and_reserve_rank_the_actual_retry_before_writing(self):
+        self.plan(*self.workers(3, 4))
+        refusal = self.refused("init")
+        self.assertIn("3 of 4", refusal)
+        self.assertEqual(refusal.count("ranks above the lead"), 3)
+        init = self.start(*self.workers(1, 4))
+        self.assertEqual(sum("ranks above the lead" in w for w in init["warnings"]), 1)
+        self.plan(*self.workers(3, 4))
+        self.assertIn("3 of 4", self.refused("sync", seen=False))
+        self.plan(*self.workers(2, 4))
+        sync = self.ok("sync", seen=False)
+        warnings = [w for w in sync["warnings"] if "ranks above the lead" in w]
+        self.assertEqual(len(warnings), 2)
+        self.enter()
+        self.observe()
+        brief = self.root / "part2.md"
+        brief.write_text(self.quality("brief", "--task", "part2").stdout)
+        slot = self.ok("reserve", "--task", "part2")
+        self.assertEqual(slot["warnings"], warnings)
+        self.send_assignment("part2", "T-part2", "--brief", brief, "--route", "transfer", "--collect", "report")
+        test_operations.Operations.inventory(self, {"handle": "T-part2", "state": "idle", "model": slot["model"], "archived": False})
+        self.ok("complete", "--task", "part2", "--result", "error", "--handle-id", "T-part2", "--attempt", "1")
+        self.assertEqual(self.ok("next")["retry"][0]["suggestedModel"], slot["model"])
+        self.ok("reassess", "--task", "part2", "--evidence", "Worker missed conflicting rules twice",
+                "--approach", "Derive a precedence table first", "--capability-failure")
+        before = self.ok("next")["token"]
+        refusal = self.refused("reserve", "--task", "part2")
+        self.assertIn("3 of 4", refusal)
+        self.assertEqual(refusal.count("ranks above the lead"), 3)
+        self.assertEqual(self.ok("next")["token"], before)
+        revised = self.workers(2, 4)
+        revised[2]["seat"] = "worker_mechanical"
+        self.plan(*revised)
+        self.ok("sync", seen=False)
+        self.assertEqual(self.ok("reserve", "--task", "part2")["model"], "openai/gpt-6.3-astra@medium")
+
+    def test_equal_passes_half_warns_one_more_fails_even_on_retry(self):
+        self.assertEqual(self.check(self.workers(0, 4)), ([], []))
+        tasks = self.workers(2, 4)
+        tasks[0]["seat"] = "judgment"
+        errors, warnings = self.check(tasks)
+        self.assertEqual(errors, [])
+        self.assertEqual([w.split(":")[0] for w in warnings], ["part0", "part1"])
+        for result in (self.check(self.workers(3, 4)), self.check(tasks, {"part2": "openai/gpt-6.3-astra@xhigh"})):
+            self.assertIn("3 of 4", result[0][0])
+            self.assertEqual(len(result[1]), 3)
+
+    def test_above_standard_even_under_lead_needs_its_own_reason(self):
+        tasks = self.workers(2, 2)
+        lead = "openai/gpt-6.3-astra@max"
+        self.assertEqual(self.check(tasks, leadModel=lead), ([], []))
+        for reason in ("  CONFLICTING rules in section 0 ", lifecycle.SEATS["judgment"][1], "  ", None):
+            if reason is None:
+                del tasks[1]["seatReason"]
+            else:
+                tasks[1]["seatReason"] = reason
+            errors, warnings = self.check(tasks, leadModel=lead)
+            self.assertIn("part1: give a task-specific seatReason", errors[0])
+            self.assertEqual(warnings, [])
+
+    def test_explicit_model_rank_beats_name_and_effort(self):
+        self.settings["model_ranks"] = [["z/lead"], ["a/worker"]]
+        self.settings["seats"].update(lead="z/lead@max", worker="a/worker@low")
+        self.assertIn("1 of 1", self.check(self.workers(0, 1))[0][0])
+        self.assertIn("model_ranks", self.check(self.workers(1, 1))[0][0])
+
+    def test_profile_switch_warns_for_verifier_without_counting_it_as_a_worker(self):
+        self.settings.update(modelLimits={"primary": "exhausted"}, backup_seats={
+            "lead": "other/model@medium", "worker": "other/model@medium", "verifier": "other/model@high"})
+        errors, warnings = self.check(self.workers(0, 1) + [{"name": "audit", "seat": "verifier", "type": "verifier"}])
+        self.assertIn("audit: give a task-specific seatReason", errors[0])
+        self.assertEqual(warnings, ["audit: other/model@high ranks above the lead other/model@medium"])
 
 
 class Horizons(Checkpoint):
@@ -199,6 +306,11 @@ class SeatedCriteria(base.Workspace):
         done = self.run_cli("continuation-check")
         return done.returncode, json.loads(done.stdout)
 
+    def assert_only_monitor_missing(self):
+        code, report = self.check()
+        self.assertEqual((code, report["verdict"], report["canEndTurn"]), (1, "continue", False))
+        self.assertEqual([(r["type"], r["subject"]) for r in report["refusals"]], [("unverified-wake", "monitor")])
+
     def test_a_narrow_decision_cannot_account_for_a_broad_criterion(self):
         self.begin()
         narrow = ("review-decisions", "--impact", "The calendar settles it", "--area", "R1", "decision", self.ident,
@@ -229,15 +341,15 @@ class SeatedCriteria(base.Workspace):
                 self.assertIn("R1, R2", why)
                 self.assertEqual(self.check()[1]["verdict"], "continue")
         self.ok(*review, "decision", self.ident, "--area", "R2", "conditional", "Citation")
-        self.assertEqual(self.check()[1]["verdict"], "awaiting_event")
+        self.assert_only_monitor_missing()
 
-    def test_independent_design_dependencies_allow_a_wait(self):
+    def test_independent_design_dependencies_clear_the_planning_hold(self):
         self.begin(outcomes=[outcome("Calendar determines date conversion", "R1", after=[self.ident]),
                              outcome("Calendar determines which source edition to cite", "R2", after=[self.ident])])
         self.ok("review-decisions", "--impact", "Conversion and edition both need the calendar",
                 "--area", "R1", "decision", self.ident, "--area", "R2", "decision", self.ident)
         self.launch_dates()
-        self.assertEqual(self.check()[1]["verdict"], "awaiting_event")
+        self.assert_only_monitor_missing()
 
     def test_retiring_the_first_criterion_does_not_renumber_the_second(self):
         self.begin()
@@ -260,7 +372,7 @@ class SeatedCriteria(base.Workspace):
         self.ok("review-decisions", "--impact", "Both dates reviewed", "--area", "R1", "settled", "One source only here",
                 "--area", "R2", "settled", "Each date already cites")
         self.launch_dates()
-        self.assertEqual(self.check()[1]["verdict"], "awaiting_event")
+        self.assert_only_monitor_missing()
         # An earlier recorder accepted one narrow card for both broad criteria; a fresh process reads what it saved.
         state = json.loads((self.workspace / "state.json").read_text())
         state["run"]["decisionReview"]["coverage"] = {key: {"kind": "decision", "detail": self.ident}
@@ -271,15 +383,14 @@ class SeatedCriteria(base.Workspace):
         self.assertEqual((code, report["verdict"]), (1, "continue"))
         self.assertIn("decision planning needs review", [item["what"] for item in report["refusals"]])
 
-    def test_a_breakdown_lets_a_decision_serve_its_part_and_waits_legitimately(self):
+    def test_a_breakdown_lets_a_decision_serve_its_part(self):
         self.begin(outcomes=[outcome("Pick one date", "R1", "R2", tasks=["dates", "review"])])
         self.assertIn("R2", self.refused("review-decisions", "--impact", "Pick one calendar",
                                          "--area", "R1", "decision", self.ident, "--area", "R2", "decision", self.ident))
         self.ok("review-decisions", "--impact", "The calendar fixes one part", "--area", "R1", "decision", self.ident,
                 "--area", "R2", "settled", "The reconciled date carries its source")
         self.launch_dates()
-        code, report = self.check()
-        self.assertEqual((code, report["verdict"]), (0, "awaiting_event"))
+        self.assert_only_monitor_missing()
 
     def finish_both(self):
         """Run dates and its review to success, archive both workers and check each criterion; return the result."""
@@ -291,8 +402,7 @@ class SeatedCriteria(base.Workspace):
         brief = self.root / "review.brief.md"
         brief.write_text(self.quality("brief", "--task", "review"))
         self.ok("reserve", "--task", "review")
-        self.send_assignment("review", "T-review", "--handle-kind", "thread", "--brief", brief, "--route", "transfer",
-                             "--collect", "wait")
+        self.send_assignment("review", "T-review", "--handle-kind", "thread", "--brief", brief, "--route", "transfer")
         workers = [{**WORKER, "state": "idle"}, {**WORKER, "handle": "T-review", "state": "idle"}]
         self.observe(*workers)
         report = self.root / "review.md"

@@ -5,6 +5,8 @@ import json
 from pathlib import Path
 import re
 
+from persistence import Refusal
+
 
 class Invalid(ValueError):
     pass
@@ -62,6 +64,8 @@ def parse(raw, *, check=None, failed=False):
             raise Invalid("a check's findings must name its exact result and criteria")
         if "recurs" in item and not text(item["recurs"]):
             raise Invalid("recurs must name an earlier finding")
+        if "guarantee" in item and not text(item["guarantee"]):
+            raise Invalid("guarantee must name the invariant the defect breaks")
     if failed and not any(r["severity"] == "defect" for r in reports):
         raise Invalid("a failed verification needs a structured defect under Findings:")
     return reports
@@ -89,6 +93,13 @@ def additions(run, record, source, reports):
     known = record.get("findings", {})
     criteria = {c["id"] for c in record["criteria"]}
     new = {}
+    task, _, number = source.partition("@")
+    row = run.rows.get(task)
+    if number and row and row["type"] == "verifier":
+        import quality
+        reviewer = next(e["agentId"] for e in row["history"] if str(e["attempt"]) == number)
+    else:
+        reviewer = None
     for report in reports:
         key = f"{source}:{report['id']}"
         if key in known:
@@ -102,7 +113,62 @@ def additions(run, record, source, reports):
         if report.get("recurs") and report["recurs"] not in known:
             raise Invalid(f"{key} must link to a recorded recurrence source")
         new[key] = {"source": source, "report": report, "history": []}
+        if reviewer and reviewer not in quality.producers(run, record, set(report["criteria"])):
+            new[key]["reviewer"] = reviewer
+        if prior := report.get("recurs"):
+            if report["severity"] != "defect" or known[prior]["report"]["severity"] != "defect":
+                raise Invalid("recurs links defects, not advice")
+            if "guarantee" in report and guarantee(known, prior) != report["guarantee"].strip().casefold():
+                raise Invalid("recurs must refer to the same guarantee")
     return new
+
+
+def guarantee(items, key):
+    seen = set()
+    while prior := items[key]["report"].get("recurs"):
+        if prior in seen or prior not in items:
+            raise Invalid("restore the original finding chain before classifying a recurrence")
+        seen.add(key)
+        key = prior
+    return items[key]["report"]["guarantee"].strip().casefold() if "guarantee" in items[key]["report"] else key
+
+
+def repeated(record):
+    """One review can supply several defects, a handoff and checks. Count the reviewer only once."""
+    items = record.get("findings", {})
+    checks = {c["id"]: c["reviewer"] for c in record.get("checks", []) if c["reviewer"] not in c["producers"]}
+    classes = {key: guarantee(items, key) for key, item in items.items() if item["report"]["severity"] == "defect"}
+    reviewers = {}
+    for key, label in classes.items():
+        item = items[key]
+        if reviewer := checks.get(item["source"], item.get("reviewer")):
+            reviewers.setdefault(label, set()).add(reviewer)
+    return {key: {"guarantee": label, "reviewers": sorted(reviewers[label])}
+            for key, label in classes.items() if len(reviewers.get(label, ())) >= 2}
+
+
+def repair(record, key, basis):
+    escalation = repeated(record).get(key)
+    if not escalation:
+        return {}
+    try:
+        design = json.loads(basis or "{}")
+    except ValueError:
+        raise Invalid("a repeated defect needs a redesign as JSON in --basis")
+    control = design.get("negativeControl") if isinstance(design, dict) else None
+    if (not isinstance(control, dict) or not all(text(control.get(k)) for k in ("generator", "expected", "observed"))
+            or not text(design.get("invariant")) or not text(design.get("counterexample"))):
+        raise Invalid("a repeated defect needs --basis with a revised invariant, counterexample and generated "
+                      "negativeControl (generator, expected and observed)")
+    return {"redesign": {**design, **escalation}}
+
+
+def require_redesign(record, key):
+    escalation = repeated(record).get(key)
+    if escalation:
+        latest = next((d for d in reversed(record["findings"][key]["history"]) if d.get("task")), {})
+        if latest.get("redesign", {}).get("reviewers") != escalation["reviewers"]:
+            raise Invalid(f"{key} needs a revised invariant and generated control in triage before repair proof")
 
 
 def correction(item, check):
@@ -124,9 +190,48 @@ def correction(item, check):
         raise Invalid("a verifier repair needs distinct --control observations for a valid case and a real failure")
 
 
+def legacy_reviews(record, observed, cover):
+    """A current independent failure with a report already has a triage action. It is not missing review."""
+    checks = {c["id"]: c for c in record.get("checks", [])}
+    reported = {(item["source"], ident) for item in record.get("findings", {}).values()
+                if item["report"]["severity"] == "defect" for ident in item["report"]["criteria"]}
+    scopes = {}
+    for c in record["criteria"]:
+        if c["id"] in cover:
+            scopes.setdefault(c["scope"], set()).add(c["id"])
+    for key, source in observed.get("legacy", {}).items():
+        if source["unreportedFailure"]:
+            yield key
+            continue
+        if not source["needed"]:
+            continue
+        name = source["task"]
+        linked = [checks[i] for i in source["checks"] if checks[i].get("verifier") == name]
+        reviewed = {ident for c in linked for ident in c["criteria"] if ident in cover}
+        required = scopes.get(name) or reviewed or scopes.get("run")
+
+        def covered(ident):
+            status = cover[ident]
+            if status["state"] != "pass" and not (status["state"] == "fail" and (status["check"], ident) in reported):
+                return False
+            check = checks[status["check"]]
+            if check["reviewer"] in check["producers"]:
+                return False
+            if check["id"] in source["checks"]:
+                return True
+            # A later verifier replaces the review, not the contribution. Keep the exact producer attempts.
+            return any(c["result"] == check["result"] and c["criteria"].get(ident) == check["criteria"][ident]
+                       and all(check["attempts"].get(t) == n for t, n in c["attempts"].items() if t != name)
+                       for c in linked)
+
+        if not required or not all(map(covered, required)):
+            yield key
+
+
 def view(record, observed, cover, proofs):
     """Recompute from source identities on every read. A migration never rewrites an old report or check."""
-    findings, blockers, reviews = {}, [], []
+    findings, blockers = {}, []
+    escalations = repeated(record)
     active = {c["id"]: c["digest"] for c in record["criteria"] if c["status"] == "active"}
     for key, item in record.get("findings", {}).items():
         report = item["report"]
@@ -136,6 +241,9 @@ def view(record, observed, cover, proofs):
             state = "reopened"
         if state == "limitation" and key not in observed.get("limitations", ()):
             state = "reopened"
+        if key in escalations and state in ("fix", "investigate"):
+            if decision.get("redesign", {}).get("reviewers") != escalations[key]["reviewers"]:
+                state = "reopened"
         if state in ("fix", "investigate") and (decision["task"] not in observed["liveTasks"]
                                               or not decision["checks"].items() <= active.items()):
             state = "reopened"
@@ -147,16 +255,107 @@ def view(record, observed, cover, proofs):
                 if ident in cover:
                     cover[ident].setdefault("blockingFindings", []).append(key)
         findings[key] = {**item, "state": state, "blocks": blocked}
-    for key, source in observed.get("legacy", {}).items():
-        if source["unreportedFailure"]:
-            reviews.append(key)
-            continue
-        if not source["needed"]:
-            continue
-        required = [c["id"] for c in record["criteria"] if c["scope"] == source["task"] and c["id"] in cover]
-        if not required:
-            required = [c["id"] for c in record["criteria"] if c["scope"] == "run" and c["id"] in cover]
-        if not required or not all(cover[i]["state"] == "pass" and cover[i]["check"] in source["checks"] for i in required):
-            reviews.append(key)
-    return {"findings": findings, "findingBlockers": blockers, "legacy": observed.get("legacy", {}),
-            "legacyReviews": reviews}
+    legacy = observed.get("legacy", {})
+    reviews = list(legacy_reviews(record, observed, cover))
+    failures = [key for key in reviews if legacy[key]["unreportedFailure"]]
+    count = len(reviews) - len(failures)
+    return {"findings": findings, "findingBlockers": blockers, "recurrences": escalations,
+            "legacy": legacy, "legacyReviews": reviews, "legacyFailures": failures,
+            "legacyCoverage": {"count": count, "what": f"{count} legacy contribution(s) lack independent coverage"}
+            if count else None}
+
+
+def stop_receipt(run, decision):
+    """Rebuild the owner's exception from the original, never from a standing ledger note or a prior receipt."""
+    import directives
+    import quality
+    import run as recorder
+
+    member = run.workspace.name
+    active = set(run.goal["members"]) - {w["run"] for w in run.goal.get("withdrawn", [])}
+    if active != {member} or run.plan_edited() or run.quality_fault or not run.quality or run.ledger_fault:
+        raise Refusal("a stop rule needs one current contributing run and its frozen criteria and ledger")
+    entry = quality.entry(run.ledger, decision)
+    if not entry or entry["kind"] != "ask" or entry["status"] != "answered" or entry.get("supersededBy"):
+        raise Refusal("link a current answered owner ruling for this goal's stop condition")
+    proof = directives.authority(run, decision, "limitation", scope="goal")
+    rule = proof["permission"]
+    condition, exceptions = rule.get("condition"), rule.get("exceptions")
+    if (rule.get("run") != member or not isinstance(condition, dict) or set(condition) != {"after", "repair", "review"}
+            or not all(map(text, condition.values())) or not isinstance(exceptions, dict) or not exceptions
+            or not all(map(text, exceptions.values()))):
+        raise Refusal("the owner must name this run, the after, repair and review attempts and each documented exception")
+    history = {key: (row, attempt) for key, row, attempt in attempts(run)}
+    if not all(key in history for key in condition.values()):
+        raise Refusal("the stop condition names a missing handoff")
+    prior, before = history[condition["after"]]
+    task, fix = history[condition["repair"]]
+    final, review = history[condition["review"]]
+    between = {key for key, (row, attempt) in history.items()
+               if before["finishedAt"] <= attempt["startedAt"] < review["startedAt"]
+               and (run.final(row) or row["type"] != "verifier")}
+    if (not run.final(prior) or not run.final(final) or run.superseded(final["name"])
+            or final["history"][-1] != review or final["verification"] != "verifier-failed"
+            or task["type"] == "verifier" or task["history"][-1] != fix or not run.passed(task)
+            or task["name"] not in final["dependsOn"] or run.superseded(task["name"])
+            or between != {condition["repair"]} or fix["finishedAt"] > review["startedAt"]):
+        raise Refusal("the final review must follow the specified repair of an earlier failed review")
+    for attempt in (before, review):
+        path = run.workspace / attempt["handoffPath"]
+        if path.resolve().parent != run.workspace.resolve() / "handoffs" or not path.is_file():
+            raise Refusal("restore the original review handoffs before accepting limits")
+        parsed = recorder.read_handoff(path.read_text(encoding="utf-8"), verifier=True)
+        if parsed["verification"] != "verifier-failed" or parsed["problems"]:
+            raise Refusal("the stop condition needs two recorded failed reviews")
+    revision = rule.get("reviewedRevision")
+    result = {"kind": "revision", "of": "run", "ref": revision}
+    evidence = run.evidence(final)
+    top = recorder.top_of(run.meta["root"])
+    if (not exact(result) or not top or recorder.commit_of(top, "HEAD") != revision or not evidence
+            or evidence["candidate"]["commit"] != revision or evidence["checked"] != revision
+            or parsed["checked"] != revision
+            or evidence["candidate"]["worktree"] != recorder.worktree_digest(top, run.workspace, run.candidate_globs())
+            or review["reservation"].get("staleBrief") or quality.verifier_change(run, final)):
+        raise Refusal("the stop rule must name the full current revision checked by the final verifier")
+    summary = quality.summary(run.quality, run.plan, quality.observe(run), quality.live_scopes(run), details=True)
+    if summary["issues"] or summary["legacyReviews"] or set(summary["findingBlockers"]) != set(exceptions):
+        raise Refusal("document exactly the remaining findings and reconcile any other open reviews")
+    failed = set()
+    for key in exceptions:
+        item = summary["findings"][key]
+        report = item["report"]
+        if (item["source"] != condition["review"] or item.get("reviewer") != review["agentId"]
+                or report not in parsed["findings"]
+                or report["severity"] != "defect" or report["result"] != result
+                or not set(report["criteria"]) <= summary["coverage"].keys()):
+            raise Refusal(f"{key} is not an independent defect of this review, revision and scope")
+        failed.update(report["criteria"])
+    return {"goal": run.goal["id"], "run": member, "decision": decision, "source": proof["id"],
+            "sourceRevision": proof["revision"], "ruling": quality.fingerprint(run.ledger, decision),
+            "plan": run.meta["planDigest"], "inputs": quality.final_inputs(run), "condition": condition,
+            "reviewedRevision": revision, "exceptions": exceptions, "failedCriteria": sorted(failed)}
+
+
+def accept_limits(run, args):
+    """cmd_intake owns the writer check, lock and journal. Preserve every failing check and disposition."""
+    out = run.overview()
+    if (run.pauses or out["running"] or out["reserved"] or out.get("pendingEffects") or out.get("intake")
+            or any(not run.passed(row) for row in run.rows.values() if row["type"] != "verifier"
+                   and row["status"] != "pruned" and not run.superseded(row["name"]))
+            or out.get("directiveGaps") or out["toIntegrate"] or out["unlocated"]):
+        raise Refusal("settle outstanding work and owner instructions before accepting limits")
+    receipt = stop_receipt(run, args.decision)
+    run.goal["status"] = "accepted-with-limits"
+    run.goal["acceptedLimits"] = receipt
+    return receipt
+
+
+def current_limits(run):
+    saved = run.goal.get("acceptedLimits")
+    if run.goal["status"] != "accepted-with-limits" or not saved:
+        return None
+    try:
+        current = stop_receipt(run, saved["decision"])
+    except Refusal:
+        return None
+    return current if current == saved else None

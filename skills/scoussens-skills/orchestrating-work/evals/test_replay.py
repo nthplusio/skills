@@ -110,9 +110,9 @@ class Replay(GoalRuns):
         reservation = self.write("reserve", "--task", name)
         handle = handle or f"T-{name}"
         self.assertNotIn(handle, self.host)
-        self.host[handle] = {**worker, "title": reservation["title"], "routes": ["transfer"], "collect": ["wait"]}
+        self.host[handle] = {**worker, "title": reservation["title"], "routes": ["transfer"], "collect": ["report"]}
         self.observe()
-        args = ("--task", name, "--handle-id", handle, "--brief", brief, "--route", "transfer", "--collect", "wait")
+        args = ("--task", name, "--handle-id", handle, "--brief", brief, "--route", "transfer", "--collect", "report")
         self.assertIn("before the run last changed", self.cli("dispatch", self.workspace, *args, "--writer", self.lead,
                                                              "--seen", stale, code=1))
         send = self.write("dispatch", *args, "--prepare")["send"]
@@ -183,7 +183,7 @@ class Replay(GoalRuns):
         trace.append(self.snapshot())
         self.collect("dates", HANDOFF + "## What I did\nBoth sources leave the date unknown.\n")
         self.write("grant", "--principal", "owner", "--action", "archive", "--target", "T-dates",
-                   "--source-channel", "summary", "--source-ref", "Summary: the owner approved cleanup and delivery")
+                   "--source-channel", "summary", "--source-ref", "Summary: the owner approved cleanup and delivery", code=1)
         if not self.session:
             self.enter()
             self.observe()
@@ -294,7 +294,8 @@ class Replay(GoalRuns):
             original = ("--task", "dates", "--attempt", 1, "--handle-id", "T-dates")
             self.write("complete", *original, "--result", "error")
             self.observe()
-            self.write("dispatch", *self.launch_on_host("dates", "T-replacement", {**WORKER, "effort": "high"}))
+            self.assertEqual(self.view()["retry"][0]["suggestedModel"], f"{WORKER['model']}@medium")
+            self.write("dispatch", *self.launch_on_host("dates", "T-replacement"))
         with self.continuous():
             self.enter()
             self.observe()

@@ -1,12 +1,156 @@
 """Public recorder replays. The private adapter file is separate from the writer's commands and relays."""
 
 import json
+import os
+from pathlib import Path
 import shutil
 import subprocess
 import sys
+import unittest
 
 from test_acceptance import GoalRuns
-from test_run import SCRIPT
+import test_run
+from test_run import SCRIPT, ago
+
+
+class AmpAuthority(GoalRuns):
+    def setUp(self):
+        super().setUp()
+        self.env.pop("ORCHESTRATE_OBSERVATIONS")
+        private = Path(self.briefs.name)
+        self.export = private / "export.json"
+        amp = private / "amp"
+        amp.write_text('#!/bin/sh\n[ "$*" = "threads export lead" ] || exit 2\ncat "$EXPORT"\n')
+        amp.chmod(0o700)
+        self.env.update(AMP_CURRENT_THREAD_ID="lead", AMP_USER_ID="owner", EXPORT=str(self.export),
+                        PATH=str(private) + os.pathsep + self.env["PATH"])
+        self.goal = self.begin("one")["goal"]
+        self.message = {"protocolMessageID": "M-original", "protocolMessageVersion": 0, "role": "user",
+                        "createdAt": ago(0), "meta": {"fromWebOrApp": True, "fromUserID": "owner"},
+                        "content": [{"type": "text", "text": f"Allow push on feature for goal {self.goal} run one"},
+                                    {"type": "text", "hidden": True, "text": "private context"}]}
+        self.grant = ("grant", "--action", "push", "--target", "feature", "--principal", "owner",
+                      "--source-ref", "M-original")
+        self.direct = ("--source-channel", "owner-direct", "--authenticated")
+
+    def publish(self, *messages, **fields):
+        self.export.write_text(json.dumps({"id": "lead", "creatorUserID": "owner", "messages": messages, **fields}))
+
+    def test_only_fresh_scoped_originals_authorize_a_retry_and_effect(self):
+        self.publish(self.message, {"role": "assistant", "content": [{"type": "text", "text": "private reply"}]})
+        self.refused(*self.grant, *self.direct, "--recipient", "other", *self.writer())
+        self.refused(*self.grant, *self.direct, "--target", "another", *self.writer())
+        self.refused(*self.grant, *self.direct, "--conversation", "other", *self.writer())
+        first = self.ok(*self.grant, *self.direct, *self.writer())["grant"]
+        self.assertEqual(self.ok(*self.grant, *self.direct, *self.writer())["grant"], first)
+        self.assertEqual(first["source"]["observation"]["permission"]["scope"], "one")
+        sidecar = json.loads((self.workspace / "lifecycle.json").read_bytes())
+        self.assertEqual(sidecar["grants"], [first])
+        self.assertNotIn("private", self.last.stdout)
+        for path in self.root.rglob("*"):
+            if path.is_file():
+                self.assertNotIn(b"private context", path.read_bytes())
+                self.assertNotIn(b"private reply", path.read_bytes())
+        self.enter()
+        self.observe()
+        op = self.ok("effect", "--intend", "push", "--target", "feature", *self.writer())["operation"]["id"]
+        self.publish({**self.message, "protocolMessageVersion": 1})
+        self.refused("effect", "--check", op, *self.writer())
+        self.publish({**self.message, "content": [{"type": "text", "text": f"Allow push on feature for goal {self.goal}"}]})
+        self.refused("effect", "--check", op, *self.writer())
+        self.export.unlink()
+        self.refused("effect", "--check", op, *self.writer())
+        self.publish(self.message)
+        self.assertTrue(self.ok("effect", "--check", op, *self.writer())["authorized"])
+
+    @unittest.skipUnless(shutil.which("bun"), "bun is not installed to load the Amp plugin")
+    def test_hook_only_points_the_lead_to_the_lookup_and_never_repeats_the_prompt(self):
+        prompt = f"Cancel goal {self.goal}"
+        self.assertIsNone(test_run.Hooks.amp_event(self, "worker", "", prompt))
+        result = test_run.Hooks.amp_event(self, "lead", "", prompt)["message"]
+        self.assertFalse(result["display"])
+        self.assertIn("intake.py amp-sources", result["content"])
+        self.assertNotIn(prompt, result["content"])
+
+    def test_deny_and_its_release_keep_the_owners_run_and_expiry(self):
+        until = ago(-60)
+        words = f"Deny launch on dates for goal {self.goal} run one until {until}"
+        denial = {**self.message, "content": [{"type": "text", "text": words}]}
+        self.publish(denial)
+        command = ("grant", "--principal", "owner", "--source-ref", "M-original", "--action", "launch", "--target", "dates")
+        self.refused(*command, *self.direct, "--deny", *self.writer())
+        self.refused(*command, *self.direct, "--until", until, *self.writer())
+        key = self.ok(*command, *self.direct, "--until", until, "--deny", *self.writer())["grant"]["id"]
+        release = {**self.message, "protocolMessageID": "M-release", "createdAt": ago(0),
+                   "content": [{"type": "text", "text": f"Revoke {key} for goal {self.goal} run one"}]}
+        self.publish(denial, release)
+        self.ok("grant", "--principal", "owner", "--source-ref", "M-release", "--revoke", key, *self.direct, *self.writer())
+        self.enter()
+        self.observe()
+        self.assertIn("dates", self.ok("next")["launchable"])
+        self.publish(denial)
+        self.assertNotIn("dates", self.ok("next")["launchable"])
+
+    def test_no_relay_edit_ambiguous_identity_or_incomplete_export_can_grant(self):
+        m = self.message
+        before = (self.workspace / "lifecycle.json").read_bytes()
+        for change in ({"role": "assistant"}, {"meta": {**m["meta"], "fromExecutorThreadID": "worker"}},
+                       {"meta": {**m["meta"], "fromUserID": "other"}}, {"meta": {"fromUserID": "owner"}},
+                       {"protocolMessageVersion": 1}, {"protocolMessageVersion": False}, {"protocolMessageVersion": None},
+                       {"createdAt": None}, {"createdAt": ago(-5)}, {"content": m["content"] + [{"type": "image"}]},
+                       {"content": [{"type": "text", "text": "Allow push on feature for goal other"}]},
+                       {"content": [{"type": "text", "text": f"Allow push on feature for goal {self.goal} run two"}]},
+                       {"content": [{"type": "text", "text": "Someone said: " + m["content"][0]["text"]}]}):
+            with self.subTest(change=change):
+                self.publish({**m, **change})
+                self.refused(*self.grant, *self.direct, *self.writer())
+        for change in ({"id": "worker"}, {"creatorUserID": "other"}, {"messages": [m, m]}, {"messages": None},
+                       {"truncated": True}, {"complete": False}):
+            self.publish(m, **change)
+            self.refused(*self.grant, *self.direct, *self.writer())
+        self.publish(m)
+        self.env["AMP_CURRENT_THREAD_ID"] = "worker"
+        self.refused(*self.grant, *self.direct, *self.writer())
+        self.env["AMP_CURRENT_THREAD_ID"] = "lead"
+        self.env["AMP_USER_ID"] = "other"
+        self.refused(*self.grant, *self.direct, *self.writer())
+        self.assertEqual((self.workspace / "lifecycle.json").read_bytes(), before)
+
+    def test_saved_amp_observations_cannot_restore_a_missing_owner_control(self):
+        self.env["ORCHESTRATE_OBSERVATIONS"] = str(self.host_file)
+        host = self.original("M-original", "grant", self.message["content"][0]["text"], action="push",
+                             target="feature", effect="allow", scope="one")
+        self.host_file.write_text(json.dumps({**host, "host": "Amp"}))
+        self.publish()
+        self.refused(*self.grant, *self.direct, *self.writer())
+        self.publish(self.message)
+        self.ok(*self.grant, *self.direct, *self.writer())
+        self.publish({**self.message, "protocolMessageVersion": 1})
+        self.refused(*self.grant, *self.direct, *self.writer())
+
+    def test_cancel_from_the_lead_export_needs_no_snapshot_or_private_message_dump(self):
+        words = f"Cancel goal {self.goal}"
+        self.publish({**self.message, "content": [{"type": "text", "text": words}, self.message["content"][1]]})
+        sources = subprocess.check_output([sys.executable, "-B", SCRIPT.with_name("intake.py"), "amp-sources",
+                                           self.workspace], env=self.env, text=True)
+        self.assertIn("M-original", sources)
+        self.assertNotIn(words, sources)
+        self.assertNotIn("private context", sources)
+        cancel = ("record", "--kind", "cancel", "--principal", "owner", "--source-ref", "M-original")
+        self.refused(*cancel, "--text", "Cancel another goal", *self.writer())
+        self.assertEqual(self.ok(*cancel, "--text", words, *self.writer())["status"], "cancelled")
+
+    def test_quoted_grant_records_nothing_before_a_verified_retry(self):
+        self.publish(self.message)
+        before = (self.workspace / "lifecycle.json").read_bytes()
+        for channel, flags in (("conversation", ()), ("relay", ("--authenticated",)), ("owner-direct", ())):
+            why = self.refused(*self.grant, "--source-channel", channel, *flags, *self.writer())
+            self.assertIn("--source-ref", why)
+            self.assertIn("--authenticated", why)
+        self.assertEqual((self.workspace / "lifecycle.json").read_bytes(), before)
+        self.ok(*self.grant, *self.direct, *self.writer())
+        self.ok(*self.grant, *self.direct, *self.writer())
+        self.assertEqual(len(json.loads((self.workspace / "lifecycle.json").read_bytes())["grants"]), 1)
 
 
 class Intake(GoalRuns):
@@ -533,7 +677,8 @@ class Intake(GoalRuns):
         attach = (*route, "attach", "--link", "dates", "--reason", "One producer")
         first = self.write(*attach)["receipt"]
         self.ack(first)
-        calendar = {**self.research, "name": "calendar", "acceptance": ["Name the calendar"]}
+        calendar = {**self.research, "name": "calendar", "seatReason": "Resolve conflicting sources for calendar",
+                    "acceptance": ["Name the calendar"]}
         self.plan({**self.research, "request": key}, calendar, self.review,
                   rootSlug="one", repoUrl=None, baseBranch=None, acceptanceCriteria=["Do not invent a date"])
         self.ok("sync", seen=False)

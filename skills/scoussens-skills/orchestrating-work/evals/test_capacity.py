@@ -140,7 +140,7 @@ class Capacity(GoalRuns):
         self.full(1)
 
     def test_removed_worker_keeps_its_storage_during_send_preflight(self):
-        other = {**self.research, "name": "other", "fit": FIT}
+        other = {**self.research, "name": "other", "seatReason": "Resolve conflicting sources for other", "fit": FIT}
         self.start({**self.research, "fit": FIT}, other)
         self.enter()
         self.inventory(environments=[ENV])
@@ -154,18 +154,19 @@ class Capacity(GoalRuns):
         brief.write_text(self.quality("brief", "--task", "other").stdout)
         new = self.ok("reserve", "--task", "other")["title"]
         worker = {**WORKER, "handle": "T-old", "title": title, "state": "working", "archived": False,
-                  "routes": ["transfer"], "collect": ["wait"], "environment": "native"}
+                  "routes": ["transfer"], "collect": ["report"], "environment": "native"}
         idle = {**worker, "handle": "T-new", "title": new, "state": "idle"}
         self.inventory(worker, idle, environments=[ENV], resources=[])
         send = ("dispatch", "--prepare", "--task", "other", "--handle-id", "T-new", "--brief", brief,
-                "--route", "transfer", "--collect", "wait")
+                "--route", "transfer", "--collect", "report")
         self.assertIn("60 more bytes", self.refused(*send))
         self.held("other", "60 more bytes", "dispatch --prepare")
         self.inventory(worker, idle, environments=[{**ENV, "locations": {"scratch": 160}}])
         self.assertIn("send", self.ok(*send))
 
     def test_original_and_replacement_both_keep_their_claims_on_the_same_location(self):
-        self.start({**self.research, "fit": FIT}, {**self.research, "name": "other", "fit": FIT})
+        self.start({**self.research, "fit": FIT}, {**self.research, "name": "other",
+                   "seatReason": "Resolve conflicting sources for other", "fit": FIT})
         self.enter()
         self.inventory(environments=[ENV])
         brief = self.root / "dates.md"
@@ -174,11 +175,12 @@ class Capacity(GoalRuns):
         self.inventory(environments=[ENV])
         self.ok("release", "--task", "dates")
         old = {**WORKER, "handle": "T-old", "title": title, "state": "working", "archived": False,
-               "routes": ["transfer"], "collect": ["wait"], "environment": "native"}
+               "routes": ["transfer"], "collect": ["report"], "environment": "native"}
+        brief.write_text(self.quality("brief", "--task", "dates").stdout)
         new = {**old, "handle": "T-new", "title": self.ok("reserve", "--task", "dates")["title"]}
-        self.inventory(new, environments=[ENV])
+        test_receipts.with_inboxes(self, new, inboxes={"T-new": brief}, environments=[ENV])
         self.ok("dispatch", "--task", "dates", "--handle-id", "T-new", "--brief", brief,
-                "--route", "transfer", "--collect", "wait")
+                "--route", "transfer", "--collect", "report")
         self.inventory(old, new, environments=[{**ENV, "locations": {"scratch": 239}}])
         self.assertIn("1 more byte", self.refused("reserve", "--task", "other"))
         self.inventory(old, new, environments=[{**ENV, "locations": {"scratch": 240}}])
@@ -214,16 +216,21 @@ class Capacity(GoalRuns):
 
     def test_early_worker_recommendation_waits_for_enough_storage(self):
         names = ("dates", "other")
-        self.start(*({**self.research, "name": name, "fit": FIT} for name in names))
+        self.start(*({**self.research, "name": name, "fit": FIT,
+                      "seatReason": self.research["seatReason"] if name == "dates" else f"Resolve conflicting sources for {name}"}
+                     for name in names))
         self.enter()
         self.inventory(environments=[ENV])
         workers = []
+        inboxes = {}
         for name in names:
-            self.quality("brief", "--task", name).check_returncode()
+            brief = self.root / f"{name}.md"
+            brief.write_text(self.quality("brief", "--task", name).stdout)
+            inboxes[f"T-{name}"] = brief
             workers.append({**WORKER, "handle": f"T-{name}", "state": "working", "archived": False,
                             "environment": "native", "title": f"{self.state()['run']['runId']} {name} a1",
-                            "routes": ["transfer"], "collect": ["wait"]})
-        self.inventory(*workers, environments=[{**ENV, "locations": {"scratch": 100}}])
+                            "routes": ["transfer"], "collect": ["report"]})
+        test_receipts.with_inboxes(self, *workers, inboxes=inboxes, environments=[{**ENV, "locations": {"scratch": 100}}])
         self.ok("reserve", "--task", "dates", "--reuse", "T-dates")
         self.assertIn("60 more bytes", self.refused("reserve", "--task", "other", "--reuse", "T-other"))
         self.held("other", "60 more bytes", "--reuse T-other")
@@ -252,14 +259,14 @@ class Capacity(GoalRuns):
         original.write_text(self.quality("brief", "--task", "review", "--decision", "D1").stdout)
         title = self.ok("reserve", "--task", "review")["title"]
         worker = {"model": self.row("review")["model"], "handle": "T-check", "state": "idle", "archived": False,
-                  "title": title, "routes": ["transfer"], "collect": ["wait"]}
+                  "title": title, "routes": ["transfer"], "collect": ["report"]}
         self.inventory(worker)
         captured = ago(0)
         decide("veto", "D1", "--ruling", "Use local time")
-        call = ("dispatch", "--task", "review", "--handle-id", "T-check", "--route", "transfer", "--collect", "wait")
+        call = ("dispatch", "--task", "review", "--handle-id", "T-check", "--route", "transfer", "--collect", "report")
         self.refused(*call, "--prepare", "--brief", original)
         self.assertNotIn("dispatch --prepare", str(self.ok("reconcile")["actions"]))
-        self.inventory({**worker, "state": "working"}, observedAt=captured)
+        test_receipts.with_inboxes(self, {**worker, "state": "working"}, inboxes={"T-check": original}, observedAt=captured)
         updated = self.root / "updated.md"
         updated.write_text(self.quality("brief", "--task", "review").stdout)
         self.assertNotEqual(original.read_text(), updated.read_text())
@@ -295,10 +302,11 @@ class Capacity(GoalRuns):
         changed = {**review, "fit": {**FIT, "proves": ["R1", "R2"]}}
         self.plan(self.research, changed, acceptanceCriteria=["One", "Two"])
         self.ok("sync", seen=False)
-        self.inventory({"model": self.row("review")["model"], "handle": "T-check", "state": "working", "archived": False,
-                        "title": title, "environment": "native", "routes": ["transfer"], "collect": ["wait"]},
-                       observedAt=captured, environments=[{**ENV, "proves": ["R1", "R2"]}])
-        call = ("dispatch", "--task", "review", "--handle-id", "T-check", "--route", "transfer", "--collect", "wait")
+        worker = {"model": self.row("review")["model"], "handle": "T-check", "state": "working", "archived": False,
+                  "title": title, "environment": "native", "routes": ["transfer"], "collect": ["report"]}
+        test_receipts.with_inboxes(self, worker, inboxes={"T-check": brief}, observedAt=captured,
+                                   environments=[{**ENV, "proves": ["R1", "R2"]}])
+        call = ("dispatch", "--task", "review", "--handle-id", "T-check", "--route", "transfer", "--collect", "report")
         self.refused(*call, "--brief", brief)
         updated = self.root / "updated.md"
         updated.write_text(self.quality("brief", "--task", "review").stdout)

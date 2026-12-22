@@ -1,10 +1,13 @@
 """Lead-only intake. The trusted host adapter supplies a local snapshot, never a worker's attachment."""
 
+from collections import Counter
 from datetime import datetime, timezone
 import hashlib
 import json
 import os
 from pathlib import Path
+import re
+import subprocess
 
 import lifecycle
 import persistence as store
@@ -29,8 +32,93 @@ def moment(value):
     raise Refusal("host observation needs an original timestamp with offset, not in the future")
 
 
+def amp_control(words, goal, member):
+    """The whole owner message supplies the scope. Recorder arguments never fill in missing terms."""
+    if words == f"Cancel goal {goal}":
+        return {"kind": "cancel", "goal": goal, "scope": "goal"}
+    match = re.fullmatch(r"(?:(Allow|Deny) (\S+) on (\S+)|Revoke (\S+)) for goal (\S+)"
+                         r"(?: run (\S+))?(?: to (\S+))?(?: until (\S+))?", words)
+    if not match:
+        return None
+    effect, action, target, grant, named, scope, recipient, until = match.groups()
+    if named != goal or scope not in (None, member):
+        return None
+    if grant:
+        if recipient or until:
+            return None
+        return {"kind": "revoke", "goal": goal, "scope": scope or "goal", "grant": grant}
+    if action not in (*lifecycle.GUARDED, "*") or (action == "transfer") != bool(recipient):
+        return None
+    if until:
+        try:
+            if not datetime.fromisoformat(until.replace("Z", "+00:00")).tzinfo:
+                return None
+        except ValueError:
+            return None
+    return {"kind": "grant", "goal": goal, "scope": scope or "goal", "effect": effect.lower(),
+            "action": action, "target": target, "recipient": recipient, "until": until}
+
+
+def amp_snapshot(run):
+    """Build the private observations in the consuming process. Never save the export or reuse a previous read."""
+    if not hasattr(run, "lead"):
+        raise Refusal("restore the lead and goal before looking up owner messages")
+    lead, goal = run.lead, run.goal["id"]
+    thread, owner = os.getenv("AMP_CURRENT_THREAD_ID"), os.getenv("AMP_USER_ID")
+    if (not text(owner) or not text(thread) or thread != lead["handle"] or thread != run.meta["writer"]
+            or lead["status"] != "active" or run.goal["lead"] != lead["id"] or run.workspace.name not in run.goal["members"]
+            or not text(lead.get("lineage")) or type(lead.get("ownershipRevision")) is not int
+            or lead["ownershipRevision"] < 1):
+        raise Refusal("original host observation requires the active lead in its own authenticated Amp thread")
+    owners = {p["principal"] for p in lead["principals"] if p["host"] == "Amp" and p["goal"] == goal}
+    if owners and owner not in owners:
+        raise Refusal("the current Amp account does not own this goal")
+    try:
+        result = subprocess.run(["amp", "threads", "export", thread], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                check=True, timeout=30)
+        export = json.loads(result.stdout)
+        if (not isinstance(export, dict) or export.get("id") != thread or export.get("creatorUserID") != owner
+                or export.get("truncated", False) is not False or export.get("complete", True) is not True
+                or export.get("hasMore", False) is not False or not isinstance(export.get("meta", {}), dict)
+                or export.get("meta", {}).get("deleted")
+                or not isinstance(export.get("messages"), list) or not all(isinstance(m, dict) for m in export["messages"])):
+            raise ValueError
+    except (OSError, subprocess.SubprocessError, ValueError):
+        raise Refusal("cannot verify the Amp owner or full lead thread export; restore access and retry amp-sources") from None
+    created, observed = moment(run.goal["createdAt"]), datetime.now(timezone.utc)
+    ids = Counter(m["protocolMessageID"] for m in export["messages"] if text(m.get("protocolMessageID")))
+    messages = []
+    for message in export["messages"]:
+        ref, version = message.get("protocolMessageID"), message.get("protocolMessageVersion")
+        meta, content = message.get("meta"), message.get("content")
+        if (message.get("role") != "user" or not text(ref) or ids[ref] != 1 or type(version) is not int or version != 0
+                or message.get("editedAt") is not None or message.get("deleted") or message.get("truncated")
+                or not isinstance(meta, dict) or meta.get("fromUserID") != owner or meta.get("fromWebOrApp") is not True
+                or any(meta.get(key) is not None for key in ("fromExecutorThreadID", "threadSend", "fromToolUseID"))
+                or not isinstance(content, list) or not all(isinstance(c, dict) for c in content)):
+            continue
+        visible = [c for c in content if c.get("hidden") is not True]
+        if len(visible) != 1 or visible[0].get("type") != "text" or not text(visible[0].get("text")):
+            continue
+        words = visible[0]["text"]
+        if not (part := amp_control(words, goal, run.workspace.name)):
+            continue
+        try:
+            at = moment(message.get("createdAt"))
+        except Refusal:
+            continue
+        if not created <= at <= observed:
+            continue
+        messages.append({"conversation": thread, "id": ref, "author": owner, "revision": str(version),
+                         "at": message["createdAt"], "observedAt": observed.isoformat(), "text": words, "parts": {"1": part}})
+    return {"host": "Amp", "lead": lead["id"], "lineage": lead["lineage"], "ownershipRevision": lead["ownershipRevision"],
+            "owners": {goal: [owner]}, "messages": messages}
+
+
 def adapter(run):
     """Only the lead's adapter sets this environment. No command accepts a path or a claim of authorship."""
+    if "ORCHESTRATE_OBSERVATIONS" not in os.environ and os.getenv("AMP_CURRENT_THREAD_ID"):
+        return amp_snapshot(run)
     path = Path(os.getenv("ORCHESTRATE_OBSERVATIONS", ""))
     try:
         if not path.is_absolute() or not path.is_file() or Path(run.meta["root"]).resolve() in path.resolve().parents:
@@ -48,6 +136,13 @@ def adapter(run):
     except (OSError, ValueError, TypeError):
         raise Refusal("original host observation unavailable for this ownership revision; retain the proposal "
                       "with intake and ask once for confirmation through a verifiable channel")
+    if host["host"].casefold() == "amp":
+        # Keep specialist evidence, but never let a saved control outlive its original.
+        fresh = amp_snapshot(run)
+        host["messages"] = [m for m in host.get("messages", []) if isinstance(m.get("parts"), dict)
+                            and not any(isinstance(p, dict) and p.get("kind") in ("grant", "revoke", "cancel")
+                                        for p in m["parts"].values())] + fresh["messages"]
+        host["owners"].update(fresh["owners"])
     return host
 
 
@@ -65,6 +160,10 @@ def observe(run, source, conversation, part, principal, *, rule=False, words=Non
     matches = [m for m in host.get("rules" if rule else "messages", []) if m.get("id") == source
                and (rule or m.get("conversation") == conversation)]
     if len(matches) != 1:
+        if host["host"] == "Amp":
+            raise Refusal("run intake.py amp-sources <workspace> in the lead thread; use --source-ref with the "
+                          "unedited owner's message ID and --principal with its author. For missing scope, ask for "
+                          "one direct confirmation in the form in references/amp.md")
         raise Refusal("need one matching original host observation; reconcile missing or conflicting sources")
     original = matches[0]
     if not text(original.get("revision")) or not text(original.get("text")):
@@ -105,8 +204,9 @@ def require(proof, **fields):
 
 
 def grant_source(run, args):
-    if args.source_channel is not None and args.source_channel not in lifecycle.AUTHORITATIVE:
-        raise Refusal("a quoted source cannot revoke a grant")
+    if not args.authenticated or args.source_channel not in lifecycle.AUTHORITATIVE:
+        raise Refusal("a quotation is not a grant. Supply the original with --source-channel owner-direct "
+                      "--authenticated --source-ref <message-id> --principal <owner-id> and matching scope")
     proof = observe(run, args.source_ref, args.conversation, args.part, args.principal,
                     rule=args.source_channel == "host-rule")
     if not args.revoke:
@@ -280,3 +380,19 @@ def save(run, label, *, data=None):
         run.refresh_views()
         store.saved(run.workspace)
     return bool(writes)
+
+
+if __name__ == "__main__":
+    import argparse
+    import run as recorder
+
+    parser = argparse.ArgumentParser(description="List scoped Amp originals without printing the owner's words.")
+    parser.add_argument("command", choices=["amp-sources"])
+    parser.add_argument("workspace", type=Path)
+    args = parser.parse_args()
+    try:
+        snapshot = amp_snapshot(recorder.Run(args.workspace))
+    except (Refusal, recorder.Refusal) as error:
+        parser.error(str(error))
+    print(json.dumps([{**{key: m[key] for key in ("id", "author", "revision", "at")}, "kind": m["parts"]["1"]["kind"]}
+                      for m in snapshot["messages"]]))

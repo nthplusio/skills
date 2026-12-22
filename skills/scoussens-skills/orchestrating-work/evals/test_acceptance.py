@@ -63,7 +63,7 @@ class GoalRuns(Workspace):
         brief = self.root / f"{self.workspace.name}-{name}.md"
         brief.write_text(self.quality("brief", "--task", name).stdout)
         self.ok("reserve", "--task", name)
-        self.send_assignment(name, handle, "--brief", brief, "--route", "transfer", "--collect", "wait")
+        self.send_assignment(name, handle, "--brief", brief, "--route", "transfer", "--collect", "report")
         self.observe()
         report = self.root / f"{self.workspace.name}-{name}-handoff.md"
         report.write_text(HANDOFF if name != "review" else
@@ -145,7 +145,7 @@ class Contributing(GoalRuns):
         self.assertIn("legacy: model-only", self.deliver(self.refused))
 
     def test_a_genuine_external_hold_in_both_runs_does_not_invent_work(self):
-        self.research = {**self.research, "hold": "source unavailable"}
+        self.research = {**self.research, "hold": {"party": "archivist", "release": "provides the source"}}
         goal = self.begin("first")["goal"]
         self.begin("second", goal)
         self.enter()
@@ -155,7 +155,8 @@ class Contributing(GoalRuns):
             self.ok("review-decisions", "--impact", "Wait for sources", "--area", "R1", "research", "dates")
         report = self.verdict()
         self.assertEqual(report["verdict"], "blocked", report)
-        self.assertIn("source unavailable", report["blocked"]["condition"])
+        self.assertEqual(report["blocked"]["party"], "archivist")
+        self.assertIn("provides the source", report["blocked"]["condition"])
 
     def check_as(self, reviewer, path):
         return self.quality("check", "--criterion", "R1", "--reviewer", reviewer, "--outcome", "pass",
@@ -337,7 +338,7 @@ class Contributing(GoalRuns):
         brief.write_text(self.quality("brief", "--task", "dates").stdout)
         self.ok("reserve", "--task", "dates")
         self.assertIn("dates", self.withdraw(self.refused))
-        self.send_assignment("dates", "T-second-dates", "--brief", brief, "--route", "transfer", "--collect", "wait")
+        self.send_assignment("dates", "T-second-dates", "--brief", brief, "--route", "transfer", "--collect", "report")
         self.observe()
         self.assertIn("in flight", self.withdraw(self.refused))
         self.use("first")

@@ -18,16 +18,16 @@ class Holds(base.Workspace):
         self.fail_once()
         self.assertEqual([r["task"] for r in self.ok("next")["retry"]], ["a"])
 
-        self.plan(task("a", hold="waiting for the vendor's approval"), task("b"),
+        self.plan(task("a", hold={"party": "vendor", "release": "approves the retry"}), task("b"),
                   task("final", "verifier", dependsOn=["a", "b"]))
         said = self.ok("sync")
-        self.assertEqual(said["externalHolds"], {"a": "waiting for the vendor's approval"})
+        self.assertEqual(said["externalHolds"], {"a": "vendor: approves the retry"})
         found = self.ok("next")
-        self.assertEqual(found["externalHolds"], {"a": "waiting for the vendor's approval"})
+        self.assertEqual(found["externalHolds"], {"a": "vendor: approves the retry"})
         self.assertEqual((found["retry"], found["launchable"], found["settled"]), ([], ["b"], False))
         self.assertIn("a", found["waiting"].get("final", []))
         self.assertEqual(self.refused("reserve", "--task", "a").count("on hold in plan.json"), 1)
-        self.assertIn("waiting for the vendor's approval", self.refused("dispatch", "--task", "a", "--handle-id", "T-a2"))
+        self.assertIn("vendor: approves the retry", self.refused("dispatch", "--task", "a", "--handle-id", "T-a2"))
         self.assertEqual((self.row("a")["attempts"], len(self.row("a")["history"])), (1, 1))
         # The decision weights treat it as not ready, so an owner decision is not what holds it.
         self.assertFalse(self.weights()["a"]["ready"])
@@ -58,9 +58,13 @@ class Holds(base.Workspace):
         self.plan(task("a", hold="gate"), task("b", hold="gate"))
         self.ok("sync")
         found = self.ok("next")
-        self.assertEqual(found["externalHolds"], {"b": "gate"})  # a runs on: only its next launch could be held
+        self.assertEqual(found["externalHolds"], {})
+        self.assertEqual(found["leadHolds"], {"b": "gate"})
+        self.assertEqual([a["subject"] for a in found["actions"] if a["type"] == "diagnose"], ["b"])
+        self.assertIn("on hold", self.refused("reserve", "--task", "b"))
+        self.assertIn("on hold", self.refused("dispatch", "--task", "b", "--handle-id", "T-b"))
         self.finish("a")
-        self.assertEqual(self.ok("next")["externalHolds"], {"b": "gate"})
+        self.assertEqual(self.ok("next")["leadHolds"], {"b": "gate"})
 
     def weights(self):
         import json

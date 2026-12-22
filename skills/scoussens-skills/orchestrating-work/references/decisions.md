@@ -15,7 +15,9 @@ Follow `decision-needed` for the decision lifecycle. Run `python3 -B <this skill
 
 ## Account for the whole plan
 
-Before the first card, inventory the topics in the owner's request, the outstanding work and your own promised next steps. Each active run criterion already has an ID such as `R1` in a seated run. Save any additional topics in order as `plan.decisionAreas`, for example `["Pickup location", "Delivery windows"]`. If you identified nine distinct topics, check that `next.decisionQueue.areas` covers all nine. Add newly discovered topics as you go. Use one `--area ID KIND DETAIL` per gap in the same review:
+Before the first card, inventory the topics in the owner's request, the outstanding work and your own promised next steps. Each active run criterion already has an ID such as `R1` in a seated run. Save any additional topics in order as `plan.decisionAreas`, for example `["Pickup location", "Delivery windows"]`. If you identified nine distinct topics, check that `next.decisionQueue.areas` covers all nine. Add newly discovered topics as you go.
+
+Use one `--area ID KIND DETAIL` per `decisionQueue.gaps` entry. The recorder carries forward `coverage` by stable area key. An edited ruling reopens its dependents. A routine inspection leaves the review current. If `reviewRequired` is false, skip `review-decisions`.
 
 - `--area A1 decision D7` links a scoped question or current ruling, including an autonomous choice. Record the card first. Do not use one generic card to stand in for unrelated choices.
 - `--area A2 conditional 'Delivery windows'` cites an exact `decisionRoutes` topic. Record no options until the prerequisites settle. Recheck it even if only one parent changed.

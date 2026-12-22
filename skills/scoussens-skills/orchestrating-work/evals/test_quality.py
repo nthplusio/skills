@@ -2,11 +2,14 @@
 
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+import hashlib
 import json
 import subprocess
 import sys
 
-from test_run import PASS, SCRIPT, Workspace, task
+import test_acceptance as goals
+from test_receipts import with_inboxes
+from test_run import DEFECT, PASS, SCRIPT, Workspace, task
 
 QUALITY = Path(__file__).resolve().parent.parent / "scripts" / "quality.py"
 DECISIONS = Path(__file__).resolve().parent.parent / "scripts" / "decisions.py"
@@ -14,6 +17,66 @@ DECISIONS = Path(__file__).resolve().parent.parent / "scripts" / "decisions.py"
 
 def later(hours):
     return (datetime.now(timezone.utc) + timedelta(hours=hours)).isoformat(timespec="seconds")
+
+
+class IssuedBriefs(goals.GoalRuns):
+    def test_narrow_retry_replaces_instructions_without_changing_the_seat_limits_or_sent_brief(self):
+        self.research = {**self.research, "brief": "Collect the entire archive", "verify": "Check every page",
+                         "pathsForbidden": ["archives/**"], "maxAttempts": 2}
+        self.begin("one")
+        self.enter()
+        self.observe()
+        path = self.root / "dates.md"
+        path.write_text(self.quality("brief", "--task", "dates").stdout)
+        first = path.read_bytes()
+        seat = self.ok("reserve", "--task", "dates")["model"]
+        self.send_assignment("dates", "T-one", "--brief", path, "--route", "transfer", "--collect", "report")
+        self.observe()
+        self.ok("complete", "--task", "dates", "--result", "error", "--attempt", 1, "--handle-id", "T-one")
+        scope = "Correct only the summary and check its date against page one."
+        self.plan({**self.research, "retryScope": scope}, self.review, rootSlug="one", repoUrl=None,
+                  baseBranch=None, acceptanceCriteria=["Do not invent a date"])
+        self.ok("sync", seen=False)
+        for _ in range(2):
+            text = self.quality("brief", "--task", "dates").stdout
+            for key in ("scopedGoal", "brief", "verify"):
+                self.assertIn(self.research[key], first.decode())
+                self.assertNotIn(self.research[key], text)
+            for required in (scope, "R1: Do not invent a date", "archives/**", "briefs/dates.1.md"):
+                self.assertIn(required, text)
+        retry, = self.ok("next")["retry"]
+        self.assertEqual((retry["attempt"], retry["of"], retry["suggestedModel"]), (2, 2, seat))
+        self.assertEqual(self.ok("reserve", "--task", "dates")["model"], seat)
+        path.write_text(text)
+        self.send_assignment("dates", "T-two", "--brief", path, "--route", "transfer", "--collect", "report")
+        self.observe()
+        self.ok("complete", "--task", "dates", "--result", "error", "--attempt", 2, "--handle-id", "T-two")
+        self.assertEqual(self.ok("next")["exhausted"][0]["task"], "dates")
+        self.assertEqual((self.workspace / "briefs/dates.2.md").read_text(), text)
+        self.assertEqual((self.workspace / "briefs/dates.1.md").read_bytes(), first)
+
+    def test_recovery_uses_the_middle_issue_matching_the_inbox_after_restart(self):
+        self.begin("one")
+        self.enter()
+        self.observe()
+        drafts = [self.root / f"issue-{i}.md" for i in range(3)]
+        for path in drafts:
+            issue = self.quality("brief", "--task", "dates", "--save-to", path)
+            self.assertEqual(issue.returncode, 0, issue.stderr)
+            path.write_text(issue.stdout)
+        title = self.ok("reserve", "--task", "dates")["title"]
+        worker = {**goals.WORKER, "handle": "T-one", "title": title, "state": "working", "archived": False,
+                  "routes": ["transfer"], "collect": ["report"]}
+        first, received, latest = drafts
+        with_inboxes(self, worker, inboxes={"T-one": received})
+        self.enter()
+        call = ("dispatch", "--task", "dates", "--handle-id", "T-one", "--route", "transfer", "--collect", "report")
+        for wrong in (first, latest):
+            self.assertIn("exact saved inbox", self.refused(*call, "--brief", wrong))
+        self.ok(*call, "--brief", received)
+        attempt, = self.row("dates")["history"]
+        self.assertEqual((self.workspace / attempt["briefPath"]).read_bytes(), received.read_bytes())
+        self.assertEqual(attempt["reservation"]["issued"]["digest"], hashlib.sha256(received.read_bytes().rstrip()).hexdigest())
 
 
 class Quality(Workspace):
@@ -231,6 +294,62 @@ class Briefs(Quality):
 
 
 class Evidence(Quality):
+
+    def test_target_verifier_template_completes_blocked_then_passes_on_retry(self):
+        self.start(task("a", pathsAllowed=[]), task("review", "verifier", verifies="a", dependsOn=["a"]))
+        self.q_ok("freeze")
+        self.launch("a")
+        self.finish("a")
+        path = self.root / "review.md"
+        for verdict, status in (("verifier-blocked", "blocked"), ("unit-test-verified", "success")):
+            brief = self.brief_file("review")
+            self.dispatch("review", "--brief", brief)
+            template = "## Verification\n" + brief.read_text().rsplit("## Verification\n", 1)[1]
+            body = template.replace(template.splitlines()[1], verdict).replace("<task name>", "a")
+            path.write_text(body.replace("<branch or commit>", "main").replace("<JSON array>", "[]"))
+            self.assertEqual(self.handoff("check", path, "--verifier", "--target", "a")["verification"], verdict)
+            out = self.ok("complete", "--task", "review", "--result", "finished", "--handoff", path)
+            self.assertEqual(out["resultStatus"], status)
+
+    def test_generated_verifier_handoffs_round_trip_without_a_worker_status_or_branch(self):
+        self.integrate_result("result.txt")
+        brief = self.brief_file("final")
+        self.dispatch("final", "--brief", brief)
+        template = "## Verification\n" + brief.read_text().rsplit("## Verification\n", 1)[1]
+        options = template.splitlines()[1]
+        reports = [{**DEFECT, "result": {**DEFECT["result"], "ref": self.candidate}}]
+        path = self.root / "review.md"
+        for verdict in options.split(" | "):
+            with self.subTest(verdict=verdict):
+                failed = verdict == "verifier-failed"
+                findings = json.dumps(reports if failed else [])
+                body = template.replace(options, verdict).replace("<integration branch>", "main")
+                body = body.replace("<JSON array>", findings)
+                path.write_text(body)
+                checked = self.handoff("check", path, "--verifier", "--candidate", self.candidate)
+                self.assertEqual(checked["verification"], verdict)
+                self.assertEqual(checked["checked"], self.candidate)
+                self.handoff("write", "--out", path, "--verifier", "--target", "main", "--at", self.candidate,
+                             "--verification", verdict, "--ran", "compare", "--finding", "R1: see trace",
+                             "--findings", findings)
+                self.assertEqual(self.handoff("check", path, "--verifier")["verification"], verdict)
+        self.assertIn("verifier-failed", options)
+        self.assertIn("verifier-blocked", options)
+        self.assertIn("unit-test-verified", options)
+        for value in ("", "Findings: []", "Findings: " + json.dumps([{**reports[0], "severity": "advisory"}])):
+            path.write_text(template.replace(options, "verifier-failed").replace("Findings: <JSON array>", value))
+            out = self.ok("complete", "--task", "final", "--result", "finished", "--handoff", path)
+            self.assertEqual(out["handoffStatus"], "needs-resend")
+        path.write_text(template.replace(options, "verifier-failed").replace("<JSON array>", json.dumps(reports)))
+        out = self.ok("complete", "--task", "final", "--result", "finished", "--handoff", path)
+        self.assertEqual(out["resultStatus"], "failed")
+        self.assertEqual(self.next()["quality"]["findingBlockers"], ["final@1:failure"])
+
+    def handoff(self, *args):
+        done = subprocess.run([sys.executable, "-B", SCRIPT, "handoff", *args], env=self.env,
+                              capture_output=True, text=True)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        return json.loads(done.stdout)
 
     def integrate_result(self, *allowed):
         self.start(task("a", pathsAllowed=allowed), task("final", "verifier", dependsOn=["a"]))

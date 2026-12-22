@@ -344,7 +344,7 @@ class Dispatch(Workspace):
         self.assertEqual(history,
                          [{"attempt": 1, "agentId": "T-a", "handleKind": "subagent", "term": "helper",
                            "model": f"{OPUS}@high", "startedAt": self.row("a")["startedAt"], "where": None,
-                           "route": None, "collect": None, "onLeadModel": False, "closed": None,
+                           "route": None, "collect": "report", "onLeadModel": False, "closed": None,
                            "briefPath": "briefs/a.1.md"}])
         self.assertIn("names no model", self.refused("dispatch", "--task", "b", "--handle-id", "x", "--model", "inherit"))
         self.assertEqual(self.row("b")["status"], "pending")
@@ -364,13 +364,16 @@ class Verification(Workspace):
                          (["check"], {"docs": ["build"]}, []))
         self.assertIn("docs waits on build", self.refused("dispatch", "--task", "docs", "--handle-id", "T-d"))
 
-    def test_a_failed_check_sends_the_worker_back_at_higher_effort_then_checks_again(self):
+    def test_a_failed_check_steps_up_only_after_a_capability_diagnosis_then_checks_again(self):
         self.start(*self.tasks())
         self.dispatch("build")
         self.finish("build")
         self.dispatch("check")
         advice = self.finish("check", "## Verification\nverifier-failed\n")["advice"]
-        self.assertIn(f"dispatch it again on {SONNET}@high", advice[0])
+        self.assertIn(f"dispatch it again on {SONNET}@medium", advice[0])
+        self.assertEqual(self.ok("next")["retry"][0]["suggestedModel"], f"{SONNET}@medium")
+        self.ok("reassess", "--task", "build", "--capability-failure", "--evidence", "Worker missed nested conflicts",
+                "--approach", "Trace the nested cases independently")
         retry = self.ok("next")["retry"]
         self.assertEqual([(r["task"], r["suggestedModel"]) for r in retry], [("build", f"{SONNET}@high")])
 
@@ -389,25 +392,31 @@ class Verification(Workspace):
         self.start(task("a"))
         self.dispatch("a")
         self.finish("a", "## Status\nblocked\n")
+        diagnose = ("reassess", "--task", "a", "--capability-failure", "--evidence", "Worker missed nested conflicts", "--approach")
+        self.ok(*diagnose, "Construct cases from a truth table")
         self.assertEqual(self.ok("next")["retry"][0]["suggestedModel"], f"{OPUS}@high")
         self.dispatch("a", "--model", f"{OPUS}@high")
         self.finish("a", "## Status\nblocked\n")
+        self.assertEqual(self.ok("next")["retry"][0]["suggestedModel"], f"{SONNET}@high")
+        self.ok(*diagnose, "Derive a recursive test generator")
         self.assertIsNone(self.ok("next")["retry"][0]["suggestedModel"])
 
     def test_a_reserved_retry_is_dispatched_on_the_suggested_seat(self):
         self.start(task("a"))
         self.dispatch("a")
         self.finish("a", "## Status\nblocked\n")
+        self.ok("reassess", "--task", "a", "--evidence", "The test database was unavailable",
+                "--approach", "Use a local fixture instead")
         self.ok("reserve", "--task", "a")
         found = self.ok("next")
         dispatch = re.findall(r"`([^`]+)`", found["doNow"][0])[1]
         self.assertIn(f"--seen {found['token']}", dispatch)
-        self.assertIn(f"--model {OPUS}@high", dispatch)
+        self.assertIn(f"--model {SONNET}@high", dispatch)
         dispatch = dispatch.replace("<the file holding the brief you sent it>", str(self.brief("a")))
         done = subprocess.run(dispatch.replace("<its handle>", "T-a2").replace("<kind>", "thread"), shell=True,
                               capture_output=True, text=True, env=self.env)
         self.assertEqual(done.returncode, 0, done.stderr)
-        self.assertEqual(self.row("a")["model"], f"{OPUS}@high")
+        self.assertEqual(self.row("a")["model"], f"{SONNET}@high")
 
     def test_the_final_check_covers_the_whole_run_and_runs_again_after_its_fixes(self):
         self.start(task("a"), task("b"), task("final", "verifier", dependsOn=["a", "b"]))
@@ -1435,7 +1444,7 @@ class StrictHandoff(Workspace):
         found = self.ok("next")
         self.assertEqual(found["awaitingResend"], [])
         self.assertEqual(found["launches"]["used"], 1)
-        self.assertEqual(found["retry"][0]["suggestedModel"], f"{OPUS}@high")
+        self.assertEqual(found["retry"][0]["suggestedModel"], f"{SONNET}@high")
 
     def test_a_resent_handoff_is_recorded_beside_the_one_it_replaces(self):
         self.start(task("a", maxAttempts=1))
@@ -1667,14 +1676,27 @@ class Defaults(Workspace):
 class LaunchRecord(Workspace):
     harness = "claude-code"
 
+    def test_only_local_lead_work_can_use_wait(self):
+        self.discover("Claude Code", owner=[agent("cloud")], helper=[agent("task")])
+        self.start(task("a", pathsAllowed=[]))
+        for handle in ("cloud", "task"):
+            error = self.refused("dispatch", "--task", "a", "--handle-id", "T-a", "--handle-kind", handle,
+                                 "--collect", "wait")
+            self.assertIn("--collect report", error)
+            self.assertEqual(self.row("a")["history"], [])
+        self.ok("dispatch", "--task", "a", "--handle-id", "lead", "--handle-kind", "lead", "--model", OPUS,
+                "--collect", "wait", brief=False)
+        self.assertEqual(self.row("a")["history"][0]["collect"], "wait")
+
     def test_where_the_agent_works_and_how_it_reports_are_kept_per_attempt(self):
         self.start(task("a"), task("b"))
-        self.dispatch("a", "--where", "../wt-a", "--route", "shared", "--collect", "wait")
+        self.dispatch("a", "--where", "../wt-a", "--route", "shared")
         entry = self.row("a")["history"][0]
-        self.assertEqual((entry["where"], entry["route"], entry["collect"]), ("../wt-a", "shared", "wait"))
+        self.assertEqual((entry["where"], entry["route"], entry["collect"]), ("../wt-a", "shared", "report"))
+        self.edit_state(lambda state: state["tasks"][0]["history"][0].update(collect="wait"))
         self.ok("complete", "--task", "a", "--result", "error")
         self.assertEqual((self.row("a")["status"], self.row("a")["handoffPath"]), ("error", None))
-        self.dispatch("a", "--collect", "report")
+        self.dispatch("a")
         self.assertEqual([h["collect"] for h in self.row("a")["history"]], ["wait", "report"])
         self.assertIn("--handoff is required with --result finished",
                       self.refused("complete", "--task", "a", "--result", "finished"))
@@ -1692,7 +1714,8 @@ class LaunchRecord(Workspace):
             "dispatch", "--task", "b", "--handle-id", "y", "--handle-kind", "task", "--route", "push"))
         self.assertEqual(self.row("b")["status"], "pending")
         self.dispatch("a", "--handle-kind", "cloud", "--route", "transfer", "--where", "its own cloud session")
-        self.assertEqual(self.row("a")["history"][0]["route"], "transfer")
+        entry = self.row("a")["history"][0]
+        self.assertEqual((entry["route"], entry["collect"]), ("transfer", "report"))
 
 
 class PathGuard(Workspace):
@@ -2458,24 +2481,27 @@ class Hooks(Workspace):
         self.assertIn("You lead orchestrated work", result["message"]["content"])
         self.assertIn("--hook Amp", result["message"]["content"])
 
-    def test_watchdog_uses_discovered_wait_guidance_even_for_an_alias(self):
+    def test_watchdog_keeps_report_back_even_when_wait_guidance_changes(self):
         self.harness = "alternate"
         path = self.root / ".nthplusio-skills" / "discovery.json"
-        wait = "No bounded wait is available for owners."
+        wait = "Wait up to 5s"
         path.write_text(json.dumps({"schema_version": 3, "harnesses": {
             "Example": {"aliases": [self.harness], "monitoring": {"wait": wait}}}}))
         self.plan(task("a"))
         self.ok("init", "--watchdog")
         view = self.ok("next")
         self.assertEqual(view["monitoring"]["wait"], wait)
-        self.assertIn("Only if a bounded wait", view["doNow"][0])
+        advice = view["doNow"][0]
+        self.assertIn("--collect report", advice)
+        self.assertIn("--route transfer", advice)
+        self.assertNotIn("--collect wait", advice)
         saved = json.loads(path.read_text())
         saved["harnesses"]["Other"] = {"aliases": [self.harness], "monitoring": {"wait": "Wait up to 5s"}}
         path.write_text(json.dumps(saved))
         self.ok("sync")
         view = self.ok("next")
         self.assertIsNone(view["monitoring"]["wait"])
-        self.assertIn("Missing monitoring.wait", view["doNow"][0])
+        self.assertEqual(view["doNow"][0], advice)
 
     @unittest.skipUnless(shutil.which("bun"), "bun is not installed to load the Amp plugin")
     def test_watchdog_limit_is_pinned_until_refresh_and_zero_disables_all_hooks(self):
@@ -3317,7 +3343,8 @@ class LeadText(Workspace):
 
     def test_the_skill_says_running_is_not_working_and_how_to_find_out(self):
         skill = (SKILL / "SKILL.md").read_text(encoding="utf-8")
-        for part in ("**Running means dispatched, not working.**", "record it with `run.py inspect`",
+        for part in ("**Running means dispatched, not working.**", "one fresh `observe` listing",
+                     "Refresh a missing or expired host listing", "`run.py inspect <workspace>",
                      "idle with no handoff has stalled", "--state working|idle|blocked|unreachable",
                      "`limits.check_minutes`", "--brief <file>", "dispatch --prepare", "send.id",
                      "without `--prepare`", '"carry on" starts nothing',

@@ -15,6 +15,7 @@ One sidecar per run workspace, lifecycle.json, holds what state.json does not:
   quoted        instructions that reached the lead as evidence (a relay, handoff, summary, note or copy). They
                 are kept, labelled with their source, and never authorize anything
   observations  what the host showed of the workers, with source, time, scope, completeness and freshness limit
+  archiveReceipts  the observation that confirmed each archive without a recorded intent
   operations    each external effect the lead intends: an ID, action, target and grant before it runs, and the
                 observed receipt after. An interrupted operation turns uncertain and holds until a fresh
                 observation settles it
@@ -295,6 +296,13 @@ def authorize(principal, action, target, grants, at=None, legacy=None):
     return False, f"no authenticated grant allows {action} on {target}; hold it and ask the owner", None
 
 
+def archive_authority(handle, grants, at, authority, ask_owner):
+    """A host allowance cannot replace required owner consent. Either issuer can prohibit cleanup."""
+    if ask_owner:
+        grants = [g for g in grants if g["effect"] == "deny" or g["source"]["channel"] == "owner-direct"]
+    return authorize(None, "archive", handle, grants, at, None if ask_owner else authority)
+
+
 def launch_denial(grants, task, at):
     """Only a live prohibition returns a refusal with a grant ID. Ordinary tasks need no positive grant."""
     allowed, why, grant = authorize(None, "launch", task, grants, at)
@@ -319,8 +327,8 @@ def start_epoch(data, by, at=None):
 
 def record_observation(data, source, workers, at=None, scope="workers", complete=True, fresh_minutes=15, pages=1):
     """What the host showed, in the current epoch. workers is a list of {handle, title, kind, model, effort,
-    state, archived, parent}. scope "workers" means every worker related to this lead was listed; a scope
-    of "handle:<id>" covers one."""
+    state, archived, parent, uniqueEvidence}. scope "workers" means every worker related to this lead was
+    listed; a scope of "handle:<id>" covers one."""
     if data["epoch"]["needsEntry"] or data["epoch"]["id"] == 0:
         raise LifecycleError("no reconciliation epoch is open; run reconcile --entry first, then observe again")
     if not source:
@@ -449,10 +457,13 @@ class StartIndex:
                          for op in data["operations"] if op["action"] == "launch" and op.get("title")}
         self.active = {}
         self.by_handle = {}
+        self.inboxes = {}
         self.last_working = {}
         for obs in self.observations:
             for worker in obs["workers"]:
                 handle, title = worker["handle"], worker.get("title")
+                if inbox := worker.get("inbox"):
+                    self.inboxes.setdefault(handle, []).append((moment(obs["at"]), {**inbox, "receipt": obs["id"]}))
                 if not working(worker):
                     if obs["complete"] and (worker.get("state") == "idle" or archived_in(worker)):
                         self.last_working.pop(handle, None)
@@ -582,20 +593,31 @@ def delivery_state(data, observations, send, at, active):
     handle, key = send["handle"], send["id"]
     gate = {"kind": "delivery", "handle": handle, "operation": key,
             "message": f"Inspect {key} on {handle} for confirmed delivery or non-delivery. Do not resend."}
+    received = None
     for obs in observations:
         if (obs["scope"] not in ("workers", f"handle:{handle}") or obs["id"] == send["observation"]
                 or moment(obs["at"]) < moment(send["at"])):
             continue
         for worker in obs["workers"]:
             delivery = worker.get("delivery") or {}
-            if worker["handle"] != handle or delivery.get("id") != key or delivery.get("state") != "received":
+            if worker["handle"] != handle:
                 continue
+            inbox = worker.get("inbox")
+            confirmed = delivery.get("id") == key and delivery.get("state") == "received"
+            if not (confirmed or inbox):
+                continue
+            if (inbox and inbox["brief"] != send["brief"] or
+                    confirmed and delivery.get("brief", send["brief"]) != send["brief"]):
+                gate["message"] = f"Reconcile the conflicting brief digest for {key} on {handle}. Do not resend."
+                return {"state": "uncertain", "gate": gate}
             active = True  # Even an incomplete receipt contradicts non-delivery.
             result = delivery.get("result") if worker.get("state") == "idle" else None
-            if (obs["complete"] and worker.get("archived") is False and full_model(worker) == send["model"]
+            if (not received and obs["complete"] and worker.get("archived") is False and full_model(worker) == send["model"]
                     and (working(worker) or result)):
                 gate["message"] = f"Record dispatch for {key} on {handle} with the prepared arguments. Do not resend."
-                return {"state": "observed", "gate": gate, "receipt": obs["id"], "result": result}
+                received = {"state": "observed", "gate": gate, "receipt": obs["id"], "result": result}
+    if received:
+        return received
     worker, obs, _ = latest_view(data, handle, at, since=send["at"])
     delivery = (worker or {}).get("delivery") or {}
     if (not active and worker and obs["complete"] and obs["id"] != send["observation"] and delivery.get("id") == key
@@ -660,6 +682,14 @@ def reservation_state(data, index, task, reserved, seated, at, known, model, fit
 
     if proof:
         handles.add(proof["handle"])
+        if seated:
+            handle = proof["handle"]
+            first = index.active.get(title, {}).get(handle)
+            if first:
+                proof["startedAt"] = first["at"]
+            for when, inbox in index.inboxes.get(handle, []):
+                if when >= moment(proof["startedAt"]) and state.setdefault("inbox", inbox)["brief"] != inbox["brief"]:
+                    state["conflict"] = True
     if not (settled or handles or len(matches) > 1 or matches and not seated):
         return state
     source = claim["id"] if settled else proof["observation"] if proof else title
@@ -738,9 +768,36 @@ def wake(records, data, at=None):
         ok, _, _ = authorize(None, "monitor", a["handle"], data["grants"], at)
         if not ok:
             unsafe.append({"task": a["task"], "handle": a["handle"],
-                           "why": "nothing will report it finished: ask it to report, wait on it, or ask the owner "
+                           "why": "nothing will report it finished: inspect it without blocking or ask the owner "
                                   "once for monitoring"})
     return unsafe
+
+
+def archive_receipts(records, data, at):
+    """Group confirmed archives by observation. An effect's receipt must also postdate its last check."""
+    if data["epoch"]["needsEntry"]:
+        return {}
+    unavailable = {records["writer"], *records["siblingHandles"], *records["busy"]}
+    known = {a["handle"]: a["at"] for a in records["adopted"] if not a["closed"]}
+    for attempt in records["attempts"]:
+        handle = attempt["handle"]
+        if attempt["term"] != "owner" or attempt["running"] or attempt["closed"]:
+            unavailable.add(handle)
+        elif handle not in known or moment(attempt["startedAt"]) > moment(known[handle]):
+            known[handle] = attempt["startedAt"]
+    operations = {op["target"]: op for op in data["operations"] if op["action"] == "archive"
+                  and op["status"] in ("intended", "uncertain", "done")}
+    batches = {}
+    for handle in sorted(known.keys() - unavailable):
+        worker, obs, _ = latest_view(data, handle, at, since=known[handle])
+        if (not archived_in(worker) or not obs["complete"] or worker.get("state") == "working"
+                or moment(obs["at"]) < moment(data["epoch"]["startedAt"])):
+            continue
+        op = operations.get(handle)
+        if op and moment(obs["at"]) < moment(op.get("checkedAt", op["intendedAt"])):
+            continue
+        batches.setdefault(obs["id"], {})[handle] = op
+    return batches
 
 
 def reconcile(records, data, at=None):
@@ -748,9 +805,8 @@ def reconcile(records, data, at=None):
     permitted next actions and truthful counts. It never closes, launches or retries anything itself, and a
     worker the host did not show is never taken as closed.
 
-    records: {"runId", "writer", "authority", "attempts": [{task, attempt, handle, kind, term, model,
-    running, latest, finished, closed, title}], "reserved": [{task, title}], "adopted": [{handle, closed}],
-    "toClose": [{agentId, askOwner, task}]}."""
+    run.lifecycle_records supplies assignment history and identity, capacity and cleanup policy. The caller
+    adds the current launch controls before reconciling."""
     at = at or now()
     full, full_why = complete_view(data, at)
     observed = {w["handle"]: w for w in (full["workers"] if full else [])}
@@ -777,7 +833,7 @@ def reconcile(records, data, at=None):
                 settling.add(gate["operation"])
                 actions.append({"do": "settle", "op": gate["operation"], "task": item["task"],
                                 "outcome": gate["outcome"], "evidence": gate["evidence"], "why": gate["message"]})
-            elif gate["kind"] in ("launch-receipt", "unbound"):
+            elif gate["kind"] in ("launch-receipt", "unbound") or gate["kind"] == "delivery" and state["state"] == "observed":
                 flag("unrecorded-launch", task=item["task"], handle=gate["handle"], title=item["title"])
                 action = "reserve" if gate["kind"] == "unbound" else "dispatch"
                 actions.append({"do": action, "task": item["task"], "handle": gate["handle"], "why": gate["message"]})
@@ -802,7 +858,6 @@ def reconcile(records, data, at=None):
 
     # Recorded attempts against the host's view: model, liveness, closure.
     exceptions = {(e["task"], e["attempt"]) for e in data["exceptions"]}
-    pending_ops = {op["target"] for op in data["operations"] if op["status"] in ("intended", "uncertain")}
     unverified, inspections = [], {}
     for a in records["attempts"]:
         if a["term"] == "lead" or a["term"] == "helper":
@@ -841,10 +896,16 @@ def reconcile(records, data, at=None):
         if a["closed"] and not archived_in(worker):
             flag("close-unconfirmed", task=a["task"], handle=a["handle"],
                  why="the run records it closed and the host shows it open")
-        if not a["closed"] and archived_in(worker) and a["latest"] and not a["running"] \
-                and a["handle"] not in pending_ops:  # an open operation settles it instead
-            actions.append({"do": "record-close", "handle": a["handle"],
-                            "why": "the host shows it archived; record the close the host already made"})
+
+    for evidence, batch in archive_receipts(records, data, at).items():
+        ops = [op["id"] for op in batch.values() if op and op["status"] != "done"]
+        settling.update(ops)
+        if len(batch) == 1 and ops:
+            actions.append({"do": "settle", "op": ops[0], "outcome": "done", "evidence": evidence,
+                            "why": f"observation {evidence} shows {next(iter(batch))} archived"})
+        else:
+            actions.append({"do": "record-close", "handles": list(batch), "evidence": evidence,
+                            "why": "record confirmed archives together without another host call"})
 
     # Operations: an uncertain one is settled by a fresh observation or held with its dependents.
     for op in data["operations"]:
@@ -860,10 +921,6 @@ def reconcile(records, data, at=None):
                 continue
             why = "observe the exact resource generation before settling"
         if op["action"] == "archive" and obs is not None and obs["complete"]:
-            if archived_in(worker):
-                actions.append({"do": "settle", "op": op["id"], "outcome": "done",
-                                "why": f"observation {obs['id']} shows {op['target']} archived"})
-                continue
             if op["status"] == "uncertain" and worker and worker.get("archived") is False:
                 actions.append({"do": "settle", "op": op["id"], "outcome": "absent",
                                 "why": f"observation {obs['id']} shows {op['target']} still open; settle it as "
@@ -893,17 +950,18 @@ def reconcile(records, data, at=None):
         if handle in open_ops:
             continue
         worker, obs, why = latest_view(data, handle, at)
-        if worker is not None and archived_in(worker):
+        if archived_in(worker):
             continue
-        ok, reason, grant = authorize(None, "archive", handle, data["grants"], at,
-                                      None if item["askOwner"] else records["authority"])
-        if not ok:
+        ok, reason, grant = archive_authority(handle, data["grants"], at, records["authority"], item["askOwner"])
+        if not ok and grant:
+            holds.append({"handle": handle, "why": reason})
+        elif not ok:
             pending_approvals.append({"handle": handle, "task": item["task"], "why": reason})
         elif worker is None:
             holds.append({"handle": handle, "why": f"closing needs a fresh observation: {why or 'not listed'}"})
         else:
-            actions.append({"do": "archive", "handle": handle, "grant": grant,
-                            "why": "finished and no longer needed: intend, archive with the host, then settle"})
+            actions.append({"do": "archive", "handle": handle, "grant": grant, "uniqueEvidence": worker.get("uniqueEvidence"),
+                            "why": "handoff preserved and uniqueEvidence: [] confirmed; intend, check, archive and settle"})
     if pending_approvals:
         actions.append({"do": "ask-owner", "handles": [p["handle"] for p in pending_approvals],
                         "why": "one decision-needed card for every closure that needs the owner's leave"})
@@ -1075,10 +1133,18 @@ def preflight(snapshot, assignment, handle, stage, at):
                         or binding.get("model") != assignment["model"] or claim != task.get("fit", {})):
                     return refuse("assignment", "restore the original plan, seat, proof limits and issued brief for "
                                   f"{name}. Do not send work or launch again")
-            if not assignment["brief"]:
-                return refuse("brief", "recover the original issued brief for this attempt. Do not send work again")
+            state = snapshot["reservations"][name]
+            if state.get("conflict"):
+                return refuse("brief", f"reconcile conflicting inbox copies for {handle}. Do not send work again")
+            if not (inbox := state.get("inbox")):
+                return refuse("brief", f"retrieve {handle}'s saved brief and observe --inbox {shlex.quote(handle)} FILE "
+                              "with a complete listing. Do not send work again")
+            if not assignment["issued"]:
+                return refuse("brief", f"restore the original full brief terms for {reserved['title']} with digest "
+                              f"{inbox['digest']} issued by {gate['startedAt']}. Do not send work again")
             if handle in assignment["excluded"]:
                 return refuse("independence", f"{handle} contributed to the work; choose an independent worker")
+            assignment.update(inbox=inbox, receipt=inbox["receipt"])
         if gate["kind"] == "unbound" and stage == "reserve" and gate["handle"] == handle:
             # Account for the observed worker, never authorize a launch or a message.
             if fit := task.get("fit"):
@@ -1101,6 +1167,8 @@ def preflight(snapshot, assignment, handle, stage, at):
             if state["state"] != "observed" or state["result"] and state["result"] != assignment["evidence"]:
                 return refuse("delivery", f"observe delivery of {send['id']} on {handle} running {send['model']}; "
                               "a queued switch or idle handle is not a receipt")
+            if not assignment["issued"]:
+                return refuse("brief", f"restore the original full brief terms for {send['id']} on {handle}. Do not resend")
             assignment["receipt"] = state["receipt"]
             return None
         if gate["kind"] == "launch-receipt" and stage == "dispatch" and gate["handle"] == handle:
@@ -1172,6 +1240,15 @@ def preflight(snapshot, assignment, handle, stage, at):
     if hold := assignment["finalHold"]:
         return refuse("final-hold", f"{name} {hold}; {stop}run next first")
 
+    # Receipt recovery above records the original method. Only new work needs a nonblocking route.
+    fit = task.get("fit")
+    if fit and fit["collect"] == "wait":
+        return refuse("worker-fit", "change fit.collect to report and sync before reserving; use --collect report "
+                      "for workers, including --route transfer")
+    if dispatch and not assignment["lead"] and assignment["collect"] == "wait":
+        return refuse("worker-fit", "use --collect report for workers, including --route transfer; --collect wait "
+                      "is only for short local commands the lead runs")
+
     _, gate = launch_slots(snapshot, handle, row, stop)
     if gate:
         return gate
@@ -1239,21 +1316,20 @@ def preflight(snapshot, assignment, handle, stage, at):
             if handle in assignment["excluded"]:
                 return refuse("independence", f"{handle} contributed to the work; choose an independent worker")
             env = worker.get("environment")
-            if task.get("fit"):
-                if env != task["fit"]["environment"]:
+            if fit:
+                if env != fit["environment"]:
                     return refuse("worker-fit", "observe the worker in the required environment")
             elif worker.get("scarce") or full.get("environments", {}).get(env, {}).get("scarce"):
                 return refuse("worker-fit", "reserve scarce environments only for tasks that explicitly need them")
             routes = {"transfer", "shared"} | ({"push"} if snapshot["push"] else set())
-            collection = {"report", "wait", "check"}
-            if fit := task.get("fit"):
+            collection = {"report", "check"}
+            if fit:
                 routes, collection = {fit["route"]}, {fit["collect"]}
             if dispatch:
                 routes, collection = {assignment["route"]}, {assignment["collect"]}
                 assignment["observation"] = obs["id"]
             if not routes.intersection(worker.get("routes") or []) or not collection.intersection(worker.get("collect") or []):
                 return refuse("worker-fit", "confirm the input and collection routes on the worker")
-        fit = task.get("fit")
         if fit and (fit["route"] == "push" and not snapshot["push"] or dispatch and
                     (fit["route"], fit["collect"]) != (assignment["route"], assignment["collect"])):
             return refuse("worker-fit", "the authorized routes must match the task's fit")

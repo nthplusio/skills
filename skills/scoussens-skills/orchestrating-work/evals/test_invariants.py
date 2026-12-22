@@ -100,7 +100,8 @@ class Machine(GoalRuns):
         os.environ.update(self.env)
         self.ledger = self.root / ".nthplusio-skills/decisions.json"
         self.task = {**self.research, "fit": FIT, "pathsAllowed": ["reports/**"], "pathsForbidden": ["reports/raw/**"]}
-        self.other = {**self.research, "name": "other", "fit": {**FIT, "bytes": 100}}
+        self.other = {**self.research, "name": "other", "seatReason": "Resolve conflicting sources for other",
+                      "fit": {**FIT, "bytes": 100}}
         self.envs = [{**ENV, "proves": ["R1", "R2"], "locations": {"scratch": 160}}]
         self.plan(self.task, self.other, acceptanceCriteria=["One", "Two"])
         primary = cli("init", self.workspace, "--root", self.root, "--writer", "lead")
@@ -136,7 +137,7 @@ class Machine(GoalRuns):
                        "--decision", f"D{number}")
         self.write_cmd("budget", "--decision", f"D{number}", "--ceiling", count)
 
-    def listing(self, workers, partial=False, captured="", token=None):
+    def listing(self, workers, partial=False, captured="", token=None, inbox=None):
         path = self.root / "listing.json"
         page = {"workers": workers}
         if captured:
@@ -145,7 +146,8 @@ class Machine(GoalRuns):
             page["environments"] = self.envs
         path.write_text(json.dumps(page))
         self.write_cmd("observe", "--source", "host", "--file", path, "--fresh-minutes", 120,
-                       *(["--partial"] if partial else []), token=token)
+                       *(["--partial"] if partial else []), *(["--inbox", workers[0]["handle"], inbox] if inbox else []),
+                       token=token)
 
     def snapshot(self):
         return {p: p.read_bytes() for folder in (self.root, Path(self.briefs.name)) for p in folder.rglob("*") if p.is_file()}
@@ -163,6 +165,10 @@ class Machine(GoalRuns):
             return self.write_cmd(*args, token=token)
 
         if event in ("reserve", "replace"):
+            if event == "replace":
+                updated = self.write_cmd("brief", "--task", "dates", main=quality.main, token=token)
+                self.assertEqual(updated, m.brief.read_text())
+                token = None
             m.title = write("reserve", "--task", "dates")["title"]
             m.reserved = True
         elif event == "release":
@@ -195,7 +201,7 @@ class Machine(GoalRuns):
                 self.use("demo")
         elif event in ("empty", "new", "idle", "working", "sibling", "partial", "received"):
             handle = "T-new" if event == "new" else "T-old"
-            worker = {**WORKER, "environment": "native", "routes": ["transfer"], "collect": ["wait"],
+            worker = {**WORKER, "environment": "native", "routes": ["transfer"], "collect": ["report"],
                       "handle": handle, "archived": False, "state": "idle" if event == "idle" else "working",
                       "title": m.title if event == "new" else m.original or m.title}
             if event == "idle":
@@ -210,6 +216,7 @@ class Machine(GoalRuns):
                 token = None
             try:
                 self.listing([] if event == "empty" else [worker], partial=event == "partial", token=token,
+                             inbox=m.brief if not m.send and event in ("new", "working", "sibling") else None,
                              captured=m.captured if event in ("working", "sibling", "partial") else "")
             finally:
                 self.use("demo")
@@ -220,7 +227,7 @@ class Machine(GoalRuns):
         elif event in ("prepare", "dispatch-new"):
             handle = "T-old" if event == "prepare" else "T-new"
             result = write("dispatch", "--task", "dates", "--handle-id", handle, "--brief", m.brief, "--route", "transfer",
-                           "--collect", "wait", *(["--prepare"] if event == "prepare" else []))
+                           "--collect", "report", *(["--prepare"] if event == "prepare" else []))
             if event == "prepare":
                 m.send = result["send"]["id"]
             else:
@@ -284,7 +291,7 @@ class Machine(GoalRuns):
             if action["do"] not in ("reserve", "dispatch", "release", "settle"):
                 continue
             command = action["command"].replace("<the brief you sent>", shlex.quote(str(m.brief)))
-            command = command.replace("<original route>", "transfer").replace("<original collection>", "wait")
+            command = command.replace("<original route>", "transfer").replace("<original collection>", "report")
             argv = shlex.split(command)
             cli(*argv[argv.index(str(SCRIPT)) + 1:])
             if action["do"] in ("reserve", "dispatch"):
@@ -299,7 +306,7 @@ class Machine(GoalRuns):
         if m.active and "dates" in view["preflight"]:
             self.write_cmd("reserve", "--task", "dates", token=view["token"], reject=True)
             self.write_cmd("dispatch", "--prepare", "--task", "dates", "--handle-id", "T-old", "--brief", m.brief,
-                           "--route", "transfer", "--collect", "wait", token=view["token"], reject=True)
+                           "--route", "transfer", "--collect", "report", token=view["token"], reject=True)
         if m.active or m.reserved or view["launchBudget"]["remaining"] == 0:
             self.write_cmd("reserve", "--task", "other", token=view["token"], reject=True)
         return view["token"]
@@ -331,7 +338,7 @@ class Machine(GoalRuns):
                                token=view["token"])
             else:
                 self.write_cmd("dispatch", "--task", "dates", "--handle-id", "T-old", "--brief", m.brief,
-                               "--route", "transfer", "--collect", "wait", token=view["token"])
+                               "--route", "transfer", "--collect", "report", token=view["token"])
         self.assertEqual([a["agentId"] for a in self.row("dates")["history"]], ["T-old"], "unresolved reservation")
         self.check_limits(m, cli("next", self.workspace))
 
@@ -387,25 +394,41 @@ class Machine(GoalRuns):
 
 def review_sequence(seed):
     rng = random.Random(seed)
-    events = ["reserve"] if rng.randrange(2) else []
-    events.append("capture")
+    phase = seed % 6
     change = rng.choice(("edit-file", "owner-veto", "change-instructions"))
-    events.extend((change, "regenerate"))
-    events.insert(rng.randrange(events.index("capture") + 1, len(events) + 1), "listing")
-    if "reserve" not in events and change != "owner-veto" and events[-1] == "listing" and rng.randrange(2):
-        events.insert(-1, "reserve")  # the first sighting predates this reservation
-    if rng.randrange(2):
-        events.insert(rng.randrange(events.index("listing") + 1, len(events) + 1), "restart")
+    if phase in (0, 1):
+        change = "edit-file" if phase == 0 else "owner-veto"
+        events = ["draft", "send-first", "capture", "reserve", "empty", "release", "replacement", "listing"]
+        position = rng.choice((3, 4, 6))
+        events[position:position] = [change, "regenerate"]
+    elif phase == 2:
+        events = ["draft", change, "regenerate", "send-second", "capture", "listing"]
+        if rng.randrange(2):
+            events.insert(-1, "reserve")
+    elif phase == 3:
+        events = ["capture", "listing", "draft", change, "regenerate"]
+    elif phase == 4:
+        events = ["draft", "send-first", "capture", change, "regenerate", "reserve", "listing"]
+    else:
+        events = ["draft"] + (["reserve"] if rng.randrange(2) else []) + ["send-first", "capture", change, "regenerate"]
+        events.insert(rng.randrange(events.index("capture") + 1, len(events) + 1), "listing")
+    if phase in (0, 1, 4) and rng.randrange(2):
+        events.remove("capture")  # The first listing itself, not just its import, was late.
+    events.insert(rng.randrange(events.index("listing") + 1, len(events) + 1), "restart")
+    events.extend(("inbox", "restart"))
     return tuple(events)
 
 
 @dataclass
 class Review(Model):
     report: str = ""
+    delivered: bytes = b""
+    stale: bool = False
+    inbox_seen: bool = False
 
 
 class ReviewMachine(Machine):
-    """An observed verifier may only attest to what its first assignment actually contained."""
+    """The host chooses the sent bytes independently of draft and reservation order."""
     write = test_reviews.Cards.write
     decide = test_reviews.Cards.decide
 
@@ -426,24 +449,42 @@ class ReviewMachine(Machine):
         self.attempt("dates")
         self.integrate("dates")
         self.envs = []
-        original = self.root / "original.md"
-        original.write_text(self.write_cmd("brief", "--task", "review", "--decision", "D1", main=quality.main))
         self.revised = self.root / "revised.md"
-        return Review(primary["runId"] + " review a1", original)
+        self.replacement = self.root / "replacement.md"
+        self.inbox = self.root / "worker-inbox.md"
+        return Review(primary["runId"] + " review a1", self.root / "original.md")
 
     def event(self, m, event, token):
-        if event == "reserve":
-            m.title = self.write_cmd("reserve", "--task", "review", token=token)["title"]
+        if event == "draft":
+            m.brief.write_text(self.write_cmd("brief", "--task", "review", "--decision", "D1", main=quality.main, token=token))
+        elif event in ("send-first", "send-second"):
+            m.delivered = (m.brief if event == "send-first" else self.revised).read_bytes()
+        elif event == "reserve":
+            self.assertEqual(self.write_cmd("reserve", "--task", "review", token=token)["title"], m.title)
             m.reserved = True
-        elif event == "listing":
+        elif event == "release":
+            self.write_cmd("release", "--task", "review", token=token)
+            m.reserved = False
+            m.original = m.title
+        elif event == "replacement":
+            self.replacement.write_text(self.write_cmd("brief", "--task", "review", "--report", "New assignment.",
+                                                       main=quality.main, token=token))
+        elif event in ("listing", "inbox"):
+            if event == "inbox":
+                # Supply even a plausible later copy when there was no brief before the start.
+                self.inbox.write_bytes(m.delivered or m.brief.read_bytes())
+                m.inbox_seen = True
             self.listing([{"handle": "T-v", "title": m.title, "state": "working", "archived": False,
-                           "model": self.row("review")["model"], "routes": ["transfer"], "collect": ["wait"]}],
-                         captured=m.captured, token=token)
+                           "model": self.row("review")["model"], "routes": ["transfer"], "collect": ["report"]}],
+                         captured=m.captured if event == "listing" else "", token=token,
+                         inbox=self.inbox if event == "inbox" else None)
             m.seen.add("T-v")
         elif event == "edit-file":
             self.result.write_text("revised")
+            m.stale = bool(m.delivered)
         elif event == "owner-veto":
             test_reviews.Cards.reply(self, self.card, "objection", "Use local time", kind="veto")
+            m.stale = bool(m.delivered)
         elif event == "change-instructions":
             m.report = "Report a different way."
         elif event == "regenerate":
@@ -457,20 +498,40 @@ class ReviewMachine(Machine):
         view = cli("next", self.workspace)
         if m.seen:
             self.assertNotIn("review", view["launchable"])
-            self.assertIn("reserve" if not m.reserved else "dispatch",
-                          [a["do"] for a in view["lifecycle"]["actions"] if a.get("task") == "review"])
+            self.assertGreaterEqual(view["capacity"]["used"], 1)
+            steps = [a["do"] for a in view["lifecycle"]["actions"] if a.get("task") == "review"]
+            if not m.inbox_seen or not m.delivered:
+                self.assertEqual(steps, [])
+                reason = view["preflight"]["review"]["fresh"]["blockedBy"]
+                self.assertEqual(reason["kind"], "brief")
+                self.assertIn("full brief terms" if m.inbox_seen else "--inbox T-v", reason["message"])
+            else:
+                self.assertEqual(steps, ["dispatch" if m.reserved or m.original else "reserve"])
         return view["token"]
 
     def recover(self, m):
         self.assertTrue(self.revised.exists())
-        if not m.reserved:
-            self.write_cmd("reserve", "--task", "review", "--reuse", "T-v")
+        if not m.delivered:
+            self.write_cmd("reserve", "--task", "review", "--reuse", "T-v", reject=True)
+            self.write_cmd("dispatch", "--task", "review", "--handle-id", "T-v", "--brief", m.brief,
+                           "--route", "transfer", "--collect", "report", reject=True)
+            return
+        if not m.reserved and not m.original:
+            bind, = [a for a in cli("reconcile", self.workspace)["actions"] if a.get("task") == "review"]
+            argv = shlex.split(bind["command"])
+            cli(*argv[argv.index(str(SCRIPT)) + 1:])
         action, = [a for a in cli("reconcile", self.workspace)["actions"] if a.get("task") == "review"]
         self.assertEqual(action["do"], "dispatch")
-        command = action["command"].replace("<original route>", "transfer").replace("<original collection>", "wait")
-        for brief in (self.revised, m.brief):
+        command = action["command"].replace("<original route>", "transfer").replace("<original collection>", "report")
+        for brief in (self.replacement, self.revised, m.brief, self.inbox):
+            if not brief.exists() or brief != self.inbox and brief.read_bytes() == m.delivered:
+                continue
             argv = shlex.split(command.replace("<the brief you sent>", shlex.quote(str(brief))))
-            cli(*argv[argv.index(str(SCRIPT)) + 1:], reject=brief == self.revised)
+            cli(*argv[argv.index(str(SCRIPT)) + 1:], reject=brief != self.inbox)
+        attempt, = self.row("review")["history"]
+        self.assertEqual(attempt["send"]["brief"], hashlib.sha256(m.delivered).hexdigest())
+        self.assertEqual(attempt["reservation"]["issued"]["title"], m.title)
+        self.assertEqual((self.workspace / attempt["briefPath"]).read_bytes(), m.delivered)
         self.listing([{**WORKER, "handle": "T-v", "archived": False}])
         report = self.root / "review.md"
         report.write_text("## Verification\nunit-test-verified\n## Target\ndates\nFindings: []\n")
@@ -478,7 +539,7 @@ class ReviewMachine(Machine):
                        "--result", "finished", "--handoff", report)
         self.write_cmd("check", "--criterion", "R1", "--reviewer", "T-v", "--outcome", "pass", "--method", "compare",
                        "--expected", "one", "--observed", "one", "--result-file", self.result,
-                       main=quality.main, reject=not m.report)
+                       main=quality.main, reject=m.stale)
 
 
 class StartInvariants(unittest.TestCase):
@@ -492,7 +553,7 @@ if __name__ == "__main__":
     import quality
     import run
 
-    seeds = range(*map(int, sys.argv[1:])) if sys.argv[1:] else [1, 2, 7, 10, 12, 13, 18, 19, 31, 43, 67, 113]
+    seeds = range(*map(int, sys.argv[1:])) if sys.argv[1:] else [1, 2, 3, 7, 10, 12, 13, 18, 19, 31, 43, 67, 113]
     for machine, generate in ((Machine(), sequence), (ReviewMachine(), review_sequence)):
         try:
             machine.sweep(seeds, generate)
