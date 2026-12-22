@@ -16,6 +16,18 @@ Use a stable local `id` and the responsible role. Use `defect` for acceptance or
 
 For a documented defect discovered later, run `quality.py report <workspace> --writer <you> --seen <token> --source review@1 --findings '<JSON array>'`. Use `Q4` for an existing check. Reimporting the same report has no effect. A different claim needs another ID. Refresh the token from `next` before each write.
 
+## Change the model on the second review
+
+Name the broken guarantee in the first defect, for example `"guarantee":"a confirmed start keeps its place"`. When another review breaks it, link the earlier finding with `recurs`, even if the task, symptom or revision changed. Use the same guarantee for parallel reports. Count one reviewer once across handoffs, checks and repeated imports. Producers cannot count as independent reviewers of their own work.
+
+When `quality.recurrences` lists the finding, stop assigning case fixes. Revise the invariant, give a failing order and run a generator that varies the order and tests a violation. For `fix` or `investigate`, supply that evidence in `--basis` alongside `--task`:
+
+```json
+{"invariant":"Denial stops new work and preserves confirmed starts","counterexample":"Confirm A, deny starts, then observe A missing","negativeControl":{"generator":"Insert denial at each boundary between reserve, confirm and observe","expected":"Reject any new start after denial","observed":"All three forbidden starts refused"}}
+```
+
+Inspect the generator and its results. The recorder checks the shape and review identities, not whether the invariant is true. Another independent recurrence reopens an older repair assignment.
+
 ## Triage every open ID
 
 Run `quality.py triage <workspace> --writer <you> --seen <token> --finding <ID> --disposition <action>` with the evidence below. If a model-only run has no quality record, run `quality.py freeze` first. A task link in the original report does not assign work.
@@ -26,4 +38,4 @@ Run `quality.py triage <workspace> --writer <you> --seen <token> --finding <ID> 
 - `reject`: cite `--contrary` evidence that disproves the claim.
 - `resolve`: first record a passing independent check of the corrected result with `--addresses <ID>` and all affected and repair criteria. For a verifier defect add distinct controls, for example `--control 'accept substitution' 'move 3 accepted' --control 'reject missing movement' 'missing move 3 detected'`. Inspect the observations yourself. Then cite `--proof Q9` in triage. Changed evidence reopens the finding.
 
-Untriaged reports and unresolved defects block acceptance. A justified unrelated advisory does not. Old handoffs without structured reports are `legacy-unstructured`, neither a clean result nor a defect. Leave current independent evidence and archived workers intact. Review each uncovered contribution still needed by an open goal once, record any documented defects against the original attempt and obtain independent coverage. A recorded failure or stale proof still counts after migration.
+Untriaged reports and unresolved defects block passing acceptance. A justified unrelated advisory does not. Old handoffs without structured reports are `legacy-unstructured`, neither a clean result nor a defect. Review each uncovered contribution still needed by an open goal once. Import documented defects from the original prose with `quality.py report`. A later independent check of the same result, producer attempts and affected criteria covers the earlier review. A known failure gets one finding to triage, not a review for every contributor. Stale evidence still needs review. Leave the original handoffs and archived workers intact.

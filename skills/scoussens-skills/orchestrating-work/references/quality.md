@@ -108,6 +108,16 @@ run.py record <workspace> --writer <you> --seen <token> --kind withdraw --princi
 
 Withdrawal applies only to an open goal and refuses while a task is running or reserved or an effect remains unsettled. Record the same authorization separately in each run it names. Withdrawal ends production work. Reconcile any remaining workers and effects before releasing the lead. Withdrawal grants no permission to archive a worker. A cancelled goal cannot be delivered.
 
+## Stop after one repair with documented limits
+
+For a goal with a single contributing run, the owner can accept the remaining defects after one repair and a fresh failed final review. A standing decision alone gives no authority. [Link the original answered ask](intake.md) with `run.py link-ruling --purpose limitation`. The trusted observation must bind the goal, member, exact attempts, full reviewed commit and remaining finding IDs. For example, the owner's authorized part could read:
+
+```json
+{"kind":"ruling","purpose":"limitation","scope":"goal","goal":"dates","run":"first","condition":{"after":"review@8","repair":"repair@1","review":"review@9"},"reviewedRevision":"<full commit>","exceptions":{"review@9:date":"The second date remains uncertain. Confirm it with the source before publication."}}
+```
+
+If the earlier instruction did not name the result and its limits, obtain the owner's confirmation of that scope. Keep both original verifier handoffs. Record the current decision with `run.py accept-limits <workspace> --writer <you> --seen <token> --decision D7`. Report `accepted-with-limits` with the exceptions and failed criteria. This closes work without changing any checks, granting release authority or claiming delivery. A changed original, ruling, scope or revision reopens the goal. Worker closeout still applies.
+
 ## When the record is missing
 
 If `quality.json` is gone while a `.bak` sits beside it, or stored briefs quote a criteria digest, the run is in fault. No task launches, `next` shows `quality.fault`, and `freeze` refuses. Restore the [verified generation](recovery.md#change-runtimes-as-a-whole-generation) with its matching runtime. Do not freeze again: that would trust `plan.json` as it is now instead of the criteria the run started with.
