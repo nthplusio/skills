@@ -57,6 +57,16 @@ Use one word per placeholder. Include `to` only for a transfer, where it is requ
 
 For other [specialist intake](intake.md), use a trusted host adapter with the required evidence. A lookup proves no complete range or delivery. If the export is incomplete or the original is ambiguous, retain the proposal and hold only dependent work. Recheck acknowledgements in their destinations before recording delivery.
 
+## Before a lead starts an experiment
+
+Check that `orchestrate-resume` registers `tool.call` as well as `agent.start` and `agent.end`. On a thread leading an open goal, a pending request, even one without a verified author, blocks new shell experiments and scratch edits. The rejection names the request and gives the assignment command. [Route the request](intake.md#route-the-leads-own-conversation) before retrying. A disposition lifts this check only. It never authorizes a release or lets the lead take the worker's experiment.
+
+You can still answer a status question, inspect files and Git, edit `plan.json`, the repository plan or the configured decision ledger, run recorder commands, merge accepted work and rerun standard checks such as `npm run verify` and `python3 -B -m unittest`. The hook checks the parts of a compound command. If it cannot recognize a wrapper, run the recorder directly using the path from `recover.py binding`, without unrelated commands. Use the file editor for plan and ledger edits.
+
+`agent.start` also fires on worker replies and automatic wakes. The hook keys the check by thread and event ID. Only the recorder classifies the originals. A relay or wake neither creates a request nor clears an earlier one. After `resume`, each check uses local `pending --recorded` receipts. Before capture, a call that would need a disposition shares one fresh lookup for that event. If the recorder fails, times out or returns an incomplete answer, the hook allows the call and reports the gap. Run `resume` and check `next.intake` manually.
+
+This is a workflow check, not a security boundary. It recognizes machine-side shell commands and file edits, not what a test script, alias or opaque tool does internally. Amp does not send `tool.call` for server tools such as `code_exec`, `skill`, `Task` itself or MCP servers connected in Amp settings. Machine tools invoked by a subagent can still emit the event. No hook can stop an already running command. Where the check cannot run, keep tracking and assigning requests manually.
+
 ## Turn-end watchdog
 
 When the owner requests automatic recovery, check that `amp plugins list` shows both `agent.start` and `agent.end` for `orchestrate-resume`. Upgrade an older hook with the installation step above, preserving its `RUN_PY`. Add `--watchdog` to `init` or to a writer's `sync` with a fresh token. Confirm `next.watchdog` is true. To pause or stop, run `sync --no-watchdog` before ending the turn. A takeover clears the setting.

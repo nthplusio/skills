@@ -511,17 +511,28 @@ def pending_state(args):
     """Read the lead projection without loading a run, locking, checkpointing or writing a cursor."""
     import routing
 
+    result = {"state": "not-lead", "requests": [], "held": [], "unverified": []}
     records = args.root.resolve() / ".orchestrate"
     store.require_consistent_history(records)
     lead, _, fault = store.find_lead(records, args.handle)
     if fault or store.pending(records):
         raise Refusal("recover the lead first")
     if not lead or lead["status"] != "active":
-        return "not-lead", [], [], []
+        return result
     goals, faults = store.goals_of(records, lead["id"])
     if faults or not goals:
         raise Refusal("restore the goal records")
-    if not args.recorded and not routing.capture(routing.lead_reader(records, lead, goals)):
+    run = routing.lead_reader(records, lead, goals)
+    if args.tool is not None:
+        import amp_gate
+        if run.goal["status"] != "open":
+            return result
+        if amp_gate.allowed(records.parent, json.loads(args.tool)):
+            return {**result, "state": "clear"}
+        cursor = lead.get("cursors", {}).get("lead", {})
+        if args.recorded and not cursor.get("gap") and args.message_id and args.message_id != cursor.get("through"):
+            return {**result, "state": "unknown", "beforeResume": True}
+    if not args.recorded and not routing.capture(run):
         raise Refusal("no lead range")
     cursor = lead.get("cursors", {}).get("lead", {})
     if (cursor.get("gap", True) or cursor.get("ownershipRevision") != lead["ownershipRevision"]
@@ -530,7 +541,10 @@ def pending_state(args):
     todo = routing.direct_pending(records, lead, goals)
     pending = [item["id"] for item in todo if not item.get("waiting")]
     held = [item["id"] for item in todo if item.get("waiting")]
-    return "pending" if pending else "clear", pending, held, [item["id"] for item in todo if item["unverified"]]
+    if pending and args.tool is not None:
+        result["message"] = amp_gate.rejection(run, pending[0])
+    return {**result, "state": "pending" if pending else "clear", "requests": pending, "held": held,
+            "unverified": [item["id"] for item in todo if item["unverified"]]}
 
 
 if __name__ == "__main__":
@@ -544,14 +558,15 @@ if __name__ == "__main__":
     query.add_argument("--handle", required=True)
     query.add_argument("--message-id", help="require coverage through this host event")
     query.add_argument("--recorded", action="store_true", help="local only after resume; requires --message-id")
+    query.add_argument("--tool", help="Amp hook only: check whether pending work blocks this command or these paths")
     args = parser.parse_args()
     if args.command == "pending":
         try:
-            state, requests, held, unverified = pending_state(args)
+            result = pending_state(args)
         except (Refusal, OSError, ValueError, KeyError, TypeError, AttributeError):
-            state, requests, held, unverified = "unknown", [], [], []
-        print(json.dumps({"state": state, "requests": requests, "held": held, "unverified": unverified}))
-        raise SystemExit({"pending": 1, "unknown": 2}.get(state, 0))
+            result = {"state": "unknown", "requests": [], "held": [], "unverified": []}
+        print(json.dumps(result))
+        raise SystemExit({"pending": 1, "unknown": 2}.get(result["state"], 0))
 
     import run as recorder
     try:

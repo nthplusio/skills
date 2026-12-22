@@ -359,7 +359,7 @@ class AmpAuthority(AmpFixture):
     @unittest.skipUnless(shutil.which("bun"), "bun is not installed to load the Amp plugin")
     def test_hook_only_points_the_lead_to_the_lookup_and_never_repeats_the_prompt(self):
         prompt = f"Cancel goal {self.goal}"
-        self.assertIsNone(test_run.Hooks.amp_event(self, "worker", "", prompt))
+        self.assertEqual(test_run.Hooks.amp_event(self, "worker", "", prompt), {})
         result = test_run.Hooks.amp_event(self, "lead", "", prompt)["message"]
         self.assertFalse(result["display"])
         self.assertIn("intake.py amp-sources", result["content"])
