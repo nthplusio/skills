@@ -6,7 +6,7 @@ import json
 import subprocess
 import sys
 
-from test_run import PASS, SCRIPT, Workspace, task
+from test_run import DEFECT, PASS, SCRIPT, Workspace, task
 
 QUALITY = Path(__file__).resolve().parent.parent / "scripts" / "quality.py"
 DECISIONS = Path(__file__).resolve().parent.parent / "scripts" / "decisions.py"
@@ -231,6 +231,62 @@ class Briefs(Quality):
 
 
 class Evidence(Quality):
+
+    def test_target_verifier_template_completes_blocked_then_passes_on_retry(self):
+        self.start(task("a", pathsAllowed=[]), task("review", "verifier", verifies="a", dependsOn=["a"]))
+        self.q_ok("freeze")
+        self.launch("a")
+        self.finish("a")
+        path = self.root / "review.md"
+        for verdict, status in (("verifier-blocked", "blocked"), ("unit-test-verified", "success")):
+            brief = self.brief_file("review")
+            self.dispatch("review", "--brief", brief)
+            template = "## Verification\n" + brief.read_text().rsplit("## Verification\n", 1)[1]
+            body = template.replace(template.splitlines()[1], verdict).replace("<task name>", "a")
+            path.write_text(body.replace("<branch or commit>", "main").replace("<JSON array>", "[]"))
+            self.assertEqual(self.handoff("check", path, "--verifier", "--target", "a")["verification"], verdict)
+            out = self.ok("complete", "--task", "review", "--result", "finished", "--handoff", path)
+            self.assertEqual(out["resultStatus"], status)
+
+    def test_generated_verifier_handoffs_round_trip_without_a_worker_status_or_branch(self):
+        self.integrate_result("result.txt")
+        brief = self.brief_file("final")
+        self.dispatch("final", "--brief", brief)
+        template = "## Verification\n" + brief.read_text().rsplit("## Verification\n", 1)[1]
+        options = template.splitlines()[1]
+        reports = [{**DEFECT, "result": {**DEFECT["result"], "ref": self.candidate}}]
+        path = self.root / "review.md"
+        for verdict in options.split(" | "):
+            with self.subTest(verdict=verdict):
+                failed = verdict == "verifier-failed"
+                findings = json.dumps(reports if failed else [])
+                body = template.replace(options, verdict).replace("<integration branch>", "main")
+                body = body.replace("<JSON array>", findings)
+                path.write_text(body)
+                checked = self.handoff("check", path, "--verifier", "--candidate", self.candidate)
+                self.assertEqual(checked["verification"], verdict)
+                self.assertEqual(checked["checked"], self.candidate)
+                self.handoff("write", "--out", path, "--verifier", "--target", "main", "--at", self.candidate,
+                             "--verification", verdict, "--ran", "compare", "--finding", "R1: see trace",
+                             "--findings", findings)
+                self.assertEqual(self.handoff("check", path, "--verifier")["verification"], verdict)
+        self.assertIn("verifier-failed", options)
+        self.assertIn("verifier-blocked", options)
+        self.assertIn("unit-test-verified", options)
+        for value in ("", "Findings: []", "Findings: " + json.dumps([{**reports[0], "severity": "advisory"}])):
+            path.write_text(template.replace(options, "verifier-failed").replace("Findings: <JSON array>", value))
+            out = self.ok("complete", "--task", "final", "--result", "finished", "--handoff", path)
+            self.assertEqual(out["handoffStatus"], "needs-resend")
+        path.write_text(template.replace(options, "verifier-failed").replace("<JSON array>", json.dumps(reports)))
+        out = self.ok("complete", "--task", "final", "--result", "finished", "--handoff", path)
+        self.assertEqual(out["resultStatus"], "failed")
+        self.assertEqual(self.next()["quality"]["findingBlockers"], ["final@1:failure"])
+
+    def handoff(self, *args):
+        done = subprocess.run([sys.executable, "-B", SCRIPT, "handoff", *args], env=self.env,
+                              capture_output=True, text=True)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        return json.loads(done.stdout)
 
     def integrate_result(self, *allowed):
         self.start(task("a", pathsAllowed=allowed), task("final", "verifier", dependsOn=["a"]))
