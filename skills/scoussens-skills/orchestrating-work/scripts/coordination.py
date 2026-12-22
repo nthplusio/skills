@@ -509,12 +509,14 @@ def evaluate(snapshot, now):
                 "uninspected-worker", "stale-worker", "unverified-wake", "classify"}
         if retired:
             safe.update(("close-worker", "ask-closure"))
-        actions = [item for item in actions if item["type"] in safe]
+        direct = {item["id"] for item in out.get("intake", []) if "source" in item}
+        actions = [item for item in actions if item["type"] in safe
+                   or (item["type"] == "intake" and item["subject"] in direct)]
         for item in actions:
             if item["type"] in ("stalled-worker", "unverified-worker", "unverified-wake"):
                 item["do"] = f"Inspect {item['subject']}, preserve any result and reconcile receipts. Do not restart or launch."
             item["wakes"] = False
-        gates = [paused] if paused else []
+        gates = ([paused] if paused else []) + [gate for gate in gates if gate.get("subject") in direct]
         referrals = []
     elif snapshot["spent"] and candidates:
         pending = ", ".join(candidates)

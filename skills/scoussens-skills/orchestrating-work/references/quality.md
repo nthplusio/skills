@@ -32,6 +32,8 @@ quality.py brief <workspace> --writer <you> --seen <token> --task <name> [--deci
 
 Redirect stdout as shown to save the brief. `--save-to <path>` tells the worker where to save its copy; it does not write a file.
 
+For a task with `request`, cite each current answered ask imported from its original message with `--decision`. If the recorder refuses a citation, [link the ruling](intake.md) to the same source and part before retrying. Omitting the flag cannot remove a required citation.
+
 This prints the task's whole brief in the order `briefs.md` gives. It includes the goal, the task, its boundaries and the criteria block, followed by inputs, working rules and the handoff format. The block quotes the run criteria, the task's criteria and, for a verifier, its target's criteria verbatim. Then it lists the rulings that apply. These are the amendments behind those criteria, answered asks that held the task, and any decision you name with `--decision`. Its last line is `Criteria digest:`.
 
 Keep the exact brief you send. When the host shows a worker that started before reservation, the recorder uses the first full brief issued for that launch title. Regenerating the brief cannot change the worker’s assignment. Follow [recovery advice](lifecycle.md) with the original file, even after an owner veto or an edit to the result.

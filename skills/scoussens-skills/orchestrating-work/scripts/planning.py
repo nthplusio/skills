@@ -261,6 +261,8 @@ def review(run, entries, areas, labels, proposals, directives, digest):
         if request["goal"] != goal_record.get("id") or request["run"] != run.workspace.name:
             continue
         route = goal_record.get("routes", {}).get(ident, {})
+        if request.get("direct") and route.get("disposition") != "attach":
+            continue
         key = "request:" + ident
         inputs[key] = digest([request, route.get("id")])
         if route.get("disposition") == "attach":

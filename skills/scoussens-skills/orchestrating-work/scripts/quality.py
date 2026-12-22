@@ -389,6 +389,8 @@ def block(record, plan, ledger, name, brief=None):
     extra = brief.get("decisions", [])
     lines = ["## Criteria", "These criteria are quoted verbatim from the run's frozen record. Do not reword them; "
              "report against their ids."]
+    if request := task.get("request"):
+        lines.append(f"Owner request: {request}")
     for item in active(record, set(scopes)):
         lines.append(f"- {item['id']}: {item['text']}")
     if fit := task.get("fit"):
@@ -1099,12 +1101,15 @@ def cmd_brief(args):
         problems = drift(record, run.plan)
         if problems:
             raise Refusal("the plan and the frozen criteria disagree: " + "; ".join(problems))
-        task_scopes(run.plan, args.task)
+        _, task = task_scopes(run.plan, args.task)
         for ident in args.decision or []:
             if entry(run.ledger, ident) is None:
                 raise Refusal(f"{ident} is not in the decision ledger")
         previous = record["briefs"].get(args.task, {})
         cited = sorted(set(args.decision or []) | set(previous.get("decisions", [])))
+        required = recorder().sibling("directives").citations(run, task)
+        if missing := required.difference(cited):
+            raise Refusal("the linked request requires " + " ".join(f"--decision {key}" for key in sorted(missing)))
         for ident in cited:
             recorder().sibling("directives").design(run, ident)
         brief = {"decisions": cited, "at": now()}

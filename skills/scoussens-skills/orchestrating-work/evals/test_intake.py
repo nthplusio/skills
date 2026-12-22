@@ -13,7 +13,7 @@ import test_run
 from test_run import SCRIPT, ago
 
 
-class AmpAuthority(GoalRuns):
+class AmpFixture(GoalRuns):
     def setUp(self):
         super().setUp()
         self.env.pop("ORCHESTRATE_OBSERVATIONS")
@@ -36,6 +36,145 @@ class AmpAuthority(GoalRuns):
     def publish(self, *messages, **fields):
         self.export.write_text(json.dumps({"id": "lead", "creatorUserID": "owner", "messages": messages, **fields}))
 
+
+class RequestFixture(AmpFixture):
+    speed = "Cut verification time by 80% without any loss of validation or proof of verification"
+
+    def owner(self, words, **fields):
+        return {**self.message, "content": [{"type": "text", "text": words}], **fields}
+
+    def query(self, state, *flags, handle="lead"):
+        done = subprocess.run([sys.executable, "-B", SCRIPT.with_name("intake.py"), "pending", "--root", self.root,
+                               "--handle", handle, *flags], env=self.env, capture_output=True, text=True)
+        self.assertEqual(done.returncode, {"pending": 1, "unknown": 2}.get(state, 0), done.stdout + done.stderr)
+        result = json.loads(done.stdout)
+        self.assertEqual(result["state"], state)
+        self.assertNotIn(self.speed, done.stdout)
+        return result
+
+    def replay(self):
+        self.publish(self.owner(self.speed))
+        before = self.ok("next")
+        self.assertNotIn("speed", [t["name"] for t in self.state()["tasks"]])
+        keys = [a["subject"] for a in before["actions"] if a["type"] == "intake"]
+        self.assertEqual(len(keys), 1)
+        self.assertIn("M-original", str(before["doNow"]))
+        stop = self.run_cli("continuation-check")
+        self.assertEqual(stop.returncode, 1, stop.stderr)
+        self.assertEqual([a["subject"] for a in json.loads(stop.stdout)["refusals"] if a["type"] == "intake"], keys)
+        self.assertEqual(self.query("pending", "--message-id", "M-original")["requests"], keys)
+        self.enter()
+        self.enter()
+        self.assertEqual([i["id"] for i in self.ok("next")["intake"]], keys)
+        self.assertEqual(self.query("pending", "--recorded", "--message-id", "M-original")["requests"], keys)
+        return keys[0]
+
+
+class LeadIntake(RequestFixture):
+    def test_settled_run_restores_the_request_without_reassigning_finished_work(self):
+        self.publish()
+        self.assertTrue(self.accept()["settled"])
+        key = self.replay()
+        route = ("route", "--request", key, "--role", "lead", "--disposition")
+        self.refused(*route, "attach", "--link", "dates", "--reason", "Already done", *self.writer())
+        self.refused(*route, "hold", "--reason", " ", *self.writer())
+        self.ok(*route, "hold", "--reason", "Waiting for a seat", *self.writer())
+        self.assertEqual(self.query("clear")["held"], [key])
+        self.assertIn("Waiting for a seat", str(self.ok("next")["gates"]))
+        self.use("two")
+        self.plan({**self.research, "request": key, "scopedGoal": self.speed}, self.review,
+                  rootSlug="two", repoUrl=None, baseBranch=None)
+        self.ok("init")
+        self.enter()
+        self.ok("record", "--kind", "directive", "--source-ref", "M-original", "--principal", "owner",
+                "--text", self.speed, *self.writer())
+        self.refused(*route, "status", "--reason", "Answered", *self.writer())
+        self.ok(*route, "attach", "--link", "dates", "--reason", "New assignment", *self.writer())
+        self.assertEqual(self.query("clear")["held"], [])
+
+    def test_each_part_needs_its_own_disposition_and_an_edit_reopens_the_source(self):
+        self.publish(self.owner("Where are we? " + self.speed))
+        self.enter()
+        status, work = self.query("pending")["requests"]
+        route = ("route", "--role", "lead", "--reason", "Answered from the run", "--request")
+        self.ok(*route, status, "--disposition", "status", *self.writer())
+        self.assertEqual(self.query("pending")["requests"], [work])
+        self.publish(self.owner("I meant elapsed time", protocolMessageVersion=1))
+        self.refused(*route, work, "--disposition", "status", *self.writer())
+        self.enter()
+        edited, = self.ok("next")["intake"]
+        self.assertEqual(edited["revision"], "1")
+        self.assertNotIn(edited["id"], [work, status])
+        self.refused("record", "--kind", "directive", "--principal", "owner", "--source-ref", "M-original",
+                     "--text", "I meant elapsed time", *self.writer())
+        self.ok(*route, edited["id"], "--disposition", "clarification", *self.writer())
+        self.query("clear")
+
+    def test_host_query_does_not_write_or_promote_an_event_to_owner_evidence(self):
+        meta = self.message["meta"]
+        self.publish(self.owner(self.speed, meta={**meta, "fromExecutorThreadID": "peer"}),
+                     self.owner(self.speed, protocolMessageID="report", meta={**meta, "threadSend": {}}),
+                     self.owner("[orchestrating-work:watchdog] [42]\nContinue", protocolMessageID="watch"))
+        self.enter()
+        before = {p: p.read_bytes() for p in self.root.rglob("*") if p.is_file()}
+        self.assertEqual(self.query("clear", "--message-id", "watch")["requests"], [])
+        self.query("not-lead", handle="worker")
+        self.query("unknown", "--recorded", "--message-id", "new")
+        self.publish(self.owner(self.speed), hasMore=True)
+        self.query("unknown")
+        self.assertEqual(self.query("clear", "--recorded", "--message-id", "watch")["requests"], [])
+        self.assertEqual(before, {p: p.read_bytes() for p in self.root.rglob("*") if p.is_file()})
+        self.enter()
+        self.assertFalse([i for i in self.ok("next")["intake"] if i.get("source")])
+        self.query("unknown", "--recorded", "--message-id", "watch")
+
+
+class FullPool(RequestFixture):
+    settings = {"limits": {"concurrent": 1}}
+
+    def test_running_worker_does_not_hide_new_work_or_let_a_brief_drop_its_ruling(self):
+        self.publish()
+        self.enter()
+        self.observe()
+        brief = self.root / "dates.md"
+        brief.write_text(self.quality("brief", "--task", "dates").stdout)
+        self.ok("reserve", "--task", "dates")
+        self.send_assignment("dates", "T-worker", "--brief", brief, "--route", "transfer", "--collect", "report")
+        key = self.replay()
+        route = ("route", "--request", key, "--role", "lead", "--disposition")
+        self.ok(*route, "hold", "--reason", "Waiting for a seat", *self.writer())
+        self.assertEqual(self.query("clear")["held"], [key])
+        speed = {**self.research, "name": "speed", "scopedGoal": self.speed, "request": key,
+                 "seatReason": "Measure verification time", "acceptance": ["Same checks and evidence"]}
+        self.plan(self.research, speed, {**self.review, "dependsOn": ["dates", "speed"]}, rootSlug="one",
+                  repoUrl=None, baseBranch=None, acceptanceCriteria=["Do not invent a date"])
+        self.ok("sync", seen=False)
+        self.quality("freeze").check_returncode()
+        source = ("--source-ref", "M-original", "--principal", "owner")
+        self.ok("record", "--kind", "directive", *source, "--text", self.speed, *self.writer())
+        attach = (*route, "attach", "--reason", "One worker from baseline to fix", "--link", "speed")
+        self.ok(*attach, *self.writer())
+        self.assertTrue(self.ok(*attach, *self.writer())["unchanged"])
+        self.assertEqual(self.query("clear")["held"], [])
+        self.assertNotIn("speed", self.ok("next")["launchable"])
+        subprocess.run([sys.executable, "-B", SCRIPT.with_name("decisions.py"), "import", "--ledger",
+                        self.root / ".nthplusio-skills/decisions.json", "--kind", "ask", "--question", "How fast?",
+                        "--ruling", self.speed, "--where", "M-original", "--at", self.message["createdAt"]],
+                       check=True, capture_output=True, env=self.env)
+        call = ("brief", "--task", "speed")
+        self.assertIn("link-ruling", self.quality(*call, "--decision", "D1").stderr)
+        self.assertIn("--decision D1", self.quality(*call).stderr)
+        self.ok("link-ruling", "--decision", "D1", "--purpose", "design", *source, *self.writer())
+        result = self.quality(*call, "--decision", "D1")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(key, result.stdout)
+        self.assertIn("D1", result.stdout)
+        self.publish(self.owner(self.speed, protocolMessageVersion=1))
+        self.assertNotIn(key, self.query("pending")["requests"])
+        self.assertNotEqual(self.quality(*call).returncode, 0)
+
+
+class AmpAuthority(AmpFixture):
     def test_only_fresh_scoped_originals_authorize_a_retry_and_effect(self):
         self.publish(self.message, {"role": "assistant", "content": [{"type": "text", "text": "private reply"}]})
         self.refused(*self.grant, *self.direct, "--recipient", "other", *self.writer())
@@ -164,6 +303,24 @@ class Intake(GoalRuns):
     def record(self, kind, source, words, *args, reject=False):
         return self.write("record", "--kind", kind, "--source-ref", source, "--principal", "owner",
                           "--authenticated", "--text", words, *args, reject=reject)
+
+    def test_incomplete_lead_range_cannot_supply_an_original_or_grant(self):
+        self.begin("one")
+        self.permission("consent", "push", "feature")
+        host = json.loads(self.host_file.read_bytes())
+        host["ranges"] = [{"conversation": "lead", "after": None, "messages": ["consent"],
+                           "through": "consent", "complete": False}]
+        self.host_file.write_text(json.dumps(host))
+        self.enter()
+        self.assertEqual([i["id"] for i in self.ok("next")["intake"]], ["range:lead"])
+        grant = ("grant", "--action", "push", "--target", "feature", "--principal", "owner",
+                 "--source-channel", "owner-direct", "--authenticated", "--source-ref", "consent")
+        self.write(*grant, reject=True)
+        host["ranges"][0]["complete"] = True
+        self.host_file.write_text(json.dumps(host))
+        self.write("intake-sync", "--role", "lead")
+        self.assertEqual([i["source"] for i in self.ok("next")["intake"]], ["consent"])
+        self.write(*grant)
 
     def link_directive(self, words, purpose, scope, **fields):
         host = self.original("first", "directive", words, scope=scope, purpose=purpose, changed=False, **fields)

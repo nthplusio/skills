@@ -1274,9 +1274,12 @@ def resume(root, handle, overview, cli, skill_text, store=None, hook=None, page=
                 host.setdefault("turnEnd", {"status": "unavailable"})
             if store and store != lead.get("store"):
                 lead["store"] = store
+            goals, _ = goals_of(records, lead["id"])
+            if goals:
+                import routing
+                routing.capture(routing.lead_reader(records, lead, goals))
             lead["revision"] += 1
             writes = [(path, file_sha(path), encode(lead))]
-            goals, _ = goals_of(records, lead["id"])
             runs, _ = runs_of(records, {g["id"] for g in goals})
             import lifecycle
             for run in runs:
