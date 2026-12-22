@@ -164,6 +164,13 @@ class LandingTests(unittest.TestCase):
             self.assertEqual(command[:8], ["gh", "pr", "merge", "17", "--repo", "owner/repo", "--match-head-commit", HEAD])
         return len(writes), output.getvalue(), code
 
+    def test_hold_after_initial_clearance_prevents_enqueue(self):
+        permission = authority()
+        with patch("merge_hold.active", side_effect=[False, True]):
+            writes, output, code = self.run_land([state()], permission=permission)
+        self.assertEqual((writes, code), (0, 1), output)
+        self.assertIn("merge hold", output)
+
     def test_revoked_approval_stops_enqueue(self):
         writes, output, code = self.run_land([state(), state(reviewDecision="CHANGES_REQUESTED")])
         self.assertEqual(writes, 1, output)
@@ -606,6 +613,14 @@ class ReviewWriteTests(unittest.TestCase):
                 self.assertEqual(writes, [])
                 self.assertIn("head changed", output)
                 self.assertEqual(code, 1)
+
+    def test_hold_after_initial_clearance_prevents_release(self):
+        permission = authority()
+        for action in ("dismiss", "approve"):
+            with self.subTest(action=action), patch("merge_hold.active", side_effect=[False, True]):
+                writes, output, code = self.run_write(action, flags=["--write"], permission=permission)
+                self.assertEqual((writes, code), ([], 1), output)
+                self.assertIn("merge hold", output)
 
     def test_authorized_writes_carry_reviewed_head_and_evidence(self):
         for action in ["approve", "request-changes", "comment", "dismiss"]:

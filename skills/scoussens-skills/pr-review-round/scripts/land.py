@@ -353,6 +353,14 @@ def main():
             elif (writing and poll < MAX_POLLS and queue == "not_queued" and number not in submitted
                     and (merge_state == "CLEAN" or (number in owned and merge_state == "BLOCKED")
                          or (args.enable_auto_merge and merge_state in ("BLOCKED", "UNSTABLE", "HAS_HOOKS", "BEHIND")))):
+                try:
+                    check_authority(json.loads(args.authority.read_text()), args.repo, number,
+                                    landing_action(args, number, heads[number], own))
+                except (ValueError, OSError) as error:
+                    outcomes[number] = f"HELD: {error}"
+                    pending.discard(number)
+                    print(f"#{number} {outcomes[number]}")
+                    continue
                 ok, out = enqueue(number, heads[number], args.repo, args.enable_auto_merge)
                 submitted.add(number)
                 if ok:
@@ -410,6 +418,16 @@ def main():
                    or fresh[n].get("queue_state") != "not_queued" or drift(args, n, fresh[n])
                    for n in covered):
                 print(f"#{number} stack state changed before write; holding this poll")
+                continue
+            try:
+                authority = json.loads(args.authority.read_text())
+                for n in covered:
+                    check_authority(authority, args.repo, n, landing_action(args, n, heads[n], n in owned))
+            except (ValueError, OSError) as error:
+                for n in covered:
+                    outcomes[n] = f"HELD: {error}"
+                    pending.discard(n)
+                print(f"#{number} stack held: {error}")
                 continue
             ok, out = stack_merge(number, args.stack_method)
             submitted.update(covered)

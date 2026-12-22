@@ -43,6 +43,17 @@ class AuthorityTests(unittest.TestCase):
                             self.tmp / "answers.json", "--root", self.root, "--out", out, ok=ok)
         return (json.loads(out.read_text()) if ok else None), text
 
+    def test_hold_overrides_previous_permissions_without_stopping_reviews(self):
+        record, _ = self.init({"level": "major", "approvals": True, "instruction": "fix and approve"})
+        with mock.patch.dict(os.environ, XDG_STATE_HOME=str(self.tmp)):
+            root = Path(ledger.state_dir("owner/repo"))
+            (root / "merge-hold.json").write_text("{")
+            for action in [*ledger.LANDING, "update-branch", "push-fix", "delegate"]:
+                with self.subTest(action=action), self.assertRaisesRegex(ValueError, "hold"):
+                    ledger.check_authority(record, "owner/repo", 3614, action)
+            for action in ("comment", "request-changes"):
+                ledger.check_authority(record, "owner/repo", 3614, action)
+
     def test_answers_and_scope_round_trip_with_their_sources(self):
         words = "review with approvals, and dismiss bot reviews you verified"
         record, shown = self.init({"level": "review", "approvals": True, "policies": {"dismiss-bot-review": "auto"},

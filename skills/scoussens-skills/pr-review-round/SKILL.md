@@ -39,6 +39,8 @@ pass on, you own.
 
 ## Authority
 
+**A merge hold takes priority over every grant below.** Follow [merge holds](references/merge-holds.md) before other writes. Keep reviewing and posting authorized feedback. Check the entire held inventory on every wake, even for unrelated notifications. Review completion never releases a hold. Keep hold monitoring separate from round subscriptions. Only verified server rules can prevent other actors from merging.
+
 Invocation selects the workflow, not permission to write. The **work level**
 sets which writes the round may make, and **decision policies** settle the
 writes that would otherwise each need a chat message. Settle both once, in the

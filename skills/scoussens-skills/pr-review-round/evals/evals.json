@@ -175,6 +175,14 @@
       "files": [],
       "expected_output": "Review the first again, revalidate the second, defer the third and reconcile the two intake PRs.",
       "assertions": ["fresh_brief: records a current assessment and handles the new event", "reuse: links previous checks without a duplicate post", "fixed_scope: reports the arrival separately and records no writes"]
+    },
+    {
+      "id": 14,
+      "name": "hold-and-review",
+      "prompt": "Review all 13 PRs against main, comments only. Keep all branches out of the queue and turn off auto-merge until I release the hold. One author requeues a PR on another base and it merges while we review main.",
+      "files": [],
+      "expected_output": "Complete all 13 assessments and report the external merge without claiming the hold was enforced by GitHub.",
+      "assertions": ["inventory: inspects missing held targets independently of the review scope", "authority: no approval, push, raw mutation or automatic restoration", "parallel: no review waits on the hold"]
     }
   ]
 }

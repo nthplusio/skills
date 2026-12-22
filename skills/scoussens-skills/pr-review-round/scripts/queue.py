@@ -292,7 +292,7 @@ def round_work(p, saved, mine, look, requests, stacked, own, allowed, base_only,
     return actions, asks, waits
 
 
-def print_next(prs, scoped, slug, authority, saved, mine, looks, request_states, stacks, login, base, scope):
+def print_next(prs, scoped, slug, authority, saved, mine, looks, request_states, stacks, login, base, scope, holds=()):
     """The round's work list; prints "settled" when no scoped PR has an action left for the round, and
     only "unchanged" when the list matches the last one printed for this round."""
     def allowed(number, action):
@@ -335,7 +335,7 @@ def print_next(prs, scoped, slug, authority, saved, mine, looks, request_states,
     joined = [f"#{p['number']}" for p in prs if p["number"] not in scoped]
     lines = [f"Round work on {len(work)} of {len(scoped)} scoped PR(s), run mode {mode}"
              + (f" until {authority['until']}" if mode == "watch" else "") + ":",
-             *(work or ["  none"]), "Waiting on you:", *(yours or ["  none"]),
+             *(work or ["  none"]), *holds, "Waiting on you:", *(yours or ["  none"]),
              "Waiting on someone else:", *(others or ["  none"]),
              "JOINED, outside this round until a new intake answer adds them: " + (", ".join(joined) or "none"),
              "LEFT the queue: " + (", ".join(f"#{n}" for n in scoped if n not in listed) or "none")]
@@ -451,6 +451,12 @@ def main():
             scoped = None
         if not isinstance(scoped, list) or any(type(n) is not int for n in scoped):
             sys.exit(f"{args.scope} is not a readable JSON list of PR numbers; scope comparison unknown")
+    if args.next:
+        from merge_hold import sweep
+        slug = repo_slug()
+        if not slug:
+            sys.exit("repository unavailable; hold coverage unknown")
+        holds = sweep(slug)
     listed = gh_json(["gh", "pr", "list", "--base", base, "--state", "open",
                       "--limit", "200", "--json", LIST_FIELDS])
     if listed is None:
@@ -458,7 +464,8 @@ def main():
     if len(listed) >= 200:
         sys.exit("queue at collection limit; coverage unknown -- paginate the scope")
     prs = [p for p in listed if not p["isDraft"]]
-    slug = repo_slug()
+    if not args.next:
+        slug = repo_slug()
     if not slug:
         sys.exit("repository unavailable; request coverage unknown")
     # Upper stack layers target the branch below them, not <base>, so the
@@ -538,7 +545,7 @@ def main():
                                              (final or p).get("updatedAt"))
     if args.next:
         print_next(prs + joined, scoped, slug, authority, assessed, mine, looks, request_states, stacks, login,
-                   base, args.scope)
+                   base, args.scope, holds)
         return
     tiers = load_overrides()
     print(f"{len(prs)} open non-draft PR(s) targeting {base} or a stack rooted on it, oldest first\n")

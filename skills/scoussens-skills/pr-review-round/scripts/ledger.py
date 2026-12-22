@@ -606,6 +606,14 @@ def check_authority(authority, repo, number, action):
                          "Regenerate it with authority.py init, and add one-PR writes with authority.py grant")
     if authority.get("repository") != repo or number not in authority.get("prs", []) or not authority.get("instruction"):
         raise ValueError("out-of-scope authority: record instruction, repository and exact PRs")
+    if action in (*LANDING, "update-branch", "push-fix", "delegate"):
+        from merge_hold import active
+        try:
+            held = active(repo, number)
+        except (OSError, ValueError) as error:
+            raise ValueError(f"cannot verify merge hold: {error}") from error
+        if held:
+            raise ValueError(f"merge hold on #{number} blocks {action}; continue reviewing")
     kind = GOVERNED.get(action)
     if kind and policies[kind] == "never":
         raise ValueError(f"{action} on #{number} is refused: the {kind} policy is never")

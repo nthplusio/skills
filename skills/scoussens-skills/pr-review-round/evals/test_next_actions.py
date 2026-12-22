@@ -161,6 +161,20 @@ class NextActionTests(unittest.TestCase):
         self.assertIn("revalidate", text)
         self.assertNotIn("settled", text)
 
+    def test_unrelated_wake_checks_hold_without_stalling_thirteen_reviews(self):
+        import merge_hold
+        numbers = list(range(17, 30))
+        with patch.object(merge_hold, "sweep", return_value=["#42 merged during hold"]) as sweep:
+            text = self.next_actions([row(n) for n in numbers], numbers)
+            sweep.assert_called_once_with("owner/repo")
+            self.assertIn("#42 merged during hold", text)
+            self.assertEqual(text.count("review: no saved assessment"), len(numbers))
+            self.save(*(assessment(n) for n in numbers))
+            with patch.object(merge_hold, "active", return_value=True):
+                text = self.next_actions([row(n) for n in numbers], numbers)
+                self.assertIn("Round work on 0 of 13", text)
+                self.assertNotIn("approve, then", text)
+
     def mixed_queue(self):
         self.save(assessment(17), assessment(18), assessment(19), adr_gated(20), assessment(21))
         return [row(16 + 6, head="e" * 40),  # #22 opened after the scope snapshot

@@ -74,6 +74,7 @@ def main():
         if not args.write:
             print(f"HELD: {args.action} #{args.number} at {args.head}; no write authorized")
             return 0
+        check_authority(json.loads(args.authority.read_text()), args.repo, args.number, args.action)
         if args.action == "update-branch":
             api(f"{pull}/update-branch", "PUT", {"expected_head_sha": args.head})
             record_write(args.repo, args.number, args.action, args.head)
