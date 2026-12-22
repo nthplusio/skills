@@ -36,6 +36,7 @@ Usage:
   run.py reconcile <workspace> [--entry --writer ID]
   run.py observe <workspace> --writer ID --source TEXT --file FILE [--partial] [--scope workers|handle:ID]
                  [--fresh-minutes N] [--observed-at TIME] [--pages N]
+  run.py record-close <workspace> --writer ID --seen TOKEN --evidence OBSERVATION
   run.py grant <workspace> --writer ID --principal P --source-channel C --source-ref REF [--authenticated]
                (--action A --target T [--deny] [--until TIME] | --revoke GRANT)
   run.py effect <workspace> --writer ID (--intend ACTION --target T [--detail TEXT] |
@@ -45,7 +46,7 @@ Usage:
   run.py except <workspace> --writer ID --task NAME --reason TEXT
   run.py transfer <workspace> --writer NEW --from OLD --grant GRANT --checkpoint DIGEST
 
-The last seven keep the run's worker lifecycle and authority in lifecycle.json beside state.json, through
+The last eight keep the run's worker lifecycle and authority in lifecycle.json beside state.json, through
 scripts/lifecycle.py: see references/lifecycle.md.
   run.py leads --root DIR [--handle ID] [--paths | --watchdog | --pause-watchdog] [--store DIR] [--hook HARNESS]
   run.py diagnostic <workspace> --writer ID --seen TOKEN --action ID --input-digest DIGEST
@@ -1669,12 +1670,15 @@ class Run:
                     return record, f"{r['name']}: {why}"
         return record, hold
 
+    def retired_for_cleanup(self):
+        return self.withdrawn() or getattr(self, "goal", {}).get("status") in ("cancelled", "accepted-with-limits")
+
     def done_with(self, row):
         """Why the agent of row's latest attempt is still needed, or None: the recorder will not offer
         the task again and its work, when it changes files, is in the result."""
         if row["status"] == "running":
             return "it is still running"
-        if self.withdrawn():
+        if self.retired_for_cleanup():
             return None
         if row["status"] in ("pruned", "cancelled") or self.superseded(row["name"]):
             return None
@@ -1773,17 +1777,19 @@ class Run:
         return (step + f"`{self.decisions_cli('verified', ident, '--evidence <a check that is not the change>')}`. "
                 f"If the owner ruled it out, `{self.decisions_cli('drop', ident, '--reason <their words>')}`.")
 
-    def condition_cleared(self, condition, owed):
-        """Whether a retention condition (task:<name>, decision:<id> or follow-up:<id>) no longer holds."""
+    def pending_conditions(self, condition, owed):
+        """A task hold follows the live successors. Retiring work releases context, never proof."""
         kind, _, value = condition.partition(":")
         if kind == "task":
-            return value not in self.tasks or self.finished(value)
+            return [f"task:{name}" for name in self.leaves(value) if name in self.tasks
+                    and (self.rows[name]["status"] == "running" or
+                         (not self.retired_for_cleanup() and not self.finished(name)))]
         if self.ledger_fault:
-            return False
+            return [condition]
         if kind == "decision":
             entry = next((e for e in (self.ledger or {}).get("entries", []) if e["id"] == value), None)
-            return entry is None or entry["status"] != "open"
-        return value not in owed
+            return [condition] if entry and entry["status"] == "open" else []
+        return [condition] if value in owed else []
 
     def retention(self):
         """Each finished worker still open that the lead keeps on purpose: the conditions it is kept until, those
@@ -1798,15 +1804,17 @@ class Run:
             if record["handle"] in closed:
                 continue
             until = list(record.get("until") or [])
-            pending = [c for c in until if not self.condition_cleared(c, owed)]
+            pending = list(dict.fromkeys(c for condition in until for c in self.pending_conditions(condition, owed)))
             out[record["handle"]] = {"handle": record["handle"], "reason": record.get("reason"), "until": until,
                                      "pending": pending, "cleared": bool(until) and not pending, "review": record.get("review")}
         return out
 
-    def asks_first(self, record):
-        """Whether closing this agent takes the owner's leave: authority says to ask, or the run never
-        dispatched it, so nothing here shows that its work is saved."""
-        return not self.may_close() or record.get("adopted") is not None
+    def asks_first(self, record, *, archive=False):
+        """Adoption never confers archive authority, even after the worker takes another task.
+        Legacy manual close still follows the last dispatch."""
+        if not self.may_close() or record.get("adopted") is not None:
+            return True
+        return (archive or self.tracks_closeout) and any(a["agentId"] == record["agentId"] for a in self.adopted)
 
     def closure_block(self, item):
         """Identify one worker in the shared ledger without publishing its private handle."""
@@ -2457,15 +2465,19 @@ class Run:
             return " ".join([CLI, command, ws] + (["--writer", shell_word(writer), "--seen", self.token] if writes else [])
                             + list(rest))
         actions = out["actions"]
+        receipts = [a for a in out.get("lifecycle", {}).get("actions", []) if a["do"] == "record-close"]
+        recorded = {handle for a in receipts for handle in a["handles"]}
+        steps = [f"Record {', '.join(a['handles'])} already archived with `{a['command']}`. Do not archive again."
+                 for a in receipts]
         faults = [gate for gate in out["gates"] if gate["kind"] in ("pause", "recorder-fault")]
-        if faults or out.get("withdrawn") or out.get("delivery") == "cancelled":
-            steps = [item["do"] for item in actions]
+        if faults or self.retired_for_cleanup():
+            steps += [item["do"] for item in actions if item["type"] != "close-worker" or item["subject"] not in recorded]
             steps += [f"{gate['condition']}. {gate['party']}: {gate['recovery']}" for gate in faults]
             return steps or ["No further work is authorized for this run."]
         local = {item["type"] for item in actions if item["run"] == self.workspace.name}
         direct = {"freeze", "add-checks", "restore-checks", "quality-fault", "observe", "effect", "classify",
                   "reconcile", "diagnose", "member-fault", "finding", "legacy-review", "intake", "directive"}
-        steps = [item["do"] for item in actions if item["type"] in direct or item["run"] != self.workspace.name]
+        steps += [item["do"] for item in actions if item["type"] in direct or item["run"] != self.workspace.name]
         ledger = out["decisions"]
         if out["watchdog"] and (out["launchable"] or out["reserved"]):
             if out["monitoring"]["wait"]:
@@ -2547,9 +2559,10 @@ class Run:
                          f"`{cli('complete', '--task', item['task'])}{assignment} --result finished --handoff <the resent file>`. "
                          "A resend takes no launch, so do not dispatch the task again. If its agent is gone, record "
                          "complete --result error instead, and the task becomes a retry.")
-        if "lifecycle" in out and "close-worker" in local:
+        if "lifecycle" in out and "close-worker" in local and any(i["agentId"] not in recorded for i in out["toClose"]):
             steps.append(f"Retain evidence, then `{cli('reconcile', writes=False)}`. Batch pending approvals. "
-                         + ("Use effect --intend archive, --check, observe and --settle. Never infer closure from idle."
+                         + ("For a new archive confirm uniqueEvidence: [] first, then use effect --intend archive, "
+                            "--check, observe and --settle. Never infer closure from idle."
                             if out["storage"].get("current") else RECOVERY_HOLD))
         asked = [item for item in out["toClose"] if "closureBlock" in item and not item["closureAsks"]
                  and (not self.tracks_closeout or item["agentId"] in out["closureApprovals"])]
@@ -2576,6 +2589,8 @@ class Run:
             if item["state"] == "actionable":
                 steps.append(f"Follow-up {item['id']} ({item['what']}): " + self.follow_up_step(item))
         for kept in out["obligations"]["retained"]:
+            if kept["handle"] in recorded:
+                continue
             if kept.get("reconsider"):
                 steps.append(kept["reconsider"])
             elif kept["pending"]:
@@ -4356,7 +4371,7 @@ def cmd_close(args):
         if run.tracks_closeout or (run.workspace / "lifecycle.json").exists() and any(
                 lifecycle_data(run)[key] for key in ("grants", "operations")):
             # A legacy run whose lifecycle.json holds only classifications, such as a retained worker, still closes here.
-            raise Refusal("use effect --intend archive and settle with an observed receipt, not close")
+            raise Refusal("reconcile first: use record-close for an observed archive, effect --intend archive for a new one")
         record, why = run.close_check(args.handle_id)
         if record is None:
             raise Refusal(f"{args.handle_id} is not a handle any dispatch recorded; pass the handle next lists under "
@@ -4366,8 +4381,8 @@ def cmd_close(args):
         if args.handle_id in run.closed_handles():
             return {"ok": True, "agentId": args.handle_id, "unchanged": True}
         if why:
-            raise Refusal(f"{args.handle_id} is not safe to close yet: {why}. If you already closed it, say so in a "
-                          "note; the recorder lists it under toClose once nothing more is needed from it")
+            raise Refusal(f"{args.handle_id} is not safe to close yet: {why}. If already archived, observe its "
+                          "archive status and reconcile the receipt without another effect")
         if run.asks_first(record) and not args.owner_agreed:
             why = "this run did not dispatch it, so nothing here shows that its work is saved" \
                 if record.get("adopted") is not None else "this run's authority says to ask before you close a worker"
@@ -5186,21 +5201,22 @@ def lifecycle_records(run):
             latest = entry is row["history"][-1]
             attempts.append({"task": row["name"], "attempt": entry["attempt"], "handle": entry["agentId"],
                              "kind": entry["handleKind"], "term": entry["term"], "model": entry["model"],
+                             "startedAt": entry["startedAt"],
                              "running": latest and row["status"] == "running", "latest": latest,
                              "closed": bool(entry["closed"]), "collect": entry["collect"],
                              "completion": (run.kind_of(entry["handleKind"]) or {}).get("completion")})
             if run.tracks_closeout and latest and row["status"] == "running":
-                attempts[-1].update(startedAt=row["startedAt"], inspected=row["inspected"], reportGap=report_gap(run, row))
+                attempts[-1].update(inspected=row["inspected"], reportGap=report_gap(run, row))
     kept = run.retention()
-    return {"runId": run.meta["runId"], "writer": run.meta["writer"], "authority": None,
+    return {"runId": run.meta["runId"], "writer": run.meta["writer"], "authority": run.meta["authority"],
             "seated": run.settings.get("seatPlan"), "idleReasons": {h: run.close_check(h, kept)[1] for h in run.holding()},
-            "attempts": attempts,
+            "attempts": attempts, "busy": run.allocation.active.keys() | run.allocation.handles,
             "retained": [handle for handle, record in kept.items() if record["pending"]],
             "siblingHandles": sorted(sibling_handles(run)),
             "pendingCount": len(run.allocation.pending), "detached": run.allocation.detached(),
             "reserved": [{"task": r["name"], **r["reserved"]} for r in run.reserved()],
-            "adopted": [{"handle": e["agentId"], "closed": bool(e["closed"])} for e in run.adopted],
-            "toClose": [{"agentId": item["agentId"], "task": item["task"], "askOwner": run.settings.get("seatPlan") or run.asks_first(item)}
+            "adopted": [{"handle": e["agentId"], "at": e["at"], "closed": bool(e["closed"])} for e in run.adopted],
+            "toClose": [{"agentId": item["agentId"], "task": item["task"], "askOwner": run.asks_first(item, archive=True)}
                         for item in run.to_close(kept)]}
 
 
@@ -5249,9 +5265,12 @@ def reconcile_host(run, data, storage, controls):
                 release_receipt(run, data, run.slots[name], controls["reservations"][name], action.get("evidence"))
             except Refusal as err:
                 reason = str(err)
-        elif action["do"] in ("archive", "record-close"):
+        elif action["do"] == "archive":
             why, _ = archive_gate(run, data, action["handle"], at)
             reason = controls["pause"] or why or (run.tracks_closeout and not storage.get("current") and RECOVERY_HOLD)
+        elif action["do"] == "record-close":
+            action["command"] = (f"{CLI} record-close {shell_word(run.workspace.resolve())} "
+                                 f"--writer {shell_word(run.meta['writer'])} --seen {run.token} --evidence {action['evidence']}")
         if reason:
             report["actions"].remove(action)
             report["holds"].append({**{k: action[k] for k in ("handle", "task") if k in action}, "why": reason})
@@ -5304,7 +5323,6 @@ def cmd_reconcile(args):
         "settle": lambda a: f"{CLI} effect {ws} {write} --settle {a['op']} --outcome {a['outcome']} "
                             f"--evidence {a.get('evidence', '<the observation that shows it>')}",
         "archive": lambda a: f"{CLI} effect {ws} {write} --intend archive --target {shell_word(a['handle'])}",
-        "record-close": lambda a: f"{CLI} effect {ws} {write} --intend archive --target {shell_word(a['handle'])}",
         "adopt": lambda a: f"{CLI} adopt {ws} {write} --handle-id {shell_word(a['handle'])} --note <where its work is>",
     }
     for action in report["actions"]:
@@ -5324,7 +5342,8 @@ def cmd_observe(args):
             saved_at = datetime.fromtimestamp(path.stat().st_mtime, timezone.utc).isoformat(timespec="milliseconds")
         except (OSError, ValueError) as err:
             raise Refusal(f"--file {args.file} cannot be read as JSON ({err}); save the host's listing as "
-                          '{"workers": [{"handle": ..., "title": ..., "model": ..., "state": ..., "archived": ...}]}')
+                          '{"workers": [{"handle": ..., "title": ..., "model": ..., "state": ..., "archived": ..., '
+                          '"uniqueEvidence": [...]}]}')
         workers = given.get("workers") if isinstance(given, dict) else given
         if not isinstance(workers, list):
             raise Refusal("--file must hold a list of workers, or an object whose workers field is one")
@@ -5411,37 +5430,77 @@ def archive_gate(run, data, handle, at=None):
                 "worker. Adopt it first when it belongs to this work"), None
     if why:
         return f"{handle} is still needed: {why}", None
-    ok, reason, grant = lc.authorize(None, "archive", handle, sibling("intake").current_grants(run, data), at)
+    if handle in run.closed_handles() or handle in data.get("archiveReceipts", {}):
+        return "already recorded closed; reconcile before taking any other action", None
+    if handle == run.meta["writer"] or handle in run.allocation.handles:
+        return "never archive the lead or a worker with a pending assignment", None
+    grants = list(sibling("intake").current_grants(run, data))
+    ok, reason, grant = lc.archive_authority(handle, grants, at, run.meta["authority"], run.asks_first(record, archive=True))
     if not ok:
         return reason, None
+    if any(g["source"]["channel"] == "host-rule" and lc.covers(g["action"], "archive")
+           and lc.covers(g["target"], handle) and g not in grants for g in data["grants"]):
+        return "recheck the host rule and its restrictions before archiving", None
     row = run.rows.get(record["task"]) if record["task"] else None
     worker, obs, stale = lc.latest_view(data, handle, at, since=row["lastUpdate"] if row else None)
     if obs is None:
         return f"closing needs a fresh host observation of {handle}: {stale}; observe it, then repeat", None
     if worker is None:
         return f"observation {obs['id']} does not list {handle}; a missing observation is not a closure", None
-    if run.settings.get("seatPlan") and not lc.archived_in(worker) and (
-            not obs["complete"] or worker.get("state") != "idle" or worker.get("archived") is not False):
+    if lc.archived_in(worker):
+        return "already archived; reconcile the receipt without executing the effect again", None
+    if not obs["complete"] or worker.get("state") != "idle" or worker.get("archived") is not False:
         return "archive needs a complete observation showing the worker idle and unarchived", None
-    if run.tracks_closeout and not lc.archived_in(worker):
-        if worker.get("uniqueEvidence") != []:
-            return "preserve unique evidence and observe uniqueEvidence: [] before archiving", None
-        if any(r["agentId"] == handle and r["handoffPath"] and not (run.workspace / r["handoffPath"]).is_file()
-               for r in run.rows.values()):
-            return "recover the missing handoff before archiving", None
+    if worker.get("parent") not in (None, run.meta["writer"]) and not any(
+            g["id"] == grant and g["source"]["channel"] == "owner-direct" for g in grants):
+        return "the worker belongs to another parent; confirm ownership before archiving", None
+    if worker.get("uniqueEvidence") != []:
+        return "preserve unique evidence and observe uniqueEvidence: [] before archiving", None
+    for r in run.rows.values():
+        for entry in r["history"]:
+            if entry["agentId"] != handle:
+                continue
+            path = entry.get("handoffPath") or (r["handoffPath"] if entry is r["history"][-1] else None)
+            if (path and not (run.workspace / path).is_file()) or (not path and entry.get("result") == "finished"):
+                return "recover the missing handoff before archiving", None
     return None, grant
 
 
-def close_entries(run, handle, agreed):
-    closed = {"at": now(), "ownerAgreed": agreed}
+def close_entries(run, data, batch):
+    owner_grants = {g["id"] for g in data["grants"] if g["source"]["channel"] == "owner-direct"}
+    at = now()
     changed = False
     for entry in [entry for row in run.rows.values() for entry in row["history"]] + run.adopted:
-        if entry["agentId"] == handle and not entry["closed"]:
-            entry["closed"] = dict(closed)
+        if entry["agentId"] in batch and not entry["closed"]:
+            op = batch[entry["agentId"]]
+            entry["closed"] = {"at": at, "ownerAgreed": bool(op and op["grant"] in owner_grants)}
             changed = True
     if changed:
         run.save()
     return changed
+
+
+def cmd_record_close(args):
+    """Record one observation's confirmed archives, without inventing grants or intents."""
+    lc = lifecycle()
+    with Lock(args.workspace):
+        run = open_run(args, plan=False)
+        data = lifecycle_data(run)
+        batch = lc.archive_receipts(lifecycle_records(run), data, run.at.isoformat()).get(args.evidence, {})
+        receipts = data.setdefault("archiveReceipts", {})
+        if not batch and args.evidence not in receipts.values() and not any(
+                op["action"] == "archive" and op["status"] == "done" and op["receipt"]["evidence"] == args.evidence
+                for op in data["operations"]):
+            raise Refusal("cite a fresh complete observation showing archived: true for a known inactive worker")
+        for handle, op in batch.items():
+            if op:
+                lc.settle(data, op["id"], "done", args.evidence)
+            else:
+                receipts.setdefault(handle, args.evidence)
+        if batch:
+            lc.save(run.workspace, data)
+            close_entries(run, data, batch)
+        return {"ok": True, "recorded": list(batch), "evidence": args.evidence}
 
 
 def cmd_effect(args):
@@ -5474,11 +5533,14 @@ def cmd_effect(args):
             if not target:
                 raise Refusal("--intend needs --target")
             if action == "archive":
+                done = next((o for o in data["operations"] if o["action"] == action and o["target"] == target
+                             and o["status"] == "done"), None)
+                if done:
+                    return {"ok": True, "operation": done, "duplicate": True,
+                            "advice": "Archive already settled. Reconcile the receipt; do not execute again."}
                 why, grant = archive_gate(run, data, target)
                 if why:
                     raise Refusal(why)
-                if op and lc.archived_in(lc.latest_view(data, target)[0]):
-                    raise Refusal("already archived; settle the receipt without executing the effect again")
             elif action == "delete":
                 full, _ = lc.complete_view(data)
                 claims, disposals = {}, []
@@ -5499,7 +5561,7 @@ def cmd_effect(args):
             if op:
                 if op["grant"] != grant:
                     raise Refusal("the original grant no longer applies; reconcile the intent before acting")
-                if action in ("launch", "delete") or (action == "archive" and run.tracks_closeout):
+                if action in ("launch", "delete", "archive"):
                     if op.get("checkedAt"):
                         raise Refusal("this effect was checked already; inspect the destination and settle before retrying")
                     if action == "launch":
@@ -5544,8 +5606,6 @@ def cmd_effect(args):
             if new and action == "delete":
                 op["location"] = full["resources"][target]["location"]
             if not new:
-                if op["status"] == "done" and action == "archive":  # the receipt was saved and the close was not
-                    close_entries(run, target, agreed=op["grant"] is not None)
                 return {"ok": True, "operation": op, "duplicate": True,
                         "advice": f"{op['id']} is already on record as {op['status']}; do not run the effect again. "
                                   + ("Settle it with what the host shows." if op["status"] != "done" else "")}
@@ -5568,16 +5628,15 @@ def cmd_effect(args):
             if (not item or lc.moment(full["at"]) < lc.moment(since) or args.evidence != full["id"]
                     or item["present"] != (args.outcome != "done")):
                 raise Refusal("cite a fresh observation ID showing the exact generation absent for done, present otherwise")
-        if run.tracks_closeout and op["action"] == "archive":
+        if op["action"] == "archive":
             worker, obs, _ = lc.latest_view(data, op["target"], since=since)
             if not worker or not obs["complete"] or worker.get("archived") is not (args.outcome == "done"):
-                raise Refusal("observe the worker's explicit archive status after the effect before settling")
+                raise Refusal("observe the worker's explicit archive status after the effect: archived: true for done, "
+                              "false otherwise")
+            if args.outcome == "done" and op["status"] != "done" and op["target"] not in lc.archive_receipts(
+                    lifecycle_records(run), data, run.at.isoformat()).get(obs["id"], {}):
+                raise Refusal("confirm the archived worker's identity and reconcile active assignments first")
             args.evidence = obs["id"]
-        if op["action"] == "archive" and args.outcome == "done":
-            worker, obs, why = lc.latest_view(data, op["target"], since=op["intendedAt"])
-            if not lc.archived_in(worker):
-                raise Refusal(f"settling an archive as done needs a fresh observation showing {op['target']} "
-                              f"archived: true; {why or 'the latest one shows it open'}. Observe it, then repeat")
         proof = None
         if op["action"] == "launch" and op["status"] != "done":
             states = reservation_states(run, data)
@@ -5596,7 +5655,7 @@ def cmd_effect(args):
             op["receipt"]["launch"] = proof
         lc.save(run.workspace, data)  # the receipt first: a crash before the next line leaves record-close to do
         closed = op["action"] == "archive" and op["status"] == "done" and \
-            close_entries(run, op["target"], agreed=op["grant"] is not None)
+            close_entries(run, data, {op["target"]: op})
         return {"ok": True, "operation": op, "recordedClose": bool(closed)}
 
 
@@ -5649,7 +5708,7 @@ def retention_condition(run, text):
             raise Refusal(f"--until {text}: the decision ledger holds no {kind} {value}")
     else:
         raise Refusal(f"--until {text} is not a condition: use task:<name>, decision:<id> or follow-up:<id>")
-    if run.condition_cleared(text, {item["id"] for item in run.owed_work()}):
+    if not run.pending_conditions(text, {item["id"] for item in run.owed_work()}):
         raise Refusal(f"--until {text} is not pending in this run; name a condition that still holds")
     return text
 
@@ -6193,6 +6252,8 @@ def main(argv=None):
     p.add_argument("--fresh-minutes", type=int, default=15, help="how long the observation may be relied on")
     p.add_argument("--observed-at", help="when the host showed it, when that was not now")
     p.add_argument("--pages", type=int, default=1, help="how many pages the listing took")
+    p = command("record-close", cmd_record_close, writes=True)
+    p.add_argument("--evidence", required=True, help="complete observation ID confirming one or more archived workers")
     p = command("grant", cmd_grant, writes=True)
     p.add_argument("--conversation")
     p.add_argument("--part", default="1")

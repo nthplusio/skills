@@ -15,6 +15,7 @@ One sidecar per run workspace, lifecycle.json, holds what state.json does not:
   quoted        instructions that reached the lead as evidence (a relay, handoff, summary, note or copy). They
                 are kept, labelled with their source, and never authorize anything
   observations  what the host showed of the workers, with source, time, scope, completeness and freshness limit
+  archiveReceipts  the observation that confirmed each archive without a recorded intent
   operations    each external effect the lead intends: an ID, action, target and grant before it runs, and the
                 observed receipt after. An interrupted operation turns uncertain and holds until a fresh
                 observation settles it
@@ -295,6 +296,13 @@ def authorize(principal, action, target, grants, at=None, legacy=None):
     return False, f"no authenticated grant allows {action} on {target}; hold it and ask the owner", None
 
 
+def archive_authority(handle, grants, at, authority, ask_owner):
+    """A host allowance cannot replace required owner consent. Either issuer can prohibit cleanup."""
+    if ask_owner:
+        grants = [g for g in grants if g["effect"] == "deny" or g["source"]["channel"] == "owner-direct"]
+    return authorize(None, "archive", handle, grants, at, None if ask_owner else authority)
+
+
 def launch_denial(grants, task, at):
     """Only a live prohibition returns a refusal with a grant ID. Ordinary tasks need no positive grant."""
     allowed, why, grant = authorize(None, "launch", task, grants, at)
@@ -319,8 +327,8 @@ def start_epoch(data, by, at=None):
 
 def record_observation(data, source, workers, at=None, scope="workers", complete=True, fresh_minutes=15, pages=1):
     """What the host showed, in the current epoch. workers is a list of {handle, title, kind, model, effort,
-    state, archived, parent}. scope "workers" means every worker related to this lead was listed; a scope
-    of "handle:<id>" covers one."""
+    state, archived, parent, uniqueEvidence}. scope "workers" means every worker related to this lead was
+    listed; a scope of "handle:<id>" covers one."""
     if data["epoch"]["needsEntry"] or data["epoch"]["id"] == 0:
         raise LifecycleError("no reconciliation epoch is open; run reconcile --entry first, then observe again")
     if not source:
@@ -765,14 +773,40 @@ def wake(records, data, at=None):
     return unsafe
 
 
+def archive_receipts(records, data, at):
+    """Group confirmed archives by observation. An effect's receipt must also postdate its last check."""
+    if data["epoch"]["needsEntry"]:
+        return {}
+    unavailable = {records["writer"], *records["siblingHandles"], *records["busy"]}
+    known = {a["handle"]: a["at"] for a in records["adopted"] if not a["closed"]}
+    for attempt in records["attempts"]:
+        handle = attempt["handle"]
+        if attempt["term"] != "owner" or attempt["running"] or attempt["closed"]:
+            unavailable.add(handle)
+        elif handle not in known or moment(attempt["startedAt"]) > moment(known[handle]):
+            known[handle] = attempt["startedAt"]
+    operations = {op["target"]: op for op in data["operations"] if op["action"] == "archive"
+                  and op["status"] in ("intended", "uncertain", "done")}
+    batches = {}
+    for handle in sorted(known.keys() - unavailable):
+        worker, obs, _ = latest_view(data, handle, at, since=known[handle])
+        if (not archived_in(worker) or not obs["complete"] or worker.get("state") == "working"
+                or moment(obs["at"]) < moment(data["epoch"]["startedAt"])):
+            continue
+        op = operations.get(handle)
+        if op and moment(obs["at"]) < moment(op.get("checkedAt", op["intendedAt"])):
+            continue
+        batches.setdefault(obs["id"], {})[handle] = op
+    return batches
+
+
 def reconcile(records, data, at=None):
     """Compare what the run recorded with what the host showed this epoch. Returns the discrepancies, the
     permitted next actions and truthful counts. It never closes, launches or retries anything itself, and a
     worker the host did not show is never taken as closed.
 
-    records: {"runId", "writer", "authority", "attempts": [{task, attempt, handle, kind, term, model,
-    running, latest, finished, closed, title}], "reserved": [{task, title}], "adopted": [{handle, closed}],
-    "toClose": [{agentId, askOwner, task}]}."""
+    run.lifecycle_records supplies assignment history and identity, capacity and cleanup policy. The caller
+    adds the current launch controls before reconciling."""
     at = at or now()
     full, full_why = complete_view(data, at)
     observed = {w["handle"]: w for w in (full["workers"] if full else [])}
@@ -824,7 +858,6 @@ def reconcile(records, data, at=None):
 
     # Recorded attempts against the host's view: model, liveness, closure.
     exceptions = {(e["task"], e["attempt"]) for e in data["exceptions"]}
-    pending_ops = {op["target"] for op in data["operations"] if op["status"] in ("intended", "uncertain")}
     unverified, inspections = [], {}
     for a in records["attempts"]:
         if a["term"] == "lead" or a["term"] == "helper":
@@ -863,10 +896,16 @@ def reconcile(records, data, at=None):
         if a["closed"] and not archived_in(worker):
             flag("close-unconfirmed", task=a["task"], handle=a["handle"],
                  why="the run records it closed and the host shows it open")
-        if not a["closed"] and archived_in(worker) and a["latest"] and not a["running"] \
-                and a["handle"] not in pending_ops:  # an open operation settles it instead
-            actions.append({"do": "record-close", "handle": a["handle"],
-                            "why": "the host shows it archived; record the close the host already made"})
+
+    for evidence, batch in archive_receipts(records, data, at).items():
+        ops = [op["id"] for op in batch.values() if op and op["status"] != "done"]
+        settling.update(ops)
+        if len(batch) == 1 and ops:
+            actions.append({"do": "settle", "op": ops[0], "outcome": "done", "evidence": evidence,
+                            "why": f"observation {evidence} shows {next(iter(batch))} archived"})
+        else:
+            actions.append({"do": "record-close", "handles": list(batch), "evidence": evidence,
+                            "why": "record confirmed archives together without another host call"})
 
     # Operations: an uncertain one is settled by a fresh observation or held with its dependents.
     for op in data["operations"]:
@@ -882,10 +921,6 @@ def reconcile(records, data, at=None):
                 continue
             why = "observe the exact resource generation before settling"
         if op["action"] == "archive" and obs is not None and obs["complete"]:
-            if archived_in(worker):
-                actions.append({"do": "settle", "op": op["id"], "outcome": "done",
-                                "why": f"observation {obs['id']} shows {op['target']} archived"})
-                continue
             if op["status"] == "uncertain" and worker and worker.get("archived") is False:
                 actions.append({"do": "settle", "op": op["id"], "outcome": "absent",
                                 "why": f"observation {obs['id']} shows {op['target']} still open; settle it as "
@@ -915,17 +950,18 @@ def reconcile(records, data, at=None):
         if handle in open_ops:
             continue
         worker, obs, why = latest_view(data, handle, at)
-        if worker is not None and archived_in(worker):
+        if archived_in(worker):
             continue
-        ok, reason, grant = authorize(None, "archive", handle, data["grants"], at,
-                                      None if item["askOwner"] else records["authority"])
-        if not ok:
+        ok, reason, grant = archive_authority(handle, data["grants"], at, records["authority"], item["askOwner"])
+        if not ok and grant:
+            holds.append({"handle": handle, "why": reason})
+        elif not ok:
             pending_approvals.append({"handle": handle, "task": item["task"], "why": reason})
         elif worker is None:
             holds.append({"handle": handle, "why": f"closing needs a fresh observation: {why or 'not listed'}"})
         else:
-            actions.append({"do": "archive", "handle": handle, "grant": grant,
-                            "why": "finished and no longer needed: intend, archive with the host, then settle"})
+            actions.append({"do": "archive", "handle": handle, "grant": grant, "uniqueEvidence": worker.get("uniqueEvidence"),
+                            "why": "handoff preserved and uniqueEvidence: [] confirmed; intend, check, archive and settle"})
     if pending_approvals:
         actions.append({"do": "ask-owner", "handles": [p["handle"] for p in pending_approvals],
                         "why": "one decision-needed card for every closure that needs the owner's leave"})

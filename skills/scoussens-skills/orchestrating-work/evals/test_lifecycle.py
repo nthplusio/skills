@@ -3,6 +3,7 @@ Run with python3 -B -m unittest discover -s <this directory> -v."""
 
 from pathlib import Path
 import json
+import shlex
 import subprocess
 import sys
 import unittest
@@ -136,7 +137,8 @@ class Lifecycle(Workspace):
         return self.ok("observe", "--source", "amp:find_thread", "--file", listing, *extra)
 
     def worker(self, handle, model=f"{SONNET}@high", state="idle", archived=False, title=None):
-        return {"handle": handle, "model": model, "state": state, "archived": archived, "title": title}
+        return {"handle": handle, "model": model, "state": state, "archived": archived, "title": title,
+                "uniqueEvidence": []}
 
     def entry(self):
         return self.ok("reconcile", "--entry", "--writer", "lead")
@@ -277,6 +279,74 @@ class DuplicateEffects(Lifecycle):
         self.assertEqual(self.ok("next")["toClose"], [])
         repeat = self.ok("effect", "--intend", "archive", "--target", "T-a")
         self.assertEqual((repeat["duplicate"], len(self.sidecar()["operations"])), (True, 1))
+
+
+class ArchiveReceipts(Lifecycle):
+    settings = {**SETTINGS, "limits": {"concurrent": 8}}
+
+    def test_one_record_per_worker_in_one_batch_even_after_reentry(self):
+        names = [f"work{i}" for i in range(6)]
+        tasks = [task(n, pathsAllowed=[]) for n in [*names, "check"]]
+        self.start(*tasks)
+        self.entry()
+        for name in names:
+            self.dispatch(name, f"T-{name}", "--collect", "report")
+            self.finish(name)
+        self.ok("classify", "--handle-id", "T-work0", "--as", "retained", "--note", "source questions",
+                "--until", "task:check")
+        self.dispatch("check", "T-live", "--collect", "report")
+        handles = [f"T-{n}" for n in names]
+        workers = [{"handle": h, "archived": True} for h in [*handles, "T-live", "T-unknown"]]
+        obs = self.observe(workers)["observation"]["id"]
+        action, = [a for a in self.ok("reconcile")["actions"] if a["do"] == "record-close"]
+        self.assertEqual(action["handles"], handles)
+        before = self.state()["run"]["revision"]
+        result = subprocess.run(shlex.split(action["command"]), env=self.env, capture_output=True, check=True)
+        self.assertEqual(json.loads(result.stdout)["recorded"], handles)
+        self.assertEqual(self.sidecar()["archiveReceipts"], dict.fromkeys(handles, obs))
+        self.assertEqual(self.sidecar()["grants"], [])
+        self.assertEqual(self.sidecar()["operations"], [])
+        self.assertFalse(self.row("check")["history"][0]["closed"])
+        for name in names:
+            self.assertFalse(self.row(name)["history"][0]["closed"]["ownerAgreed"])
+        self.entry()
+        self.observe(workers)
+        self.assertEqual(self.ok("record-close", "--evidence", obs)["recorded"], [])
+        self.assertFalse([a for a in self.ok("reconcile")["actions"] if a["do"] in ("archive", "record-close")])
+        self.assertEqual(self.state()["run"]["revision"], before + 1)
+        self.assertEqual(self.sidecar()["operations"], [])
+
+    def test_only_current_complete_positive_evidence_can_close_a_worker(self):
+        self.finished("a")
+        self.entry()
+        archived = {"handle": "T-a", "archived": True}
+        for workers, flags in (([], []), ([{"handle": "T-a"}], []), ([archived], ["--partial"]),
+                               ([archived], ["--observed-at", ago(30)]), ([{**archived, "state": "working"}], [])):
+            obs = self.observe(workers, *flags)["observation"]["id"]
+            self.refused("record-close", "--evidence", obs)
+        obs = self.observe([archived])["observation"]["id"]
+        self.observe([self.worker("T-a")], "--scope", "handle:T-a")
+        self.refused("record-close", "--evidence", obs)
+        obs = self.observe([archived])["observation"]["id"]
+        self.entry()
+        self.refused("record-close", "--evidence", obs)
+        self.assertIsNone(self.row("a")["history"][0]["closed"])
+
+    def test_retention_follows_a_chain_and_both_successors(self):
+        a, old, middle, left, right = [task(name, pathsAllowed=[]) for name in ("a", "old", "middle", "left", "right")]
+        self.start(a, old)
+        self.dispatch("a", "T-a")
+        self.finish("a")
+        self.ok("classify", "--handle-id", "T-a", "--as", "retained", "--note", "source questions", "--until", "task:old")
+        self.plan(a, {**old, "supersededBy": ["middle"]}, {**middle, "supersededBy": ["left", "right"]}, left, right)
+        self.ok("sync")
+        for name, pending in (("left", ["task:left", "task:right"]), ("right", ["task:right"])):
+            view = self.ok("next")
+            self.assertEqual(view["obligations"]["retained"][0]["pending"], pending)
+            self.assertNotIn("T-a", [i["agentId"] for i in view["toClose"]])
+            self.dispatch(name, f"T-{name}")
+            self.finish(name)
+        self.assertIn("T-a", [i["agentId"] for i in self.ok("next")["toClose"]])
 
 
 class ModelMismatch(Lifecycle):
