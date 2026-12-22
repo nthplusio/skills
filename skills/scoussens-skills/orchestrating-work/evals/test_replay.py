@@ -294,7 +294,8 @@ class Replay(GoalRuns):
             original = ("--task", "dates", "--attempt", 1, "--handle-id", "T-dates")
             self.write("complete", *original, "--result", "error")
             self.observe()
-            self.write("dispatch", *self.launch_on_host("dates", "T-replacement", {**WORKER, "effort": "high"}))
+            self.assertEqual(self.view()["retry"][0]["suggestedModel"], f"{WORKER['model']}@medium")
+            self.write("dispatch", *self.launch_on_host("dates", "T-replacement"))
         with self.continuous():
             self.enter()
             self.observe()
