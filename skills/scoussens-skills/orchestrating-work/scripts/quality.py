@@ -42,6 +42,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 import binding
+import coordination
 import findings
 import planning
 
@@ -405,10 +406,11 @@ def block(record, plan, ledger, name, brief=None):
     return f"{body}\n{MARKER} {sha(body)[:16]} (criteria {criteria_digest(record)})\n"
 
 
-WORKING_RULES = """Before you start, save this brief unedited to `{path}`. If you are ever unsure what your task is, as after your context was compacted, read that file. It replaces anything earlier in your conversation, including its first message.
+SAVE_BRIEF = """Before you start, save this brief unedited to `{path}`. If you are ever unsure what your task is, as after your context was compacted, read that file. It replaces anything earlier in your conversation, including its first message."""
 
-Work on this task until it is finished or blocked, then send the handoff. Nothing restarts you once your turn ends, so do not end a turn on what you will do next: keep working, or send a handoff with `partial` or `blocked` that says what is left. A question or a side request from the lead does not end the task: answer it and keep working.
-"""
+WORKING_RULES = """Work on this task until it is finished or blocked, then send the handoff. Nothing restarts you once your turn ends, so do not end a turn on what you will do next: keep working, or send a handoff with `partial` or `blocked` that says what is left. A question or a side request from the lead does not end the task: answer it and keep working."""
+
+MONITOR_RULES = """Keep checking the latest watch list until the lead suspends or dismisses you. Do not edit the plan, ledger, recorder or deliverable. Never launch, restart or close workers. When dismissed, save the handoff for the lead to collect. Do not send a completion alert for yourself."""
 
 FINDING_RULE = """Under Notes include one `Findings: ` line with a JSON array, [] only if you found no defects or advisories. A verifier-failed verdict needs a defect. Give each a stable local id, claim, evidence, criteria (IDs), severity (defect or advisory), role responsible for repair and exact result. Example: {"id":"movement","claim":"Missed a step","evidence":"Step 3 absent in trace","criteria":["R1"],"severity":"defect","role":"verifier","result":{"kind":"revision","of":"run","ref":"<full commit>"}}. For a file use {"kind":"file","path":"<absolute path>","digest":"<SHA-256>"}. Report defects even if a replay passed."""
 
@@ -471,11 +473,26 @@ def brief_text(record, plan, ledger, meta, rows, name, report, save_to, candidat
     row = rows.get(name, {})
     attempt = row.get("attempts", 0) + 1
     authority = plan.get("authority") or {}
+    monitor = coordination.is_monitor(task)
+    if monitor:
+        if task.get("seat") not in ("mechanical", "worker_mechanical"):
+            raise Refusal("use the cheapest configured worker_mechanical seat for the standing monitor")
+        report = (f"{report} " if report else "") + (
+            "Watch only the current watch list from the lead. Confirm its receipt in your own activity. "
+            "Follow the standing monitor protocol in references/coordination.md. Message the lead once per "
+            "assignment on error, stall or completion without a report. Send no routine updates.")
+    elif task.get("agent", "owner") == "owner":
+        report = (f"{report} " if report else "") + (
+            f"Save the exact handoff before notifying `{meta['writer']}`. Send one report-back message with "
+            f"`{meta['runId']}/{name}@{attempt}`, status and handoff location, even for file transfer. "
+            "The lead does not poll.")
+    else:
+        report = report or "Return the handoff as your result."
     out = [f"You are a {task['type']} in run `{meta['runId']}`, task `{name}`, attempt {attempt}. "
            f"The lead is `{meta['writer']}`. {report}", "",
            "## The run's goal (context; you do not own it)", plan.get("goal", ""), "",
            "## Your task", task["scopedGoal"]]
-    if role := task.get("support"):
+    if (role := task.get("support")) and not monitor:
         proposal = {
             "planning": "Map unmet outcomes to independent later work and name the input each blocked part needs.",
             "decisions": "List independent choices, prerequisites, affected rulings and work still owed.",
@@ -526,7 +543,7 @@ def brief_text(record, plan, ledger, meta, rows, name, report, save_to, candidat
     if earlier and (not result or result["kind"] == "files"):
         out += ["", "## Results you build on"]
         out += [f"- {r['name']}: {where(r)}" for r in earlier]
-    out += ["", "## Working rules", WORKING_RULES.format(path=save_to).rstrip("\n"), ""]
+    out += ["", "## Working rules", SAVE_BRIEF.format(path=save_to), "", MONITOR_RULES if monitor else WORKING_RULES, ""]
     handoff = VERIFIER_HANDOFF if task["type"] == "verifier" else WORKER_HANDOFF
     if candidate:
         handoff = handoff.replace("`<task name>` at `<branch or commit>`", f"`<integration branch>` at `{candidate}`")
@@ -1116,7 +1133,7 @@ def cmd_brief(args):
                 brief["candidate"] = run.candidate_for(top, args.task, "HEAD", None)
                 candidate = brief["candidate"]["commit"]
             text = brief_text(record, run.plan, run.ledger, run.meta, run.rows, args.task,
-                              args.report or "End with the handoff below as your final message.", save_to, candidate)
+                              args.report, save_to, candidate)
         brief.update(digest=sha(text.rstrip().encode()), attempt=row["attempts"] + 1,
                      plan=run.meta["planDigest"], writer=run.meta["writer"])
         save(run.workspace, record)
@@ -1358,7 +1375,7 @@ def main(argv=None):
     p.add_argument("--seen")
     p.add_argument("--task", required=True)
     p.add_argument("--decision", action="append")
-    p.add_argument("--report")
+    p.add_argument("--report", help="adapter instructions for saving the handoff and reporting back")
     p.add_argument("--save-to", metavar="PATH", help="Tell the worker where to save the brief. This command "
                    "prints to stdout; redirect it to write a file.")
     p.add_argument("--block-only", action="store_true")

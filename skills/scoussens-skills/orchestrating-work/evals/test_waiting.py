@@ -4,6 +4,7 @@ When a lead may wait. A lead waits only when nothing useful remains until a name
 finished task, a worker kept open past its reason and a wake nobody set each keep it working. Every case is a
 synthetic run in a scratch repository, driven through the CLI as a lead that lost its context would drive it."""
 
+from datetime import datetime, timedelta
 import json
 import subprocess
 import sys
@@ -11,6 +12,7 @@ import unittest
 
 import test_acceptance as acceptance
 import test_continuation as continuation
+import test_preflight as preflight
 import test_run as base
 from test_continuation import CLOSES, Checkpoint, later
 from test_run import task
@@ -273,7 +275,7 @@ class Retention(Checkpoint):
 
 
 class Wakes(Checkpoint):
-    """A report is an event, not a timer: a seated run names how each result reaches the lead, and a wait is bounded."""
+    """A report wakes the lead. Only a confirmed monitor covers a worker that never sends one."""
 
     write, observe = continuation.SeatedGoal.write, continuation.SeatedGoal.observe
     worker = {"handle": "T-a", "model": base.SONNET, "effort": "high", "state": "working", "archived": False}
@@ -282,24 +284,108 @@ class Wakes(Checkpoint):
         subprocess.run([sys.executable, "-B", base.SCRIPT, "resume", "--root", self.root, "--handle", "lead"],
                        env=self.env, capture_output=True, check=True)
 
-    def seated(self, *tasks):
+    def seated(self, *tasks, monitored=False):
         self.env["ORCHESTRATE_STORE"] = str(self.root / "store")
         seated = [{**{k: v for k, v in t.items() if k != "model"}, "seat": "worker", "seatReason": "bounded"} for t in tasks]
+        if monitored:
+            seated.append({"name": "monitor", "type": "worker", "support": "verification", "seat": "worker_mechanical",
+                           "seatReason": "Read-only status checks", "scopedGoal": "Watch the active assignments"})
         self.plan(*seated, authority=CLOSES)
         self.ok("init", "--watchdog")
         self.resume()
         self.observe()
         self.ok("review-decisions", "--impact", "Nothing open to decide", "--area", "R1", "settled", "The plan fixes every choice this check needs")
 
-    def start_worker(self, *collect):
-        brief = self.root / "a.brief.md"
+    def start_worker(self, *collect, name="a", report=None):
+        brief = self.root / f"{name}.brief.md"
+        route = ["--report", report] if report else []
         brief.write_text(subprocess.run([sys.executable, "-B", base.SCRIPT.with_name("quality.py"), "brief",
                                          self.workspace, "--writer", "lead", "--seen", self.ok("next")["token"],
-                                         "--task", "a"], capture_output=True, check=True, env=self.env, text=True).stdout)
-        self.ok("reserve", "--task", "a")
-        self.send_assignment("a", "T-a", "--handle-kind", "thread", "--route", "transfer", "--brief", brief, *collect)
-        self.observe(self.worker)
+                                         "--task", name, *route], capture_output=True, check=True, env=self.env, text=True).stdout)
+        self.ok("reserve", "--task", name)
+        self.send_assignment(name, f"T-{name}", "--handle-kind", "thread", "--route", "transfer", "--brief", brief, *collect)
+        self.observe_running()
+        self.seen(name)
+        return brief.read_text()
+
+    def observe_running(self):
+        path = self.root / "inventory.json"
+        path.write_text(json.dumps([{"handle": r["agentId"], "model": r["model"], "state": "working", "archived": False}
+                                    for r in self.state()["tasks"] if r["status"] == "running"]))
+        self.write("observe", "--source", "host", "--file", path, "--fresh-minutes", "60")
+
+    def test_transfer_reports_and_a_live_monitor_covers_only_the_confirmed_list(self):
+        self.seated(task("a"), monitored=True)
+        launch = self.ok("next")["actions"][0]
+        self.assertEqual((launch["type"], launch["subject"]), ("launch", "monitor"))
+        self.assertIn("--collect report", launch["do"])
+        brief = self.start_worker("--collect", "report", name="monitor", report="Use the alert channel.")
+        self.assertIn("Use the alert channel.", brief)
+        self.assertIn("Send no routine updates", brief)
+        self.assertNotIn("then send the handoff", brief)
+        empty = self.ok("next")["collection"]["watch"]
+        worker = self.start_worker("--collect", "report")
+        self.assertIn("Save the exact handoff before notifying `lead`", worker)
+        self.assertIn("/a@1", worker)
+        self.seen("monitor", note=empty["receipt"])
+        self.assertIn("unverified-wake", self.kinds_of(self.check(safe=False)))
+        watch = self.ok("next")["collection"]["watch"]
+        self.assertEqual([child["handle"] for child in watch["children"]], ["T-a"])
+        self.seen("monitor", note=watch["receipt"])
+        report = self.check("--wake", "report")
+        self.assertTrue(report["canEndTurn"])
+        self.assertEqual(report["return"]["monitors"], ["T-monitor"])
+        self.assertEqual([w["task"] for w in report["workers"]], ["a"])
+        self.assertFalse(continuation.Watchdog.wakes(self))
+        self.assertIn("uncollected-command", self.kinds_of(self.check("--local-command", "build", safe=False)))
+        self.resume()
+        self.observe_running()
+        self.seen("monitor", note=watch["receipt"])
+        self.assertIn("unverified-wake", self.kinds_of(self.check(safe=False)))
+        refreshed = self.ok("next")["collection"]["watch"]
+        self.assertEqual(refreshed["children"], watch["children"])
+        self.assertNotEqual(refreshed["receipt"], watch["receipt"])
+        self.seen("monitor", note=refreshed["receipt"])
+        self.assertTrue(self.check()["canEndTurn"])
         self.seen("a")
+        expires = datetime.fromisoformat(self.row("monitor")["inspected"]["at"]) + timedelta(minutes=30)
+        _, stale, _ = preflight.Preflight.command(self, expires, "continuation-check", self.workspace)
+        self.assertEqual(self.kinds_of(stale), ["unverified-wake"])
+        self.assertFalse(stale["canEndTurn"])
+        self.seen("monitor", state="idle", note=refreshed["receipt"])
+        self.assertIn("stalled-worker", self.kinds_of(self.check(safe=False)))
+        self.assertTrue(continuation.Watchdog.wakes(self))
+
+    def test_silent_completion_stall_and_error_alert_once_but_normal_delivery_never_alerts(self):
+        self.seated(task("a"), monitored=True)
+        self.start_worker("--collect", "report", name="monitor")
+        self.start_worker("--collect", "report")
+        watch = self.ok("next")["collection"]["watch"]
+        child, = watch["children"]
+        claims = self.root / "claims"
+
+        def sweep(state, report="absent", delivered=(), **extra):
+            observations = {child["id"]: {"handle": child["handle"], "state": state, "report": report, **extra}}
+            data = {"watch": watch, "observations": observations, "delivered": delivered}
+            command = [sys.executable, "-B", base.SCRIPT.with_name("coordination.py"), "--claims", claims]
+            return json.loads(subprocess.run(command, input=json.dumps(data), text=True, capture_output=True,
+                                             check=True, env=self.env).stdout)
+
+        quiet = {"send": [], "reconcile": []}
+        self.assertEqual(sweep("idle", "delivered"), quiet)
+        self.assertEqual(sweep("idle", "unknown"), quiet)
+        self.assertEqual(sweep("idle", handle="T-old"), quiet)
+        self.assertEqual(sweep("working", minutesWithoutProgress=29), quiet)
+        for state, reason in (("idle", "finished without reporting"), ("working", "stalled"), ("blocked", "stalled"),
+                              ("error", "error")):
+            with self.subTest(state=state):
+                claims = self.root / state
+                alerts = sweep(state, minutesWithoutProgress=30)
+                self.assertEqual(alerts["send"], [{**child, "lead": "lead", "reason": reason}])
+                self.assertEqual(sweep("idle"), {"send": [], "reconcile": [child["id"]]})
+                self.assertEqual(sweep("idle", delivered=[child["id"]]), quiet)
+        claims = self.root / "replacement"
+        self.assertEqual(sweep("idle", delivered=[child["id"]]), quiet)
 
     def test_after_resume_only_a_current_working_reporter_can_wake_the_lead(self):
         self.seated(task("a"))
@@ -312,13 +398,13 @@ class Wakes(Checkpoint):
                 self.assertFalse(self.check(safe=False)["canEndTurn"])
                 self.assertTrue(continuation.Watchdog.wakes(self))
         self.observe(self.worker)
-        self.assertEqual(self.check()["return"]["mechanism"], "report")
-        self.assertFalse(continuation.Watchdog.wakes(self))
+        self.assertIn("no live monitor", self.check(safe=False)["refusals"][0]["what"])
+        self.assertTrue(continuation.Watchdog.wakes(self))
         self.observe({**self.worker, "model": base.OPUS})
         self.seen("a")
         self.assertIn("unverified-worker", self.kinds_of(self.check("--wake", "wait", "--until", later(5), safe=False)))
         self.write("except", "--task", "a", "--reason", "The owner accepted a different seat for this attempt")
-        self.assertEqual(self.check()["verdict"], "awaiting_event")
+        self.assertEqual(self.kinds_of(self.check(safe=False)), ["unverified-wake"])
 
     def test_a_late_listing_cannot_overrule_a_newer_scoped_observation(self):
         self.seated(task("a"))
@@ -333,11 +419,11 @@ class Wakes(Checkpoint):
         self.assertEqual(self.ok("next")["agentStates"]["stalled"], 1)
         self.assertIn("stalled-worker", self.kinds_of(self.check(safe=False)))
         self.seen("a")
-        self.assertEqual(self.check()["verdict"], "awaiting_event")
+        self.assertEqual(self.kinds_of(self.check(safe=False)), ["unverified-wake"])
 
     def test_a_seated_worker_with_no_declared_collection_is_not_a_report_wake(self):
         self.seated(task("a"))
-        self.start_worker("--collect", "wait")
+        self.start_worker("--collect", "report")
         # Old dispatch records could lack this field. New sends require a confirmed route.
         self.edit_state(lambda state: state["tasks"][0]["history"][0].update(collect=None))
         stop = self.check(safe=False)  # before: awaiting_event on a report nobody asked the worker to send
@@ -348,8 +434,8 @@ class Wakes(Checkpoint):
         self.write("grant", "--principal", "owner", "--action", "monitor", "--target", "T-a",
                    "--source-channel", "owner-direct", "--source-ref", "msg-1", "--authenticated")
         self.assertEqual([w["handle"] for w in self.ok("reconcile")["wake"]], ["T-a"])
-        waiting = self.check("--wake", "wait", "--until", later(10))
-        self.assertEqual((waiting["verdict"], waiting["canEndTurn"]), ("awaiting_event", False))
+        waiting = self.check("--wake", "wait", "--until", later(10), safe=False)
+        self.assertEqual(self.kinds_of(waiting), ["unverified-wake"])
 
     def test_an_undeclared_collection_still_reports_in_an_unseated_run(self):
         self.start(task("a"))
@@ -359,10 +445,10 @@ class Wakes(Checkpoint):
 
     def test_a_wait_longer_than_the_check_window_is_not_bounded(self):
         self.start(task("a"))
-        self.launch("a", "thread", "--collect", "wait")
+        self.legacy_wait()
         self.seen("a")
         self.assertIn("30 minute", self.refused("continuation-check", "--wake", "wait", "--until", later(45)))
-        self.assertEqual(self.check("--wake", "wait", "--until", later(25))["verdict"], "awaiting_event")
+        self.assertEqual(self.kinds_of(self.check("--wake", "wait", "--until", later(25), safe=False)), ["unverified-wake"])
 
     def test_an_advisory_deadline_is_never_a_wake(self):
         self.start(task("a"))

@@ -25,6 +25,55 @@ def digest(value):
     return sha256(json.dumps(value, sort_keys=True).encode()).hexdigest()
 
 
+def is_monitor(task):
+    return task and task["name"] == "monitor" and task.get("support") == "verification"
+
+
+def watch_list(snapshot):
+    """A new handle or attempt needs a new acknowledgement, not a new monitor."""
+    out = snapshot["view"]
+    tasks = snapshot["tasks"]
+    monitor = next((row for row in snapshot["running"] if is_monitor(tasks[row["name"]][0])), None)
+    children = []
+    for row in snapshot["running"]:
+        if row is monitor or row["handleTerm"] != "owner":
+            continue
+        task = row["name"]
+        key = [snapshot["scope"], out["runId"], task, tasks[task][1], row["agentId"], row["since"]]
+        children.append({"task": task, "attempt": tasks[task][1], "handle": row["agentId"],
+                         "id": digest(key)[:24]})
+    host = out.get("lifecycle", {})
+    watch = {"lead": out["writer"], "run": out["runId"], "epoch": host.get("epoch"),
+             "handle": monitor["agentId"] if monitor else None, "since": monitor["since"] if monitor else None,
+             "children": children, "minutes": out["inspecting"]["everyMinutes"] or 15}
+    watch["receipt"] = "watch:" + digest(watch)[:24]
+    return watch
+
+
+def monitor_alerts(watch, observations, delivered):
+    """One event per assignment. Reconstruct delivered IDs from the destination after a restart."""
+    alerts = []
+    for child in watch["children"]:
+        key = child["id"]
+        if key in delivered or key not in observations:
+            continue
+        seen = observations[key]
+        if seen.get("handle") != child["handle"] or seen.get("report") != "absent":
+            continue
+        state = seen["state"]
+        if state == "error":
+            reason = "error"
+        elif state == "idle":
+            reason = "finished without reporting"
+        elif state in ("blocked", "unreachable") or (
+                state == "working" and seen.get("minutesWithoutProgress", 0) >= watch["minutes"]):
+            reason = "stalled"
+        else:
+            continue
+        alerts.append({**child, "reason": reason, "lead": watch["lead"]})
+    return alerts
+
+
 def action(scope, operation, subject, what, do, inputs, *, kind="actionable-work", **fields):
     """Keep the legacy refusal kind; type and subject identify the particular transition within it."""
     wakes = WAKES[operation]
@@ -172,8 +221,8 @@ def evaluate(snapshot, now):
         if snapshot["seated"]:
             target = item.get("reuse") or item["title"]
             need("reservation", item["task"], f"{item['task']} is reserved for {target}",
-                 "Confirm the idle worker's effective model, effort and routes without task work. Observe and run "
-                 "next before sending anything.", [target, item.get("claim")])
+                 "Confirm the idle worker's effective model, effort and report route without task work. Observe and run "
+                 "next before dispatch --prepare --collect report, including for --route transfer.", [target, item.get("claim")])
             continue
         if item.get("reuse"):
             need("reservation", item["task"], f"{item['task']} is reserved for {item['reuse']}",
@@ -193,6 +242,7 @@ def evaluate(snapshot, now):
 
     stalled = {item["task"] for item in out["stalled"]}
     live = [r for r in running if r["handleTerm"] != "lead" and r["name"] not in stalled]
+    watch = watch_list(snapshot)
     soonest = None
     for row in live:
         owner, seen = row["handleTerm"] == "owner", row["inspected"]
@@ -200,11 +250,29 @@ def evaluate(snapshot, now):
         if check:
             need("unverified-worker", row["name"], check["what"], check["do"], kind="unverified-worker")
             continue
-        age = int((now - datetime.fromisoformat(seen["at"])).total_seconds() / 60) if seen else None
+        age = (now - datetime.fromisoformat(seen["at"])).total_seconds() / 60 if seen else None
+        if row["agentId"] == watch["handle"]:
+            if not watch["children"]:
+                continue
+            task = snapshot["tasks"][row["name"]][0]
+            if (not owner or row["gap"] or task.get("model") != out["activeSeats"].get("worker_mechanical")
+                    or task.get("seat") not in ("mechanical", "worker_mechanical")):
+                need("unverified-worker", row["name"], "the monitor needs the active mechanical seat and a report route",
+                     "Check the effective seat and route. Reconcile the existing monitor before replacement.",
+                     kind="unverified-worker")
+            elif (not seen or seen["state"] != "working" or not 0 <= age < watch["minutes"]
+                  or seen.get("note") != watch["receipt"] or out["monitoring"].get("paused")):
+                need("unverified-wake", row["name"], "the monitor has not confirmed the current watch list recently",
+                     "Check monitoring authority. Send collection.watch to the monitor on change. Confirm its receipt "
+                     f"and live state, then inspect --task monitor --state working --note {watch['receipt']}.",
+                     watch, kind="unverified-wake")
+            else:
+                watch["confirmedAt"] = seen["at"]
+            continue
         gap = row["gap"]
         workers.append({"task": row["name"], "agentId": row["agentId"], "handleKind": row["handleKind"],
                         "collect": row["collect"], "completion": row["completion"],
-                        "inspected": seen["at"] if seen else None, "minutesSinceSeen": age,
+                        "inspected": seen["at"] if seen else None, "minutesSinceSeen": int(age) if seen else None,
                         "reports": gap is None})
         if owner:
             how = " (inspecting.how names it)" if out["inspecting"]["how"] else ""
@@ -214,16 +282,20 @@ def evaluate(snapshot, now):
                 need("uninspected-worker", row["name"], f"{row['name']}: nobody has seen its {row['handleKind']} {row['agentId']} "
                      "at work", "Dispatched is not working. " + look, kind="uninspected-worker")
             elif window and age >= window:
-                need("stale-worker", row["name"], f"{row['name']}: last seen at work {age} minutes ago, past the {window} minute check",
+                need("stale-worker", row["name"], f"{row['name']}: last seen at work {int(age)} minutes ago, past the {window} minute check",
                      "It may have ended its turn without reporting, and then nothing comes. " + look, kind="stale-worker")
             elif window:
                 inspected = datetime.fromisoformat(seen["at"])
                 soonest = min(soonest, inspected) if soonest else inspected
         if gap:
             need("unverified-wake", row["name"], f"{row['name']}: {gap}",
-                 "Wait for it explicitly: with --wake wait --until <when the wait times out>, or, when the owner "
-                 "asked for monitoring, a scheduled check with --wake schedule. Otherwise keep working on it "
-                 "yourself, and inspect it.", kind="unverified-wake")
+                 "Inspect it and recover the original result. Use an owner-authorized scheduled check if needed. "
+                 "For new assignments use --collect report with a live monitor.", kind="unverified-wake")
+    if watch.get("confirmedAt"):
+        watched = {child["handle"] for child in watch["children"]}
+        for worker in workers:
+            if worker["agentId"] in watched:
+                worker["monitor"] = watch["handle"]
     deadline = None
     if soonest and window:
         deadline = (soonest + timedelta(minutes=window)).isoformat(timespec="seconds")
@@ -231,7 +303,7 @@ def evaluate(snapshot, now):
     if len(together) > 1:
         notes.append(f"{', '.join(together)} report together: nothing reaches you until the last has finished.")
     for item in out["overdue"]:
-        notes.append(f"{item['task']} has run {item['hours']} hours, past limits.task_hours; decide whether to wait on it.")
+        notes.append(f"{item['task']} has run {item['hours']} hours, past limits.task_hours; check its progress.")
 
     host = out.get("lifecycle", {})
     if host.get("observationGap"):
@@ -302,12 +374,12 @@ def evaluate(snapshot, now):
     for name in out["unlocated"]:
         need("locate", name, f"{name} passed with no branch outside your checkout",
              "Find its work and bring it over, then integrate it.", kind="pending-integration")
-    for name in out["launchable"]:
+    for name in sorted(out["launchable"], key=lambda name: not is_monitor(snapshot["tasks"][name][0])):
         if name not in held:
             need("launch", name, f"{name} can launch now",
                  f"With a current brief, run `{snapshot['reserve']} --task {name}`. Refresh next after any write. "
-                 + ("Confirm the seat without task work before dispatch --prepare." if snapshot["seated"] else
-                    "Launch under the reserved title and record dispatch."),
+                 + ("Confirm the seat without task work before dispatch --prepare --collect report." if snapshot["seated"] else
+                    "Launch under the reserved title and record dispatch --collect report."),
                  [snapshot["tasks"][name], quality.get("criteriaDigest"), out["free"], out.get("activeSeats")])
     candidates = out["ready"] + [item["task"] for item in out["retry"]]
     for name in candidates:
@@ -320,7 +392,7 @@ def evaluate(snapshot, now):
         if reuse:
             need("reuse", name, f"{name} can reuse {', '.join(reuse)}",
                  f"Before closing it, reserve `{snapshot['reserve']} --task {name} --reuse {shlex.quote(reuse[0])}` "
-                 "and observe the seat again before dispatch --prepare. Do not launch another.",
+                 "and observe the seat again before dispatch --prepare --collect report. Do not launch another.",
                  [snapshot["tasks"][name], quality.get("criteriaDigest"), reuse], handles=reuse)
         elif kind == "still-working":
             need("reconcile", name, f"{name} still has an active worker", why, reason)
@@ -415,7 +487,7 @@ def evaluate(snapshot, now):
             safe.update(("close-worker", "ask-closure"))
         actions = [item for item in actions if item["type"] in safe]
         for item in actions:
-            if item["type"] in ("stalled-worker", "unverified-worker"):
+            if item["type"] in ("stalled-worker", "unverified-worker", "unverified-wake"):
                 item["do"] = f"Inspect {item['subject']}, preserve any result and reconcile receipts. Do not restart or launch."
             item["wakes"] = False
         gates = [paused] if paused else []
@@ -432,11 +504,19 @@ def evaluate(snapshot, now):
     if not (actions or gates or workers or paused or retired) and accepted({**out, **status}) and out["sinceReport"]:
         need("report", "goal", "the run settled and the report does not cover it",
              f"Run `{snapshot['report']}`, and give the owner its summary.", snapshot["tasks"], kind="pending-closure")
+    if not (actions or paused or retired):
+        if watch["handle"] and not watch["children"]:
+            need("lead-task", "monitor", "the monitor has no more children to watch",
+                 "Dismiss the monitor, preserve its handoff and record complete before closure.")
+        elif snapshot["seated"] and watch["children"] and not watch["handle"]:
+            need("unverified-wake", "monitor", "no live monitor covers silent or stalled workers",
+                 "Plan one read-only monitor on worker_mechanical and confirm collection.watch, or use an "
+                 "owner-authorized scheduled check. A report deadline cannot wake you.", watch, kind="unverified-wake")
     if snapshot.get("faults"):
         actions, blocked = snapshot["suppress"](actions, snapshot["faults"])
         gates.extend(blocked)
     return {**status, "scope": scope, "actions": rank(actions), "gates": gates,
-            "collection": {"workers": workers, "deadline": deadline, "notes": notes, "referrals": referrals,
+            "collection": {"workers": workers, "watch": watch, "deadline": deadline, "notes": notes, "referrals": referrals,
                            "next": snapshot["next"], "holdRecovery": snapshot["holdRecovery"]}}
 
 
@@ -446,15 +526,15 @@ def accepted(out):
 
 
 def verdict(out, local_commands=(), wake=None, until=None, authorized_by=None, automatic=False):
-    """A wait can inspect live workers. Only a scheduled check can replace a missing report after turn exit."""
+    """A bounded wait is never a wake. An authorized scheduled check can cover a missing report."""
     collection, gates = out["collection"], out["gates"]
     workers, deadline = collection["workers"], collection["deadline"]
     notes, referrals = list(collection["notes"]), collection["referrals"]
     live = [item["task"] for item in workers]
     held, ledger = out["externalHolds"], out["decisions"]
     covered = set()
-    if wake == "wait" and live:
-        covered.update(("uninspected-worker", "stale-worker", "unverified-wake"))
+    if wake == "wait" and out.get("pause"):
+        covered.add("unverified-wake")
     if wake == "schedule":
         covered.add("unverified-wake")
     actions = [action(out["scope"], "uncollected-command", digest(text), text,
@@ -488,9 +568,9 @@ def verdict(out, local_commands=(), wake=None, until=None, authorized_by=None, a
         names = ", ".join(live)
         if wake == "wait":
             ret = {"mechanism": "wait", "deadline": until,
-                   "deadlineMeans": "the explicit wait must time out by then; run continuation-check again when it returns"}
-            step = (f"Do not end your turn: wait on {names} with the harness's explicit wait, timing out by {until}. "
-                    "When it returns, record each result or inspect each worker, then run continuation-check again.")
+                   "deadlineMeans": "a local command timeout cannot wake the lead"}
+            step = ("Use a bounded wait only for a short local command. Inspect outstanding workers without blocking, "
+                    "preserve receipts and rerun continuation-check without --wake wait.")
         elif wake == "schedule":
             ret = {"mechanism": "schedule", "deadline": until, "authorizedBy": authorized_by,
                    "deadlineMeans": "the scheduled check the owner asked for fires then; it inspects the workers"}
@@ -499,8 +579,12 @@ def verdict(out, local_commands=(), wake=None, until=None, authorized_by=None, a
         else:
             ret = {"mechanism": "report", "deadline": deadline,
                    "deadlineMeans": ("inspect again by then if nothing has reported; no clock resumes you at that "
-                                     "time, only a report or the owner's message does")}
+                                     "time. A report, monitor alert or owner message resumes you.")}
             step = f"End your turn: a report from {names} resumes you."
+            monitors = sorted({item["monitor"] for item in workers if item.get("monitor")})
+            if monitors:
+                ret["monitors"] = monitors
+                step += f" {', '.join(monitors)} will alert you on error, stall or silent completion."
         if owner_gate:
             ret["also"] = "owner"
     elif owner_gate:
@@ -568,3 +652,29 @@ def verdict(out, local_commands=(), wake=None, until=None, authorized_by=None, a
             "next": {"action": actions[0]["kind"] if actions else verdict, "do": step},
             "return": ret, "blocked": blocked, "refusals": actions, "gates": gates, "workers": workers,
             "notes": notes, "then": f"Run `{collection['next']}` and follow doNow for exact commands."}
+
+
+if __name__ == "__main__":
+    import argparse
+    from pathlib import Path
+    import sys
+
+    parser = argparse.ArgumentParser(description="Claim new monitor alerts from a JSON sweep on stdin.")
+    parser.add_argument("--claims", type=Path, required=True, help="private directory shared by this monitor's sweeps")
+    claims = parser.parse_args().claims
+    try:
+        sweep = json.load(sys.stdin)
+        alerts = monitor_alerts(sweep["watch"], sweep["observations"], sweep["delivered"])
+        claims.mkdir(mode=0o700, parents=True, exist_ok=True)
+        send, reconcile = [], []
+        for alert in alerts:
+            try:
+                with (claims / digest(alert["id"])).open("x") as claim:
+                    json.dump(alert, claim)
+            except FileExistsError:
+                reconcile.append(alert["id"])
+            else:
+                send.append(alert)
+        print(json.dumps({"send": send, "reconcile": reconcile}))
+    except (KeyError, TypeError, ValueError, AttributeError, OSError) as error:
+        sys.exit(f"error: cannot claim alerts for this monitor sweep: {error}")

@@ -65,6 +65,10 @@ class Checkpoint(base.Workspace):
     def launch(self, name, handle="thread", *args):
         self.dispatch(name, "--handle-kind", handle, *args)
 
+    def legacy_wait(self):
+        self.launch("a", "thread", "--collect", "report")
+        self.edit_state(lambda state: state["tasks"][0]["history"][0].update(collect="wait"))
+
     def seen(self, *names, state="working", note=None):
         extra = ["--note", note] if note else []
         self.ok("inspect", *[part for name in names for part in ("--task", name)], "--state", state, *extra)
@@ -243,10 +247,10 @@ class Watchdog(Checkpoint):
         self.ok("takeover", "--from", "lead", writer="new")
         self.assertFalse(self.wakes("new"))
 
-    def test_ending_the_turn_instead_of_waiting_needs_recovery(self):
+    def test_ending_the_turn_with_a_legacy_wait_needs_recovery(self):
         self.plan(task("a"))
         self.ok("init", "--watchdog")
-        self.launch("a", "thread", "--collect", "wait")
+        self.legacy_wait()
         self.seen("a")
         self.assertTrue(self.wakes())
         self.assertIn("--no-watchdog", self.refused("continuation-check", "--wake", "schedule", "--until", later(5),
@@ -406,28 +410,27 @@ class LegitimateWait(Checkpoint):
 
     def test_a_result_collected_by_an_explicit_wait_does_not_wake_a_lead_that_ends_its_turn(self):
         self.start(task("a"))
-        self.launch("a", "thread", "--collect", "wait")
+        self.legacy_wait()
         self.seen("a")
         report = self.check(safe=False)
         self.assertEqual(self.kinds_of(report), ["unverified-wake"])
         self.assertIn("explicit wait, which holds your turn open", report["refusals"][0]["what"])
-        until = later(10)
-        waiting = self.check("--wake", "wait", "--until", until)
-        self.assertEqual((waiting["verdict"], waiting["canEndTurn"]), ("awaiting_event", False))
-        self.assertEqual(waiting["return"], {"mechanism": "wait", "deadline": until,
-                                             "deadlineMeans": waiting["return"]["deadlineMeans"]})
-        self.assertIn("Do not end your turn: wait on a", waiting["next"]["do"])
+        waiting = self.check("--wake", "wait", "--until", later(10), safe=False)
+        self.assertEqual(self.kinds_of(waiting), ["unverified-wake"])
+        self.assertIn("--collect report", waiting["next"]["do"])
 
-    def test_a_wait_reads_state_so_it_needs_no_earlier_inspection_but_still_refuses_a_stalled_worker(self):
+    def test_a_local_timeout_does_not_cover_worker_inspection_or_a_stall(self):
         self.start(task("a"), task("b"))
-        self.launch("a", "thread", "--collect", "wait")
-        self.launch("b", "thread", "--collect", "wait")
-        self.assertEqual(self.check("--wake", "wait", "--until", later(5))["verdict"], "awaiting_event")
+        self.launch("a", "thread", "--collect", "report")
+        self.launch("b", "thread", "--collect", "report")
+        report = self.check("--wake", "wait", "--until", later(5), safe=False)
+        self.assertEqual(self.kinds_of(report), ["uninspected-worker"] * 2)
+        self.seen("a")
         self.seen("b", state="blocked", note="waits on an approval dialog")
         report = self.check("--wake", "wait", "--until", later(5), safe=False)
         self.assertEqual(self.kinds_of(report), ["stalled-worker"])
 
-    def test_a_kind_that_reports_nothing_is_waited_on_or_checked_by_an_authorized_schedule_only(self):
+    def test_a_kind_that_reports_nothing_needs_an_authorized_schedule(self):
         self.start(task("a"))
         self.launch("a", "cron", "--collect", "check")
         self.seen("a")
@@ -737,7 +740,7 @@ class SeatedRun(Checkpoint):
         brief = self.root / f"{name}.brief.md"
         brief.write_text(self.quality("brief", "--task", name))
         self.ok("reserve", "--task", name)
-        self.send_assignment(name, handle, "--brief", brief, "--route", "transfer", "--collect", "wait")
+        self.send_assignment(name, handle, "--brief", brief, "--route", "transfer", "--collect", "report")
         self.observe(*workers)
         handoff = self.root / f"{name}.md"
         handoff.write_text(text + "\nFindings: []\n")

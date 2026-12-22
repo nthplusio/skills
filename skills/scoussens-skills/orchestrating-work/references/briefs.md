@@ -8,7 +8,7 @@ When the receiver is a person or the brief is unusually long, the `agent-handoff
 
 ## What every brief holds, in this order
 
-1. **Who it is and who leads.** "You are a worker in run `<run ID>`. The lead is `<your handle>`." Then how to report, in full: the tool or command it sends the handoff with and your handle as that tool takes it, or "end with the handoff" when you collect it yourself. Write this in every brief and every follow-up that gives work; a worker cannot report to a lead its message does not name.
+1. **Who it is and who leads.** "You are a worker in run `<run ID>`. The lead is `<your handle>`." Use `quality.py brief --report` to name the handoff path, the adapter's message tool and your handle as that tool takes it. Each worker saves its exact handoff, then messages the lead once with `run/task@attempt`, status and location, even on a transfer route. Repeat the route on follow-ups. A helper that returns directly uses its native result. The [standing monitor](coordination.md#standing-monitor) sends alerts only.
 2. **The run's goal**, quoted from `plan.goal`, marked as context it does not own.
 3. **Its task**: `scopedGoal`, then anything in `brief`, and why the task matters to the goal.
 4. **Boundaries**: the repository, the exact starting branch or commit, the branch to push its work to, paths it may change, paths it must leave alone. Say that it does not merge, rebase or open a pull request unless the task sets `openPR`.
@@ -22,7 +22,7 @@ Leave out how to do the work. Give the goal, the reasons and the checks, and pre
 
 ## Working rules
 
-Include this in every brief. The path is a file the worker can write and Git ignores, in your workspace when it shares your disk.
+Include this in each ordinary worker brief. For the standing monitor use the generated monitor rules and give `--report` the alert route only. The path is a file the worker can write and Git ignores, in your workspace when it shares your disk.
 
 ```markdown
 Before you start, save this brief unedited to `<path>`. If you are ever unsure what your task is, as after your context was compacted, read that file. It replaces anything earlier in your conversation, including its first message.
@@ -32,7 +32,7 @@ Work on this task until it is finished or blocked, then send the handoff. Nothin
 
 ## A task for an agent you already use
 
-Wait for the previous handoff, then use `reserve --reuse <handle>` with a fresh brief. An agent can hold only one running assignment.
+After recording the previous handoff, use `reserve --reuse <handle>` with a fresh brief. An agent can hold only one running assignment.
 
 Any other message you send a working agent, such as a question or a side check, interrupts its task. Say in that message that the task is still open, and inspect the agent once it has answered.
 
