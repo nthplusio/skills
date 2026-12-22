@@ -340,6 +340,94 @@ class Operations(GoalRuns):
         self.ok(*settle, gone["id"], *self.writer())
         self.assertFalse(self.ok("next")["pendingEffects"])
 
+    def own_worker(self):
+        self.start(self.research, self.review, authority={"pushBranches": False, "openPullRequest": False, "offLimits": []})
+        self.enter()
+        self.observe()
+        self.attempt("dates")
+        return {**WORKER, "handle": self.handles()[0], "archived": False}
+
+    def test_default_archive_requires_a_preserved_handoff_and_an_explicit_empty_inventory(self):
+        worker = self.own_worker()
+        handle = worker["handle"]
+        intent = ("effect", "--intend", "archive", "--target", handle)
+        self.inventory({key: value for key, value in worker.items() if key != "uniqueEvidence"})
+        self.assertIn("uniqueEvidence: []", self.refused(*intent, *self.writer()))
+        self.assertIn("uniqueEvidence: []", str(self.ok("reconcile")["holds"]))
+        self.inventory({**worker, "parent": "another-lead"})
+        self.assertIn("another parent", self.refused(*intent, *self.writer()))
+        self.inventory({**worker, "state": "working"})
+        self.refused(*intent, *self.writer())
+        self.ok("adopt", "--handle-id", "T-adopted", "--note", "Recovered notes")
+        self.inventory(worker, {**worker, "handle": "T-adopted"}, {**worker, "handle": "T-unknown"})
+        for other in ("T-adopted", "T-unknown"):
+            self.refused(*intent[:-1], other, *self.writer())
+        report = self.ok("reconcile")
+        action, = [a for a in report["actions"] if a["do"] == "archive"]
+        self.assertEqual((action["handle"], action["grant"], action["uniqueEvidence"]), (handle, None, []))
+        self.assertEqual([a["handle"] for a in report["pendingApprovals"]], ["T-adopted"])
+        handoff = self.workspace / self.row("dates")["handoffPath"]
+        backup = handoff.rename(handoff.with_suffix(".saved"))
+        self.assertIn("missing handoff", self.refused(*intent, *self.writer()))
+        backup.rename(handoff)
+        op = self.ok(*intent, *self.writer())["operation"]
+        self.assertIsNone(op["grant"])
+        self.assertTrue(self.ok("effect", "--check", op["id"], *self.writer())["authorized"])
+        self.refused("effect", "--check", op["id"], *self.writer())
+
+    def test_host_restriction_and_owner_denial_hold_actions_but_not_receipts(self):
+        worker = self.own_worker()
+        handle = worker["handle"]
+        self.inventory(worker)
+        host = self.original("rule", "grant", "Permit cleanup", author="policy", action="archive", effect="allow", target=handle)
+        rule = host["messages"].pop()
+        rule.pop("conversation")
+        rule.update(active=True, requiresOwner=False, restrictions="Only internal workers")
+        host["rules"] = [rule]
+        self.host_file.write_text(json.dumps(host))
+        self.ok("grant", "--principal", "policy", "--action", "archive", "--target", handle,
+                "--source-channel", "host-rule", "--source-ref", "rule", "--authenticated", *self.writer())
+        intent = ("effect", "--intend", "archive", "--target", handle)
+        rule["requiresOwner"] = True
+        self.host_file.write_text(json.dumps(host))
+        self.assertIn("host rule", self.refused(*intent, *self.writer()))
+        rule["requiresOwner"] = False
+        self.host_file.write_text(json.dumps(host))
+        op = self.ok(*intent, *self.writer())["operation"]
+        self.permission("stop", "archive", "*", "deny")
+        self.ok("grant", "--principal", "owner", "--action", "archive", "--target", "*", "--deny",
+                "--source-channel", "owner-direct", "--source-ref", "stop", "--authenticated", *self.writer())
+        self.assertIn("prohibited", self.refused("effect", "--check", op["id"], *self.writer()))
+        self.ok("classify", "--handle-id", handle, "--as", "retained", "--until", "task:review",
+                "--note", "answer questions", *self.writer())
+        self.ok("adopt", "--handle-id", "T-adopted", "--note", "Recovered notes")
+        self.enter()
+        obs = self.inventory({"handle": handle, "archived": True}, {"handle": "T-adopted", "archived": True})
+        view = self.ok("next")
+        self.assertIn("record-close", view["doNow"][0])
+        self.assertIn(obs["id"], view["doNow"][0])
+        self.assertEqual(view["closureApprovals"], [])
+        result = self.ok("record-close", "--evidence", obs["id"], *self.writer())
+        self.assertCountEqual(result["recorded"], [handle, "T-adopted"])
+        self.assertFalse(self.row("dates")["history"][0]["closed"]["ownerAgreed"])
+        self.assertFalse(self.state()["adopted"][0]["closed"]["ownerAgreed"])
+        self.assertFalse(self.ok("next")["pendingEffects"])
+        self.assertEqual(self.ok("next")["capacity"]["used"], 0)
+
+    def test_cancellation_releases_task_context_without_passing_the_check(self):
+        worker = self.own_worker()
+        self.ok("classify", "--handle-id", worker["handle"], "--as", "retained", "--until", "task:review",
+                "--note", "answer questions", *self.writer())
+        self.original("stop", "cancel", "Stop")
+        self.ok("record", "--kind", "cancel", "--principal", "owner", "--source-ref", "stop", "--authenticated",
+                "--text", "Stop", *self.writer())
+        self.inventory(worker)
+        view = self.ok("next")
+        self.assertEqual(view["obligations"]["retained"][0]["pending"], [])
+        self.assertFalse(view["goalAccepted"])
+        self.assertFalse(view["allPassed"])
+        self.assertEqual([a["handle"] for a in view["lifecycle"]["actions"] if a["do"] == "archive"], [worker["handle"]])
+
     def test_retention_expires_and_closure_protects_evidence_and_unknown_workers(self):
         self.start(self.research, self.review)
         self.enter()

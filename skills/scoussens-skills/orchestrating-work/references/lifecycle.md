@@ -18,7 +18,9 @@ Earlier observations cannot authorize a new action. They still identify work tha
 run.py observe <workspace> --writer <you> --seen <token> --source "<the tool you used>" --file <listing.json> [--pages N] [--partial]
 ```
 
-`listing.json` holds `{"workers": [{"handle", "title", "kind", "model", "effort", "state", "archived", "parent"}]}`. List every page, archived workers included. Pass `--partial` when you could not, because a partial listing never shows that a worker is gone. An observation counts for `--fresh-minutes` (15 by default) and only in its epoch. It also stops counting for a worker once that worker's task changes after the observation.
+`listing.json` holds a `workers` array. For each worker record `handle`, `title`, `kind`, `model`, `effort`, `state`, `archived`, `parent` and `uniqueEvidence`. List anything that exists only with that worker, for example `"uniqueEvidence": ["unpublished changes", "inspection log"]`. Use `[]` only after preserving the changes, handoff and every sole copy outside the worker. Omit the field if you cannot confirm the inventory. That blocks a new archive.
+
+List every page, archived workers included. Pass `--partial` when you could not, because a partial listing never shows that a worker is gone. An observation counts for `--fresh-minutes` (15 by default) and only in its epoch. Observe again after the worker's task changes before you act.
 
 Fetch a new listing on each entry. Preserve its ISO timestamp with timezone in `observedAt` when transforming the listing. The recorder takes the earliest of that timestamp, `--observed-at` and file modification time. Never refresh cached results by rewriting the file.
 
@@ -100,7 +102,15 @@ Follow [original authority](intake.md) before granting, revoking or acting. Only
 
 ## Each effect runs once: intent, check, execute, settle
 
-Check `next.storage.current` before new effects. If recovery is local-only, use `resume --store` with an approved [private store](recovery.md) and observe again. Without one, report the held targets and remaining capacity. For archive, preserve the handoff and unique evidence first. Confirm a complete observation shows the worker idle, explicitly unarchived and `uniqueEvidence: []`. If already archived, reconcile the receipt without another host call.
+**Already archived:** follow `reconcile` to record the receipt. One command records every known inactive worker whose latest fresh, complete observation is this listing and shows `archived: true`. It also settles matching archive intents. For a single pending intent, `reconcile` offers `effect --settle` directly. Neither path requires releasing retention, proving an empty inventory, getting permission or calling the host again. Repeating the record with a current token makes no second close. Resolve active assignments and unknown identities separately.
+
+```
+run.py record-close <workspace> --writer <you> --seen <token> --evidence <observation id>
+```
+
+**New effects:** check `next.storage.current`. If recovery is local-only, use `resume --store` with an approved [private store](recovery.md) and observe again. Without one, report the held targets and remaining capacity.
+
+You can archive a worker this run dispatched once `reconcile` offers `archive`. Preserve its handoffs and unique evidence first. A fresh, complete observation must show `state: "idle"`, `archived: false` and `uniqueEvidence: []`. Adopted workers and plans with `"closeWorkers": false` require the owner's verified grant. Respect prohibitions and host restrictions even with a grant. Permission to archive does not authorize reassignment.
 
 ```
 run.py effect <workspace> --writer <you> --seen <token> --intend archive --target T-abc
@@ -148,7 +158,9 @@ An outside party's work is `referred`. Work that an unfinished task still carrie
 
 ### Keep a worker only while a condition holds
 
-For a finished, open worker, use `classify --as retained --until task:<name>|decision:<id>|follow-up:<id>`. Repeat `--until` for multiple pending conditions. A review time alone cannot keep a worker open. While any condition holds, `obligations.retained` lists it, `toClose` and `reconcile` omit it from closures, and even a grant cannot authorize an archive. Once the last condition clears, revisit the worker in `toClose`.
+For a finished, open worker, use `classify --as retained --until task:<name>|decision:<id>|follow-up:<id>`. Repeat `--until` for multiple pending conditions. A review time alone cannot keep a worker open. While any condition holds, even a grant cannot authorize a new archive. Once the last condition clears, revisit the worker in `toClose`.
+
+Read `obligations.retained[].pending` for the current conditions. If a task splits into two replacements, the hold follows both, including later replacements. It clears when the last successor finishes or the owner retires the work by cancellation, withdrawal or acceptance with limits. Running successors still hold context. Releasing context never changes a review verdict.
 
 A referral only holds closure when you explicitly retain a worker for it. The lead waits on the named party, records the answer with `decisions.py resolve <id> --outcome <evidence>`, then revisits the worker.
 
