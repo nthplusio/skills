@@ -205,7 +205,8 @@ class ReservationReceipts(GoalRuns):
         self.assertEqual(self.row("dates")["history"][0]["collect"], "wait")
 
     def test_early_scarce_worker_holds_space_and_recovers_once_after_denial(self):
-        self.start({**self.research, "fit": FIT}, {**self.research, "name": "other", "fit": FIT})
+        self.start({**self.research, "fit": FIT}, {**self.research, "name": "other",
+                   "seatReason": "Resolve conflicting sources for other", "fit": FIT})
         self.enter()
         self.inventory(environments=[ENV])
         brief = self.root / "work.md"
@@ -229,7 +230,9 @@ class ReservationReceipts(GoalRuns):
 
     def test_two_early_workers_can_bind_in_turn_without_overbooking_storage(self):
         names = ("dates", "other")
-        self.start(*({**self.research, "name": name, "fit": FIT} for name in names))
+        self.start(*({**self.research, "name": name, "fit": FIT,
+                      "seatReason": self.research["seatReason"] if name == "dates" else f"Resolve conflicting sources for {name}"}
+                     for name in names))
         self.enter()
         self.inventory(environments=[ENV])
         workers = []

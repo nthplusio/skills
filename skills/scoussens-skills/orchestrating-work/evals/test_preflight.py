@@ -114,7 +114,7 @@ class Preflight(GoalRuns):
         self.assertEqual(self.row("dates")["attempts"], 1)
 
     def test_uncertain_effect_only_holds_its_target(self):
-        self.start(self.research, {**self.research, "name": "other"})
+        self.start(self.research, {**self.research, "name": "other", "seatReason": "Resolve conflicting sources for other"})
         self.enter()
         self.permission("msg-1", "launch", "dates")
         self.ok("grant", "--action", "launch", "--target", "dates", "--principal", "owner", "--authenticated",
@@ -271,7 +271,7 @@ class Preflight(GoalRuns):
         self.parity({"a": "hours"}, [], deadline)
 
     def test_a_launch_ceiling_counts_reuse_but_not_dispatch_of_a_reserved_attempt(self):
-        self.start(self.research, {**self.research, "name": "other"})
+        self.start(self.research, {**self.research, "name": "other", "seatReason": "Resolve conflicting sources for other"})
         self.enter()
         self.ok("adopt", "--handle-id", "T-old", "--note", "Retain the prior finding")
         self.ledger = self.root / ".nthplusio-skills/decisions.json"

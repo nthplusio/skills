@@ -53,7 +53,9 @@ class Repairs(Entry, GoalRuns):
 
     def edit(self, hold, missing=(), repaired=(), **extra):
         names = ["alpha", "beta", *missing, *repaired]
-        work = [{**self.research, "name": name, **({} if name in missing else {"acceptance": [f"Check {name}"]})}
+        work = [{**self.research, "name": name,
+                 "seatReason": self.research["seatReason"] if name == "dates" else f"Resolve conflicting sources for {name}",
+                 **({} if name in missing else {"acceptance": [f"Check {name}"]})}
                 for name in names]
         if hold:
             work.append({**self.research, "hold": "Device operator supplies a result"})
