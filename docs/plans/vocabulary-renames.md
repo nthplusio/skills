@@ -1,0 +1,61 @@
+# Saved files and commands use the glossary's terms
+
+## Problem
+
+[`GLOSSARY.md`](../../GLOSSARY.md) gives each concept in the pack one word, but the code still uses the old words. "Owner" names the person, a kind of agent, a task's current agent and a follow-up's assignee. "Outcome" names both the plan's intended parts and the record written after the run. "Continuation" names both a new run and a lead's turn going on. `worker` names both the agent holding a task and a seat. On a tracker, a task's "Owner" column shows an agent next to the owner decision queue, where "owner" means the person, so a reader cannot tell who has to act.
+
+Other repositories have already saved these keys, so the renames need a migration. [ADR 0005](../adr/0005-rename-saved-vocabulary.md) records why the keys change instead of staying as legacy names.
+
+## Renames
+
+| # | Old | New | Where |
+|---|-----|-----|-------|
+| 1 | Agent kind `owner`: `terms.owner`, the `owners.*` capability block, `owners.*` in `metadata.needs` | `delegate`: `terms.delegate`, `delegates.*` | `harness-discovery` (state.py, template, three registries, evals, SKILL.md), `pstack-sync` dialects and tests, `orchestrating-work` and `designing-questionnaires` `metadata.needs` and references, `orchestrating-work` run.py and state schema |
+| 2 | Task `owner` | `worker` | `dashboard` status contract, renderer and fixtures; `tracking-projects` record.py and tests; `orchestrating-work` status.json writer |
+| 3 | `discussion.owner_id` | `discussion.worker_id` | `dashboard` status contract, renderer and fixtures |
+| 4 | `follow_ups[].owner` | `follow_ups[].assignee`; "Needs an owner" becomes "Needs an assignee" | `dashboard`; `pr-review-round` follow-up wording |
+| 5 | `<!-- orchestration-outcome: … -->` and `## Outcome` | `<!-- orchestration-result: … -->` and `## Result` | `consolidating-orchestration` SKILL.md, check.py and tests; `docs/plans/outcomes.md`; "Outcome so far" in `tracking-projects` becomes "Result so far" |
+| 6 | `run.py continuation-check` | `run.py stop-check` | `orchestrating-work` run.py, SKILL.md, references and evals |
+| 7 | Setting `watchdog_continuations` | `watchdog_wakes` | `orchestrating-work` settings declaration, state schema, run.py, `stop.md` |
+| 8 | Seat keys `worker` and `worker_judgment` | `general` and `judgment` | `orchestrating-work` settings declaration, `plan.md` examples, run.py, evals |
+
+Prose that uses "owner" for an agent, such as "work owner" in `harness-discovery` and `dashboard/references/dashboard-layout.md`, changes in the same commit as the key it describes. "Owner" for the person stays everywhere.
+
+## Acceptance criteria
+
+- [ ] `rg -n 'terms\.owner|"owners"|owners\.(launch|inspect|message|collect|close|resume|workspace_model)' skills` finds nothing outside migration code and its tests.
+- [ ] `state.py migrate` upgrades a schema 1 `discovery.json` to schema 2 with `terms.owner` moved to `terms.delegate` and `owners` moved to `delegates`, and leaves every other field unchanged. The step is added to `UPGRADES`, with a schema 1 fixture under `harness-discovery/evals/fixtures/`.
+- [ ] `state.py check` on a schema 1 file refuses it with "run state.py migrate".
+- [ ] The dashboard renders a schema 3 status record with `tasks[].worker`, `discussion.worker_id` and `follow_ups[].assignee`, and still renders the schema 2 fixture unchanged.
+- [ ] `tracking-projects record.py run` reads a schema 3 status record, and refuses schema 2 with a message naming the refresh command.
+- [ ] A follow-up without an assignee shows "Needs an assignee".
+- [ ] `consolidating-orchestration check.py` passes a plan with the new marker and `## Result`, and still passes the existing `docs/plans/outcomes.md`.
+- [ ] `run.py stop-check` behaves exactly as `continuation-check` did, and `run.py continuation-check` exits with an error naming `stop-check`.
+- [ ] The settings resolver accepts `seats.general`, `seats.judgment` and `watchdog_wakes`. Given `seats.worker`, `seats.worker_judgment` or `watchdog_continuations`, it uses the value and reports the new name to rename it to.
+- [ ] `npm run verify` passes.
+
+## How to verify
+
+- One skill at a time: `python3 -B -m unittest discover -s skills/scoussens-skills/<skill>/evals` for `harness-discovery`, `pstack-sync`, `orchestrating-work`, `dashboard`, `tracking-projects`, `consolidating-orchestration` and `pr-review-round`. Each criterion above gets a test case that fails before its rename.
+- Migration on real data: copy this repository's `.nthplusio-skills/discovery.json` to a scratch directory, run `state.py migrate --dry-run --root <dir>`, then without `--dry-run`, and diff the two files. The only differences are the renamed keys and `schema_version`.
+- The whole pack: `npm run verify`. Then `npm run distribution:sync`, and commit any regenerated `README.md`, `.claude-plugin/*.json` and `agents/openai.yaml` files.
+
+## Order of work
+
+Each step is one commit and leaves `npm run verify` passing.
+
+1. Rename 1, with the discovery schema 2 migration step. Everything else reads discovery, so it goes first.
+2. Renames 2 to 4 together, as dashboard status schema 3. The dashboard, `tracking-projects` and `orchestrating-work` share that record.
+3. Rename 5.
+4. Renames 6 to 8 in `orchestrating-work`.
+
+## Decisions
+
+The owner decided each term in a domain-modeling session, and `GLOSSARY.md` records them:
+
+- "Owner" means only the person. The addressable agent kind is a **Delegate**, and the bounded one stays a **Helper**.
+- A task's current agent is its **Worker**, including in a decision's discussion. A follow-up's responsible person or ticket is its **Assignee**, and an unassigned follow-up is not the owner's by default.
+- An **Outcome** is intended. The record written back in place of the plan is the **Result**. A worker's report is its **Handoff**.
+- A **Continuation** is a new run toward the same goal, so the turn-level check becomes `stop-check`.
+- **Seat**, **Primary** and **Backup** replace "role" and "profile". The seat keys are named by the work they do, so that `worker` means only the agent holding a task.
+- Saved keys change and older files are upgraded, rather than kept as legacy names ([ADR 0005](../adr/0005-rename-saved-vocabulary.md)).
