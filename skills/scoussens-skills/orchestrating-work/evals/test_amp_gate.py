@@ -1,0 +1,195 @@
+"""Drive a single plugin process across entries, tool calls and real disposable recorder writes."""
+
+import json
+from pathlib import Path
+import shlex
+import shutil
+import subprocess
+import unittest
+
+from test_intake import RequestFixture
+from test_run import SCRIPT, SKILL
+
+
+DRIVER = r"""
+const [plugin, root] = process.argv.slice(2)
+const handlers = {}, notices = []
+const {default: load} = await import(plugin)
+load({on: (name, fn) => handlers[name] = fn, logger: {log() {}}, helpers: {
+  filePathFromURI: uri => uri.replace('file://', ''),
+  shellCommandFromToolCall: e => e.input.command ? {command: e.input.command, dir: root} : null,
+  filesModifiedByToolCall: e => e.input.paths?.map(p => 'file://' + p) ?? null,
+}})
+const ctx = {system: {workspaceRoot: 'file://' + root}, ui: {notify: async m => notices.push(m)},
+  $: async (strings, ...values) => {
+    const argv = []
+    strings.forEach((s, i) => {
+      argv.push(...s.trim().split(/\s+/).filter(Boolean))
+      if (i < values.length) argv.push(String(values[i]))
+    })
+    const p = Bun.spawnSync(argv, {cwd:root})
+    return {exitCode:p.exitCode, stdout:p.stdout.toString(), stderr:p.stderr.toString()}
+  },
+}
+let rejection
+for (const step of await Bun.stdin.json()) {
+  const {thread='lead', start, command, paths, execute, tool='shell_command'} = step
+  if (start) {
+    await handlers['agent.start']({thread:{id:thread}, id:start, message:'same prompt for every author'}, ctx)
+    continue
+  }
+  const input = {command: command === 'ASSIGN' ? 'task=dates; ' + rejection.split('\n')[1] : command, paths}
+  const t = performance.now()
+  const result = await handlers['tool.call']({thread:{id:thread}, tool, input}, ctx)
+  const ms = performance.now() - t
+  if (result.action === 'reject-and-continue') rejection = result.message
+  let output
+  if (execute && result.action === 'allow') {
+    if (paths) await Bun.write(paths[0], 'written')
+    else {
+      const p = Bun.spawnSync(['bash','-c',input.command], {cwd:root})
+      if (p.exitCode) throw Error(p.stderr.toString())
+      output = p.stdout.toString()
+    }
+  }
+  console.log(JSON.stringify({...result,ms,output,notices:notices.splice(0)}))
+}
+"""
+
+
+def cmd(command, **kwargs):
+    return {"command": command, **kwargs}
+
+
+def write(*paths, **kwargs):
+    return {"tool": "apply_patch", "paths": list(map(str, paths)), **kwargs}
+
+
+@unittest.skipUnless(shutil.which("bun"), "bun is not installed to load the Amp plugin")
+class AmpGate(RequestFixture):
+    def setUp(self):
+        super().setUp()
+        self.driver = self.root / "driver.mjs"
+        self.driver.write_text(DRIVER)
+        self.plugin = self.root / "plugin.ts"
+        source = (SKILL / "assets/hooks/amp/orchestrate-resume.ts").read_text()
+        self.plugin.write_text(source.replace("'skills/scoussens-skills/orchestrating-work/scripts/run.py'", repr(str(SCRIPT))))
+        self.request = self.owner(self.speed, meta={"sentAt": 1})
+        self.publish(self.request)
+        self.scratch = self.root / "scratch.py"
+
+    def tools(self, *steps, event="M-original"):
+        result = subprocess.run(["bun", self.driver, self.plugin, self.root], env=self.env, text=True,
+                                input=json.dumps([{"start": event}, *steps]), capture_output=True, timeout=45)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return [json.loads(line) for line in result.stdout.splitlines()]
+
+    def calls(self):
+        return len(Path(str(self.export) + ".calls").read_text().splitlines())
+
+    def test_probe_only_executes_after_the_suggested_assignment_in_the_same_turn(self):
+        self.enter()
+        self.observe()
+        key, = self.query("pending", "--recorded", "--message-id", "M-original")["unverified"]
+        self.plan({**self.research, "request": key}, self.review, rootSlug="one", repoUrl=None, baseBranch=None,
+                  acceptanceCriteria=["Do not invent a date"])
+        sync = f'''set -eu
+R={shlex.quote(str(SCRIPT))}; w=.orchestrate/one
+t=$(python3 -B "$R" next "$w" | jq -r .token)
+env PYTHONDONTWRITEBYTECODE=1 python3 "$R" sync "$w" --root . --seen "$t" --writer lead'''
+        timing = cmd('tm(){ local s=$(date +%s%N); "$@"; echo $(($(date +%s%N)-s)); }; tm python3 -c pass', execute=True)
+        scratch = write(self.scratch, execute=True)
+        before = self.calls()
+        results = self.tools(timing, scratch, cmd('test ! -e scratch.py', execute=True), cmd(sync, execute=True),
+                             cmd('ASSIGN', execute=True), timing, scratch)
+        self.assertEqual([r['action'] for r in results], ['reject-and-continue'] * 2 + ['allow'] * 5)
+        self.assertTrue(all(not r['notices'] for r in results))
+        self.assertIn(f"--request {key} --disposition attach", results[0]['message'])
+        self.assertNotIn(self.speed, results[0]['message'])
+        self.assertTrue(json.loads(results[4]['output'])['ok'])
+        self.assertGreater(int(results[5]['output']), 0)
+        self.assertEqual(self.scratch.read_text(), 'written')
+        self.assertEqual(self.calls() - before, 1)  # route checks the source, not one export per tool
+        self.query('clear', '--recorded', '--message-id', 'M-original')
+
+    def test_reading_routing_and_rechecks_pass_but_mixed_calls_do_not(self):
+        self.enter()
+        plan = self.workspace / 'plan.json'
+        safe = [cmd('git -C . status --short && git diff --stat | head'), cmd('rg -n speed docs; cat README.md'),
+                cmd('git merge --no-ff accepted && npm run verify'), cmd('python3 -B -m unittest discover -s evals'),
+                cmd('python3 "$skill/scripts/run.py" resume --root . --handle lead | jq .'),
+                cmd('for p in 1 2; do python3 -B "$RUNNER" resume --root . --handle lead --page "$p" | jq .; done'),
+                cmd('t(){ python3 -B "$RUNNER" next "$R" | jq -r .token; }\n'
+                    'python3 -B "$RUNNER" route "$R" --seen "$(t)" --disposition status --reason "Answered"'),
+                cmd("python3 run.py record w --text 'Compare `npm run verify` with $(other) and report.'"),
+                cmd('python3 -B "$RUNNER" next "$R" > "$OUT"; jq .token "$OUT"'),
+                cmd('bash -lc \'python3 -B "$run" route "$ws" --disposition hold --reason "No seat; wait"\''),
+                cmd('python3 -B scripts/quality.py freeze "$ws"; python3 scripts/decisions.py list'),
+                cmd('cd .orchestrate/one && cat approved.json > plan.json'), write(plan), write('docs/plans/one.md'),
+                write(self.root / '.nthplusio-skills/decisions.json'), {"tool": "Read"}, {"tool": "set_thread_status"}]
+        blocked = [cmd('cat README.md; python3 -c pass'), cmd('git status > /tmp/probe.json'), cmd('time npm run verify'),
+                   cmd('python3 -B -X importtime run.py --help'), cmd('echo "$(python3 -c pass)"'),
+                   cmd('git merge accepted && python3 bench.py'), cmd('python3 run.py next w | tee scratch.py'),
+                   cmd('sed -i s/a/b/ README.md'), write(plan, self.scratch), write('docs/plans/../../scratch.md')]
+        before = self.calls()
+        results = self.tools(*safe, *blocked)
+        for step, result in zip(safe + blocked, results):
+            self.assertEqual(result['action'], 'allow' if step in safe else 'reject-and-continue', step)
+            self.assertFalse(result['notices'])
+        self.assertEqual(self.calls(), before)
+
+    def test_thread_and_wake_events_neither_add_nor_discharge_requests(self):
+        self.enter()
+        key, = self.query('pending')['requests']
+        events = [self.request]
+        for ref, meta in [('worker', {'fromExecutorThreadID':'T-worker','fromUserID':'owner'}),
+                          ('wake', {'fromAutomation':True, 'automationType':'schedule', 'scheduleID':'s'})]:
+            events.append(self.owner(self.speed, protocolMessageID=ref, meta=meta))
+            self.publish(*events)
+            before = self.calls()
+            results = self.tools({'start': 'x', 'thread':'worker'}, {'start':'y', 'thread':'ordinary'},
+                                 cmd('python3 probe.py', thread='worker'), write(self.scratch, thread='ordinary'),
+                                 cmd('python3 probe.py'), write(self.scratch),
+                                 cmd(f'python3 -B {shlex.quote(str(SCRIPT))} resume --root . --handle lead', execute=True),
+                                 cmd('python3 probe.py'), event=ref)
+            self.assertEqual([r['action'] for r in results], ['allow'] * 2 + ['reject-and-continue'] * 2
+                             + ['allow', 'reject-and-continue'])
+            self.assertEqual(self.calls() - before, 2)  # one shared preview before resume, then resume
+            self.assertEqual(self.query('pending','--recorded','--message-id',ref)['requests'], [key])
+
+    def test_fault_allows_and_reports_and_closed_goals_only_track(self):
+        self.enter()
+        fault = self.root / '.orchestrate/.history-conflict'
+        fault.write_text('private fault')
+        result, = self.tools(write(self.scratch, execute=True))
+        self.assertEqual(result['action'], 'allow')
+        self.assertIn('unavailable', result['notices'][0])
+        self.assertNotIn('private fault', str(result))
+        fault.unlink()
+        words = f"Cancel goal {self.goal}"
+        self.publish(self.request, self.owner(words, protocolMessageID="cancel"))
+        self.enter()
+        self.ok("record", "--kind", "cancel", "--principal", "owner", "--source-ref", "cancel",
+                "--text", words, *self.writer())
+        result, = self.tools(cmd('python3 probe.py'), event="cancel")
+        self.assertEqual(result['action'], 'allow')
+        self.assertFalse(result['notices'])
+        self.query('pending', '--recorded', '--message-id', 'cancel')
+
+    def test_one_preview_before_entry_and_no_block_for_a_relay_alone(self):
+        self.publish()
+        self.enter()
+        relay = self.owner(self.speed, protocolMessageID="report", meta={"fromExecutorThreadID": "T-worker"})
+        self.publish(relay)
+        result, = self.tools(cmd("python3 probe.py"), event="report")
+        self.assertEqual(result["action"], "allow")
+        self.assertFalse(result["notices"])
+        self.publish(relay, self.request)
+        before = self.calls()
+        results = self.tools(cmd("python3 probe.py"), write(self.scratch))
+        self.assertEqual([r["action"] for r in results], ["reject-and-continue"] * 2)
+        self.assertEqual(self.calls() - before, 1)
+        self.export.unlink()
+        result, = self.tools(cmd("python3 probe.py"))
+        self.assertEqual(result["action"], "allow")
+        self.assertIn("unavailable", result["notices"][0])
