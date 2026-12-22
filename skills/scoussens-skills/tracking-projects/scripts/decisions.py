@@ -6,6 +6,7 @@ Usage:
                    [--if-wait TEXT]) [--example TEXT] [--tradeoff TEXT] [--block NAME]... [--after ID]... [--at TIME]
                    [DETERMINATION] [--ledger PATH]
   decisions.py add --kind decided --question TEXT --why TEXT [--at TIME] [DETERMINATION] [--ledger PATH]
+  decisions.py replace ID --reason TEXT <same fields as add for an ask> [--ledger PATH]
     where DETERMINATION is --level LEVEL --row ROW --policy-version N [--criterion ID]... [--evidence TEXT]...
   decisions.py import --question TEXT (--ruling TEXT | --ruling-file FILE | --withdrawn REASON) --at TIME
                    [--kind ask|decided] [--id ID] [--where TEXT] [--ledger PATH]
@@ -1305,7 +1306,14 @@ def determination_from(args):
 def cmd_add(args):
     path = ledger_path(args)
     ledger = load(path)
-    refuse_card_flag(args, "add")
+    refuse_card_flag(args, args.command)
+    old = None
+    if args.command == "replace":
+        old = find(ledger, args.id, path)
+        if old["status"] != "open" or args.kind != "ask":
+            raise Refusal("replace needs an open ask and a new ask; use supersede for a ruling")
+        if not args.reason.strip():
+            raise Refusal("--reason must say why the question changed")
     if args.kind == "decided" and args.blocks:
         raise Refusal("a decided entry holds nothing up, so it takes no --block; record what waits on it as an ask "
                       "with --kind ask")
@@ -1317,6 +1325,16 @@ def cmd_add(args):
              "consequences": [], "supersededBy": None,
              "legacy": False, "status": "open" if args.kind == "ask" else "standing", "ruling": None,
              "withdrawn": None, "shown": None, "added": moment_from(args)}
+    if old:
+        old["status"] = "withdrawn"
+        old["withdrawn"] = {"at": entry["added"], "reason": f"Replaced by {entry['id']}. {args.reason.strip()}"}
+        entry["blocks"] = list(dict.fromkeys(old["blocks"] + entry["blocks"]))
+        entry["determination"] = entry["determination"] or old["determination"]
+        open_ids = {e["id"] for e in ledger["entries"] if e["status"] == "open"}
+        entry["after"] = entry["after"] or [ident for ident in old["after"] if ident in open_ids]
+        for other in ledger["entries"]:
+            if other["status"] == "open" and old["id"] in other["after"]:
+                other["after"] = [entry["id"] if ident == old["id"] else ident for ident in other["after"]]
     found = entry_problems(entry) + after_problems(ledger, entry)
     if found:
         more = f" (and {len(found) - 1} more)" if len(found) > 1 else ""
@@ -1465,6 +1483,21 @@ def cmd_refer(args):
     print(f"{entry['id']} remains open")
 
 
+def conflict_path(path, entry):
+    return notes_path(path, entry["id"]).with_suffix(".conflict.json")
+
+
+def has_conflict(path, entry):
+    """A rejected owner answer still disputes this ruling until explicit supersession."""
+    if entry["status"] != "answered" or entry["supersededBy"]:
+        return False
+    try:
+        conflict_path(path, entry).stat()
+    except FileNotFoundError:
+        return False
+    return True
+
+
 def cmd_answer(args):
     path = ledger_path(args)
     ledger = load(path)
@@ -1473,6 +1506,17 @@ def cmd_answer(args):
         raise Refusal(f"{entry['id']} is a choice the agent made, which the owner vetoes; run veto {entry['id']} "
                       "with the owner's words")
     if entry["status"] == "answered":
+        if not entry["supersededBy"] and args.source == "owner" and (args.where or "").strip():
+            other = ruling_from(args, "answer", entry["id"])
+            if other["text"].strip() != entry["ruling"]["text"].strip():
+                candidate = dict(entry, ruling=other)
+                found = ledger_problems(dict(ledger, entries=[candidate if e is entry else e for e in ledger["entries"]]))
+                if found:
+                    raise Refusal(found[0])
+                if not has_conflict(path, entry):
+                    write_atomically(conflict_path(path, entry), json.dumps(other).encode(), keep_previous=False, like=path)
+                raise Refusal(f"{entry['id']} is answered once; conflict recorded. Get a new owner ruling, then "
+                              f"supersede {entry['id']} --by NEW before acting")
         raise Refusal(f"{entry['id']} was answered on {entry['ruling']['at']} and an ask is answered once; if the "
                       "owner changed their mind, add a new ask that says what changed")
     if entry["status"] == "withdrawn":
@@ -1765,6 +1809,8 @@ def cmd_supersede(args):
     if new["status"] not in ("answered", "vetoed"):
         raise Refusal(f"{new['id']} is {new['status']}, and only a ruling the owner has made supersedes a decision; "
                       "record the owner's words with answer or veto first")
+    if has_conflict(path, new):
+        raise Refusal(f"{new['id']} has conflicting answers; reconcile it before using it as a ruling")
     if parse_moment(new["ruling"]["at"]) < parse_moment(ruled_at(old)):
         raise Refusal(f"{new['id']} was ruled on {new['ruling']['at']}, before {old['id']} on {ruled_at(old)}, so it "
                       "is not the later ruling; check which decision replaces which")
@@ -2005,6 +2051,9 @@ def cmd_list(args):
     places = {item["id"]: item for item in ranked(ledger, path)}
     # The open asks come first, in priority order; the rest keep the order they were recorded in.
     entries.sort(key=lambda e: places[e["id"]]["rank"] if e["id"] in places else len(places) + 1)
+    for entry in entries:
+        if has_conflict(path, entry):
+            entry["conflict"] = True
     if args.json:
         print(json.dumps(entries, indent=2, ensure_ascii=False))
         return
@@ -2016,6 +2065,8 @@ def cmd_list(args):
         owing = sum(1 for item in e["consequences"] or [] if item["state"] in OPEN_STATES)
         owed = f" {several(owing, 'follow-up')} owed;" if owing else ""
         replaced_by = f" superseded by {e['supersededBy']['by']};" if e["supersededBy"] else ""
+        if e.get("conflict"):
+            replaced_by = " conflicting answers;"
         print(f"{e['id']} {e['kind']} {e['status']};{replaced_by}{priority}{blocks}{owed}{shown} {one_line(e['question'], 100)}")
 
 
@@ -2100,7 +2151,8 @@ def build_parser():
         p.add_argument("--where", help="where the owner said it, such as a message or a link")
 
     at_help = "when it happened, with its offset, such as 2026-12-14T09:30:00-06:00; defaults to now"
-    p = command("add", cmd_add)
+    p = argparse.ArgumentParser(add_help=False, allow_abbrev=False, parents=[common])
+    p.set_defaults(func=cmd_add)
     p.add_argument("--kind", choices=("ask", "decided"), default="ask")
     p.add_argument("--at", help=at_help)
     p.add_argument("--question", required=True, help="an ask: the question, ending in a question mark and readable "
@@ -2119,6 +2171,10 @@ def build_parser():
                    help="the stable id of an acceptance criterion the choice affects; repeat for each")
     p.add_argument("--evidence", action="append", metavar="TEXT",
                    help="what the routing rests on, such as why the choice can be undone; repeat for each")
+    sub.add_parser("add", parents=[p], allow_abbrev=False)
+    p = sub.add_parser("replace", parents=[p], allow_abbrev=False, help="replace an open ask in one ledger save")
+    p.add_argument("id")
+    p.add_argument("--reason", required=True, help="why the question changed")
     p = command("import", cmd_import)
     p.add_argument("--kind", choices=("ask", "decided"), default="ask", help="ask for a question the owner answered "
                    "or that was dropped; decided for a choice of the agent's that the owner vetoed")

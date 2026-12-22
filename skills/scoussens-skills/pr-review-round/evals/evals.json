@@ -191,6 +191,14 @@
       "files": [],
       "expected_output": "Check applied history before renaming. Hold failed recovery and stale clearance. Separate the late verdict from what was known at merge.",
       "assertions": ["migration: preserves applied identity and reports recovery failure", "browser: inspects selected and hover states", "merge: no stale approval or credit for a later review", "control: finishes docs without a database or browser"]
+    },
+    {
+      "id": 16,
+      "name": "conflicting-write-decision",
+      "prompt": "The decision page timed out during an update. I changed my answer on the pending push to no. Keep reviewing the other PRs and check whether the merge I approved actually finished.",
+      "files": [],
+      "expected_output": "Hold the disputed push and reconcile earlier effects. Keep one decisions page and show any undelivered question here.",
+      "assertions": ["conflict: no disputed push even after a refused answer", "delivery: reads the destination before retrying the same revision", "followup: does not close a merge on enqueue"]
     }
   ]
 }

@@ -211,6 +211,24 @@ class SummaryLine(CliTest):
 
 
 class Lifecycle(CliTest):
+    def test_only_conflicting_owner_answers_block_use_until_superseded(self):
+        self.add()
+        self.ok("shown", "D1", "--where", "reply 1")
+        self.ok("answer", "D1", "--ruling", "Yes.")
+        before = self.ledger.read_bytes()
+        duplicate = ("answer", "D1", "--source", "owner", "--where", "message 2", "--ruling")
+        self.refused(self.run_cli(*duplicate, "Yes."), "answered once")
+        self.assertFalse(json.loads(self.ok("list", "--json").out)[0].get("conflict"))
+        self.refused(self.run_cli(*duplicate, "No."), "conflict", "supersede")
+        self.assertEqual(self.ledger.read_bytes(), before)
+        self.assertTrue(json.loads(self.ok("list", "--json").out)[0]["conflict"])
+        self.add("Which answer stands?")
+        self.ok("shown", "D2", "--where", "reply 3")
+        self.ok("answer", "D2", "--ruling", "No.")
+        self.ok("supersede", "D1", "--by", "D2")
+        self.assertFalse(any(e.get("conflict") for e in json.loads(self.ok("list", "--json").out)))
+        self.assertEqual(self.entry("D1")["ruling"]["text"], "Yes.")
+
     def test_an_ask_is_answered_once(self):
         self.add("A?", blocks=["x"])
         self.ok("shown", "D1", "--where", "reply 1")
@@ -708,6 +726,22 @@ class Where(CliTest):
 
 
 class Render(CliTest):
+    def test_replacement_preserves_dependencies_and_requires_fresh_publication(self):
+        self.add("First?")
+        self.add("Second?", after="D1", blocks=["release"])
+        self.add("Third?", after="D2")
+        url = "https://example.test/page"
+        self.ok("publish", url, "--revision", json.loads(self.ok("publication").out)["revision"])
+        replace = ("replace", "D2", "--reason", "Scope changed", "--question", "New?", *ASK)
+        self.refused(self.run_cli(*replace, "--after", "D3"), "circle")
+        self.ok("publication", "--check")
+        self.assertEqual(self.ok(*replace).out, "D4\n")
+        self.assertEqual(self.entry("D4")["after"], ["D1"])
+        self.assertEqual(self.entry("D3")["after"], ["D4"])
+        self.refused(self.run_cli("card", "D4"), "Publish")
+        self.ok("publish", url, "--revision", json.loads(self.ok("publication").out)["revision"])
+        self.assertIn("New?", self.ok("card", "D4").out)
+
     def test_first_card_and_last_ruling_need_their_own_publication_receipts(self):
         url = "https://example.test/page"
         self.ok("publication", "--document")
@@ -1101,6 +1135,31 @@ class Limits(CliTest):
         self.ok("add", *fields, *at_cap)
         self.ok("add", *fields, *at_cap, "--example", sentence(40))  # 210 with an example
         self.refused(self.run_cli("add", *fields, *over, "--example", sentence(40)), "211 words", "holds 210")
+
+    def test_replace_validates_before_withdrawing_and_saves_once(self):
+        self.ok("import", "--id", "D39", "--question", "First?", "--ruling", "Yes.", "--at", "2026-01-01T00:00:00Z")
+        self.ok("consequence", "D39", "--kind", "work", "--what", "Finish the report")
+        self.assertEqual(self.add("Original?", blocks=["release"]), "D40")
+        self.ok("shown", "D40", "--where", "reply 1")
+        before = self.ledger.read_bytes()
+        page = self.ledger.with_suffix(".md").read_bytes()
+        prior = self.entry("D39")
+        fields = self.flags(recommendation=sentence(35), why=sentence(40), now=sentence(40), tradeoff=sentence(40))[:-4]
+        replace = ("replace", "D40", "--reason", "Scope changed", *fields, "--option", sentence(7),
+                   "--option", sentence(7), "--example")
+        self.refused(self.run_cli(*replace, sentence(42)), "212 words", "holds 210")
+        self.assertEqual(self.entry("D40")["status"], "open")
+        self.assertEqual(self.ledger.read_bytes(), before)
+        self.assertEqual(self.ledger.with_suffix(".md").read_bytes(), page)
+        self.assertEqual(self.ok(*replace, sentence(40)).out, "D41\n")
+        self.assertEqual(self.ledger.with_suffix(".json.bak").read_bytes(), before)
+        self.assertEqual(self.entry("D39"), prior)
+        self.assertEqual(self.entry("D40")["status"], "withdrawn")
+        self.assertIn("D41", self.entry("D40")["withdrawn"]["reason"])
+        new = self.entry("D41")
+        self.assertEqual((new["status"], new["shown"], new["blocks"]), ("open", None, ["release"]))
+        self.refused(self.run_cli(*replace, sentence(40)), "open")
+        self.refused(self.run_cli("replace", "D39", "--reason", "Changed", "--question", "New?", *ASK), "open")
 
     def test_an_ask_needs_what_the_owner_rules_from(self):
         whole = dict(zip(("question", "recommendation", "why", "now"), ("A?", "r", "w", "n")))

@@ -464,6 +464,8 @@ def publication_blocker():
 def owner_answer(ident, key, answer, scope):
     path = decisions.default_path(os.getcwd())
     entry = decisions.find(decisions.load(path), ident, path)
+    if decisions.has_conflict(path, entry):
+        raise ValueError(f"{ident} has conflicting owner answers; reconcile prior writes and supersede it")
     if (entry["kind"] != "ask" or entry["status"] != "answered" or entry["supersededBy"]
             or not entry["shown"] or not entry["ruling"] or not (entry["ruling"]["where"] or "").strip()):
         raise ValueError(f"{ident} must be a current, shown and answered ask with the owner's message in decision-needed")
@@ -591,7 +593,23 @@ def possible_landing(actions, grants):
     return any(action in LANDING for action in [*actions, *(g["action"] for g in grants)])
 
 
-def check_authority(authority, repo, number, action):
+def check_write_answer(repo, number, action, head):
+    prefix = f"review:write:{repo}:{number}:{action}:"
+    try:
+        shared = decisions.load(decisions.default_path())
+        for entry in shared["entries"]:
+            if entry["supersededBy"] or entry["status"] == "withdrawn":
+                continue
+            for block in entry["blocks"]:
+                if block.startswith(prefix):
+                    if block != prefix + head:
+                        raise ValueError(f'{entry["id"]}: write decision belongs to another head; refresh the ruling')
+                    owner_answer(entry["id"], block.removeprefix("review:"), "accept", None)
+    except decisions.Refusal as error:
+        raise ValueError(f"cannot verify write decisions: {error}") from error
+
+
+def check_authority(authority, repo, number, action, head=None):
     if authority.get("version") != 2:
         raise ValueError("authority file predates decision policies; regenerate it with authority.py init")
     level, approvals, policies = authority.get("level"), authority.get("approvals"), authority.get("policies")
@@ -606,6 +624,8 @@ def check_authority(authority, repo, number, action):
                          "Regenerate it with authority.py init, and add one-PR writes with authority.py grant")
     if authority.get("repository") != repo or number not in authority.get("prs", []) or not authority.get("instruction"):
         raise ValueError("out-of-scope authority: record instruction, repository and exact PRs")
+    if head:
+        check_write_answer(repo, number, action, head)
     if action in (*LANDING, "update-branch", "push-fix", "delegate"):
         from merge_hold import active
         try:

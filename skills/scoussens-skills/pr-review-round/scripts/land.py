@@ -357,7 +357,8 @@ def main():
                          or (args.enable_auto_merge and merge_state in ("BLOCKED", "UNSTABLE", "HAS_HOOKS", "BEHIND")))):
                 try:
                     check_authority(json.loads(args.authority.read_text()), args.repo, number,
-                                    landing_action(args, number, heads[number], own))
+                                    landing_action(args, number, heads[number], own), heads[number])
+                    clearance(args, number, state)
                 except (ValueError, OSError) as error:
                     outcomes[number] = f"HELD: {error}"
                     pending.discard(number)
@@ -424,7 +425,8 @@ def main():
             try:
                 authority = json.loads(args.authority.read_text())
                 for n in covered:
-                    check_authority(authority, args.repo, n, landing_action(args, n, heads[n], n in owned))
+                    check_authority(authority, args.repo, n, landing_action(args, n, heads[n], n in owned), heads[n])
+                    clearance(args, n, fresh[n])
             except (ValueError, OSError) as error:
                 for n in covered:
                     outcomes[n] = f"HELD: {error}"

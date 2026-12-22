@@ -207,7 +207,9 @@ def main():
                 print(f"{args.action} already exists at {args.head}: {existing.get('html_url') or existing.get('id')}; "
                       "nothing posted")
                 return 0
-        check_authority(json.loads(args.authority.read_text()), args.repo, args.number, write)
+        check_authority(json.loads(args.authority.read_text()), args.repo, args.number, write, args.head)
+        if args.action in ("approve", "reapprove", "dismiss"):
+            require_resolved(assessment, bundle.get("review_config"))
         attempted = True
         if args.action == "dismiss":
             result = api(f"{pull}/reviews/{args.review_id}/dismissals", "PUT", {"message": body})

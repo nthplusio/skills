@@ -203,6 +203,7 @@ class LandingTests(unittest.TestCase):
     def test_a_flaky_removal_from_the_merge_queue_is_requeued_once(self):
         with tempfile.TemporaryDirectory() as root:
             root = Path(root)
+            (root / ".git").mkdir()
             (root / ".nthplusio-skills").mkdir()
             (root / ".nthplusio-skills/config.json").write_text(json.dumps(
                 {"schema_version": 1, "sections": {"review": {"references": {"flakes": {"files": ["flakes.md"]}}}}}))
