@@ -3599,7 +3599,7 @@ def launch_controls(run, data, budget):
     return {"runId": run.meta["runId"], "operations": data["operations"], "launchBudget": budget,
             "stillWorking": run.still_working,
             "reservations": reservation_states(run, data), "inventory": data if run.settings.get("seatPlan") else None,
-            "authorityHolds": sibling("intake").launch_holds(run, data) | sibling("directives").design_holds(run),
+            "authorityHolds": sibling("directives").design_holds(run) | sibling("intake").launch_holds(run, data),
             "pause": run.pause and f"the owner paused this scope in {run.pause['source']}; record its release before launching",
             "ended": run.withdrawn() or getattr(run, "goal", {}).get("status", "open") != "open" or
                      (run.tracks_closeout and run.lead["status"] != "active")}
@@ -5116,7 +5116,10 @@ def cmd_note(args):
 def cmd_intake(args):
     with Lock(args.workspace):
         run = open_run(args)
-        if run.lead["handle"] != args.writer or run.lead["status"] != "active" or run.goal["status"] != "open":
+        inbox = ((args.command == "intake-sync" and args.role == "lead") or
+                 (args.command == "route" and args.disposition in ("status", "clarification", "hold")))
+        if (run.lead["handle"] != args.writer or run.lead["status"] != "active"
+                or (run.goal["status"] != "open" and not inbox)):
             raise Refusal("only the current lead can route work in an open goal")
         if run.withdrawn() and args.command in ("intake", "intake-sync", "assign-role"):
             raise Refusal("use an active member of this goal to receive specialist requests")

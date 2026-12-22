@@ -1,6 +1,18 @@
-# Specialist intake and original authority
+# Request intake and original authority
 
 Only the lead writes the records, accepts results or changes the integrated outcome. Specialists can prepare independent proposals in parallel. When an owner contacts a specialist, acknowledge receipt there, forward the original reference, revision, requested outcome and scope to the lead, then continue only the existing assignment. Do not start overlapping work or turn a design choice into implementation or release permission.
+
+## Route the lead's own conversation
+
+`resume` records verified owner messages in the lead's intake, including after settlement. `next` and `continuation-check` also check for new arrivals before a task exists. Look in the first active member of the newest open goal, or the latest goal if all have closed. To refresh without starting another entry, run `run.py intake-sync <workspace> --role lead`. Add `--writer <lead> --seen <fresh next token>` to each write. If the host cannot verify a complete range, disclose the gap, recover the originals and hold dependent work. Without a host tool check, enforcement before a command is advisory.
+
+Read the whole original. Match `next.intake` by `source`, `revision` and `part`. An edit reopens review. Get a fresh original before relying on edited instructions. For each request ID run `run.py route <workspace> --role lead --request <id> --reason <why> --disposition <choice>`:
+
+- `status` or `clarification`: answer from existing evidence only. For “How far along are we? Cut verification time by 80%,” answer the first part and assign the second. If one part combines both, treat it as work. Record controls separately before classifying their receipt. A disposition grants no permission.
+- `attach --link <task>`: locate the affected paths and read existing evidence. The worker owns the first benchmark, reproduction, prototype or investigation that produces new evidence, even in scratch space. In the responsible open goal, [record the directive](#change-the-proof-when-the-result-changes) with its original part and full words. Set `request` on a pending worker task to the intake ID, sync the plan, freeze new checks, then attach. Use the directive ID returned by `record` for `resolve-directive` and independent proof. A closed goal needs a new run under an open goal before attaching work.
+- `hold`: state the blocker and release condition, including a full pool or missing capability. Keep collecting workers and reviewing existing results. When the blocker clears, route the held ID to a worker.
+
+The adapter's complete `ranges` entry for the lead handle includes all new message IDs. Keep previously observed originals available. Give independently actionable requests separate parts. An event ID, a relay, a worker report or an automatic wake alone never proves authorship.
 
 ## Assign the responsibility, not a permanent worker
 
