@@ -5,31 +5,56 @@
 //
 // Usage: node scripts/test-skills.mjs
 
-import { existsSync, readdirSync } from 'node:fs'
-import { spawnSync } from 'node:child_process'
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs'
+import { spawn } from 'node:child_process'
+import { once } from 'node:events'
+import { availableParallelism, tmpdir } from 'node:os'
 import { join, relative } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { discoverPluginSkillDirs, discoverSkillDirs } from './lib/discover-skills.mjs'
 
 const ROOT = process.cwd()
-const suites = [...discoverSkillDirs(ROOT), ...discoverPluginSkillDirs(ROOT)]
-  .map((dir) => join(dir, 'evals'))
-  .filter((dir) => existsSync(dir) && readdirSync(dir).some((f) => /^test_.*\.py$/.test(f)))
+const recorder = join(ROOT, 'skills/scoussens-skills/orchestrating-work/evals')
 
-if (suites.length === 0) {
-  console.error('✗ no skill test suites found')
-  process.exit(1)
+export async function runSkills(tests, serial) {
+  const suites = [...discoverSkillDirs(ROOT), ...discoverPluginSkillDirs(ROOT)]
+    .map((dir) => join(dir, 'evals'))
+    .filter((dir) => existsSync(dir) && readdirSync(dir).some((f) => /^test_.*\.py$/.test(f)))
+  if (!suites.length) throw new Error('No skill test suites found')
+
+  const failed = []
+  async function lane(dirs, workers) {
+    const temp = mkdtempSync(join(tmpdir(), 'skill-tests-'))
+    try {
+      for (const dir of dirs) {
+        const rel = relative(ROOT, dir)
+        console.log(`\n▶ ${rel}`)
+        const output = join(temp, `${suites.indexOf(dir)}.json`)
+        const child = spawn('python3', ['-B', 'scripts/run-suite.py', dir, output, workers], { stdio: 'inherit' })
+        const [code, signal] = await once(child, 'close')
+        if (code !== 0 || !existsSync(output)) {
+          console.error(`✗ ${rel}: ${signal ?? `exit ${code}`}`)
+          failed.push(rel)
+        }
+        if (existsSync(output)) {
+          for (const row of JSON.parse(readFileSync(output, 'utf8'))) tests.push({ ...row, id: `${rel}::${row.id}` })
+        }
+      }
+    } finally {
+      rmSync(temp, { recursive: true, force: true })
+    }
+  }
+
+  // The recorder dominates the run. Keep other suites in discovery order, each
+  // in its own interpreter, while the recorder drains its queue of classes.
+  if (serial) await lane(suites, 0)
+  else await Promise.all([
+    lane(suites.filter(dir => dir === recorder), Math.min(availableParallelism(), 8)),
+    lane(suites.filter(dir => dir !== recorder), 0),
+  ])
+  if (failed.length) console.error(`\n✗ ${failed.length} of ${suites.length} suite(s) failed: ${failed.join(', ')}`)
+  else console.log(`\n✓ ${suites.length} suite(s) passed`)
+  return !failed.length
 }
 
-const failed = []
-for (const dir of suites) {
-  const rel = relative(ROOT, dir)
-  console.log(`\n▶ ${rel}`)
-  const run = spawnSync('python3', ['-B', '-m', 'unittest', 'discover', '-s', dir], { stdio: 'inherit' })
-  if (run.status !== 0) failed.push(rel)
-}
-
-if (failed.length > 0) {
-  console.error(`\n✗ ${failed.length} of ${suites.length} suite(s) failed: ${failed.join(', ')}`)
-  process.exit(1)
-}
-console.log(`\n✓ ${suites.length} suite(s) passed`)
+if (process.argv[1] === fileURLToPath(import.meta.url) && !await runSkills([], false)) process.exitCode = 1

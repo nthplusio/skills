@@ -33,9 +33,18 @@ jobs:
       # The same command agents and contributors run locally: validate, then
       # the catalog and archive contracts, then every skill's tests.
       - name: Validate skills, distribution contracts and skill tests
+        id: verify
         run: npm run verify
       - name: Build candidate packages and validate host manifests
         run: npm run build:distribution && npm run check:host-manifests
+      - name: Keep the per-test results, including failures
+        if: always() && steps.verify.outcome != 'skipped'
+        uses: actions/upload-artifact@v4
+        with:
+          name: verification-${{ github.run_attempt }}
+          path: .git/verification/*.json
+          include-hidden-files: true
+          if-no-files-found: error
 
   plugins:
     runs-on: ubuntu-latest
