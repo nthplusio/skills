@@ -467,8 +467,16 @@ def evaluate(snapshot, now):
     outstanding = set(queue.get("awaitingReply", [])) - {i for gate in gates for i in gate.get("asks", [])}
     if active and outstanding:
         gates.append({"kind": "owner", "what": "outstanding design choices", "asks": sorted(outstanding)})
+    for name, why in out.get("leadHolds", {}).items():
+        need("diagnose", name, f"{name} has no outside gate: {why}",
+             f"Schedule {name} by removing its hold, or name the outside party or event and release condition "
+             "in hold.party and hold.release. Run sync before launching.")
     for name, why in held.items():
-        gates.append({"kind": "external", "what": f"{name} is held: {why}"})
+        task = snapshot["tasks"][name][0]
+        party = "model provider" if task.get("modelHold") else task["hold"]["party"].strip()
+        gates.append({"kind": "external", "subject": name, "party": party, "what": f"{name} is held: {why}",
+                      "recovery": snapshot["holdRecovery"] if task.get("modelHold") else
+                      f"Once confirmed, remove the hold on {name} in plan.json and run sync."})
     for key in quality.get("findingBlockers", []):
         item = quality["findings"][key]
         state = item["state"]

@@ -137,8 +137,12 @@
         "maxAttempts": {"type": "integer", "minimum": 1, "errorMessage": "must be a whole number of 1 or more"},
         "openPR": {"type": "boolean"},
         "hold": {
-          "$ref": "#/$defs/text",
-          "description": "why the task may not launch yet: a gate outside the run, such as an external approval or an environment not yet ready. Delete the field and run sync to release it; the task keeps its attempts and history"
+          "type": ["string", "object"], "pattern": "\\S", "additionalProperties": false,
+          "description": "Blocks launch until removed at sync. Text or an incomplete gate leaves the lead responsible for scheduling the work.",
+          "properties": {
+            "party": {"type": "string", "description": "the outside party or event the task waits for"},
+            "release": {"type": "string", "description": "what the lead must observe before removing the hold"}
+          }
         },
         "supersededBy": {
           "$ref": "#/$defs/names",

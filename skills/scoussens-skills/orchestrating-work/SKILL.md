@@ -168,7 +168,7 @@ Read the owner's full instruction. `watchdog.paused` suppresses automatic wakes 
 
 - **A report needs a fallback.** Confirm the monitor has the current handles and is working. Check `return.monitors` for seated workers. Older model-only runs infer reports without this check. Never rely on a deadline or an unmonitored child.
 - **Scheduled checks need the owner's request.** Record a verified `monitor` grant for this run. Set the check with the harness's scheduler and confirm it before relying on `--wake schedule --until <when it fires> --authorized-by "<their words>"`. This skill installs none.
-- **A decision holds its task, not the run.** While anything else can start, `continuation-check` says `continue`. When `next` lists `externalHolds`, a held task is a gate, not work: do not launch it, and `blocked` names the reason and who can release it.
+- **A decision holds its task, not the run.** Keep independent work moving. For `next.leadHolds`, schedule the work or name the outside party or event and release condition in [the plan](references/plan.md). Only `externalHolds` can justify waiting on that gate. Never launch held work.
 - **A status question is an interruption.** Answer from `report` and `next`, say stalled workers are stalled, then run `continuation-check` and follow it. Answering changes no worker's state.
 - **A worker's last report is not the end.** Record it, then integrate, close, launch the final check and report; `complete` comes only after those.
 

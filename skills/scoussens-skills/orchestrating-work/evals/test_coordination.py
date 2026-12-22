@@ -58,7 +58,7 @@ class Repairs(Entry, GoalRuns):
                  **({} if name in missing else {"acceptance": [f"Check {name}"]})}
                 for name in names]
         if hold:
-            work.append({**self.research, "hold": "Device operator supplies a result"})
+            work.append({**self.research, "hold": {"party": "Device operator", "release": "supplies a result"}})
         self.plan(*work, {**self.review, "dependsOn": [t["name"] for t in work]}, rootSlug=self.workspace.name,
                   repoUrl=None, baseBranch=None, acceptanceCriteria=["Do not invent a date"], **extra)
         self.ok("sync", "--watchdog", seen=False)
@@ -193,7 +193,7 @@ class Repairs(Entry, GoalRuns):
         self.ok("reserve", "--task", "beta")  # an independent launch need not wait for a review
 
     def test_sibling_repair_survives_a_local_hold_and_stays_in_its_goal(self):
-        self.research = {**self.research, "hold": "Waiting for the lab"}
+        self.research = {**self.research, "hold": {"party": "lab", "release": "provides test data"}}
         goal = self.begin("first")["goal"]
         self.begin("other")
         self.begin("second", goal)
@@ -376,7 +376,8 @@ class Controls(Entry, Checkpoint):
         self.assertTrue(self.entry("leads", "--watchdog"))
 
     def test_unseated_repair_wakes_even_beside_a_manual_fault(self):
-        self.plan(task("a", hold="needs the hardware"))
+        hardware = task("a", hold={"party": "device operator", "release": "supplies the hardware"})
+        self.plan(hardware)
         self.ok("init", "--watchdog")
         self.assertEqual(self.check()["verdict"], "blocked")
         subprocess.run([sys.executable, "-B", SCRIPT.with_name("quality.py"), "freeze", self.workspace,
@@ -384,7 +385,7 @@ class Controls(Entry, Checkpoint):
         self.ledger.write_text("{bad ledger")
         self.assertEqual(self.entry("leads", "--watchdog"), "")
         self.assertFalse(self.check(safe=False)["refusals"][0]["wakes"])
-        self.plan(task("a", hold="needs the hardware"), task("b", acceptance=["b works"]))
+        self.plan(hardware, task("b", acceptance=["b works"]))
         self.ok("sync", seen=False)
         self.assertEqual(self.ok("next")["launchable"], [])
         actions = self.check(safe=False)["refusals"]

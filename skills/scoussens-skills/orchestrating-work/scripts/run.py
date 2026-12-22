@@ -1131,8 +1131,28 @@ class Run:
     def plan_hold(self, row):
         """A plan or model gate holds only future attempts, never a running worker."""
         task = self.tasks.get(row["name"], {})
-        reason = task.get("modelHold") or task.get("hold")
-        return reason.strip() if isinstance(reason, str) and reason.strip() and self.holdable(row) else None
+        hold = task.get("modelHold") or task.get("hold")
+        if hold is None or not self.holdable(row):
+            return None
+        if isinstance(hold, dict):
+            parts = (hold.get(key, "").strip() for key in ("party", "release"))
+            return ": ".join(filter(None, parts)) or "unspecified gate"
+        return hold.strip()
+
+    def plan_holds(self):
+        external, lead = {}, {}
+        for name, row in self.rows.items():
+            if not (reason := self.plan_hold(row)):
+                continue
+            task = self.tasks[name]
+            hold = task.get("hold")
+            outside = (isinstance(hold, dict) and hold.get("release", "").strip()
+                       and hold.get("party", "").strip().casefold() not in ("", "lead", "the lead", self.meta["writer"].casefold()))
+            if task.get("modelHold") or outside:
+                external[name] = reason
+            else:
+                lead[name] = reason
+        return {"externalHolds": external, "leadHolds": lead}
 
     def decision_weights(self):
         """What decisions.py reads of this run to order the open asks: each task with an attempt still to make,
@@ -1906,7 +1926,9 @@ class Run:
         free, _ = lc.launch_slots(snapshot)
         ready, waiting, retry, exhausted, needs_integration, held = [], {}, [], [], {}, {}
         fixes, assignments, preflight = {}, {}, {}
-        awaiting, external, superseded = {}, {}, {}
+        awaiting, superseded = {}, {}
+        holds = self.plan_holds()
+        external = holds["externalHolds"]
         for row in self.rows.values():
             if row["status"] == "pruned":
                 continue
@@ -1930,8 +1952,6 @@ class Run:
             if asks:
                 awaiting[name] = asks
             why = assignment["hold"]
-            if why:
-                external[name] = why
             if name in self.slots or name in superseded:
                 continue
             hold = assignment["finalHold"]
@@ -2056,7 +2076,7 @@ class Run:
                       for r in running if sightings[r["name"]] == "unknown" and check_minutes and unseen(r) >= check_minutes]
         resend = [{"task": r["name"], "attempt": r["attempts"], "agentId": r["agentId"], "handleKind": r["handleKind"],
                    "handoff": r["handoffPath"]} for r in self.rows.values() if self.unread(r)]
-        settled = not (running or reserved or ready or retry or exhausted or waiting or held or awaiting or external or resend)
+        settled = not (running or reserved or ready or retry or exhausted or waiting or held or awaiting or any(holds.values()) or resend)
         owed = self.owed_work()
         candidates = [n for n in ready + [r["task"] for r in retry] if n not in serialized]
         if candidates and not (free or running or reserved or to_close or self.ledger_fault) and snapshot["hoursLeft"] != 0:
@@ -2099,7 +2119,7 @@ class Run:
             "launches": {"used": spent},
             "launchBudget": budget,
             "policyRevision": self.meta.get("policyRevision"),
-            "externalHolds": external, "superseded": superseded,
+            **holds, "superseded": superseded,
             "preflight": preflight,
             "free": free, "launchable": launchable, "serialized": serialized, "overlaps": overlaps,
             "ready": ready, "retry": retry, "waiting": waiting, "needsIntegration": needs_integration,
@@ -2712,7 +2732,7 @@ class Run:
                          "that no longer matters.")
         if (out.get("launchBudget") or {}).get("reason") and (out["ready"] or out["retry"]):
             steps.append(out["launchBudget"]["reason"] + f" Use `{cli('budget')} --decision D#` with --ceiling N or --unlimited.")
-        if out["externalHolds"] and not (out["running"] or out["reserved"] or out["launchable"]):
+        if out["externalHolds"] and not (out["leadHolds"] or out["running"] or out["reserved"] or out["launchable"]):
             gates = "; ".join(f"{name}: {why}" for name, why in out["externalHolds"].items())
             steps.append(f"Nothing else can start until an outside gate clears: {gates}. "
                          + (MODEL_RECOVERY if out["modelHolds"] else "When the gate clears, remove the hold in plan.json and run sync."))
@@ -3348,7 +3368,7 @@ def cmd_sync(args):
                 run.write_cursor(cursor)
         return {"ok": True, "added": added, "restored": restored, "pruned": pruned, "stillRunning": kept,
                 "modelProfile": lifecycle().model_profile(run.settings), "activeSeats": lifecycle().active_seats(run.settings),
-                "externalHolds": {name: run.plan_hold(row) for name, row in run.rows.items() if run.plan_hold(row)},
+                **run.plan_holds(),
                 "warnings": warnings, "schemaVersion": SCHEMA_VERSION, "upgradedFrom": run.upgraded_from,
                 "authority": run.meta["authority"], "limits": limits if args.refresh_settings else run.settings["limits"],
                 "handleKinds": [kind["native"] for kind in run.meta["agents"]["kinds"]] + ["lead"]}
@@ -4513,7 +4533,7 @@ def report_text(run, out):
             trouble.setdefault(r["name"], f"its handoff could not be read ({r['handoffPath']}); ask for a resend")
         elif r["status"] == "error":
             trouble.setdefault(r["name"], "its last attempt ended in an error")
-    for name, why in out["held"].items():
+    for name, why in (out["held"] | out["leadHolds"]).items():
         trouble.setdefault(name, why)
     for name in out["unlocated"]:
         trouble.setdefault(name, "passed with no branch outside your checkout, so where its work is is unknown")
@@ -5941,6 +5961,9 @@ def work_status(run, row, out):
     if name in out["externalHolds"]:
         return ({"state": "blocked", "summary": "On hold.", "reason": out["externalHolds"][name]},
                 "Clear the hold and sync the plan once the condition is met.")
+    if name in out["leadHolds"]:
+        return ({"state": "blocked", "summary": "Waiting for the lead.", "reason": out["leadHolds"][name]},
+                "The lead schedules the work or names the outside gate and release condition.")
     asks = run.decision_hold(row)
     if asks:
         return ({"state": "needs_decision", "summary": "Waiting for the owner's decision.",
