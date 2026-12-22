@@ -472,6 +472,8 @@ def brief_text(record, plan, ledger, meta, rows, name, report, save_to, candidat
     scopes, task = task_scopes(plan, name)
     row = rows.get(name, {})
     attempt = row.get("attempts", 0) + 1
+    if attempt > 1 and task.get("retryScope"):
+        task = {**task, "scopedGoal": task["retryScope"], "brief": None, "verify": None}
     authority = plan.get("authority") or {}
     monitor = coordination.is_monitor(task)
     if monitor:
@@ -506,6 +508,8 @@ def brief_text(record, plan, ledger, meta, rows, name, report, save_to, candidat
         out += ["", task["brief"]]
     if row.get("history") and (review := row["history"][-1].get("reassessment")):
         out += ["", "## Revised approach", f"Evidence: {review['evidence']}", review["approach"]]
+    if row.get("history") and (prior := row["history"][-1].get("briefPath")):
+        out += ["", f"History only: the lead retains the preceding brief at `{prior}`. Follow this brief instead."]
     out += ["", "## Boundaries"]
     if plan.get("repoUrl"):
         out.append(f"- Repository: {plan['repoUrl']}")

@@ -75,11 +75,19 @@ class SeatBalance(goals.GoalRuns):
         self.send_assignment("part2", "T-part2", "--brief", brief, "--route", "transfer", "--collect", "report")
         test_operations.Operations.inventory(self, {"handle": "T-part2", "state": "idle", "model": slot["model"], "archived": False})
         self.ok("complete", "--task", "part2", "--result", "error", "--handle-id", "T-part2", "--attempt", "1")
+        self.assertEqual(self.ok("next")["retry"][0]["suggestedModel"], slot["model"])
+        self.ok("reassess", "--task", "part2", "--evidence", "Worker missed conflicting rules twice",
+                "--approach", "Derive a precedence table first", "--capability-failure")
         before = self.ok("next")["token"]
         refusal = self.refused("reserve", "--task", "part2")
         self.assertIn("3 of 4", refusal)
         self.assertEqual(refusal.count("ranks above the lead"), 3)
         self.assertEqual(self.ok("next")["token"], before)
+        revised = self.workers(2, 4)
+        revised[2]["seat"] = "worker_mechanical"
+        self.plan(*revised)
+        self.ok("sync", seen=False)
+        self.assertEqual(self.ok("reserve", "--task", "part2")["model"], "openai/gpt-6.3-astra@medium")
 
     def test_equal_passes_half_warns_one_more_fails_even_on_retry(self):
         self.assertEqual(self.check(self.workers(0, 4)), ([], []))

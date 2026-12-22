@@ -677,7 +677,8 @@ class Intake(GoalRuns):
         attach = (*route, "attach", "--link", "dates", "--reason", "One producer")
         first = self.write(*attach)["receipt"]
         self.ack(first)
-        calendar = {**self.research, "name": "calendar", "acceptance": ["Name the calendar"]}
+        calendar = {**self.research, "name": "calendar", "seatReason": "Resolve conflicting sources for calendar",
+                    "acceptance": ["Name the calendar"]}
         self.plan({**self.research, "request": key}, calendar, self.review,
                   rootSlug="one", repoUrl=None, baseBranch=None, acceptanceCriteria=["Do not invent a date"])
         self.ok("sync", seen=False)

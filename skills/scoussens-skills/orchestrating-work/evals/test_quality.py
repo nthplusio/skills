@@ -20,6 +20,41 @@ def later(hours):
 
 
 class IssuedBriefs(goals.GoalRuns):
+    def test_narrow_retry_replaces_instructions_without_changing_the_seat_limits_or_sent_brief(self):
+        self.research = {**self.research, "brief": "Collect the entire archive", "verify": "Check every page",
+                         "pathsForbidden": ["archives/**"], "maxAttempts": 2}
+        self.begin("one")
+        self.enter()
+        self.observe()
+        path = self.root / "dates.md"
+        path.write_text(self.quality("brief", "--task", "dates").stdout)
+        first = path.read_bytes()
+        seat = self.ok("reserve", "--task", "dates")["model"]
+        self.send_assignment("dates", "T-one", "--brief", path, "--route", "transfer", "--collect", "report")
+        self.observe()
+        self.ok("complete", "--task", "dates", "--result", "error", "--attempt", 1, "--handle-id", "T-one")
+        scope = "Correct only the summary and check its date against page one."
+        self.plan({**self.research, "retryScope": scope}, self.review, rootSlug="one", repoUrl=None,
+                  baseBranch=None, acceptanceCriteria=["Do not invent a date"])
+        self.ok("sync", seen=False)
+        for _ in range(2):
+            text = self.quality("brief", "--task", "dates").stdout
+            for key in ("scopedGoal", "brief", "verify"):
+                self.assertIn(self.research[key], first.decode())
+                self.assertNotIn(self.research[key], text)
+            for required in (scope, "R1: Do not invent a date", "archives/**", "briefs/dates.1.md"):
+                self.assertIn(required, text)
+        retry, = self.ok("next")["retry"]
+        self.assertEqual((retry["attempt"], retry["of"], retry["suggestedModel"]), (2, 2, seat))
+        self.assertEqual(self.ok("reserve", "--task", "dates")["model"], seat)
+        path.write_text(text)
+        self.send_assignment("dates", "T-two", "--brief", path, "--route", "transfer", "--collect", "report")
+        self.observe()
+        self.ok("complete", "--task", "dates", "--result", "error", "--attempt", 2, "--handle-id", "T-two")
+        self.assertEqual(self.ok("next")["exhausted"][0]["task"], "dates")
+        self.assertEqual((self.workspace / "briefs/dates.2.md").read_text(), text)
+        self.assertEqual((self.workspace / "briefs/dates.1.md").read_bytes(), first)
+
     def test_recovery_uses_the_middle_issue_matching_the_inbox_after_restart(self):
         self.begin("one")
         self.enter()

@@ -100,7 +100,8 @@ class Machine(GoalRuns):
         os.environ.update(self.env)
         self.ledger = self.root / ".nthplusio-skills/decisions.json"
         self.task = {**self.research, "fit": FIT, "pathsAllowed": ["reports/**"], "pathsForbidden": ["reports/raw/**"]}
-        self.other = {**self.research, "name": "other", "fit": {**FIT, "bytes": 100}}
+        self.other = {**self.research, "name": "other", "seatReason": "Resolve conflicting sources for other",
+                      "fit": {**FIT, "bytes": 100}}
         self.envs = [{**ENV, "proves": ["R1", "R2"], "locations": {"scratch": 160}}]
         self.plan(self.task, self.other, acceptanceCriteria=["One", "Two"])
         primary = cli("init", self.workspace, "--root", self.root, "--writer", "lead")

@@ -128,7 +128,7 @@ class Operations(GoalRuns):
         return self.ok("effect", "--intend", "launch", "--target", name, *self.writer())["operation"]["id"]
 
     def test_missing_and_disputed_originals_hold_recommendations_and_reserved_sends(self):
-        self.start(self.research, {**self.research, "name": "other"})
+        self.start(self.research, {**self.research, "name": "other", "seatReason": "Resolve conflicting sources for other"})
         self.enter()
         self.inventory()
         self.ceiling(1, 2)
@@ -184,7 +184,8 @@ class Operations(GoalRuns):
         self.assertEqual((budget["used"], budget["reserved"], budget["remaining"]), (1, 0, 0))
 
     def test_two_launch_checks_cannot_share_a_slot_or_take_another_members_reservation(self):
-        self.start(self.research, {**self.research, "name": "other"}, acceptanceCriteria=["Do not invent a date"])
+        self.start(self.research, {**self.research, "name": "other", "seatReason": "Resolve conflicting sources for other"},
+                   acceptanceCriteria=["Do not invent a date"])
         self.enter()
         self.inventory()
         goal = self.ok("next")["goalId"]
@@ -260,7 +261,8 @@ class Operations(GoalRuns):
         self.assertIn("independent", self.refused("reserve", "--task", "review", "--reuse", handle))
 
     def test_preflight_claims_only_safe_headroom_and_rechecks_at_send(self):
-        self.start({**self.research, "fit": FIT}, {**self.research, "name": "second", "fit": FIT})
+        self.start({**self.research, "fit": FIT}, {**self.research, "name": "second",
+                   "seatReason": "Resolve conflicting sources for second", "fit": FIT})
         self.enter()
         for missing in ("tools", "inputs", "routes", "collect", "proves"):
             self.inventory(environments=[{**ENV, missing: []}])

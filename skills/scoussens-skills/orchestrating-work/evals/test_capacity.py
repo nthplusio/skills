@@ -140,7 +140,7 @@ class Capacity(GoalRuns):
         self.full(1)
 
     def test_removed_worker_keeps_its_storage_during_send_preflight(self):
-        other = {**self.research, "name": "other", "fit": FIT}
+        other = {**self.research, "name": "other", "seatReason": "Resolve conflicting sources for other", "fit": FIT}
         self.start({**self.research, "fit": FIT}, other)
         self.enter()
         self.inventory(environments=[ENV])
@@ -165,7 +165,8 @@ class Capacity(GoalRuns):
         self.assertIn("send", self.ok(*send))
 
     def test_original_and_replacement_both_keep_their_claims_on_the_same_location(self):
-        self.start({**self.research, "fit": FIT}, {**self.research, "name": "other", "fit": FIT})
+        self.start({**self.research, "fit": FIT}, {**self.research, "name": "other",
+                   "seatReason": "Resolve conflicting sources for other", "fit": FIT})
         self.enter()
         self.inventory(environments=[ENV])
         brief = self.root / "dates.md"
@@ -215,7 +216,9 @@ class Capacity(GoalRuns):
 
     def test_early_worker_recommendation_waits_for_enough_storage(self):
         names = ("dates", "other")
-        self.start(*({**self.research, "name": name, "fit": FIT} for name in names))
+        self.start(*({**self.research, "name": name, "fit": FIT,
+                      "seatReason": self.research["seatReason"] if name == "dates" else f"Resolve conflicting sources for {name}"}
+                     for name in names))
         self.enter()
         self.inventory(environments=[ENV])
         workers = []

@@ -467,8 +467,16 @@ def evaluate(snapshot, now):
     outstanding = set(queue.get("awaitingReply", [])) - {i for gate in gates for i in gate.get("asks", [])}
     if active and outstanding:
         gates.append({"kind": "owner", "what": "outstanding design choices", "asks": sorted(outstanding)})
+    for name, why in out.get("leadHolds", {}).items():
+        need("diagnose", name, f"{name} has no outside gate: {why}",
+             f"Schedule {name} by removing its hold, or name the outside party or event and release condition "
+             "in hold.party and hold.release. Run sync before launching.")
     for name, why in held.items():
-        gates.append({"kind": "external", "what": f"{name} is held: {why}"})
+        task = snapshot["tasks"][name][0]
+        party = "model provider" if task.get("modelHold") else task["hold"]["party"].strip()
+        gates.append({"kind": "external", "subject": name, "party": party, "what": f"{name} is held: {why}",
+                      "recovery": snapshot["holdRecovery"] if task.get("modelHold") else
+                      f"Once confirmed, remove the hold on {name} in plan.json and run sync."})
     for key in quality.get("findingBlockers", []):
         item = quality["findings"][key]
         state = item["state"]
@@ -483,10 +491,13 @@ def evaluate(snapshot, now):
         step = "" if quality.get("record") else f"Run `{snapshot['freeze']}` first. "
         need("finding", key, f"{key} needs review: {item['report']['claim']}",
              step + f"Triage {key} with quality.py triage. Resolve only on current independent proof with --addresses {key}.", item)
-    for key in quality.get("legacyReviews", []):
-        why = "reported a failure that needs triage" if quality["legacy"][key]["unreportedFailure"] else "lacks independent coverage"
-        need("legacy-review", key, f"{key} {why}",
-             f"Review {key}'s original handoff, report documented defects and verify the current contribution.",
+    if coverage := quality.get("legacyCoverage"):
+        gates.append({**scope, **coverage, "kind": "legacy-coverage", "party": "the lead",
+                      "recovery": "Before acceptance, obtain independent checks for the uncovered contributions "
+                                  "in quality.legacyReviews and record them with quality.py check."})
+    for key in quality.get("legacyFailures", []):
+        need("legacy-review", key, f"{key} reported a failure that needs triage",
+             f"Read {key}'s original handoff and import the defect with quality.py report --source {key}.",
              [quality["legacy"][key], quality["criteriaDigest"]])
     if obligations.get("evidence") and not (issues or broken):
         need("evidence", "checks", "independent evidence is still missing", obligations["evidence"],
@@ -632,6 +643,10 @@ def verdict(out, local_commands=(), wake=None, until=None, authorized_by=None, a
                                 [f"{g['run']}: {g['what']}" for g in gates if g.get("run") and g["kind"] == "external"])
                 blocked = {"condition": f"external hold: {why}", "party": "whoever controls the gate",
                            "recovery": collection["holdRecovery"]}
+    elif coverage := next((g for g in gates if g["kind"] == "legacy-coverage"), None):
+        verdict = "blocked"
+        blocked = {"condition": f"{coverage['run']}: {coverage['what']}", "party": coverage["party"],
+                   "recovery": coverage["recovery"]}
     elif finished:
         verdict = "complete"
     elif local:
