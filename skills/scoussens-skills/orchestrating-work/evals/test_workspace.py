@@ -164,6 +164,9 @@ class Assignment(Workspace):
         self.assertIn("expected other/research@high", self.refused(*dispatch, "--model", primary))
         self.assertEqual(self.ok(*dispatch)["model"], reserved["model"])
         self.ok("complete", "--task", "dates", "--attempt", "2", "--handle-id", "T-dates", "--result", "error")
+        self.assertEqual(self.ok("next")["retry"][0]["suggestedModel"], "other/research@high")
+        self.ok("reassess", "--task", "dates", "--evidence", "Worker missed conflicting dates twice",
+                "--approach", "Compare primary sources independently", "--capability-failure")
         self.assertEqual(self.ok("next")["retry"][0]["suggestedModel"], "other/hard@xhigh")
         backup["worker_judgment"] = "other/replacement@medium"
         config.write_text(json.dumps(settings))

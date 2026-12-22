@@ -372,7 +372,7 @@ class Wakes(Checkpoint):
         self.assertNotEqual(refreshed["receipt"], watch["receipt"])
         self.seen("monitor", note=refreshed["receipt"])
         self.assertTrue(self.check()["canEndTurn"])
-        self.seen("a")
+        self.seen("a", note="Worker confirmed progress after the monitor receipt")
         expires = datetime.fromisoformat(self.row("monitor")["inspected"]["at"]) + timedelta(minutes=30)
         _, stale, _ = preflight.Preflight.command(self, expires, "continuation-check", self.workspace)
         self.assertEqual(self.kinds_of(stale), ["unverified-wake"])
