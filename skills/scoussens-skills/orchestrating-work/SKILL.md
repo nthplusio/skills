@@ -100,7 +100,7 @@ Read [findings](references/findings.md) when a handoff or check reports a defect
 
 `complete` prints `advice` when a result falls short. Follow it:
 
-- **A failed check or a partial or blocked handoff.** Compare the failure with earlier attempts. If it repeats, reassess now. Otherwise clear the blocker and send the specific finding to the worker with the suggested seat. Keep independent work moving.
+- **A failed check or a partial or blocked handoff.** Compare the failure with earlier attempts. If it repeats, reassess now. Clear the blocker and [brief only the remaining work](references/briefs.md#follow-up-after-a-failed-check). Keep the task's seat unless you record a capability failure. Keep independent work moving.
 - **A handoff that cannot be read.** Ask the agent to resend it and record the resend with `complete`; do not rewrite it yourself.
 - **A verifier that could not run its checks** (`verifier-blocked` or `not-verified`). Fix the environment problem it names and dispatch the verifier again; do not send the worker back.
 - **`next.exhausted`.** The current approach needs review. Follow [limits and progress](references/plan.md#limits-and-progress) to diagnose it, run `reassess` and regenerate the brief, or replace the task. Escalate only when determination or authority requires it.

@@ -125,6 +125,6 @@ Brief it as a worker whose task is to run this skill on one slice: give it the s
 
 ## Follow-up after a failed check
 
-Generate the retry's brief against the current criteria. Include the failed check and its output from the verifier's handoff and the branch to keep working on.
+For a narrower retry, put the remaining work, the failed check and its output, and the current verification recipe in `retryScope`. Run `sync`, then generate a full brief. It replaces the original task instructions while retaining the branch, boundaries and frozen criteria. The lead can read the earlier brief at the history path printed in the new one. Never overwrite a sent brief.
 
 The headings and verification labels follow Cursor's `orchestrate` plugin (MIT licence). The structured `Findings:` line is required here even when another tool omits it.

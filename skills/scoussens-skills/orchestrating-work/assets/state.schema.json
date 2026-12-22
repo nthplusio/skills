@@ -832,7 +832,8 @@
           "type": "object", "required": ["evidence", "approach"], "additionalProperties": false,
           "properties": {
             "evidence": {"type": "string", "minLength": 1},
-            "approach": {"type": "string", "minLength": 1}
+            "approach": {"type": "string", "minLength": 1},
+            "capabilityFailure": {"type": "boolean", "description": "The lead attributed this attempt's failure to insufficient capability."}
           }
         },
         "newInput": {"type": "boolean"},

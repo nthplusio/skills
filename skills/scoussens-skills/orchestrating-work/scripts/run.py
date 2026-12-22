@@ -7,7 +7,7 @@ Usage:
   run.py sync <workspace> --writer ID [--refresh-settings] [--root DIR] [--watchdog | --no-watchdog]
               [--model-event primary-limited|backup-limited|primary-restored|backup-restored --evidence TEXT]
   run.py next <workspace>
-  run.py reassess <workspace> --writer ID --seen TOKEN --task NAME --evidence TEXT --approach TEXT
+  run.py reassess <workspace> --writer ID --seen TOKEN --task NAME --evidence TEXT --approach TEXT [--capability-failure]
   run.py review-decisions <workspace> --writer ID --seen TOKEN --impact TEXT [--area ID KIND DETAIL ...]
               [--change ID DIGEST ACTION REASON ...] [--reconsider ID ACTION REASON ...]
   run.py accept-limits <workspace> --writer ID --seen TOKEN --decision ID
@@ -1580,21 +1580,20 @@ class Run:
         return None
 
     def suggested_model(self, row, task=None):
-        """One effort step up to the configured ceiling, then the step-up seat, then nothing.
-        A verifier keeps its seat: it runs again because the work changed, not because it fell short."""
+        """Only a capability diagnosis on the last attempt can justify a step on its seat ladder."""
         if task is None:
             task = self.tasks.get(row["name"], {})
         if task.get("modelHold"):
             return None
+        last = row["history"][-1]
+        if (not last.get("reassessment", {}).get("capabilityFailure") or row["type"] == "verifier"
+                or last.get("reservation", {}).get("seat") != task.get("seat")
+                or last.get("modelProfile", "primary") != lifecycle().model_profile(self.settings)):
+            return task.get("model", row["model"])
         model, step_up = row["model"], lifecycle().active_seats(self.settings).get("step_up")
         name, _, effort = model.partition("@")
-        if task.get("seat"):
-            previous = row["history"][-1].get("modelProfile", "primary")
-            if (previous != lifecycle().model_profile(self.settings) or row["type"] == "verifier"
-                    or (model != step_up and name != task["model"].partition("@")[0])):
-                return task["model"]
-        if row["type"] == "verifier":
-            return model
+        if model != step_up and name != task["model"].partition("@")[0]:
+            return task["model"]
         ceiling = EFFORTS.index(self.settings["retry"]["effort_ceiling"])
         if effort in EFFORTS and EFFORTS.index(effort) < ceiling:
             return f"{name}@{EFFORTS[EFFORTS.index(effort) + 1]}"
@@ -5099,6 +5098,8 @@ def cmd_reassess(args):
                                                 for a in row["history"]):
             raise Refusal("this attempt was already reassessed or the approach was already tried; replan")
         previous["reassessment"] = {"evidence": evidence, "approach": approach}
+        if args.capability_failure:
+            previous["reassessment"]["capabilityFailure"] = True
         run.attention(f"Reassessed {args.task} after attempt {row['attempts']}: {evidence}. Next: {approach}")
         run.save()
         return {"ok": True, "task": args.task, "approach": approach}
@@ -6224,6 +6225,8 @@ def main(argv=None):
     p.add_argument("--task", required=True)
     p.add_argument("--evidence", required=True)
     p.add_argument("--approach", required=True)
+    p.add_argument("--capability-failure", action="store_true",
+                   help="the evidence shows the prior worker lacked capability; request one step up for this retry")
     p = command("note", cmd_note, writes=True)
     p.add_argument("--message", required=True)
     p = command("status", cmd_status)

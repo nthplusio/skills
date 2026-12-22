@@ -364,13 +364,16 @@ class Verification(Workspace):
                          (["check"], {"docs": ["build"]}, []))
         self.assertIn("docs waits on build", self.refused("dispatch", "--task", "docs", "--handle-id", "T-d"))
 
-    def test_a_failed_check_sends_the_worker_back_at_higher_effort_then_checks_again(self):
+    def test_a_failed_check_steps_up_only_after_a_capability_diagnosis_then_checks_again(self):
         self.start(*self.tasks())
         self.dispatch("build")
         self.finish("build")
         self.dispatch("check")
         advice = self.finish("check", "## Verification\nverifier-failed\n")["advice"]
-        self.assertIn(f"dispatch it again on {SONNET}@high", advice[0])
+        self.assertIn(f"dispatch it again on {SONNET}@medium", advice[0])
+        self.assertEqual(self.ok("next")["retry"][0]["suggestedModel"], f"{SONNET}@medium")
+        self.ok("reassess", "--task", "build", "--capability-failure", "--evidence", "Worker missed nested conflicts",
+                "--approach", "Trace the nested cases independently")
         retry = self.ok("next")["retry"]
         self.assertEqual([(r["task"], r["suggestedModel"]) for r in retry], [("build", f"{SONNET}@high")])
 
@@ -389,25 +392,31 @@ class Verification(Workspace):
         self.start(task("a"))
         self.dispatch("a")
         self.finish("a", "## Status\nblocked\n")
+        diagnose = ("reassess", "--task", "a", "--capability-failure", "--evidence", "Worker missed nested conflicts", "--approach")
+        self.ok(*diagnose, "Construct cases from a truth table")
         self.assertEqual(self.ok("next")["retry"][0]["suggestedModel"], f"{OPUS}@high")
         self.dispatch("a", "--model", f"{OPUS}@high")
         self.finish("a", "## Status\nblocked\n")
+        self.assertEqual(self.ok("next")["retry"][0]["suggestedModel"], f"{SONNET}@high")
+        self.ok(*diagnose, "Derive a recursive test generator")
         self.assertIsNone(self.ok("next")["retry"][0]["suggestedModel"])
 
     def test_a_reserved_retry_is_dispatched_on_the_suggested_seat(self):
         self.start(task("a"))
         self.dispatch("a")
         self.finish("a", "## Status\nblocked\n")
+        self.ok("reassess", "--task", "a", "--evidence", "The test database was unavailable",
+                "--approach", "Use a local fixture instead")
         self.ok("reserve", "--task", "a")
         found = self.ok("next")
         dispatch = re.findall(r"`([^`]+)`", found["doNow"][0])[1]
         self.assertIn(f"--seen {found['token']}", dispatch)
-        self.assertIn(f"--model {OPUS}@high", dispatch)
+        self.assertIn(f"--model {SONNET}@high", dispatch)
         dispatch = dispatch.replace("<the file holding the brief you sent it>", str(self.brief("a")))
         done = subprocess.run(dispatch.replace("<its handle>", "T-a2").replace("<kind>", "thread"), shell=True,
                               capture_output=True, text=True, env=self.env)
         self.assertEqual(done.returncode, 0, done.stderr)
-        self.assertEqual(self.row("a")["model"], f"{OPUS}@high")
+        self.assertEqual(self.row("a")["model"], f"{SONNET}@high")
 
     def test_the_final_check_covers_the_whole_run_and_runs_again_after_its_fixes(self):
         self.start(task("a"), task("b"), task("final", "verifier", dependsOn=["a", "b"]))
@@ -1435,7 +1444,7 @@ class StrictHandoff(Workspace):
         found = self.ok("next")
         self.assertEqual(found["awaitingResend"], [])
         self.assertEqual(found["launches"]["used"], 1)
-        self.assertEqual(found["retry"][0]["suggestedModel"], f"{OPUS}@high")
+        self.assertEqual(found["retry"][0]["suggestedModel"], f"{SONNET}@high")
 
     def test_a_resent_handoff_is_recorded_beside_the_one_it_replaces(self):
         self.start(task("a", maxAttempts=1))
