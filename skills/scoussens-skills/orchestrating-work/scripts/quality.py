@@ -390,7 +390,8 @@ def block(record, plan, ledger, name, brief=None):
     lines = ["## Criteria", "These criteria are quoted verbatim from the run's frozen record. Do not reword them; "
              "report against their ids."]
     if request := task.get("request"):
-        lines.append(f"Owner request: {request}")
+        lines.append(f"Owner request: {request}" if not brief.get("internal") else
+                     f"Request: {request} (author unverified at assignment; internal work only, no approval)")
     for item in active(record, set(scopes)):
         lines.append(f"- {item['id']}: {item['text']}")
     if fit := task.get("fit"):
@@ -1113,6 +1114,8 @@ def cmd_brief(args):
         for ident in cited:
             recorder().sibling("directives").design(run, ident)
         brief = {"decisions": cited, "at": now()}
+        if getattr(run, "goal", {}).get("routes", {}).get(task.get("request"), {}).get("internal"):
+            brief["internal"] = True
         row = run.rows[args.task]
         if row["history"] and not row["history"][-1].get("reservation", {}).get("issued"):
             current = attempt_brief(record, row)

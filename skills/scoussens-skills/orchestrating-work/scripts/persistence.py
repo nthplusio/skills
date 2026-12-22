@@ -1399,6 +1399,8 @@ def resume(root, handle, overview, cli, skill_text, store=None, hook=None, page=
                         "pageCommand": f"{resume_cmd} --page N" if items else None},
         "next": next_step,
     }
+    if "untracked" in (cursor := lead.get("cursors", {}).get("lead", {})):
+        card["intake"] = {"through": cursor.get("through"), "untracked": cursor["untracked"], "gap": cursor["gap"]}
     if any((run / "watchdog.paused").exists() for run in runs):
         card["monitoring"] = MONITORING_PAUSED
     if items and not faults and (len(pages) > 1 or not fits(card)):

@@ -1,6 +1,7 @@
 """Lead-only intake. The trusted host adapter supplies a local snapshot, never a worker's attachment."""
 
 from collections import Counter
+from contextvars import ContextVar
 from datetime import datetime, timezone
 from functools import lru_cache
 import hashlib
@@ -13,6 +14,9 @@ import subprocess
 import lifecycle
 import persistence as store
 from persistence import Refusal
+
+
+recorded_view = ContextVar("recorded_view", default=False)
 
 
 def digest(value):
@@ -61,7 +65,8 @@ def amp_control(words, goal, member):
 
 
 def original_message(message):
-    markers = ("fromExecutorThreadID", "threadSend", "fromToolUseID", "fromScheduleID", "fromPlugin", "watchdog", "relay")
+    markers = ("fromExecutorThreadID", "threadSend", "fromToolUseID", "fromSubagentToolUseID", "fromAutomation",
+               "automationType", "scheduleID", "fromScheduleID", "fromPlugin", "watchdog", "relay")
     return all(isinstance(info, dict) and all(info.get(key) is None for key in markers)
                for info in (message, message.get("meta", {})))
 
@@ -73,43 +78,63 @@ def amp_originals(thread, owner, since):
         result = subprocess.run(["amp", "threads", "export", thread], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                                 check=True, timeout=30)
         export = json.loads(result.stdout)
-        if (not isinstance(export, dict) or export.get("id") != thread or export.get("creatorUserID") != owner
-                or export.get("truncated", False) is not False or export.get("complete", True) is not True
-                or export.get("hasMore", False) is not False or not isinstance(export.get("meta", {}), dict)
-                or export.get("meta", {}).get("deleted")
-                or not isinstance(export.get("messages"), list) or not all(isinstance(m, dict) for m in export["messages"])):
-            raise ValueError
     except (OSError, subprocess.SubprocessError, ValueError):
         raise Refusal("cannot verify the Amp owner or full lead thread export; restore access and retry amp-sources") from None
+    return classify_amp(export, thread, owner, since)
+
+
+def classify_amp(export, thread, owner, since):
+    """A human-shaped prompt needs routing even if the export cannot prove its author."""
+    if (not isinstance(export, dict) or export.get("id") != thread or export.get("creatorUserID") != owner
+            or export.get("truncated", False) is not False or export.get("complete", True) is not True
+            or export.get("hasMore", False) is not False or not isinstance(export.get("meta", {}), dict)
+            or export.get("meta", {}).get("deleted")
+            or not isinstance(export.get("messages"), list) or not all(isinstance(m, dict) for m in export["messages"])):
+        raise Refusal("cannot verify the Amp owner or full lead thread export")
     created, observed = moment(since), datetime.now(timezone.utc)
     ids = Counter(m["protocolMessageID"] for m in export["messages"] if text(m.get("protocolMessageID")))
     messages = []
-    through = None
+    prompts = []
     for message in export["messages"]:
         if message.get("role") != "user":
             continue
         ref, version = message.get("protocolMessageID"), message.get("protocolMessageVersion")
-        through = ref if text(ref) and ids[ref] == 1 else None
-        meta, content = message.get("meta"), message.get("content")
-        if (not isinstance(meta, dict) or meta.get("fromUserID") != owner or meta.get("fromWebOrApp") is not True
-                or not original_message(message)):
+        meta, content = message.get("meta", {}), message.get("content")
+        if not isinstance(content, list) or not content or not all(isinstance(c, dict) for c in content):
+            raise Refusal("incomplete prompt body")
+        if all(c.get("type") == "tool_result" for c in content):
+            continue
+        if not text(ref) or ids[ref] != 1 or not isinstance(meta, dict):
+            raise Refusal("incomplete or ambiguous prompt identity")
+        prompts.append(ref)
+        if not original_message(message) or meta.get("fromUserID") not in (None, owner):
             continue
         at = moment(message.get("createdAt"))
         if at < created:
             continue
-        if (not through or type(version) is not int or version < 0 or message.get("deleted") or message.get("truncated")
-                or not isinstance(content, list) or not all(isinstance(c, dict) for c in content) or at > observed):
+        if type(version) is not int or version < 0 or message.get("deleted") or message.get("truncated") or at > observed:
             raise Refusal("incomplete or ambiguous original in the lead conversation; retry amp-sources")
         visible = [c for c in content if c.get("hidden") is not True]
+        if any(c.get("type") == "text" and not isinstance(c.get("text"), str) for c in visible):
+            raise Refusal("incomplete visible text")
         words = "\n".join(c["text"] for c in visible if c.get("type") == "text" and text(c.get("text")))
         if words.startswith(("[orchestrating-work:watchdog] ", "Orchestration watchdog: ")):
             continue
         if not words:
             raise Refusal("inspect the non-text original in the lead conversation")
-        messages.append({"conversation": thread, "id": ref, "author": owner, "revision": str(version),
+        # These protocol updates don't establish a visible edit. Controls still check the raw version.
+        context = len(content) - len(visible)
+        delivered = bool(meta.get("quickReply") and meta.get("quickReplyPending") is True
+                         and meta.get("quickReplyAfterDelivery") is True)
+        revision = max(0, version - context - delivered)
+        edited = message.get("editedAt") is not None
+        author = meta.get("fromUserID")
+        messages.append({"conversation": thread, "id": ref, "author": author, "revision": str(revision),
                          "at": message["createdAt"], "observedAt": observed.isoformat(), "text": words,
-                         "edited": version != 0 or message.get("editedAt") is not None, "single": len(visible) == 1})
-    return messages, through
+                         "edited": edited or revision != 0, "explicitEdit": edited,
+                         "control": author == owner and meta.get("fromWebOrApp") is True and version == 0
+                                    and not edited and len(visible) == 1})
+    return messages, prompts
 
 
 def amp_snapshot(run):
@@ -126,12 +151,25 @@ def amp_snapshot(run):
     owners = {p["principal"] for p in lead["principals"] if p["host"] == "Amp" and p["goal"] == goal}
     if owners and owner not in owners:
         raise Refusal("the current Amp account does not own this goal")
-    originals, through = amp_originals(thread, owner, lead["createdAt"])
+    host = {"host": "Amp", "lead": lead["id"], "lineage": lead["lineage"], "ownershipRevision": lead["ownershipRevision"],
+            "owners": {goal: [owner]}}
+    if recorded_view.get():
+        return {**host, "messages": []}
+    originals, prompts = amp_originals(thread, owner, lead["createdAt"])
+    prior = {r["source"]: r for r in lead.get("intake", {}).values() if r.get("direct") and not r.get("replaced")
+             and r["conversation"] == thread and r["host"] == "Amp"}
     messages = [m.copy() for m in originals]
     for message in messages:
         words = message["text"]
+        if old := prior.get(message["id"]):
+            if old["digest"] != hashlib.sha256(words.encode()).hexdigest():
+                message.update(edited=True, revision=str(int(old["revision"]) + 1), control=False)
+            elif old["edited"]:
+                message.update(edited=True, revision=old["revision"], control=False)
+            elif not message["explicitEdit"] and (not old["author"] or old.get("bylineAdded")) and message["author"]:
+                message.update(edited=False, revision=old["revision"])
         control = None
-        if not message["edited"] and message["single"] and moment(message["at"]) >= moment(run.goal["createdAt"]):
+        if message["control"] and moment(message["at"]) >= moment(run.goal["createdAt"]):
             control = amp_control(words, goal, run.workspace.name)
         if control:
             message["parts"] = {"1": control}
@@ -141,8 +179,7 @@ def amp_snapshot(run):
             message["parts"] = {str(i): {"kind": "request", "goal": goal, "scope": "goal", "offset": offset,
                                          "purpose": "design", "changed": False,
                                          "edited": message["edited"]} for i, offset in enumerate(starts, 1)}
-    return {"host": "Amp", "lead": lead["id"], "lineage": lead["lineage"], "ownershipRevision": lead["ownershipRevision"],
-            "owners": {goal: [owner]}, "messages": messages, "through": through}
+    return {**host, "messages": messages, "prompts": prompts, "through": prompts[-1] if prompts else None}
 
 
 class IncompleteRange(Refusal):
@@ -198,11 +235,12 @@ def adapter(run):
             # A separate adapter may supply richer part semantics, never a substitute for the original.
             matches = [m for m in saved if all(m.get(k) == message[k] for k in
                        ("conversation", "id", "author", "revision", "at", "text"))]
-            if len(matches) == 1 and matches[0]["parts"] and not message["edited"] and message["parts"]["1"]["kind"] == "request":
+            if (message["author"] and len(matches) == 1 and matches[0]["parts"] and not message["edited"]
+                    and message["parts"]["1"]["kind"] == "request"):
                 message["parts"] = matches[0]["parts"]
         host["messages"] = [m for m in saved if m.get("conversation") != run.lead["handle"]] + fresh["messages"]
         host["owners"].update(fresh["owners"])
-        host.update(host="Amp", through=fresh["through"])
+        host.update(host="Amp", through=fresh.get("through"), prompts=fresh.get("prompts", []))
     elif page := lead_page(run.lead, host):
         host["through"] = page["through"]
         known = {r["source"] for r in run.lead.get("intake", {}).values() if r.get("direct")}
@@ -225,6 +263,14 @@ def observe(run, source, conversation, part, principal, *, rule=False, words=Non
         host = adapter(run)
     conversation = "host-rule" if rule else conversation or run.lead["handle"]
     key = identity(host["host"], conversation, source, part)
+    if recorded_view.get() and host["host"] == "Amp" and conversation == run.lead["handle"]:
+        if not run.lead.get("cursors", {}).get("lead", {}).get("gap", True):
+            for item in run.lead.get("intake", {}).values():
+                proof = item.get("projection")
+                if (proof and not item.get("replaced") and proof["id"] == key and proof["author"] == principal
+                        and proof["ownershipRevision"] == run.lead["ownershipRevision"] and words is None):
+                    return proof
+        raise Refusal("refresh the lead's original observations with resume")
     matches = [m for m in host.get("rules" if rule else "messages", []) if m.get("id") == source
                and (rule or m.get("conversation") == conversation)]
     if len(matches) != 1:
@@ -344,6 +390,11 @@ def launch_holds(run, data):
                         and not run.lead.get("intake", {}).get(request, {}).get("direct"))
                     or run.lead.get("intake", {}).get(request, {}).get("run") != run.workspace.name):
                 held[name] = f"Verify and route implementation request {request} before launching {name}."
+                continue
+            if route.get("internal"):
+                import routing
+                if not routing.internal_current(run, route):
+                    held[name] = f"Recheck the unverified request {request} before launching {name}."
                 continue
             if not recorded_instruction(run.goal, proof):
                 held[name] = (f"The instruction for {request} is missing or superseded. Retire {name} or attach "
@@ -466,7 +517,7 @@ def pending_state(args):
     if fault or store.pending(records):
         raise Refusal("recover the lead first")
     if not lead or lead["status"] != "active":
-        return "not-lead", [], []
+        return "not-lead", [], [], []
     goals, faults = store.goals_of(records, lead["id"])
     if faults or not goals:
         raise Refusal("restore the goal records")
@@ -479,7 +530,7 @@ def pending_state(args):
     todo = routing.direct_pending(records, lead, goals)
     pending = [item["id"] for item in todo if not item.get("waiting")]
     held = [item["id"] for item in todo if item.get("waiting")]
-    return "pending" if pending else "clear", pending, held
+    return "pending" if pending else "clear", pending, held, [item["id"] for item in todo if item["unverified"]]
 
 
 if __name__ == "__main__":
@@ -496,10 +547,10 @@ if __name__ == "__main__":
     args = parser.parse_args()
     if args.command == "pending":
         try:
-            state, requests, held = pending_state(args)
+            state, requests, held, unverified = pending_state(args)
         except (Refusal, OSError, ValueError, KeyError, TypeError, AttributeError):
-            state, requests, held = "unknown", [], []
-        print(json.dumps({"state": state, "requests": requests, "held": held}))
+            state, requests, held, unverified = "unknown", [], [], []
+        print(json.dumps({"state": state, "requests": requests, "held": held, "unverified": unverified}))
         raise SystemExit({"pending": 1, "unknown": 2}.get(state, 0))
 
     import run as recorder

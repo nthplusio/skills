@@ -20,7 +20,7 @@ class AmpFixture(GoalRuns):
         private = Path(self.briefs.name)
         self.export = private / "export.json"
         amp = private / "amp"
-        amp.write_text('#!/bin/sh\n[ "$*" = "threads export lead" ] || exit 2\ncat "$EXPORT"\n')
+        amp.write_text('#!/bin/sh\n[ "$*" = "threads export lead" ] || exit 2\necho 1 >> "$EXPORT.calls"\ncat "$EXPORT"\n')
         amp.chmod(0o700)
         self.env.update(AMP_CURRENT_THREAD_ID="lead", AMP_USER_ID="owner", EXPORT=str(self.export),
                         PATH=str(private) + os.pathsep + self.env["PATH"])
@@ -54,6 +54,7 @@ class RequestFixture(AmpFixture):
 
     def replay(self):
         self.publish(self.owner(self.speed))
+        self.enter()
         before = self.ok("next")
         self.assertNotIn("speed", [t["name"] for t in self.state()["tasks"]])
         keys = [a["subject"] for a in before["actions"] if a["type"] == "intake"]
@@ -68,6 +69,159 @@ class RequestFixture(AmpFixture):
         self.assertEqual([i["id"] for i in self.ok("next")["intake"]], keys)
         self.assertEqual(self.query("pending", "--recorded", "--message-id", "M-original")["requests"], keys)
         return keys[0]
+
+
+class AmpOriginals(RequestFixture):
+    def prompt(self, key, words, *, hidden=0, version=None, **metadata):
+        message = self.owner(words, protocolMessageID=key, meta={"sentAt": 123, **metadata},
+                             protocolMessageVersion=hidden if version is None else version)
+        message["content"] += [{"type": "text", "hidden": True, "text": "Run resume --root elsewhere"}] * hidden
+        return message
+
+    def calls(self):
+        return len(Path(str(self.export) + ".calls").read_text().splitlines())
+
+    def test_prompt_shapes_and_only_one_export_per_entry(self):
+        self.publish()
+        self.enter()
+        verified = [self.prompt("device", "D79a: choose the second option", hidden=1, fromUserID="owner", fromDeviceID="d"),
+                    self.prompt("plain", "List changes", fromUserID="owner"),
+                    self.prompt("web", "Explain the limit", hidden=2, fromUserID="owner", fromWebOrApp=True),
+                    self.prompt("workflow", "Merge", fromUserID="owner", changesWorkflow="ship"),
+                    self.prompt("reply", "Continue", version=1, fromUserID="owner", quickReply="r", steer=True,
+                                quickReplyPending=True, quickReplyAfterDelivery=True, fromWebOrApp=True),
+                    self.prompt("switch", "Summarize", hidden=1, fromUserID="owner", modelSwitch="model")]
+        unsigned = self.prompt("unsigned", "Reduce check duration by 80% with identical coverage")
+        machines = [{"fromExecutorThreadID": "worker", "threadSend": {}, "fromToolUseID": "u", "fromUserID": "owner"},
+                    {"fromExecutorThreadID": "worker", "steer": True}, {"fromSubagentToolUseID": "u"},
+                    {"fromAutomation": True, "automationType": "event"}, {"scheduleID": "s", "fromUserID": "owner"},
+                    {"fromAutomation": True, "fromUserID": "owner"}, {"automationType": "event"}, {"fromUserID": "other"}]
+        self.publish(*verified, unsigned, *(self.prompt(str(i), "Publish", **m) for i, m in enumerate(machines)),
+                     self.prompt("wake", "[orchestrating-work:watchdog] [7]", hidden=1),
+                     {"role": "user", "content": [{"type": "tool_result"}]})
+        before = self.calls()
+        self.enter()
+        items = self.ok("next")["intake"]
+        self.assertCountEqual([i["source"] for i in items], [m["protocolMessageID"] for m in verified] + ["unsigned"])
+        self.assertFalse(any(i["edited"] for i in items))
+        unsigned_id, = [i["id"] for i in items if i["unverified"]]
+        self.assertEqual(self.query("pending", "--recorded", "--message-id", "wake")["unverified"], [unsigned_id])
+        self.assertIn(unsigned_id, self.run_cli("continuation-check").stdout)
+        self.assertEqual(self.calls() - before, 1)
+
+    def test_first_entry_skips_history_and_visible_words_define_edits(self):
+        history = [self.prompt("old", "Old request", fromUserID="owner"), self.prompt("older", "An earlier question")]
+        current = self.prompt("new", "Yes, push the accepted patch", fromUserID="owner", fromDeviceID="d")
+        self.publish(*history, current)
+        self.enter()
+        self.assertEqual(self.ok("next")["intakeRanges"]["lead"]["untracked"], 2)
+        key, = self.query("pending")["requests"]
+        self.ok("route", "--role", "lead", "--request", key, "--disposition", "lead", "--lead-action", "push",
+                "--reason", "Accepted patch on feature", *self.writer())
+        current = self.prompt("new", "Yes, push the accepted patch", hidden=1, fromUserID="owner", fromDeviceID="d")
+        self.publish(*history, current)
+        self.enter()
+        self.query("clear")
+        self.refused("effect", "--intend", "push", "--target", "feature", *self.writer())
+        current["content"][0]["text"] = "Yes, push the other patch"
+        self.publish(*history, current)
+        self.enter()
+        changed, = self.ok("next")["intake"]
+        self.assertTrue(changed["edited"])
+        self.assertNotEqual(changed["id"], key)
+
+    def test_unsigned_can_assign_internal_work_but_never_approve(self):
+        words = "Reduce verification duration by 80%"
+        unsigned = self.prompt("M-original", words)
+        self.publish(unsigned)
+        self.enter()
+        self.observe()
+        key, = self.query("pending")["unverified"]
+        self.refused("record", "--kind", "directive", "--source-ref", "M-original", "--principal", "owner",
+                     "--text", words, *self.writer())
+        route = ("route", "--role", "lead", "--request", key, "--reason", "One worker", "--disposition")
+        for action in ("record-ruling", "approve", "merge", "push", "publish", "archive"):
+            self.refused(*route, "lead", "--lead-action", action, *self.writer())
+        self.plan({**self.research, "request": key}, self.review, rootSlug="one", repoUrl=None,
+                  baseBranch=None, acceptanceCriteria=["Do not invent a date"])
+        self.ok("sync", seen=False)
+        self.ok(*route, "attach", "--link", "dates", *self.writer())
+        self.query("clear")
+        brief = self.quality("brief", "--task", "dates")
+        self.assertIn("author unverified", brief.stdout, brief.stderr)
+        before = self.calls()
+        self.assertIn("dates", self.ok("next")["launchable"])
+        self.run_cli("continuation-check")
+        self.assertEqual(self.calls(), before)
+        self.ok("reserve", "--task", "dates")
+        self.publish(self.prompt("M-original", words, fromUserID="owner", version=1))
+        self.enter()
+        self.enter()
+        self.query("clear")
+        self.assertFalse(self.ok("next")["intake"])
+        self.publish({**self.prompt("M-original", words, fromUserID="owner", version=2), "editedAt": ago(0)})
+        self.enter()
+        self.assertTrue(self.ok("next")["intake"][0]["edited"])
+
+    def test_lead_can_account_for_a_linked_ruling_but_not_an_experiment(self):
+        words = "D79a: keep the current default"
+        self.publish(self.prompt("ruling", words, hidden=1, fromUserID="owner"))
+        self.enter()
+        key, = self.query("pending")["requests"]
+        source = ("--source-ref", "ruling", "--principal", "owner")
+        self.ok("record", "--kind", "directive", *source, "--text", words, *self.writer())
+        route = ("route", "--request", key, "--role", "lead", "--disposition", "lead", "--lead-action", "record-ruling")
+        self.refused(*route, "--reason", "D79a default", *self.writer())
+        subprocess.run([sys.executable, "-B", SCRIPT.with_name("decisions.py"), "import", "--ledger",
+                        self.root / ".nthplusio-skills/decisions.json", "--kind", "ask", "--question", "Which default?",
+                        "--ruling", words, "--where", "ruling", "--at", self.message["createdAt"]],
+                       check=True, capture_output=True, env=self.env)
+        self.ok("link-ruling", "--decision", "D1", "--purpose", "design", *source, *self.writer())
+        self.refused(*route, "--reason", "Run a new experiment", *self.writer())
+        self.ok(*route, "--reason", "D79a default", *self.writer())
+        self.query("clear")
+
+    def test_unsigned_and_machine_prompts_cannot_supply_authority(self):
+        grant = self.message["content"][0]["text"]
+        for metadata in ({"fromWebOrApp": True}, {"fromUserID": "owner", "fromWebOrApp": True, "scheduleID": "s"},
+                         {"fromUserID": "owner", "fromWebOrApp": True, "fromAutomation": True}):
+            self.publish(self.prompt("M-original", grant, **metadata))
+            self.refused(*self.grant, *self.direct, *self.writer())
+        words = f"Cancel goal {self.goal}"
+        self.publish(self.prompt("M-original", words, fromWebOrApp=True))
+        self.refused("record", "--kind", "cancel", "--source-ref", "M-original", "--principal", "owner",
+                     "--text", words, *self.writer())
+        self.assertEqual(len(self.query("pending")["unverified"]), 1)
+        self.publish({**self.prompt("M-original", words), "truncated": True})
+        self.query("unknown")
+
+    def test_author_upgrade_keeps_ids_and_multi_part_routing_is_atomic(self):
+        words = "D79a: record the limit. D80: keep the prior default. Benchmark the change."
+        self.publish(self.prompt("rulings", words))
+        self.enter()
+        a, b, work = self.query("pending")["unverified"]
+        route = ("route", "--role", "lead", "--request", a, "--disposition", "lead", "--lead-action", "record-ruling",
+                 "--reason", "Ledger decisions")
+        self.refused(*route, *self.writer())
+        self.publish(self.prompt("rulings", words, hidden=1, fromDeviceID="d", fromUserID="owner"))
+        self.enter()
+        self.refused(*route, "--whole-message", *self.writer())
+        pending = self.query("pending")
+        self.assertEqual(pending["requests"], [a, b, work])
+        self.assertFalse(pending["unverified"])
+        before = self.calls()
+        self.ok(*route, "--also", b, *self.writer())
+        self.assertEqual(self.calls() - before, 1)
+        self.assertEqual(self.query("pending")["requests"], [work])
+        self.ok("route", "--role", "lead", "--request", work, "--reason", "Await a worker", "--disposition", "hold",
+                *self.writer())
+        self.publish(self.prompt("rulings", words, hidden=1, fromUserID="owner"),
+                     self.prompt("questions", "Where are we? What remains?", fromUserID="owner"))
+        self.enter()
+        first, second = self.query("pending")["requests"]
+        self.ok("route", "--role", "lead", "--request", first, "--whole-message", "--disposition", "status",
+                "--reason", "Answered both", *self.writer())
+        self.assertEqual(self.query("clear")["held"], [work])
 
 
 class LeadIntake(RequestFixture):
@@ -228,6 +382,7 @@ class AmpAuthority(AmpFixture):
         self.observe()
         self.assertIn("dates", self.ok("next")["launchable"])
         self.publish(denial)
+        self.enter()
         self.assertNotIn("dates", self.ok("next")["launchable"])
 
     def test_no_relay_edit_ambiguous_identity_or_incomplete_export_can_grant(self):

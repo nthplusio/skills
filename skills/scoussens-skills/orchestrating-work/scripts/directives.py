@@ -61,24 +61,33 @@ def citations(run, task):
     request = task.get("request")
     routes = getattr(run, "goal", {}).get("routes", {})
     inbox = getattr(run, "lead", {}).get("intake", {})
+    parts = set()
     for key, route in routes.items():
         item = inbox.get(key, {})
         if (item.get("direct") and not item.get("replaced") and item.get("run") == run.workspace.name
-                and route["disposition"] == "attach" and route["link"] == task["name"] and key != request):
-            raise Refusal(f"restore the worker's request {key} and sync before issuing a brief")
+                and route["disposition"] == "attach" and route["link"] == task["name"]):
+            if route.get("primary", key) != request:
+                raise Refusal(f"restore the worker's request {key} and sync before issuing a brief")
+            if route.get("observation"):
+                parts.add(route["observation"]["id"])
     if not request:
         return set()
     route = routes.get(request, {})
+    if route.get("internal"):
+        if route["link"] != task["name"] or not routing.internal_current(run, route):
+            raise Refusal("refresh the internal assignment's original before issuing a brief")
+        return set()
     proof = route.get("observation")
     if (not proof or route["disposition"] != "attach" or route["link"] != task["name"]
             or inbox[request]["run"] != run.workspace.name or not routing.current(run, route, intake.adapter(run))):
         raise Refusal(f"verify and attach the current request {request} before issuing a brief")
+    parts.add(proof["id"])
     required = {e["id"] for e in (run.ledger or {}).get("entries", []) if e["kind"] == "ask"
                 and e["status"] == "answered" and not e.get("supersededBy") and e["ruling"]["where"] == proof["source"]}
     for key, link in run.goal.get("rulings", {}).items():
-        if link["observation"]["id"] == proof["id"] and not quality.entry(run.ledger, key):
+        if link["observation"]["id"] in parts and not quality.entry(run.ledger, key):
             raise Refusal(f"restore the linked request's missing ruling {key}")
-        if key in required and link["observation"]["id"] != proof["id"]:
+        if key in required and link["observation"]["id"] not in parts:
             raise Refusal(f"{key} cites a different source part; reconcile the ruling")
     return required
 
