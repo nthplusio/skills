@@ -156,7 +156,9 @@ def own_conditions(repo, number, head):
         failed.append("reviews unreadable, so the bot review and changes requests are unknown")
     else:
         reviews = [review for page in pages for review in page]
-        bots = sorted({r["user"]["login"] for r in reviews if is_bot(r.get("user"))})
+        bots = sorted({r["user"]["login"] for r in reviews if is_bot(r.get("user"))
+                       and r.get("commit_id") == head and r.get("submitted_at")
+                       and r.get("state") in ("APPROVED", "COMMENTED", "CHANGES_REQUESTED")})
         if bots:
             observed["bot_review"] = ", ".join(bots)
         else:

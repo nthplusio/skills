@@ -1,0 +1,21 @@
+# Proof for higher-risk changes
+
+## Choose the checks
+
+Read the enabled references from the resolved review profile. To make a requirement automatic, put a standalone, case-sensitive line such as `review-proof: browser independent` in a reference file. Separate kinds with whitespace. The four kinds are `browser`, `migration-identity`, `migration-runtime` and `independent`. Use a separate reference for each distinct applicability rule: a migration rename and a migration execution need not apply to the same changes.
+
+`brief.py` lists the union of directives across each reference's files. For every reference with a directive, record exactly one `references` entry with its `ref`, `status` and nonblank `note`. Use `checked` when it applies. Use `na` only with a reason tied to the diff, such as “Only README changed; no rendered surface.” Missing, duplicate or open results block clearance. Disabled references contribute nothing. No check follows from a category name alone.
+
+Add any applicable requirements from prose, tickets or the actual change to the assessment's `required_proof` list, for example `"required_proof": ["migration-runtime", "independent"]`. Omitting this list means no *additional* requirements. An empty list never cancels a directive. Scripts cannot infer requirements from prose or tell whether a claimed exclusion is justified. The owner checks both. `independent` requires separate review evidence, not a runtime record.
+
+## Record what happened
+
+Keep the raw manifest and output. Give `verification_session.py` the usual pinned arguments plus `--environment` and `--location` for the runtime and retained evidence. A zero exit produces `unverified`, not `pass`. Inspect the output and compare actual states with the contract. A planned `--state` is not an observation.
+
+Store observations under the assessment's `proof` object, keyed by kind. Each record needs `head` and `base` matching the assessment's full SHAs, nonblank `environment` and `location` (inspectable log or artifact), `result` and a `gaps` list. Only `"result": "pass"` with `"gaps": []` clears the check. If present, `exit_code` must be zero and `exclusions` empty. Keep failed runs and missing states visible; hold the action until a new run closes the gaps. Do not change the pins on old evidence.
+
+- **`migration-identity`** is a list of records, one per rename. Before changing an identifier, check the runner's history and checksum rules in every relevant environment using authorized read-only access. Record distinct repository-relative paths `old` and `new`, `history` (query and observed entries), `checksum` (runner checksum and comparison) and boolean `applied`. Only confirmed `false` clears a rename. If history is inaccessible, ambiguous or inconsistent, stop. Preserve an applied migration and add a corrective migration rather than renumbering it. Check each proposed path pair against the reviewed pre-write pins; review the resulting head again.
+- **`migration-runtime`** is one record. Use a disposable instance of the target engine at the supported version, seeded from the base with representative data. Record `engine`, `"mode": "real"` and `"disposable": true`. In `states`, give `forward`, `data` and `rollback` or `restore` their own result and observation, for example `"data": {"result": "pass", "observed": "All 12 seeded rows retained their original IDs"}`. Verify the recovery strategy the repository actually uses, including recovered data. A failed rollback still blocks even if a later restore succeeded. Simulation, generated SQL and static inspection do not exercise the engine.
+- **`browser`** is one record. Identify `browser` and `page`, verify the served build at `head`, and set `"rendered": true` only after inspecting the running page. Map each actual state to its observed behavior in `states`, for example `{"dark 390px, invalid submission": "Error visible beside email; focus returned to email"}`. Cover the states named by the reference, including interactions. Source inspection, a screenshot filename or a list of intended widths is not a rendered result.
+
+`risk_proof.require(item, policy)` checks the recorded evidence, not the content at `location`. The owner must inspect that content, verify coverage and enforce independent review when the returned set contains `independent`.

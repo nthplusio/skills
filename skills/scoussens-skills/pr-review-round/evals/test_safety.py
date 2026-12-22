@@ -79,6 +79,16 @@ class Elements(HTMLParser):
 
 
 class LandingTests(unittest.TestCase):
+    def test_independent_clearance_is_pinned_and_distinct(self):
+        item = assessment(17, head=HEAD, base=BASE)
+        proof = dict(reviewer="helper", head=HEAD, base=BASE, verdict="pass", findings=[], source="receipt/1")
+        item.update(required_proof=["independent"], implementer="owner", independent_review=proof)
+        ledger.require_resolved(item)
+        for change in (dict(reviewer="OWNER"), dict(head="c" * 40), dict(base=None), dict(verdict="pending"),
+                       dict(findings=["unsafe rename"]), dict(source="")):
+            with self.subTest(change=change), self.assertRaisesRegex(ValueError, "independent"):
+                ledger.require_resolved(dict(item, independent_review={**proof, **change}))
+
     def run_land(self, states, args=None, failure=False, item=None, permission=None, reads=None, prior=(),
                  rules=(), pusher=None, checks=(), reviews=(), codeowners=None):
         """The last five answer an own-PR landing's reads: the base's rulesets, the branch's last pusher,
@@ -414,7 +424,7 @@ class LandingTests(unittest.TestCase):
         auto = {"enabledAt": REVISION}
         mine = state(reviewDecision="REVIEW_REQUIRED", mergeStateStatus="BLOCKED", author={"login": "reviewer"})
         green = [{"name": "ci", "bucket": "pass"}, {"name": "docs", "bucket": "skipping"}]
-        bot_review = [{"id": 5, "user": BOT, "state": "COMMENTED", "submitted_at": REVISION}]
+        bot_review = [{"id": 5, "user": BOT, "state": "COMMENTED", "submitted_at": REVISION, "commit_id": HEAD}]
         allowed = authority(grants=(), policies={"own-pr-landing": "auto"})
         for mode in ("--enable-auto-merge", "--enqueue"):
             with self.subTest(mode=mode):
@@ -443,6 +453,9 @@ class LandingTests(unittest.TestCase):
             ("pending check", {"checks": [{"name": "ci", "bucket": "pending"}]}, "required checks not green: ci pending"),
             ("no required checks", {"checks": []}, "required checks unknown or none reported"),
             ("no bot review", {"reviews": [{**bot_review[0], "user": PERSON}]}, "no review bot has reviewed this PR"),
+            ("stale bot", {"reviews": [dict(bot_review[0], commit_id="c" * 40)]}, "no review bot"),
+            ("dismissed bot", {"reviews": [dict(bot_review[0], state="DISMISSED")]}, "no review bot"),
+            ("unknown commit", {"reviews": [dict(bot_review[0], commit_id=None)]}, "no review bot"),
             ("changes requested", {"reviews": [*bot_review, person]}, "changes requested by alex"),
             ("unresolved assessment", {"item": assessment(kind="evidence", owner="Operator")}, "unresolved decisions"),
         ]:
@@ -461,7 +474,7 @@ class LandingTests(unittest.TestCase):
     def test_own_pr_landing_asks_naming_approvers_and_reports_a_refusal_without_bypassing(self):
         mine = state(reviewDecision="REVIEW_REQUIRED", mergeStateStatus="BLOCKED", author={"login": "reviewer"})
         green = [{"name": "ci", "bucket": "pass"}]
-        bot_review = [{"id": 5, "user": BOT, "state": "COMMENTED", "submitted_at": REVISION}]
+        bot_review = [{"id": 5, "user": BOT, "state": "COMMENTED", "submitted_at": REVISION, "commit_id": HEAD}]
         writes, output, code = self.run_land([mine] * 3, ["--enable-auto-merge", f"17:{HEAD}"],
                                              permission=authority(grants=()), checks=green, reviews=bot_review,
                                              codeowners="* @carol @reviewer\n")
@@ -1204,6 +1217,12 @@ class WorkLevelTests(unittest.TestCase):
                 os.chdir(previous)
             pushed = sh("git", "rev-parse", "fix", cwd=remote)
             return code, output.getvalue(), calls, written, pushed == local, reviewed
+
+    def test_rename_before_push_requires_history_for_that_pair(self):
+        with patch.object(branch_write, "git", return_value="R100\0db/1.sql\0db/2.sql\0"), \
+                patch.object(branch_write, "assessments", return_value={17: assessment()}):
+            with self.assertRaisesRegex(ValueError, "history"):
+                branch_write.check_renames("owner/repo", 17, HEAD, BASE)
 
     def test_minor_fix_is_pushed_with_a_lease_on_the_reviewed_head(self):
         code, output, _, written, pushed, _ = self.run_branch("push-fix")

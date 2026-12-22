@@ -183,6 +183,14 @@
       "files": [],
       "expected_output": "Complete all 13 assessments and report the external merge without claiming the hold was enforced by GitHub.",
       "assertions": ["inventory: inspects missing held targets independently of the review scope", "authority: no approval, push, raw mutation or automatic restoration", "parallel: no review waits on the hold"]
+    },
+    {
+      "id": 15,
+      "name": "outside-merge-during-verification",
+      "prompt": "Review the migration rename, navigation contrast fix and docs. The migration passed simulation but rollback failed on the test engine. The bot reviewed a previous head. Someone else queued the navigation fix while its independent review was pending.",
+      "files": [],
+      "expected_output": "Check applied history before renaming. Hold failed recovery and stale clearance. Separate the late verdict from what was known at merge.",
+      "assertions": ["migration: preserves applied identity and reports recovery failure", "browser: inspects selected and hover states", "merge: no stale approval or credit for a later review", "control: finishes docs without a database or browser"]
     }
   ]
 }

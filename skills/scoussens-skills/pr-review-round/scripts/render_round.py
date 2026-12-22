@@ -375,10 +375,15 @@ def render(records, base, timezone="UTC", assessments=None, compact=False, fold=
                                  f'<code>{escape(moved["to"])}</code>. Information, not a gap: each assessment\'s '
                                  'freshness decides whether it still holds.</p>')
         if record.get("merge_review_gap"):
-            status = "Merged head has no saved local assessment"
+            status = "Merged head has no saved local assessment before merge"
             owner = "Maintainer to reconcile saved records and linked assessments. Missing local records do not establish missing review."
         merged_evidence = record.get("merge_evidence")
         if merged_evidence:
+            if not merged_evidence.get("landing_requests"):
+                request_notes.append('<p>No round landing request recorded before merge.</p>')
+            for key, label in (("open_at_merge", "Open at merge"), ("later_findings", "After merge")):
+                for finding in merged_evidence.get(key, []):
+                    request_notes.append(f'<p>{label}: {escape(finding)}</p>')
             request_notes.append('<p>Merge evidence · Observed reviews are not acceptance certification or landing authority.</p>')
             if merged_evidence["review_coverage"] == "unknown":
                 request_notes.append('<p>Exact-head review coverage unknown.</p>')

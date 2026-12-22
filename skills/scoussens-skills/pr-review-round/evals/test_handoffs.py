@@ -320,8 +320,10 @@ class HandoffTests(unittest.TestCase):
         older = assessment(482, "code", "Author", head="e" * 40, base=record["base"])
         merged = {**raw["pr"], "isDraft": False, "state": "MERGED", "reviewDecision": "APPROVED",
                   "mergeStateStatus": "CLEAN", "mergedAt": REVISION}
-        for seen_head, expected in (("e" * 40, True), (record["head"], False)):
-            saved = {**older, "head": seen_head}
+        before = "2026-11-01T00:00:00Z"
+        for seen_head, at, expected in (("e" * 40, before, True), (record["head"], before, False),
+                                        (record["head"], REVISION, True)):
+            saved = {**older, "head": seen_head, "assessed_at": at}
             output = io.StringIO()
             with patch.object(sys, "argv", ["round_report.py", "main", "--since", REVISION, "--me", "reviewer"]), \
                     patch.object(round_report, "repo_slug", return_value=record["repository"]), \

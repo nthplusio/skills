@@ -17,6 +17,7 @@ from pathlib import Path
 
 from review_config import SKILL, resolve
 from review_requests import collect, reconcile
+from risk_proof import configured
 
 
 def can_reuse(repo, number, head):
@@ -65,6 +66,11 @@ def brief(number, head, tickets, root, config=None):
         "Then this list, filled in:\n\n```json\n"
         + json.dumps(skeleton, indent=2) + "\n```",
     ]
+    obligations = configured(policy)
+    sections.insert(5, "## Proof\nFor each applicable reference, collect the required evidence at the exact head "
+                    "and base. Record additional kinds required by prose in `required_proof`. Report gaps, not "
+                    "a pass based on command exit alone. See `references/risk-proof.md`."
+                    + "".join(f"\n- {name}: {', '.join(sorted(kinds))}" for name, kinds in obligations.items()))
     if policy["disabled"]:
         sections.insert(5, "Disabled by the profile, not checked: " + ", ".join(policy["disabled"]) + ".")
     return "\n\n".join(sections) + "\n"

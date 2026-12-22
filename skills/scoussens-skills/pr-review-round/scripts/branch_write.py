@@ -17,7 +17,8 @@ from pathlib import Path
 import re
 import subprocess
 
-from ledger import check_authority, record_write
+from ledger import assessments, check_authority, record_write
+from risk_proof import require_identity
 from review_write import api
 
 MINOR_LINES = 50
@@ -36,6 +37,23 @@ def changed_lines(head):
         added, deleted, _ = line.split("\t", 2)
         total += int(added) + int(deleted) if added != "-" else MINOR_LINES + 1
     return total
+
+
+def check_renames(repo, number, head, base):
+    fields = iter(git("diff", "--name-status", "-z", "-M", head, "HEAD").split("\0"))
+    for status in fields:
+        if not status:
+            break
+        old = next(fields)
+        new = next(fields) if status.startswith("R") else ""
+        if status != "D" and not new:
+            continue
+        if not re.search(r"(?i)(?:migrat|changelog|\.sql$)", old):
+            continue
+        item = assessments(repo).get(number, {})
+        if not new or item.get("head") != head or not base or item.get("base") != base:
+            raise ValueError("preserve migration identity or verify the rename against applied history and checksums")
+        require_identity(item, old, new)
 
 
 def main():
@@ -71,6 +89,8 @@ def main():
             raise RuntimeError("HELD: head changed or PR closed; review current state again")
         if args.action == "push-fix" and (pr["head"].get("repo") or {}).get("full_name") != args.repo:
             raise RuntimeError("HELD: the branch lives in a fork; ask the author to apply the fix")
+        if args.action == "push-fix":
+            check_renames(args.repo, args.number, args.head, pr.get("base", {}).get("sha"))
         if not args.write:
             print(f"HELD: {args.action} #{args.number} at {args.head}; no write authorized")
             return 0

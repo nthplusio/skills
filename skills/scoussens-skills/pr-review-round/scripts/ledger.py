@@ -649,16 +649,26 @@ def current_assessment(bundle, repo, number, live, conflict_ok=False):
     return assessment, verdict
 
 
-def require_resolved(assessment):
+def require_resolved(assessment, config=None):
+    import risk_proof
     blockers = unresolved(assessment)
     if blockers:
         raise ValueError("unresolved decisions: " + "; ".join(f'{d["owner"]}: {d["unblock"]}' for d in blockers))
+    if "independent" in risk_proof.require(assessment, review_config(".", config)):
+        proof = assessment.get("independent_review") or {}
+        author = assessment.get("implementer")
+        if not isinstance(proof, dict) or not all(isinstance(s, str) and s.strip() for s in
+                (author, proof.get("reviewer"), proof.get("source"))) or (
+                author.strip().casefold() == proof["reviewer"].strip().casefold()
+                or proof.get("head") != assessment["head"] or proof.get("base") != assessment["base"]
+                or proof.get("verdict") != "pass" or proof.get("findings") != []):
+            raise ValueError("need a clean independent review and receipt on this head and base")
 
 
 def check_clearance(bundle, repo, number, live):
     """Fresh or Benign verdict for a current assessment with no unresolved decisions; raises otherwise."""
     assessment, verdict = current_assessment(bundle, repo, number, live)
-    require_resolved(assessment)
+    require_resolved(assessment, bundle.get("review_config"))
     return verdict
 
 

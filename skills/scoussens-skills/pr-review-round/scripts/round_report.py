@@ -192,10 +192,25 @@ def merge_evidence(pr, assessments, reviews, gaps, writes=()):
     unknown = any(g in gaps for g in ("reviews", "history-collection"))
     # Each reviewer's latest decisive review that could have gated the merge:
     # an approval withdrawn before the merge, or given after it, did not.
-    standing = [r for r in effective_reviews([r for r in reviews if timing(r.get("submittedAt")) != "after merge"]).values()
+    unknown |= any(r.get("state") in ("APPROVED", "CHANGES_REQUESTED", "DISMISSED") and
+                   timing(r.get("submittedAt")) not in ("before merge", "after merge") for r in reviews)
+    effective = effective_reviews([r for r in reviews if timing(r.get("submittedAt")) == "before merge"])
+    standing = [r for r in effective.values()
                 if r.get("state") == "APPROVED" and r.get("commitOid") == head]
+    pinned = [a for a in assessments if a["head"] == head]
+    prior = max((a for a in pinned if timing(a["assessed_at"]) == "before merge"),
+                key=lambda a: instant(a["assessed_at"]), default={})
+    outstanding = [d["summary"] for d in prior.get("decisions", []) if d["kind"] != "ready"
+                   and timing((d.get("waiver") or {}).get("at")) != "before merge"]
+    outstanding.extend(f"Changes requested by {actor}" for actor, r in effective.items()
+                       if r.get("state") == "CHANGES_REQUESTED" and r.get("commitOid") == head)
+    if "independent" in prior.get("required_proof", []) and (prior.get("independent_review") or {}).get("verdict") != "pass":
+        outstanding.append("Independent review pending")
     merger = pr.get("mergedBy")
     return {
+        "premerge_assessment": bool(prior), "open_at_merge": outstanding,
+        "later_findings": [d["summary"] for a in pinned if timing(a["assessed_at"]) == "after merge"
+                           for d in a["decisions"] if d["kind"] != "ready"],
         "merged_by": merger.get("login") if isinstance(merger, dict) else merger,
         # None when reviews could not be read: unknown is not "nobody approved".
         "human_approval_at_head": None if unknown else any((r.get("author") or {}).get("type") == "User" for r in standing),
@@ -203,6 +218,7 @@ def merge_evidence(pr, assessments, reviews, gaps, writes=()):
                               for r in standing],
         "landing_requests": [{"action": w.get("action"), "at": w.get("at")} for w in writes
                              if w.get("number") == pr.get("number") and w.get("head") == head
+                             and timing(w.get("at")) == "before merge"
                              and w.get("action") in ("enqueue", "enable-auto-merge", "stack-merge")],
         "local_assessments": [{"at": a["assessed_at"], "timing": timing(a["assessed_at"]),
                                "provenance": a.get("provenance") or "Saved local assessment"}
@@ -457,9 +473,15 @@ def main():
         rec["assessment_history"] = [a for a in saved if a["number"] == n]
         if p.get("state") == "MERGED":
             rec["merge_evidence"] = merge_evidence(p, rec["assessment_history"], reviews, evidence.get("failedFetches", []), recorded)
-            rec["merge_review_gap"] = not rec["merge_evidence"]["local_assessments"]
+            found = rec["merge_evidence"]
+            rec["merge_review_gap"] = not found["premerge_assessment"]
+            if not found["landing_requests"]:
+                print(f'#{n} merged without a recorded round landing request', file=sys.stderr)
+            for key in ("open_at_merge", "later_findings"):
+                if found[key]:
+                    print(f'#{n} {key}: {", ".join(found[key])}', file=sys.stderr)
             if rec["merge_review_gap"]:
-                print(f'Merged head has no saved local assessment: #{n} {rec["head"]}; check linked assessments and exact-head reviews', file=sys.stderr)
+                print(f'Merged head has no saved local assessment before merge: #{n} {rec["head"]}; check linked assessments and exact-head reviews', file=sys.stderr)
         collected.append((rec, evidence))
         out.append(rec)
 

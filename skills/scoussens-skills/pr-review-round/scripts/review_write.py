@@ -194,7 +194,7 @@ def main():
         # check_authority above covered the landing either write can release: approvals, or the
         # dismiss policy or grant whose question names it.
         if args.action in ("approve", "reapprove", "dismiss"):
-            require_resolved(assessment)
+            require_resolved(assessment, bundle.get("review_config"))
         if write == "dismiss-bot":
             granted = any(g.get("pr") == args.number and g.get("action") == write for g in authority.get("grants", []))
             body += verified_bot_findings(args.repo, args.number, args.review_id, assessment, granted)

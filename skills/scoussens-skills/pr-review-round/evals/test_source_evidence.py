@@ -92,6 +92,10 @@ class SourceEvidenceTests(unittest.TestCase):
         self.assertEqual(row['assessment'], later)
         self.assertEqual(len(row['assessment_history']), 2)
         self.assertFalse(row['merge_review_gap'])
+        self.assertEqual(row['merge_evidence']['open_at_merge'], ['Live workflow acceptance', 'Changes requested by Alex'])
+        self.assertIn('After merge: Live workflow acceptance', page)
+        late, _ = self.collect(saved=[later])
+        self.assertTrue(late['merge_review_gap'])
         self.assertIn('after merge', page)
         self.assertIn(later['provenance'], page)
         self.assertIn('C only, not A or B', page)
@@ -125,6 +129,7 @@ class SourceEvidenceTests(unittest.TestCase):
         flag = 'MERGED WITH NO APPROVAL FROM A PERSON AT THE MERGED HEAD'
         cases = [
             ('a person approved the merged head', [review('APPROVED')], True, []),
+            ('same timestamp', [review('APPROVED', at='2026-11-03T16:00:00Z')], None, []),
             ('no review at all', [], False, []),
             ('only automation approved', [review('APPROVED', 'review-bot', 'Bot')], False, ['review-bot']),
             ('the approval was for an earlier commit', [review('APPROVED', commit='e' * 40)], False, []),
@@ -139,7 +144,7 @@ class SourceEvidenceTests(unittest.TestCase):
                 self.assertEqual((found['human_approval_at_head'], found['merged_by']), (expected, 'Maintainer'))
                 self.assertEqual([a['actor'] for a in found['approvers_at_head'] if a['actor_type'] != 'User'], automation)
                 page = render([row], 'main')
-                if expected:
+                if expected is not False:
                     self.assertNotIn(flag, errors)
                     self.assertNotIn('No approval from a person', page)
                 else:
