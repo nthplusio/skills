@@ -3334,7 +3334,8 @@ class LeadText(Workspace):
 
     def test_the_skill_says_running_is_not_working_and_how_to_find_out(self):
         skill = (SKILL / "SKILL.md").read_text(encoding="utf-8")
-        for part in ("**Running means dispatched, not working.**", "record it with `run.py inspect`",
+        for part in ("**Running means dispatched, not working.**", "one fresh `observe` listing",
+                     "Refresh a missing or expired host listing", "`run.py inspect <workspace>",
                      "idle with no handoff has stalled", "--state working|idle|blocked|unreachable",
                      "`limits.check_minutes`", "--brief <file>", "dispatch --prepare", "send.id",
                      "without `--prepare`", '"carry on" starts nothing',

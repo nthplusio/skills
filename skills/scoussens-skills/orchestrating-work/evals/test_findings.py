@@ -7,11 +7,11 @@ import os
 from pathlib import Path
 import subprocess
 import sys
-from types import SimpleNamespace
 from unittest.mock import patch
 import zipfile
 
 from test_acceptance import GoalRuns
+import test_continuation
 from test_quality import Quality
 from test_run import DEFECT, PASS, SCRIPT, SKILL, task
 
@@ -95,21 +95,21 @@ class Reports(Quality):
         key = "Q4:transfer"
         self.assertEqual(current["recurrences"][key], {"guarantee": "roster continuity",
                                                       "reviewers": ["T-independent", "T-verifier"]})
-        record = json.loads((self.workspace / "quality.json").read_bytes())
         design = {"invariant": "Moves follow the seat across substitutions", "counterexample": "swap before move 2",
                   "negativeControl": {"generator": "drop each move in turn", "expected": "reject every gap",
                                       "observed": "all three gaps rejected"}}
         for missing in design:
-            with self.assertRaisesRegex(findings.Invalid, "invariant"):
-                findings.repair(record, key, json.dumps({k: v for k, v in design.items() if k != missing}))
-        with self.assertRaisesRegex(findings.Invalid, "generator"):
-            findings.repair(record, key, json.dumps({**design, "negativeControl": "replayed trace 12"}))
-        with self.assertRaisesRegex(findings.Invalid, "before repair proof"):
-            findings.require_redesign(record, key)
-        decision = findings.repair(record, key, json.dumps(design))
-        self.assertEqual(decision["redesign"], {**design, **current["recurrences"][key]})
-        record["findings"][key]["history"].append({**decision, "task": "repair", "disposition": "fix"})
-        findings.require_redesign(record, key)
+            incomplete = json.dumps({k: v for k, v in design.items() if k != missing})
+            self.assertIn("invariant", self.triage("fix", "--task", "repair", "--basis", incomplete, key=key, refuse=True))
+        replay = json.dumps({**design, "negativeControl": "replayed trace 12"})
+        self.assertIn("generator", self.triage("investigate", "--task", "repair", "--basis", replay, key=key, refuse=True))
+        self.assertIn("before repair proof", self.check("R1", extra=["--addresses", key]).stderr)
+        self.assertIn("before repair proof", self.triage("resolve", "--proof", "Q4", key=key, refuse=True))
+        for action in ("fix", "investigate"):
+            self.assertIn("invariant", self.triage(action, "--task", "repair", key=key, refuse=True))
+            decision = self.triage(action, "--task", "repair", "--basis", json.dumps(design), key=key)
+            self.assertEqual(decision["redesign"], {**design, **current["recurrences"][key]})
+        self.assertIn("corrected result", self.check("R1", extra=["--addresses", key]).stderr)
 
     def test_verifier_repair_needs_linked_current_positive_and_negative_proof(self):
         self.submit(self.report)
@@ -187,11 +187,6 @@ class StopRules(GoalRuns, Quality):
                       "--attempt", number, "--handle-id", handle)
         self.assertEqual(out["resultStatus"], "failed")
 
-    def accept_limits(self, decision):
-        args = SimpleNamespace(workspace=self.workspace, writer="lead", seen=self.ok("next")["token"],
-                               command="accept-limits", transition=findings.accept_limits, decision=decision)
-        return run.cmd_intake(args)["receipt"]
-
     def test_only_the_current_owner_can_stop_after_one_repair_with_the_documented_failures(self):
         self.begin("first")
         self.enter()
@@ -200,7 +195,8 @@ class StopRules(GoalRuns, Quality):
         self.failed_review(1, self.commit("first candidate"))
         self.quality("triage", "--finding", "review@1:failure", "--disposition", "reject",
                      "--contrary", "The first date does have two sources").check_returncode()
-        repair = {**self.research, "name": "repair", "acceptance": ["Check the second date"]}
+        repair = {**self.research, "name": "repair", "seatReason": "Resolve the second date's conflicting sources",
+                  "acceptance": ["Check the second date"]}
         self.plan(self.research, repair, {**self.review, "dependsOn": ["dates", "repair"]}, rootSlug="first",
                   repoUrl=None, baseBranch=None, acceptanceCriteria=["Do not invent a date"])
         self.ok("sync", seen=False)
@@ -212,39 +208,56 @@ class StopRules(GoalRuns, Quality):
         rule = {"run": "first", "condition": {"after": "review@1", "repair": "repair@1", "review": "review@2"},
                 "reviewedRevision": revision, "exceptions": {key: "Treat the second date as uncertain"}}
         with patch.dict(os.environ, self.env, clear=True):
-            with self.assertRaisesRegex(run.Refusal, "answered owner"):
-                self.accept_limits(self.decided())
+            self.assertIn("answered owner", self.refused("accept-limits", "--decision", self.decided(), *self.writer()))
             for invalid in ({"run": "other"}, {"exceptions": {"review@1:failure": "older review"}},
                             {"reviewedRevision": "a" * 40}, {"condition": {**rule["condition"], "repair": "dates@1"}}):
                 decision = self.ask("Accept a different scope")
                 self.link_answer(decision, purpose="limitation", **{**rule, **invalid})
-                with self.assertRaises(run.Refusal):
-                    self.accept_limits(decision)
+                self.refused("accept-limits", "--decision", decision, *self.writer())
             decision = self.ask("Stop after the repair and document the uncertain date")
             self.link_answer(decision, purpose="limitation", **rule)
-            receipt = self.accept_limits(decision)
+            receipt = self.ok("accept-limits", "--decision", decision, *self.writer())["receipt"]
             self.assertEqual(receipt["failedCriteria"], ["R1"])
             self.assertEqual(receipt["reviewedRevision"], revision)
             self.assertEqual(findings.current_limits(run.Run(self.workspace)), receipt)
             out = self.ok("next")
             self.assertEqual(out["delivery"], "accepted-with-limits")
+            self.assertEqual(out["acceptedLimits"], receipt)
+            self.assertFalse(out["goalWide"]["accepted"] or out["goalAccepted"] or out["launchable"])
+            self.assertEqual({a["type"] for a in out["actions"]}, {"close-worker"})
             self.assertFalse(out["quality"]["allCovered"] or out["acceptance"]["release"])
             self.assertIn(key, out["quality"]["findingBlockers"])
             self.assertEqual(out["quality"]["recurrences"][key]["reviewers"], ["reviewer-1", "reviewer-2"])
             original = self.host_file.read_bytes()
             self.host_file.unlink()
-            self.assertIsNone(findings.current_limits(run.Run(self.workspace)))
+            reopened = self.ok("next")
+            self.assertEqual(reopened["delivery"], "open")
+            self.assertNotIn("acceptedLimits", reopened)
+            self.assertIn("finding", [a["type"] for a in reopened["actions"]])
             self.host_file.write_bytes(original)
             self.original(f"reply-{decision}", "ruling", "Use another date instead", revision="v2",
                           purpose="limitation", **rule)
-            self.assertIsNone(findings.current_limits(run.Run(self.workspace)))
+            self.assertEqual(self.ok("next")["delivery"], "open")
             self.host_file.write_bytes(original)
             changed = run.Run(self.workspace)
             changed.goal["members"].append("sibling")
             self.assertIsNone(findings.current_limits(changed))
-            self.assertEqual(findings.current_limits(run.Run(self.workspace)), receipt)
+            self.assertEqual(self.ok("next")["acceptedLimits"], receipt)
+            self.archived.update(self.handles())
+            obs = self.observe()["observation"]["id"]
+            archived = self.ok("next")
+            self.assertEqual([a["type"] for a in archived["actions"]], ["reconcile"])
+            self.assertEqual(sum("record-close" in step for step in archived["doNow"]), 1)
+            self.ok("record-close", "--evidence", obs, *self.writer())
+            closed = self.ok("next")
+            self.assertTrue(closed["goalWide"]["closeout"])
+            self.assertFalse(closed["goalWide"]["accepted"] or closed["acceptance"]["release"])
+            resumed = test_continuation.Checkpoint.resumed_items(self)
+            self.assertNotIn("evidence", [kind for kind, ref in resumed])
+            self.assertIn("R1", self.ok("next")["quality"]["gaps"])
             self.commit("changed result")
-            self.assertIsNone(findings.current_limits(run.Run(self.workspace)))
+            self.assertEqual(self.ok("next")["delivery"], "open")
+            self.assertIn(["evidence", "first/R1"], test_continuation.Checkpoint.resumed_items(self))
 
 
 class Delivery(GoalRuns):

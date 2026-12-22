@@ -106,7 +106,7 @@ def completion(out, holding):
     host = out.get("lifecycle")
     if not host:
         return {}
-    retired = out["withdrawn"] or out["delivery"] == "cancelled"
+    retired = out["withdrawn"] or out["delivery"] in ("cancelled", "accepted-with-limits")
     queue = out["decisionQueue"]
     proof = (not retired and out["allPassed"] and out["quality"].get("allCovered") and not queue.get("fault")
              and not queue["reviewRequired"] and not queue["open"] and not queue["disclose"]
@@ -309,8 +309,16 @@ def evaluate(snapshot, now):
     if host.get("observationGap"):
         need("observe", "inventory", "the run's workers have not been observed since you entered it",
              "Observe all worker pages for this entry, then reconcile and run next again.")
+    recorded = set()
+    for receipt in host.get("actions", []):
+        if receipt["do"] == "record-close":
+            recorded.update(receipt["handles"])
+            need("reconcile", receipt["evidence"], f"Already archived: {', '.join(receipt['handles'])}",
+                 f"Record the receipt with `{receipt['command']}`. Do not archive again.", receipt["handles"])
     for op in out.get("pendingEffects", []):
         if op in reservation_effects:
+            continue
+        if snapshot["effects"][op][2] == "archive" and snapshot["effects"][op][1] in recorded:
             continue
         need("effect", op, f"effect {op} has no receipt",
              f"Inspect the actual destination for {op}, reconcile and settle the receipt before any retry.",
@@ -326,6 +334,8 @@ def evaluate(snapshot, now):
              issue["why"] if issue["kind"] == "detached-launch" else
              f"Inspect {handle} on the host, preserve any result, then reconcile before replacement.", issue["kind"])
     for kept in obligations["retained"]:
+        if kept["handle"] in recorded:
+            continue
         if kept.get("reconsider"):
             need("retained-capacity", kept["handle"], f"{kept['handle']} is retained until {', '.join(kept['pending'])}",
                  kept["reconsider"], kept["pending"], kind="retained-capacity")
@@ -338,7 +348,7 @@ def evaluate(snapshot, now):
                "task:<name>|decision:<id>|follow-up:<id>` naming what it still waits for.")
     unasked = []
     for item in out["toClose"]:
-        if item["agentId"] in snapshot["effectTargets"]:
+        if item["agentId"] in recorded or item["agentId"] in snapshot["effectTargets"]:
             continue
         if item.get("closureAsks") and item["agentId"] in out.get("closureApprovals", []):
             gates.append({"kind": "owner", "what": f"leave to close {item['agentId']}", "asks": item["closureAsks"]})
@@ -351,11 +361,13 @@ def evaluate(snapshot, now):
             need("close-worker", item["agentId"], what, revisit + (" A review time wakes nobody." if not kept["until"] else ""),
                  kept["until"], kind="pending-closure")
             continue
-        if "lifecycle" in out:  # lifecycle.json owns closing: an archive needs intent, a grant and a receipt
+        if "lifecycle" in out:
+            ask = item["agentId"] in out["closureApprovals"]
             need("close-worker", item["agentId"], f"{item['agentId']} finished and is still open",
-                 "Retain evidence, reconcile, then archive it through effect --intend archive, --check and --settle "
-                 "with an observed receipt, after the owner's grant.",
-                 [item["agentId"] in out["closureApprovals"], out["storage"].get("current")], kind="pending-closure")
+                 ("Ask the owner for permission first. " if ask else "") +
+                 "Preserve the handoff and unique evidence. Follow reconcile. Only a new archive needs "
+                 "uniqueEvidence: [], effect --intend archive, --check, a host archive, observe and --settle.",
+                 [ask, out["storage"].get("current")], kind="pending-closure")
         elif not item["askOwner"]:
             need("close-worker", item["agentId"], f"{item['agentId']} finished and is still open",
                  "Fetch what closing.retain names, close it with the harness's own tool, then record close.", kind="pending-closure")
@@ -479,7 +491,8 @@ def evaluate(snapshot, now):
     if obligations.get("evidence") and not (issues or broken):
         need("evidence", "checks", "independent evidence is still missing", obligations["evidence"],
              [quality["criteriaDigest"], quality["gaps"], obligations["evidenceCriteria"]], criteria=obligations["evidenceCriteria"])
-    paused, retired = out.get("pause"), out.get("withdrawn") or out.get("delivery") == "cancelled"
+    paused = out.get("pause")
+    retired = out.get("withdrawn") or out.get("delivery") in ("cancelled", "accepted-with-limits")
     if paused or retired:
         safe = {"observe", "effect", "reconcile", "reservation", "resend", "unverified-worker", "stalled-worker",
                 "uninspected-worker", "stale-worker", "unverified-wake", "classify"}
@@ -522,7 +535,8 @@ def evaluate(snapshot, now):
 
 def accepted(out):
     return (out["settled"] and out["allPassed"] and out["acceptance"]["state"] != "not-accepted"
-            and out.get("goalAccepted", True) and not out.get("withdrawn") and out.get("delivery") != "cancelled")
+            and out.get("goalAccepted", True) and not out.get("withdrawn")
+            and out.get("delivery") not in ("cancelled", "accepted-with-limits"))
 
 
 def verdict(out, local_commands=(), wake=None, until=None, authorized_by=None, automatic=False):

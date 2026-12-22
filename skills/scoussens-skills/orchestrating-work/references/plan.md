@@ -22,7 +22,7 @@ In a fresh checkout, read the committed working plan, ledger, notes and referenc
 - `baseBranch`: for Git work, where tasks start when they set no `startingRef`.
 - `prBase`: the branch the final pull request targets, when it differs from `baseBranch`.
 - `repoUrl`: the shared repository for Git work. Omit both Git fields for other work. Name the sources, result and checks in the brief instead.
-- `authority` (required): what the owner allowed, as `{"pushBranches": true|false, "openPullRequest": true|false, "closeWorkers": true|false, "offLimits": ["<system>", ...]}`. Default to `false`. Confirm the authenticated grant and host rules before archiving. When `pushBranches` is false, the recorder refuses an agent that cannot see unpushed work unless you record that the harness's file transfer reached it (`dispatch --route transfer`).
+- `authority` (required): start with `{"pushBranches": false, "openPullRequest": false, "offLimits": []}` and record the owner's permissions and restrictions. Omit `closeWorkers` for routine cleanup of this run's finished workers. Set `"closeWorkers": false` to ask first. Adopted workers require owner consent. Denials and host restrictions still apply. When `pushBranches` is false, the recorder refuses an agent that cannot see unpushed work unless you record that the harness's file transfer reached it (`dispatch --route transfer`).
 - `acceptanceCriteria`: the checks the whole run must pass, as a list. The final verifier checks these.
 - `selfAgentId`: your own handle, for a person reading the plan. The recorder knows the lead by the `--writer` that `init` recorded.
 
