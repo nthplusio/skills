@@ -993,6 +993,33 @@ def issued_brief(run, row, first=False):
     return {}
 
 
+def remember_issues(run, row, slot):
+    """Keep the issue terms that a later draft for the next title would overwrite."""
+    binding = slot["assignment"]
+    for issued in (issued_brief(run, row, first=True), issued_brief(run, row)):
+        if (issued and issued["title"] == slot["title"] and issued != binding.get("issued")
+                and issued not in binding.get("drafts", [])):
+            binding.setdefault("drafts", []).append(issued)
+
+
+def inbox_issue(run, row, slot, state):
+    """A listing bounds when the brief could have been sent. Only the inbox identifies it."""
+    inbox = state.get("inbox")
+    if not inbox:
+        return {}
+    binding = slot.get("assignment", {})
+    history = (run.quality or {}).get("issuedBriefs", {}).get(row["name"], {})
+    candidates = [binding.get("issued"), *binding.get("drafts", []), issued_brief(run, row, first=True),
+                  issued_brief(run, row), *history.get(inbox["digest"], [])]
+    started = lifecycle().moment(state["gate"]["startedAt"])
+    matches = [b for b in candidates if b and b["digest"] == inbox["digest"] and b["title"] == slot["title"]
+               and b["attempt"] == row["attempts"] + 1 and b["plan"] == run.meta["planDigest"]
+               and b["writer"] == run.meta["writer"] and lifecycle().moment(b["at"]) <= started]
+    # Identical text can still have different final inputs. Do not break a tie by draft order.
+    terms = [{k: v for k, v in b.items() if k != "at"} for b in matches]
+    return matches[0] if matches and all(t == terms[0] for t in terms) else {}
+
+
 class Run:
     """plan.json and state.json of one workspace, with the rules that read them."""
 
@@ -3553,11 +3580,12 @@ def launch_assignment(run, snapshot, row, shared=True):
     state = snapshot["reservations"].get(name, {})
     recording = state.get("state") in ("unbound", "observed")
     binding = slot.get("assignment", {}) if slot else {}
-    issued = binding.get("issued") if recording or not snapshot["inventory"] else None
-    started = (state.get("gate") or {}).get("startedAt")
-    # A late host page can prove the worker was already working before reserve.
-    if not issued or (started and lifecycle().moment(started) < lifecycle().moment(issued["at"])):
-        issued = issued_brief(run, row, first=recording)
+    if recording and snapshot["inventory"]:
+        issued = binding.get("issued", {}) if slot.get("send") else inbox_issue(run, row, slot, state)
+    elif not snapshot["inventory"] and binding.get("issued"):
+        issued = binding["issued"]
+    else:
+        issued = issued_brief(run, row)
     legacy = binding.get("brief") if recording and "issued" not in binding else None
     paths = binding["paths"] if recording and "paths" in binding else task_paths(task or {})
     independent = set((task or {}).get("fit", {}).get("independentOf", []))
@@ -3683,6 +3711,7 @@ def reservation(run, row, assignment, reuse=None):
     if issued:
         binding["issued"] = issued
     slot = {"at": now(), "title": assignment["title"], "assignment": binding}
+    remember_issues(run, row, slot)
     if "claim" in assignment:
         slot["claim"] = assignment["claim"]
     if reuse:
@@ -3757,6 +3786,8 @@ def cmd_release(args):
                                     "at": now(), "closed": None})
             reservation["reuse"] = handle
             run.attention(f"Released {args.task} on {handle} ({receipt}): {args.evidence}")
+        if "assignment" in reservation:
+            remember_issues(run, row, reservation)
         row.setdefault("releases", []).append({**reservation, "releasedAt": now(), "evidence": args.evidence,
                                                 "receipt": receipt})
         row["reserved"] = None
@@ -3823,6 +3854,10 @@ def cmd_dispatch(args):
         launch = assignment.get("launchReceipt")
         brief = read_brief(run, row, task, args.brief, kind, recording=bool(send or launch))
         digest = hashlib.sha256(brief.rstrip().encode()).hexdigest() if brief is not None else None
+        exact = hashlib.sha256(brief.encode()).hexdigest() if brief is not None else None
+        inbox = assignment.get("inbox")
+        if inbox and exact != inbox["brief"]:
+            raise Refusal("recover the worker's exact saved inbox brief. Do not send another brief")
         stale = None
         expected = assignment["brief"]
         if expected and (launch or not seated and row["reserved"]) and digest != expected:
@@ -3849,21 +3884,26 @@ def cmd_dispatch(args):
         elif args.candidate_ref:
             raise Refusal("--candidate-ref goes with a final check (a verifier with no verifies) in a Git repository; "
                           f"{args.task} is not one")
-        if args.prepare or send:
+        if args.prepare or send or inbox:
             binding = {"model": model, "handle": args.handle_id, "kind": kind["native"], "route": args.route,
-                       "collect": args.collect, "brief": hashlib.sha256(brief.encode()).hexdigest(),
+                       "collect": args.collect, "brief": exact,
                        "candidate": evidence, "candidateRef": args.candidate_ref, "start": args.start_commit,
                        "branch": args.branch}
+            identity = {"run": run.meta["runId"], "task": args.task, "attempt": row["attempts"] + 1,
+                        "title": reserved["title"]}
             if args.prepare:
                 if args.start_commit and top and not commit_of(top, args.start_commit):
                     raise Refusal("confirm the starting commit before sending")
                 reserved["assignment"].update(issued=assignment["issued"], brief=digest)
-                send = reserved["send"] = {**binding, "at": now(), "observation": assignment["observation"],
+                send = reserved["send"] = {**identity, **binding, "at": now(), "observation": assignment["observation"],
                                             "id": lifecycle().short_id("send", reserved["title"], run.meta["revision"],
                                                                         assignment["observation"])}
                 run.save()
                 return {"ok": True, "send": send, "next": "Send this brief once. Observe delivery before dispatch."}
-            if any(send[k] != value for k, value in binding.items()):
+            if inbox:
+                send = {**identity, **binding, "at": launch["startedAt"], "observation": launch["observation"],
+                        "id": inbox["id"]}
+            elif any(send[k] != value for k, value in binding.items()):
                 raise Refusal("dispatch must match the exact prepared assignment")
         if args.start_commit:
             start = commit_of(top, args.start_commit) if top else args.start_commit
@@ -3942,8 +3982,8 @@ def read_brief(run, row, task, path, kind, recording=False):
                       "you as the lead and gives the handoff format. If you only told the agent to carry on, send it "
                       "a brief now, then record the launch with that file")
     try:
-        text = Path(path).read_text(encoding="utf-8")
-    except OSError as err:
+        text = Path(path).read_bytes().decode("utf-8")
+    except (OSError, UnicodeError) as err:
         raise Refusal(f"cannot read the brief file: {err}")
     problems = []
     if not re.search(rf"(?<![\w-]){re.escape(name)}(?![\w-])", text):
@@ -5242,11 +5282,23 @@ def cmd_reconcile(args):
         report["intake"] = sibling("routing").pending(run, report["intakeRanges"])
     ws = shell_word(run.workspace.resolve())
     write = f"--writer {shell_word(run.meta['writer'])} --seen {run_token(run.workspace, run.ledger_file)}"
+
+    def dispatch(action):
+        name = action["task"]
+        command = (f"{CLI} dispatch {ws} {write} --task {name} --handle-id {shell_word(action['handle'])} "
+                   "--brief <the brief you sent>")
+        if send := run.slots[name].get("send"):
+            values = {"handle-kind": send["kind"], "route": send["route"], "collect": send["collect"],
+                      "candidate-ref": send["candidateRef"], "start-commit": send["start"], "branch": send["branch"],
+                      "evidence": controls["reservations"][name]["result"]}
+            return command + "".join(f" --{flag} {shell_word(value)}" for flag, value in values.items() if value is not None)
+        if run.settings.get("seatPlan"):
+            command += " --route <original route> --collect <original collection>"
+        return command
+
     commands = {
         "reserve": lambda a: f"{CLI} reserve {ws} {write} --task {a['task']} --reuse {shell_word(a['handle'])}",
-        "dispatch": lambda a: f"{CLI} dispatch {ws} {write} --task {a['task']} --handle-id {shell_word(a['handle'])} "
-                              "--brief <the brief you sent>" + (" --route <original route> --collect <original collection>"
-                                                                if run.settings.get("seatPlan") else ""),
+        "dispatch": dispatch,
         "release": lambda a: f"{CLI} release {ws} {write} --task {a['task']}" +
                              (f" --evidence {a['evidence']}" if a.get("evidence") else ""),
         "settle": lambda a: f"{CLI} effect {ws} {write} --settle {a['op']} --outcome {a['outcome']} "
@@ -5292,6 +5344,18 @@ def cmd_observe(args):
         obs = lifecycle().record_observation(data, args.source, workers, at=at, scope=args.scope,
                                              complete=not args.partial, fresh_minutes=args.fresh_minutes,
                                              pages=args.pages)
+        for handle, path in args.inbox:
+            worker = next((w for w in obs["workers"] if w["handle"] == handle), None)
+            if (not worker or not obs["complete"] or obs["scope"] not in ("workers", f"handle:{handle}")
+                    or "inbox" in worker):
+                raise Refusal(f"supply one saved inbox brief for {handle} in a complete observation of that worker")
+            try:
+                raw = Path(path).read_bytes()
+                digest = hashlib.sha256(raw.decode("utf-8").rstrip().encode()).hexdigest()
+            except (OSError, UnicodeError) as err:
+                raise Refusal(f"cannot read the saved inbox brief for {handle}: {err}")
+            exact = hashlib.sha256(raw).hexdigest()
+            worker["inbox"] = {"id": lifecycle().short_id("inbox", handle, exact), "brief": exact, "digest": digest}
         if isinstance(given, dict):
             try:
                 sibling("resources").inventory(data, obs, given, run.meta["runId"])
@@ -6122,6 +6186,8 @@ def main(argv=None):
     p = command("observe", cmd_observe, writes=True)
     p.add_argument("--source", required=True, help="what showed the workers, such as the host tool that listed them")
     p.add_argument("--file", required=True, help="JSON: the workers as the host listed them")
+    p.add_argument("--inbox", nargs=2, action="append", default=[], metavar=("HANDLE", "FILE"),
+                   help="recover an unprepared start with the unedited brief saved by this worker")
     p.add_argument("--partial", action="store_true", help="the listing missed pages or workers the host could not show")
     p.add_argument("--scope", default="workers", help="workers for every related worker, or handle:<id> for one")
     p.add_argument("--fresh-minutes", type=int, default=15, help="how long the observation may be relied on")

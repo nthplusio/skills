@@ -449,10 +449,13 @@ class StartIndex:
                          for op in data["operations"] if op["action"] == "launch" and op.get("title")}
         self.active = {}
         self.by_handle = {}
+        self.inboxes = {}
         self.last_working = {}
         for obs in self.observations:
             for worker in obs["workers"]:
                 handle, title = worker["handle"], worker.get("title")
+                if inbox := worker.get("inbox"):
+                    self.inboxes.setdefault(handle, []).append((moment(obs["at"]), {**inbox, "receipt": obs["id"]}))
                 if not working(worker):
                     if obs["complete"] and (worker.get("state") == "idle" or archived_in(worker)):
                         self.last_working.pop(handle, None)
@@ -582,20 +585,31 @@ def delivery_state(data, observations, send, at, active):
     handle, key = send["handle"], send["id"]
     gate = {"kind": "delivery", "handle": handle, "operation": key,
             "message": f"Inspect {key} on {handle} for confirmed delivery or non-delivery. Do not resend."}
+    received = None
     for obs in observations:
         if (obs["scope"] not in ("workers", f"handle:{handle}") or obs["id"] == send["observation"]
                 or moment(obs["at"]) < moment(send["at"])):
             continue
         for worker in obs["workers"]:
             delivery = worker.get("delivery") or {}
-            if worker["handle"] != handle or delivery.get("id") != key or delivery.get("state") != "received":
+            if worker["handle"] != handle:
                 continue
+            inbox = worker.get("inbox")
+            confirmed = delivery.get("id") == key and delivery.get("state") == "received"
+            if not (confirmed or inbox):
+                continue
+            if (inbox and inbox["brief"] != send["brief"] or
+                    confirmed and delivery.get("brief", send["brief"]) != send["brief"]):
+                gate["message"] = f"Reconcile the conflicting brief digest for {key} on {handle}. Do not resend."
+                return {"state": "uncertain", "gate": gate}
             active = True  # Even an incomplete receipt contradicts non-delivery.
             result = delivery.get("result") if worker.get("state") == "idle" else None
-            if (obs["complete"] and worker.get("archived") is False and full_model(worker) == send["model"]
+            if (not received and obs["complete"] and worker.get("archived") is False and full_model(worker) == send["model"]
                     and (working(worker) or result)):
                 gate["message"] = f"Record dispatch for {key} on {handle} with the prepared arguments. Do not resend."
-                return {"state": "observed", "gate": gate, "receipt": obs["id"], "result": result}
+                received = {"state": "observed", "gate": gate, "receipt": obs["id"], "result": result}
+    if received:
+        return received
     worker, obs, _ = latest_view(data, handle, at, since=send["at"])
     delivery = (worker or {}).get("delivery") or {}
     if (not active and worker and obs["complete"] and obs["id"] != send["observation"] and delivery.get("id") == key
@@ -660,6 +674,14 @@ def reservation_state(data, index, task, reserved, seated, at, known, model, fit
 
     if proof:
         handles.add(proof["handle"])
+        if seated:
+            handle = proof["handle"]
+            first = index.active.get(title, {}).get(handle)
+            if first:
+                proof["startedAt"] = first["at"]
+            for when, inbox in index.inboxes.get(handle, []):
+                if when >= moment(proof["startedAt"]) and state.setdefault("inbox", inbox)["brief"] != inbox["brief"]:
+                    state["conflict"] = True
     if not (settled or handles or len(matches) > 1 or matches and not seated):
         return state
     source = claim["id"] if settled else proof["observation"] if proof else title
@@ -777,7 +799,7 @@ def reconcile(records, data, at=None):
                 settling.add(gate["operation"])
                 actions.append({"do": "settle", "op": gate["operation"], "task": item["task"],
                                 "outcome": gate["outcome"], "evidence": gate["evidence"], "why": gate["message"]})
-            elif gate["kind"] in ("launch-receipt", "unbound"):
+            elif gate["kind"] in ("launch-receipt", "unbound") or gate["kind"] == "delivery" and state["state"] == "observed":
                 flag("unrecorded-launch", task=item["task"], handle=gate["handle"], title=item["title"])
                 action = "reserve" if gate["kind"] == "unbound" else "dispatch"
                 actions.append({"do": action, "task": item["task"], "handle": gate["handle"], "why": gate["message"]})
@@ -1075,10 +1097,18 @@ def preflight(snapshot, assignment, handle, stage, at):
                         or binding.get("model") != assignment["model"] or claim != task.get("fit", {})):
                     return refuse("assignment", "restore the original plan, seat, proof limits and issued brief for "
                                   f"{name}. Do not send work or launch again")
-            if not assignment["brief"]:
-                return refuse("brief", "recover the original issued brief for this attempt. Do not send work again")
+            state = snapshot["reservations"][name]
+            if state.get("conflict"):
+                return refuse("brief", f"reconcile conflicting inbox copies for {handle}. Do not send work again")
+            if not (inbox := state.get("inbox")):
+                return refuse("brief", f"retrieve {handle}'s saved brief and observe --inbox {shlex.quote(handle)} FILE "
+                              "with a complete listing. Do not send work again")
+            if not assignment["issued"]:
+                return refuse("brief", f"restore the original full brief terms for {reserved['title']} with digest "
+                              f"{inbox['digest']} issued by {gate['startedAt']}. Do not send work again")
             if handle in assignment["excluded"]:
                 return refuse("independence", f"{handle} contributed to the work; choose an independent worker")
+            assignment.update(inbox=inbox, receipt=inbox["receipt"])
         if gate["kind"] == "unbound" and stage == "reserve" and gate["handle"] == handle:
             # Account for the observed worker, never authorize a launch or a message.
             if fit := task.get("fit"):
@@ -1101,6 +1131,8 @@ def preflight(snapshot, assignment, handle, stage, at):
             if state["state"] != "observed" or state["result"] and state["result"] != assignment["evidence"]:
                 return refuse("delivery", f"observe delivery of {send['id']} on {handle} running {send['model']}; "
                               "a queued switch or idle handle is not a receipt")
+            if not assignment["issued"]:
+                return refuse("brief", f"restore the original full brief terms for {send['id']} on {handle}. Do not resend")
             assignment["receipt"] = state["receipt"]
             return None
         if gate["kind"] == "launch-receipt" and stage == "dispatch" and gate["handle"] == handle:
