@@ -17,6 +17,9 @@ import test_run as base
 from test_continuation import CLOSES, Checkpoint, later
 from test_run import task
 
+MONITOR = {"name": "monitor", "type": "worker", "support": "verification", "seat": "worker_mechanical",
+           "seatReason": "Read-only status checks", "scopedGoal": "Watch the active assignments"}
+
 
 def progress(case):
     done = subprocess.run([sys.executable, "-B", str(base.SCRIPT), "leads", "--root", str(case.root), "--handle", "lead",
@@ -288,8 +291,7 @@ class Wakes(Checkpoint):
         self.env["ORCHESTRATE_STORE"] = str(self.root / "store")
         seated = [{**{k: v for k, v in t.items() if k != "model"}, "seat": "worker", "seatReason": "bounded"} for t in tasks]
         if monitored:
-            seated.append({"name": "monitor", "type": "worker", "support": "verification", "seat": "worker_mechanical",
-                           "seatReason": "Read-only status checks", "scopedGoal": "Watch the active assignments"})
+            seated.append(MONITOR)
         self.plan(*seated, authority=CLOSES)
         self.ok("init", "--watchdog")
         self.resume()
@@ -314,6 +316,27 @@ class Wakes(Checkpoint):
                                     for r in self.state()["tasks"] if r["status"] == "running"]))
         self.write("observe", "--source", "host", "--file", path, "--fresh-minutes", "60")
 
+    def test_prepare_requires_report_instead_of_falling_back_to_wait(self):
+        self.seated(task("a"))
+        brief = self.root / "a.md"
+        brief.write_text(continuation.SeatedRun.quality(self, "brief", "--task", "a"))
+        title = self.ok("reserve", "--task", "a")["title"]
+        worker = {**self.worker, "title": title, "state": "idle", "routes": ["transfer"], "collect": ["wait"]}
+        self.observe(worker)
+        call = ("dispatch", "--task", "a", "--handle-id", "T-a", "--brief", brief, "--route", "transfer")
+        self.assertIn("collection routes", self.refused(*call, "--prepare"))
+        self.assertIn("collection routes", " ".join(self.ok("next")["doNow"]))
+        self.observe({**worker, "collect": ["wait", "report"]})
+        self.assertIn("--collect report", self.refused(*call, "--prepare", "--collect", "wait"))
+        self.assertNotIn("send", self.row("a")["reserved"])
+        send = self.ok(*call, "--prepare")["send"]
+        self.assertEqual(send["collect"], "report")
+        # A pre-upgrade send is evidence to record, not permission to send another brief.
+        self.edit_state(lambda state: state["tasks"][0]["reserved"]["send"].update(collect="wait"))
+        self.observe({**worker, "state": "working", "delivery": {"id": send["id"], "state": "received"}})
+        self.ok(*call)
+        self.assertEqual(self.row("a")["history"][0]["collect"], "wait")
+
     def test_transfer_reports_and_a_live_monitor_covers_only_the_confirmed_list(self):
         self.seated(task("a"), monitored=True)
         launch = self.ok("next")["actions"][0]
@@ -324,7 +347,8 @@ class Wakes(Checkpoint):
         self.assertIn("Send no routine updates", brief)
         self.assertNotIn("then send the handoff", brief)
         empty = self.ok("next")["collection"]["watch"]
-        worker = self.start_worker("--collect", "report")
+        worker = self.start_worker()
+        self.assertEqual(self.row("a")["history"][0]["collect"], "report")
         self.assertIn("Save the exact handoff before notifying `lead`", worker)
         self.assertIn("/a@1", worker)
         self.seen("monitor", note=empty["receipt"])
@@ -335,6 +359,7 @@ class Wakes(Checkpoint):
         report = self.check("--wake", "report")
         self.assertTrue(report["canEndTurn"])
         self.assertEqual(report["return"]["monitors"], ["T-monitor"])
+        self.assertIn(report["next"]["do"], self.ok("next")["doNow"])
         self.assertEqual([w["task"] for w in report["workers"]], ["a"])
         self.assertFalse(continuation.Watchdog.wakes(self))
         self.assertIn("uncollected-command", self.kinds_of(self.check("--local-command", "build", safe=False)))
@@ -440,6 +465,7 @@ class Wakes(Checkpoint):
     def test_an_undeclared_collection_still_reports_in_an_unseated_run(self):
         self.start(task("a"))
         self.launch("a", "thread")
+        self.edit_state(lambda state: state["tasks"][0]["history"][0].update(collect=None))
         self.seen("a")
         self.assertEqual(self.check()["return"]["mechanism"], "report")
 
@@ -460,6 +486,32 @@ class Wakes(Checkpoint):
         self.edit_state(lambda s: s["tasks"][0]["inspected"].update(at=base.ago(40)))
         self.assertEqual(self.kinds_of(self.check(safe=False)), ["stale-worker"])  # the deadline passed; nothing woke
 
+
+class MonitorDismissal(continuation.SeatedRun):
+    observe_running = Wakes.observe_running
+
+    def test_dismissing_the_monitor_preserves_the_passed_final_check_and_adds_no_proposal(self):
+        self.env["ORCHESTRATE_STORE"] = str(self.root / "store")
+        self.plan(acceptance.GoalRuns.research, acceptance.GoalRuns.review, MONITOR, repoUrl=None, baseBranch=None)
+        self.ok("init")
+        Wakes.resume(self)
+        self.observe()
+        Wakes.start_worker(self, name="monitor")
+        monitor = {"handle": "T-monitor", "model": self.row("monitor")["model"], "state": "working", "archived": False}
+        self.run_task("dates", "T-dates", [monitor, self.worker],
+                      "## Status\nsuccess\n## Branch\n(no branch)\n## Verification\nunit-test-verified")
+        review = {**self.worker, "handle": "T-review", "model": self.row("review")["model"]}
+        self.run_task("review", "T-review", [monitor, self.worker, review],
+                      "## Verification\nunit-test-verified\n## Target\ndates")
+        self.assertNotIn("review", self.ok("next")["launchable"])
+        handoff = self.root / "monitor.md"
+        handoff.write_text(acceptance.HANDOFF)
+        self.ok("complete", "--task", "monitor", "--result", "finished", "--handoff", handoff, "--attempt", "1",
+                "--handle-id", "T-monitor")
+        view = self.ok("next")
+        self.assertTrue(view["allPassed"])
+        self.assertNotIn("review", view["launchable"])
+        self.assertNotIn("proposal:monitor", [change["id"] for change in view["decisionQueue"]["changes"]])
 
 
 class SeatedAcceptance(Checkpoint):

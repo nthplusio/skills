@@ -33,7 +33,7 @@ Then run `run.py reconcile <workspace>`. It changes nothing and prints:
 - `pendingApprovals`: closures that need the owner. Ask once, for all of them, through `decision-needed`.
 - `idle`: why each idle worker is open. Collect missing handoffs, integrate completed work, review expired holds and settle outstanding closures. Leave unknown workers untouched.
 - `actions`: what you may do now, each with its `command`.
-- `wake`: running attempts without a report path. In a seated run, permission to monitor does not schedule a check. Use a bounded wait or set an authorized check before yielding.
+- `wake`: running attempts without a report path. Inspect them without blocking and recover any results. Permission to monitor does not schedule a check.
 - `counts`: open workers, finished workers still open, reservations, pending approvals, retained workers, unknown workers and uncertain operations. They are counted once per handle.
 - `capacity`: worker slots every run under the same `.orchestrate/` directory holds. `reserve` and `dispatch` refuse a launch that would overfill the shared pool.
 - `checkpoint`: the digest of `state.json` as it stands, which `transfer` needs.
@@ -66,7 +66,7 @@ For a seated task that needs specific tools, inputs, scratch space or proof, dec
 
 ```json
 {"environment":"native","tools":["simulator"],"inputs":["candidate"],"bytes":800000000,
- "route":"transfer","collect":"wait","proves":["R2"],"independentOf":["build"]}
+ "route":"transfer","collect":"report","proves":["R2"],"independentOf":["build"]}
 ```
 
 Include `environments` in the complete listing. Each entry names `name`, lists `tools`, `inputs`, `routes`, `collect` and `proves`, and maps safe scratch `locations` to available bytes. Mark scarce environments `scarce: true`. Use stable identities across runs. Check other reservations and use the returned `claim.location`. A portable result cannot cover a native criterion. Verifiers cannot check their own contributions. Use `independentOf` for additional task names whose contributors must sit out.
@@ -172,7 +172,7 @@ For legacy `close`, use one owner question with `--block` for each `closureBlock
 
 After `resume`, observe the workers again. A seated run uses the newest observation by capture time in this epoch, including a single-worker lookup. An inspection after that lookup can confirm a restart. It cannot explain away a missing or archived worker or a model conflict. Resolve `obligations.workerChecks` and recover stalled workers before waiting.
 
-Only a working agent dispatched with `--collect report` on a reporting route can bring the lead back by report in a seated run. Its `deadline` is advisory. No clock resumes the lead then. Otherwise keep the turn open with `--wake wait --until <time>` within `limits.check_minutes`, or set an owner-authorized `--wake schedule`. Run `continuation-check` again when the wait returns.
+New workers default to `--collect report`, including on `--route transfer`. Confirm the worker can report and the [standing monitor](coordination.md#standing-monitor) covers its current attempt before yielding. If either is missing, set an owner-authorized `--wake schedule` or keep working. A report deadline cannot wake the lead. Reserve `--collect wait` for short local commands the lead runs.
 
 ## Models and seats
 

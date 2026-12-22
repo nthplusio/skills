@@ -344,7 +344,7 @@ class Dispatch(Workspace):
         self.assertEqual(history,
                          [{"attempt": 1, "agentId": "T-a", "handleKind": "subagent", "term": "helper",
                            "model": f"{OPUS}@high", "startedAt": self.row("a")["startedAt"], "where": None,
-                           "route": None, "collect": None, "onLeadModel": False, "closed": None,
+                           "route": None, "collect": "report", "onLeadModel": False, "closed": None,
                            "briefPath": "briefs/a.1.md"}])
         self.assertIn("names no model", self.refused("dispatch", "--task", "b", "--handle-id", "x", "--model", "inherit"))
         self.assertEqual(self.row("b")["status"], "pending")
@@ -1667,14 +1667,27 @@ class Defaults(Workspace):
 class LaunchRecord(Workspace):
     harness = "claude-code"
 
+    def test_only_local_lead_work_can_use_wait(self):
+        self.discover("Claude Code", owner=[agent("cloud")], helper=[agent("task")])
+        self.start(task("a", pathsAllowed=[]))
+        for handle in ("cloud", "task"):
+            error = self.refused("dispatch", "--task", "a", "--handle-id", "T-a", "--handle-kind", handle,
+                                 "--collect", "wait")
+            self.assertIn("--collect report", error)
+            self.assertEqual(self.row("a")["history"], [])
+        self.ok("dispatch", "--task", "a", "--handle-id", "lead", "--handle-kind", "lead", "--model", OPUS,
+                "--collect", "wait", brief=False)
+        self.assertEqual(self.row("a")["history"][0]["collect"], "wait")
+
     def test_where_the_agent_works_and_how_it_reports_are_kept_per_attempt(self):
         self.start(task("a"), task("b"))
-        self.dispatch("a", "--where", "../wt-a", "--route", "shared", "--collect", "wait")
+        self.dispatch("a", "--where", "../wt-a", "--route", "shared")
         entry = self.row("a")["history"][0]
-        self.assertEqual((entry["where"], entry["route"], entry["collect"]), ("../wt-a", "shared", "wait"))
+        self.assertEqual((entry["where"], entry["route"], entry["collect"]), ("../wt-a", "shared", "report"))
+        self.edit_state(lambda state: state["tasks"][0]["history"][0].update(collect="wait"))
         self.ok("complete", "--task", "a", "--result", "error")
         self.assertEqual((self.row("a")["status"], self.row("a")["handoffPath"]), ("error", None))
-        self.dispatch("a", "--collect", "report")
+        self.dispatch("a")
         self.assertEqual([h["collect"] for h in self.row("a")["history"]], ["wait", "report"])
         self.assertIn("--handoff is required with --result finished",
                       self.refused("complete", "--task", "a", "--result", "finished"))
@@ -1692,7 +1705,8 @@ class LaunchRecord(Workspace):
             "dispatch", "--task", "b", "--handle-id", "y", "--handle-kind", "task", "--route", "push"))
         self.assertEqual(self.row("b")["status"], "pending")
         self.dispatch("a", "--handle-kind", "cloud", "--route", "transfer", "--where", "its own cloud session")
-        self.assertEqual(self.row("a")["history"][0]["route"], "transfer")
+        entry = self.row("a")["history"][0]
+        self.assertEqual((entry["route"], entry["collect"]), ("transfer", "report"))
 
 
 class PathGuard(Workspace):
@@ -2458,24 +2472,27 @@ class Hooks(Workspace):
         self.assertIn("You lead orchestrated work", result["message"]["content"])
         self.assertIn("--hook Amp", result["message"]["content"])
 
-    def test_watchdog_uses_discovered_wait_guidance_even_for_an_alias(self):
+    def test_watchdog_keeps_report_back_even_when_wait_guidance_changes(self):
         self.harness = "alternate"
         path = self.root / ".nthplusio-skills" / "discovery.json"
-        wait = "No bounded wait is available for owners."
+        wait = "Wait up to 5s"
         path.write_text(json.dumps({"schema_version": 3, "harnesses": {
             "Example": {"aliases": [self.harness], "monitoring": {"wait": wait}}}}))
         self.plan(task("a"))
         self.ok("init", "--watchdog")
         view = self.ok("next")
         self.assertEqual(view["monitoring"]["wait"], wait)
-        self.assertIn("Only if a bounded wait", view["doNow"][0])
+        advice = view["doNow"][0]
+        self.assertIn("--collect report", advice)
+        self.assertIn("--route transfer", advice)
+        self.assertNotIn("--collect wait", advice)
         saved = json.loads(path.read_text())
         saved["harnesses"]["Other"] = {"aliases": [self.harness], "monitoring": {"wait": "Wait up to 5s"}}
         path.write_text(json.dumps(saved))
         self.ok("sync")
         view = self.ok("next")
         self.assertIsNone(view["monitoring"]["wait"])
-        self.assertIn("Missing monitoring.wait", view["doNow"][0])
+        self.assertEqual(view["doNow"][0], advice)
 
     @unittest.skipUnless(shutil.which("bun"), "bun is not installed to load the Amp plugin")
     def test_watchdog_limit_is_pinned_until_refresh_and_zero_disables_all_hooks(self):
