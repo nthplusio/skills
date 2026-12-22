@@ -21,6 +21,59 @@ def items(plan):
     return [{"id": f"O{i}", **item} for i, item in enumerate(plan.get("outcomes", []), 1)]
 
 
+def check_seats(plan, settings, lifecycle, overrides=None):
+    """Compare the active profile's assignments, including any retry models chosen at reserve."""
+    errors, warnings = [], []
+    if not any(task.get("seat") for task in plan["tasks"]):
+        return errors, warnings  # Legacy model-only runs have no seat contract.
+    ranks = {}
+    for tier, models in enumerate(settings.get("model_ranks", [])):
+        if not models or not all(models):
+            return ["model_ranks needs a nonempty list of model IDs at each rank"], warnings
+        for model in models:
+            if model in ranks:
+                return [f"model_ranks lists {model} twice; give each model one rank"], warnings
+            ranks[model] = tier
+
+    def rank(value):
+        model, _, effort = value.partition("@")
+        tier = ranks.get(model, ranks.get("*"))
+        if tier is None:
+            raise ValueError(f"rank {model} in model_ranks and sync --refresh-settings")
+        efforts = ("none", "minimal", "low", "medium", "high", "xhigh", "max", "persistent")
+        if effort not in efforts:
+            raise ValueError(f"cannot rank {value}; use one of {', '.join(efforts)} for effort")
+        return tier, efforts.index(effort)
+
+    seats = {**settings["seats"], **lifecycle.active_seats(settings)}
+    lead = plan.get("leadModel", seats["lead"])
+    reasons = {description.casefold() for _, description in lifecycle.SEATS.values()}
+    workers = sum(task["type"] == "worker" for task in plan["tasks"])
+    above = 0
+    try:
+        lead_rank, standard = rank(lead), rank(seats["worker"])
+        for task in plan["tasks"]:
+            name = task["name"]
+            model = (overrides or {}).get(name) or lifecycle.resolve_seat(task, settings)["model"]
+            if not model:  # No backup mapping: the task cannot launch on this profile.
+                continue
+            actual = rank(model)
+            if actual > lead_rank:
+                warnings.append(f"{name}: {model} ranks above the lead {lead}")
+                if task["type"] == "worker":
+                    above += 1
+            if actual > standard:
+                reason = " ".join(task.get("seatReason", "").casefold().split())
+                if not reason or reason in reasons:
+                    errors.append(f"{name}: give a task-specific seatReason for escalation above {seats['worker']}")
+                reasons.add(reason)
+    except (ValueError, lifecycle.LifecycleError) as err:
+        return [str(err)], warnings
+    if above * 2 > workers:
+        errors.append(f"{above} of {workers} worker tasks rank above the lead {lead}; lower worker seats or raise the lead")
+    return errors, warnings
+
+
 def assign_keys(meta, plan):
     """Bind labels at sync, never at read time. Match only exact, unique subjects across edits."""
     prior = meta.get("planKeys", {})
