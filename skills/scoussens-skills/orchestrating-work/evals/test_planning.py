@@ -8,6 +8,8 @@ import subprocess
 import sys
 import unittest
 
+import test_acceptance as goals
+import test_operations
 import test_run as base
 from test_run import AMP_LIKE, FIELDS, task
 from test_continuation import Checkpoint, later
@@ -25,7 +27,7 @@ def outcome(text, *criteria, **extra):
     return {"outcome": text, "criteria": list(criteria or ["R1"]), **extra}
 
 
-class SeatBalance(base.Workspace):
+class SeatBalance(goals.GoalRuns):
     settings = {"seats": {"lead": "openai/gpt-6.3-astra@high", "worker": "openai/gpt-6.3-astra@high",
                           "worker_judgment": "openai/gpt-6.3-astra@xhigh", "worker_mechanical": "openai/gpt-6.3-astra@medium",
                           "verifier": "openai/gpt-6.3-astra@high"}}
@@ -50,6 +52,34 @@ class SeatBalance(base.Workspace):
         errors, warnings = self.check(tasks)
         self.assertIn("20 of 31", errors[0])
         self.assertEqual(len(warnings), 20)
+
+    def test_init_sync_and_reserve_rank_the_actual_retry_before_writing(self):
+        self.plan(*self.workers(3, 4))
+        refusal = self.refused("init")
+        self.assertIn("3 of 4", refusal)
+        self.assertEqual(refusal.count("ranks above the lead"), 3)
+        init = self.start(*self.workers(1, 4))
+        self.assertEqual(sum("ranks above the lead" in w for w in init["warnings"]), 1)
+        self.plan(*self.workers(3, 4))
+        self.assertIn("3 of 4", self.refused("sync", seen=False))
+        self.plan(*self.workers(2, 4))
+        sync = self.ok("sync", seen=False)
+        warnings = [w for w in sync["warnings"] if "ranks above the lead" in w]
+        self.assertEqual(len(warnings), 2)
+        self.enter()
+        self.observe()
+        brief = self.root / "part2.md"
+        brief.write_text(self.quality("brief", "--task", "part2").stdout)
+        slot = self.ok("reserve", "--task", "part2")
+        self.assertEqual(slot["warnings"], warnings)
+        self.send_assignment("part2", "T-part2", "--brief", brief, "--route", "transfer", "--collect", "report")
+        test_operations.Operations.inventory(self, {"handle": "T-part2", "state": "idle", "model": slot["model"], "archived": False})
+        self.ok("complete", "--task", "part2", "--result", "error", "--handle-id", "T-part2", "--attempt", "1")
+        before = self.ok("next")["token"]
+        refusal = self.refused("reserve", "--task", "part2")
+        self.assertIn("3 of 4", refusal)
+        self.assertEqual(refusal.count("ranks above the lead"), 3)
+        self.assertEqual(self.ok("next")["token"], before)
 
     def test_equal_passes_half_warns_one_more_fails_even_on_retry(self):
         self.assertEqual(self.check(self.workers(0, 4)), ([], []))

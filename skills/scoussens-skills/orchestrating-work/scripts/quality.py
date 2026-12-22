@@ -1136,6 +1136,9 @@ def cmd_brief(args):
                               args.report, save_to, candidate)
         brief.update(digest=sha(text.rstrip().encode()), attempt=row["attempts"] + 1,
                      plan=run.meta["planDigest"], writer=run.meta["writer"])
+        if not args.block_only:
+            history = record.setdefault("issuedBriefs", {}).setdefault(args.task, {})
+            history.setdefault(brief["digest"], []).append({k: v for k, v in brief.items() if k not in ("first", "previous")})
         save(run.workspace, record)
         return text
     return locked(args, body)
@@ -1239,6 +1242,7 @@ def cmd_check(args):
                 item = record["findings"].get(key)
                 if not item:
                     raise Refusal(f"unknown finding {key}")
+                findings.require_redesign(record, key)
                 findings.correction(item, check)
                 if repair := last_repair(item):
                     name = repair["task"]
@@ -1316,6 +1320,7 @@ def cmd_triage(args):
                     or not checks or drift(record, run.plan)):
                 raise Refusal("link scoped work with observable acceptance checks; sync and freeze the task first")
             decision["checks"] = {c["id"]: c["digest"] for c in checks}
+            decision.update(findings.repair(record, args.finding, args.basis))
         elif action in ("wait", "defer"):
             require("dependency", "party", "trigger")
             if action == "defer":
@@ -1327,6 +1332,7 @@ def cmd_triage(args):
             require("contrary")
         elif action == "resolve":
             require("proof")
+            findings.require_redesign(record, args.finding)
             checks = {c["id"]: c for c in record["checks"]}
             proof = checks.get(args.proof)
             repair = last_repair(item)

@@ -2,10 +2,13 @@
 
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+import hashlib
 import json
 import subprocess
 import sys
 
+import test_acceptance as goals
+from test_receipts import with_inboxes
 from test_run import DEFECT, PASS, SCRIPT, Workspace, task
 
 QUALITY = Path(__file__).resolve().parent.parent / "scripts" / "quality.py"
@@ -14,6 +17,31 @@ DECISIONS = Path(__file__).resolve().parent.parent / "scripts" / "decisions.py"
 
 def later(hours):
     return (datetime.now(timezone.utc) + timedelta(hours=hours)).isoformat(timespec="seconds")
+
+
+class IssuedBriefs(goals.GoalRuns):
+    def test_recovery_uses_the_middle_issue_matching_the_inbox_after_restart(self):
+        self.begin("one")
+        self.enter()
+        self.observe()
+        drafts = [self.root / f"issue-{i}.md" for i in range(3)]
+        for path in drafts:
+            issue = self.quality("brief", "--task", "dates", "--save-to", path)
+            self.assertEqual(issue.returncode, 0, issue.stderr)
+            path.write_text(issue.stdout)
+        title = self.ok("reserve", "--task", "dates")["title"]
+        worker = {**goals.WORKER, "handle": "T-one", "title": title, "state": "working", "archived": False,
+                  "routes": ["transfer"], "collect": ["report"]}
+        first, received, latest = drafts
+        with_inboxes(self, worker, inboxes={"T-one": received})
+        self.enter()
+        call = ("dispatch", "--task", "dates", "--handle-id", "T-one", "--route", "transfer", "--collect", "report")
+        for wrong in (first, latest):
+            self.assertIn("exact saved inbox", self.refused(*call, "--brief", wrong))
+        self.ok(*call, "--brief", received)
+        attempt, = self.row("dates")["history"]
+        self.assertEqual((self.workspace / attempt["briefPath"]).read_bytes(), received.read_bytes())
+        self.assertEqual(attempt["reservation"]["issued"]["digest"], hashlib.sha256(received.read_bytes().rstrip()).hexdigest())
 
 
 class Quality(Workspace):

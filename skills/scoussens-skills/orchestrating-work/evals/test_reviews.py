@@ -1,5 +1,6 @@
 """Separate recorder processes share only the durable records and the host's observations."""
 
+from datetime import datetime, timedelta
 import json
 import shutil
 import subprocess
@@ -7,6 +8,7 @@ import sys
 
 import test_acceptance as goals
 import test_continuation as checkpoint
+import test_preflight as preflight
 from test_run import FIELDS, SCRIPT, ago, review_flags, task
 
 
@@ -31,6 +33,40 @@ class Cards(goals.GoalRuns):
                       at=ago(0), purpose="design")
         return self.write("reply-card", "--source-ref", source, "--principal", "owner", "--conversation", conversation,
                           "--text", text, reject=reject)
+
+    def test_inspect_reuses_a_fresh_listing_without_advancing_the_clock_or_review(self):
+        self.begin("one")
+        self.enter()
+        self.observe()
+        self.ok("review-decisions", "--impact", "Compare dates", "--area", "R1", "research", "dates")
+        brief = self.root / "dates.md"
+        brief.write_text(self.quality("brief", "--task", "dates").stdout)
+        self.ok("reserve", "--task", "dates")
+        self.send_assignment("dates", "T-dates", "--brief", brief, "--route", "transfer", "--collect", "report")
+        seen = self.ok("reconcile")["inspections"]["dates"]
+        before = self.ok("next")["token"]
+        inspect = ("inspect", "--task", "dates", "--state", "working")
+        self.assertEqual(self.ok(*inspect)["inspected"], seen["at"])
+        view = self.ok("next")
+        self.assertEqual(view["token"], before)
+        self.assertFalse(view["decisionQueue"]["reviewRequired"])
+        self.assertFalse(view["toInspect"])
+        expired = datetime.fromisoformat(seen["at"]) + timedelta(minutes=15, milliseconds=1)
+        _, stale, _ = preflight.Preflight.command(self, expired, "next", self.workspace)
+        self.assertIsNone(stale["lifecycle"]["inspections"]["dates"])
+        self.assertIn("dates", stale["obligations"]["workerChecks"])
+        self.ok("reconcile", "--entry", "--writer", "lead")
+        self.assertIsNone(self.ok("reconcile")["inspections"]["dates"])
+        self.assertIn("dates", self.ok("next")["obligations"]["workerChecks"])
+        listing = self.root / "delivery.json"
+        self.assertIn("predates", self.write("observe", "--source", "host", "--file", listing, reject=True))
+        listing.write_text(json.dumps([{**goals.WORKER, "handle": "T-dates", "state": "working", "archived": False}]))
+        self.write("observe", "--source", "host", "--file", listing)
+        self.assertTrue(self.ok(*inspect)["unchanged"])
+        self.ok(*inspect, "--note", "Checking the second source")
+        self.assertEqual(self.row("dates")["inspected"]["note"], "Checking the second source")
+        self.ok("inspect", "--task", "dates", "--state", "blocked", "--note", "Missing date")
+        self.assertEqual(self.ok("reconcile")["inspections"]["dates"]["state"], "blocked")
 
     def test_claim_survives_restore_and_only_inspected_absence_permits_transfer(self):
         mandate = {"role": "planner", "scope": "calendar", "seat": "worker_judgment", "contribution": "research",
@@ -471,6 +507,17 @@ class Reviews(checkpoint.Checkpoint):
         self.assertIn("other", out["toIntegrate"])
         self.assertEqual(out["decisionQueue"]["askNext"], "D2")
         self.assertIn("present", [a["type"] for a in out["actions"]])
+        original = self.host_file.read_bytes()
+        ledger = self.ledger.read_bytes()
+        self.original("message", "ruling", "External too", purpose="design", revision="v2")
+        changed = self.ok("next")["decisionQueue"]
+        self.assertEqual(changed["gaps"], ["A1"])
+        self.assertIn("task:check", changed["reconsider"])
+        self.assertNotIn("D2", changed["reconsider"])
+        self.assertEqual(changed["coverage"]["A4"], after["coverage"]["A4"])
+        self.assertEqual(self.ledger.read_bytes(), ledger)
+        self.host_file.write_bytes(original)
+        self.assertFalse(self.ok("next")["decisionQueue"]["reviewRequired"])
         self.plan(*tasks, **{**plan, "goal": "Prepare a public report"})
         self.ok("sync", seen=False)
         goal = self.ok("next")["decisionQueue"]
