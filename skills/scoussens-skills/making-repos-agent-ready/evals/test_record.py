@@ -39,7 +39,7 @@ class RecordTest(unittest.TestCase):
     def test_checklist_ids_are_unique_and_cover_every_area(self):
         self.assertEqual(len(IDS), len(set(IDS)))
         self.assertEqual({i.split(".")[0] for i in IDS},
-                         {"instructions", "guardrails", "validation", "verification", "planning", "flow", "environment", "evidence"})
+                         {"instructions", "guardrails", "validation", "verification", "planning", "flow", "environment", "access", "evidence"})
 
     def test_a_complete_record_is_valid(self):
         self.assertEqual(self.problems(good_record()), [])

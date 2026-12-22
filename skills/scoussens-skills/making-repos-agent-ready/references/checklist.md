@@ -2,7 +2,7 @@
 
 Each item has a fixed ID, so a rerun compares like with like. `scripts/record.py` reads the IDs from the bold code spans in this file; add or rename an item here and nowhere else.
 
-Mark each item `pass`, `gap`, `unknown` or `n/a` for each scope, with evidence: a file and line, a command with its observed output, or a setting you read. A name in the survey is a lead, not evidence; run the command before you mark it `pass`. Use `unknown` only after a read failed or a check could not run, and say what access would settle it and who has that access. A check that exists but needs credentials or services the session lacks, such as a drive surface behind a private developer profile, is `unknown`, not `pass`. The `repo` scope gets every item, including the four Verification items for the repository as a whole; an app scope gets only the four Verification items. Use `n/a` only for Verification items in a scope with nothing to run or drive.
+Mark each item `pass`, `gap`, `unknown` or `n/a` for each scope, with evidence: a file and line, a command with its observed output, or a setting you read. A name in the survey is a lead, not evidence; run the command before you mark it `pass`. Use `unknown` only after a read failed or a check could not run, and say what access would settle it and who has that access. A check that exists but needs credentials or services the session lacks, such as a drive surface behind a private developer profile, is `unknown`, not `pass`. The `repo` scope gets every item, including the four Verification items for the repository as a whole; an app scope gets only the four Verification items. Use `n/a` only for Verification items in a scope with nothing to run or drive, and for Access items when the repository asks agents to use nothing outside its own code.
 
 ## Instructions
 
@@ -12,7 +12,7 @@ Read [instructions](instructions.md) before planning fixes in this area.
 - **`instructions.lean`** The root file is about 100 lines or fewer and holds only what an agent cannot find by looking: commands, traps where the code misleads, decisions made outside the repository, and rules corrected more than once. No repository overview, no style rules a formatter or linter owns.
 - **`instructions.commands`** The root file names the verify command and the single-test command near the top, and both commands work exactly as written.
 - **`instructions.map`** Longer material lives in `docs/` or path-scoped files, and the root file points to it. Nested instruction files exist only where rules differ from the root.
-- **`instructions.fresh`** Every command, path and tool the instruction files name exists. A stale command counts as a gap.
+- **`instructions.fresh`** Every command, path and tool the instruction files name exists. A stale command counts as a gap. For a command that calls an outside service, help output showing that the tool and subcommand exist is enough evidence here; do not make the call. Whether it works belongs to the Access items.
 
 ## Guardrails
 
@@ -67,6 +67,14 @@ Read [environment](environment.md) before planning fixes in this area.
 - **`environment.pinned`** Tool and runtime versions are pinned (lockfile plus a version file or `engines`/`packageManager`).
 - **`environment.agent-runtime`** Each agent the repository uses has a runtime that can set the repository up without manual steps, such as Amp's `.agents/setup` or Copilot's setup workflow.
 - **`environment.env-template`** Required environment variables are listed in a template with safe placeholder values, and setup works with test credentials.
+
+## Access
+
+Read [access](access.md) before trying an operation or planning fixes in this area. An operation is one thing the repository expects an agent to do through an outside tool or service, such as reading staging logs. Each item takes the status of its worst operation; only `access.works-fresh` depends on running it.
+
+- **`access.works-fresh`** Every operation the repository expects of an agent succeeds in a new session, in each environment its agents use, with only committed files and named stored credentials. An installed CLI, a present token or a passing login check is not evidence; run the operation itself.
+- **`access.limits`** For each operation, the docs say what its credential can reach, which uses need approval, and whether the credential enforces that or only a written rule does. No command defaults to production, and no setup or resume script signs in to a service.
+- **`access.documented`** The instruction files name the command to use. A runbook names each credential, where it is stored, who owns it, how to revoke it, and the likely failure with its fix.
 
 ## Evidence
 
