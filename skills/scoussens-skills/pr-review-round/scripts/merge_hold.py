@@ -186,6 +186,8 @@ def _correct(path, h, n, pinned, action, lines):
         return False
     h['pending'][key] = dict(action=action, id=live['id'], base=live['base'], head=live['head'], target=live[action])
     _save(path, h)
+    from round_snapshot import before_effect
+    before_effect(h['repository'])
     try:
         _graphql(MUTATIONS[action], id=live['id'])
     except ERRORS:

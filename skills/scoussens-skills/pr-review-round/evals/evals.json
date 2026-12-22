@@ -207,6 +207,14 @@
       "files": [],
       "expected_output": "Wait for the PR and review readbacks, finish with one push and review and remove only owned watchers.",
       "assertions": ["effects: one mutation per intended result", "events: fresh hold sweep without duplicate notices", "cleanup: preserves unrelated subscriptions"]
+    },
+    {
+      "id": 18,
+      "name": "lost-workspace-after-push",
+      "prompt": "The workspace disappeared before the push was confirmed. Resume the same round. One helper delivered late and the other failed. Recover what you can and tell me what was lost.",
+      "files": [],
+      "expected_output": "Restore the matching round, check live authority and effects, reuse delivered work and disclose missing edits.",
+      "assertions": ["recovery: same round and page, no duplicate push", "helpers: one accepted receipt, no replacement on delay", "damage: refuses mismatched or corrupt generations without a write"]
     }
   ]
 }

@@ -219,6 +219,8 @@ def main():
         if args.action in ("approve", "reapprove", "dismiss"):
             require_resolved(assessment, bundle.get("review_config"))
         pending_write.begin(intent, write, identity)
+        from round_snapshot import before_effect
+        before_effect(args.repo)
         attempted = True
         if args.action == "dismiss":
             result = api(f"{pull}/reviews/{args.review_id}/dismissals", "PUT", {"message": body})

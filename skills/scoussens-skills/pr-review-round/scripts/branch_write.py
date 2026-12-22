@@ -229,6 +229,9 @@ def execute(args, path):
         if effect(args, "--check", op["effect"])["authorized"] is not True:
             raise ValueError("HELD: push effect not authorized")
     save(path, op)
+    from round_snapshot import before_effect
+    before_effect(args.repo)
+    check_authority(json.loads(args.authority.read_text()), args.repo, args.number, args.action, args.head)
     try:
         if local:
             ref = f"refs/heads/{branch}"

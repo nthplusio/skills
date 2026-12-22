@@ -65,6 +65,7 @@ from review_requests import effective_reviews
 from freshness import Benign, live_from_view
 from ledger import check_authority, check_clearance, record_write, target_state, writes
 import pending_write
+from round_snapshot import before_effect
 from stacks import stack_of, below
 from review_config import resolve
 
@@ -363,6 +364,7 @@ def main():
                     clearance(args, number, state)
                     pending_write.begin(pending_write.path(args.repo, number, heads[number], "land"),
                                         landing_action(args, number, heads[number], own))
+                    before_effect(args.repo)
                 except (ValueError, OSError) as error:
                     outcomes[number] = f"HELD: {error}"
                     pending.discard(number)
@@ -436,6 +438,7 @@ def main():
                     target = pending_write.path(args.repo, n, heads[n], "land")
                     pending_write.begin(target, "stack-merge")
                     reserved.append(target)
+                before_effect(args.repo)
             except (ValueError, OSError) as error:
                 for target in reserved:
                     target.unlink(missing_ok=True)

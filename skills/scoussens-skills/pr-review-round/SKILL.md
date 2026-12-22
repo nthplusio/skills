@@ -11,12 +11,14 @@ description: >-
   a single-PR review, a merged-work recap, or explaining a change.
 disable-model-invocation: true
 metadata:
-  needs: artifacts, helpers.invoke, monitoring.wait, monitoring.wake
+  needs: artifacts, helpers.invoke, monitoring.wait, monitoring.wake, evidence.transfer, evidence.retain_before_close, compaction.restore
 ---
 
 # PR review round
 
 Read [references/pr-family.md](references/pr-family.md) before collecting evidence.
+
+At intake and after workspace loss, follow [round recovery](references/round-recovery.md). Before replacing any helper, reconcile [its assignment and delivery](references/round-helpers.md). A late report alone never authorizes another dispatch.
 
 Select [risk proof](references/risk-proof.md) from the review profile and changed behavior. Hold only the affected PR for missing proof. For `independent`, record the `implementer` and a policy-eligible, distinct `independent_review.reviewer` with `head`, `base`, receipt `source`, `verdict: pass` and `findings: []` in that review. Verify the receipt and all earlier findings before clearing it. A helper qualifies only where policy permits. Report outside merges with findings open at merge and later findings separately.
 Before drafting the artifact, read [report writing](references/report-writing.md) for repository preferences and the optional clarity-then-voice passes.

@@ -610,6 +610,8 @@ def check_write_answer(repo, number, action, head):
 
 
 def check_authority(authority, repo, number, action, head=None):
+    if os.path.exists(os.path.join(state_dir(repo), 'refresh-required')):
+        raise ValueError('refresh the restored round before writing')
     if authority.get("version") != 2:
         raise ValueError("authority file predates decision policies; regenerate it with authority.py init")
     level, approvals, policies = authority.get("level"), authority.get("approvals"), authority.get("policies")
@@ -881,6 +883,8 @@ def round_end(rid, prs, repo=None, *, reconciliation):
     with open(_path("rounds", repo), "w") as f:
         for r in rounds:
             f.write(json.dumps(r, separators=(",", ":")) + "\n")
+    from round_snapshot import close
+    close(repo, rid)
 
 
 def last_round(base=None, repo=None):
