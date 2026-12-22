@@ -200,7 +200,7 @@ class Machine(GoalRuns):
                 self.use("demo")
         elif event in ("empty", "new", "idle", "working", "sibling", "partial", "received"):
             handle = "T-new" if event == "new" else "T-old"
-            worker = {**WORKER, "environment": "native", "routes": ["transfer"], "collect": ["wait"],
+            worker = {**WORKER, "environment": "native", "routes": ["transfer"], "collect": ["report"],
                       "handle": handle, "archived": False, "state": "idle" if event == "idle" else "working",
                       "title": m.title if event == "new" else m.original or m.title}
             if event == "idle":
@@ -226,7 +226,7 @@ class Machine(GoalRuns):
         elif event in ("prepare", "dispatch-new"):
             handle = "T-old" if event == "prepare" else "T-new"
             result = write("dispatch", "--task", "dates", "--handle-id", handle, "--brief", m.brief, "--route", "transfer",
-                           "--collect", "wait", *(["--prepare"] if event == "prepare" else []))
+                           "--collect", "report", *(["--prepare"] if event == "prepare" else []))
             if event == "prepare":
                 m.send = result["send"]["id"]
             else:
@@ -290,7 +290,7 @@ class Machine(GoalRuns):
             if action["do"] not in ("reserve", "dispatch", "release", "settle"):
                 continue
             command = action["command"].replace("<the brief you sent>", shlex.quote(str(m.brief)))
-            command = command.replace("<original route>", "transfer").replace("<original collection>", "wait")
+            command = command.replace("<original route>", "transfer").replace("<original collection>", "report")
             argv = shlex.split(command)
             cli(*argv[argv.index(str(SCRIPT)) + 1:])
             if action["do"] in ("reserve", "dispatch"):
@@ -305,7 +305,7 @@ class Machine(GoalRuns):
         if m.active and "dates" in view["preflight"]:
             self.write_cmd("reserve", "--task", "dates", token=view["token"], reject=True)
             self.write_cmd("dispatch", "--prepare", "--task", "dates", "--handle-id", "T-old", "--brief", m.brief,
-                           "--route", "transfer", "--collect", "wait", token=view["token"], reject=True)
+                           "--route", "transfer", "--collect", "report", token=view["token"], reject=True)
         if m.active or m.reserved or view["launchBudget"]["remaining"] == 0:
             self.write_cmd("reserve", "--task", "other", token=view["token"], reject=True)
         return view["token"]
@@ -337,7 +337,7 @@ class Machine(GoalRuns):
                                token=view["token"])
             else:
                 self.write_cmd("dispatch", "--task", "dates", "--handle-id", "T-old", "--brief", m.brief,
-                               "--route", "transfer", "--collect", "wait", token=view["token"])
+                               "--route", "transfer", "--collect", "report", token=view["token"])
         self.assertEqual([a["agentId"] for a in self.row("dates")["history"]], ["T-old"], "unresolved reservation")
         self.check_limits(m, cli("next", self.workspace))
 
@@ -474,7 +474,7 @@ class ReviewMachine(Machine):
                 self.inbox.write_bytes(m.delivered or m.brief.read_bytes())
                 m.inbox_seen = True
             self.listing([{"handle": "T-v", "title": m.title, "state": "working", "archived": False,
-                           "model": self.row("review")["model"], "routes": ["transfer"], "collect": ["wait"]}],
+                           "model": self.row("review")["model"], "routes": ["transfer"], "collect": ["report"]}],
                          captured=m.captured if event == "listing" else "", token=token,
                          inbox=self.inbox if event == "inbox" else None)
             m.seen.add("T-v")
@@ -513,7 +513,7 @@ class ReviewMachine(Machine):
         if not m.delivered:
             self.write_cmd("reserve", "--task", "review", "--reuse", "T-v", reject=True)
             self.write_cmd("dispatch", "--task", "review", "--handle-id", "T-v", "--brief", m.brief,
-                           "--route", "transfer", "--collect", "wait", reject=True)
+                           "--route", "transfer", "--collect", "report", reject=True)
             return
         if not m.reserved and not m.original:
             bind, = [a for a in cli("reconcile", self.workspace)["actions"] if a.get("task") == "review"]
@@ -521,7 +521,7 @@ class ReviewMachine(Machine):
             cli(*argv[argv.index(str(SCRIPT)) + 1:])
         action, = [a for a in cli("reconcile", self.workspace)["actions"] if a.get("task") == "review"]
         self.assertEqual(action["do"], "dispatch")
-        command = action["command"].replace("<original route>", "transfer").replace("<original collection>", "wait")
+        command = action["command"].replace("<original route>", "transfer").replace("<original collection>", "report")
         for brief in (self.replacement, self.revised, m.brief, self.inbox):
             if not brief.exists() or brief != self.inbox and brief.read_bytes() == m.delivered:
                 continue

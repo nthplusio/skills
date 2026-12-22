@@ -11,6 +11,8 @@ import re
 from collections import Counter, defaultdict
 from graphlib import CycleError, TopologicalSorter
 
+import coordination
+
 DECISION = re.compile(r"D[1-9][0-9]*")
 PROGRESS = "task:"  # prefix of a task's progress in the decision review's inputs
 PLAN_IT = ("Design it now, while workers run: split it into tasks in plan.json, order them with dependsOn, list them "
@@ -153,6 +155,8 @@ def progress(run, digest):
         names.update(name for name, task in run.tasks.items() if task["type"] != "verifier")
     result = {}
     for name in sorted(names):
+        if coordination.is_monitor(run.tasks[name]):
+            continue
         evidence = []
         for leaf in run.leaves(name):
             row = run.rows[leaf]

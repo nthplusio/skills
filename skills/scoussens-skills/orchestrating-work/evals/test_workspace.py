@@ -117,7 +117,7 @@ class Assignment(Workspace):
         primary = self.ok("reserve", "--task", "dates")["model"]
         limited = ("sync", "--model-event", "primary-limited", "--evidence", "host: weekly quota reached")
         self.assertIn("reservation", self.refused(*limited))
-        self.send_assignment("dates", "T-dates", "--brief", brief, "--route", "transfer", "--collect", "wait")
+        self.send_assignment("dates", "T-dates", "--brief", brief, "--route", "transfer", "--collect", "report")
         healthy = {"handle": "T-dates", "state": "working", "model": primary, "archived": False}
         self.assertIn("observe primary-limited", self.refused(*limited))
         self.assertEqual(self.provider("primary-limited", limited[-1], healthy)["activeSeats"], backup)
@@ -137,7 +137,7 @@ class Assignment(Workspace):
         self.assertEqual(self.ok("next")["retry"][0]["suggestedModel"], "other/research@high")
         brief.write_text(self.quality("brief", "--task", "dates"))
         self.assertIn("inactive", self.refused("reserve", "--task", "dates", "--reuse", "T-dates"))
-        worker.update(state="idle", routes=["transfer"], collect=["wait"])
+        worker.update(state="idle", routes=["transfer"], collect=["report"])
         self.observe(worker)
         self.assertIn("confirm other/research@high", self.refused("reserve", "--task", "dates", "--reuse", "T-dates"))
         worker.update(model="other/research@high")
@@ -152,7 +152,7 @@ class Assignment(Workspace):
         self.ok("release", "--task", "dates", "--evidence", "host rejected brief while provider paused")
         self.assertEqual(self.ok("reserve", "--task", "dates", "--reuse", "T-dates")["attempt"], 2)
         dispatch = ("dispatch", "--task", "dates", "--handle-id", "T-dates", "--brief", brief,
-                    "--route", "transfer", "--collect", "wait")
+                    "--route", "transfer", "--collect", "report")
         self.observe(worker)
         send = self.ok(*dispatch, "--prepare")["send"]
         for observation in (worker, {**worker, "state": "working"}, {**worker, "state": "working", "model": primary,
@@ -217,7 +217,7 @@ class Assignment(Workspace):
         seat = self.ok("reserve", "--task", "dates")["model"]
         self.assertIn("support", self.refused("dispatch", "--task", "dates", "--handle-id", "H-dates",
                                              "--handle-kind", "subagent", "--brief", brief))
-        self.send_assignment("dates", "T-dates", "--brief", brief, "--route", "transfer", "--collect", "wait")
+        self.send_assignment("dates", "T-dates", "--brief", brief, "--route", "transfer", "--collect", "report")
         self.observe({"handle": "T-dates", "model": seat, "state": "idle"})
         handoff = self.root / "proposal.md"
         handoff.write_text("## Status\nsuccess\n## Branch\n(no branch)\n## Verification\nunit-test-verified\nFindings: []\n")
@@ -274,7 +274,7 @@ class Assignment(Workspace):
         self.assertIn("Do not invent a date", brief.read_text())
         self.assertIn("before", self.refused("reserve", "--task", "dates", seen=before["token"]))
         self.ok("reserve", "--task", "dates")
-        self.send_assignment("dates", "T-dates", "--brief", brief, "--route", "transfer", "--collect", "wait")
+        self.send_assignment("dates", "T-dates", "--brief", brief, "--route", "transfer", "--collect", "report")
         worker = {"handle": "T-dates", "model": "anthropic/claude-opus-5-5", "effort": "medium", "state": "idle"}
         self.observe(worker)
         card = self.enter()
@@ -289,7 +289,7 @@ class Assignment(Workspace):
         self.assertFalse(self.ok("next")["goalAccepted"])
         brief.write_text(self.quality("brief", "--task", "review"))
         self.ok("reserve", "--task", "review")
-        self.send_assignment("review", "T-review", "--brief", brief, "--route", "transfer", "--collect", "wait")
+        self.send_assignment("review", "T-review", "--brief", brief, "--route", "transfer", "--collect", "report")
         reviewer = {**worker, "handle": "T-review"}
         self.observe(worker, reviewer)
         report = self.root / "review.md"
@@ -344,7 +344,7 @@ class Assignment(Workspace):
         brief = self.root / "brief.md"
         brief.write_text(self.quality("brief", "--task", "dates"))
         self.ok("reserve", "--task", "dates")
-        self.send_assignment("dates", "T-dates", "--brief", brief, "--route", "transfer", "--collect", "wait")
+        self.send_assignment("dates", "T-dates", "--brief", brief, "--route", "transfer", "--collect", "report")
         self.workspace = self.workspace.parent / "continuation"
         self.workspace.mkdir()
         self.plan(self.research, rootSlug="continuation", repoUrl=None, baseBranch=None)

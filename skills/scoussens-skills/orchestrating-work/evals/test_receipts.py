@@ -167,11 +167,11 @@ class ReservationReceipts(GoalRuns):
         brief = self.root / "work.md"
         brief.write_text(self.quality("brief", "--task", "dates").stdout)
         self.call = ("dispatch", "--task", "dates", "--handle-id", "T-one", "--brief", brief,
-                     "--route", "transfer", "--collect", "wait")
+                     "--route", "transfer", "--collect", "report")
         self.op = test_operations.Operations.launch_intent(self, "dates")
         title = f"{self.state()['run']['runId']} dates a1"
         self.worker = {**WORKER, "handle": "T-one", "title": title, "state": "working", "archived": False,
-                       "routes": ["transfer"], "collect": ["wait"]}
+                       "routes": ["transfer"], "collect": ["report"]}
         observation = with_inboxes(self, self.worker, inboxes={"T-one": brief})
         self.inventory({**self.worker, "state": "idle", "archived": True})
         self.write("effect", "--check", self.op, reject=True)
@@ -183,6 +183,27 @@ class ReservationReceipts(GoalRuns):
         self.bind("dates", "T-one")
         self.assert_accounting_only("dates", observation)
 
+    def test_wait_fit_only_allows_recovery_of_an_observed_launch(self):
+        self.start({**self.research, "fit": {**FIT, "collect": "wait"}})
+        self.enter()
+        env = {**ENV, "collect": ["wait", "report"]}
+        self.inventory(environments=[env])
+        view = self.ok("next")
+        self.assertNotIn("dates", view["launchable"])
+        self.assertIn("--collect report", self.refused("reserve", "--task", "dates"))
+        self.assertEqual(json.loads(self.last.stdout)["reason"], view["preflight"]["dates"]["fresh"])
+        brief = self.root / "work.md"
+        brief.write_text(self.quality("brief", "--task", "dates").stdout)
+        worker = {**WORKER, "handle": "T-old", "state": "working", "archived": False, "environment": "native",
+                  "title": f"{view['runId']} dates a1", "routes": ["transfer"], "collect": ["wait"]}
+        with_inboxes(self, worker, inboxes={"T-old": brief}, environments=[env])
+        self.bind("dates", "T-old")
+        call = ("dispatch", "--task", "dates", "--handle-id", "T-old", "--brief", brief,
+                "--route", "transfer", "--collect", "wait")
+        self.refused(*call, "--prepare")
+        self.ok(*call)
+        self.assertEqual(self.row("dates")["history"][0]["collect"], "wait")
+
     def test_early_scarce_worker_holds_space_and_recovers_once_after_denial(self):
         self.start({**self.research, "fit": FIT}, {**self.research, "name": "other", "fit": FIT})
         self.enter()
@@ -190,9 +211,9 @@ class ReservationReceipts(GoalRuns):
         brief = self.root / "work.md"
         brief.write_text(self.quality("brief", "--task", "dates").stdout)
         self.call = ("dispatch", "--task", "dates", "--handle-id", "T-one", "--brief", brief,
-                     "--route", "transfer", "--collect", "wait")
+                     "--route", "transfer", "--collect", "report")
         self.worker = {**WORKER, "handle": "T-one", "state": "working", "archived": False, "environment": "native",
-                       "title": f"{self.state()['run']['runId']} dates a1", "routes": ["transfer"], "collect": ["wait"]}
+                       "title": f"{self.state()['run']['runId']} dates a1", "routes": ["transfer"], "collect": ["report"]}
         observation = self.inventory(self.worker, environments=[ENV])
         self.refused("reserve", "--task", "other")
         self.refused(*self.call)
@@ -218,7 +239,7 @@ class ReservationReceipts(GoalRuns):
             inboxes[f"T-{name}"].write_text(self.quality("brief", "--task", name).stdout)
             workers.append({**WORKER, "handle": f"T-{name}", "state": "working", "archived": False,
                             "environment": "native", "title": f"{self.state()['run']['runId']} {name} a1",
-                            "routes": ["transfer"], "collect": ["wait"]})
+                            "routes": ["transfer"], "collect": ["report"]})
         with_inboxes(self, *workers, inboxes=inboxes, environments=[ENV])
         self.ok("reserve", "--task", "dates", "--reuse", "T-dates")
         second = ("reserve", "--task", "other", "--reuse", "T-other")
@@ -235,9 +256,9 @@ class ReservationReceipts(GoalRuns):
         brief = self.root / "check.md"
         brief.write_text(self.quality("brief", "--task", "review").stdout)
         call = ("dispatch", "--task", "review", "--handle-id", "T-check", "--brief", brief,
-                "--route", "transfer", "--collect", "wait")
+                "--route", "transfer", "--collect", "report")
         worker = {"model": self.row("review")["model"], "handle": "T-check", "state": "working", "archived": False,
-                  "title": f"{self.state()['run']['runId']} review a1", "routes": ["transfer"], "collect": ["wait"]}
+                  "title": f"{self.state()['run']['runId']} review a1", "routes": ["transfer"], "collect": ["report"]}
         self.inventory({**worker, "environment": "portable"}, environments=[ENV])
         self.refused(*call)
         self.refused("reserve", "--task", "review", "--reuse", "T-check")
@@ -346,7 +367,7 @@ class ReservationReceipts(GoalRuns):
         with_inboxes(self, idle, {**self.worker, "state": "working"}, inboxes={"T-one": self.root / "work.md"})
         self.inventory(idle)
         self.assertIn("ceiling", self.refused("dispatch", "--prepare", "--task", "second", "--handle-id", "T-two",
-                                              "--brief", brief, "--route", "transfer", "--collect", "wait"))
+                                              "--brief", brief, "--route", "transfer", "--collect", "report"))
         self.ok("adopt", "--handle-id", "T-two", "--note", "Unused acknowledgement")
         self.ok("release", "--task", "second", "--evidence", "No brief sent")
         self.use("demo")
@@ -358,7 +379,7 @@ class ReservationReceipts(GoalRuns):
         self.enter()
         self.ok("adopt", "--handle-id", "T-old", "--note", "Prior research")
         worker = {**WORKER, "handle": "T-old", "archived": False, "title": "prior research",
-                  "routes": ["transfer"], "collect": ["wait"]}
+                  "routes": ["transfer"], "collect": ["report"]}
         self.inventory(worker)
         brief = self.root / "work.md"
         brief.write_text(self.quality("brief", "--task", "dates").stdout)
@@ -369,7 +390,7 @@ class ReservationReceipts(GoalRuns):
         self.refused("reserve", "--task", "dates")
         self.assertEqual(self.ok("reconcile")["capacity"]["used"], 1)
         call = ("dispatch", "--task", "dates", "--handle-id", "T-old", "--brief", brief,
-                "--route", "transfer", "--collect", "wait")
+                "--route", "transfer", "--collect", "report")
         self.refused(*call, "--prepare")
         self.ok(*call)
         self.assertEqual(self.row("dates")["attempts"], 1)

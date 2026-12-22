@@ -63,7 +63,7 @@ class GoalRuns(Workspace):
         brief = self.root / f"{self.workspace.name}-{name}.md"
         brief.write_text(self.quality("brief", "--task", name).stdout)
         self.ok("reserve", "--task", name)
-        self.send_assignment(name, handle, "--brief", brief, "--route", "transfer", "--collect", "wait")
+        self.send_assignment(name, handle, "--brief", brief, "--route", "transfer", "--collect", "report")
         self.observe()
         report = self.root / f"{self.workspace.name}-{name}-handoff.md"
         report.write_text(HANDOFF if name != "review" else
@@ -337,7 +337,7 @@ class Contributing(GoalRuns):
         brief.write_text(self.quality("brief", "--task", "dates").stdout)
         self.ok("reserve", "--task", "dates")
         self.assertIn("dates", self.withdraw(self.refused))
-        self.send_assignment("dates", "T-second-dates", "--brief", brief, "--route", "transfer", "--collect", "wait")
+        self.send_assignment("dates", "T-second-dates", "--brief", brief, "--route", "transfer", "--collect", "report")
         self.observe()
         self.assertIn("in flight", self.withdraw(self.refused))
         self.use("first")

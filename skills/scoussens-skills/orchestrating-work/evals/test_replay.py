@@ -110,9 +110,9 @@ class Replay(GoalRuns):
         reservation = self.write("reserve", "--task", name)
         handle = handle or f"T-{name}"
         self.assertNotIn(handle, self.host)
-        self.host[handle] = {**worker, "title": reservation["title"], "routes": ["transfer"], "collect": ["wait"]}
+        self.host[handle] = {**worker, "title": reservation["title"], "routes": ["transfer"], "collect": ["report"]}
         self.observe()
-        args = ("--task", name, "--handle-id", handle, "--brief", brief, "--route", "transfer", "--collect", "wait")
+        args = ("--task", name, "--handle-id", handle, "--brief", brief, "--route", "transfer", "--collect", "report")
         self.assertIn("before the run last changed", self.cli("dispatch", self.workspace, *args, "--writer", self.lead,
                                                              "--seen", stale, code=1))
         send = self.write("dispatch", *args, "--prepare")["send"]

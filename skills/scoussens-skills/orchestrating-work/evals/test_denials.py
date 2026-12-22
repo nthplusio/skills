@@ -84,7 +84,7 @@ class LaunchDenials(GoalRuns):
         self.start(self.research)
         self.enter()
         self.ok("adopt", "--handle-id", "T-old", "--note", "Retain the prior finding")
-        self.inventory({**WORKER, "handle": "T-old", "archived": False, "routes": ["transfer"], "collect": ["wait"]})
+        self.inventory({**WORKER, "handle": "T-old", "archived": False, "routes": ["transfer"], "collect": ["report"]})
         test_operations.Operations.grant(self, "allow", "launch", "dates")
         denial = self.deny("dates")
         view = self.ok("next")

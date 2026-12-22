@@ -10,9 +10,9 @@ from test_run import SCRIPT, task
 
 
 FIT = {"environment": "native", "tools": ["simulator"], "inputs": ["candidate"], "bytes": 80,
-       "route": "transfer", "collect": "wait", "proves": ["R1"]}
+       "route": "transfer", "collect": "report", "proves": ["R1"]}
 ENV = {"name": "native", "tools": ["simulator"], "inputs": ["candidate"], "routes": ["transfer"],
-       "collect": ["wait"], "proves": ["R1"], "locations": {"home": 50, "scratch": 100}, "scarce": True,
+       "collect": ["report"], "proves": ["R1"], "locations": {"home": 50, "scratch": 100}, "scarce": True,
        "inspectedOutputs": True}
 OUTPUT = {"owner": "dates", "origin": "created", "source": "build receipt 1", "environment": "native",
           "identity": "out", "generation": "1", "location": "home", "bytes": 40, "users": [], "evidence": [],
@@ -33,9 +33,9 @@ class Operations(GoalRuns):
         brief.write_text(self.quality("brief", "--task", "dates").stdout)
         title = self.ok("reserve", "--task", "dates")["title"]
         self.worker = {**WORKER, "handle": "T-one", "title": title, "archived": False,
-                       "routes": ["transfer"], "collect": ["wait"]}
+                       "routes": ["transfer"], "collect": ["report"]}
         self.call = ("dispatch", "--task", "dates", "--handle-id", "T-one", "--brief", brief,
-                     "--route", "transfer", "--collect", "wait")
+                     "--route", "transfer", "--collect", "report")
 
     def grant(self, ref, action, target):
         self.permission(ref, action, target)
@@ -135,9 +135,9 @@ class Operations(GoalRuns):
         brief = self.root / "work.md"
         brief.write_text(self.quality("brief", "--task", "dates").stdout)
         title = self.ok("reserve", "--task", "dates")["title"]
-        worker = {**WORKER, "handle": "T-one", "title": title, "archived": False, "routes": ["transfer"], "collect": ["wait"]}
+        worker = {**WORKER, "handle": "T-one", "title": title, "archived": False, "routes": ["transfer"], "collect": ["report"]}
         self.inventory(worker)
-        call = ("dispatch", "--task", "dates", "--handle-id", "T-one", "--brief", brief, "--route", "transfer", "--collect", "wait")
+        call = ("dispatch", "--task", "dates", "--handle-id", "T-one", "--brief", brief, "--route", "transfer", "--collect", "report")
         source = self.host_file.read_bytes()
         self.assertIn("other", self.ok("next")["launchable"])
         self.host_file.unlink()
@@ -253,7 +253,7 @@ class Operations(GoalRuns):
         self.observe()
         self.attempt("dates")
         handle = self.handles()[0]
-        worker = {"handle": handle, "state": "idle", "archived": False, "routes": ["transfer"], "collect": ["wait"],
+        worker = {"handle": handle, "state": "idle", "archived": False, "routes": ["transfer"], "collect": ["report"],
                   "model": self.row("review")["model"]}
         self.inventory(worker)
         self.assertEqual(self.ok("next")["preflight"]["review"]["reuse"][handle]["kind"], "independence")
@@ -276,9 +276,9 @@ class Operations(GoalRuns):
         self.assertEqual(reservation["claim"]["location"], "scratch")
         self.assertEqual(self.ok("next")["preflight"]["second"]["fresh"]["shortfall"], 30)
         worker = {**WORKER, "handle": "T-one", "title": reservation["title"], "archived": False,
-                  "routes": ["transfer"], "collect": ["wait"], "environment": "native"}
+                  "routes": ["transfer"], "collect": ["report"], "environment": "native"}
         call = ("dispatch", "--task", "dates", "--handle-id", "T-one", "--brief", brief,
-                "--route", "transfer", "--collect", "wait", "--prepare")
+                "--route", "transfer", "--collect", "report", "--prepare")
         self.inventory({**worker, "environment": "portable"}, environments=[ENV])
         self.assertIn("required environment", self.refused(*call))
         self.inventory(worker, environments=[{**ENV, "locations": {"scratch": 79}}])

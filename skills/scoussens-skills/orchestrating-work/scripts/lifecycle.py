@@ -768,7 +768,7 @@ def wake(records, data, at=None):
         ok, _, _ = authorize(None, "monitor", a["handle"], data["grants"], at)
         if not ok:
             unsafe.append({"task": a["task"], "handle": a["handle"],
-                           "why": "nothing will report it finished: ask it to report, wait on it, or ask the owner "
+                           "why": "nothing will report it finished: inspect it without blocking or ask the owner "
                                   "once for monitoring"})
     return unsafe
 
@@ -1240,6 +1240,15 @@ def preflight(snapshot, assignment, handle, stage, at):
     if hold := assignment["finalHold"]:
         return refuse("final-hold", f"{name} {hold}; {stop}run next first")
 
+    # Receipt recovery above records the original method. Only new work needs a nonblocking route.
+    fit = task.get("fit")
+    if fit and fit["collect"] == "wait":
+        return refuse("worker-fit", "change fit.collect to report and sync before reserving; use --collect report "
+                      "for workers, including --route transfer")
+    if dispatch and not assignment["lead"] and assignment["collect"] == "wait":
+        return refuse("worker-fit", "use --collect report for workers, including --route transfer; --collect wait "
+                      "is only for short local commands the lead runs")
+
     _, gate = launch_slots(snapshot, handle, row, stop)
     if gate:
         return gate
@@ -1307,21 +1316,20 @@ def preflight(snapshot, assignment, handle, stage, at):
             if handle in assignment["excluded"]:
                 return refuse("independence", f"{handle} contributed to the work; choose an independent worker")
             env = worker.get("environment")
-            if task.get("fit"):
-                if env != task["fit"]["environment"]:
+            if fit:
+                if env != fit["environment"]:
                     return refuse("worker-fit", "observe the worker in the required environment")
             elif worker.get("scarce") or full.get("environments", {}).get(env, {}).get("scarce"):
                 return refuse("worker-fit", "reserve scarce environments only for tasks that explicitly need them")
             routes = {"transfer", "shared"} | ({"push"} if snapshot["push"] else set())
-            collection = {"report", "wait", "check"}
-            if fit := task.get("fit"):
+            collection = {"report", "check"}
+            if fit:
                 routes, collection = {fit["route"]}, {fit["collect"]}
             if dispatch:
                 routes, collection = {assignment["route"]}, {assignment["collect"]}
                 assignment["observation"] = obs["id"]
             if not routes.intersection(worker.get("routes") or []) or not collection.intersection(worker.get("collect") or []):
                 return refuse("worker-fit", "confirm the input and collection routes on the worker")
-        fit = task.get("fit")
         if fit and (fit["route"] == "push" and not snapshot["push"] or dispatch and
                     (fit["route"], fit["collect"]) != (assignment["route"], assignment["collect"])):
             return refuse("worker-fit", "the authorized routes must match the task's fit")

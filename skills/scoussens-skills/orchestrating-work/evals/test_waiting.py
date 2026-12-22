@@ -503,7 +503,11 @@ class MonitorDismissal(continuation.SeatedRun):
         review = {**self.worker, "handle": "T-review", "model": self.row("review")["model"]}
         self.run_task("review", "T-review", [monitor, self.worker, review],
                       "## Verification\nunit-test-verified\n## Target\ndates")
-        self.assertNotIn("review", self.ok("next")["launchable"])
+        self.ok("review-decisions", "--impact", "Reviewed dates and independent check",
+                "--area", "R1", "settled", "Dates and review agree")
+        before = self.ok("next")
+        self.assertNotIn("review", before["launchable"])
+        self.assertFalse(before["decisionQueue"]["reviewRequired"])
         handoff = self.root / "monitor.md"
         handoff.write_text(acceptance.HANDOFF)
         self.ok("complete", "--task", "monitor", "--result", "finished", "--handoff", handoff, "--attempt", "1",
@@ -511,7 +515,9 @@ class MonitorDismissal(continuation.SeatedRun):
         view = self.ok("next")
         self.assertTrue(view["allPassed"])
         self.assertNotIn("review", view["launchable"])
-        self.assertNotIn("proposal:monitor", [change["id"] for change in view["decisionQueue"]["changes"]])
+        self.assertEqual(view["decisionQueue"]["changes"], [])
+        self.assertFalse(view["decisionQueue"]["reviewRequired"])
+        self.assertNotIn("review-decisions", [action["type"] for action in view["actions"]])
 
 
 class SeatedAcceptance(Checkpoint):
