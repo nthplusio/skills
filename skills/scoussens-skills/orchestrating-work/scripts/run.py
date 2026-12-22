@@ -37,7 +37,7 @@ Usage:
   run.py observe <workspace> --writer ID --source TEXT --file FILE [--partial] [--scope workers|handle:ID]
                  [--fresh-minutes N] [--observed-at TIME] [--pages N]
   run.py record-close <workspace> --writer ID --seen TOKEN --evidence OBSERVATION
-  run.py grant <workspace> --writer ID --principal P --source-channel C --source-ref REF [--authenticated]
+  run.py grant <workspace> --writer ID --seen TOKEN --principal P --source-channel C --source-ref REF --authenticated
                (--action A --target T [--deny] [--until TIME] | --revoke GRANT)
   run.py effect <workspace> --writer ID (--intend ACTION --target T [--detail TEXT] |
                 --settle OP --outcome done|absent|failed --evidence TEXT)
@@ -5393,30 +5393,26 @@ def cmd_grant(args):
         data = lifecycle_data(run)
         if args.action == "transfer" and not args.recipient:
             raise Refusal("bind the transfer grant to --recipient and the leadership as --target")
-        intake = sibling("intake")
-        if args.revoke:
-            proof = intake.grant_source(run, args)
-            intake.remember(run, proof)
-            grant = lc.revoke(data, args.revoke, args.source_ref, observation=proof)
-            intake.save(run, "revoke", data=data)
-            return {"ok": True, "revoked": grant}
         missing = [flag for flag, value in (("--principal", args.principal), ("--action", args.action),
                                             ("--target", args.target), ("--source-channel", args.source_channel))
                    if not value]
-        if missing:
+        if not args.revoke and missing:
             raise Refusal(f"a grant needs {', '.join(missing)}")
-        source = {"channel": args.source_channel, "ref": args.source_ref}
-        if args.authenticated and args.source_channel in lc.AUTHORITATIVE:
-            source["observation"] = intake.grant_source(run, args)
-            intake.remember(run, source["observation"])
+        intake = sibling("intake")
+        proof = intake.grant_source(run, args)
+        intake.remember(run, proof)
+        if args.revoke:
+            grant = lc.revoke(data, args.revoke, args.source_ref, observation=proof)
+            intake.save(run, "revoke", data=data)
+            return {"ok": True, "revoked": grant}
+        source = {"channel": args.source_channel, "ref": args.source_ref, "observation": proof}
         kind, entry = lc.record_grant(data, args.principal, args.action, args.target, source,
                                       until=args.until, scope=args.recipient, effect="deny" if args.deny else "allow",
                                       authenticated=args.authenticated)
+        if kind != "grant":
+            raise Refusal(entry["why"])
         intake.save(run, "grant", data=data)
-        out = {"ok": True, kind: entry}
-        if kind == "quoted":
-            out["warning"] = f"recorded as quoted evidence, not a grant: {entry['why']}"
-        return out
+        return {"ok": True, "grant": entry}
 
 
 def archive_gate(run, data, handle, at=None):
@@ -6263,10 +6259,10 @@ def main(argv=None):
     p.add_argument("--principal")
     p.add_argument("--action", help=f"one of {', '.join(sibling('lifecycle').GUARDED)}, or * for all")
     p.add_argument("--target", help="a handle, run ID or other target; a trailing * covers a prefix")
-    p.add_argument("--source-channel", help="owner-direct or host-rule carry authority; relay, handoff, summary, "
-                                            "note and copied are quoted as evidence")
+    p.add_argument("--source-channel", help="use owner-direct or host-rule with --authenticated and the original "
+                                            "--source-ref; quotations are refused without saving")
     p.add_argument("--source-ref", required=True, help="the message the grant came from")
-    p.add_argument("--authenticated", action="store_true", help="the host authenticated the message's sender")
+    p.add_argument("--authenticated", action="store_true", help="required: the host authenticated the original sender")
     p.add_argument("--deny", action="store_true", help="a prohibition, which wins over every grant")
     p.add_argument("--until", help="when the grant expires")
     p.add_argument("--revoke", metavar="GRANT", help="revoke a recorded grant")
