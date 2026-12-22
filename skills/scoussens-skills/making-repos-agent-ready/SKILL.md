@@ -6,8 +6,11 @@ description: >-
   a lean AGENTS.md, a one-command setup and an evidence bundle for the owner to
   approve. Runs in Plan (report only), Assisted (owner picks fixes) or Auto mode. Use when asked to make a repo agent-ready or agent-friendly,
   audit agent readiness, set up AGENTS.md or CLAUDE.md, add agent guardrails,
-  hooks or permissions, or give agents a way to verify their own work. Not for
-  one failing check, a single CI redesign (use optimize-ci) or writing one ticket.
+  hooks or permissions, give agents a way to verify their own work, or find CLIs,
+  credentials and services that look available to agents but fail in new sessions.
+  Not for one failing check, a single CI redesign (use optimize-ci) or writing one ticket.
+metadata:
+  needs: terms, owners.launch, owners.workspace_model
 ---
 
 # Making repos agent-ready
@@ -27,7 +30,7 @@ In every mode, shared or irreversible entries wait for their own approval (gate 
 ## The three gates
 
 1. **Plan approval.** In Plan mode, the skill stops here. In Assisted mode, show the ranked plan and ask which entries to implement; the owner can pick entries by ID, say "all", or say "none". In Auto mode, the request is the approval for every reversible, unshared entry. Record the approval in each chosen entry's `approval` field. Auto never approves a shared or irreversible entry, and its evidence bundle shows the full plan.
-2. **Shared or irreversible changes.** A plan entry with `shared: true` or `reversible: false` waits for its own approval, recorded in the entry's `approval` field. Examples: branch protection, workspace or user agent settings, `.nthplusio-skills/config.json` sections teammates read, hosted setup scripts, tracker writes. Show the exact change, then read the setting back as proof. When the session cannot write it, give the owner the exact steps.
+2. **Shared or irreversible changes.** A plan entry with `shared: true` or `reversible: false` waits for its own approval, recorded in the entry's `approval` field. Examples: branch protection, workspace or user agent settings, `.nthplusio-skills/config.json` sections teammates read, hosted setup scripts, creating or storing a credential, tracker writes. Show the exact change, then read the setting back as proof. When the session cannot write it, give the owner the exact steps.
 3. **Final evidence.** The owner approves the evidence bundle before you push or open a pull request.
 
 Between gates, make the approved entries' reversible local changes without asking, and list each one in the evidence bundle so the owner can veto it. When a step needs a decision only the owner can make, finish the work that does not depend on it first.
@@ -42,6 +45,7 @@ Each companion is optional. Load it when installed; otherwise use the named fall
 | Build a verify skill for an app | pstack `create-verification-skill` | [verification](references/verification.md) |
 | Trim instruction files | pstack `no-prose` | [instructions](references/instructions.md) |
 | Detect the agents in use | `harness-discovery` | the survey's `agents` field |
+| Start a new session to prove access | `harness-discovery` | give the owner the command to run |
 | Write tracker settings | `configuring-skills` | list the values in the plan |
 | File deferred work as tickets | `working-tickets` | keep it in the record |
 | Redesign CI | `optimize-ci` | CI gaps stay recommendations |
@@ -58,9 +62,11 @@ Run the read-only inventory against the owner's checkout, resolving the path rel
 python3 <this skill>/scripts/survey.py --root <repository> > <scratch>/survey.json
 ```
 
-The survey lists instruction files, the agents the repository uses (from their config files and from commit authors and trailers), native commands with guessed roles, hooks and their named jobs, CI files and which commands and hook jobs they run, test layers, setup and environment files, templates, tracker settings, a previous readiness record, and monorepo packages (from JS or uv workspaces, or by convention under `apps/` and `services/`) with each one's kind, manifests, lockfiles and own tooling. Its role guesses are leads. Then clone the repository into a scratch directory outside it, and in that clone run the commands the survey found (setup, verify, test, lint, typecheck), recording exit codes and times, inside a budget of about 15 minutes in total. When the verify command alone would run past the budget, run its parts one at a time with the fastest first, stop at the budget, and record each part's time. Mark `validation.fast` a `gap` with the measured times, and mark checks you did not reach `unknown`, never `pass`. When the verify command fails before it runs any check, such as a hook filter that finds nothing to run, mark `validation.verify-command` a `gap` with that output, then run the checks it wraps directly so the other items still get evidence. The clean clone also settles `environment.setup-command` and `flow.worktree`. Running commands there keeps the target unchanged, which every mode needs. When the checkout has uncommitted changes, assess `HEAD`, because the worktree in Step 4 starts from it, and list the uncommitted files as unverified.
+The survey lists instruction files, the agents the repository uses (from their config files and from commit authors and trailers), native commands with guessed roles, hooks and their named jobs, CI files and which commands and hook jobs they run, test layers, setup and environment files, templates, tracker settings, a previous readiness record, and monorepo packages (from JS or uv workspaces, or by convention under `apps/` and `services/`) with each one's kind, manifests, lockfiles and own tooling. Its role guesses are leads. Before you run a setup or resume script, read it for calls to outside services, and apply the ask-first rule in [access](references/access.md) to them. Then clone the repository into a scratch directory outside it, and in that clone run the commands the survey found (setup, verify, test, lint, typecheck), recording exit codes and times, inside a budget of about 15 minutes in total. When the verify command alone would run past the budget, run its parts one at a time with the fastest first, stop at the budget, and record each part's time. Mark `validation.fast` a `gap` with the measured times, and mark checks you did not reach `unknown`, never `pass`. When the verify command fails before it runs any check, such as a hook filter that finds nothing to run, mark `validation.verify-command` a `gap` with that output, then run the checks it wraps directly so the other items still get evidence. The clean clone also settles `environment.setup-command` and `flow.worktree`. Running commands there keeps the target unchanged, which every mode needs. When the checkout has uncommitted changes, assess `HEAD`, because the worktree in Step 4 starts from it, and list the uncommitted files as unverified.
 
 Read the hosted facts the survey cannot see (its `not_observed` list) with the access the session already has, following [hosted access](references/hosted-access.md). For each one that a read could not settle, ask the owner now, in one message, for the least-privilege way to read it. Meanwhile, go on with the rest of the survey.
+
+List the operations the repository expects of agents through outside tools and services, and try each one as [access](references/access.md) describes. Make read-only calls outside production with the access the session already has. Ask once, in the same message as the hosted facts, before a call that reaches production, opens a shell on a running service, touches a customer's system or writes anything. The repository's own stricter rules win.
 
 Pick the scopes: `repo`, plus one scope per workspace the survey marks `app` (named by its path). Packages marked `library` inherit the repo scope; name any with `own_tooling` in the assessment, because their checks differ from the root's. Folders marked `other`, such as database init scripts, get no scope.
 
@@ -82,7 +88,7 @@ Name every regression.
 
 ## Step 3: Plan
 
-For each gap, read the area's reference and write one plan entry. Rank entries by impact for effort: a working verify command and setup come first, because every later fix is proven with them. Then the pre-commit hook, the instruction file, guardrails, verification for apps, templates and tracker settings, and hosted settings last.
+For each gap, read the area's reference and write one plan entry. Rank entries by impact for effort: a working verify command and setup come first, because every later fix is proven with them. Then the pre-commit hook, the instruction file, guardrails, verification for apps, access, templates and tracker settings, and hosted settings last.
 
 A plan entry has: `id`, `scope`, `items` (the checklist IDs it closes), `fix` (what changes, in one sentence), `mechanism` (the enforcement ladder rung: `architecture`, `types`, `lint`, `test`, `hook`, `permission`, `setting`, `script`, `template` or `docs`), `reversible`, `shared`, `state` (`planned`), and later `proof`, `approval`, `reason` or `ticket`. A gap you choose not to fix gets an entry with state `deferred` or `dropped` and a reason.
 
@@ -102,8 +108,9 @@ Work in a separate Git worktree on a new local branch (`git worktree add <scratc
 
 1. Make the change with the repository's own tools and conventions.
 2. For a guardrail, prove it: pass on clean code, fail on a planted violation with a useful message, pass again after removing it. See [guardrails](references/guardrails.md).
-3. Run the verify command. Commit with the plan ID in the message.
-4. Set the entry's `state` to `done` and its `proof` to the decisive output.
+3. For an access fix, prove that it works from a clean home and refuses what it should. See [access](references/access.md).
+4. Run the verify command. Commit with the plan ID in the message.
+5. Set the entry's `state` to `done` and its `proof` to the decisive output.
 
 A shared or irreversible entry waits at the second gate; keep going with the others. When an entry turns out wrong or too large, mark it `deferred` with a reason rather than widening the change. Cut the instruction file in its own commit, keeping the table of cut lines from [instructions](references/instructions.md).
 
@@ -111,7 +118,7 @@ A shared or irreversible entry waits at the second gate; keep going with the oth
 
 ## Step 5: Prove
 
-Rerun setup and verify in a fresh clone of the branch. Reassess the items each fix closed, update the record, validate it, and diff it against the record you wrote at the plan gate. Write the evidence bundle in the order [evidence](references/evidence.md) gives.
+Rerun setup and verify in a fresh clone of the branch. Run each access fix in a new session when the harness can start one on the branch; otherwise `access.works-fresh` stays `unknown`. Reassess the items each fix closed, update the record, validate it, and diff it against the record you wrote at the plan gate. Write the evidence bundle in the order [evidence](references/evidence.md) gives.
 
 **Complete when** every claim in the bundle points to captured output, and everything not run is listed as unverified.
 
