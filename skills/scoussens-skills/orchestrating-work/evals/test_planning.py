@@ -1,7 +1,7 @@
 """Run with python3 -B -m unittest discover -s <this directory> -v.
 
 The outcome breakdown in plan.json: whether planning, not only a decision reference, accounts for the goal before the
-lead may wait. Every case drives run.py as a lead does, one process per command, so nothing survives in memory."""
+lead may wait. Seat checks use the same frozen settings and seat resolver as run.py."""
 
 import json
 import subprocess
@@ -12,12 +12,81 @@ import test_run as base
 from test_run import AMP_LIKE, FIELDS, task
 from test_continuation import Checkpoint, later
 
+sys.path.insert(0, str(base.SCRIPT.parent))
+import lifecycle
+import planning
+import skills_config
+
 WORKER = {"handle": "T-dates", "model": "anthropic/claude-opus-5-5", "effort": "medium", "state": "working",
           "archived": False, "uniqueEvidence": []}
 
 
 def outcome(text, *criteria, **extra):
     return {"outcome": text, "criteria": list(criteria or ["R1"]), **extra}
+
+
+class SeatBalance(base.Workspace):
+    settings = {"seats": {"lead": "openai/gpt-6.3-astra@high", "worker": "openai/gpt-6.3-astra@high",
+                          "worker_judgment": "openai/gpt-6.3-astra@xhigh", "worker_mechanical": "openai/gpt-6.3-astra@medium",
+                          "verifier": "openai/gpt-6.3-astra@high"}}
+
+    def workers(self, above, total):
+        return [{"name": f"part{i}", "type": "worker", "scopedGoal": f"Resolve conflict {i}",
+                 "seat": "worker_judgment" if i < above else "worker",
+                 "seatReason": f"Conflicting rules in section {i}"} for i in range(total)]
+
+    def setUp(self):
+        super().setUp()
+        self.settings = skills_config.resolve(self.root, "orchestrate", base.SKILL / "config/orchestrate.section.json",
+                                              personal=self.root / "absent.json")["values"]
+
+    def check(self, tasks, overrides=None, **top):
+        return planning.check_seats({"tasks": tasks, **top}, self.settings, lifecycle, overrides)
+
+    def test_coordination_plan_refused_even_with_reasons(self):
+        tasks = self.workers(20, 31)
+        tasks.extend({"name": name, "type": "verifier", "seat": "verifier", "seatReason": "Independent check"}
+                     for name in ("first", "final"))
+        errors, warnings = self.check(tasks)
+        self.assertIn("20 of 31", errors[0])
+        self.assertEqual(len(warnings), 20)
+
+    def test_equal_passes_half_warns_one_more_fails_even_on_retry(self):
+        self.assertEqual(self.check(self.workers(0, 4)), ([], []))
+        tasks = self.workers(2, 4)
+        tasks[0]["seat"] = "judgment"
+        errors, warnings = self.check(tasks)
+        self.assertEqual(errors, [])
+        self.assertEqual([w.split(":")[0] for w in warnings], ["part0", "part1"])
+        for result in (self.check(self.workers(3, 4)), self.check(tasks, {"part2": "openai/gpt-6.3-astra@xhigh"})):
+            self.assertIn("3 of 4", result[0][0])
+            self.assertEqual(len(result[1]), 3)
+
+    def test_above_standard_even_under_lead_needs_its_own_reason(self):
+        tasks = self.workers(2, 2)
+        lead = "openai/gpt-6.3-astra@max"
+        self.assertEqual(self.check(tasks, leadModel=lead), ([], []))
+        for reason in ("  CONFLICTING rules in section 0 ", lifecycle.SEATS["judgment"][1], "  ", None):
+            if reason is None:
+                del tasks[1]["seatReason"]
+            else:
+                tasks[1]["seatReason"] = reason
+            errors, warnings = self.check(tasks, leadModel=lead)
+            self.assertIn("part1: give a task-specific seatReason", errors[0])
+            self.assertEqual(warnings, [])
+
+    def test_explicit_model_rank_beats_name_and_effort(self):
+        self.settings["model_ranks"] = [["z/lead"], ["a/worker"]]
+        self.settings["seats"].update(lead="z/lead@max", worker="a/worker@low")
+        self.assertIn("1 of 1", self.check(self.workers(0, 1))[0][0])
+        self.assertIn("model_ranks", self.check(self.workers(1, 1))[0][0])
+
+    def test_profile_switch_warns_for_verifier_without_counting_it_as_a_worker(self):
+        self.settings.update(modelLimits={"primary": "exhausted"}, backup_seats={
+            "lead": "other/model@medium", "worker": "other/model@medium", "verifier": "other/model@high"})
+        errors, warnings = self.check(self.workers(0, 1) + [{"name": "audit", "seat": "verifier", "type": "verifier"}])
+        self.assertIn("audit: give a task-specific seatReason", errors[0])
+        self.assertEqual(warnings, ["audit: other/model@high ranks above the lead other/model@medium"])
 
 
 class Horizons(Checkpoint):

@@ -73,7 +73,13 @@ When the same failure recurs or `next.exhausted` names a task, inspect the origi
 
 ## Choosing a seat
 
-Pick the cheapest seat that will pass the task's checks, from `seats` in the settings.
+Give the lead the strongest seat. Workers usually run below it. Pick the cheapest suitable seat for mechanical work and monitoring, and a verifier at least as capable as the work it checks.
+
+Compare the host's actual lead with the active profile's `lead`. If they differ, record the actual `model@effort` in `plan.leadModel`. Update it and sync after a switch. If the backup profile omits `lead` or `worker`, the corresponding primary seat remains the comparison point.
+
+Set `sections.orchestrate.model_ranks` to groups of model IDs from weakest to strongest, for example `[["vendor/small"], ["vendor/general", "other/peer"], ["vendor/expert"]]`. The group decides first, then effort within a group (`none`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`, `persistent`). The default `*` groups unlisted models with the standard Sonnet model. Replace the list when that tie would misrepresent your models. Omit `*` to refuse unlisted models.
+
+For each assignment above `worker`, give its own `seatReason`: name the failed approach or isolated design choice that needs escalation. A repeated reason across escalations fails even when the lead outranks them. Review each warning above the lead. If more than half the `worker` tasks outrank it, lower worker seats or switch the lead before dispatch. Verifiers and subplanners get warnings too, but do not count toward the majority.
 
 | The task | Seat |
 | --- | --- |

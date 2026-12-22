@@ -50,6 +50,17 @@
         }
       }
     },
+    "model_ranks": {
+      "type": "array",
+      "question": "Which models share a rank, from weakest group to strongest? Use * for unlisted models or omit it to require explicit entries.",
+      "items": {"type": "array", "items": {"type": "string"}},
+      "default": [
+        ["anthropic/claude-haiku-5-5"],
+        ["anthropic/claude-sonnet-5-5", "*"],
+        ["anthropic/claude-opus-5-5"],
+        ["anthropic/claude-fable-5-2"]
+      ]
+    },
     "backup_seats": {
       "type": "object",
       "question": "Which model@effort may each seat use when the primary profile hits its usage limit? Omit a seat to hold that work until the primary recovers.",

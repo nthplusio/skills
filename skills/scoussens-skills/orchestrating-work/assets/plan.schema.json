@@ -6,6 +6,7 @@
   "required": ["goal", "rootSlug", "authority", "tasks"],
   "properties": {
     "determination": {"enum": ["low", "balanced", "high"]},
+    "leadModel": {"type": "string", "pattern": "^[^@\\s]+@[^@\\s]+$", "description": "Actual lead model@effort when different from the configured lead seat"},
     "mandates": {"type": "array", "items": {
       "type": "object", "additionalProperties": false,
       "required": ["role", "seat", "scope", "contribution", "discussion", "independence", "end"],
@@ -102,7 +103,7 @@
         "launchRule": {"$ref": "#/$defs/text"},
         "request": {"$ref": "#/$defs/text"},
         "seat": {"enum": ["standard", "judgment", "mechanical", "worker", "worker_judgment", "worker_mechanical", "verifier", "sublead"]},
-        "seatReason": {"$ref": "#/$defs/text"},
+        "seatReason": {"$ref": "#/$defs/text", "description": "Above standard, explain the escalation or isolated design choice specific to this task."},
         "fit": {
           "type": "object", "additionalProperties": false, "required": ["environment", "route", "collect", "proves"],
           "properties": {
