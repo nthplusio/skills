@@ -255,9 +255,14 @@ def view(record, observed, cover, proofs):
                 if ident in cover:
                     cover[ident].setdefault("blockingFindings", []).append(key)
         findings[key] = {**item, "state": state, "blocks": blocked}
+    legacy = observed.get("legacy", {})
+    reviews = list(legacy_reviews(record, observed, cover))
+    failures = [key for key in reviews if legacy[key]["unreportedFailure"]]
+    count = len(reviews) - len(failures)
     return {"findings": findings, "findingBlockers": blockers, "recurrences": escalations,
-            "legacy": observed.get("legacy", {}),
-            "legacyReviews": list(legacy_reviews(record, observed, cover))}
+            "legacy": legacy, "legacyReviews": reviews, "legacyFailures": failures,
+            "legacyCoverage": {"count": count, "what": f"{count} legacy contribution(s) lack independent coverage"}
+            if count else None}
 
 
 def stop_receipt(run, decision):

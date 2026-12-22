@@ -1508,7 +1508,9 @@ class Run:
         finals = [r for r in live if self.final(r)]
         blockers = [f"{r['name']} has not passed" for r in live if r["type"] != "verifier" and not self.passed(r)]
         blockers += [f"finding {key} remains open" for key in (quality or {}).get("findingBlockers", [])]
-        blockers += [f"review legacy contribution {key}" for key in (quality or {}).get("legacyReviews", [])]
+        blockers += [f"{key} reported a failure that needs triage" for key in (quality or {}).get("legacyFailures", [])]
+        if coverage := (quality or {}).get("legacyCoverage"):
+            blockers.append(coverage["what"])
         blockers += [f"{r['name']} passed but is not integrated" for r in files
                      if self.passed(r) and not self.integrated(r)]
         if files and not finals:

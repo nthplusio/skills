@@ -390,12 +390,48 @@ t.env['ORCHESTRATE_STORE'] = sys.argv[2]
         (self.root / "first-dates-handoff.md").write_text("changed")
         self.assertFalse(self.wide()["accepted"])
 
-    def test_one_uncovered_attempt_has_one_review_until_covered(self):
+    def test_old_coverage_alone_allows_a_stop_but_one_unreported_failure_wakes_the_lead(self):
+        self.migrate("t.accept(); t.close()")
+        self.archived.update(self.handles())
+        self.observe()
+        self.ok("sync", "--watchdog")
+        with patch.dict(os.environ, self.env, clear=True):
+            current = run.Run(self.workspace)
+            quality = run.sibling("quality")
+            sources = quality.legacy_sources(current)
+            # Scale the migrated observation without starting 95 workers in the old runtime.
+            for i in range(95):
+                sources[f"old-{i}@1"] = {**sources["dates@1"], "task": f"old-{i}", "checks": []}
+            with patch.object(quality, "legacy_sources", return_value=sources):
+                out = current.overview()
+                self.assertTrue(out["watchdog"])
+                self.assertFalse(out["goalAccepted"] or out["goalWide"]["accepted"])
+                self.assertEqual(out["actions"], [])
+                gate, = out["gates"]
+                self.assertEqual((gate["kind"], gate["count"]), ("legacy-coverage", 95))
+                self.assertEqual(out["acceptance"]["blockers"], [gate["what"]])
+                for automatic in (False, True):
+                    verdict = run.continuation_check(current, out, automatic=automatic)
+                    self.assertEqual((verdict["verdict"], verdict["canEndTurn"]), ("blocked", True))
+                    self.assertIn("95", verdict["blocked"]["condition"])
+                sources["old-17@1"]["unreportedFailure"] = True
+                out = current.overview()
+                self.assertEqual(out["gates"][0]["count"], 94)
+                for automatic in (False, True):
+                    verdict = run.continuation_check(current, out, automatic=automatic)
+                    self.assertEqual((verdict["verdict"], verdict["canEndTurn"]), ("continue", False))
+                    action, = verdict["refusals"]
+                    self.assertEqual((action["type"], action["subject"]), ("legacy-review", "old-17@1"))
+
+    def test_one_uncovered_attempt_has_one_gate_until_covered(self):
         self.migrate("t.enter(); t.observe(); t.attempt('dates')")
         self.observe()
         for _ in range(2):
             out = self.ok("next")
-            self.assertEqual([a["subject"] for a in out["actions"] if a["type"] == "legacy-review"], ["dates@1"])
+            self.assertEqual(out["quality"]["legacyReviews"], ["dates@1"])
+            self.assertEqual([g["count"] for g in out["gates"] if g["kind"] == "legacy-coverage"], [1])
+            self.assertFalse(any(a["type"] == "legacy-review" for a in out["actions"]))
+            self.assertEqual(self.verdict()["verdict"], "continue")  # the independent review can still launch
         self.attempt("review")
         self.check("--result-file", self.root / "first-dates-handoff.md")
         self.assertEqual(self.ok("next")["quality"]["legacyReviews"], [])
@@ -430,6 +466,7 @@ t.ok('complete', '--task', 'review', '--result', 'finished', '--handoff', path, 
         self.observe()
         source = self.workspace / self.row("review")["handoffPath"]
         self.assertEqual(self.ok("next")["quality"]["legacyReviews"].count("review@1"), 1)
+        self.assertEqual([a["subject"] for a in self.verdict()["refusals"] if a["type"] == "legacy-review"], ["review@1"])
         path = self.root / "first-dates-handoff.md"
         report = {**DEFECT, "claim": "Invented month", "evidence": "R1 in the original review",
                   "result": {"kind": "file", "path": str(path), "digest": hashlib.sha256(path.read_bytes()).hexdigest()}}

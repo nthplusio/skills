@@ -491,10 +491,13 @@ def evaluate(snapshot, now):
         step = "" if quality.get("record") else f"Run `{snapshot['freeze']}` first. "
         need("finding", key, f"{key} needs review: {item['report']['claim']}",
              step + f"Triage {key} with quality.py triage. Resolve only on current independent proof with --addresses {key}.", item)
-    for key in quality.get("legacyReviews", []):
-        why = "reported a failure that needs triage" if quality["legacy"][key]["unreportedFailure"] else "lacks independent coverage"
-        need("legacy-review", key, f"{key} {why}",
-             f"Review {key}'s original handoff, report documented defects and verify the current contribution.",
+    if coverage := quality.get("legacyCoverage"):
+        gates.append({**scope, **coverage, "kind": "legacy-coverage", "party": "the lead",
+                      "recovery": "Before acceptance, obtain independent checks for the uncovered contributions "
+                                  "in quality.legacyReviews and record them with quality.py check."})
+    for key in quality.get("legacyFailures", []):
+        need("legacy-review", key, f"{key} reported a failure that needs triage",
+             f"Read {key}'s original handoff and import the defect with quality.py report --source {key}.",
              [quality["legacy"][key], quality["criteriaDigest"]])
     if obligations.get("evidence") and not (issues or broken):
         need("evidence", "checks", "independent evidence is still missing", obligations["evidence"],
@@ -640,6 +643,10 @@ def verdict(out, local_commands=(), wake=None, until=None, authorized_by=None, a
                                 [f"{g['run']}: {g['what']}" for g in gates if g.get("run") and g["kind"] == "external"])
                 blocked = {"condition": f"external hold: {why}", "party": "whoever controls the gate",
                            "recovery": collection["holdRecovery"]}
+    elif coverage := next((g for g in gates if g["kind"] == "legacy-coverage"), None):
+        verdict = "blocked"
+        blocked = {"condition": f"{coverage['run']}: {coverage['what']}", "party": coverage["party"],
+                   "recovery": coverage["recovery"]}
     elif finished:
         verdict = "complete"
     elif local:
