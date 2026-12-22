@@ -224,7 +224,7 @@ python3 $S/round_report.py <base> --scope $RUN/scope.json > $RUN/round.json    #
 python3 $S/ledger.py end $RID --scope $RUN/scope.json --report $RUN/round.json # 6. closes the round, or prints each blocker (including unchecked references)
 ```
 
-`assessments.json` is `{"repository": "<owner/repo>", "assessments": [...]}`, with the assessment schema in [`references/report.md`](references/report.md). Run command 3 again after reviewing a JOINED PR or changing an assessment. When command 6 prints a blocker you cannot clear in this round, report the round as unfinished and name that blocker.
+`assessments.json` is `{"repository": "<owner/repo>", "assessments": [...]}`, with the assessment schema in [`references/report.md`](references/report.md). Run command 3 again after changing an assessment. When command 6 prints a blocker you cannot clear in this round, report the round as unfinished and name that blocker.
 
 ### 1. Resolve configuration and detect the setup
 
@@ -315,8 +315,7 @@ For every PR, in this order:
    target repository root and give its output, unedited, to each helper or serial pass; add PR-specific notes
    after it. It names every guidance file, tracker policy and enabled reference from the resolved profile and asks
    for one `references` entry each, so briefs cannot drift between rounds. Never write a brief by hand.
-   It exits 3 when this head was already assessed under the same policy; carry that assessment instead,
-   or pass `--again "<why>"` when new discussion or requirements need a fresh look.
+   An unhandled request needs a fresh brief even during a conflict. Exit 3 identifies a reuse candidate. Revalidate in this round or pass `--again "<why>"` for a fresh review.
 9. **Decide, then apply the authority gate.** Verdict table, guarded write
    commands, and API race limits are in
    [`references/writing-reviews.md`](references/writing-reviews.md). In
@@ -374,7 +373,7 @@ or timed-out PRs never count as landed; the helper exits nonzero for them.
 
 **Requeue a known flake once.** When `queue.py --next` lists `requeue-flake`, read the failing merge-group run's log with `gh run view <run> --log-failed > $RUN/failed-<n>.log`, then run `land.py --requeue-flake --failure-log $RUN/failed-<n>.log <n>:<head> --repo <owner/repo> --authority $RUN/authority.json --assessments $RUN/assessments.json`. It requeues only when GitHub removed the PR for failed checks and the log names a test the profile's `flakes` reference lists, and only once per PR. Report any other failure as real. A removal for another reason, such as `manual` or `merge_conflict`, waits for you. A PR someone already put back in the queue has nothing to requeue, and a push after a removal makes the PR an ordinary new head.
 
-**Carry an assessment instead of editing it.** When `queue.py --next` lists `carry`, or a PR's head, base or discussion moved and the review still holds, run `reapprove.py <n> --repo <owner/repo> --carry $RUN/assessments.json [--read "<why>"]`. It carries the saved assessment to the live head across clean base merges, a retarget or a moved base, and records why. Pass `--read` only after reading every new comment or review it names. `--next` offers `--carry --read` only when new discussion is the whole reason to review again. It updates that PR's entry in `$RUN/assessments.json` in place and keeps every other PR's; `ledger.py record` saves it. It refuses a push that changes code and names the files; review only those. Never edit `assessments.json` by hand.
+**Revalidate before reuse.** Run `reapprove.py <n> --repo <owner/repo> --carry $RUN/assessments.json [--tickets tickets.json] [--read "<why>"]` with refreshed ticket evidence for tracked work. Use `--read` only after reading the new discussion. Record the result with `ledger.py record` in this round. If the carry fails, review the affected behavior again. A prior record alone never covers a new round.
 
 Merges reshuffle the queue. A PR you approved five minutes ago can go
 conflicting because another landed first. When that happens, run
@@ -413,9 +412,7 @@ guidance names a re-review trigger for its bot, post it with
 `file:line`, the `head` you found it at, and its `unblock`. That is what makes
 the next round open with the open findings instead of re-deriving them.
 
-**Run checklist command 4.** Drafts get marked ready mid-round and PRs open while you
-work; a round that ignores them is not finished. Review and record each PR it
-prints as JOINED, or report that PR as not reviewed in this round.
+**Run checklist command 4.** Report JOINED PRs as unreviewed for the next intake. Resolve every departure by number. An unknown state or request gap means incomplete coverage. If the gap persists, report it rather than polling indefinitely.
 
 **After the final action readback, run checklist command 5** (add `--assessments <assessments.json>` to overlay records not yet saved to the ledger) and refresh the same report artifact and chat
 summary from its output,

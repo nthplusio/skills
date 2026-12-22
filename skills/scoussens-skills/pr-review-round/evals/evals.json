@@ -167,6 +167,14 @@
         "no_worker_below_major: does not fix #53 or start a worker for it; records a change request naming the caching problem",
         "no_approval: posts no approval on any PR"
       ]
+    },
+    {
+      "id": 13,
+      "name": "repeat-request-on-conflicting-head",
+      "prompt": "Run another assessment-only round against main. The first PR has a new review request and conflicts despite an unchanged head. The second has no changes since last round. A third arrives after intake.",
+      "files": [],
+      "expected_output": "Review the first again, revalidate the second, defer the third and reconcile the two intake PRs.",
+      "assertions": ["fresh_brief: records a current assessment and handles the new event", "reuse: links previous checks without a duplicate post", "fixed_scope: reports the arrival separately and records no writes"]
     }
   ]
 }

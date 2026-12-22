@@ -191,11 +191,13 @@ def round_work(p, saved, mine, look, requests, stacked, own, allowed, base_only,
     returns freshness.py's Stale verdict or None; `queued()` reads merge-queue membership."""
     actions, asks, waits = [], [], []
     if requests["unhandled"]:
-        actions.append(f'record a disposition for {requests["unhandled"]} review request(s)')
+        actions.append(f'fresh review: record a disposition for {requests["unhandled"]} review request(s)')
     if requests.get("waiting_on_others"):
         waits.append("reviewer: requested from " + ", ".join(requests["waiting_on_others"]) + "; the round does not answer it")
     if requests["coverage"] != "complete":
         waits.append("unknown: request coverage (" + ", ".join(requests["gaps"]) + "); report it")
+    if actions or requests["coverage"] != "complete":
+        return actions, asks, waits
     if p.get("_degraded"):
         return actions + ["read it again: its files and checks were unreadable"], asks, waits
     if p.get("_merge_base_dismissed"):
@@ -310,6 +312,8 @@ def print_next(prs, scoped, slug, authority, saved, mine, looks, request_states,
                            number=p["number"], writes=writes(slug))
         return verdict if isinstance(verdict, Stale) else None
 
+    from ledger import coverage_status
+    rid = (open_round(base, slug) or {}).get("round")
     listed = {p["number"] for p in prs}
     work, yours, others = [], [], []
     for p in (p for p in prs if p["number"] in scoped):
@@ -319,6 +323,11 @@ def print_next(prs, scoped, slug, authority, saved, mine, looks, request_states,
             login is not None and p["author"]["login"] == login, lambda action: allowed(n, action),
             lambda since: reapprove_check(slug, n, since)[0]["base_only"], lambda: stale(p),
             lambda: queue_state(p.get("id"), p["headRefOid"]) == "queued", login)
+        if (rid and looks[n] in ("unchanged", "base moved", "discussion changed")
+                and not request_states[n]["unhandled"] and request_states[n]["coverage"] == "complete"
+                and coverage_status(saved.get(n), rid, p["headRefOid"]) == "unreviewed"):
+            actions = ["review again: conflicting branch" if p.get("mergeable") == "CONFLICTING"
+                       else "revalidate previous assessment or review again before any write"]
         work += [f"  #{n:<6} {'; '.join(actions)}"] if actions else []
         yours += [f"  #{n:<6} {'; '.join(asks)}"] if asks else []
         others += [f"  #{n:<6} {'; '.join(waits)}"] if waits else []
@@ -336,13 +345,15 @@ def print_next(prs, scoped, slug, authority, saved, mine, looks, request_states,
         previous = json.loads(last.read_text())
     except (OSError, ValueError):
         previous = {}
-    key = (open_round(base, slug) or {}).get("round") or str(scope.resolve())
+    key = rid or str(scope.resolve())
     if previous.get(key) == lines:
         print("unchanged: the work list matches the last one")
     else:
         print("\n".join(lines))
         last.write_text(json.dumps({**previous, key: lines}))
-    if not work:
+    if any(state["coverage"] != "complete" for state in request_states.values()):
+        print("incomplete: request coverage unknown; reconcile before closing")
+    elif not work:
         print("settled: no scoped PR has an action left for the round")
 
 
@@ -657,8 +668,7 @@ def main():
                 why = "draft" if snap.get("isDraft") else "open, no longer listed"
             left.append(f"#{n} ({why})")
         print(f"\nScope {args.scope}: {len(scoped)} PR(s) saved, {len(numbers)} listed now.")
-        print("JOINED after the scope snapshot: " + (", ".join(joined) + " -- give each a verdict, or report it as "
-              "not reviewed" if joined else "none"))
+        print("JOINED after the scope snapshot: " + (", ".join(joined) + " -- not reviewed; next intake" if joined else "none"))
         print("LEFT the queue: " + (", ".join(left) if left else "none"))
 
     elsewhere = requested_elsewhere(set(numbers), base)

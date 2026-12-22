@@ -68,13 +68,14 @@ nothing is ever committed:
 
     ~/.local/state/pr-review-round/<owner>__<repo>/{findings,assessments,rounds,writes}.jsonl
 """
+import hashlib
 import json
 import os
 import re
 import shutil
 import subprocess
 import sys
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import decisions
 from review_config import KINDS, MODES, resolve as review_config, supports
 
@@ -275,19 +276,49 @@ def reference_gaps(assessment, enabled):
                if d["kind"] not in ("ready", "reviewer-incomplete") and not d.get("reference")])
 
 
-def reference_blockers(rows, history):
-    """An open PR closes a round only when its latest saved assessment is at the reported head and checked every
-    reference it records. A PR the round never assessed has every reference unchecked."""
-    latest = {}
-    for item in history:
-        latest[item["number"]] = item
+def ticket_revision(evidence):
+    return hashlib.sha256(json.dumps(evidence, sort_keys=True).encode()).hexdigest()
+
+
+def coverage_status(item, rid, head):
+    """Round work at this exact head, independent of the recommendation and any forge action."""
+    if not item or not rid or item.get("round") != rid or not head or item.get("head") != head:
+        return "unreviewed"
+    if (not item.get("references") or any(r["status"] == "open" for r in item["references"])
+            or any(d["kind"] == "reviewer-incomplete" for d in item["decisions"])):
+        return "unreviewed"
+    proof = item.get("carried")
+    if not proof:
+        return "fresh"
+    origin, checks = proof.get("origin") or {}, proof.get("checks") or {}
+    inputs = item["evidence_inputs"]
+    if (not origin.get("round") or proof.get("head") != head or instant(proof.get("at")) < instant(rid)
+            or not origin.get("head") or origin.get("assessed_at") != item["assessed_at"]
+            or checks.get("policy") != inputs["policy"] or checks.get("ticket") != inputs["issues"]
+            or checks.get("base") != item["base"] or checks.get("target") != inputs.get("target")
+            or checks.get("discussion") != inputs["forge"] or checks.get("conflicts") != "clear"
+            or checks.get("requests") != "complete" or checks.get("rulings") != "current"):
+        return "unreviewed"
+    return "revalidated"
+
+
+def coverage_summary(rows):
+    scoped = [r for r in rows if r.get("in_scope") is True]
+    counts = [sum(r.get("coverage", "unreviewed") == status for r in scoped)
+              for status in ("fresh", "revalidated", "unreviewed")]
+    return f"Round coverage · {len(scoped)} scoped: {counts[0]} fresh, {counts[1]} revalidated, {counts[2]} unreviewed"
+
+
+def reference_blockers(rows, history, rid):
+    """Only this round's latest record for an open, non-draft PR can close its reference checks."""
+    latest = round_assessments(history, rid)
     blockers = []
     for row in rows:
-        if row.get("state") != "OPEN":
+        if row.get("state") != "OPEN" or row.get("is_draft"):
             continue
         number, item = row["number"], latest.get(row["number"])
         if item is None:
-            blockers.append(f"PR #{number}: no saved assessment, so no reference was checked")
+            blockers.append(f"PR #{number}: no saved assessment in this round; review or revalidate this head")
         elif row.get("head") and item["head"] != row["head"]:
             blockers.append(f'PR #{number}: references checked at {item["head"][:9]}, but the PR is at '
                             f'{row["head"][:9]}')
@@ -297,6 +328,8 @@ def reference_blockers(rows, history):
             unchecked = [r["ref"] for r in item["references"] if r["status"] == "open"]
             if unchecked:
                 blockers.append(f'PR #{number}: reference(s) not checked yet: {", ".join(unchecked)}')
+            elif coverage_status(item, rid, row.get("head")) == "unreviewed":
+                blockers.append(f"PR #{number}: no complete review or revalidation at this head in this round")
     return blockers
 
 
@@ -335,6 +368,32 @@ def marker_current(assessment, head):
     policy and target-branch movement can make the recommendation stale, not the handoff.
     """
     return bool(assessment and head) and assessment.get("head") == head
+
+
+def check_origin(item, rid, history):
+    earlier = [a for a in history if a["number"] == item["number"] and a["assessed_at"] == item["assessed_at"]]
+    proof = item.get("carried")
+    if not proof:
+        if item.get("round", rid) != rid or (earlier and earlier[0]["round"] != rid):
+            raise ValueError("assessment copied from another round; run reapprove.py --carry or review again")
+        return
+    origin = proof.get("origin") or {}
+    if (not any(a["round"] == origin.get("round") and a["head"] == origin.get("head") and not a.get("carried")
+                for a in earlier) or not any(a["head"] == proof["from_head"] for a in earlier)
+            or any(a["round"] != rid and a.get("carried") == proof for a in earlier)
+            or coverage_status({**item, "round": rid}, rid, item["head"]) != "revalidated"):
+        raise ValueError("missing original assessment or current revalidation; run reapprove.py --carry or review again")
+
+
+def round_assessments(history, rid):
+    """Keep legacy copies readable as history without crediting them as work in a later round."""
+    latest = {a["number"]: a for a in history if rid and a.get("round") == rid}
+    for number, item in list(latest.items()):
+        try:
+            check_origin(item, rid, history)
+        except ValueError:
+            del latest[number]
+    return latest
 
 
 def record_assessment(rid, assessment, repo=None):
@@ -595,8 +654,13 @@ def check_clearance(bundle, repo, number, live):
     return verdict
 
 
-def _now():
-    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+def _now(timespec="microseconds"):
+    return datetime.now(timezone.utc).isoformat(timespec=timespec).replace("+00:00", "Z")
+
+
+def instant(value):
+    """Sort old whole-second Z stamps alongside fractional and offset ISO timestamps."""
+    return datetime.fromisoformat(value.replace("Z", "+00:00")) if value else datetime.min.replace(tzinfo=timezone.utc)
 
 
 def me():
@@ -680,7 +744,7 @@ def record_write(repo, number, action, head, url=None, accepted=None, conditions
     """One accepted write by a helper. Never a proposed action or a failed request.
     `accepted` is a Benign freshness record: the moved inputs the write went ahead on, and why.
     `conditions` is what an own-PR landing observed for each condition it went ahead on."""
-    _append("writes", {"number": number, "action": action, "head": head, "url": url, "at": _now(),
+    _append("writes", {"number": number, "action": action, "head": head, "url": url, "at": _now("seconds"),
                        **({"accepted": accepted} if accepted else {}),
                        **({"conditions": conditions} if conditions else {})}, repo)
 
@@ -696,6 +760,9 @@ def round_start(base, repo=None):
     are tagged with, so `--since` can be the round itself rather than a
     guessed clock window."""
     rid = _now()
+    used = {r["round"] for r in _read("rounds", repo)}
+    while rid in used:
+        rid = (instant(rid) + timedelta(microseconds=1)).isoformat().replace("+00:00", "Z")
     _append("rounds", {"round": rid, "base": base, "started_at": rid,
                        "ended_at": None, "prs": []}, repo)
     return rid
@@ -709,7 +776,7 @@ def open_round(base=None, repo=None):
     """The most recent round that was started and never closed."""
     pending = [r for r in _read("rounds", repo)
                if not r.get("ended_at") and (base is None or r.get("base") == base)]
-    return sorted(pending, key=lambda r: r.get("started_at") or "")[-1] if pending else None
+    return sorted(pending, key=lambda r: instant(r.get("started_at")))[-1] if pending else None
 
 
 def round_blockers(reconciliation):
@@ -780,7 +847,7 @@ def last_round(base=None, repo=None):
     PRs that landed before the round opened."""
     done = [r for r in _read("rounds", repo)
             if r.get("ended_at") and (base is None or r.get("base") == base)]
-    return sorted(done, key=lambda r: r["ended_at"])[-1] if done else None
+    return sorted(done, key=lambda r: instant(r["ended_at"]))[-1] if done else None
 
 
 # -------------------------------------------------------------- findings
@@ -816,7 +883,7 @@ def open_findings(repo=None):
 def heads(repo=None, before=None):
     """Head SHA each PR carried the last time it was reviewed. With `before`, only what was
     recorded earlier than that time: a round's own records are not an earlier look."""
-    earlier = lambda record: before is None or (record.get("recorded_at") or "") < before
+    earlier = lambda record: before is None or instant(record.get("recorded_at")) < instant(before)
     out = {}
     for f in _read("findings", repo):
         if f.get("pr") and f.get("head") and earlier(f):
@@ -882,16 +949,18 @@ def main():
         except (ValueError, OSError) as error:
             sys.exit(f"review configuration error: {error}; nothing recorded")
         # Validate every assessment before writing any, so a bad one records nothing.
+        history = assessment_history(repo)
         for item in bundle["assessments"]:
             try:
                 validate_assessment(item)
+                check_origin(item, rid, history)
                 gaps = reference_gaps(item, enabled)
             except (ValueError, KeyError, TypeError, AttributeError) as error:
                 number = item.get("number") if isinstance(item, dict) else "?"
                 sys.exit(f"PR #{number}: {error}; nothing recorded")
             if gaps:
                 sys.exit(f'PR #{item["number"]}: ' + "; ".join(gaps) + "; nothing recorded")
-        bundle["assessments"], kept = keep_relations(bundle["assessments"], rid, assessment_history(repo))
+        bundle["assessments"], kept = keep_relations(bundle["assessments"], rid, history)
         for item in bundle["assessments"]:
             record_assessment(rid, item, repo)
         if kept:
@@ -1009,7 +1078,8 @@ def main():
         rows = {r.get("number"): r for r in report}
         blockers = [f"PR #{n}: not in the report; run round_report.py again with --scope" for n in scope if n not in rows]
         blockers += round_blockers([rows[n] for n in scope if n in rows])
-        blockers += reference_blockers([rows[n] for n in scope if n in rows], assessment_history(repo))
+        history = assessment_history(repo)
+        blockers += reference_blockers([rows[n] for n in scope if n in rows], history, rid)
         from related import related_path
         try:
             pairs = json.loads(related_path(options["--scope"]).read_text())
@@ -1017,7 +1087,7 @@ def main():
             blockers.append(f'related pairs unknown: {related_path(options["--scope"])} unreadable; '
                             "run queue.py <base> --scope <scope.json> again")
         else:
-            blockers += relation_blockers(pairs, [a for a in assessment_history(repo) if a.get("round") == rid],
+            blockers += relation_blockers(pairs, [a for a in history if a.get("round") == rid],
                                          scope)
         blocker = publication_blocker()
         if blocker:
@@ -1085,7 +1155,7 @@ def main():
         return
 
     if cmd == "rounds":
-        rs = sorted(_read("rounds"), key=lambda r: r.get("started_at") or "", reverse=True)
+        rs = sorted(_read("rounds"), key=lambda r: instant(r.get("started_at")), reverse=True)
         if not rs:
             print("no rounds recorded yet")
             return

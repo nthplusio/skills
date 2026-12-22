@@ -49,7 +49,6 @@ Piping the result into the artifact build is the point; read it with jq to spot
 check, e.g. `jq -r '.[] | "\\(.number) \\(.verdict) \\(.reviewed_at)"' /tmp/round.json`
 """
 import json
-import hashlib
 import os
 import subprocess
 import sys
@@ -58,11 +57,12 @@ import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+import ledger
 from merge_queue import queue_state
 from pr_history import normalize
 from review_config import resolve as review_config
 from review_requests import reconcile, effective_reviews
-from ledger import (assessment_history, gh_said, marker_current, validate_assessment, target_state, waiting,
+from ledger import (assessment_history, gh_said, instant, marker_current, validate_assessment, target_state, waiting,
                     waiting_lines, writes as ledger_writes)
 from freshness import classify, live_from_view
 from branch_rules import gate_lines
@@ -244,22 +244,17 @@ def main():
         policy = review_config(".", config_path)
     except (ValueError, OSError) as error:
         sys.exit(f"review configuration error: {error}")
+    slug = repo_slug()
+    if not slug:
+        sys.exit(f"could not resolve repo: {gh_said(_gh_error)} -- check auth and network")
+    started = ledger.open_round(base, slug)
+    rid = (started or {}).get("round")
     if since is None:
-        prev = None
-        try:
-            sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-            import ledger
-            prev = ledger.last_round(base)
-        except Exception:
-            prev = None
-        try:
-            started = ledger.open_round(base)
-        except Exception:
-            started = None
+        prev = ledger.last_round(base, slug)
         ended = (prev or {}).get("ended_at")
         start = (started or {}).get("started_at")
         # A round closed after the open one began would cut off the open round's earliest writes.
-        if ended and not (start and start < ended):
+        if ended and not (start and instant(start) < instant(ended)):
             since = ended
             print(f"[since] previous round ended {since} -- using that as the "
                   f"round boundary", file=sys.stderr)
@@ -274,16 +269,14 @@ def main():
                   f"12h window ({since}). Merged PRs listed below may predate "
                   f"this round.", file=sys.stderr)
     who = who or me()
-    slug = repo_slug()
-    if not slug:
-        sys.exit(f"could not resolve repo: {gh_said(_gh_error)} -- check auth and network")
     tickets = json.loads(tickets_path.read_text()) if tickets_path else {"repository": slug, "prs": {}}
     if tickets["repository"] != slug:
         sys.exit("tracker evidence belongs to a different repository")
 
     saved = assessment_history(slug)
-    # Assessed in this round: recorded since the boundary, or supplied as this round's file.
-    assessed_now = {a["number"] for a in saved if (a.get("recorded_at") or "") >= since}
+    current = ledger.round_assessments(saved, rid)
+    # The posting window can include other rounds. A supplied file is a proposal, not a ledger entry.
+    assessed_now = set(current) if rid else {a["number"] for a in saved if instant(a.get("recorded_at")) >= instant(since)}
     supplied_numbers = set()
     if assessments_path:
         supplied = json.loads(assessments_path.read_text())
@@ -293,8 +286,9 @@ def main():
             validate_assessment(assessment)
         saved += supplied["assessments"]
         supplied_numbers = {a["number"] for a in supplied["assessments"]}
-        assessed_now |= supplied_numbers
-    saved.sort(key=lambda a: datetime.fromisoformat(a["assessed_at"].replace("Z", "+00:00")).timestamp())
+        if not rid:
+            assessed_now |= supplied_numbers
+    saved.sort(key=lambda a: instant(a["assessed_at"]))
     latest = {a["number"]: a for a in saved}
     recorded = ledger_writes(slug)
     # A dismissal's URL is the review it dismissed, which the helper did not post.
@@ -379,10 +373,10 @@ def main():
 
         mine = [r for r in reviews
                 if (r.get("author") or {}).get("login") == who
-                and (r.get("submittedAt") or "") >= since
+                and instant(r.get("submittedAt")) >= instant(since)
                 and r.get("state") != "PENDING"]
         # Latest first: the report wants this round's verdict, not the history.
-        mine.sort(key=lambda r: r.get("submittedAt") or "", reverse=True)
+        mine.sort(key=lambda r: instant(r.get("submittedAt")), reverse=True)
         # Not bounded by the round: an approval from an earlier round that a push
         # dismissed is exactly the review this has to notice.
         p["my_review"] = (None if "reviews" in evidence.get("failedFetches", [])
@@ -403,6 +397,8 @@ def main():
             "is_draft": bool(p.get("isDraft")),
             # None when no scope file was supplied: membership is unknown, not false.
             "in_scope": (n in scope) if scope is not None else None,
+            "round": rid,
+            "coverage": ledger.coverage_status(current.get(n), rid, p.get("headRefOid")),
             "merged_at": p.get("mergedAt"),
             "mergeable": p.get("mergeable"),
             "merge_state": p.get("mergeStateStatus"),
@@ -414,7 +410,7 @@ def main():
             "evidence_inputs": {
                 "target": pr_target,
                 "forge": p.get("updatedAt"),
-                "issues": hashlib.sha256(json.dumps(evidence.get("ticketEvidence", {}), sort_keys=True).encode()).hexdigest(),
+                "issues": ledger.ticket_revision(evidence.get("ticketEvidence", {})),
                 "policy": policy["revision"],
             },
             "queue_state": p["queue_state"],
@@ -447,7 +443,7 @@ def main():
                 }
                 for c in issue_comments
                 if (c.get("author") or {}).get("login") == who
-                and (c.get("createdAt") or "") >= since
+                and instant(c.get("createdAt")) >= instant(since)
             ],
         }
         proposal = latest.get(n)
@@ -490,6 +486,8 @@ def main():
         counts[r["verdict"]] = counts.get(r["verdict"], 0) + 1
     summary = " ".join(f"{k}={v}" for k, v in sorted(counts.items()))
     print(f"\n{len(out)} PR(s) in this round ({summary})", file=sys.stderr)
+    if scope is not None:
+        print(ledger.coverage_summary(out), file=sys.stderr)
     print(f'Request reconciliation: {sum(r["handoffs"]["unhandled"] for r in out)} unhandled; '
           f'{sum(r["handoffs"]["coverage"] != "complete" for r in out)} PR(s) with unknown coverage. '
           'Local dispositions are not posted responses.', file=sys.stderr)
@@ -543,7 +541,7 @@ def main():
                 "earlier commit or outside GitHub does not show here. Report it as observed.", file=sys.stderr)
     outside = [f'#{r["number"]} {item.get("state", "comment")} {item["url"] or "(no URL)"}'
                for r in out for item in (*r["reviews"], *r["comments"]) if item["posted_by"] != "round"]
-    helper_posted = any(w.get("url") and w.get("action") != "dismiss" and (w.get("at") or "") >= since for w in recorded)
+    helper_posted = any(w.get("url") and w.get("action") != "dismiss" and instant(w.get("at")) >= instant(since) for w in recorded)
     if outside and not helper_posted:
         # Listing every item when the helper posted nothing would be a warning nobody reads.
         print(f"review_write.py RECORDED NO POST IN THIS ROUND'S WINDOW: all {len(outside)} review(s) and comment(s) from "
@@ -561,9 +559,7 @@ def main():
         # that fires on every round trains you to skip it.
         seen = {}
         try:
-            sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-            import ledger
-            seen = ledger.heads(slug, before=since)
+            seen = ledger.heads(slug, before=rid or since)
         except Exception:
             seen = {}
         assessed = [n for n in unreviewed if n in assessed_now]

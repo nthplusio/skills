@@ -16,6 +16,14 @@ import json
 from pathlib import Path
 
 from review_config import SKILL, resolve
+from review_requests import collect, reconcile
+
+
+def can_reuse(repo, number, head):
+    import ledger
+    markers = [m for m in ledger.handled_requests(repo) if m["number"] == number and m["head"] == head]
+    state = reconcile(collect(repo, number), markers, ledger.me())
+    return state["coverage"] == "complete" and not state["unhandled"]
 
 
 def prior(number, head, revision, history, refs):
@@ -82,7 +90,7 @@ if __name__ == "__main__":
         import ledger
         repo = ledger.repo_slug()
         saved = prior(args.pr, args.head, revision, ledger.assessment_history(repo), refs) if repo else None
-        if saved:
+        if saved and can_reuse(repo, args.pr, args.head):
             parser.exit(3, f"brief.py: #{args.pr} was assessed at {args.head[:9]} under this policy on "
                            f'{saved["assessed_at"]} (round {saved.get("round")}), with a result for every '
                            f'reference; carry it with reapprove.py {args.pr} --carry, or pass --again "<why>" '

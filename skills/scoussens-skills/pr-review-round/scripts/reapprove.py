@@ -39,8 +39,9 @@ from pathlib import Path
 import re
 import subprocess
 import sys
-from datetime import datetime, timezone
 
+import ledger
+import review_requests
 from freshness import SHA, _api, _base_move, _discussion_move
 from ledger import target_state, validate_assessment, writes
 from review_config import resolve
@@ -116,7 +117,7 @@ def approved_head(repo, number):
     """The head of the round's last approval of this PR, from the ledger; None when there is none."""
     mine = [w for w in writes(repo) if w.get("number") == number and w.get("action") in APPROVALS
             and SHA.fullmatch(w.get("head") or "")]
-    return max(mine, key=lambda w: w.get("at") or "")["head"] if mine else None
+    return max(mine, key=lambda w: ledger.instant(w.get("at")))["head"] if mine else None
 
 
 def mergeable(pr):
@@ -170,20 +171,37 @@ def carry(earlier, result, live, *, policy, discussion, base=([], []), read=None
         raise ValueError("the review policy changed since the assessment; review the new head")
     if base[0]:
         raise ValueError("the base moved in a way that needs a review: " + "; ".join(base[0]))
+    if live.get("conflicting") is not False:
+        raise ValueError("the PR conflicts with its base or mergeability is unknown")
+    if live.get("issues") != earlier["evidence_inputs"]["issues"]:
+        raise ValueError("ticket evidence changed or is missing; supply refreshed --tickets or review again")
+    requests = live.get("requests") or {}
+    if requests.get("coverage") != "complete" or requests.get("unhandled") != 0:
+        raise ValueError("review requests are unreadable or unhandled; reconcile them before carrying")
+    if list(ledger.current_decisions(earlier)) != earlier["decisions"]:
+        raise ValueError("a saved owner ruling is no longer current; review it again")
     stale, benign = discussion
-    if stale and not read:
+    if not live.get("forge") or any("unreadable" in reason or "without a time" in reason for reason in stale):
+        raise ValueError("discussion could not be verified; collect it again")
+    if stale and not (read or "").strip():
         raise ValueError("discussion since the assessment needs a review: " + "; ".join(stale)
                          + '. After reading it, carry with --read "<why the review still holds>"')
     reasons = ([f'{len(result["steps"])} base merge(s), each tree equal to `git merge-tree --write-tree` of its '
                 "parents"] if a != h else []) + list(base[1]) + list(benign)
     if stale:
         reasons.append("read by the round: " + "; ".join(stale) + f". {read}")
-    record = {"from_head": a, "head": h, "check": "git merge-tree --write-tree",
+    origin = (earlier.get("carried") or {}).get("origin") or {
+        "round": earlier.get("round"), "head": a, "assessed_at": earlier["assessed_at"]}
+    checks = {"policy": policy, "base": live["base"], "target": live["target"], "conflicts": "clear",
+              "discussion": live["forge"], "requests": "complete", "ticket": live["issues"], "rulings": "current"}
+    record = {"from_head": a, "head": h, "check": "git merge-tree --write-tree" if a != h else "unchanged head",
               "commits": [s["commit"] for s in result["steps"]] if a != h else [], "reason": "; ".join(reasons),
-              "at": at or datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")}
+              "origin": origin, "checks": checks, "at": at or ledger._now()}
     provenance = (f"Carried from {a} to {h}: {record['reason'] or 'nothing moved'}. Code checks were not rerun; "
-                  "issue evidence is carried from the earlier assessment.")
-    return {**earlier, "head": h, "base": live["base"], "carried": record, "provenance": provenance,
+                  f"ticket revision unchanged. Original assessment: {origin['assessed_at']} at {origin['head']}. "
+                  f"Revalidated {record['at']}.")
+    item = {k: v for k, v in earlier.items() if k not in ("round", "recorded_at")}
+    return {**item, "head": h, "base": live["base"], "carried": record, "provenance": provenance,
             "evidence_inputs": {**earlier["evidence_inputs"], "forge": live["forge"], "policy": policy,
                                 "target": live["target"]}}
 
@@ -210,6 +228,7 @@ def main():
     parser.add_argument("--repo", required=True)
     parser.add_argument("--carry", type=Path, help="the round's assessments file; carry updates this PR's entry in place")
     parser.add_argument("--read", help="with --carry: why the review holds after the round read the new discussion")
+    parser.add_argument("--tickets", type=Path, help="refreshed ticket evidence in round_report.py --tickets format")
     args = parser.parse_args()
     if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", args.repo) or args.number <= 0:
         parser.error("use OWNER/REPO and a positive PR number")
@@ -224,7 +243,9 @@ def main():
         matches = [a for a in bundle.get("assessments", []) if a.get("number") == args.number]
         if len(matches) != 1:
             raise ValueError("one assessment of this PR required")
-        earlier = matches[0]
+        earlier = ledger.assessments(args.repo).get(args.number)
+        if not earlier or matches[0] not in (earlier, {k: v for k, v in earlier.items() if k not in ("round", "recorded_at")}):
+            raise ValueError("the file must match the latest saved assessment; restore that entry or review again")
         validate_assessment(earlier)
         result, pr = check(args.repo, args.number, since=earlier["head"])
         print("\n".join(describe(result)), file=sys.stderr)
@@ -232,6 +253,12 @@ def main():
             raise ValueError(result["reason"])
         live = {"head": result["head"], "base": result.get("base"), "forge": pr.get("updated_at"),
                 "target": result.get("target"), "conflicting": None if mergeable(pr) is None else not mergeable(pr)}
+        tickets = json.loads(args.tickets.read_text()) if args.tickets else {"repository": args.repo, "prs": {}}
+        if tickets["repository"] != args.repo:
+            raise ValueError("ticket evidence belongs to another repository")
+        live["issues"] = ledger.ticket_revision(tickets["prs"].get(str(args.number), {}))
+        markers = earlier.get("request_events", []) if earlier["head"] == live["head"] else []
+        live["requests"] = review_requests.reconcile(review_requests.collect(args.repo, args.number), markers, ledger.me())
         discussion = _discussion_move(earlier["evidence_inputs"]["forge"], live["forge"], args.repo, args.number,
                                       writes(args.repo)) if live["forge"] else (["discussion time unreadable"], [])
         # A moved head is judged by the base-merge check; an unmoved head with a moved base, by freshness.py.
