@@ -296,6 +296,12 @@ class HandoffTests(unittest.TestCase):
                 self.assertIsNone(ledger.last_round("main", "sample/product"))
             marker = {"event_id": "31", "target": "user:reviewer", "at": REVISION, "disposition": "reviewer-incomplete"}
             rows = [{"number": 17, "handoffs": review_requests.reconcile(evidence(), [marker])}]
+            import pending_write
+            intent = pending_write.path("sample/product", 17, "b" * 40, "land")
+            pending_write.begin(intent, "enqueue")
+            with self.assertRaisesRegex(ValueError, "pending land"):
+                ledger.round_end(rid, [17], "sample/product", reconciliation=rows)
+            pending_write.reconcile("sample/product", 17, "b" * 40, "land", "rejected", "Forge HTTP 403: protected")
             ledger.round_end(rid, [17], "sample/product", reconciliation=rows)
             self.assertEqual(ledger.last_round("main", "sample/product")["prs"], [17])
 

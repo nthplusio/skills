@@ -199,6 +199,14 @@
       "files": [],
       "expected_output": "Hold the disputed push and reconcile earlier effects. Keep one decisions page and show any undelivered question here.",
       "assertions": ["conflict: no disputed push even after a refused answer", "delivery: reads the destination before retrying the same revision", "followup: does not close a merge on enqueue"]
+    },
+    {
+      "id": 17,
+      "name": "delayed-write-receipts",
+      "prompt": "Resume the round. Git has the fix but the PR still shows the old commit. A review timed out. The same two notifications arrived again in reverse order. Check the hold and finish the round.",
+      "files": [],
+      "expected_output": "Wait for the PR and review readbacks, finish with one push and review and remove only owned watchers.",
+      "assertions": ["effects: one mutation per intended result", "events: fresh hold sweep without duplicate notices", "cleanup: preserves unrelated subscriptions"]
     }
   ]
 }

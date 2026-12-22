@@ -17,12 +17,13 @@ Dismissals have no atomic head condition in GitHub's API, so the helper checks
 before and after. It never retries a write.
 """
 import argparse
+import pending_write
 import json
 from pathlib import Path
 import re
 import subprocess
 
-from ledger import (check_authority, current_assessment, record_write, require_resolved, target_state,
+from ledger import (check_authority, current_assessment, require_resolved, target_state,
                     validate_assessment)
 from freshness import Benign, live_from_rest, live_from_view
 from land import state_of
@@ -199,20 +200,30 @@ def main():
             granted = any(g.get("pr") == args.number and g.get("action") == write for g in authority.get("grants", []))
             body += verified_bot_findings(args.repo, args.number, args.review_id, assessment, granted)
 
+        intent = pending_write.path(args.repo, args.number, args.head, "review")
+        identity = json.dumps([write, login, args.review_id if args.action == "dismiss" else body])
+        if args.action == "dismiss" and dismissed.get("state") == "DISMISSED":
+            pending_write.review_seen(intent, identity, args, dismissed, accepted)
+            print("Review already dismissed; nothing posted")
+            return 0
         # Every check above still runs on a retry; only then does an existing review end it.
         if args.action in REVIEWS:
             event, state = REVIEWS[args.action]
             existing = existing_review(pull, login, args.head, state, body)
             if existing:
+                pending_write.review_seen(intent, identity, args, existing, accepted)
                 print(f"{args.action} already exists at {args.head}: {existing.get('html_url') or existing.get('id')}; "
                       "nothing posted")
                 return 0
         check_authority(json.loads(args.authority.read_text()), args.repo, args.number, write, args.head)
         if args.action in ("approve", "reapprove", "dismiss"):
             require_resolved(assessment, bundle.get("review_config"))
+        pending_write.begin(intent, write, identity)
         attempted = True
         if args.action == "dismiss":
             result = api(f"{pull}/reviews/{args.review_id}/dismissals", "PUT", {"message": body})
+            if api(f"{pull}/reviews/{args.review_id}").get("state") != "DISMISSED":
+                raise RuntimeError("Dismissal not visible; reconcile before further writes")
         else:
             try:
                 result = api(f"{pull}/reviews", "POST", {"event": event, "commit_id": args.head, "body": body})
@@ -225,10 +236,14 @@ def main():
                 if not result:
                     raise error
                 print(f"The write returned an error, but reading back found your {args.action} at {args.head}")
+            else:
+                observed = existing_review(pull, login, args.head, state, body)
+                if not observed or not result.get("id") or observed.get("id") != result["id"]:
+                    raise RuntimeError("Review not visible; reconcile before further writes")
         submitted = True
         print(f"Submitted {args.action}: {result.get('html_url') or result.get('id')}")
         try:
-            record_write(args.repo, args.number, args.action, args.head, result.get("html_url"), accepted)
+            pending_write.review_seen(intent, identity, args, result, accepted)
         except OSError as error:
             print(f"Posted, but not recorded in the ledger ({error}); round_report.py will list it as posted outside the round")
         if api(pull)["head"]["sha"] != args.head:

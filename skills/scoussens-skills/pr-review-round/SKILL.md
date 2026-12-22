@@ -453,6 +453,10 @@ expandable review body and optional teach-me prompt:
 
 ## Run modes
 
+Assign one writer per action. Follow [branch readback](references/branch-outcomes.md) for pushes and base updates. Review and landing helpers reserve the PR head before writing. A pending request survives a restart. Reread the forge with the same helper; a timeout, stale list or accepted queue request does not confirm the result. If only separate evidence resolves it, record `pending_write.py <review|land> <number> <head> --repo <owner/repo> --outcome <observed|rejected> --evidence <receipt>`. Never clear an unknown outcome to retry. Recheck all gates after a rejection.
+
+Use [event receipts](references/round-events.md) at setup, each wake, restart and cleanup. Deduplicate notices only after rechecking the entire hold and refreshing live state. Keep hold watchers and unrelated subscriptions intact.
+
 The `mode` answer sets how long the round runs. `once`, the default, is one pass. `settle` keeps working until no scoped PR has an action left for the round. `watch` keeps working until the window ends (`until` in the authority file). A mode authorizes no write. Choosing `settle` or `watch` is the user's authorization for the round to create event subscriptions or a schedule that wake it, and to remove them when it stops; `once` creates neither.
 
 In `settle` or `watch`, after the first pass (checklist commands 1 to 4 and steps 2 to 6):

@@ -90,7 +90,7 @@ class LandingTests(unittest.TestCase):
                 ledger.require_resolved(dict(item, independent_review={**proof, **change}))
 
     def run_land(self, states, args=None, failure=False, item=None, permission=None, reads=None, prior=(),
-                 rules=(), pusher=None, checks=(), reviews=(), codeowners=None):
+                 rules=(), pusher=None, checks=(), reviews=(), codeowners=None, storage=None):
         """The last five answer an own-PR landing's reads: the base's rulesets, the branch's last pusher,
         `gh pr checks --required`, the PR's reviews, and the base's CODEOWNERS (None: no file). The
         authenticated user is `reviewer`."""
@@ -163,7 +163,7 @@ class LandingTests(unittest.TestCase):
                         "--assessments", str(assessment_file)]
             with patch.object(sys, "argv", ["land.py", *argv]), \
                 patch.object(subprocess, "run", side_effect=forge), \
-                patch.dict(os.environ, XDG_STATE_HOME=tmp), \
+                patch.dict(os.environ, XDG_STATE_HOME=storage or tmp), \
                 patch.object(land.time, "sleep"), patch.object(land, "MAX_POLLS", 2), \
                 patch.object(freshness.time, "sleep"), contextlib.redirect_stdout(output):
                 for write in prior:
@@ -173,6 +173,13 @@ class LandingTests(unittest.TestCase):
         for command in writes:
             self.assertEqual(command[:8], ["gh", "pr", "merge", "17", "--repo", "owner/repo", "--match-head-commit", HEAD])
         return len(writes), output.getvalue(), code
+
+    def test_restart_after_enqueue_timeout_waits_for_observed_state(self):
+        with tempfile.TemporaryDirectory() as storage:
+            self.assertEqual(self.run_land([state()], storage=storage)[0], 1)
+            self.assertEqual(self.run_land([state()], storage=storage)[0], 0)
+            self.assertEqual(self.run_land([state(queue_state="queued")], storage=storage)[0], 0)
+            self.assertEqual(len(self.recorded), 1)
 
     def test_hold_after_initial_clearance_prevents_enqueue(self):
         permission = authority()
@@ -547,7 +554,7 @@ class QueueReportTests(unittest.TestCase):
 class ReviewWriteTests(unittest.TestCase):
     def run_write(self, action, *, flags=(), snapshots=None, failure=False, author="author", item=None, permission=None,
                   target=TARGET, after=None, rules=None, pusher=None, reads=None, prior=(), reviews=None,
-                  lost_reply=False, dismissed=PERSON, inline=()):
+                  lost_reply=False, dismissed=PERSON, inline=(), storage=None, delayed=False):
         """`reviews` is the PR's review list on GitHub; pass the same list to two runs to model a retry.
         `lost_reply` posts the review but returns an error, like a timeout after GitHub accepted it.
         `dismissed` is the author GitHub reports for review 9, the one a dismissal targets, and `inline`
@@ -566,7 +573,7 @@ class ReviewWriteTests(unittest.TestCase):
                 return subprocess.CompletedProcess(command, 0, json.dumps(payload), "")
             if command[2].startswith("repos/owner/repo/pulls/17/reviews?"):
                 # --paginate --slurp: one array per page.
-                return subprocess.CompletedProcess(command, 0, json.dumps([reviews[:1], reviews[1:]]), "")
+                return subprocess.CompletedProcess(command, 0, json.dumps([[]] if delayed else [reviews[:1], reviews[1:]]), "")
             if freshness_read(reads or {}, command):
                 return freshness_read(reads or {}, command)
             if command[2].startswith("repos/owner/repo/pulls/17/comments?"):
@@ -574,7 +581,7 @@ class ReviewWriteTests(unittest.TestCase):
             if command[2] == "repos/owner/repo/pulls/17/reviews/9":
                 if dismissed is None:
                     return subprocess.CompletedProcess(command, 1, "", "HTTP 502")
-                payload = {"id": 9, "user": dismissed, "state": "CHANGES_REQUESTED", "commit_id": "c" * 40}
+                payload = {"id": 9, "user": dismissed, "state": "DISMISSED" if writes and not failure else "CHANGES_REQUESTED", "commit_id": "c" * 40}
                 return subprocess.CompletedProcess(command, 0, json.dumps(payload), "")
             method = command[command.index("--method") + 1]
             if method != "GET":
@@ -587,7 +594,8 @@ class ReviewWriteTests(unittest.TestCase):
                                               "COMMENT": "COMMENTED"}[payload["event"]],
                                     "body": payload["body"], "html_url": f"https://example.test/review/{number}"})
                 return subprocess.CompletedProcess(command, int(failure or lost_reply),
-                                                   '{"id": 42, "html_url": "https://example.test/posted/42"}',
+                                                   json.dumps(reviews[-1] if command[2].endswith("/reviews") and reviews else
+                                                              {"id": 9, "html_url": "https://example.test/posted/9"}),
                                                    "timed out" if lost_reply else "denied" if failure else "")
             payload = {"login": "reviewer"} if command[2] == "user" else next(snapshots)
             return subprocess.CompletedProcess(command, 0, json.dumps(payload), "")
@@ -605,7 +613,7 @@ class ReviewWriteTests(unittest.TestCase):
                                            "--review-id", "9", "--authority", str(authority_file),
                                            "--assessments", str(assessment_file), *flags]), \
                     patch.object(subprocess, "run", side_effect=forge), patch.object(freshness.time, "sleep"), \
-                    patch.dict(os.environ, XDG_STATE_HOME=directory), \
+                    patch.dict(os.environ, XDG_STATE_HOME=storage or directory), \
                     patch.object(review_write, "state_of", return_value=after or state()), \
                     patch.object(review_write, "review_rules", return_value=rules), \
                     patch.object(review_write, "last_pusher", return_value=pusher), contextlib.redirect_stdout(output):
@@ -614,6 +622,17 @@ class ReviewWriteTests(unittest.TestCase):
                 code = review_write.main()
                 self.recorded = ledger.writes("owner/repo")
         return writes, output.getvalue(), code
+
+    def test_restart_during_review_visibility_lag_does_not_repost(self):
+        with tempfile.TemporaryDirectory() as storage:
+            args = dict(storage=storage, flags=["--write"], reviews=[])
+            first, _, code = self.run_write("comment", delayed=True, **args)
+            self.assertEqual((len(first), code), (1, 1))
+            self.assertEqual(self.recorded, [])
+            self.assertEqual(self.run_write("comment", delayed=True, **args)[0], [])
+            self.assertEqual(self.run_write("comment", **args)[0], [])
+            self.assertEqual(len(args["reviews"]), 1)
+            self.assertEqual([w["url"] for w in self.recorded], [args["reviews"][0]["html_url"]])
 
     def test_assessment_mode_and_changed_heads_never_mutate(self):
         for action in ["approve", "request-changes", "comment", "dismiss"]:
@@ -758,7 +777,8 @@ class ReviewWriteTests(unittest.TestCase):
             with self.subTest(action=action):
                 self.run_write(action, flags=["--write"])
                 self.assertEqual([{k: w[k] for k in ("number", "action", "head", "url")} for w in self.recorded],
-                                 [{"number": 17, "action": action, "head": HEAD, "url": "https://example.test/posted/42"}])
+                                 [{"number": 17, "action": action, "head": HEAD, "url": "https://example.test/" +
+                                   ("posted/9" if action == "dismiss" else "review/100")}])
                 self.assertRegex(self.recorded[0]["at"], r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$")
         # Held, unauthorized and refused actions posted nothing, so they record nothing.
         self.run_write("approve")

@@ -867,6 +867,10 @@ def round_end(rid, prs, repo=None, *, reconciliation):
     if len(reconciliation) != len(prs) or {r["number"] for r in reconciliation} != set(prs):
         raise ValueError("reconcile every scoped PR before closing the round")
     blockers = round_blockers(reconciliation)
+    for name in os.listdir(state_dir(repo)):
+        match = re.fullmatch(r"pending-(review|land|branch)-(\d+)(?:-[a-f0-9]{40})?\.json", name)
+        if match and int(match[2]) in prs:
+            blockers.append(f"PR #{match[2]}: reconcile pending {match[1]} before closing")
     if blockers:
         raise ValueError(blockers[0] + "; round remains unfinished")
     rounds = _read("rounds", repo)
