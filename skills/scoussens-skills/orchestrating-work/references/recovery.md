@@ -54,6 +54,12 @@ Read `launchBudget` after recording or replaying an answer. The owner's latest o
 
 Confirmed starts, retries and outstanding reservations count across all member runs. A successor uses `init --goal <id>` to continue that budget. Collect receipts for work already sent without launching again.
 
+## Match the worker's copy before recording a start
+
+After restart, follow [launch reconciliation](lifecycle.md) for the original handle. A prepared send retains its ID, destination, attempt, exact digest and assignment terms across release. For an unprepared seated start, `observe --inbox <handle> <file>` records the digest of the worker's saved brief. Keep the file for `dispatch --brief`; changing even the trailing whitespace changes the receipt.
+
+If `next` names missing full brief terms, recover the issue record for that digest and title from the verified generation. It must predate or coincide with the first sighting. A newer draft cannot fill the gap. If the original terms are missing or disputed, keep the slot and write paths held and report the missing evidence. Recheck changed files and rulings with a fresh verifier attempt.
+
 ## A store makes the role survive losing the workspace
 
 Without a store, recovery is local-only: losing the workspace loses the role. `next` and `resume` say so under `storage`. In that state, hold any effect whose intent you could not recover afterwards.

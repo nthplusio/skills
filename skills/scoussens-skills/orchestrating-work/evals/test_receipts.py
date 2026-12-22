@@ -1,7 +1,10 @@
 """A reservation can need accounting even when permission to start has ended."""
 
+import hashlib
 import json
 from pathlib import Path
+import shlex
+import subprocess
 
 from test_acceptance import GoalRuns, WORKER
 import test_denials
@@ -9,6 +12,13 @@ import test_intake
 import test_operations
 from test_operations import ENV, FIT
 from test_run import task
+
+
+def with_inboxes(case, *workers, inboxes, **facts):
+    path = case.root / "inventory.json"
+    path.write_text(json.dumps({"workers": workers, **facts}))
+    args = [arg for handle, brief in inboxes.items() for arg in ("--inbox", handle, brief)]
+    return case.ok("observe", "--source", "host", "--file", path, *args, *case.writer())["observation"]
 
 
 class ReservationReceipts(GoalRuns):
@@ -68,7 +78,12 @@ class ReservationReceipts(GoalRuns):
         self.refused(*self.call)
         attempt, = self.row(name)["history"]
         self.assertEqual((attempt["agentId"], attempt["startedAt"]), (handle, observation["at"]))
-        self.assertNotIn("send", attempt)
+        if "--brief" in self.call:
+            sent = self.call[self.call.index("--brief") + 1].read_bytes()
+            self.assertEqual(attempt["send"]["brief"], hashlib.sha256(sent).hexdigest())
+            self.assertEqual(attempt["send"]["handle"], handle)
+        else:
+            self.assertNotIn("send", attempt)
         budget = self.ok("next")["launchBudget"]
         self.assertEqual((budget["used"], budget["reserved"], budget["remaining"]), (1, 0, 0))
 
@@ -157,7 +172,7 @@ class ReservationReceipts(GoalRuns):
         title = f"{self.state()['run']['runId']} dates a1"
         self.worker = {**WORKER, "handle": "T-one", "title": title, "state": "working", "archived": False,
                        "routes": ["transfer"], "collect": ["wait"]}
-        observation = self.inventory(self.worker)
+        observation = with_inboxes(self, self.worker, inboxes={"T-one": brief})
         self.inventory({**self.worker, "state": "idle", "archived": True})
         self.write("effect", "--check", self.op, reject=True)
         self.settle("failed")
@@ -183,7 +198,7 @@ class ReservationReceipts(GoalRuns):
         self.refused(*self.call)
         self.deny("dates")
         self.enter()
-        self.inventory(self.worker, environments=[ENV])
+        with_inboxes(self, self.worker, inboxes={"T-one": brief}, environments=[ENV])
         reservation = self.bind("dates", "T-one")
         self.assertEqual(reservation["claim"], {**FIT, "location": "scratch"})
         self.refused("reserve", "--task", "other")
@@ -197,12 +212,14 @@ class ReservationReceipts(GoalRuns):
         self.enter()
         self.inventory(environments=[ENV])
         workers = []
+        inboxes = {}
         for name in names:
-            self.quality("brief", "--task", name).check_returncode()
+            inboxes[f"T-{name}"] = self.root / f"{name}.md"
+            inboxes[f"T-{name}"].write_text(self.quality("brief", "--task", name).stdout)
             workers.append({**WORKER, "handle": f"T-{name}", "state": "working", "archived": False,
                             "environment": "native", "title": f"{self.state()['run']['runId']} {name} a1",
                             "routes": ["transfer"], "collect": ["wait"]})
-        self.inventory(*workers, environments=[ENV])
+        with_inboxes(self, *workers, inboxes=inboxes, environments=[ENV])
         self.ok("reserve", "--task", "dates", "--reuse", "T-dates")
         second = ("reserve", "--task", "other", "--reuse", "T-other")
         self.assertIn("more bytes", self.refused(*second))
@@ -224,7 +241,7 @@ class ReservationReceipts(GoalRuns):
         self.inventory({**worker, "environment": "portable"}, environments=[ENV])
         self.refused(*call)
         self.refused("reserve", "--task", "review", "--reuse", "T-check")
-        self.inventory({**worker, "environment": "native"}, environments=[ENV])
+        with_inboxes(self, {**worker, "environment": "native"}, inboxes={"T-check": brief}, environments=[ENV])
         self.refused(*call)
         self.ok("reserve", "--task", "review", "--reuse", "T-check")
         self.inventory({**worker, "environment": "portable"}, environments=[ENV])
@@ -301,7 +318,7 @@ class ReservationReceipts(GoalRuns):
         self.plan({**self.research, "name": "second", "fit": FIT}, rootSlug="second")
         self.ok("init", "--goal", goal)
         self.enter()
-        observation = self.inventory(self.worker, environments=[ENV])
+        observation = with_inboxes(self, self.worker, inboxes={"T-one": self.root / "work.md"}, environments=[ENV])
         self.refused("reserve", "--task", "second")
         self.refused("adopt", "--handle-id", "T-one", "--note", "Unclaimed worker")
         test_operations.Operations.ceiling(self, 1, 1)
@@ -326,7 +343,7 @@ class ReservationReceipts(GoalRuns):
         brief.write_text(self.quality("brief", "--task", "second").stdout)
         title = self.ok("reserve", "--task", "second")["title"]
         idle = {**self.worker, "handle": "T-two", "title": title}
-        self.inventory(idle, {**self.worker, "state": "working"})
+        with_inboxes(self, idle, {**self.worker, "state": "working"}, inboxes={"T-one": self.root / "work.md"})
         self.inventory(idle)
         self.assertIn("ceiling", self.refused("dispatch", "--prepare", "--task", "second", "--handle-id", "T-two",
                                               "--brief", brief, "--route", "transfer", "--collect", "wait"))
@@ -348,7 +365,7 @@ class ReservationReceipts(GoalRuns):
         self.ok("reserve", "--task", "dates", "--reuse", "T-old")
         self.inventory(worker)
         self.ok("release", "--task", "dates", "--evidence", "No message")
-        self.inventory({**worker, "state": "working"})
+        with_inboxes(self, {**worker, "state": "working"}, inboxes={"T-old": brief})
         self.refused("reserve", "--task", "dates")
         self.assertEqual(self.ok("reconcile")["capacity"]["used"], 1)
         call = ("dispatch", "--task", "dates", "--handle-id", "T-old", "--brief", brief,
@@ -394,7 +411,7 @@ class ReservationReceipts(GoalRuns):
         test_operations.Operations.ceiling(self, 1, 1)
         self.op = test_operations.Operations.launch_intent(self, "dates")
         self.write("effect", "--check", self.op)
-        observation = self.inventory({**self.worker, "state": "working"})
+        observation = with_inboxes(self, {**self.worker, "state": "working"}, inboxes={"T-one": self.root / "work.md"})
         self.inventory({**self.worker, "archived": True})
         self.original("hold", "pause", "Wait", release="Owner says go")
         self.record("pause", "hold", "Wait", "--scope", "goal")
@@ -438,7 +455,7 @@ class ReservationReceipts(GoalRuns):
         observation = self.inventory({**self.worker, "routes": []})
         self.assertEqual(self.ok("next")["preflight"]["dates"]["fresh"]["kind"], "launch-disputed")
         self.refused(*self.call)
-        self.inventory(self.worker)
+        with_inboxes(self, self.worker, inboxes={"T-one": self.root / "work.md"})
         self.refused(*self.call, "--prepare")
         self.assertNotIn("send", self.row("dates")["reserved"])
         self.grant("allow", "launch", "dates")
@@ -456,7 +473,7 @@ class ReservationReceipts(GoalRuns):
         test_operations.Operations.assignment(self)
         self.op = test_operations.Operations.launch_intent(self, "dates")
         self.write("effect", "--check", self.op)
-        self.inventory({**self.worker, "state": "working"})
+        with_inboxes(self, {**self.worker, "state": "working"}, inboxes={"T-one": self.root / "work.md"})
         self.deny("dates")
         self.settle("absent", reject=True)
         self.settle()
@@ -478,6 +495,63 @@ class ReservationReceipts(GoalRuns):
         self.inventory()
         self.ok(*self.call)
         self.assertEqual(self.row("dates")["attempts"], 1)
+
+    def test_inbox_bytes_survive_restart_and_cannot_be_replaced_by_a_new_draft(self):
+        test_operations.Operations.assignment(self)
+        self.worker["state"] = "working"
+        self.inventory(self.worker)
+        problem = self.refused(*self.call)
+        self.assertIn("--inbox T-one", problem)
+        self.assertIn("--inbox T-one", str(self.ok("reconcile")["holds"]))
+        self.refused("release", "--task", "dates")
+        original = self.root / "work.md"
+        copy = self.root / "copy.md"
+        copy.write_bytes(original.read_bytes())
+        with_inboxes(self, self.worker, inboxes={"T-one": copy})
+        self.enter()
+        copy.write_bytes(original.read_bytes().rstrip() + b"\r\n")
+        self.assertIn("exact saved inbox", self.refused(*self.call, "--brief", copy))
+        with_inboxes(self, self.worker, inboxes={"T-one": copy})
+        self.assertIn("conflicting inbox", self.refused(*self.call))
+        self.assertEqual(self.ok("next")["capacity"]["used"], 1)
+        self.assertNotIn("dispatch", [a["do"] for a in self.ok("reconcile")["actions"]])
+
+    def test_contradictory_digest_holds_even_a_matching_send_id(self):
+        test_operations.Operations.assignment(self)
+        self.inventory(self.worker)
+        send = self.ok(*self.call, "--prepare")["send"]
+        delivery = {"id": send["id"], "state": "received"}
+        self.inventory({**self.worker, "state": "working", "delivery": delivery})
+        self.inventory({**self.worker, "state": "working", "delivery": {**delivery, "brief": "0" * 64}})
+        self.enter()
+        self.refused(*self.call)
+        self.refused("release", "--task", "dates", "--evidence", "uncertain")
+        step, = self.ok("reconcile")["actions"]
+        self.assertEqual(step["do"], "inspect")
+        self.assertIn("conflicting brief", step["why"])
+
+    def test_reconcile_replays_the_prepared_send_after_regeneration_and_restart(self):
+        test_operations.Operations.assignment(self)
+        self.inventory(self.worker)
+        send = self.ok(*self.call, "--branch", "fix-dates", "--prepare")["send"]
+        brief = self.root / "work.md"
+        self.assertEqual(send["brief"], hashlib.sha256(brief.read_bytes()).hexdigest())
+        self.assertEqual((send["title"], send["attempt"], send["handle"]), (self.worker["title"], 1, "T-one"))
+        self.quality("brief", "--task", "dates", "--report", "Report elsewhere.").check_returncode()
+        delivery = {"id": send["id"], "state": "received", "result": "report 2"}
+        receipt = self.inventory({**self.worker, "delivery": delivery})
+        self.enter()
+        action, = self.ok("reconcile")["actions"]
+        self.assertEqual(action["do"], "dispatch")
+        command = action["command"].replace("<the brief you sent>", shlex.quote(str(brief)))
+        subprocess.run(shlex.split(command), check=True, env=self.env, capture_output=True)
+        self.ok("complete", "--task", "dates", "--result", "error", "--handle-id", "T-one", "--attempt", 1)
+        self.inventory(self.worker)
+        self.quality("brief", "--task", "dates").check_returncode()
+        self.assertEqual(self.ok("reserve", "--task", "dates")["attempt"], 2)
+        attempt, = self.row("dates")["history"]
+        self.assertEqual(attempt["send"], {**send, "receipt": receipt["id"]})
+        self.assertEqual(attempt["reservation"]["issued"]["digest"], hashlib.sha256(brief.read_bytes().rstrip()).hexdigest())
 
     def test_partial_ordinary_start_requires_a_complete_listing_before_accounting(self):
         self.ordinary()
