@@ -5117,7 +5117,7 @@ def cmd_intake(args):
     with Lock(args.workspace):
         run = open_run(args)
         inbox = ((args.command == "intake-sync" and args.role == "lead") or
-                 (args.command == "route" and args.disposition in ("status", "clarification", "hold")))
+                 (args.command == "route" and args.disposition in ("status", "clarification", "lead", "hold")))
         if (run.lead["handle"] != args.writer or run.lead["status"] != "active"
                 or (run.goal["status"] != "open" and not inbox)):
             raise Refusal("only the current lead can route work in an open goal")
@@ -6383,7 +6383,15 @@ def main(argv=None):
             print(text)
         return 0
     try:
-        out = args.func(args)
+        if args.command == "next" or (args.command == "continuation-check" and args.wake != "schedule"):
+            view = sibling("intake").recorded_view
+            token = view.set(True)
+            try:
+                out = args.func(args)
+            finally:
+                view.reset(token)
+        else:
+            out = args.func(args)
         if args.command in ("resume", "checkpoint", "restore", "import"):
             print(json.dumps(out, indent=2 if args.command != "resume" else None, ensure_ascii=False))
             return 0
