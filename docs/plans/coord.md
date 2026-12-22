@@ -1,4 +1,4 @@
-<!-- orchestration-plan: coord 0057d6541e95c05c56ebe02faa616fbd6e9a2b4c6afefb8f6c5abc7a2890acab -->
+<!-- orchestration-plan: coord 13f1108b1549cece07bb5ce0cc0285aee2c7cfa1a574d77549b369994e43555d -->
 # Continuous coordination across seven phases
 
 Start the orchestration and implement all seven phases through verified completion
@@ -133,8 +133,12 @@ Start the orchestration and implement all seven phases through verified completi
   - Depends on: capacity
   - A seeded state-machine test over at least 2,000 generated event sequences holds every start-accounting invariant, and the seventh review's cases and both failing suite tests pass.
   - Commit: d952bec85c5777fdfb3b0cf04ea4bc2a04381677
-- acceptance (running): Independently check all seven phases against docs/plans/continuous-coordination.md on the exact integrated revision. Exercise the public CLI, including normal and negative controls, edited answers and replaced directives, with disposable fixtures. Report each requirement in plain language. Keep detailed diagnostics and reproduction steps in your own thread.
-  - Depends on: core, gates, health, upgrade, intake, reviews, findings, operations, replay, routing, requests, controls, limits, permissions, sources, ceilings, claims, withdrawals, denials, chronology, dependencies, revocations, receipts, citations, provenance, starts, observations, identity, capacity, invariants
+- terms (integrated): Freeze a worker's assignment terms at the first brief actually sent to it: criteria and proof limits, governing rulings, result or file it verifies, write paths and resource claims. Regenerating a brief or editing or removing its task in the plan must never change those terms for an existing worker; changed inputs need a fresh attempt. Recovery advice and dispatch must accept exactly the brief that was sent and refuse a brief the worker never received. Sibling runs must keep respecting the frozen write paths of an active worker whose task changed or disappeared. Reproduce the four handoffs/acceptance.8 failures first and add each as a state-machine event (brief regeneration, plan edit before listing) so the generator covers them. Also fix test_two_new_scopes_without_a_gate, whose assumption is stale: the removed first task is correctly cancelled. Own lifecycle, coordination, resources, launch_policy, run and the quality brief and verifier binding paths as needed, tests and references.
+  - Depends on: invariants
+  - A regenerated brief or plan edit never changes what an existing worker may verify, write or be recorded with, and recovery accepts only the brief actually sent.
+  - Commit: 380ea036321c9acdf164f284d2c524884a0195e8
+- acceptance (failed): Independently check all seven phases against docs/plans/continuous-coordination.md on the exact integrated revision. Exercise the public CLI, including normal and negative controls, edited answers and replaced directives, with disposable fixtures. Report each requirement in plain language. Keep detailed diagnostics and reproduction steps in your own thread.
+  - Depends on: core, gates, health, upgrade, intake, reviews, findings, operations, replay, routing, requests, controls, limits, permissions, sources, ceilings, claims, withdrawals, denials, chronology, dependencies, revocations, receipts, citations, provenance, starts, observations, identity, capacity, invariants, terms
   - A changed answer reopens only affected proof, and a replaced directive no longer permits new starts or excuses an unresolved finding.
 
 ## Outcomes
@@ -145,7 +149,7 @@ Start the orchestration and implement all seven phases through verified completi
 - O4 · done (planned) · R4 · Decision flow · reviews
 - O5 · done (planned) · R5 · Evidence and findings · findings
 - O6 · done (planned) · R6 · Worker fit and cleanup · operations
-- O7 · current (planned) · R7 · Behavioral evidence · replay, acceptance
+- O7 · upcoming (planned) · R7 · Behavioral evidence · replay, acceptance · waits on acceptance
 
 ## Decisions
 
@@ -155,10 +159,10 @@ Start the orchestration and implement all seven phases through verified completi
 
 ## Planning coverage
 
-- R1 · All work views, reservations, pause controls and wake routes distinguish actionable repairs from genuine waits without loops. · settled: Every recommended command passes the seeded state-machine check.
-- R2 · Runtime binding and staged upgrades protect current and fallback generations through interrupted recovery. · settled: Upgrade recovery confirmed; schema additions are optional and no live migration is authorized.
-- R3 · Scoped specialist intake, original authority and changed requirements govern goal-wide acceptance. · settled: Seventh review confirmed intake and authority.
-- R4 · Decision planning tracks changed inputs, presentation, independent choices and affected descendants. · settled: Seventh review confirmed decision provenance.
-- R5 · Findings survive reruns and legacy delivery remains intact. · settled: Findings survive reruns and legacy delivery stays accepted.
-- R6 · Operational checks guard configured seats, reuse, resources and worker closure. · settled: Launch titles keep their original terms; 2,098 generated event orders hold every accounting invariant.
+- R1 · All work views, reservations, pause controls and wake routes distinguish actionable repairs from genuine waits without loops. · settled: The terms fix pass under D73 is a reserved repair in the accepted design; no owner choice remains before round 9.
+- R2 · Runtime binding and staged upgrades protect current and fallback generations through interrupted recovery. · settled: The terms fix pass under D73 is a reserved repair in the accepted design; no owner choice remains before round 9.
+- R3 · Scoped specialist intake, original authority and changed requirements govern goal-wide acceptance. · settled: The terms fix pass under D73 is a reserved repair in the accepted design; no owner choice remains before round 9.
+- R4 · Decision planning tracks changed inputs, presentation, independent choices and affected descendants. · settled: The terms fix pass under D73 is a reserved repair in the accepted design; no owner choice remains before round 9.
+- R5 · Findings survive reruns and legacy delivery remains intact. · settled: The terms fix pass under D73 is a reserved repair in the accepted design; no owner choice remains before round 9.
+- R6 · Operational checks guard configured seats, reuse, resources and worker closure. · review needed
 - R7 · Deterministic public-interface replays and independent integrated verification cover the seven phases and controls. · review needed
