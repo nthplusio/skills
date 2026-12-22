@@ -268,6 +268,11 @@ class SeatedCriteria(base.Workspace):
         done = self.run_cli("continuation-check")
         return done.returncode, json.loads(done.stdout)
 
+    def assert_only_monitor_missing(self):
+        code, report = self.check()
+        self.assertEqual((code, report["verdict"], report["canEndTurn"]), (1, "continue", False))
+        self.assertEqual([(r["type"], r["subject"]) for r in report["refusals"]], [("unverified-wake", "monitor")])
+
     def test_a_narrow_decision_cannot_account_for_a_broad_criterion(self):
         self.begin()
         narrow = ("review-decisions", "--impact", "The calendar settles it", "--area", "R1", "decision", self.ident,
@@ -298,15 +303,15 @@ class SeatedCriteria(base.Workspace):
                 self.assertIn("R1, R2", why)
                 self.assertEqual(self.check()[1]["verdict"], "continue")
         self.ok(*review, "decision", self.ident, "--area", "R2", "conditional", "Citation")
-        self.assertEqual(self.check()[1]["verdict"], "awaiting_event")
+        self.assert_only_monitor_missing()
 
-    def test_independent_design_dependencies_allow_a_wait(self):
+    def test_independent_design_dependencies_clear_the_planning_hold(self):
         self.begin(outcomes=[outcome("Calendar determines date conversion", "R1", after=[self.ident]),
                              outcome("Calendar determines which source edition to cite", "R2", after=[self.ident])])
         self.ok("review-decisions", "--impact", "Conversion and edition both need the calendar",
                 "--area", "R1", "decision", self.ident, "--area", "R2", "decision", self.ident)
         self.launch_dates()
-        self.assertEqual(self.check()[1]["verdict"], "awaiting_event")
+        self.assert_only_monitor_missing()
 
     def test_retiring_the_first_criterion_does_not_renumber_the_second(self):
         self.begin()
@@ -329,7 +334,7 @@ class SeatedCriteria(base.Workspace):
         self.ok("review-decisions", "--impact", "Both dates reviewed", "--area", "R1", "settled", "One source only here",
                 "--area", "R2", "settled", "Each date already cites")
         self.launch_dates()
-        self.assertEqual(self.check()[1]["verdict"], "awaiting_event")
+        self.assert_only_monitor_missing()
         # An earlier recorder accepted one narrow card for both broad criteria; a fresh process reads what it saved.
         state = json.loads((self.workspace / "state.json").read_text())
         state["run"]["decisionReview"]["coverage"] = {key: {"kind": "decision", "detail": self.ident}
@@ -340,15 +345,14 @@ class SeatedCriteria(base.Workspace):
         self.assertEqual((code, report["verdict"]), (1, "continue"))
         self.assertIn("decision planning needs review", [item["what"] for item in report["refusals"]])
 
-    def test_a_breakdown_lets_a_decision_serve_its_part_and_waits_legitimately(self):
+    def test_a_breakdown_lets_a_decision_serve_its_part(self):
         self.begin(outcomes=[outcome("Pick one date", "R1", "R2", tasks=["dates", "review"])])
         self.assertIn("R2", self.refused("review-decisions", "--impact", "Pick one calendar",
                                          "--area", "R1", "decision", self.ident, "--area", "R2", "decision", self.ident))
         self.ok("review-decisions", "--impact", "The calendar fixes one part", "--area", "R1", "decision", self.ident,
                 "--area", "R2", "settled", "The reconciled date carries its source")
         self.launch_dates()
-        code, report = self.check()
-        self.assertEqual((code, report["verdict"]), (0, "awaiting_event"))
+        self.assert_only_monitor_missing()
 
     def finish_both(self):
         """Run dates and its review to success, archive both workers and check each criterion; return the result."""
@@ -360,8 +364,7 @@ class SeatedCriteria(base.Workspace):
         brief = self.root / "review.brief.md"
         brief.write_text(self.quality("brief", "--task", "review"))
         self.ok("reserve", "--task", "review")
-        self.send_assignment("review", "T-review", "--handle-kind", "thread", "--brief", brief, "--route", "transfer",
-                             "--collect", "wait")
+        self.send_assignment("review", "T-review", "--handle-kind", "thread", "--brief", brief, "--route", "transfer")
         workers = [{**WORKER, "state": "idle"}, {**WORKER, "handle": "T-review", "state": "idle"}]
         self.observe(*workers)
         report = self.root / "review.md"

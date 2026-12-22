@@ -1196,8 +1196,10 @@ class Run:
             return {"fault": "Use distinct conditional topics; list all prerequisites together for each topic."}
         research = [name for name, row in self.rows.items() if row["status"] in ("pending", "running")]
         labels = self.meta.get("planKeys", {}).get("labels", {})
+        coordination = sibling("coordination")
         proposals = {name: row["handoffPath"] for name, row in self.rows.items()
                      if self.tasks.get(name, {}).get("support") and not self.superseded(name)
+                     and not coordination.is_monitor(self.tasks[name])
                      and row["status"] == "handed-off" and row["handoffPath"]}
         try:
             snapshot, changes, affected, unresolved = planning.review(
@@ -1341,8 +1343,9 @@ class Run:
         if not self.final(row) or row["resultStatus"] != "success" or not row["startedAt"]:
             return []
         began = datetime.fromisoformat(row["startedAt"])
+        coordination = sibling("coordination")
         return [r["name"] for r in self.rows.values() if r["type"] != "verifier" and r["status"] != "pruned"
-                and not self.superseded(r["name"])
+                and not self.superseded(r["name"]) and not coordination.is_monitor(self.tasks.get(r["name"]))
                 and r["finishedAt"] and datetime.fromisoformat(r["finishedAt"]) > began]
 
     def final_hold(self, row):
@@ -2480,13 +2483,8 @@ class Run:
         steps += [item["do"] for item in actions if item["type"] in direct or item["run"] != self.workspace.name]
         ledger = out["decisions"]
         if out["watchdog"] and (out["launchable"] or out["reserved"]):
-            if out["monitoring"]["wait"]:
-                steps.append("Check monitoring.wait and the adapter for each new owner. Only if a bounded wait is available, "
-                             "use --collect wait without requesting a report. Otherwise use the owner's discovery "
-                             "collection path. Keep existing collection paths.")
-            else:
-                steps.append("Missing monitoring.wait. Check live tools and report the gap before relying on a wait. "
-                             "Run harness-discovery and sync. Keep existing collection paths.")
+            steps.append("Request --collect report for new workers, including --route transfer. The watchdog does not "
+                         "replace a live monitor. Preserve existing collection records.")
         if ledger and ledger["fault"]:
             steps.append(f"Repair the decision ledger, which no task may start without: {ledger['fault']}. Once "
                          f"`{self.decisions_cli('check')}` prints ok, run `{cli('next', writes=False)}` again.")
@@ -2617,10 +2615,10 @@ class Run:
             if self.settings.get("seatPlan"):
                 steps.append(f"Reserve {name}: save its brief to a file, `{cli('reserve', '--task', name)}`. "
                              "Use the reserved title for an acknowledgement without task work. Observe the effective "
-                             "seat before dispatch --prepare. Send only after that check." + pin)
+                             "seat before dispatch --prepare --collect report. Send only after that check." + pin)
                 continue
-            steps.append(f"Launch {name}: save its brief to a file, `{cli('reserve', '--task', name)}`, start the "
-                         f"agent with that brief under the title it prints, then run `{cli('next', writes=False)}` and record the launch with the dispatch "
+            steps.append(f"Launch {name}: save its brief with a report-back request to a file, `{cli('reserve', '--task', name)}`, "
+                         f"start the agent with that brief under the title it prints, then run `{cli('next', writes=False)}` and record the launch with the dispatch "
                          f"command its doNow prints" + (f", adding{seat}" if seat else "") + "." + pin)
         for name in out["toIntegrate"]:
             row = self.rows[name]
@@ -2702,9 +2700,6 @@ class Run:
             steps.append(f"Then run `{cli('next', writes=False)}` again." + once)
         elif actions:
             steps.extend(item["do"] for item in actions)
-        elif out["collection"]["workers"]:
-            steps.append(f"Nothing to start now. Wait for the running agents (see notices), record each result with "
-                         f"complete, then run `{cli('next', writes=False)}` again.")
         else:
             steps.append(continuation_check(self, out)["next"]["do"])
         if out["settled"] and not out["acceptance"]["release"]:
@@ -3497,7 +3492,7 @@ def cmd_continuation_check(args):
             raise Refusal(f"--until {args.until} has passed; give the deadline of the wait you are about to make")
     if args.wake == "schedule" and not (args.authorized_by or "").strip():
         raise Refusal("--wake schedule needs --authorized-by, the owner's words asking for monitoring or a scheduled "
-                      "check: without that request, rely on reports, an explicit wait or the owner")
+                      "check: without that request, rely on reports with a live monitor or the owner")
     if args.authorized_by and args.wake != "schedule":
         raise Refusal("--authorized-by goes with --wake schedule")
     run = Run(args.workspace, at)
@@ -3656,12 +3651,14 @@ def reservation_advice(run, snapshot, name, slot):
         worker = lc.latest_view(snapshot["inventory"], handle, at)[0] or {}
     routes = worker.get("routes") or []
     route = send.get("route") or fit.get("route") or next((r for r in ("transfer", "shared", "push") if r in routes), None)
-    methods = worker.get("collect") or []
-    collect = send.get("collect") or fit.get("collect") or next((c for c in ("wait", "report", "check") if c in methods), None)
+    collect = send.get("collect", fit.get("collect"))
+    if gate and gate["kind"] == "launch-receipt" and not collect:
+        # Probe recovery against an observed route. The writer still records the original method.
+        collect = next(iter(worker.get("collect") or []), None)
     try:
         kind = agent_kind(run, send.get("kind")) if stage != "reserve" else None
-        checked_assignment(run, snapshot, run.rows[name], handle, kind=kind, route=route, collect=collect,
-                           evidence=state.get("result"), prepare=stage == "prepare")
+        assignment = checked_assignment(run, snapshot, run.rows[name], handle, kind=kind, route=route, collect=collect,
+                                        evidence=state.get("result"), prepare=stage == "prepare")
     except Refusal as err:
         reason = err.report["reason"] if err.report else {"kind": "worker-fit", "message": str(err)}
         if not snapshot["inventory"] and not gate and reason["kind"] in ("decision", "plan-hold", "superseded"):
@@ -3676,7 +3673,8 @@ def reservation_advice(run, snapshot, name, slot):
                 "message": f"Hold {name} on {handle or slot['title']}: {reason['message'].rstrip('.')}. Recheck with next."}
     if stage == "prepare":
         return {"kind": "reserved", "handle": handle, "operation": slot["title"], "prepare": True,
-                "message": f"Confirm the idle worker {handle}, then run dispatch --prepare for {name} before sending once."}
+                "message": f"Confirm the idle worker {handle}, then run dispatch --prepare --collect {assignment['collect']} "
+                           f"for {name} before sending once."}
     return gate
 
 
@@ -3695,11 +3693,18 @@ def checked_assignment(run, snapshot, row, handle, *, kind=None, route=None, col
         stage = "launch"
         assignment["launchEffect"] = effect
     if kind:
+        send = run.slots.get(row["name"], {}).get("send", {})
+        if kind["term"] != "lead" and collect is None:
+            collect = send.get("collect", "report")
         assignment.update(lead=kind["term"] == "lead", evidence=(evidence or "").strip(), route=route, collect=collect)
     reason = lifecycle().preflight(snapshot, assignment, handle, stage, run.at.isoformat())
     if reason:
         raise Refusal(reason["message"], {"ok": False, "task": row["name"], "handle": handle,
                                           "stage": stage, "reason": reason})
+    # A receipt records a launch that already happened. Never change its original collection method.
+    if kind and not assignment["lead"] and collect == "wait" and not (send or assignment.get("launchReceipt")):
+        raise Refusal("use --collect report for workers, including --route transfer; --collect wait is only for "
+                      "short local commands the lead runs")
     if kind and not snapshot["push"]:
         if route == "push":
             raise Refusal("--route push says the agent's starting work reached it on a pushed branch, and this run's "
@@ -3901,7 +3906,7 @@ def cmd_dispatch(args):
                           f"{args.task} is not one")
         if args.prepare or send or inbox:
             binding = {"model": model, "handle": args.handle_id, "kind": kind["native"], "route": args.route,
-                       "collect": args.collect, "brief": exact,
+                       "collect": assignment["collect"], "brief": exact,
                        "candidate": evidence, "candidateRef": args.candidate_ref, "start": args.start_commit,
                        "branch": args.branch}
             identity = {"run": run.meta["runId"], "task": args.task, "attempt": row["attempts"] + 1,
@@ -3957,7 +3962,7 @@ def cmd_dispatch(args):
                                "term": kind["term"], "model": model, "startedAt": row["startedAt"],
                                "reservation": {"title": reserved["title"], "at": reserved["at"],
                                                "seat": task.get("seat"), "brief": digest, "paths": mine},
-                               "where": args.where, "route": args.route, "collect": args.collect,
+                               "where": args.where, "route": args.route, "collect": assignment["collect"],
                                "onLeadModel": on_lead_model(kind), "closed": None,
                                "briefPath": str(stored.relative_to(run.workspace)) if stored else None})
         if digest and digest == assignment["issued"].get("digest"):
@@ -6086,8 +6091,8 @@ def main(argv=None):
     p.add_argument("--local-command", action="append", default=[], metavar="TEXT",
                    help="a command you started on this machine whose result you have not read; repeat for each")
     p.add_argument("--wake", choices=WAKES,
-                   help="how you will be brought back: report (a worker's message), wait (you hold your turn in the "
-                        "harness's explicit wait) or schedule (a check the owner asked for); without it, reports")
+                   help="report (default, a worker's message with live monitoring), wait (short local commands only) "
+                        "or schedule (a check the owner asked for)")
     p.add_argument("--until", metavar="MOMENT", help="with --wake wait or schedule: when the wait times out or the check fires")
     p.add_argument("--authorized-by", metavar="TEXT", help="with --wake schedule: the owner's words asking for monitoring")
     for name, func in (("reserve", cmd_reserve), ("release", cmd_release)):
@@ -6113,7 +6118,8 @@ def main(argv=None):
                    help="how the starting work reached it: it shares your checkout, a pushed branch, or the harness's "
                         "file transfer")
     p.add_argument("--collect", choices=("report", "wait", "check"),
-                   help="how you learn its result: it reports back, you wait on the call, or you must check it")
+                   help="report (default for workers, including transfers), check (inspect the result yourself) or "
+                        "wait (short local commands run by the lead only)")
     p.add_argument("--brief", metavar="FILE",
                    help="the file holding the brief you sent the agent, unedited; required unless --handle-kind lead")
     p.add_argument("--candidate-ref", metavar="REF",
