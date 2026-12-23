@@ -85,7 +85,7 @@ For each assignment above `worker`, give its own `seatReason`: name the failed a
 
 If more than half the worker tasks outrank the lead, reconcile existing launches and collect their results. Lower seats for future attempts or switch the lead, then sync before reserving more work. Editing a seat cannot change the model that already did the work.
 
-| The task | Seat |
+| The task (see [specialist roles and scarce machines](roles.md)) | Seat |
 | --- | --- |
 | Has clear acceptance checks and a bounded scope | `worker` |
 | Requires judgment between alternatives within the approved outcome | `worker_judgment` |
