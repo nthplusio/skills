@@ -123,14 +123,15 @@ class ForkCLI:
 
 def install(scripts, names):
     """Use only the captured form of subprocess.run used by these fixtures."""
-    if sys.platform != 'linux' or not names:
+    if sys.platform != 'linux' or not names or getattr(sys.flags, 'safe_path', False):
         return
     launch = subprocess.run
     entries = {str(scripts / name) for name in names}
     servers = {}
 
     def sources():
-        return {p.name: p.read_bytes() for p in scripts.glob('*.py')}
+        with os.scandir(scripts) as files:
+            return {f.name: Path(f.path).read_bytes() for f in files if f.name.endswith('.py') and f.is_file()}
 
     original = sources()
 
@@ -140,6 +141,8 @@ def install(scripts, names):
                 or kw.keys() - {'text', 'check', 'capture_output', 'env', 'cwd', 'input', 'stdin', 'stdout', 'stderr', 'timeout'}
                 or kw.get('timeout') is not None or kw.get('stderr') not in (None, subprocess.PIPE)
                 or not (kw.get('capture_output') or kw.get('stdout') == subprocess.PIPE)
+                or (kw.get('capture_output') and (kw.get('stdout') is not None or kw.get('stderr') is not None))
+                or (kw.get('input') is not None and (kw.get('stdin') is not None or kw.get('text')))
                 or kw.get('stdin') not in (None, subprocess.DEVNULL) or isinstance(kw.get('input'), str)
                 or any(isinstance(arg, bytes) for arg in args) or sources() != original):
             return launch(args, *pos, **kw)

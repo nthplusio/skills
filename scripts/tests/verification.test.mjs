@@ -107,6 +107,9 @@ class Isolation(unittest.TestCase):
                 if arg == 'kill':
                     self.assertEqual(result.returncode, -signal.SIGKILL)
                     return
+                if arg == 'crash':
+                    self.assertEqual(result.returncode, 75)
+                    return
                 self.assertEqual(result.returncode, 0, result.stderr)
                 pid, output = result.stdout.decode().split(' ', 1)
                 pids.add(int(pid))
@@ -114,6 +117,7 @@ class Isolation(unittest.TestCase):
                 self.assertEqual(result.stderr, b'done\\n' if arg == 'new' else b'exit\\n')
         launch('first')
         launch('kill')
+        launch('crash')
         launch('second')
         old = script.stat()
         script.write_text(script.read_text().replace("'exit'", "'done'"))
@@ -126,6 +130,8 @@ parser.add_argument('arg')
 args = parser.parse_args()
 if args.arg == 'kill':
     os.kill(os.getpid(), signal.SIGKILL)
+if args.arg == 'crash':
+    os._exit(75)
 atexit.register(print, 'exit', file=sys.stderr)
 print(os.getpid(), __name__, os.getcwd(), args.arg, os.environ['TAG'], sys.stdin.read())
 `)()
