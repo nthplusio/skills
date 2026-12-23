@@ -317,7 +317,7 @@ def observe(run, source, conversation, part, principal, *, rule=False, words=Non
     parts = original.get("parts")
     permission = parts.get(part) if isinstance(parts, dict) else None
     if host["host"] == "Amp" and isinstance(permission, dict) and permission.get("purpose") == "budget":
-        raise Refusal("Use the lead's launch card and offer the exact option as a button.")
+        raise Refusal("In the lead thread, show a new launch card and offer the exact option as a button with its goal ID.")
     if member and member != "goal" and member not in run.goal["members"]:
         raise Refusal("the observed source belongs to another goal")
     if (not isinstance(permission, dict) or "ampStamp" in permission

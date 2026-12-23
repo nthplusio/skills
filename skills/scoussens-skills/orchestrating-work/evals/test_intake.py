@@ -2,6 +2,7 @@
 
 from copy import deepcopy
 from datetime import datetime, timezone
+from itertools import product
 import json
 import os
 from pathlib import Path
@@ -78,13 +79,19 @@ class RequestFixture(AmpFixture):
 class CardFixture(RequestFixture):
     source = ("--source-ref", "M-original", "--principal", "owner")
 
+    def launch_options(self, limit=0, goal=None):
+        goal = goal or self.goal
+        starts = "start" if limit == 1 else "starts"
+        return f"Limit goal {goal} to {limit} worker {starts}.", f"Remove the worker start limit for goal {goal}."
+
     def ledger(self, *args):
         return subprocess.check_output([sys.executable, "-B", test_run.DECISIONS, *args, "--ledger",
                                         self.root / ".nthplusio-skills/decisions.json"], env=self.env, text=True).strip()
 
-    def show(self, key="D1", options=("Use UTC", "Keep local time"), *, at=None, question="Which time zone?", claim=False):
+    def show(self, key="D1", options=("Use UTC", "Keep local time"), *, at=None, question="Which time zone?",
+             claim=False, block="one/dates"):
         self.ledger("add", "--question", question, "--recommendation", options[0], "--why", "Dates differ",
-                    "--now", "Unsettled", "--option", options[0], "--option", options[1], "--block", "one/dates")
+                    "--now", "Unsettled", "--option", options[0], "--option", options[1], "--block", block)
         self.ledger("render")
         if claim:
             self.ok("review-decisions", "--impact", "Check the dates", "--area", "R1", "research", "dates")
@@ -350,7 +357,7 @@ class AmpCardReplies(CardFixture):
         self.link("D1")
         self.link("D2")
         self.refused("budget", "--decision", "D2", "--unlimited", *self.writer())
-        limit = self.show("D3", ("Limit this goal to 1 worker start.", "Remove the worker start limit."),
+        limit = self.show("D3", self.launch_options(1),
                           question=f"Worker start limit for goal {self.goal}?")
         self.record_answer("D3b", "D3")
         self.publish(one, two, recap, answer, limit)
@@ -363,9 +370,9 @@ class AmpCardReplies(CardFixture):
         self.reserve_dates()
 
     def test_set_and_release_owner_limit(self):
-        first = self.show(options=("Limit this goal to 0 worker starts.", "Remove the worker start limit."),
-                          question=f"Worker start limit for goal {self.goal}?")
-        words = "D1a. Limit this goal to 0 worker starts."
+        zero, release = self.launch_options()
+        first = self.show(options=(zero, release), question=f"Worker start limit for goal {self.goal}?")
+        words = "D1a. " + zero
         answer = self.answer(words)
         self.publish(first, answer)
         self.enter()
@@ -375,9 +382,9 @@ class AmpCardReplies(CardFixture):
         self.refused("budget", "--decision", "D1", "--ceiling", "5", *self.writer())
         self.ok("budget", "--decision", "D1", "--ceiling", "0", *self.writer())
         self.assertIn("ceiling 0", self.refused("reserve", "--task", "dates"))
-        second = self.show("D2", ("Limit this goal to 1 worker start.", "Remove the worker start limit."),
+        second = self.show("D2", self.launch_options(1),
                            question=f"Worker start limit for goal {self.goal}?")
-        words = "D2b. Remove the worker start limit."
+        words = "D2b. " + release
         self.publish(first, answer, second, self.answer(words, protocolMessageID="second"))
         self.enter()
         self.ok("reply-card", "--source-ref", "second", "--principal", "owner", "--text", words, *self.writer())
@@ -385,11 +392,11 @@ class AmpCardReplies(CardFixture):
         self.reserve_dates()
 
     def test_linked_limit_needs_words_from_the_original_not_the_ledger(self):
-        release = "Remove the worker start limit."
-        card = self.show(options=(release, "Limit this goal to 0 worker starts."),
+        zero, release = self.launch_options()
+        card = self.show(options=(release, zero),
                          question=f"Worker start limit for goal {self.goal}?")
         self.record_answer(release)
-        for words in ("a", "D1a", "All recommended", "D1a. Limit this goal to 0 worker starts."):
+        for words in ("a", "D1a", "All recommended", "D1a. " + zero):
             with self.subTest(words=words):
                 self.publish(card, self.answer(words))
                 self.assertIn("offer the exact option as a button", self.link(purpose="budget", reject=True))
@@ -456,8 +463,104 @@ class AmpCardButtons(CardFixture):
         result = self.ok("reply-card", *self.source, "--text", answer["content"][0]["text"], *self.writer())
         return result["receipt"]["observation"]["permission"]
 
+    def test_generated_launch_replies_never_change_another_goals_limit(self):
+        other = self.begin("two")["goal"]
+        self.use("one")
+        question = f"Worker start limit for goal {self.goal}?"
+        zero, release = self.launch_options()
+        first = self.offer(self.show(options=(zero, release), question=question), "**D1a.** " + zero)
+        answer = self.answer("D1a. " + zero)
+        self.accept(first, answer)
+        self.ok("budget", "--decision", "D1", "--ceiling", 0, *self.writer())
+        self.assertIn("ceiling 0", self.refused("reserve", "--task", "dates"))
+
+        options = self.launch_options(5)
+        # Only the ceiling, not the open decision, should hold the dates worker.
+        second = self.show("D2", options, question=question, block="one/review")
+        goals = (other, self.goal[:-1], self.goal + "-extra")
+        cases = []
+        for goal, reverse, button, index in product(goals, (False, True), (True, False), (1, 0)):
+            label = "D2" + "ab"[index] + ". "
+            limit, remove = self.launch_options(5, goal)
+            words = label + (limit, remove)[index]
+            # The second question has no recognized heading. The earlier card can still be current.
+            body = f"Decision D2: Worker start limit for goal {goal}? (a) {limit} (b) {remove}"
+            if button:
+                body += f"\n\n<suggested-replies>\n{words}\n</suggested-replies>"
+            missed = {**second, "protocolMessageID": "missed", "content": [{"type": "text", "text": body}]}
+            shown = self.offer(second, label + options[index]) if button else second
+            cards = (missed, shown) if reverse else (shown, missed)
+            reply = self.answer(words, protocolMessageID="second")
+            cases.append((cards, reply, index))
+
+        source = ("--source-ref", "second", "--principal", "owner")
+        writer = self.writer()
+        for cards, reply, index in cases:
+            self.publish(first, answer, *cards, reply)
+            why = self.refused("reply-card", *source, "--text", reply["content"][0]["text"], *writer)
+            self.assertIn("show a new launch card", why)
+        self.assertEqual(self.ok("next")["launchBudget"]["ceiling"], 0)
+        self.assertIn("ceiling 0", self.refused("reserve", "--task", "dates"))
+
+        self.record_answer(release, "D2")
+        writer = self.writer()
+        for cards, reply, index in cases:
+            self.publish(first, answer, *cards, reply)
+            why = self.refused("link-ruling", "--decision", "D2", "--purpose", "budget", *source, *writer)
+            self.assertIn("show a new launch card", why)
+        # An existing link still requires the original when applying the budget.
+        words = "D2b. " + release
+        correct = (first, answer, self.offer(second, words), self.answer(words, protocolMessageID="second"))
+        self.publish(*correct)
+        self.ok("link-ruling", "--decision", "D2", "--purpose", "budget", *source, *writer)
+        writer = self.writer()
+        for cards, reply, index in cases:
+            self.publish(first, answer, *cards, reply)
+            flags = ("--unlimited",) if index else ("--ceiling", 5)
+            self.refused("budget", "--decision", "D2", *flags, *writer)
+        self.publish(*correct)
+        self.ok("budget", "--decision", "D2", "--unlimited", *writer)
+        self.assertEqual(self.reserve_dates()["task"], "dates")
+
+    def test_launch_card_claim_checks_every_option_against_the_current_goal(self):
+        self.publish()
+        self.enter()
+        self.observe()
+        question = f"Worker start limit for goal {self.goal}?"
+        limit, release = self.launch_options(5)
+        self.ledger("add", "--question", question, "--why", "Plan work", "--now", "Unsettled", "--block", "one/dates",
+                    "--recommendation", limit, "--option", limit, "--option", "Remove the worker start limit.")
+        for option in ("Remove the worker start limit.", self.launch_options(goal=self.goal + "-extra")[1], release):
+            self.ledger("edit", "D1", "--option", limit, "--option", option)
+            self.ledger("render")
+            self.ok("review-decisions", "--impact", "Review starts", "--area", "R1", "research", "dates")
+            if option != release:
+                why = self.refused("claim-card", "--decision", "D1", *self.writer())
+                self.assertIn(limit, why)
+                self.assertIn(release, why)
+            else:
+                self.ok("claim-card", "--decision", "D1", *self.writer())
+
+    def test_old_or_misaddressed_options_cannot_authorize_even_if_the_card_matches(self):
+        invalid = (("Limit this goal to 5 worker starts.", "Remove the worker start limit."),
+                   self.launch_options(5, self.goal + "-extra"), self.launch_options(5, self.goal[:-1]))
+        for i, (options, index) in enumerate(product(invalid, (1, 0)), 1):
+            key = f"D{i}"
+            card = self.show(key, options, question=f"Worker start limit for goal {self.goal}?")
+            words = key + "ab"[index] + ". " + options[index]
+            self.publish(self.offer(card, words), self.answer(words))
+            self.assertFalse([r for r in json.loads(self.lookup().stdout) if r["kind"] == "ruling"])
+            why = self.refused("reply-card", *self.source, "--text", words, *self.writer())
+            self.assertIn("show a new launch card", why)
+            self.record_answer(words, key)
+            self.assertIn("show a new launch card", self.link(key, "budget", reject=True))
+            flags = ("--unlimited",) if index else ("--ceiling", 5)
+            why = self.refused("budget", "--decision", key, *flags, *self.writer())
+            self.assertIn("show a new launch card", why)
+            self.assertIsNone(self.ok("next")["launchBudget"])
+
     def test_generated_limit_restatements_cannot_reverse_the_owners_words(self):
-        zero, release = "Limit this goal to 0 worker starts.", "Remove the worker start limit."
+        zero, release = self.launch_options()
         question = f"Worker start limit for goal {self.goal}?"
         first = self.show(options=(zero, release), question=question)
         answer = self.answer("D1a. " + zero)
@@ -504,8 +607,8 @@ class AmpCardButtons(CardFixture):
         card = self.show()
         decision = self.answer("D1a", protocolMessageID="choice")
         self.record_answer("Use UTC")
-        release = "Remove the worker start limit."
-        limit = self.show("D2", (release, "Limit this goal to 0 worker starts."),
+        zero, release = self.launch_options()
+        limit = self.show("D2", (release, zero),
                           question=f"Worker start limit for goal {self.goal}?")
         words = "D2a. " + release
         reply = self.answer(words, protocolMessageID="limit")
@@ -604,7 +707,7 @@ class AmpCardButtons(CardFixture):
         self.assertEqual([r["id"] for r in json.loads(result.stdout) if r["kind"] == "ruling"], expected)
 
     def test_conflicting_repeat_or_invisible_reply_cannot_remove_zero(self):
-        zero, release = "Limit this goal to 0 worker starts.", "Remove the worker start limit."
+        zero, release = self.launch_options()
         question = f"Worker start limit for goal {self.goal}?"
         one, answer = self.show(options=(zero, release), question=question), self.answer("D1a. " + zero)
         self.accept(one, answer)
@@ -654,13 +757,14 @@ class AmpCardButtons(CardFixture):
         self.reserve_dates()
 
     def test_only_the_option_sets_a_limit(self):
-        card = self.show(options=("Limit this goal to 0 worker starts.", "Remove the worker start limit."),
+        zero, release = self.launch_options()
+        card = self.show(options=(zero, release),
                          question=f"Worker start limit for goal {self.goal}?")
-        words = "D1a. Remove the worker start limit."
+        words = "D1a. " + release
         self.publish(self.offer(card, words), self.answer(words, protocolMessageID="mismatch"))
         reason = self.refused("reply-card", "--source-ref", "mismatch", "--principal", "owner", "--text", words, *self.writer())
         self.assertIn("fresh direct reply", reason)
-        words = "D1a. Limit this goal to 0 worker starts."
+        words = "D1a. " + zero
         permission = self.accept(self.offer(card, "**" + words + "**"), self.answer(words))
         self.assertEqual((permission["purpose"], permission["ceiling"]), ("budget", 0))
         self.refused("budget", "--decision", "D1", "--unlimited", *self.writer())
@@ -670,7 +774,7 @@ class AmpCardButtons(CardFixture):
 
     def test_generated_buttons_quote_their_own_option(self):
         design = ("Use UTC. Keep the offset! Retain the zone.", "Keep local time? Check for drift.")
-        budget = ("Remove the worker start limit.", "Limit this goal to 0 worker starts.")
+        budget = self.launch_options()[::-1]
         for key, options, question, prefixes in (
                 ("D1", design, "Which time zone?", (("Use UTC.", "Use UTC. Keep the offset!"), ("Keep local time?",))),
                 ("D2", budget, f"Worker start limit for goal {self.goal}?", ((), ()))):
@@ -752,7 +856,7 @@ class AmpCardButtons(CardFixture):
         self.reserve_dates()
 
     def test_unverified_release_keeps_zero_until_an_exact_offer(self):
-        zero, release = "Limit this goal to 0 worker starts.", "Remove the worker start limit."
+        zero, release = self.launch_options()
         question = f"Worker start limit for goal {self.goal}?"
         one, answer = self.show(options=(zero, release), question=question), self.answer("D1a. " + zero)
         self.accept(one, answer)
@@ -760,7 +864,7 @@ class AmpCardButtons(CardFixture):
         self.assertIn("ceiling 0", self.refused("reserve", "--task", "dates"))
         two = self.show("D2", (release, zero), question=question)
         cases = [(name, card, "D2a. " + release) for name, card in self.obscured(two)]
-        for line in ("D2a. Remove the worker start limit only after QA signs off.", "D2a. " + zero):
+        for line in ("D2a. " + release[:-1] + " only after QA signs off.", "D2a. " + zero):
             cases.append((line, self.offer(two, line), line))
         for name, card, words in cases:
             with self.subTest(name=name):
@@ -939,8 +1043,8 @@ class AmpCardFormats(CardFixture):
         self.publish()
         self.enter()
         self.observe()
-        zero = "Limit this goal to 0 worker starts."
-        card = self.show(options=(zero, "Remove the worker start limit."), claim=True,
+        zero, release = self.launch_options()
+        card = self.show(options=(zero, release), claim=True,
                          question=f"Worker start limit for goal {self.goal}?")
         words = "D1a. " + zero
         block = card["content"][1]
