@@ -157,6 +157,9 @@ class Upgrade(base.Workspace):
         if cls.legacy:
             with zipfile.ZipFile(io.BytesIO(archive.stdout)) as source:
                 source.extractall(cls.old)
+            if sys.pycache_prefix and "fork_cli" in sys.modules:
+                cls.addClassCleanup(setattr, subprocess, "run", subprocess.run)
+                sys.modules["fork_cli"].install(cls.old / "scripts", ("run.py", "quality.py", "decisions.py"))
         else:
             # Installed packs and shallow checkouts still exercise the full cutover with a prior instruction bundle.
             shutil.copytree(base.SKILL, cls.old)

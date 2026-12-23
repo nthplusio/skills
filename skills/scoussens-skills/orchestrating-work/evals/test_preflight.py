@@ -33,7 +33,13 @@ class Clock(datetime.datetime):
         return instant.astimezone(tz)
 datetime.datetime = Clock
 sys.argv.pop(0)
-runpy.run_path(sys.argv[0], run_name='__main__')
+if sys.pycache_prefix:
+    from importlib.machinery import SourceFileLoader
+    script = sys.argv[0]
+    loader = SourceFileLoader('__main__', script)
+    exec(loader.get_code('__main__'), dict(__name__='__main__', __file__=script, __loader__=loader))
+else:
+    runpy.run_path(sys.argv[0], run_name='__main__')
 """
 
 
