@@ -15,6 +15,7 @@ CONFIRM = "Ask the owner for a fresh direct reply like D7a after showing the cur
 HEADING = re.compile(r"^\*\*(D[1-9][0-9]*)\. ", re.M)
 LETTER = r"(?:option\s+)?(?:\(([a-d])\)|([a-d]))"
 CHOICE = re.compile(r"D?([1-9][0-9]*)\s*(?:[:=.-]\s*)?" + LETTER, re.I)
+BUTTON_CHOICE = re.compile(r"(?<!\w)" + CHOICE.pattern + r"(?!\w)", re.I)
 SEPARATOR = re.compile(r"(?:\s*[,;.]\s*(?:and\s+)?|\s+(?:and\s+)?)", re.I)
 LIMIT = "Worker start limit for goal "
 REVIEW = "Confirm these earlier design decisions for goal "
@@ -88,10 +89,20 @@ def timeline(messages, ids, owner, thread):
 
 def matches(entry, body):
     # Blocks, ranking and notes can change without changing the card revision.
+    body = body.partition("\n<suggested-replies>\n")[0]
     lines = decisions.card_lines({**entry, "status": "open"})
     expected = "\n".join(lines[:-1])
     return (not body.startswith(REVIEW) and HEADING.findall(body).count(entry["id"]) == 1
             and re.search(r"^" + re.escape(expected) + r"\n- \*\*Holding up:\*\* ", body, re.M) is not None)
+
+
+def offered(body, words):
+    """Amp sends a button's whole line without the bold label markers."""
+    _, marker, block = body.partition("\n<suggested-replies>\n")
+    lines, end, rest = block.partition("\n</suggested-replies>")
+    if not marker or not end or rest.strip() or "<suggested-replies>" in lines:
+        return False
+    return any(re.sub(r"\*\*([^*]+)\*\*", r"\1", line) == words for line in lines.split("\n"))
 
 
 def shown_before(run, timeline, reply):
@@ -100,11 +111,14 @@ def shown_before(run, timeline, reply):
     # A missing display does not prove a second question was closed. Never resolve a bare letter by omission.
     shown = {key: None for key, entry in entries.items() if entry["shown"] and entry["status"] == "open"
              and intake.moment(entry["shown"]["at"]) <= intake.moment(reply["at"])}
-    batch = []
+    batch, offers = [], set()
     for i, (ref, at, body) in enumerate(timeline["cards"][:reply["count"]]):
         if body.startswith(REVIEW):
             batch.clear()
             continue
+        # An old button with a generic label cannot shadow a later, unrelated bare answer.
+        if (i >= reply["start"] or BUTTON_CHOICE.match(reply["text"])) and offered(body, reply["text"]):
+            offers.add(ref)
         for key in HEADING.findall(body):
             if i >= reply["start"]:
                 batch.append(key)
@@ -113,7 +127,7 @@ def shown_before(run, timeline, reply):
                 shown[key] = None
             else:
                 shown[key] = (entry, ref, at)
-    return shown, batch
+    return shown, batch, offers
 
 
 def recommended(entry):
@@ -208,9 +222,19 @@ def selections(run, host, source):
     if not reply or any(m["id"] == source and m["edited"] for m in host["messages"]
                         if m["conversation"] == run.lead["handle"]):
         raise Refusal("Cannot verify an unedited owner original. Check intake.py amp-sources. " + CONFIRM)
-    shown, batch = shown_before(run, timeline, reply)
+    shown, batch, offers = shown_before(run, timeline, reply)
     confirming = reply["text"].startswith("Confirm ")
-    picks = choices(reply["text"].removeprefix("Confirm "), shown, reply["at"], batch)
+    if offers:
+        match = BUTTON_CHOICE.match(reply["text"])
+        if (not match or BUTTON_CHOICE.search(reply["text"], match.end())
+                or re.match(r"\s*(?:/|,|&|or\b|and\b)\s*" + LETTER + r"(?!\w)", reply["text"][match.end():], re.I)):
+            raise Refusal("A button must start with one numbered choice. " + CONFIRM)
+        key = "D" + match[1]
+        if not shown.get(key) or shown[key][1] not in offers:
+            raise Refusal("The current card did not offer this button. " + CONFIRM)
+        picks = {key: (match[2] or match[3]).lower()}
+    else:
+        picks = choices(reply["text"].removeprefix("Confirm "), shown, reply["at"], batch)
     for key, letter in picks.items():
         if not shown.get(key) or ord(letter) - 97 >= len(shown[key][0]["options"]):
             raise Refusal("No matching current card and option before this reply. " + CONFIRM)
