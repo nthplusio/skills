@@ -164,8 +164,20 @@ def capture(run):
     if page is None:
         return None
     if host["host"] == "Amp" and lead.get("ampReplies"):
+        import amp_cards
+
         replies = host["ampTimeline"]["replies"]
         lead["ampReplies"] = {key: replies.get(key, {}).get("stamp") for key in lead["ampReplies"]}
+        # Before the whole-option rule, even a bare letter could have an unchanged stamp.
+        goals, _ = store.goals_of(store.records_of(run.workspace), lead["id"])
+        for goal in goals:
+            for link in goal.get("rulings", {}).values():
+                proof = link["observation"]
+                permission, source = proof["permission"], proof["source"]
+                if "ampStamp" in permission and permission.get("purpose") == "budget" and source in replies:
+                    choice = amp_cards.launch_choice(replies[source]["text"])
+                    if not choice or not choice.items() <= permission.items():
+                        lead["ampReplies"][source] = None
     inbox = lead.setdefault("intake", {})
     current = {item["id"] for item in page["parts"]}
     sources = {(item["host"], item["conversation"], item["source"]) for item in page["parts"]}

@@ -366,16 +366,26 @@ def choices(words, shown, at, batch):
     raise Refusal("Ambiguous or qualified answer. " + CONFIRM)
 
 
-def purpose(entry, option, goal):
+def launch_choice(words):
+    """The owner's own words must determine the limit even without a card or ledger."""
+    label = BUTTON_CHOICE.match(words)
+    if not label:
+        return None
+    option = re.fullmatch(r"[.:]? +(Remove the worker start limit\.|Limit this goal to (0|[1-9][0-9]{0,8}) worker starts?\.)",
+                          words[label.end():])
+    if option:
+        return {"decision": "D" + label[1], "choice": (label[2] or label[3]).lower(),
+                "ceiling": int(option[2]) if option[2] else None}
+
+
+def purpose(entry, words, goal):
     if not entry["question"].startswith(LIMIT):
         return {"purpose": "design"}
     if entry["question"] != f"{LIMIT}{goal}?":
         raise Refusal("Show a launch card for the current goal. " + CONFIRM)
-    if option == "Remove the worker start limit.":
-        return {"purpose": "budget", "ceiling": None}
-    if limit := re.fullmatch(r"Limit this goal to (0|[1-9][0-9]{0,8}) worker starts?\.", option):
-        return {"purpose": "budget", "ceiling": int(limit[1])}
-    raise Refusal("Show an explicit goal launch ceiling or release as in references/amp.md. " + CONFIRM)
+    if not (choice := launch_choice(words)):
+        raise Refusal("Show an explicit goal launch ceiling or release as in references/amp.md. " + CONFIRM)
+    return {"purpose": "budget", "ceiling": choice["ceiling"]}
 
 
 def scoped(run):
@@ -475,7 +485,7 @@ def proof(run, host, source, principal, *, decision=None, part=None, words=None)
             raise Refusal("Reconcile the ledger's conflicting option without overwriting it. " + CONFIRM)
     permission = {"kind": "ruling", "scope": "goal", "goal": goal, "decision": decision, "choice": label,
                   "card": presentation.revision(entry), "shownIn": ref, "shownAt": at,
-                  "ampStamp": reply["stamp"], **purpose(entry, option, goal)}
+                  "ampStamp": reply["stamp"], **purpose(entry, reply["text"], goal)}
     # A multi-answer reply can have one request part and several distinct decision receipts.
     part = "card:" + decision
     return {"id": intake.identity("Amp", thread, source, part), "host": "Amp", "conversation": thread,

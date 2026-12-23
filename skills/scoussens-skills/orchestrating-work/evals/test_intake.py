@@ -349,9 +349,16 @@ class AmpCardReplies(CardFixture):
                 self.publish(card, self.answer(words))
                 self.assertIn("offer the exact option as a button", self.link(purpose="budget", reject=True))
                 self.refused("budget", "--decision", "D1", "--unlimited", *self.writer())
-        self.publish(card, self.answer("D1a. " + release))
+        answer = self.answer("D1a. " + release)
+        self.publish(card, answer)
         self.link(purpose="budget")
         self.ok("budget", "--decision", "D1", "--unlimited", *self.writer())
+        self.enter()
+        self.assertIsNone(self.ok("next")["launchBudget"]["reason"])
+        self.publish(card, {**answer, "fromExternalPlatform": True})
+        self.enter()
+        self.assertIn("Reconcile launch ruling", self.ok("next")["launchBudget"]["reason"])
+        self.refused("reserve", "--task", "dates")
 
     def test_saved_amp_part_cannot_supply_a_launch_permission(self):
         self.env["ORCHESTRATE_OBSERVATIONS"] = str(self.host_file)
