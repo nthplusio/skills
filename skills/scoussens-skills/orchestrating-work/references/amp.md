@@ -39,7 +39,7 @@ Leave `ORCHESTRATE_OBSERVATIONS` unset for built-in lead intake. Run `resume` on
 
 `python3 -B <skill>/scripts/intake.py amp-sources <workspace>` lists IDs, authors, revisions, times and kinds without text. The adapter excludes tool results, relays, subagents, automations, schedules and watchdog prompts. An original needs the authenticated creator's `fromUserID`. A missing author or any `fromPersonalAccessToken`, `fromPersonalAccessTokenID` or `fromExternalPlatform` marker leaves the request unverified, even with an owner byline. [Route it](intake.md#route-the-leads-own-conversation) without treating it as approval.
 
-An owner prompt marked `meta.fromVoiceCall: true` with only hidden text blocks advances the cursor without interrupting a card batch. It supplies no request, ruling or grant. Route visible voice transcripts as usual. Inspect the original if a voice prompt contains an image or unknown block, or if a hidden-only prompt lacks the voice marker.
+An untouched owner prompt marked `meta.fromVoiceCall: true` with only hidden text blocks advances the cursor without interrupting a card batch. It supplies no request, ruling or grant. An edit marker, unexplained version increase or earlier receipt or stamp for visible words rules out that exception. Route visible voice transcripts as usual. Inspect the original if a voice prompt contains an image or unknown block, or if a hidden-only prompt lacks the voice marker.
 
 Parts start at 1 at sentence and line breaks. Hidden context and queued reply delivery do not establish a visible edit. The recorder compares visible words across entries. A verified plain request can supply a work directive for a new task and its design citation. It cannot change frozen criteria, approve a budget or grant an effect.
 
@@ -89,12 +89,15 @@ If you attach the reply as a work request, cite every decision it answers in `qu
 
 Put buttons in one final `<suggested-replies>` block in the **same message** as the card. Start each line with the decision number and option letter, then copy the option exactly, including punctuation. For a design option you may copy just its first complete sentence or sentences. The owner’s button reply must match the entire offered line after Amp removes bold markers. Added instructions or conditions invalidate the button. Route the full message separately.
 
-For **design decisions**, the owner can also write `D7a`, `7 a. 8 b.`, `7a 8b`, `D7a, D8b`, `7a and 8b` or `7 and 8 both a`. A bare `b` needs one open card immediately before the reply. `All recommended` covers only the last uninterrupted batch of open cards with unambiguous recommendations. A user turn or unrelated visible assistant message breaks the batch. If the owner adds a condition or other instructions, honor the restriction and ask for a separate numbered choice. Never extract a partial approval.
+For **design decisions**, ask for the card number with each letter, even for one card. Offer `D7a` or `D7a, D8b`. The reader also accepts `7 a. 8 b.`, `7a 8b`, `7a and 8b` and `7 and 8 both a`. If a letter lacks its number or the owner adds instructions, honor any restriction, record nothing and ask for a fresh numbered reply.
+
+`All recommended` covers the entire last uninterrupted batch of open design cards with unambiguous recommendations. A readable owner turn or unrelated visible assistant message ends a batch. If any card in the batch was replaced or an intervening owner turn was edited, hidden after being visible or unreadable, record none of it. Ask for the current numbers and letters. After an upgrade keep existing receipts for unchanged originals, including earlier single letters and `All recommended`. Never use them to infer another ruling.
 
 **The export cannot reveal a rewrite that leaves no visible difference on first inspection.** If in doubt, ask for a fresh direct reply after the current card.
 
 Known limits of the reader:
 
+- The reader refuses a card message containing a blockquote, even outside the card. Keep quotes in a separate message.
 - The reader can miss a hand-typed rewrite, such as `Decision D7: …`, HTML tags or field headings without a colon. If it misses swapped options, a design answer can still count toward the earlier card. Never restate choices by hand. If that happened, use a new number. A missed repeat can also leave the wrong goal's launch card in view. Never infer the goal from the question alone.
 - A line that starts with a decision number, followed later in the same message by a line starting `Now:` or `Example:`, rules out that decision's earlier card. Check delivery and any outstanding claim before requesting a fresh answer.
 - It can read an option such as `Send at 9 a.m. daily.` as a second numbered choice and refuse the button. Ask for a numbered reply.

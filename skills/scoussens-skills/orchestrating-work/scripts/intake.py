@@ -130,7 +130,7 @@ def classify_amp(export, thread, owner, since):
             if any(c.get("type") != "text" or not isinstance(c.get("text"), str) for c in content):
                 raise Refusal("inspect the non-text original in the lead conversation")
             if origin == "original" and not visible:
-                # Cover the event without breaking a visible card batch, even before the inbox boundary.
+                # Cover the event without routing its hidden text. The card reader still needs its position.
                 silent_calls.add(ref)
                 continue
         if at < created:
@@ -154,8 +154,7 @@ def classify_amp(export, thread, owner, since):
                          "edited": edited or revision != 0, "explicitEdit": edited,
                          "control": origin == "original" and amp_cards.unedited(message, thread)
                                     and len(visible) == 1 and not amp_cards.visibility_error(message, visible)})
-    events = (m for m in export["messages"] if m.get("protocolMessageID") not in silent_calls)
-    return messages, prompts, amp_cards.timeline(events, ids, owner, thread)
+    return messages, prompts, amp_cards.timeline(export["messages"], ids, owner, thread, silent_calls)
 
 
 def amp_snapshot(run):
