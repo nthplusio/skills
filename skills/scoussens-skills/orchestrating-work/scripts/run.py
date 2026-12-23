@@ -3834,6 +3834,9 @@ def checked_assignment(run, snapshot, row, handle, *, kind=None, route=None, col
 def cmd_budget(args):
     with Lock(args.workspace):
         run = open_run(args)
+        if sibling("intake").builtin_amp() and hasattr(run, "goal") and args.decision not in run.goal.get("rulings", {}):
+            entry = sibling("quality").entry(run.ledger, args.decision)
+            sibling("amp_cards").check_launch_card(entry, run.goal["id"])
         return sibling("launch_policy").record(run, args.decision, args.ceiling)
 
 
@@ -5204,6 +5207,9 @@ def cmd_intake(args):
         if run.withdrawn() and args.command in ("intake", "intake-sync", "assign-role"):
             raise Refusal("use an active member of this goal to receive specialist requests")
         intake = sibling("intake")
+        if args.command == "claim-card":
+            for key in args.decision:
+                sibling("amp_cards").check_launch_card(sibling("quality").entry(run.ledger, key), run.goal["id"])
         data = lifecycle_data(run) if args.command == "assign-role" else None
         result = args.transition(run, args, data) if data else args.transition(run, args)
         changed = intake.save(run, args.command, data=data)

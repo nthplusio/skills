@@ -13,7 +13,8 @@ from persistence import Refusal
 
 
 CONFIRM = ("Show the current card and ask for a fresh direct reply without other instructions. "
-           "For design use D7a. For a launch limit offer the exact option as a button, including its number and letter.")
+           "For design use D7a. For a launch limit, show a new launch card and offer the exact option as a button, "
+           "including its number, letter and goal ID.")
 HEADING = re.compile(r"^\*\*(D[1-9][0-9]*)\. ", re.M)
 FIELD = re.compile(r"\W*(?:Recommendation|Options|Holding up|Why it's asked|Now|Example):", re.I)
 DISPLAY = re.compile(r"\W*(D[1-9][0-9]*)(?![a-z0-9])", re.I)
@@ -392,25 +393,51 @@ def choices(words, shown, at, batch):
     raise Refusal("Ambiguous or qualified answer. " + CONFIRM)
 
 
+def launch_option(words):
+    if release := re.fullmatch(r"Remove the worker start limit for goal (\S+)\.", words):
+        return {"goal": release[1], "ceiling": None}
+    if limit := re.fullmatch(r"Limit goal (\S+) to (0|[1-9][0-9]{0,8}) worker starts?\.", words):
+        return {"goal": limit[1], "ceiling": int(limit[2])}
+
+
+def check_launch_card(entry, goal):
+    if not entry or not entry["question"].startswith(LIMIT):
+        return
+    if (entry["question"] != f"{LIMIT}{goal}?" or not entry["options"]
+            or not all((launch_option(decisions.one_line(o)) or {}).get("goal") == goal for o in entry["options"])):
+        raise Refusal(f"{entry['id']}: show a new launch card with the question '{LIMIT}{goal}?' and options like "
+                      f"'Limit goal {goal} to 5 worker starts.' and 'Remove the worker start limit for goal {goal}.'")
+
+
 def launch_choice(words):
-    """The owner's own words must determine the limit even without a card or ledger."""
+    """Keep old choices recognizable for resume, without assigning them a goal."""
     label = BUTTON_CHOICE.match(words)
     if not label:
         return None
-    option = re.fullmatch(r"[.:]? +(Remove the worker start limit\.|Limit this goal to (0|[1-9][0-9]{0,8}) worker starts?\.)",
-                          words[label.end():])
-    if option:
-        return {"decision": "D" + label[1], "choice": (label[2] or label[3]).lower(),
-                "ceiling": int(option[2]) if option[2] else None}
+    suffix = re.fullmatch(r"[.:]? +(.+)", words[label.end():])
+    if not suffix:
+        return None
+    choice = {"decision": "D" + label[1], "choice": (label[2] or label[3]).lower()}
+    if option := launch_option(suffix[1]):
+        return {**choice, **option}
+    if old := re.fullmatch(r"Remove the worker start limit\.|Limit this goal to (0|[1-9][0-9]{0,8}) worker starts?\.", suffix[1]):
+        return {**choice, "ceiling": int(old[1]) if old[1] else None}
 
 
-def purpose(entry, words, goal):
+def purpose(entry, words, goal, recorded_source):
     if not entry["question"].startswith(LIMIT):
         return {"purpose": "design"}
-    if entry["question"] != f"{LIMIT}{goal}?":
-        raise Refusal("Show a launch card for the current goal. " + CONFIRM)
-    if not (choice := launch_choice(words)):
-        raise Refusal("Show an explicit goal launch ceiling or release as in references/amp.md. " + CONFIRM)
+    choice = launch_choice(words)
+    # Recheck an old policy against its original source. A link alone never qualifies.
+    if choice and "goal" not in choice and recorded_source and entry["question"] == f"{LIMIT}{goal['id']}?":
+        for policy in goal.get("launchPolicy", []):
+            if (policy.get("decision") == entry["id"] and policy["scope"] == goal["id"]
+                    and (policy.get("observation") or {}).get("source") == recorded_source
+                    and policy["ceiling"] == choice["ceiling"]):
+                return {"purpose": "budget", "ceiling": policy["ceiling"]}
+    check_launch_card(entry, goal["id"])
+    if not choice or choice.get("goal") != goal["id"]:
+        raise Refusal("The owner's launch option must name this goal. " + CONFIRM)
     return {"purpose": "budget", "ceiling": choice["ceiling"]}
 
 
@@ -457,7 +484,7 @@ def selections(run, host, source):
     numbered = "D" + match[1] if match else None
     limit = shown.get(numbered) and shown[numbered][0]["question"].startswith(LIMIT)
     if limit or offers:
-        if (not match or BUTTON_CHOICE.search(reply["text"], match.end())
+        if (not match or (not limit and BUTTON_CHOICE.search(reply["text"], match.end()))
                 or re.match(r"\s*(?:/|,|&|or\b|and\b)\s*" + LETTER + r"(?!\w)", reply["text"][match.end():], re.I)):
             raise Refusal("A button must start with one numbered choice. " + CONFIRM)
         if offers and (not shown.get(numbered) or shown[numbered][1] not in offers):
@@ -511,7 +538,7 @@ def proof(run, host, source, principal, *, decision=None, part=None, words=None)
             raise Refusal("Reconcile the ledger's conflicting option without overwriting it. " + CONFIRM)
     permission = {"kind": "ruling", "scope": "goal", "goal": goal, "decision": decision, "choice": label,
                   "card": presentation.revision(entry), "shownIn": ref, "shownAt": at,
-                  "ampStamp": reply["stamp"], **purpose(entry, reply["text"], goal)}
+                  "ampStamp": reply["stamp"], **purpose(entry, reply["text"], run.goal, source if part is None else None)}
     # A multi-answer reply can have one request part and several distinct decision receipts.
     part = "card:" + decision
     return {"id": intake.identity("Amp", thread, source, part), "host": "Amp", "conversation": thread,

@@ -102,6 +102,46 @@ class UpgradeReplies(CardFixture):
         self.reserve_dates()
 
 
+class UpgradeLaunchScope(CardFixture):
+    def begin(self, slug):
+        self.old = Path(self.briefs.name) / "previous"
+        archive = subprocess.run(["git", "archive", "--format=zip",
+                                  "6b4a41e3a3dc98c343a576bc89eefda04ff59cd2:skills/scoussens-skills/orchestrating-work"],
+                                 cwd=base.SKILL.parents[2], capture_output=True)
+        if archive.returncode:
+            self.skipTest("The pre-scope recorder is unavailable in this checkout")
+        with zipfile.ZipFile(io.BytesIO(archive.stdout)) as source:
+            source.extractall(self.old)
+        with patch.object(base, "SCRIPT", self.old / "scripts/run.py"):
+            return super().begin(slug)
+
+    def upgrade(self, *, recorded):
+        options = ("Limit this goal to 5 worker starts.", "Remove the worker start limit.")
+        card = self.show(options=options, question=f"Worker start limit for goal {self.goal}?")
+        words = "D1a. " + options[0] if recorded else "D1b. " + options[1]
+        self.publish(card, self.answer(words))
+        with patch.object(base, "SCRIPT", self.old / "scripts/run.py"):
+            self.ok("reply-card", *self.source, "--text", words, *self.writer())
+            if recorded:
+                self.ok("budget", "--decision", "D1", "--ceiling", 5, *self.writer())
+        subprocess.check_output([sys.executable, "-B", base.SCRIPT.with_name("recover.py"), "migrate", "--root", self.root,
+                                 "--handle", "lead", "--previous-skill", self.old, "--apply", "--cutover"], env=self.env)
+        self.enter()
+
+    def test_recorded_limit_survives_resume_and_live_recheck(self):
+        self.upgrade(recorded=True)
+        self.assertEqual(self.ok("next")["launchBudget"]["remaining"], 5)
+        self.assertTrue(self.ok("budget", "--decision", "D1", "--ceiling", 5, *self.writer())["unchanged"])
+        self.reserve_dates()
+        self.assertEqual(self.ok("next")["launchBudget"]["remaining"], 4)
+
+    def test_link_without_a_recorded_limit_cannot_release_after_upgrade(self):
+        self.upgrade(recorded=False)
+        why = self.refused("budget", "--decision", "D1", "--unlimited", *self.writer())
+        self.assertIn("show a new launch card", why)
+        self.refused("reserve", "--task", "dates")
+
+
 class Upgrade(base.Workspace):
     settings = {"limits": {"dispatches": 2, "concurrent": 4}}
 
