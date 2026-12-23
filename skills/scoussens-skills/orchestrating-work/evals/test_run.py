@@ -3070,17 +3070,21 @@ class Decisions(Workspace):
         self.assertFalse(any(step.startswith("The run is settled") for step in steps))
         show = next(step for step in steps if step.startswith("Claim D1"))
         self.assertIn("D1, D3", show)
+        wait = next(step for step in steps if step.startswith("Nothing else can start"))
+        for part in ("D1 holds a", "D2 holds b", self.decide("summary"), "answer"):
+            self.assertIn(part, wait)
         claim, card = re.findall(r"`([^`]+)`", show)
         claims = json.loads(self.shell(claim).stdout)["receipt"]
+        claimed = self.ok("next")
+        self.assertEqual(claimed["decisions"]["counts"]["unshown"], 2)
+        self.assertEqual(claimed["decisions"]["summary"], self.decide("summary"))
+        self.assertFalse(claimed["decisionQueue"]["presentedAt"])
         self.assertIn(f"{DECISIONS} card D1 D3", card)
         printed = self.shell(card).stdout  # the text the lead puts in front of the owner
         self.assertNotIn("Ship the docs?", printed)
         for part in ("**D1. Which branch?**", "**Recommendation:** Target main",
                      "(b) Target a release branch", "`demo/a`", "**D3.** Skip the browser tests. No browser."):
             self.assertIn(part, printed)
-        wait = next(step for step in steps if step.startswith("Nothing else can start"))
-        for part in ("D1 holds a", "D2 holds b", self.decide("summary"), "answer"):
-            self.assertIn(part, wait)
         self.assertFalse(any("Wait for the running agents" in step for step in steps))
         for item in claims:
             step = next(s for s in self.ok("next")["doNow"] if item["id"] in s)
