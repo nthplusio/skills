@@ -13,8 +13,8 @@ from persistence import Refusal
 
 
 CONFIRM = ("Show the current card and ask for a fresh direct reply without other instructions. "
-           "For design use D7a. For a launch limit, show a new launch card and offer the exact option as a button, "
-           "including its number, letter and goal ID.")
+           "Ask for the card number and letter, such as D7a. For a launch limit, show a new launch card "
+           "and offer the exact option as a button, including its number, letter and goal ID.")
 HEADING = re.compile(r"^\*\*(D[1-9][0-9]*)\. ", re.M)
 FIELD = re.compile(r"\W*(?:Recommendation|Options|Holding up|Why it's asked|Now|Example):", re.I)
 DISPLAY = re.compile(r"\W*(D[1-9][0-9]*)(?![a-z0-9])", re.I)
@@ -267,17 +267,25 @@ def wordings(body, keys):
         yield key, (question, options)
 
 
-def timeline(messages, ids, owner, thread):
+def timeline(messages, ids, owner, thread, silent_calls=()):
     """Snapshot the last possible display per ID at each answer. A refusal replaces evidence, too."""
     cards, replies, latest, prior, refused = [], {}, {}, {}, {}
     first, conflicts = {}, set()
     history = hashlib.sha256()
+    boundaries = []
     start = 0
     for message in messages:
         ref, at = message.get("protocolMessageID"), message.get("createdAt")
         role, content = message.get("role"), message.get("content")
         blocks = content if isinstance(content, list) else [content]
         if (role == "user" and blocks and all(isinstance(c, dict) and c.get("type") == "tool_result" for c in blocks)):
+            continue
+        if role == "user" and ref in silent_calls:
+            # Do not change the historical stamp or expose the hidden words as an original.
+            version = message.get("protocolMessageVersion")
+            clean = (type(version) is int and (version == 0 or len(blocks) == 2 and unedited(message, thread))
+                     and not visibility_error(message, [{**b, "hidden": False} for b in blocks]))
+            boundaries.append((len(cards), ref, "silent" if clean else "hidden or edited"))
             continue
         # Only assistant text can replace a display. Never search thinking or tool payloads.
         text = [b for b in blocks if isinstance(b, dict) and (b.get("type") == "text" or not b.get("type"))]
@@ -303,11 +311,13 @@ def timeline(messages, ids, owner, thread):
                 if keys:
                     latest.update(dict.fromkeys(keys))
                     history.update(intake.digest(["unreadable", keys]).encode())
+            boundaries.append((len(cards), ref, "edited or unreadable" if role == "user" else "break"))
             start = len(cards)
             continue
         if role == "assistant":
             if body.startswith(REVIEW):
                 prior[ref] = latest.copy()
+                boundaries.append((len(cards) + 1, ref, "break"))
             card = (ref, at, body)
             cards.append(card)
             history.update(intake.digest(card).encode())
@@ -318,10 +328,12 @@ def timeline(messages, ids, owner, thread):
             words = blocks[0].get("text")
             if intake.text(words) and not words.startswith(("[orchestrating-work:watchdog]", "Orchestration watchdog:")):
                 replies[ref] = {"at": at, "text": words, "count": len(cards), "start": start,
-                                "latest": latest.copy(),
+                                "latest": latest.copy(), "boundary": len(boundaries),
                                 "stamp": intake.digest([history.hexdigest(), start, owner, at, words])}
+        boundaries.append((len(cards), ref, "owner" if ref in replies else "edited or unreadable"))
         start = len(cards)
-    return {"cards": cards, "replies": replies, "latest": latest, "prior": prior, "refused": refused}
+    return {"cards": cards, "replies": replies, "latest": latest, "prior": prior, "refused": refused,
+            "boundaries": boundaries}
 
 
 def matches(entry, body):
@@ -359,38 +371,44 @@ def reject_replaced(ledger, keys):
 def shown_before(run, timeline, reply, latest):
     """Use both export order and host timestamps, never the time an old ledger was transcribed."""
     entries = {e["id"]: e for e in (run.ledger or {}).get("entries", []) if e["kind"] == "ask"}
-    # A missing display does not prove a second question was closed. Never resolve a bare letter by omission.
     at = intake.moment(reply["at"])
-    retired = {key: when for key, entry in entries.items() if decisions.replaced_ask(entry)
-               and (when := intake.moment(entry["supersededBy"]["at"])) < at}
-    shown = {key: None for key, entry in entries.items() if repo_plan.delivered(entry) and key not in retired
-             and (entry["status"] == "open" or decisions.replaced_ask(entry)) and intake.moment(entry["shown"]["at"]) <= at}
-    batch, offers = [], set()
-    previous = []
-    for i, (ref, stamp, body) in enumerate(timeline["cards"][:reply["count"]]):
-        if body.startswith(REVIEW):
-            batch.clear()
-            previous.clear()
-            continue
-        # An old button with a generic label cannot shadow a later, unrelated bare answer.
-        if (i >= reply["start"] or BUTTON_CHOICE.match(reply["text"])) and offered(body, reply["text"]):
-            offers.add(ref)
-        if i >= reply["start"]:
-            for key in HEADING.findall(body):
-                if key in retired and intake.moment(stamp) <= retired[key]:
-                    previous.append(key)
-                    continue
-                batch.append(key)
+    shown = {}
+    offers = {ref for i, (ref, _, body) in enumerate(timeline["cards"][:reply["count"]])
+              if not body.startswith(REVIEW) and (i >= reply["start"] or BUTTON_CHOICE.match(reply["text"]))
+              and offered(body, reply["text"])}
     for key, card in latest.items():
-        if key in retired:
-            continue
         entry = entries.get(key)
-        if (not card or not entry or not repo_plan.delivered(entry) or not matches(entry, card[2])
-                or intake.moment(card[1]) >= at):
-            shown[key] = None
-        else:
+        if (card and entry and repo_plan.delivered(entry) and matches(entry, card[2]) and intake.moment(card[1]) < at):
             shown[key] = (entry, card[0], card[1])
-    return shown, batch or previous, offers
+    return shown, offers
+
+
+def batch_keys(lead, host, reply):
+    """Only a readable interruption can start a smaller batch. Keep every display, including retired IDs."""
+    timeline = host["ampTimeline"]
+    start, invalid = 0, None
+    for i in range(reply["boundary"] - 1, -1, -1):
+        count, ref, kind = timeline["boundaries"][i]
+        if kind == "break":
+            start = count
+            break
+        if kind == "silent":
+            original = intake.digest(["Amp", lead["handle"], ref])
+            if (ref not in lead.get("ampReplies", {}) and original not in lead.get("originals", {})
+                    and not any(r["source"] == ref and r["conversation"] == lead["handle"] and r["host"] == "Amp"
+                                for r in lead.get("intake", {}).values())):
+                continue
+            kind = "hidden after being visible"
+        if kind == "owner":
+            if not any(m["id"] == ref and m["edited"] for m in host["messages"]):
+                start = count
+                break
+            kind = "edited"
+        if not invalid:
+            invalid = count, kind
+    if invalid and invalid[0] > start:
+        raise Refusal(f"An intervening owner message was {invalid[1]}. " + CONFIRM)
+    return [key for _, _, body in timeline["cards"][start:reply["count"]] for key in HEADING.findall(body)]
 
 
 def recommended(entry):
@@ -403,28 +421,29 @@ def recommended(entry):
     raise Refusal("The recommendation does not name one option. " + CONFIRM)
 
 
-def choices(words, shown, at, batch):
+def batch_choices(run, host, source, reply, shown):
+    keys = batch_keys(run.lead, host, reply)
+    reject_replaced(run.ledger, keys)
+    if not keys or len(keys) != len(set(keys)):
+        raise Refusal("No single uninterrupted batch of open cards. " + CONFIRM)
+    picks = {}
+    for key in keys:
+        if key not in shown:
+            raise Refusal(f"Unverified card {key} in this batch. " + CONFIRM)
+        entry = shown[key][0]
+        # The recorder writes one part at a time. Only this same original may have closed another part.
+        ruling = entry.get("ruling")
+        if entry["status"] != "open" and not (entry["status"] == "answered" and not entry.get("supersededBy")
+                and ruling["where"] == source and ruling["text"] == reply["text"]
+                and intake.moment(ruling["at"]) == intake.moment(reply["at"])):
+            raise Refusal(f"{key} is no longer open for this batch. " + CONFIRM)
+        picks[key] = recommended(entry)
+    return picks
+
+
+def choices(words):
     """Parse the whole reply. No substring, trailing qualifier or caller-supplied decision can resolve ambiguity."""
     words = words.strip().removesuffix(".").strip()
-    bare = re.fullmatch(LETTER, words, re.I)
-    if bare or words.casefold().split() == ["all", "recommended"]:
-        opened = {}
-        for key, item in shown.items():
-            if not bare and key not in batch:
-                continue
-            if not item:
-                raise Refusal("Unverified card in this conversation. " + CONFIRM)
-            entry = item[0]
-            closed = entry.get("ruling") or entry.get("withdrawn") or entry.get("supersededBy")
-            if not closed or intake.moment(closed["at"]) >= intake.moment(at):
-                opened[key] = entry
-        if bare:
-            if len(opened) != 1 or list(opened) != batch:
-                raise Refusal("A bare letter needs exactly one open card. " + CONFIRM)
-            return {next(iter(opened)): (bare[1] or bare[2]).lower()}
-        if not batch or len(batch) != len(opened):
-            raise Refusal("No single uninterrupted batch of open cards. " + CONFIRM)
-        return {k: recommended(opened[k]) for k in batch}
     both = re.fullmatch(r"d?([1-9][0-9]*)\s+and\s+d?([1-9][0-9]*)\s+both\s+([a-d])", words.lower())
     if both and both[1] != both[2]:
         return {"D" + both[1]: both[3], "D" + both[2]: both[3]}
@@ -516,7 +535,19 @@ def confirmation(run, keys, latest):
     return "\n".join([*lines, "", "To confirm each earlier answer, reply Confirm followed by each decision number and option letter."])
 
 
-def selections(run, host, source):
+def all_recommended(words):
+    return words.strip().removesuffix(".").casefold().split() == ["all", "recommended"]
+
+
+def recorded_choice(entry, words):
+    """Read an existing ruling against its own card. Never infer a target from the display order."""
+    if letter := re.fullmatch(LETTER, words.strip().removesuffix(".").strip(), re.I):
+        return (letter[1] or letter[2]).lower()
+    if all_recommended(words):
+        return recommended(entry)
+
+
+def selections(run, host, source, *, recorded=None):
     timeline = host["ampTimeline"]
     reply = timeline["replies"].get(source)
     if not reply or any(m["id"] == source and m["edited"] for m in host["messages"]
@@ -525,14 +556,14 @@ def selections(run, host, source):
     confirming = reply["text"].startswith("Confirm ")
     latest = reply["latest"]
     if confirming:
-        picks = choices(reply["text"].removeprefix("Confirm "), {}, reply["at"], [])
+        picks = choices(reply["text"].removeprefix("Confirm "))
         reject_replaced(run.ledger, picks)
         if reply["count"] <= reply["start"]:
             raise Refusal("Show the exact amp-confirm output first.")
         ref, stamp, prompt = timeline["cards"][reply["count"] - 1]
         # The recap must not supply its own evidence, or allow a later display to rewrite history.
         latest = timeline["prior"].get(ref, {})
-    shown, batch, offers = shown_before(run, timeline, reply, latest)
+    shown, offers = shown_before(run, timeline, reply, latest)
     match = BUTTON_CHOICE.match(reply["text"])
     numbered = "D" + match[1] if match else None
     limit = shown.get(numbered) and shown[numbered][0]["question"].startswith(LIMIT)
@@ -546,11 +577,14 @@ def selections(run, host, source):
             raise Refusal("The current card did not offer this button. " + CONFIRM)
         picks = {numbered: (match[2] or match[3]).lower()}
     elif not confirming:
-        try:
-            picks = choices(reply["text"], shown, reply["at"], batch)
-        except Refusal:
-            reject_replaced(run.ledger, batch)
-            raise
+        if (recorded and "batch" not in recorded and recorded["ampStamp"] == reply["stamp"]
+                and (key := recorded["decision"]) in shown
+                and (label := recorded_choice(shown[key][0], reply["text"]))):
+            picks = {key: label}
+        elif all_recommended(reply["text"]):
+            picks = batch_choices(run, host, source, reply, shown)
+        else:
+            picks = choices(reply["text"])
     # Validate the entire answer before selecting a part. Never commit half of a stale combination.
     reject_replaced(run.ledger, picks)
     for key, letter in picks.items():
@@ -592,13 +626,13 @@ def same_original(request, ruling, key):
                                                        "revision", "ownershipRevision")))
 
 
-def proof(run, host, source, principal, *, decision=None, part=None, words=None):
+def proof(run, host, source, principal, *, decision=None, part=None, words=None, recorded=None):
     import presentation
 
     thread, goal = run.lead["handle"], run.goal["id"]
     if part is not None:
         reject_replaced(run.ledger, [part])
-    reply, shown, picks = selections(run, host, source)
+    reply, shown, picks = selections(run, host, source, recorded=recorded)
     if principal not in host["owners"][goal] or (words is not None and words != reply["text"]):
         raise Refusal("Cannot verify an unedited owner original. Check intake.py amp-sources. " + CONFIRM)
     if part is not None:
@@ -617,8 +651,10 @@ def proof(run, host, source, principal, *, decision=None, part=None, words=None)
     label = picks[decision]
     option = entry["options"][ord(label) - 97]
     if entry["ruling"] and entry["ruling"]["text"] not in (reply["text"], option):
+        original = entry["ruling"]["text"]
         try:
-            same = choices(entry["ruling"]["text"], {decision: shown[decision]}, reply["at"], [decision]) == {decision: label}
+            earlier = recorded_choice(entry, original)
+            same = earlier == label if earlier else choices(original) == {decision: label}
         except Refusal:
             same = reply["text"].startswith("Confirm ") and entry["ruling"]["text"] not in entry["options"]
         if not same:
@@ -626,6 +662,8 @@ def proof(run, host, source, principal, *, decision=None, part=None, words=None)
     permission = {"kind": "ruling", "scope": "goal", "goal": goal, "decision": decision, "choice": label,
                   "card": presentation.revision(entry), "shownIn": ref, "shownAt": at,
                   "ampStamp": reply["stamp"], **purpose(entry, reply["text"], run.goal, source if part is None else None)}
+    if all_recommended(reply["text"]) and (not recorded or "batch" in recorded):
+        permission["batch"] = list(picks)
     # A multi-answer reply can have one request part and several distinct decision receipts.
     part = "card:" + decision
     return {"id": intake.identity("Amp", thread, source, part), "host": "Amp", "conversation": thread,

@@ -275,7 +275,7 @@ class AmpCardReplies(CardFixture):
 
     def test_whole_numbered_replies_and_uninterrupted_batches(self):
         one = self.show()
-        self.assertEqual(self.rulings(one, self.answer("b")), {"D1": "b"})
+        self.assertFalse(self.rulings(one, self.answer("b")))
         two = self.show("D2", question="Which second date?")
         many = {"D1": "a", "D2": "b"}
         for words, picks in (("D1a", {"D1": "a"}), ("1 b", {"D1": "b"}), ("D1: (a), D2: b", many),
@@ -303,7 +303,7 @@ class AmpCardReplies(CardFixture):
         quick = {**meta, "quickReply": True, "steer": True, "quickReplyPending": True, "quickReplyAfterDelivery": True}
         delivered = {**answer, "meta": quick, "content": blocks[:1]}
         self.assertEqual(self.rulings(card, delivered), {"D1": "a"})
-        self.assertEqual(self.rulings(card, self.owner("a", createdAt=ago(0))), {"D1": "a"})
+        self.assertEqual(self.rulings(card, self.owner("D1a", createdAt=ago(0))), {"D1": "a"})
         cases = [{**answer, "meta": {**meta, k: v}} for k, v in (("fromExecutorThreadID", "child"),
                  ("threadSend", {}), ("fromAutomation", True), ("fromUserID", "other"), ("edited", True),
                  ("isEdited", True), ("editedAt", ago(0)), ("fromWebOrApp", False), ("watchdog", True))]
@@ -518,6 +518,110 @@ class AttachedCard(CardFixture):
         self.reserve("--decision", "D2")
 
 
+class NumberedReplies(CardFixture):
+    def test_generated_card_order_turn_position_and_silent_replacement(self):
+        cards = {"D1": self.show(), "D2": self.show("D2", question="Which second date?")}
+        turn = self.owner("Wait", meta={"fromUserID": "owner", "fromVoiceCall": True})
+        hidden = {**turn, "content": [{**turn["content"][0], "hidden": True}]}
+        turns = {"visible": turn, "silent": hidden, "raised": {**hidden, "protocolMessageVersion": 1},
+                 "edited": {**turn, "editedAt": ago(0)}, "unreadable": {**turn, "collapsed": True},
+                 "hidden edit": {**hidden, "meta": {**turn["meta"], "isEdited": True}}}
+        for replaced in (False, True):
+            if replaced:
+                self.ledger("replace", "D2", "--now", "Changed")
+                self.ledger("render")
+            for kind, event in turns.items():
+                messages, expected = [], []
+                for order, pos, words in product((("D1", "D2"), ("D2", "D1")), range(3),
+                                                 ("a", "B.", "option (c)", "d please", "D1a, b", "All recommended")):
+                    source = f"answer-{len(messages)}"
+                    group = [cards[k] for k in order]
+                    group.insert(pos, event)
+                    for item in group:
+                        messages.append({**item, "protocolMessageID": f"event-{len(messages)}"})
+                    messages.append(self.answer(words, protocolMessageID=source))
+                    if words != "All recommended":
+                        continue
+                    if kind == "visible":
+                        batch = order[pos:]
+                    elif kind == "silent" or not pos:
+                        batch = order
+                    else:
+                        batch = ()
+                    if not replaced or "D2" not in batch:
+                        expected.extend((source, key) for key in batch)
+                self.publish(*messages)
+                result = self.lookup()
+                self.assertEqual(result.returncode, 0, result.stderr)
+                rows = [(r["id"], r["part"]) for r in json.loads(result.stdout) if r["kind"] == "ruling"]
+                self.assertEqual(rows, expected, (replaced, kind))
+
+    def test_number_required_even_with_one_card_and_an_explicit_part(self):
+        card = self.show()
+        self.publish(card)
+        self.enter()
+        path = self.root / ".nthplusio-skills/decisions.json"
+        original = path.read_bytes()
+        for words in ("a", "B", "(c)", "option d.", "a please", "I pick b", "D1a and b", "b. Keep local time"):
+            self.publish(card, self.answer(words))
+            why = self.refused("reply-card", *self.source, "--text", words, "--part", "D1", *self.writer())
+            self.assertIn("card number", why)
+            self.assertEqual(path.read_bytes(), original)
+
+    def test_replaced_card_in_same_message_invalidates_every_part(self):
+        first = self.show()
+        second = self.show("D2", question="Which second date?")
+        first["content"][1]["text"] += "\n\n" + second["content"][1]["text"]
+        self.ledger("replace", "D2", "--now", "Changed")
+        self.ledger("render")
+        self.publish(first, self.answer("All recommended"))
+        self.enter()
+        for key in ("D1", "D2"):
+            why = self.refused("reply-card", *self.source, "--part", key, "--text", "All recommended", *self.writer())
+            self.assertIn("D2 was replaced", why)
+        self.assertFalse(self.ok("next")["decisionQueue"]["pendingReplies"])
+
+    def test_visible_receipt_blocks_hidden_voice_even_without_version_or_edit_marker(self):
+        first = self.show()
+        voice = self.owner("Wait", protocolMessageID="voice", meta={"fromUserID": "owner", "fromVoiceCall": True},
+                           createdAt=ago(0))
+        self.publish(first, voice)
+        self.enter()
+        self.assertEqual([r["source"] for r in self.ok("next")["intake"]], ["voice"])
+        voice["content"][0]["hidden"] = True
+        second = self.show("D2", question="Which second date?")
+        self.publish(first, voice, second, self.answer("All recommended"))
+        self.enter()
+        self.assertFalse([r for r in json.loads(self.lookup().stdout) if r["kind"] == "ruling"])
+        why = self.refused("reply-card", *self.source, "--part", "D2", "--text", "All recommended", *self.writer())
+        self.assertIn("hidden after being visible", why)
+
+    def test_new_batch_receipts_do_not_inherit_legacy_refresh(self):
+        first = self.show()
+        voice = self.owner("Wait", protocolMessageID="voice", meta={"fromUserID": "owner", "fromVoiceCall": True},
+                           content=[{"type": "text", "hidden": True, "text": "Wait"}])
+        second = self.show("D2", question="Which second date?")
+        answer = self.answer("All recommended")
+        self.publish(first, voice, second, answer)
+        self.enter()
+        for key in ("D1", "D2"):
+            self.ok("reply-card", *self.source, "--part", key, "--text", "All recommended", *self.writer())
+        self.observe()
+        for item in self.ok("next")["intake"]:
+            self.ok("route", "--request", item["id"], "--role", "lead", "--disposition", "clarification",
+                    "--reason", "Recorded both answers", *self.writer())
+        self.ok("review-decisions", "--impact", "Check both dates", "--area", "R1", "research", "dates")
+        args = ("brief", "--task", "dates", "--decision", "D1", "--decision", "D2")
+        self.quality(*args).check_returncode()
+        self.assertIn("dates", self.ok("next")["launchable"])
+        self.publish(first, {**voice, "protocolMessageVersion": 1}, second, answer)
+        self.enter()
+        self.observe()
+        self.assertNotIn("dates", self.ok("next")["launchable"])
+        self.assertIn("hidden or edited", self.quality(*args).stderr)
+        self.refused("reserve", "--task", "dates")
+
+
 class VoiceCalls(CardFixture):
     def hidden(self, words, ref):
         message = self.answer(words, protocolMessageID=ref, meta={"fromUserID": "owner", "sentAt": 123,
@@ -529,7 +633,7 @@ class VoiceCalls(CardFixture):
         card = self.show()
         silent = self.hidden("D1b", "silent")
         grant = self.hidden(self.message["content"][0]["text"], "grant")
-        self.publish(card, silent, self.answer("a"), grant)
+        self.publish(card, silent, self.answer("All recommended"), grant)
         self.enter()
         result = self.lookup()
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -540,7 +644,7 @@ class VoiceCalls(CardFixture):
         self.refused("grant", "--action", "push", "--target", "feature", "--principal", "owner", "--source-ref", "grant",
                      *self.direct, *self.writer())
         self.refused("reply-card", "--source-ref", "silent", "--principal", "owner", "--text", "D1b", *self.writer())
-        self.ok("reply-card", *self.source, "--text", "a", *self.writer())
+        self.ok("reply-card", *self.source, "--text", "All recommended", *self.writer())
         self.reserve_dates()
 
     def test_skip_requires_an_owner_voice_marker_and_only_hidden_text(self):
@@ -598,10 +702,9 @@ class AmpCardButtons(CardFixture):
         self.enter()
         path = self.root / ".nthplusio-skills/decisions.json"
         original = path.read_bytes()
-        for words in ("D1a. Use UTC", "D1a", "2 b", "a", "All recommended", "D3b D1a", "2 and 3 both a", "Confirm D1a, D3b"):
+        for words in ("D1a. Use UTC", "D1a", "2 b", "All recommended", "D3b D1a", "2 and 3 both a", "Confirm D1a, D3b"):
             with self.subTest(words=words):
-                cards = (first,) if words in ("a", "All recommended") else (first, second, third)
-                self.publish(*cards, self.answer(words))
+                self.publish(first, second, third, self.answer(words))
                 self.assertFalse([r for r in json.loads(self.lookup().stdout) if r["kind"] == "ruling"])
                 why = self.refused("reply-card", *self.source, "--text", words, *self.writer())
                 self.assertIn("D3", why)
@@ -609,21 +712,21 @@ class AmpCardButtons(CardFixture):
                 self.assertFalse(self.ok("next")["decisionQueue"]["pendingReplies"])
         self.assertIn("D3", self.lookup("amp-confirm", "D1").stderr)
         self.assertIn("D3", self.link("D2", reject=True))
-        for words in ("a", "All recommended", "D3a", "D3a. Use UTC"):
+        for words in ("D3a", "D3a. Use UTC"):
             self.publish(first, second, third, self.answer(words))
             rows = json.loads(self.lookup().stdout)
             self.assertEqual([(r["part"], r["shownIn"]) for r in rows if r["kind"] == "ruling"], [("D3", "card-D3")])
         self.ok("reply-card", *self.source, "--text", words, *self.writer())
         self.assertEqual([e["status"] for e in json.loads(path.read_bytes())["entries"]], ["superseded", "superseded", "answered"])
 
-    def test_bare_choice_uses_replacement_time_not_the_current_ledger_status(self):
+    def test_bare_choice_never_uses_replacement_time_to_guess_the_card(self):
         first = self.show(at=ago(6))
         other = self.show("D2", question="What about the second date?", at=ago(5))
         self.replacement("D1", "D3", at=ago(3))
         boundary = self.answer("Not yet", protocolMessageID="pause", createdAt=ago(5.5))
-        for minutes, expected in ((4, []), (2, ["D2"])):
+        for minutes in (4, 2):
             self.publish(first, boundary, other, self.answer("a", createdAt=ago(minutes)))
-            self.assertEqual([r["part"] for r in json.loads(self.lookup().stdout) if r["kind"] == "ruling"], expected)
+            self.assertFalse([r for r in json.loads(self.lookup().stdout) if r["kind"] == "ruling"])
 
     def test_claim_locks_wording_before_delivery_but_cannot_prove_a_reply(self):
         self.publish()

@@ -53,6 +53,71 @@ class UpgradeAttachedCard(unittest.TestCase):
                 self.assertEqual(after[field], before[field])
 
 
+class UpgradeNumbered(CardFixture):
+    def begin(self, slug):
+        self.old = Path(self.briefs.name) / "previous"
+        archive = subprocess.run(["git", "archive", "--format=zip",
+                                  "00f74b7d87859b01d7c63a865083058e77424952:skills/scoussens-skills/orchestrating-work"],
+                                 cwd=base.SKILL.parents[2], capture_output=True)
+        if archive.returncode:
+            self.skipTest("The pre-numbered recorder is unavailable in this checkout")
+        with zipfile.ZipFile(io.BytesIO(archive.stdout)) as source:
+            source.extractall(self.old)
+        with patch.object(base, "SCRIPT", self.old / "scripts/run.py"):
+            return super().begin(slug)
+
+    def test_refresh_only_the_two_recorded_answers_and_reserve(self):
+        with patch.multiple(base, SCRIPT=self.old / "scripts/run.py", DECISIONS=self.old / "scripts/decisions.py"):
+            first = self.show()
+            bare = self.answer("b", protocolMessageID="bare")
+            self.publish(first, bare)
+            self.ok("reply-card", "--source-ref", "bare", "--principal", "owner", "--text", "b", *self.writer())
+            second = self.show("D2", question="Which second date?")
+            third = self.show("D3", question="Which units?", block="two/dates")
+            self.ledger("replace", "D3", "--now", "Unsettled units")
+            self.ledger("render")
+            # The old reader silently dropped D3. This recorded D2 receipt must still refresh.
+            answer = self.answer("All recommended")
+            self.publish(first, bare, second, third, answer)
+            self.ok("reply-card", *self.source, "--text", "All recommended", *self.writer())
+            last = self.show("D5", question="Which calendar?", block="one/review")
+            ignored = self.answer("a", protocolMessageID="ignored")
+            messages = [first, bare, second, third, answer, last, ignored]
+            self.publish(*messages)
+        path = self.root / ".nthplusio-skills/decisions.json"
+        goal = self.workspace.parent / "goals" / f"{self.goal}.json"
+        original, links = path.read_bytes(), json.loads(goal.read_bytes())["rulings"]
+        self.assertEqual(set(links), {"D1", "D2"})
+        subprocess.check_output([sys.executable, "-B", base.SCRIPT.with_name("recover.py"), "migrate", "--root", self.root,
+                                 "--handle", "lead", "--previous-skill", self.old, "--apply", "--cutover"], env=self.env)
+        self.enter()
+        self.observe()
+        for source, words in (("ignored", "a"), ("bare", "b"), ("M-original", "All recommended")):
+            why = self.refused("reply-card", "--source-ref", source, "--principal", "owner", "--text", words, *self.writer())
+            self.assertIn("D3 was replaced" if words == "All recommended" else "card number", why)
+        self.assertFalse([r for r in json.loads(self.lookup().stdout) if r["kind"] == "ruling"])
+        why = self.refused("link-ruling", "--decision", "D1", "--purpose", "design", "--part", "D1",
+                           "--source-ref", "bare", "--principal", "owner", *self.writer())
+        self.assertIn("card number", why)
+        for item in self.ok("next")["intake"]:
+            self.ok("route", "--request", item["id"], "--role", "lead", "--disposition", "clarification",
+                    "--reason", "Checked the earlier answers", *self.writer())
+        self.ok("review-decisions", "--impact", "Check both dates", "--area", "R1", "research", "dates")
+        args = ("brief", "--task", "dates", "--decision", "D1", "--decision", "D2")
+        for index in (0, 1, 2, 4):
+            with self.subTest(changed=index):
+                changed = messages.copy()
+                changed[index] = {**changed[index], "protocolMessageID": "different"}
+                self.publish(*changed)
+                self.assertNotEqual(self.quality(*args).returncode, 0)
+        self.publish(*messages)
+        brief = self.quality(*args)
+        self.assertEqual(brief.returncode, 0, brief.stderr)
+        self.ok("reserve", "--task", "dates")
+        self.assertEqual(path.read_bytes(), original)
+        self.assertEqual(json.loads(goal.read_bytes())["rulings"], links)
+
+
 class UpgradeReplies(CardFixture):
     def begin(self, slug):
         self.use(slug)
