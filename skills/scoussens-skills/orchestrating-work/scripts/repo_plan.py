@@ -91,52 +91,127 @@ def render(run, entries):
     return f"<!-- orchestration-plan: {plan['rootSlug']} {sha256(body).hexdigest()} -->\n".encode() + body
 
 
+def sections(text, required):
+    parts = re.split(r"^## (.+?) *$", text, flags=re.M)
+    doc = {heading: body.strip() for heading, body in zip(parts[1::2], parts[2::2])}
+    if len(doc) != len(parts[1::2]) or not all(doc.get(key) for key in required):
+        raise ValueError("missing, empty or repeated consolidation section")
+    return doc
+
+
+def outcome_links(text, marker, entries, ledger):
+    """Match the consolidation contract against the generated plan's decision rows, not the whole ledger."""
+    if [line for line in text.splitlines() if "<!-- orchestration-" in line] != [marker]:
+        raise ValueError("expected one outcome marker")
+    doc = sections(text, ("Outcome", "Criteria and evidence", "Delivery", "Follow-ups", "Decisions"))
+    if not entries and doc["Decisions"] == "- None recorded.":
+        return set()
+    pending = {e["id"]: e for e in entries}
+    links = set()
+    for row in doc["Decisions"].splitlines():
+        if not row.strip() or row == f"[Decision ledger](../../{ledger})":
+            continue
+        match = re.fullmatch(r"- (D[1-9][0-9]*): (\w+) (.+?) · (.+)", row)
+        if not match or not match[4].strip() or "](" in match[4]:
+            raise ValueError("expected a scoped decision with a disposition and plain-text summary")
+        ident, status, disposition, _ = match.groups()
+        entry = pending.pop(ident, None)
+        if not entry or entry["status"] != status or status == "open":
+            raise ValueError("decision differs from the committed scope or ledger")
+        if disposition == "local":
+            continue
+        link = re.fullmatch(r"ADR \[[^\]]+\]\(\.\./((?:adr|decisions)/[^/()\s]+\.md)\)", disposition)
+        answered = status == "answered" and (entry.get("ruling") or {}).get("text", "").strip()
+        if not link or entry.get("supersededBy") or not (answered or status == "standing" and entry["shown"]):
+            raise ValueError("only a current answer or shown standing choice can support a linked ADR")
+        links.add(f"docs/{link[1]}")
+    if pending or not entries:
+        raise ValueError("outcome must retain the committed plan's decisions")
+    return links
+
+
+def check_adr(text):
+    doc = sections(text, ("Context", "Consequences"))
+    statuses = re.findall(r"^Status: *(.*)$", text, re.M)
+    if "Status" in doc:
+        statuses.append(doc["Status"])
+    if statuses != ["Accepted"] or not (doc.get("Decision") or doc.get("Choice")):
+        raise ValueError("expected an accepted ADR with a decision or choice")
+
+
+def plan_path(run):
+    return f"docs/plans/{run.plan['rootSlug']}.md"
+
+
+class Records:
+    """The plan and the exact companions required for this run's closeout."""
+
+    def __init__(self, run, closing):
+        self.root = Path(run.meta["root"])
+        self.plan = plan_path(run)
+        self.marker = f"<!-- orchestration-outcome: {run.plan['rootSlug']} -->"
+        self.entries = decisions(run)
+        self.ids = [e["id"] for e in self.entries]
+        # A ruling issued after review can require evidence without adding a row to the reviewed plan.
+        if closing and closing not in self.ids:
+            self.ids.append(closing)
+        self.files = [self.plan]
+        self.notes = set()
+        if self.ids:
+            self.ledger = run.ledger_file.relative_to(self.root).as_posix()
+            self.files.append(self.ledger)
+            if run.ledger_file.name != LEDGER_NAME:
+                self.files.append(".nthplusio-skills/config.json")
+            for ident in self.ids:
+                note = notes_path(run.ledger_file, ident)
+                if note.exists():
+                    self.notes.add(note.relative_to(self.root).as_posix())
+            self.files.extend(sorted(self.notes))
+        self.current = self.read(self.plan) if (self.root / self.plan).exists() else None
+        self.consolidated = self.marker.encode() in (self.current or b"").splitlines()
+        self.adrs = set()
+        if closing and self.consolidated:
+            self.adrs = outcome_links(self.current.decode(), self.marker, self.entries, self.ledger)
+            for name in sorted(self.adrs):
+                check_adr(self.read(name).decode())
+                self.files.append(name)
+
+    def read(self, name):
+        path = self.root / name
+        if path.resolve() != path:
+            raise ValueError(f"{name} must not cross a symlink")
+        return path.read_bytes()
+
+
 def inspect(run, git, write=False, revision="HEAD"):
     root = Path(run.meta["root"])
     slug = run.plan["rootSlug"]
-    path = root / "docs" / "plans" / f"{slug}.md"
-    result = {"path": str(path.relative_to(root)), "state": "blocked"}
+    path = root / plan_path(run)
+    result = {"path": plan_path(run), "state": "blocked"}
     try:
         if path.resolve() != path or path.is_symlink():
             raise ValueError("the repository plan path must not cross a symlink")
         if run.ledger_fault or run.quality_fault:
             raise ValueError(run.ledger_fault or run.quality_fault)
-        current = path.read_bytes() if path.exists() else None
-        consolidated = False
-        if current is not None:
+        records = Records(run, run.limits and run.limits["decision"])
+        current = records.current
+        if current is not None and not records.consolidated:
             header, _, body = current.partition(b"\n")
-            consolidated = f"<!-- orchestration-outcome: {slug} -->".encode() in current.splitlines()
-            if not consolidated and header != f"<!-- orchestration-plan: {slug} {sha256(body).hexdigest()} -->".encode():
+            if header != f"<!-- orchestration-plan: {slug} {sha256(body).hexdigest()} -->".encode():
                 raise ValueError("preserve the existing plan or human edits; reconcile manually before refreshing")
-        entries = decisions(run)
-        target = current if consolidated else render(run, entries)
-        ids = [e["id"] for e in entries]
-        # The owner closed the goal after review. Require that ruling in the ledger
-        # without adding it to the plan bytes the verifier already checked.
-        if run.limits and run.limits["decision"] not in ids:
-            ids.append(run.limits["decision"])
+        target = current if records.consolidated else render(run, records.entries)
         prior = set(re.findall(rb"^- (D[1-9][0-9]*):", current or b"", re.M))
-        if prior - {i.encode() for i in ids} or (consolidated and len(prior) != len(ids)):
+        if prior - {i.encode() for i in records.ids} or (records.consolidated and len(prior) != len(records.entries)):
             raise ValueError("a decision disappeared; restore the ledger or retain its ID in plan.decisionIds")
         if write and current != target:
             persistence.atomic_write(path, target, backup=False)
             current = path.read_bytes()
-        files = [result["path"]]
-        if ids:
-            files.append(run.ledger_file.relative_to(root).as_posix())
-            if run.ledger_file.name != LEDGER_NAME:
-                files.append(".nthplusio-skills/config.json")
-            for ident in ids:
-                note = notes_path(run.ledger_file, ident)
-                if note.exists():
-                    files.append(note.relative_to(root).as_posix())
         state = "missing" if current is None else "current" if current == target else "stale"
-        if consolidated:
+        if records.consolidated:
             state = "consolidated"
         committed = current == target and all(
-            not (root / name).is_symlink() and git(root, "show", f"{revision}:./{name}") ==
-            (root / name).read_bytes().decode("utf-8", "surrogateescape")
-            for name in files)
-        return {**result, "state": state, "files": files, "decisionIds": ids, "committed": committed}
+            git(root, "show", f"{revision}:./{name}") == records.read(name).decode("utf-8", "surrogateescape")
+            for name in records.files)
+        return {**result, "state": state, "files": records.files, "decisionIds": records.ids, "committed": committed}
     except (OSError, ValueError) as err:
         return {**result, "reason": str(err)}

@@ -23,10 +23,41 @@ def items(plan):
     return [{"id": f"O{i}", **item} for i, item in enumerate(plan.get("outcomes", []), 1)]
 
 
-def check_seats(plan, settings, lifecycle, overrides=None):
-    """Compare the active profile's assignments with recorded seats and due retries substituted."""
+def effective_seats(plan, settings, lifecycle, run):
+    """Count live assignments first. A plan supplies only the tasks they don't cover."""
+    live = defaultdict(list)
+    if run:
+        allocation = run.allocation
+        for name, attempt in allocation.active.values():
+            live[name].append({**attempt.get("reservation", {}), "model": attempt["model"]})
+        for name, slot in allocation.pending.values():
+            live[name].append(slot.get("assignment", slot))
+    planned = {task["name"]: task for task in plan["tasks"]}
+    for name in dict.fromkeys([*planned, *live]):
+        task = planned.get(name, {})
+        row = run.rows.get(name) if run else None
+        if name in live:
+            for bound in live[name]:
+                model = bound.get("model") or (run.launch_model(row) if task else row["model"])
+                yield name, bound.get("type", row["type"]), model, bound.get("seatReason", task.get("seatReason"))
+            continue
+        model = lifecycle.resolve_seat(task, settings)["model"]
+        role = task["type"]
+        if row and row["status"] not in ("pending", "pruned"):
+            role = row["type"]
+            if role != "verifier":
+                retry = run.retry_reason(row) and not run.superseded(name) and row["attempts"] < run.limit(row)
+                if not retry:
+                    model = row["model"]
+                elif model:
+                    model = run.launch_model(row)
+        yield name, role, model, task.get("seatReason", "")
+
+
+def check_seats(plan, settings, lifecycle, run=None):
+    """Use the same population for the worker total and for the seats above the lead."""
     errors, warnings = [], []
-    if not any(task.get("seat") for task in plan["tasks"]):
+    if not settings.get("seatPlan") and not any(task.get("seat") for task in plan["tasks"]):
         return errors, warnings  # Legacy model-only runs have no seat contract.
     ranks = {}
     for tier, models in enumerate(settings.get("model_ranks", [])):
@@ -49,26 +80,25 @@ def check_seats(plan, settings, lifecycle, overrides=None):
 
     seats = {**settings["seats"], **lifecycle.active_seats(settings)}
     lead = plan.get("leadModel", seats["lead"])
-    reasons = {description.casefold() for _, description in lifecycle.SEATS.values()}
-    workers = sum(task["type"] == "worker" for task in plan["tasks"])
+    reasons = {description.casefold(): None for _, description in lifecycle.SEATS.values()}
+    workers = 0
     above = []
     try:
         lead_rank, standard = rank(lead), rank(seats["worker"])
-        for task in plan["tasks"]:
-            name = task["name"]
-            model = (overrides or {}).get(name) or lifecycle.resolve_seat(task, settings)["model"]
+        for name, role, model, reason in effective_seats(plan, settings, lifecycle, run):
+            workers += role == "worker"
             if not model:  # No backup mapping: the task cannot launch on this profile.
                 continue
             actual = rank(model)
             if actual > lead_rank:
                 warnings.append(f"{name}: {model} ranks above the lead {lead}")
-                if task["type"] == "worker":
+                if role == "worker":
                     above.append(name)
-            if actual > standard:
-                reason = " ".join(task.get("seatReason", "").casefold().split())
-                if not reason or reason in reasons:
+            if actual > standard and reason is not None:  # Older launches stored no reason outside the plan.
+                reason = " ".join(reason.casefold().split())
+                if not reason or reasons.get(reason, name) != name:
                     errors.append(f"{name}: give a task-specific seatReason for escalation above {seats['worker']}")
-                reasons.add(reason)
+                reasons[reason] = name
     except (ValueError, lifecycle.LifecycleError) as err:
         return [str(err)], warnings
     if len(above) * 2 > workers:

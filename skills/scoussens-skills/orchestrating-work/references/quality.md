@@ -120,7 +120,9 @@ For a goal with a single contributing run, the owner can accept the remaining de
 
 If the earlier instruction did not name the result and its limits, obtain the owner's confirmation of that scope. Keep both original verifier handoffs. At the exact reviewed commit, record the current decision with `run.py accept-limits <workspace> --writer <you> --seen <token> --decision D7`. Report `accepted-with-limits` with the exceptions and failed criteria. This closes work without changing any checks, granting release authority or claiming delivery. Worker closeout still applies.
 
-Commit the closing ruling in the configured decision ledger by itself before consolidation. If publication updates the ledger again, commit it separately too. `next` keeps the saved stop only while the original evidence and scope still match, each new commit has one parent and changes only that ledger without changing the ruling, and the latest ledger matches the checkout. A merge or a commit touching another file reopens the goal even if you revert it later.
+Finish decision notes before accepting limits. Commit the closing ruling and its notes from `next.repositoryPlan.files`. If the repository plan is missing or stale, use `plan-record` and commit its exact output. You can commit these files together or the ledger first. Keep the configured ledger path and rulings unchanged. Commit later ledger publication updates separately.
+
+Once `readyToConsolidate` is true, record a partial outcome with the failed criteria and documented limits, without claiming delivery. Keep the decision rows from the committed plan. A closing ruling without a row stays in the ledger. In the same commit as the outcome, add only new accepted ADRs linked from those rows under `docs/adr/` or `docs/decisions/`. Reuse existing ADRs without editing them. `next` checks each commit since review. A merge, hand-edited active plan, changed ruling or unrelated file reopens the goal even if you revert it later.
 
 ## When the record is missing
 
