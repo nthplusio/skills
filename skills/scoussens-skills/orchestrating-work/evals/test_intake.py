@@ -529,11 +529,12 @@ class AmpCardButtons(CardFixture):
     def test_a_conflicting_card_cannot_be_reset_by_reprinting_the_original(self):
         card = self.offer(self.show(), "D1a. Use UTC")
         other = self.show("D2", question="Which second date?")
-        for field in ("Which time zone?", "(b) Keep local time"):
+        for field, prefix in product(("Which time zone?", "(b) Keep local time"),
+                                     ("", f"Confirm these earlier design decisions for goal {self.goal}?\n\n")):
             changed = deepcopy(card)
             changed["protocolMessageID"] = "conflict"
             block = changed["content"][1]
-            block["text"] = block["text"].replace(field, field + " instead")
+            block["text"] = prefix + block["text"].replace(field, field + " instead")
             repeat = {**card, "protocolMessageID": "reprint"}
             self.publish(card, changed, repeat, other, self.answer("D1a. Use UTC"),
                          self.answer("D2a D1a", protocolMessageID="both"), self.answer("D2b", protocolMessageID="ok"))

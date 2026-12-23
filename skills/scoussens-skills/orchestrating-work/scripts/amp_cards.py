@@ -291,7 +291,7 @@ def timeline(messages, ids, owner, thread):
             if role == "assistant":
                 if not body:
                     continue
-                if keys and not body.startswith(REVIEW):
+                if keys:
                     for key, wording in wordings(body, keys):
                         if first.setdefault(key, wording) != wording:
                             conflicts.add(key)
