@@ -17,6 +17,8 @@ Read the whole original. Match `next.intake` by `source`, `revision` and `part`.
 - `attach --link <task>`: locate the affected paths and read existing evidence. The worker owns the first benchmark, reproduction, prototype or investigation that produces new evidence, even in scratch space. For a verified owner, [record the directive](#change-the-proof-when-the-result-changes) for each selected part with its full words. Set `request` on a pending worker task to the primary `--request` ID, sync the plan, freeze new checks, then attach. Use each directive ID returned by `record` for `resolve-directive` and independent proof. A closed goal needs a new run under an open goal before attaching work.
 - `hold`: state the blocker and release condition, including a full pool or missing capability. Keep collecting workers and reviewing existing results. When the blocker clears, route the held ID to a worker.
 
+Finishing a task leaves its assignment intact. Moving the request, superseding its worker or withdrawing the run reopens the affected parts. Sync the replacement worker and attach again, or record a hold. The recorder keeps the earlier route and refuses to replace an assignment that still applies.
+
 The adapter's complete `ranges` entry for the lead handle includes all new message IDs. Keep previously observed originals available. Give independently actionable requests separate parts. An event ID, a relay, a worker report or an automatic wake alone never proves authorship.
 
 ## Assign the responsibility, not a permanent worker

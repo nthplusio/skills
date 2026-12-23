@@ -138,6 +138,60 @@ env PYTHONDONTWRITEBYTECODE=1 python3 "$R" sync "$w" --root . --seen "$t" --writ
             self.assertFalse(result['notices'])
         self.assertEqual(self.calls(), before)
 
+    def test_plan_commit_leaves_other_staged_files_alone(self):
+        self.enter()
+
+        def git(*args):
+            return subprocess.check_output(['git', *args], cwd=self.root, env=self.env, text=True)
+
+        git('init', '-q')
+        git('config', 'user.name', 'Fixture')
+        git('config', 'user.email', 'fixture@example.com')
+        plan = 'docs/plans/one.md'
+        (self.root / plan).parent.mkdir(parents=True)
+        (self.root / plan).write_text('Plan')
+        (self.root / 'docs/plans/directory.md').mkdir()
+        self.scratch.write_text('Unrelated')
+        git('add', 'scratch.py')
+        safe = [cmd(f'git add {plan}', execute=True), cmd(f"git commit --only -m 'record plan' -- {plan}", execute=True),
+                cmd(f'git add -- {plan} .nthplusio-skills/decisions.json'),
+                cmd('git -C docs/plans commit -m update -- one.md'), cmd('git commit --message=update .orchestrate/one/plan.json')]
+        blocked = ['git add .', 'git add -A', 'git commit -m all', 'git commit --only -m all --',
+                   f'git commit -m all -- {plan} scratch.py', f'git add {plan} scratch.py', 'git add docs/plans/*.md',
+                   'git add docs/plans/directory.md', 'git add docs/plans/$(echo name).md', f'git commit -- {plan}',
+                   f'GIT_WORK_TREE=other git add {plan}', f'git commit -m $message -- {plan}',
+                   'git add docs/plans/$name.md', 'git add docs/plans/../other.md', 'git commit -m x -- :/docs/plans/one.md',
+                   f'git -C elsewhere add {plan}', f'git -c core.hooksPath=other commit -m x -- {plan}',
+                   *(f'git commit {opt} -m x -- {plan}' for opt in ('-a', '-am', '--all', '--include', '-i', '--amend',
+                       '-S', '--gpg-sign', '--edit', '--interactive', '--pathspec-from-file=other', '--no-verify'))]
+        results = self.tools(*safe, *map(cmd, blocked))
+        self.assertFalse(any(r['notices'] for r in results))
+        self.assertEqual([r['action'] for r in results[:len(safe)]], ['allow'] * len(safe))
+        for step, result in zip(blocked, results[len(safe):]):
+            self.assertEqual(result['action'], 'reject-and-continue', step)
+        self.assertEqual(git('ls-tree', '-r', '--name-only', 'HEAD').splitlines(), [plan])
+        self.assertEqual(git('diff', '--cached', '--name-only').splitlines(), ['scratch.py'])
+
+    def test_relay_and_wake_before_first_resume_preserve_the_preview(self):
+        history = self.owner('Earlier question', protocolMessageID='old')
+        events = [history, self.request]
+        probe = cmd('python3 -c pass')
+        for ref, meta in [('M-original', None), ('relay', {'fromExecutorThreadID': 'worker'}),
+                          ('wake', {'fromAutomation': True})]:
+            if meta:
+                events.append(self.owner('Report', protocolMessageID=ref, meta=meta))
+            self.publish(*events)
+            result, = self.tools(probe, event=ref)
+            self.assertEqual(result['action'], 'reject-and-continue', ref)
+            self.assertFalse(result['notices'])
+        self.enter()
+        view = self.ok('next')
+        self.assertEqual(view['intakeRanges']['lead']['untracked'], 1)
+        item, = view['intake']
+        self.assertEqual(item['source'], 'M-original')
+        self.assertIn(item['id'], result['message'])
+        self.assertEqual(self.query('pending', '--recorded', '--message-id', 'wake')['requests'], [item['id']])
+
     def test_thread_and_wake_events_neither_add_nor_discharge_requests(self):
         self.enter()
         key, = self.query('pending')['requests']

@@ -28,8 +28,41 @@ def coordination_file(root, path):
     return target == ledger or (target.is_relative_to(ledger.with_suffix("")) and target.suffix == ".md")
 
 
+def coordination_git(args, root, cwd):
+    """Explicit paths commit only those files, even with unrelated changes staged."""
+    verb, *paths = args
+    if not cwd.is_relative_to(root) or any("$" in arg for arg in args):
+        return False
+    message = False
+    while paths and paths[0].startswith("-"):
+        flag = paths.pop(0)
+        if flag == "--":
+            break
+        if flag in ("-q", "--quiet") or (verb == "add" and flag in ("-f", "--force")):
+            continue
+        if verb != "commit":
+            return False
+        if flag in ("-o", "--only"):
+            continue
+        if flag in ("-m", "--message") and paths:
+            paths.pop(0)
+        elif not flag.startswith("--message="):
+            return False
+        message = True
+    if not paths or (verb == "commit" and not message):
+        return False
+    for path in paths:
+        target = cwd / path
+        if (not re.fullmatch(r"[\w./ ][\w./ @-]*", path) or target.is_dir() or target.is_symlink()
+                or not coordination_file(root, target)):
+            return False
+    return True
+
+
 def simple(words, root, cwd):
+    git_override = False
     while words and (words[0] in ("env", "command", "exec", "do") or re.match(r"^[A-Za-z_]\w*=", words[0])):
+        git_override |= words[0].startswith("GIT_")
         words = words[1:]
     if not words:
         return True
@@ -52,6 +85,11 @@ def simple(words, root, cwd):
         return not any(re.match(r"^(-[a-zA-Z]*i|--in-place)", a) or re.search(r"(?:^|[; ])(?:\d+)?[we]\s", a)
                        for a in args)
     if name == "git":
+        while len(args) >= 2 and args[0] == "-C":
+            cwd = (cwd / args[1]).resolve()
+            args = args[2:]
+        if args and args[0] in ("add", "commit"):
+            return not git_override and coordination_git(args, root, cwd)
         while args and args[0].startswith("-"):
             args = args[2 if args[0] in ("-C", "--git-dir", "--work-tree") else 1:]
         return bool(args and (args[0] in GIT or args[:2] in (["bundle", "verify"], ["bundle", "list-heads"])
@@ -91,13 +129,13 @@ def shell(command, root, cwd):
     for helper in re.finditer(r"(?:^|[;\n])\s*(\w+)\s*\(\s*\)\s*\{\s*([^{}]+?)[;\n]\s*\}", command):
         if not shell(helper[2], root, cwd):
             return False
-        command = command.replace(helper[0], ";").replace(f"$({helper[1]})", "TOKEN")
+        command = command.replace(helper[0], ";").replace(f"$({helper[1]})", "$TOKEN")
     # Check nested token lookups separately, including inside quoted --seen arguments.
     while "$(" in command:
         sub = re.search(r"\$\(([^()]*)\)", command)
         if not sub or not shell(sub[1], root, cwd):
             return False
-        command = command[:sub.start()] + "TOKEN" + command[sub.end():]
+        command = command[:sub.start()] + "$TOKEN" + command[sub.end():]
     if "`" in command:
         return False
     lexer = shlex.shlex(command.replace("\\\n", ""), posix=True, punctuation_chars=";|&<>()\n")

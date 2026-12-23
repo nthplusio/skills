@@ -66,8 +66,8 @@ def citations(run, task):
         item = inbox.get(key, {})
         if (item.get("direct") and not item.get("replaced") and item.get("run") == run.workspace.name
                 and route["disposition"] == "attach" and route["link"] == task["name"]):
-            if route.get("primary", key) != request:
-                raise Refusal(f"restore the worker's request {key} and sync before issuing a brief")
+            if not routing.effective_route(run.workspace.parent, run.lead, run.goal, item, {run.workspace.name: run.tasks}):
+                raise Refusal(f"reattach or hold request {key} before issuing a brief")
             if route.get("observation"):
                 parts.add(route["observation"]["id"])
     if not request:

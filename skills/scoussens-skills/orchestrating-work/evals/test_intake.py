@@ -1,12 +1,16 @@
 """Public recorder replays. The private adapter file is separate from the writer's commands and relays."""
 
+from copy import deepcopy
 import json
 import os
 from pathlib import Path
+import random
 import shutil
 import subprocess
 import sys
+from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
 from test_acceptance import GoalRuns
 import test_run
@@ -222,6 +226,150 @@ class AmpOriginals(RequestFixture):
         self.ok("route", "--role", "lead", "--request", first, "--whole-message", "--disposition", "status",
                 "--reason", "Answered both", *self.writer())
         self.assertEqual(self.query("clear")["held"], [work])
+
+
+class RouteOrders(RequestFixture):
+    def test_generated_disposition_orders(self):
+        sys.path.insert(0, str(SCRIPT.parent))
+        self.addCleanup(sys.path.pop, 0)
+        import intake
+        import run
+
+        self.addCleanup(intake.amp_originals.cache_clear)
+        with patch.dict(os.environ, self.env, clear=True):
+            baseline = run.Run(self.workspace)
+            for seed in range(64):
+                steps = 'attach hold supersede move withdraw finish relay wake edit resume attach'.split()
+                random.Random(seed).shuffle(steps)
+                with self.subTest(order=steps):
+                    self.replay_order(deepcopy(baseline), steps)
+
+    def replay_order(self, run, steps):
+        """Only a resume or a successful route persists the preview between steps."""
+        import intake
+        import routing
+
+        def route(target, key, link=None):
+            args = SimpleNamespace(request=key, role='lead', reason='Check coverage',
+                                   disposition='attach' if link else 'hold', link=link, answer_ref=None,
+                                   lead_action=None, whole_message=False, also=[])
+            return routing.route(target, args)
+
+        def publish():
+            self.publish(*events)
+            intake.amp_originals.cache_clear()
+
+        events = [self.owner(self.speed, meta={})]
+        publish()
+        key, = routing.capture(deepcopy(run))['requests']
+        run.tasks = {name: {**self.research, 'name': name} for name in ('dates', 'audit')}
+        run.rows = {name: {'status': 'pending'} for name in run.tasks}
+        worker, state = 'dates', 'pending'
+        run.tasks[worker]['request'] = key
+        retired, withdrawn, finished = set(), False, set()
+        for step in steps:
+            if step in ('relay', 'wake'):
+                meta = {'fromAutomation': True} if step == 'wake' else {'fromExecutorThreadID': 'worker'}
+                events.append(self.owner('Report', protocolMessageID=step, meta=meta))
+                publish()
+            elif step == 'edit':
+                events[0] = self.owner('Revised target', meta={}, protocolMessageVersion=1)
+                publish()
+                revised, = routing.capture(deepcopy(run))['requests']
+                self.assertNotEqual(key, revised)
+                key, state = revised, 'pending'
+            elif step == 'resume':
+                routing.capture(run)
+            elif step == 'move':
+                del run.tasks[worker]['request']
+                worker = 'audit'
+                run.tasks[worker]['request'] = key
+            elif step == 'finish':
+                finished.add(worker)
+                run.rows[worker]['status'] = 'handed-off'
+            elif step == 'supersede':
+                retired.add('dates')
+                run.tasks['dates']['supersededBy'] = ['audit']
+            elif step == 'withdraw':
+                withdrawn = True
+                run.goal['withdrawn'] = [{'run': run.workspace.name}]
+            elif step == 'hold' and state != worker:
+                route(run, key)
+                state = 'held'
+            elif step == 'attach':
+                if (withdrawn or worker in retired or (worker in finished and state != worker)
+                        or run.tasks[worker]['request'] != key):
+                    with self.assertRaises(routing.Refusal):
+                        route(deepcopy(run), key, worker)
+                else:
+                    route(run, key, worker)
+                    state = worker
+
+            if state in run.tasks and (withdrawn or state in retired or state != worker):
+                state = 'pending'
+            (self.workspace / 'plan.json').write_text(json.dumps({'tasks': list(run.tasks.values())}))
+            preview = deepcopy(run)
+            self.assertEqual(routing.capture(preview)['requests'], [key], step)
+            todo = routing.direct_pending(self.workspace.parent, preview.lead, [preview.goal])
+            held = intake.launch_holds(preview, {'grants': []})
+            self.assertEqual(worker not in held, state == worker, step)
+            if state == worker:
+                self.assertFalse(todo, step)
+                with self.assertRaises(routing.Refusal):
+                    route(preview, key)
+            else:
+                self.assertEqual([(r['id'], 'waiting' in r) for r in todo], [(key, state == 'held')], step)
+                self.assertEqual(route(preview, key)['disposition'], 'hold', step)
+
+
+class DirectAttachments(RequestFixture):
+    def setUp(self):
+        super().setUp()
+        self.publish(self.owner(self.speed))
+        self.enter()
+        self.key, = self.query('pending')['requests']
+        self.ok('record', '--kind', 'directive', '--source-ref', 'M-original', '--principal', 'owner',
+                '--text', self.speed, *self.writer())
+        self.route = ('route', '--role', 'lead', '--request', self.key, '--reason', 'One worker', '--disposition')
+
+    def sync_workers(self, assigned, retired=False):
+        dates = self.research.copy()
+        audit = {**self.research, 'name': 'audit', 'seatReason': 'Review verification work',
+                 'acceptance': ['Preserve coverage']}
+        if retired:
+            dates['supersededBy'] = ['audit']
+        assigned_worker = dates if assigned == 'dates' else audit
+        assigned_worker['request'] = self.key
+        self.plan(dates, audit, {**self.review, 'dependsOn': ['dates', 'audit']}, rootSlug='one',
+                  repoUrl=None, baseBranch=None, acceptanceCriteria=['Do not invent a date'])
+        self.ok('sync', seen=False)
+        self.quality('freeze').check_returncode()
+        self.enter()
+        self.observe()
+
+    def test_superseded_worker_cannot_take_a_request(self):
+        self.sync_workers('dates', retired=True)
+        self.refused(*self.route, 'attach', '--link', 'dates', *self.writer())
+        self.assertEqual(self.query('pending')['requests'], [self.key])
+        self.refused('reserve', '--task', 'dates')
+
+    def test_moved_request_can_be_held_or_reattached_without_losing_history(self):
+        self.sync_workers('dates')
+        attach = (*self.route, 'attach', '--link', 'dates')
+        first = self.ok(*attach, *self.writer())['receipt']
+        self.query('clear')
+        self.refused(*self.route, 'hold', *self.writer())
+        self.sync_workers('audit')
+        self.assertEqual(self.query('pending')['requests'], [self.key])
+        self.refused(*attach, *self.writer())
+        self.assertNotIn('audit', self.ok('next')['launchable'])
+        second = self.ok(*self.route, 'attach', '--link', 'audit', *self.writer())['receipt']
+        self.assertIn('audit', self.ok('next')['launchable'])
+        self.sync_workers('dates')
+        self.ok(*self.route, 'hold', *self.writer())
+        self.assertEqual(self.query('clear')['held'], [self.key])
+        goal = json.loads((self.workspace.parent / 'goals' / f'{self.goal}.json').read_bytes())
+        self.assertEqual(goal['routeHistory'], [first, second])
 
 
 class LeadIntake(RequestFixture):
