@@ -69,7 +69,7 @@ class Cards(goals.GoalRuns):
         self.assertEqual(self.ok("reconcile")["inspections"]["dates"]["state"], "blocked")
 
     def test_claim_survives_restore_and_only_inspected_absence_permits_transfer(self):
-        mandate = {"role": "planner", "scope": "calendar", "seat": "worker_judgment", "contribution": "research",
+        mandate = {"role": "planner", "scope": "calendar", "seat": "judgment", "contribution": "research",
                    "discussion": "calendar options", "independence": "do not approve own work", "end": "date agreed"}
         self.decide("add", "--question", "Which calendar?", *FIELDS)
         goal = self.start(self.research, self.review, mandates=[mandate], decisionIds=["D1"])["goal"]

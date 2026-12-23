@@ -154,7 +154,7 @@ class AmpAuthority(GoalRuns):
 
 
 class Intake(GoalRuns):
-    planner = {"role": "planner", "scope": "date conventions", "seat": "worker_judgment",
+    planner = {"role": "planner", "scope": "date conventions", "seat": "judgment",
                "contribution": "research only", "discussion": "prepare calendar questions",
                "independence": "do not approve own work", "end": "calendar agreed"}
 

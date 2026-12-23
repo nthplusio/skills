@@ -36,7 +36,7 @@ class RecorderFault(Workspace):
             self.assertNotIn(first["id"], self.wake())
         self.diagnostic(second, "--failed", "reserve", "--reason", "timeout")
         self.assertEqual(self.wake(), "")
-        result = self.ok("continuation-check")
+        result = self.ok("stop-check")
         self.assertEqual(result["verdict"], "blocked")
         self.assertEqual(result["blocked"]["party"], "recorder maintainer")
         self.assertEqual({g["id"] for g in result["gates"] if g["kind"] == "recorder-fault"},

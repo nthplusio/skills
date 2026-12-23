@@ -478,7 +478,7 @@ def brief_text(record, plan, ledger, meta, rows, name, report, save_to, candidat
     monitor = coordination.is_monitor(task)
     if monitor:
         if task.get("seat") not in ("mechanical", "worker_mechanical"):
-            raise Refusal("use the cheapest configured worker_mechanical seat for the standing monitor")
+            raise Refusal("use the cheapest configured mechanical seat for the standing monitor")
         report = (f"{report} " if report else "") + (
             "Watch only the current watch list from the lead. Confirm its receipt in your own activity. "
             "Follow the standing monitor protocol in references/coordination.md. Message the lead once per "

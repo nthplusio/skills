@@ -28,13 +28,13 @@ def outcome(text, *criteria, **extra):
 
 
 class SeatBalance(goals.GoalRuns):
-    settings = {"seats": {"lead": "openai/gpt-6.3-astra@high", "worker": "openai/gpt-6.3-astra@high",
-                          "worker_judgment": "openai/gpt-6.3-astra@xhigh", "worker_mechanical": "openai/gpt-6.3-astra@medium",
+    settings = {"seats": {"lead": "openai/gpt-6.3-astra@high", "general": "openai/gpt-6.3-astra@high",
+                          "judgment": "openai/gpt-6.3-astra@xhigh", "mechanical": "openai/gpt-6.3-astra@medium",
                           "verifier": "openai/gpt-6.3-astra@high"}}
 
     def workers(self, above, total):
         return [{"name": f"part{i}", "type": "worker", "scopedGoal": f"Resolve conflict {i}",
-                 "seat": "worker_judgment" if i < above else "worker",
+                 "seat": "judgment" if i < above else "general",
                  "seatReason": f"Conflicting rules in section {i}"} for i in range(total)]
 
     def setUp(self):
@@ -84,7 +84,7 @@ class SeatBalance(goals.GoalRuns):
         self.assertEqual(refusal.count("ranks above the lead"), 3)
         self.assertEqual(self.ok("next")["token"], before)
         revised = self.workers(2, 4)
-        revised[2]["seat"] = "worker_mechanical"
+        revised[2]["seat"] = "mechanical"
         self.plan(*revised)
         self.ok("sync", seen=False)
         self.assertEqual(self.ok("reserve", "--task", "part2")["model"], "openai/gpt-6.3-astra@medium")
@@ -115,13 +115,13 @@ class SeatBalance(goals.GoalRuns):
 
     def test_explicit_model_rank_beats_name_and_effort(self):
         self.settings["model_ranks"] = [["z/lead"], ["a/worker"]]
-        self.settings["seats"].update(lead="z/lead@max", worker="a/worker@low")
+        self.settings["seats"].update(lead="z/lead@max", general="a/worker@low")
         self.assertIn("1 of 1", self.check(self.workers(0, 1))[0][0])
         self.assertIn("model_ranks", self.check(self.workers(1, 1))[0][0])
 
     def test_profile_switch_warns_for_verifier_without_counting_it_as_a_worker(self):
         self.settings.update(modelLimits={"primary": "exhausted"}, backup_seats={
-            "lead": "other/model@medium", "worker": "other/model@medium", "verifier": "other/model@high"})
+            "lead": "other/model@medium", "general": "other/model@medium", "verifier": "other/model@high"})
         errors, warnings = self.check(self.workers(0, 1) + [{"name": "audit", "seat": "verifier", "type": "verifier"}])
         self.assertIn("audit: give a task-specific seatReason", errors[0])
         self.assertEqual(warnings, ["audit: other/model@high ranks above the lead other/model@medium"])
@@ -252,7 +252,7 @@ class Progress(base.Workspace):
 class SeatedCriteria(base.Workspace):
     """A seated run whose criteria R1 and R2 are each broader than any one decision."""
     harness = "Amp"
-    dates = {"name": "dates", "type": "worker", "scopedGoal": "Reconcile the two dates", "seat": "worker_judgment",
+    dates = {"name": "dates", "type": "worker", "scopedGoal": "Reconcile the two dates", "seat": "judgment",
              "seatReason": "Two sources disagree"}
     review = {"name": "review", "type": "verifier", "seat": "verifier", "seatReason": "Check both sources",
               "scopedGoal": "Review the finding", "dependsOn": ["dates"]}
@@ -303,7 +303,7 @@ class SeatedCriteria(base.Workspace):
         self.ok("inspect", "--task", "dates", "--state", "working")
 
     def check(self):
-        done = self.run_cli("continuation-check")
+        done = self.run_cli("stop-check")
         return done.returncode, json.loads(done.stdout)
 
     def assert_only_monitor_missing(self):

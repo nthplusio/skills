@@ -53,7 +53,7 @@ def check_seats(plan, settings, lifecycle, overrides=None):
     workers = sum(task["type"] == "worker" for task in plan["tasks"])
     above = 0
     try:
-        lead_rank, standard = rank(lead), rank(seats["worker"])
+        lead_rank, standard = rank(lead), rank(seats["general"])
         for task in plan["tasks"]:
             name = task["name"]
             model = (overrides or {}).get(name) or lifecycle.resolve_seat(task, settings)["model"]
@@ -67,12 +67,12 @@ def check_seats(plan, settings, lifecycle, overrides=None):
             if actual > standard:
                 reason = " ".join(task.get("seatReason", "").casefold().split())
                 if not reason or reason in reasons:
-                    errors.append(f"{name}: give a task-specific seatReason for escalation above {seats['worker']}")
+                    errors.append(f"{name}: give a task-specific seatReason for escalation above {seats['general']}")
                 reasons.add(reason)
     except (ValueError, lifecycle.LifecycleError) as err:
         return [str(err)], warnings
     if above * 2 > workers:
-        errors.append(f"{above} of {workers} worker tasks rank above the lead {lead}; lower worker seats or raise the lead")
+        errors.append(f"{above} of {workers} worker tasks rank above the lead {lead}; lower their seats or raise the lead")
     return errors, warnings
 
 

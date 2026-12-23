@@ -16,7 +16,7 @@ Usage:
   run.py reply-card <workspace> --writer ID --seen TOKEN --source-ref ID --principal ID --text TEXT [--conversation ID]
   run.py plan-record <workspace> --writer ID --seen TOKEN
   run.py backup <workspace> --writer ID --remote NAME --branch BRANCH --commit SHA
-  run.py continuation-check <workspace> [--local-command TEXT]... [--wake report|wait|schedule [--until MOMENT]
+  run.py stop-check <workspace> [--local-command TEXT]... [--wake report|wait|schedule [--until MOMENT]
                             [--authorized-by TEXT]]
   run.py reserve <workspace> --writer ID --task NAME [--reuse HANDLE]
   run.py release <workspace> --writer ID --task NAME [--evidence TEXT]
@@ -68,7 +68,7 @@ an agent: the lead does that with the harness's own tools and records the
 result here. A running task was dispatched. A fresh host listing or a direct
 inspection shows whether its agent is at work. Every writing command but init takes --seen TOKEN, the token the
 latest next printed; a write, or an edit to plan.json, makes the token stale.
-continuation-check reads only. Run it before you end a turn, and after each interruption: it says continue,
+stop-check reads only. Run it before you end a turn, and after each interruption: it says continue,
 awaiting_event, awaiting_owner, blocked or complete, what to do next and, when you wait, how you come back and by
 when. It exits 1 for continue. Check canEndTurn even on exit 0: a bounded wait keeps this turn open.
 See references/coordination.md for repairs and pauses. checkpoint saves the lead's records to its store.
@@ -135,7 +135,7 @@ import binding  # noqa: E402
 
 DECLARATION = SKILL / "config" / "orchestrate.section.json"
 ASSETS = SKILL / "assets"
-SCHEMA_VERSION = 9
+SCHEMA_VERSION = 10
 EFFORTS = ["low", "medium", "high", "xhigh", "max"]
 PASSED = ("live-ui-verified", "unit-test-verified", "type-check-only")
 VERDICTS = PASSED + ("verifier-blocked", "verifier-failed", "not-verified")
@@ -382,6 +382,7 @@ def upgrade(state):
     # records beside state.json and seat settings in it, the other added the watchdog, the wait fact and a final
     # check's evidence. Every field either added is optional, so a file from either reads as it is.
     delegate_terms(state)  # version 8 to 9
+    seat_keys(state)  # version 9 to 10
     return version
 
 
@@ -399,6 +400,30 @@ def delegate_terms(state):
                 entry[key] = "delegate"
     if "ownerWait" in meta:
         meta["delegateWait"] = meta.pop("ownerWait")
+
+
+def seat_keys(state):
+    """Version 9 to 10: the frozen settings name seats by the work they do, so `worker` means only the agent
+    holding a task, and the watchdog's limit counts wakes. Every path that brings a state.json to the current
+    version calls this. A policy revision that matched the old keys is recomputed, so the rename is not a
+    policy change."""
+    meta = state.get("run") if isinstance(state.get("run"), dict) else {}
+    settings = meta.get("settings")
+    if not isinstance(settings, dict):
+        return
+    try:
+        matched = meta.get("policyRevision") == binding.policy_revision(meta)
+    except (KeyError, TypeError, AttributeError):
+        matched = False
+    for key in ("seats", "backup_seats"):
+        seats = settings.get(key)
+        if isinstance(seats, dict):
+            settings[key] = {lifecycle().RENAMED_SEATS.get(name, name): model for name, model in seats.items()}
+    limits = settings.get("limits")
+    if isinstance(limits, dict) and "watchdog_continuations" in limits:
+        limits["watchdog_wakes"] = limits.pop("watchdog_continuations")
+    if matched:
+        meta["policyRevision"] = binding.policy_revision(meta)
 
 
 def read_state(workspace):
@@ -804,6 +829,9 @@ def check_plan(plan, settings, depth, kinds=None, quality=None):
         if names.count(label) > 1:
             errors.append(f"{label}: name is used by more than one task")
         seat = task.get("seat")
+        if seat in lifecycle().RENAMED_SEATS:
+            warnings.append(f"{label}: seat {seat} is now {lifecycle().RENAMED_SEATS[seat]}; rename it in plan.json")
+            seat = lifecycle().RENAMED_SEATS[seat]
         seat = lifecycle().SEATS.get(seat, (seat,))[0]
         model = task.get("model")
         if fit := task.get("fit"):
@@ -813,7 +841,7 @@ def check_plan(plan, settings, depth, kinds=None, quality=None):
                                     or task.get("openPR") or task.get("agent", "delegate") != "delegate"):
             errors.append(f"{label}: support needs a seated, read-only worker without publication rights")
         if seat:
-            allowed = {"worker": ("worker", "worker_judgment", "worker_mechanical"),
+            allowed = {"worker": ("general", "judgment", "mechanical"),
                        "verifier": ("verifier",), "subplanner": ("sublead",)}
             if seat not in allowed[task["type"]]:
                 errors.append(f"{label}: seat {seat} does not match {task['type']}")
@@ -2412,7 +2440,7 @@ class Run:
         }
 
     def watchdog_limit(self):
-        return self.settings["limits"].get("watchdog_continuations", 3) or 0
+        return self.settings["limits"].get("watchdog_wakes", 3) or 0
 
     def watchdog_enabled(self):
         return self.watchdog_blocker() is None
@@ -2490,7 +2518,7 @@ class Run:
         changed = {**cursor, **({"linkPrefix": link_prefix} if link_prefix else {}),
                    **({"reportedAt": now()} if reported else {})}
         # A later checkout change must not revive a run whose final report the owner already received.
-        if reported and out["watchdog"] and continuation_check(self, out)["verdict"] == "complete":
+        if reported and out["watchdog"] and stop_check(self, out)["verdict"] == "complete":
             changed["finishedRevision"] = self.meta["revision"]
         if changed != cursor or not (self.workspace / CURSOR).exists():
             self.write_cursor(changed)  # first, so a report.md from before the file is not read as newer
@@ -2769,7 +2797,7 @@ class Run:
         elif actions:
             steps.extend(item["do"] for item in actions)
         else:
-            steps.append(continuation_check(self, out)["next"]["do"])
+            steps.append(stop_check(self, out)["next"]["do"])
         if out["settled"] and not out["acceptance"]["release"]:
             accept = out["acceptance"]
             what = ("an investigation: its tasks passed and nothing changed files, so there is nothing to release"
@@ -2907,12 +2935,17 @@ def read_ledger(path):
         return None, str(err)
 
 
-def load_settings(root):
+def load_settings(root, notes=None):
+    """(settings, revision). A key saved under its old name resolves as the new one; with `notes`, each is
+    added there as a warning naming the key to rename."""
     skills_config = sibling("skills_config")
     try:
         found = skills_config.resolve(root, "orchestrate", DECLARATION)
     except ValueError as err:
         raise Refusal(f"the orchestrate settings do not resolve: {err}")
+    if notes is not None:
+        notes += [f"the {item['layer']} settings name orchestrate.{item['from']}; rename it to "
+                  f"orchestrate.{item['to']}, which this run reads it as" for item in found["renamed"]]
     settings = found["values"]
     for key, value in settings.get("backup_seats", {}).items():
         if not re.fullmatch(r"[^@\s]+@[^@\s]+", value) or model_problem(value.partition("@")[0]):
@@ -3184,10 +3217,11 @@ def cmd_init(args):
         raise Refusal(f"{workspace / 'handoffs'} already holds {len(kept)} handoff(s) ({', '.join(kept[:3])}), so this "
                       "workspace held a run whose state.json is gone; do not restore state.json from state.json.bak "
                       "alone. Restore the verified generation before continuing")
-    settings, revision = load_settings(args.root)
+    renamed = []
+    settings, revision = load_settings(args.root, renamed)
     root = Path(args.root).resolve()
     agents, warning = read_agents(root, args.harness)
-    warnings = plan_or_refuse(plan, settings, args.depth, agents["kinds"])
+    warnings = plan_or_refuse(plan, settings, args.depth, agents["kinds"]) + renamed
     snapshot_policy(settings, plan, root)
     settings["seatPlan"] = any(t.get("seat") for t in plan["tasks"])
     if warning:
@@ -3282,8 +3316,9 @@ def cmd_sync(args):
             else:
                 del limited[profile]
             run.attention(f"Model profile {args.model_event}: {args.evidence.strip()}")
+        renamed = []
         if args.refresh_settings:
-            run.meta["settings"], run.meta["settingsRevision"] = load_settings(root)
+            run.meta["settings"], run.meta["settingsRevision"] = load_settings(root, renamed)
             run.settings = run.meta["settings"]
             limits["after"] = run.settings["limits"]
             if limits["after"] != limits["before"]:
@@ -3297,7 +3332,7 @@ def cmd_sync(args):
         else:
             warning = (f"discovery.json no longer maps the agents of {run.meta['harness']}; the run keeps the kinds "
                        "it recorded earlier")
-        warnings = plan_or_refuse(run.plan, run.settings, run.meta["depth"], run.meta["agents"]["kinds"], run.quality)
+        warnings = plan_or_refuse(run.plan, run.settings, run.meta["depth"], run.meta["agents"]["kinds"], run.quality) + renamed
         snapshot_policy(run.settings, run.plan, root)
         run.settings["ledgerRequired"] |= required
         run.settings["seatPlan"] = seat_plan
@@ -3493,7 +3528,7 @@ def cmd_plan_record(args):
 
 
 # --------------------------------------------------------------------------
-# Continuation check: whether the lead may end its turn
+# Stop check: whether the lead may end its turn
 # --------------------------------------------------------------------------
 
 WAKES = ("report", "wait", "schedule")
@@ -3520,7 +3555,7 @@ def report_gap(run, row):
     return None
 
 
-def continuation_check(run, out, local=(), wake=None, until=None, authorized_by=None, automatic=False):
+def stop_check(run, out, local=(), wake=None, until=None, authorized_by=None, automatic=False):
     return sibling("coordination").verdict(out, local, wake, until, authorized_by, automatic)
 
 
@@ -3545,7 +3580,7 @@ def run_gaps(out):
     return list(dict.fromkeys(gaps)) or ["its goal is not accepted; run next on it"]
 
 
-def cmd_continuation_check(args):
+def cmd_stop_check(args):
     at = datetime.now(timezone.utc)
     if args.wake in ("wait", "schedule"):
         if not args.until:
@@ -3570,7 +3605,7 @@ def cmd_continuation_check(args):
     if args.wake == "wait" and window and \
             datetime.fromisoformat(args.until) > at + timedelta(minutes=window):
         raise Refusal(f"--until {args.until} is past the {window} minute check: a wait is bounded, so time it out "
-                      "within limits.check_minutes, record what it shows, and run continuation-check again")
+                      "within limits.check_minutes, record what it shows, and run stop-check again")
     if args.wake == "schedule" and out["watchdog"]:
         raise Refusal("run sync --no-watchdog before using a scheduled wake; only one mechanism may resume the lead")
     if args.wake == "schedule":
@@ -3579,11 +3614,16 @@ def cmd_continuation_check(args):
                     g["source"]["observation"]["digest"] == hashlib.sha256(args.authorized_by.encode()).hexdigest()]
         if not lifecycle().authorize(None, "monitor", run.meta["runId"], matching, args.until)[0]:
             raise Refusal("a scheduled wake needs a current observed monitor grant for this run and its exact words")
-    report = continuation_check(run, out, local=[" ".join(text.split()) for text in args.local_command if text.strip()],
+    report = stop_check(run, out, local=[" ".join(text.split()) for text in args.local_command if text.strip()],
                                 wake=args.wake, until=args.until, authorized_by=(args.authorized_by or None))
     if report["verdict"] == "continue":
         raise Refusal(f"do not end your turn: {report['next']['do']} ({len(report['refusals'])} reason(s) in refusals)", report)
     return report
+
+
+def cmd_renamed_check(args):
+    raise Refusal(f"continuation-check is now stop-check: run run.py stop-check {shlex.quote(args.workspace)} with the "
+                  "same options. A continuation is a new run toward the same goal, not this check")
 
 
 def launch_handles(run):
@@ -4887,7 +4927,7 @@ def cmd_diagnostic(args):
                 if not args.repaired.strip() or not health.repair(run.workspace, args.writer, args.action, args.input_digest):
                     raise Refusal("supply a successful repair check and the exact current fault's action and input digest")
                 return {"ok": True, "cleared": args.action}
-            actions = continuation_check(run, run.overview(across=False))["refusals"]
+            actions = stop_check(run, run.overview(across=False))["refusals"]
             if not any(item.get("id") == args.action and item.get("inputDigest") == args.input_digest for item in actions):
                 raise Refusal("the same action and prerequisites did not recur on reload; follow next instead")
             health.record(run.workspace, args.writer, args.action, args.input_digest, args.failed, args.reason)
@@ -4911,7 +4951,7 @@ def scan_member(args, run, leading, pointers, limits, progress):
             pointers.append(f"{ws} (review unsynced plan before continuing)")
         else:
             out = run.overview(across=False)
-            report = continuation_check(run, out, automatic=True)
+            report = stop_check(run, out, automatic=True)
             progress[run.workspace.name] = run.progress(out)
             if report["verdict"] != "continue":
                 return True
@@ -4971,7 +5011,7 @@ def cmd_leads(args):
         workspace = records / name
         scope = diag.identity(name)
         if args.watchdog and ("lead" in held or scope in held):
-            continue  # a failed suspension cannot authorize another automatic continuation
+            continue  # a failed suspension cannot authorize another automatic wake
         owned = name in expected or args.handle is None
         try:
             if workspace.is_symlink():
@@ -5006,7 +5046,7 @@ def cmd_leads(args):
                     manual = True
     result = None
     if limits and not manual:
-        message = ("Orchestration watchdog: respect any pause or stop request. Read next and continuation-check for "
+        message = ("Orchestration watchdog: respect any pause or stop request. Read next and stop-check for "
                    "these runs. Reconcile existing launches and collect results before retrying. Continue within the "
                    "original authority and limits, or report the blocker.\n" + "\n".join(pointers))
         result = {"message": message, "limit": min(limits), "progress": plan_digest(progress)}
@@ -6172,7 +6212,9 @@ def main(argv=None):
     p.add_argument("--source-ref", required=True)
     p.add_argument("--authenticated", action="store_true")
     p.add_argument("--text", required=True)
-    p = command("continuation-check", cmd_continuation_check)
+    p = command("continuation-check", cmd_renamed_check)
+    p.add_argument("rest", nargs=argparse.REMAINDER)
+    p = command("stop-check", cmd_stop_check)
     p.add_argument("--local-command", action="append", default=[], metavar="TEXT",
                    help="a command you started on this machine whose result you have not read; repeat for each")
     p.add_argument("--wake", choices=WAKES,
@@ -6301,7 +6343,7 @@ def main(argv=None):
     p.add_argument("--handle", help="the lead's handle; without it, every unsettled run")
     mode = p.add_mutually_exclusive_group()
     mode.add_argument("--paths", action="store_true", help="print only each run's workspace path, one per line")
-    mode.add_argument("--watchdog", action="store_true", help="only opted-in runs needing continuation for --handle")
+    mode.add_argument("--watchdog", action="store_true", help="only opted-in runs needing a wake for --handle")
     mode.add_argument("--pause-watchdog", action="store_true", help="suspend automatic recovery for --handle until sync --watchdog")
     p.add_argument("--store", help="the lead's store, to report a lead whose record is gone; defaults to ORCHESTRATE_STORE")
     p.add_argument("--hook", metavar="HARNESS", help="the harness whose hook asks, named in the resume command it prints")

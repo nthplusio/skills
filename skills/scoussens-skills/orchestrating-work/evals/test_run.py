@@ -14,7 +14,7 @@ from datetime import datetime, timedelta, timezone
 
 SKILL = Path(__file__).resolve().parent.parent
 SCRIPT = SKILL / "scripts" / "run.py"
-CURRENT_SCHEMA = 9
+CURRENT_SCHEMA = 10
 RENDERER = SKILL.parent / "dashboard" / "scripts" / "render_dashboard.py"
 SONNET, OPUS = "anthropic/claude-sonnet-5-5", "anthropic/claude-opus-5-5"
 PASS = "## Status\nsuccess\n## Branch\n`feature/actual`\n## Verification\nunit-test-verified\nFindings: []\n"
@@ -680,7 +680,7 @@ class Upgrade(Workspace):
         """Lead records and seat settings came from one recorder, the watchdog and ownerWait from the other."""
         def records(state):
             state["run"].pop("delegateWait", None)
-            state["run"]["settings"]["limits"].pop("watchdog_continuations", None)
+            state["run"]["settings"]["limits"].pop("watchdog_wakes", None)
 
         def continuity(state):
             for key in ("policy", "ledgerRequired", "seatPlan", "determinationSource"):
@@ -729,6 +729,30 @@ class Upgrade(Workspace):
                          [("delegate", ["delegate"]), ("helper", ["helper"])])
         self.assertNotIn("ownerWait", state["run"])
         self.assertIn("delegateWait", state["run"])
+
+    def test_a_version_9_run_with_the_old_seat_keys_is_synced_to_the_new_ones_without_a_policy_change(self):
+        sys.path.insert(0, str(SKILL / "scripts"))
+        import binding
+        self.start(task("a"))
+        before = self.state()["run"]
+        old = {"general": "worker", "judgment": "worker_judgment", "mechanical": "worker_mechanical"}
+
+        def version_9(state):
+            meta = state["run"]
+            meta["schemaVersion"] = 9
+            meta["settings"]["seats"] = {old.get(k, k): v for k, v in meta["settings"]["seats"].items()}
+            meta["settings"]["backup_seats"] = {"worker": "other/general@high"}
+            meta["settings"]["limits"]["watchdog_continuations"] = meta["settings"]["limits"].pop("watchdog_wakes")
+            meta["policyRevision"] = binding.policy_revision(meta)
+        self.edit_state(version_9)
+
+        self.assertEqual(self.ok("sync")["upgradedFrom"], 9)
+        meta = self.state()["run"]
+        self.assertEqual(meta["settings"]["seats"], before["settings"]["seats"])
+        self.assertEqual(meta["settings"]["backup_seats"], {"general": "other/general@high"})
+        self.assertEqual(meta["settings"]["limits"], before["settings"]["limits"])
+        self.assertEqual(meta["policyRevision"], binding.policy_revision(meta))
+        self.assertEqual(meta.get("policyHistory", []), before.get("policyHistory", []))
 
     def test_a_schema_1_discovery_is_refused_with_the_migrate_command(self):
         self.harness = "Amp"
@@ -1684,6 +1708,31 @@ class Settings(Workspace):
         self.assertEqual(found["free"], 7)
 
 
+class RenamedSettings(Workspace):
+    settings = {"seats": {"worker": f"{SONNET}@low", "worker_judgment": f"{OPUS}@low"},
+                "backup_seats": {"worker_mechanical": "other/copy@medium"}, "limits": {"watchdog_continuations": 1}}
+
+    def test_settings_saved_under_the_old_names_are_used_and_each_is_named_for_renaming(self):
+        # Catches: an old key failing as unknown, being dropped for the default, or renamed without telling the owner.
+        warnings = self.start(task("a"))["warnings"]
+        for old, new in (("seats.worker", "seats.general"), ("seats.worker_judgment", "seats.judgment"),
+                         ("backup_seats.worker_mechanical", "backup_seats.mechanical"),
+                         ("limits.watchdog_continuations", "limits.watchdog_wakes")):
+            self.assertIn(f"orchestrate.{old}; rename it to orchestrate.{new}", "\n".join(warnings))
+        frozen = self.state()["run"]["settings"]
+        self.assertEqual((frozen["seats"]["general"], frozen["seats"]["judgment"], frozen["backup_seats"],
+                          frozen["limits"]["watchdog_wakes"]),
+                         (f"{SONNET}@low", f"{OPUS}@low", {"mechanical": "other/copy@medium"}, 1))
+        self.assertFalse({"worker", "worker_judgment"} & frozen["seats"].keys())
+
+    def test_a_plan_task_on_an_old_seat_key_still_runs_and_is_named_for_renaming(self):
+        self.plan(task("a", seat="worker_judgment", seatReason="two sources disagree", model=f"{OPUS}@low"))
+        warnings = self.ok("check")["warnings"]
+        self.assertIn("a: seat worker_judgment is now judgment; rename it in plan.json", warnings)
+        self.assertEqual(self.start(task("a", seat="worker_judgment", seatReason="two sources disagree",
+                                        model=f"{OPUS}@low"))["tasks"], 1)
+
+
 class Timing(Workspace):
     settings = {"limits": {"hours": 1, "task_hours": 2}}
 
@@ -2549,11 +2598,11 @@ class Hooks(Workspace):
     def test_watchdog_limit_is_pinned_until_refresh_and_zero_disables_all_hooks(self):
         self.plan(task("a"))
         self.ok("init", "--watchdog")
-        self.edit_state(lambda s: s["run"]["settings"]["limits"].pop("watchdog_continuations"))
+        self.edit_state(lambda s: s["run"]["settings"]["limits"].pop("watchdog_wakes"))
         config = self.root / ".nthplusio-skills" / "config.json"
         for old, limit in ((3, 2), (2, 0)):
             config.write_text(json.dumps({"schema_version": 1, "sections": {"orchestrate": {
-                "limits": {"watchdog_continuations": limit}}}}))
+                "limits": {"watchdog_wakes": limit}}}}))
             self.assertEqual(self.amp_event("lead", "done")["maxContinuations"], old)
             self.ok("sync", "--refresh-settings")
         self.assertFalse(self.ok("next")["watchdog"])

@@ -17,7 +17,7 @@ Other repositories have already saved these keys, so the renames need a migratio
 | 5 | `<!-- orchestration-outcome: … -->` and `## Outcome` | `<!-- orchestration-result: … -->` and `## Result` | `consolidating-orchestration` SKILL.md, check.py and tests; `docs/plans/outcomes.md`; "Outcome so far" in `tracking-projects` becomes "Result so far" |
 | 6 | `run.py continuation-check` | `run.py stop-check` | `orchestrating-work` run.py, SKILL.md, references and evals |
 | 7 | Setting `watchdog_continuations` | `watchdog_wakes` | `orchestrating-work` settings declaration, state schema, run.py, `stop.md` |
-| 8 | Seat keys `worker` and `worker_judgment` | `general` and `judgment` | `orchestrating-work` settings declaration, `plan.md` examples, run.py, evals |
+| 8 | Seat keys `worker`, `worker_judgment` and `worker_mechanical`, in `seats` and `backup_seats` | `general`, `judgment` and `mechanical` | `orchestrating-work` settings declaration, `plan.md` examples, run.py, lifecycle.py, coordination.py, quality.py, planning.py, plan and state schemas (run state schema 9 to 10), evals; the settings resolver's `renamedFrom` in `configuring-skills` and its copies |
 
 Prose that uses "owner" for an agent, such as "work owner" in `harness-discovery` and `dashboard/references/dashboard-layout.md`, changes in the same commit as the key it describes. "Owner" for the person stays everywhere.
 
@@ -32,9 +32,10 @@ Prose that uses "owner" for an agent, such as "work owner" in `harness-discovery
 - [x] `tracking-projects record.py run` reads a schema 3 status record, and refuses schema 2 with a message naming the refresh command.
 - [x] A follow-up without an assignee shows "Needs an assignee".
 - [x] `consolidating-orchestration check.py` passes a plan with the new marker and `## Result`, and still passes the existing `docs/plans/outcomes.md`.
-- [ ] `run.py stop-check` behaves exactly as `continuation-check` did, and `run.py continuation-check` exits with an error naming `stop-check`.
-- [ ] The settings resolver accepts `seats.general`, `seats.judgment` and `watchdog_wakes`. Given `seats.worker`, `seats.worker_judgment` or `watchdog_continuations`, it uses the value and reports the new name to rename it to.
-- [ ] `npm run verify` passes.
+- [x] `run.py stop-check` behaves exactly as `continuation-check` did, and `run.py continuation-check` exits with an error naming `stop-check`.
+- [x] The settings resolver accepts `seats.general`, `seats.judgment`, `seats.mechanical` and `watchdog_wakes`. Given `seats.worker`, `seats.worker_judgment`, `seats.worker_mechanical` or `watchdog_continuations`, it uses the value and reports the new name to rename it to.
+- [x] `sync` brings run state from schema 9 to 10 with the frozen seat and watchdog keys renamed, and without recording a policy change.
+- [x] `npm run verify` passes.
 
 ## How to verify
 

@@ -68,7 +68,7 @@
       "additionalProperties": false,
       "properties": {
         "schemaVersion": {
-          "const": 9
+          "const": 10
         },
         "policyRevision": {"type": "string"},
         "policyHistory": {"type": "array", "items": {"type": "object"}},
@@ -310,7 +310,7 @@
               "type": "integer",
               "minimum": 0
             },
-            "watchdog_continuations": {
+            "watchdog_wakes": {
               "type": "integer",
               "minimum": 0
             }

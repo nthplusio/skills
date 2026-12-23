@@ -95,7 +95,7 @@ The check reads every run again each time, so a change after integration reopens
 Three things require `goalWide` to be accepted:
 
 - `record --kind delivery`, which also requires the run's own `goalAccepted`. It stores the latest check of every live criterion of each accepted run, with its state and run name, and the state of every run.
-- A `complete` verdict from `continuation-check`. When a sibling has work the lead can do, `continue` names that workspace and the action. Look in `goalWide.actions` before waiting. A genuine external hold does not create work.
+- A `complete` verdict from `stop-check`. When a sibling has work the lead can do, `continue` names that workspace and the action. Look in `goalWide.actions` before waiting. A genuine external hold does not create work.
 - `readyToConsolidate` in `next` for a delivered outcome. Consolidation also requires closeout across runs, including after cancellation.
 
 A delivered goal whose evidence goes stale keeps its status, and `next` adds a notice that the evidence is no longer current.

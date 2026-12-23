@@ -138,6 +138,7 @@ def upgraded(files, lead, goals, runs):
             meta["settings"].setdefault("sources", {"determination": meta["settings"].get("determinationSource", "unknown")})
         meta["schemaVersion"] = run.SCHEMA_VERSION
         run.delegate_terms(state)
+        run.seat_keys(state)
         planning.assign_keys(meta, plan)
         meta["policyRevision"] = binding.policy_revision(meta)
         meta["revision"] += 1

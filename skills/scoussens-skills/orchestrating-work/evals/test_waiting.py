@@ -17,7 +17,7 @@ import test_run as base
 from test_continuation import CLOSES, Checkpoint, later
 from test_run import task
 
-MONITOR = {"name": "monitor", "type": "worker", "support": "verification", "seat": "worker_mechanical",
+MONITOR = {"name": "monitor", "type": "worker", "support": "verification", "seat": "mechanical",
            "seatReason": "Read-only status checks", "scopedGoal": "Watch the active assignments"}
 
 
@@ -289,7 +289,7 @@ class Wakes(Checkpoint):
 
     def seated(self, *tasks, monitored=False):
         self.env["ORCHESTRATE_STORE"] = str(self.root / "store")
-        seated = [{**{k: v for k, v in t.items() if k != "model"}, "seat": "worker", "seatReason": "bounded"} for t in tasks]
+        seated = [{**{k: v for k, v in t.items() if k != "model"}, "seat": "general", "seatReason": "bounded"} for t in tasks]
         if monitored:
             seated.append(MONITOR)
         self.plan(*seated, authority=CLOSES)
@@ -374,7 +374,7 @@ class Wakes(Checkpoint):
         self.assertTrue(self.check()["canEndTurn"])
         self.seen("a", note="Worker confirmed progress after the monitor receipt")
         expires = datetime.fromisoformat(self.row("monitor")["inspected"]["at"]) + timedelta(minutes=30)
-        _, stale, _ = preflight.Preflight.command(self, expires, "continuation-check", self.workspace)
+        _, stale, _ = preflight.Preflight.command(self, expires, "stop-check", self.workspace)
         self.assertEqual(self.kinds_of(stale), ["unverified-wake"])
         self.assertFalse(stale["canEndTurn"])
         self.seen("monitor", state="idle", note=refreshed["receipt"])
@@ -473,7 +473,7 @@ class Wakes(Checkpoint):
         self.start(task("a"))
         self.legacy_wait()
         self.seen("a")
-        self.assertIn("30 minute", self.refused("continuation-check", "--wake", "wait", "--until", later(45)))
+        self.assertIn("30 minute", self.refused("stop-check", "--wake", "wait", "--until", later(45)))
         self.assertEqual(self.kinds_of(self.check("--wake", "wait", "--until", later(25), safe=False)), ["unverified-wake"])
 
     def test_an_advisory_deadline_is_never_a_wake(self):
@@ -536,7 +536,7 @@ class SeatedAcceptance(Checkpoint):
 
     def test_owed_work_holds_goal_acceptance_until_settled(self):
         self.env["ORCHESTRATE_STORE"] = str(self.root / "store")
-        dates = {"name": "dates", "type": "worker", "scopedGoal": "Reconcile the two dates", "seat": "worker_judgment",
+        dates = {"name": "dates", "type": "worker", "scopedGoal": "Reconcile the two dates", "seat": "judgment",
                  "seatReason": "Two sources disagree", "pathsAllowed": []}
         review = {"name": "review", "type": "verifier", "seat": "verifier", "seatReason": "Check both sources",
                   "scopedGoal": "Review the finding", "dependsOn": ["dates"]}

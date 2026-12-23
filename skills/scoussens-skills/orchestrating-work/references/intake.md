@@ -11,7 +11,7 @@ Add only the roles the goal needs to `plan.json`. The run supplies the goal. The
 ```json
 {
   "mandates": [{
-    "role": "planner", "seat": "worker_judgment", "scope": "source coverage",
+    "role": "planner", "seat": "judgment", "scope": "source coverage",
     "contribution": "research only", "discussion": "prepare questions about conflicting dates",
     "independence": "do not verify your own findings", "end": "source list agreed"
   }]

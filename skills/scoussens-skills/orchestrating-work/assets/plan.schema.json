@@ -102,7 +102,7 @@
         "mandate": {"$ref": "#/$defs/name"},
         "launchRule": {"$ref": "#/$defs/text"},
         "request": {"$ref": "#/$defs/text"},
-        "seat": {"enum": ["standard", "judgment", "mechanical", "worker", "worker_judgment", "worker_mechanical", "verifier", "sublead"]},
+        "seat": {"enum": ["standard", "general", "judgment", "mechanical", "verifier", "sublead", "worker", "worker_judgment", "worker_mechanical"]},
         "seatReason": {"$ref": "#/$defs/text", "description": "Above standard, explain the escalation or isolated design choice specific to this task."},
         "fit": {
           "type": "object", "additionalProperties": false, "required": ["environment", "route", "collect", "proves"],

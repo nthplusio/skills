@@ -46,7 +46,7 @@ class HookHealth(base.Workspace):
         self.assertEqual(before["progress"], json.loads(self.command("leads", "--watchdog"))["progress"])
         self.assertIn(str(self.workspace), before["message"])
         self.assertEqual(self.ok("next")["launchable"], ["a"])
-        expected = json.loads(self.run_cli("continuation-check").stdout)["refusals"][0]
+        expected = json.loads(self.run_cli("stop-check").stdout)["refusals"][0]
         self.assertIn(expected["kind"], before["message"])
         for n in range(20):
             client = "codex" if n % 2 else "claude"
