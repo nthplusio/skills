@@ -89,6 +89,12 @@ For **design decisions**, the owner can also write `D7a`, `7 a. 8 b.`, `7a 8b`, 
 
 **The export cannot reveal a rewrite that leaves no visible difference on first inspection.** If in doubt, ask for a fresh direct reply after the current card.
 
+Known limits of the reader:
+
+- It misses a repeated card whose heading is a link, such as `**[D7. Which time zone?](url)**`. If that repeat swaps the options, a design answer still counts toward the earlier card. Print the card with `decisions.py card` and never edit its heading. Launch limits and grants are unaffected, because they need the owner's exact words.
+- It refuses a grant or card reply that has neither `fromWebOrApp` nor `sentAt`, even from the owner. Ask for a fresh direct message.
+- It can read an option such as `Send at 9 a.m. daily.` as a second numbered choice and refuse the button. Ask for a numbered reply.
+
 For a **launch limit**, use the exact question `Worker start limit for goal <goal-id>?` with options such as `Limit this goal to 5 worker starts.` and `Remove the worker start limit.` Repeat the recommended option verbatim. Offer each whole option as a button, for example `**D7b.** Remove the worker start limit.` The owner can also type `D7b. Remove the worker start limit.` Their own message must contain the number, letter and entire matching option, even when linking an earlier ruling. A letter alone, `D7b`, other words or `All recommended` cannot change the limit.
 
 Only a `budget` ruling for that goal can set or remove a limit. Use `--purpose budget` when linking it, then `run.py budget <workspace> --decision D7 --ceiling 5` or `--unlimited` for an explicit release. If an earlier ruling lacks the owner's full option, preserve it and ask for a new launch decision before starting workers. A design reply grants neither a budget change nor an external effect.
