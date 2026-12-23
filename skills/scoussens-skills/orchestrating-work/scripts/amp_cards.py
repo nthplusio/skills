@@ -11,7 +11,8 @@ import repo_plan
 from persistence import Refusal
 
 
-CONFIRM = "Ask the owner for a fresh direct reply like D7a after showing the current card, without other instructions."
+CONFIRM = ("Show the current card and ask for a fresh direct reply without other instructions. "
+           "For design use D7a. For a launch limit offer the exact option as a button, including its number and letter.")
 HEADING = re.compile(r"^\*\*(D[1-9][0-9]*)\. ", re.M)
 # A possible display needs a heading position and a heading cue. A mention alone does not replace a card.
 POSSIBLE = re.compile(r"""
@@ -37,14 +38,14 @@ TITLE = re.compile(r''' +(?:"[^"<>`]*"|'[^'<>`]*'|\([^()<>`]*\))\)''')
 TARGET = re.compile(r"[^<>`\s\\]+")
 GALLERIES = (":::gallery side-by-side", ":::gallery grid", ":::gallery carousel")
 INLINE = re.compile(r"""(?:
-    [^<`\[\]|\\$]+                   # plain text, emphasis and list markers
+    [^<`\[\]|\\]+                    # plain text, emphasis and list markers
     | <(?![a-zA-Z/!?])               # comparison, not an HTML opener
     | `[^`]+`(?!`)                   # a single complete inline code span
     | (?<!!)\[                       # never an inline image
       (?: [^\[\]`<>\\]*\](?![:(])    # literal brackets or a task box
         | (?P<link>(?:[^\[\]`<>\\]|`[^`]+`(?!`))*\]\()  # link label with complete code spans
       )
-    | \$[0-9] | \\["\\nt\[\]]         # prices, quoted earlier answers and escaped brackets
+    | \\["\\nt\[\]]                   # quoted earlier answers and escaped brackets
 )""", re.X)
 
 
@@ -135,6 +136,10 @@ def check_card(body):
         raise Refusal("opening divider may start front matter")
     if re.search(r"~~|~(?=\S)[^~]*?(?<=\S)~", body):
         raise Refusal("possible strikethrough or tilde fence")
+    # A single currency sign or two prices like $5 and $10 do not delimit math.
+    plain = re.sub(r"`[^`\n]+`", "code", body)
+    if re.search(r"\$\$[\s\S]+?\$\$|\$(?=[^\s$])[^$]+(?<!\s)\$(?![0-9])", plain):
+        raise Refusal("possible math delimiters")
     table = in_card = False
     gallery_images = None
     for i, line in enumerate(lines):
@@ -185,12 +190,11 @@ def check_card(body):
         raise Refusal("unclosed gallery")
 
 
-def check_message(message, ids, blocks):
+def check_message(message, ids, blocks, owner):
     ref = message.get("protocolMessageID")
     if not intake.text(ref) or ids[ref] != 1:
         raise Refusal("missing or duplicate message ID")
-    if (not intake.original_message(message) or any(k in info for info in (message, message.get("meta", {}))
-            for k in ("fromPersonalAccessToken", "fromPersonalAccessTokenID", "fromExternalPlatform"))):
+    if intake.message_origin(message, owner) != "original":
         raise Refusal("not an original lead conversation message")
     content = message.get("content")
     if (not isinstance(content, list) or not content or not all(isinstance(c, dict) and intake.text(c.get("type")) for c in content)
@@ -229,7 +233,7 @@ def timeline(messages, ids, owner, thread):
             keys = list(possible_headings(raw))
         try:
             # A recognized resume pointer is context, not part of the owner's answer.
-            check_message(message, ids, text if role == "assistant" else blocks[:1])
+            check_message(message, ids, text if role == "assistant" else blocks[:1], owner)
             if role == "assistant":
                 if not body:
                     continue
@@ -251,7 +255,7 @@ def timeline(messages, ids, owner, thread):
             history.update(intake.digest(card).encode())
             latest.update(dict.fromkeys(keys, card))
             continue
-        if role == "user" and message.get("meta", {}).get("fromUserID") == owner and unedited(message, thread):
+        if role == "user" and unedited(message, thread):
             words = blocks[0].get("text")
             if intake.text(words) and not words.startswith(("[orchestrating-work:watchdog]", "Orchestration watchdog:")):
                 replies[ref] = {"at": at, "text": words, "count": len(cards), "start": start,
@@ -362,16 +366,26 @@ def choices(words, shown, at, batch):
     raise Refusal("Ambiguous or qualified answer. " + CONFIRM)
 
 
-def purpose(entry, option, goal):
+def launch_choice(words):
+    """The owner's own words must determine the limit even without a card or ledger."""
+    label = BUTTON_CHOICE.match(words)
+    if not label:
+        return None
+    option = re.fullmatch(r"[.:]? +(Remove the worker start limit\.|Limit this goal to (0|[1-9][0-9]{0,8}) worker starts?\.)",
+                          words[label.end():])
+    if option:
+        return {"decision": "D" + label[1], "choice": (label[2] or label[3]).lower(),
+                "ceiling": int(option[2]) if option[2] else None}
+
+
+def purpose(entry, words, goal):
     if not entry["question"].startswith(LIMIT):
         return {"purpose": "design"}
     if entry["question"] != f"{LIMIT}{goal}?":
         raise Refusal("Show a launch card for the current goal. " + CONFIRM)
-    if option == "Remove the worker start limit.":
-        return {"purpose": "budget", "ceiling": None}
-    if limit := re.fullmatch(r"Limit this goal to (0|[1-9][0-9]{0,8}) worker starts?\.", option):
-        return {"purpose": "budget", "ceiling": int(limit[1])}
-    raise Refusal("Show an explicit goal launch ceiling or release as in references/amp.md. " + CONFIRM)
+    if not (choice := launch_choice(words)):
+        raise Refusal("Show an explicit goal launch ceiling or release as in references/amp.md. " + CONFIRM)
+    return {"purpose": "budget", "ceiling": choice["ceiling"]}
 
 
 def scoped(run):
@@ -413,22 +427,25 @@ def selections(run, host, source):
         # The recap must not supply its own evidence, or allow a later display to rewrite history.
         latest = timeline["prior"].get(ref, {})
     shown, batch, offers = shown_before(run, timeline, reply, latest)
-    if offers:
-        match = BUTTON_CHOICE.match(reply["text"])
+    match = BUTTON_CHOICE.match(reply["text"])
+    numbered = "D" + match[1] if match else None
+    limit = shown.get(numbered) and shown[numbered][0]["question"].startswith(LIMIT)
+    if limit or offers:
         if (not match or BUTTON_CHOICE.search(reply["text"], match.end())
                 or re.match(r"\s*(?:/|,|&|or\b|and\b)\s*" + LETTER + r"(?!\w)", reply["text"][match.end():], re.I)):
             raise Refusal("A button must start with one numbered choice. " + CONFIRM)
-        key = "D" + match[1]
-        if not shown.get(key) or shown[key][1] not in offers:
+        if offers and (not shown.get(numbered) or shown[numbered][1] not in offers):
             raise Refusal("The current card did not offer this button. " + CONFIRM)
-        picks = {key: (match[2] or match[3]).lower()}
+        picks = {numbered: (match[2] or match[3]).lower()}
     else:
         picks = choices(reply["text"].removeprefix("Confirm "), shown, reply["at"], batch)
     for key, letter in picks.items():
         if not shown.get(key) or ord(letter) - 97 >= len(shown[key][0]["options"]):
             raise Refusal("No matching current card and option before this reply. " + CONFIRM)
-        if offers and not quotes_option(shown[key][0], letter, reply["text"][match.end():]):
-            raise Refusal("The button must quote the selected option. " + CONFIRM)
+        entry = shown[key][0]
+        if offers or entry["question"].startswith(LIMIT):
+            if key != numbered or not quotes_option(entry, letter, reply["text"][match.end():]):
+                raise Refusal("The owner must quote the selected option. " + CONFIRM)
     if confirming:
         if (prompt != confirmation(run, list(picks), latest) or intake.moment(stamp) >= intake.moment(reply["at"])
                 or any(max(intake.moment(shown[k][0]["ruling"]["at"]), intake.moment(shown[k][2]))
@@ -468,7 +485,7 @@ def proof(run, host, source, principal, *, decision=None, part=None, words=None)
             raise Refusal("Reconcile the ledger's conflicting option without overwriting it. " + CONFIRM)
     permission = {"kind": "ruling", "scope": "goal", "goal": goal, "decision": decision, "choice": label,
                   "card": presentation.revision(entry), "shownIn": ref, "shownAt": at,
-                  "ampStamp": reply["stamp"], **purpose(entry, option, goal)}
+                  "ampStamp": reply["stamp"], **purpose(entry, reply["text"], goal)}
     # A multi-answer reply can have one request part and several distinct decision receipts.
     part = "card:" + decision
     return {"id": intake.identity("Amp", thread, source, part), "host": "Amp", "conversation": thread,

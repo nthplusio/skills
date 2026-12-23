@@ -64,11 +64,19 @@ def amp_control(words, goal, member):
             "action": action, "target": target, "recipient": recipient, "until": until}
 
 
-def original_message(message):
+def message_origin(message, owner=None):
+    """Keep unsigned requests in the inbox, but never take authority from them."""
     markers = ("fromExecutorThreadID", "threadSend", "fromToolUseID", "fromSubagentToolUseID", "fromAutomation",
                "automationType", "scheduleID", "fromScheduleID", "fromPlugin", "watchdog", "relay")
-    return all(isinstance(info, dict) and all(info.get(key) is None for key in markers)
-               for info in (message, message.get("meta", {})))
+    meta = message.get("meta", {})
+    if not isinstance(meta, dict) or any(info.get(k) is not None for info in (message, meta) for k in markers):
+        return "excluded"
+    if any(k in info for info in (message, meta)
+           for k in ("fromPersonalAccessToken", "fromPersonalAccessTokenID", "fromExternalPlatform")):
+        return "unverified"
+    if owner and message.get("role") == "user" and meta.get("fromUserID") != owner:
+        return "excluded" if meta.get("fromUserID") is not None else "unverified"
+    return "original"
 
 
 @lru_cache(maxsize=1)
@@ -109,7 +117,8 @@ def classify_amp(export, thread, owner, since):
         if not text(ref) or ids[ref] != 1 or not isinstance(meta, dict):
             raise Refusal("incomplete or ambiguous prompt identity")
         prompts.append(ref)
-        if not original_message(message) or meta.get("fromUserID") not in (None, owner):
+        origin = message_origin(message, owner)
+        if origin == "excluded":
             continue
         at = moment(message.get("createdAt"))
         if at < created:
@@ -130,7 +139,7 @@ def classify_amp(export, thread, owner, since):
                          and meta.get("quickReplyAfterDelivery") is True)
         revision = max(0, version - context - delivered)
         edited = message.get("editedAt") is not None
-        author = meta.get("fromUserID")
+        author = owner if origin == "original" else None
         messages.append({"conversation": thread, "id": ref, "author": author, "revision": str(revision),
                          "at": message["createdAt"], "observedAt": observed.isoformat(), "text": words,
                          "edited": edited or revision != 0, "explicitEdit": edited,
@@ -242,7 +251,8 @@ def adapter(run):
             # A separate adapter may supply richer part semantics, never a substitute for the original.
             matches = [m for m in saved if all(m.get(k) == message[k] for k in
                        ("conversation", "id", "author", "revision", "at", "text"))]
-            if (message["author"] and len(matches) == 1 and matches[0]["parts"] and not message["edited"]
+            if (message["author"] and len(matches) == 1 and message_origin(matches[0]) == "original"
+                    and matches[0]["parts"] and not message["edited"]
                     and message["parts"]["1"]["kind"] == "request"):
                 message["parts"] = matches[0]["parts"]
         host["messages"] = [m for m in saved if m.get("conversation") != run.lead["handle"]] + fresh["messages"]
@@ -278,6 +288,7 @@ def observe(run, source, conversation, part, principal, *, rule=False, words=Non
             for item in run.lead.get("intake", {}).values():
                 proof = item.get("projection")
                 if (proof and not item.get("replaced") and proof["id"] == key and proof["author"] == principal
+                        and proof["permission"].get("purpose") != "budget"
                         and proof["ownershipRevision"] == run.lead["ownershipRevision"] and words is None):
                     return proof
         raise Refusal("refresh the lead's original observations with resume")
@@ -290,7 +301,7 @@ def observe(run, source, conversation, part, principal, *, rule=False, words=Non
                           "one direct confirmation in the form in references/amp.md")
         raise Refusal("need one matching original host observation; reconcile missing or conflicting sources")
     original = matches[0]
-    if not rule and (not original_message(original) or original.get("truncated") or original.get("deleted")):
+    if message_origin(original) != "original" or original.get("truncated") or original.get("deleted"):
         raise Refusal("a relay or incomplete observation cannot authorize an action")
     if not text(original.get("revision")) or not text(original.get("text")):
         raise Refusal("the original host observation needs exact words and a stable revision")
@@ -305,6 +316,8 @@ def observe(run, source, conversation, part, principal, *, rule=False, words=Non
         raise Refusal("the observed author does not own this goal")
     parts = original.get("parts")
     permission = parts.get(part) if isinstance(parts, dict) else None
+    if host["host"] == "Amp" and isinstance(permission, dict) and permission.get("purpose") == "budget":
+        raise Refusal("Use the lead's launch card and offer the exact option as a button.")
     if member and member != "goal" and member not in run.goal["members"]:
         raise Refusal("the observed source belongs to another goal")
     if (not isinstance(permission, dict) or "ampStamp" in permission
