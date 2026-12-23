@@ -133,7 +133,7 @@ def classify_amp(export, thread, owner, since):
             continue
         if not words:
             raise Refusal("inspect the non-text original in the lead conversation")
-        # These protocol updates don't establish a visible edit. Controls still check the raw version.
+        # Track visible revisions for routing. Controls need the same delivery evidence as card replies.
         context = len(content) - len(visible)
         delivered = bool(meta.get("quickReply") and meta.get("quickReplyPending") is True
                          and meta.get("quickReplyAfterDelivery") is True)
@@ -143,7 +143,7 @@ def classify_amp(export, thread, owner, since):
         messages.append({"conversation": thread, "id": ref, "author": author, "revision": str(revision),
                          "at": message["createdAt"], "observedAt": observed.isoformat(), "text": words,
                          "edited": edited or revision != 0, "explicitEdit": edited,
-                         "control": author == owner and meta.get("fromWebOrApp") is True and version == 0
+                         "control": origin == "original" and amp_cards.unedited(message, thread)
                                     and len(visible) == 1 and not amp_cards.visibility_error(message, visible)})
     return messages, prompts, amp_cards.timeline(export["messages"], ids, owner, thread)
 
@@ -311,7 +311,7 @@ def observe(run, source, conversation, part, principal, *, rule=False, words=Non
     if moment(original.get("at")) > observed:
         raise Refusal("the observation predates the original")
     if not text(principal) or original.get("author") != principal:
-        raise Refusal("the principal is not the observed author")
+        raise Refusal("the principal is not the observed author; verify the byline or ask for a fresh direct message")
     if not rule and principal not in host["owners"].get(run.goal["id"], []):
         raise Refusal("the observed author does not own this goal")
     parts = original.get("parts")
@@ -340,7 +340,11 @@ def same(left, right):
 
 def require(proof, **fields):
     if any(proof["permission"].get(key) != value for key, value in fields.items()):
-        raise Refusal("the original observation does not authorize this action, target or scope")
+        why = "the original observation does not authorize this action, target or scope"
+        if proof["host"] == "Amp" and fields.get("kind") in ("grant", "revoke", "cancel"):
+            why += ("; run intake.py amp-sources <workspace> to check the original and scope. If missing, "
+                    "ask for a fresh direct message in the exact form in references/amp.md")
+        raise Refusal(why)
 
 
 def grant_source(run, args):
@@ -349,7 +353,9 @@ def grant_source(run, args):
                       "--authenticated --source-ref <message-id> --principal <owner-id> and matching scope")
     proof = observe(run, args.source_ref, args.conversation, args.part, args.principal,
                     rule=args.source_channel == "host-rule")
-    if not args.revoke:
+    if args.revoke:
+        require(proof, kind="revoke", grant=args.revoke)
+    else:
         require(proof, kind="grant", action=args.action, target=args.target, recipient=args.recipient,
                 until=args.until, effect="deny" if args.deny else "allow")
     return proof
