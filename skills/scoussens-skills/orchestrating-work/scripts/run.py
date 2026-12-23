@@ -481,7 +481,18 @@ def git(root, *args):
 
 
 def top_of(root):
-    found = git(root, "rev-parse", "--show-toplevel") if root else None
+    if not root:
+        return None
+    # Outside a checkout Git can only discover a .git entry or a bare repository
+    # in the physical ancestry. Leave explicit overrides and all candidates to Git.
+    if "GIT_DIR" not in os.environ:
+        try:
+            here = Path(root).resolve(strict=True)
+            if not any((p / marker).exists() for p in (here, *here.parents) for marker in (".git", "HEAD")):
+                return None
+        except (OSError, RuntimeError):
+            pass  # Let Git handle inaccessible paths and symlink loops.
+    found = git(root, "rev-parse", "--show-toplevel")
     return found.rstrip("\n") if found else None
 
 
