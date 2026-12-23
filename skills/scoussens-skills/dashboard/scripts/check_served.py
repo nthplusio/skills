@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Compare a hosted dashboard with the locally rendered file; never renders or invokes owners."""
+"""Compare a hosted dashboard with the locally rendered file; never renders or invokes workers."""
 
 import argparse
 import hashlib

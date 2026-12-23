@@ -36,7 +36,7 @@ discovery is needed; do not create another capability registry. Read
 
 Manual review needs durable submissions and receipts plus a named reviewer and
 reply channel, not `monitoring.wake`, `monitoring.notifications`, or
-`owners.message`. Static review uses an existing reply channel and preserves
+`delegates.message`. Static review uses an existing reply channel and preserves
 original responses and receipts in approved durable storage; it has no live
 form. Automatic review additionally requires a tested delivery and actual wake
 route. An installed companion or HTTP success does not establish that route.

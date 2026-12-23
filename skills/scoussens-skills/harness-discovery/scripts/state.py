@@ -82,7 +82,7 @@ EVENT_FACTS = ("context_event", "summary_event", "nearest_event")
 # Folders in which a skill keeps one file or folder per harness, named by the harness slug.
 ADAPTER_DIRS = ("adapters", "dialects", "harness", "references")
 FILES = {"discovery": "discovery.json"}
-CURRENT = {"discovery": 1}
+CURRENT = {"discovery": 2}
 OWNER = "harness-discovery"
 # A failure that already says what to run must not gain a second skill name.
 HINTS = ("run harness-discovery", "run state.py migrate")
@@ -256,7 +256,7 @@ def check_discovery(discovery):
         slugs[key] = name
         if "aliases" in facts:
             texts(facts["aliases"], f"{name}.aliases")
-        for field in ("context", "owner_term", "helper_term"):
+        for field in ("context", "delegate_term", "helper_term"):
             text(facts[field], f"{name}.{field}")
         observed = datetime.fromisoformat(facts["observed_at"].replace("Z", "+00:00"))
         if observed.tzinfo is None:
@@ -265,7 +265,7 @@ def check_discovery(discovery):
         if not facts["sources"]:
             raise ValueError("sources must identify the inspected tools or documentation")
         for section, fields in {
-            "owners": ("launch", "inspect", "message", "collect", "close", "resume"),
+            "delegates": ("launch", "inspect", "message", "collect", "close", "resume"),
             "helpers": ("invoke", "collect"),
             "monitoring": ("notifications", "wait", "wake"),
             "skills": ("load",),
@@ -274,8 +274,8 @@ def check_discovery(discovery):
             for field in fields:
                 if facts[section][field] is not None:
                     text(facts[section][field], f"{name}.{section}.{field}")
-        if facts["owners"]["workspace_model"] not in ("shared", "isolated", "selectable", "unknown"):
-            raise ValueError("owners.workspace_model must describe workspace sharing")
+        if facts["delegates"]["workspace_model"] not in ("shared", "isolated", "selectable", "unknown"):
+            raise ValueError("delegates.workspace_model must describe workspace sharing")
         for field in ("blocks_caller", "follow_up"):
             if facts["helpers"][field] is not None and type(facts["helpers"][field]) is not bool:
                 raise ValueError(f"helpers.{field} must be boolean or null")
@@ -621,7 +621,7 @@ def resolve(root, name):
     key = match(discovery["harnesses"], name)
     facts = deepcopy(discovery["harnesses"][key])
     facts["harness"] = {"name": key, "slug": slug(key), "context": facts["context"],
-                        "owner_term": facts["owner_term"], "helper_term": facts["helper_term"]}
+                        "delegate_term": facts["delegate_term"], "helper_term": facts["helper_term"]}
     facts["adapters"] = adapters(names(key, facts))
     return facts
 
@@ -629,7 +629,22 @@ def resolve(root, name):
 # Each step upgrades a document from the version that keys it to the next one.
 # A change to a saved file's shape adds a step here and a fixture of the old
 # shape under harness-discovery/evals/fixtures/.
-UPGRADES = {"discovery": {}}
+def delegate_keys(document):
+    """Schema 1 named the addressable agent kind `owner`, the word GLOSSARY.md keeps for the person."""
+    document = deepcopy(document)
+    for facts in (document.get("harnesses") or {}).values():
+        if not isinstance(facts, dict):
+            continue
+        for old, new in (("owner_term", "delegate_term"), ("owners", "delegates")):
+            if old in facts:
+                facts[new] = facts.pop(old)
+        if isinstance(facts.get("terms"), dict) and "owner" in facts["terms"]:
+            facts["terms"]["delegate"] = facts["terms"].pop("owner")
+    document["schema_version"] = 2
+    return document
+
+
+UPGRADES = {"discovery": {1: delegate_keys}}
 
 
 def upgrade(kind, document, path):
@@ -677,29 +692,33 @@ def migrate(root, dry_run=False):
     for kind, (path, document) in found.items():
         upgraded, steps = upgrade(kind, document, path)
         current = state_path(root, kind)
-        if path != current and current.is_file():
-            if load_saved(current) != upgraded:
+        duplicate = path != current and current.is_file()
+        if duplicate:
+            # Compare both copies at the current schema; the one kept may be older too.
+            kept = load_saved(current)
+            kept_upgraded, kept_steps = upgrade(kind, kept, current)
+            if kept_upgraded != upgraded:
                 raise ValueError(f"{path} and {current} both exist and differ; reconcile them, then run state.py migrate again")
-            upgraded = None
-        plans[kind] = (path, document, upgraded, steps)
+            document, steps = kept, kept_steps
+        plans[kind] = (path, document, upgraded, steps, duplicate)
     final = {}
     for kind in FILES:
-        if kind in plans and plans[kind][2] is not None:
+        if kind in plans:
             final[kind] = plans[kind][2]
         elif state_path(root, kind).is_file():
             final[kind] = load_saved(state_path(root, kind))
     if "discovery" in final:
         check_discovery(final["discovery"])
 
-    for kind, (path, original, upgraded, steps) in plans.items():
+    for kind, (path, original, upgraded, steps, duplicate) in plans.items():
         current = state_path(root, kind)
-        if upgraded is None:
+        if duplicate:
             summary["removed_duplicates"].append(str(path))
             if not dry_run and tracked(root, path):
                 subprocess.run(["git", "-C", str(root), "rm", "-q", "--", str(path)], check=True, capture_output=True)
             elif not dry_run:
                 path.unlink()
-            continue
+            path = current
         summary["upgraded"] += steps
         content = path.read_bytes() if upgraded == original else (json.dumps(upgraded, indent=2) + "\n").encode()
         if path == current:

@@ -40,7 +40,7 @@ List later outcomes at kickoff, before you can design them. An outcome with neit
 
 ## Plan before you wait
 
-`continuation-check` refuses to let you stop while `next.planning.actionable` holds anything, however full the worker pool is:
+`stop-check` refuses to let you stop while `next.planning.actionable` holds anything, however full the worker pool is:
 
 - **An unplanned outcome.** Design it now: add its tasks with `dependsOn`, list them in `tasks` and sync. If its design really waits, name that decision or task in `after`. Do not invent work to fill a slot.
 - **Unchecked work.** Add the tasks to the final check's `dependsOn` or give them a verifier.

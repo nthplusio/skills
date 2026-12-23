@@ -181,7 +181,7 @@ class Machine(GoalRuns):
                     "move-path": {**self.task, "pathsAllowed": ["notes/**"]},
                     "shrink": {**self.task, "fit": {**FIT, "bytes": 20}},
                     "expand": {**self.task, "fit": {**FIT, "proves": ["R1", "R2"]}},
-                    "seat": {**self.task, "seat": "worker"}, "restore": self.task}[event]
+                    "seat": {**self.task, "seat": "general"}, "restore": self.task}[event]
             self.plan(*([task] if task else []), self.other, acceptanceCriteria=["One", "Two"])
             cli("sync", self.workspace, "--writer", "lead", "--root", self.root)
             if task and task["name"] == "dates":

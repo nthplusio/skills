@@ -20,7 +20,7 @@ The record holds no owner decisions; they are entries in the decisions ledger
 
 ## Where things stand
 
-Three to five bullets the owner can read in ten seconds: the outcome so far,
+Three to five bullets the owner can read in ten seconds: the result so far,
 the delivery head with its CI result, and where the mirror lives. Leave out
 how many decisions wait on the owner: the overview puts the ledger's summary
 line above these bullets, and `record.py check` fails on a "Waiting on" bullet. Rewrite these
@@ -30,7 +30,7 @@ Include a **Feedback** bullet naming the manual or automatic review mode, a usab
 
 ## Lanes
 
-A table: `Lane | Owner | Branch | State | Now`. One row per worker thread,
+A table: `Lane | Worker | Branch | State | Now`. One row per worker thread,
 person or watcher. State is a plain word: Working, Held, Idle, Watching or
 Ended. **Never put a dropdown chip or other interactive chip in a table**: chip
 syntax contains `|` and breaks the row, and repeated saves stack escape

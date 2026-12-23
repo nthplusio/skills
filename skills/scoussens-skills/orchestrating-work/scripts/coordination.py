@@ -36,7 +36,7 @@ def watch_list(snapshot):
     monitor = next((row for row in snapshot["running"] if is_monitor(tasks[row["name"]][0])), None)
     children = []
     for row in snapshot["running"]:
-        if row is monitor or row["handleTerm"] != "owner":
+        if row is monitor or row["handleTerm"] != "delegate":
             continue
         task = row["name"]
         key = [snapshot["scope"], out["runId"], task, tasks[task][1], row["agentId"], row["since"]]
@@ -245,7 +245,7 @@ def evaluate(snapshot, now):
     watch = watch_list(snapshot)
     soonest = None
     for row in live:
-        owner, seen = row["handleTerm"] == "owner", row["inspected"]
+        delegate, seen = row["handleTerm"] == "delegate", row["inspected"]
         check = obligations.get("workerChecks", {}).get(row["name"])
         if check:
             need("unverified-worker", row["name"], check["what"], check["do"], kind="unverified-worker")
@@ -255,7 +255,7 @@ def evaluate(snapshot, now):
             if not watch["children"]:
                 continue
             task = snapshot["tasks"][row["name"]][0]
-            if (not owner or row["gap"] or task.get("model") != out["activeSeats"].get("worker_mechanical")
+            if (not delegate or row["gap"] or task.get("model") != out["activeSeats"].get("mechanical")
                     or task.get("seat") not in ("mechanical", "worker_mechanical")):
                 need("unverified-worker", row["name"], "the monitor needs the active mechanical seat and a report route",
                      "Check the effective seat and route. Reconcile the existing monitor before replacement.",
@@ -274,7 +274,7 @@ def evaluate(snapshot, now):
                         "collect": row["collect"], "completion": row["completion"],
                         "inspected": seen["at"] if seen else None, "minutesSinceSeen": int(age) if seen else None,
                         "reports": gap is None})
-        if owner:
+        if delegate:
             how = " (inspecting.how names it)" if out["inspecting"]["how"] else ""
             look = (f"Read its state with the harness's own tool{how}, then record it with inspect "
                     f"--task {row['name']} --state <working|idle|blocked|unreachable>, using the token from next.")
@@ -536,7 +536,7 @@ def evaluate(snapshot, now):
                  "Dismiss the monitor, preserve its handoff and record complete before closure.")
         elif snapshot["seated"] and watch["children"] and not watch["handle"]:
             need("unverified-wake", "monitor", "no live monitor covers silent or stalled workers",
-                 "Plan one read-only monitor on worker_mechanical and confirm collection.watch, or use an "
+                 "Plan one read-only monitor on the mechanical seat and confirm collection.watch, or use an "
                  "owner-authorized scheduled check. A report deadline cannot wake you.", watch, kind="unverified-wake")
     if snapshot.get("faults"):
         actions, blocked = snapshot["suppress"](actions, snapshot["faults"])
@@ -597,7 +597,7 @@ def verdict(out, local_commands=(), wake=None, until=None, authorized_by=None, a
             ret = {"mechanism": "wait", "deadline": until,
                    "deadlineMeans": "a local command timeout cannot wake the lead"}
             step = ("Use a bounded wait only for a short local command. Inspect outstanding workers without blocking, "
-                    "preserve receipts and rerun continuation-check without --wake wait.")
+                    "preserve receipts and rerun stop-check without --wake wait.")
         elif wake == "schedule":
             ret = {"mechanism": "schedule", "deadline": until, "authorizedBy": authorized_by,
                    "deadlineMeans": "the scheduled check the owner asked for fires then; it inspects the workers"}
@@ -656,7 +656,7 @@ def verdict(out, local_commands=(), wake=None, until=None, authorized_by=None, a
         open_runs = [e["workspace"] for e in wide["runs"] if e["state"] not in ("accepted", "withdrawn")]
         blocked = {"condition": "this run is accepted, and the goal is not: " + "; ".join(wide["blockers"]),
                    "party": "you, the lead",
-                   "recovery": "Run continuation-check on " + (", ".join(open_runs) or "each run of the goal") +
+                   "recovery": "Run stop-check on " + (", ".join(open_runs) or "each run of the goal") +
                                " and settle what it lists; the goal is complete only once goalWide is accepted."}
     elif out["settled"] and out["allPassed"] and not out.get("goalAccepted", True):
         verdict = "blocked"

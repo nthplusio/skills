@@ -12,7 +12,7 @@ HANDOFF = "## Status\nsuccess\n## Branch\n(no branch)\n## Verification\nunit-tes
 
 class GoalRuns(Workspace):
     research = {"name": "dates", "type": "worker", "scopedGoal": "Reconcile the two dates",
-                "seat": "worker_judgment", "seatReason": "Two sources disagree"}
+                "seat": "judgment", "seatReason": "Two sources disagree"}
     review = {"name": "review", "type": "verifier", "seat": "verifier", "seatReason": "Check both sources",
               "scopedGoal": "Review the integrated finding", "dependsOn": ["dates"]}
 
@@ -118,8 +118,8 @@ class GoalRuns(Workspace):
         return self.ok("next")["goalWide"]
 
     def verdict(self):
-        """The continuation-check verdict, or the refusal that says the lead must keep working."""
-        done = self.run_cli("continuation-check")
+        """The stop-check verdict, or the refusal that says the lead must keep working."""
+        done = self.run_cli("stop-check")
         self.assertIn(done.returncode, (0, 1), done.stderr)
         return json.loads(done.stdout)
 
@@ -407,7 +407,7 @@ class AfterIntegration(GoalRuns):
         return plan
 
     def outcome(self, plan):
-        plan.write_text("<!-- orchestration-outcome: first -->\n## Outcome\nDates reconciled.\n"
+        plan.write_text("<!-- orchestration-result: first -->\n## Result\nDates reconciled.\n"
                         "## Criteria and evidence\nR1: no invented date.\n## Delivery\nRecorded locally.\n"
                         "## Follow-ups\nNone.\n## Decisions\n- None recorded.\n")
         checker = SCRIPT.parents[2] / "consolidating-orchestration/scripts/check.py"

@@ -13,9 +13,9 @@ ACTIVE = '''- D1: answered · Keep offset?
 - D2: vetoed · Drop originals.
 
 [Decision ledger](../../.nthplusio-skills/decisions.json)'''
-OUTCOME = '''<!-- orchestration-outcome: export -->
+RESULT = '''<!-- orchestration-result: export -->
 # Export
-## Outcome
+## Result
 Preserved offsets.
 ## Criteria and evidence
 Offset roundtrip passed in test_dates.
@@ -25,6 +25,7 @@ Local only.
 None.
 ## Decisions
 '''
+LEGACY = RESULT.replace('orchestration-result', 'orchestration-outcome').replace('## Result', '## Outcome')
 ROWS = '''- D1: answered ADR [Dates](../adr/dates.md) · Keep the offset.
 - D2: vetoed local · Kept originals.
 '''
@@ -55,7 +56,7 @@ class OutcomeCLI(unittest.TestCase):
                         dict(id='D2', status='vetoed'), dict(id='D9', status='open')]
         self.ledger.write_text(json.dumps({'entries': self.entries}))
         self.adr.write_text(ADR)
-        self.plan.write_text(OUTCOME + ROWS)
+        self.plan.write_text(RESULT + ROWS)
 
     def git(self, *args):
         subprocess.run(['git', '-c', 'user.name=Test', '-c', 'user.email=test@example.org',
@@ -89,7 +90,7 @@ class OutcomeCLI(unittest.TestCase):
     def test_empty_scope_needs_no_ledger(self):
         self.active('- None recorded.')
         self.ledger.unlink()
-        self.plan.write_text(OUTCOME + '- None recorded.')
+        self.plan.write_text(RESULT + '- None recorded.')
         self.check()
 
     def test_configured_ledger_and_conflicting_default(self):
@@ -98,7 +99,7 @@ class OutcomeCLI(unittest.TestCase):
             'schema_version': 1, 'sections': {'decisions': {'ledger': name}}}))
         self.ledger.rename(self.ledger.with_name(name))
         self.active(ACTIVE.replace('decisions.json', name))
-        self.plan.write_text(OUTCOME + ROWS)
+        self.plan.write_text(RESULT + ROWS)
         self.check()
         self.ledger.write_text('{}')
         self.check('multiple ledger names')
@@ -109,30 +110,42 @@ class OutcomeCLI(unittest.TestCase):
                 self.entries[0].update(status=status, supersededBy={'by': 'D2'})
                 self.ledger.write_text(json.dumps({'entries': self.entries}))
                 rows = ROWS.replace('answered', status)
-                self.plan.write_text(OUTCOME + rows)
+                self.plan.write_text(RESULT + rows)
                 self.check('not eligible')
-                self.plan.write_text(OUTCOME + rows.replace('ADR [Dates](../adr/dates.md)', 'local'))
+                self.plan.write_text(RESULT + rows.replace('ADR [Dates](../adr/dates.md)', 'local'))
                 self.check()
 
     def test_exact_scope_even_when_staged(self):
-        self.plan.write_text(OUTCOME + ROWS.replace('D2', 'D9'))
+        self.plan.write_text(RESULT + ROWS.replace('D2', 'D9'))
         self.git('add', PLAN)
         self.check("missing ['D2'], unrelated ['D9']")
-        self.plan.write_text(OUTCOME + ROWS + ROWS)
+        self.plan.write_text(RESULT + ROWS + ROWS)
         self.check('duplicate decision')
 
     def test_marker_and_evidence(self):
-        self.plan.write_text(OUTCOME.replace('export -->', 'other -->') + ROWS)
-        self.check('orchestration-outcome: export')
-        self.plan.write_text(OUTCOME.replace('Offset roundtrip passed in test_dates.', '') + ROWS)
+        self.plan.write_text(RESULT.replace('export -->', 'other -->') + ROWS)
+        self.check('orchestration-result: export')
+        self.plan.write_text(RESULT.replace('Offset roundtrip passed in test_dates.', '') + ROWS)
         self.check('Criteria and evidence')
+
+    def test_plan_consolidated_before_the_rename(self):
+        self.plan.write_text(LEGACY + ROWS)
+        self.check()
+        self.commit_plan()
+        self.check()
+        self.plan.write_text(RESULT + ROWS)
+        self.check()
+        self.plan.write_text(RESULT.replace('## Result', '## Outcome') + ROWS)
+        self.check('fill in ## Result')
+        self.plan.write_text(LEGACY.replace('## Outcome', '## Result') + ROWS)
+        self.check('fill in ## Outcome')
 
     def test_ineligible_and_stale_rulings(self):
         for status in ('open', 'vetoed', 'withdrawn', 'standing', 'answered'):
             with self.subTest(status=status):
                 self.entries[0] = dict(id='D1', status=status)
                 self.ledger.write_text(json.dumps({'entries': self.entries}))
-                self.plan.write_text(OUTCOME.replace('Preserved', 'Cancelled: preserved') +
+                self.plan.write_text(RESULT.replace('Preserved', 'Cancelled: preserved') +
                                      ROWS.replace('answered', status))
                 self.check('not eligible')
 
@@ -141,9 +154,9 @@ class OutcomeCLI(unittest.TestCase):
         self.ledger.write_text(json.dumps({'entries': self.entries}))
         self.check('D2: check ledger status')
         rows = ROWS.replace('vetoed', 'open')
-        self.plan.write_text(OUTCOME + rows)
+        self.plan.write_text(RESULT + rows)
         self.check('still open')
-        self.plan.write_text(OUTCOME.replace('Preserved', 'Cancelled: preserved') + rows)
+        self.plan.write_text(RESULT.replace('Preserved', 'Cancelled: preserved') + rows)
         self.check()
 
     def test_adr_content_and_location(self):
@@ -154,7 +167,7 @@ class OutcomeCLI(unittest.TestCase):
                 self.check('dates.md')
         self.adr.parent.rename(self.root / 'docs/decisions')
         self.check('dates.md')
-        self.plan.write_text(OUTCOME + ROWS.replace('../adr/', '../decisions/'))
+        self.plan.write_text(RESULT + ROWS.replace('../adr/', '../decisions/'))
         self.check('relative Markdown link')
         (self.root / 'docs/decisions/dates.md').write_text(ADR)
         self.check(None, '--adr-dir', 'docs/decisions')

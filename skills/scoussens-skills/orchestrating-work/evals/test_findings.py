@@ -259,7 +259,7 @@ class StopRules(GoalRuns, Quality):
             path.parent.mkdir()
             path.write_text("Status: Accepted\n## Context\nSources conflict.\n## Decision\nLeave dates uncertain.\n"
                             "## Consequences\nNo invented dates.\n")
-        plan.write_text("<!-- orchestration-outcome: first -->\n# first\n## Outcome\nAccepted with documented limits.\n"
+        plan.write_text("<!-- orchestration-result: first -->\n# first\n## Result\nAccepted with documented limits.\n"
                         "## Criteria and evidence\nR1 unmet after the second review.\n## Delivery\nNo release.\n"
                         f"## Follow-ups\nConfirm the second date.\n## Decisions\n{decision}\n")
         checker = SKILL.parent / "consolidating-orchestration" / "scripts" / "check.py"
@@ -293,7 +293,7 @@ class StopRules(GoalRuns, Quality):
         plan = self.close_records(block=True)
         tip = self.git("rev-parse", "HEAD")
         checker = SKILL.parent / "consolidating-orchestration" / "scripts" / "check.py"
-        outcome = ("<!-- orchestration-outcome: first -->\n## Outcome\nPartial: R1 remains unmet.\n"
+        outcome = ("<!-- orchestration-result: first -->\n## Result\nPartial: R1 remains unmet.\n"
                    "## Criteria and evidence\nR1: uncertain date.\n## Delivery\nNo release.\n"
                    "## Follow-ups\nConfirm date.\n## Decisions\n- D1: answered ADR [Date](../{}) · Keep offset.\n")
         for link, accepted in (("adr/date.md", True), ("decisions/date.md", True), ("adr/crlf.md", True),
@@ -340,18 +340,22 @@ class StopRules(GoalRuns, Quality):
         self.git("commit", "-qm", "cancelled plan", "--", *record["files"])
         self.assertTrue(self.ok("next")["repositoryPlan"]["readyToConsolidate"])
         plan = self.root / record["path"]
-        plan.write_text("<!-- orchestration-outcome: first -->\n## Outcome\nCancelled: owner stopped work.\n"
-                        "## Criteria and evidence\nR1 unchecked.\n## Delivery\nNone.\n## Follow-ups\nNone.\n"
-                        "## Decisions\n- D1: open local · Abandoned.\n")
         checker = SKILL.parent / "consolidating-orchestration" / "scripts" / "check.py"
-        subprocess.run([sys.executable, "-B", checker, record["path"]], cwd=self.root, env=self.env,
-                       capture_output=True, check=True)
-        self.git("commit", "-qm", "cancelled outcome", "--", plan)
-        self.enter()
-        out = self.ok("next")
-        self.assertEqual(out["delivery"], "cancelled")
-        self.assertTrue(out["repositoryPlan"]["committed"] and out["goalWide"]["closeout"])
-        self.assertFalse(out["goalAccepted"] or out["goalWide"]["accepted"])
+        tip = self.git("rev-parse", "HEAD")
+        for name in ("Result", "Outcome"):  # The second is a plan consolidated before the rename.
+            with self.subTest(name=name):
+                self.git("switch", "--detach", tip)
+                plan.write_text(f"<!-- orchestration-{name.lower()}: first -->\n## {name}\nCancelled: owner stopped work.\n"
+                                "## Criteria and evidence\nR1 unchecked.\n## Delivery\nNone.\n## Follow-ups\nNone.\n"
+                                "## Decisions\n- D1: open local · Abandoned.\n")
+                subprocess.run([sys.executable, "-B", checker, record["path"]], cwd=self.root, env=self.env,
+                               capture_output=True, check=True)
+                self.git("commit", "-qm", "cancelled result", "--", plan)
+                self.enter()
+                out = self.ok("next")
+                self.assertEqual(out["delivery"], "cancelled")
+                self.assertTrue(out["repositoryPlan"]["committed"] and out["goalWide"]["closeout"], out["repositoryPlan"])
+                self.assertFalse(out["goalAccepted"] or out["goalWide"]["accepted"])
 
     def test_generated_plan_then_consolidation_with_only_its_linked_adr(self):
         plan = self.close_records(block=True)
@@ -359,7 +363,7 @@ class StopRules(GoalRuns, Quality):
         tip = self.git("rev-parse", "HEAD")
         body = generated.partition(b"\n")[2] + b"Hand edit\n"
         for invalid in (f"<!-- orchestration-plan: first {hashlib.sha256(body).hexdigest()} -->\n".encode() + body,
-                        "<!-- orchestration-outcome: first -->\n# Outcome\n- D1: answered local · Stop.\n".encode()):
+                        "<!-- orchestration-result: first -->\n# Outcome\n- D1: answered local · Stop.\n".encode()):
             plan.write_bytes(invalid)
             self.assertEqual(self.ok("next")["delivery"], "open")
             self.git("commit", "-qm", "hand edit", "--", plan)

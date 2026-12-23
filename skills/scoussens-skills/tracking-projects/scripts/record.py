@@ -347,7 +347,8 @@ RULING_VERB = re.compile(r"\b(?:chose|chosen|decided|ruled|approved|agreed|accep
 HEADING_NAMES = re.compile(r"\b(?:owners?|rul(?:ed|ing|ings)|questions?|decisions?|decided|asks?|asked|"
                            r"veto(?:es|ed)?|approv\w*)\b", re.I)
 QUESTION = re.compile(r"[?\uff1f]")
-LANES_HEADER = ["lane", "owner", "branch", "state", "now"]
+# A lane names its worker; documents written before GLOSSARY.md called that column Owner.
+LANES_HEADERS = (["lane", "worker", "branch", "state", "now"], ["lane", "owner", "branch", "state", "now"])
 OLD_RULE = re.compile(r"\*\*needs\b|decided by me|answered by research", re.I)
 NEW_RULE = ("Only a question the sources cannot settle goes to <Owner>, as an ask in the decisions ledger with what "
             "it is holding up and the sources checked in its notes file. <Editor> decides reversible, in-scope "
@@ -375,7 +376,7 @@ def decision_rule(line: str, section, kind, held: set) -> str | None:
     heading = kind is not None or re.match(r"#{1,6} ", line)
     if line.lstrip().startswith("|"):
         cells = [c for c in seen.strip().strip("|").split("|") if not re.fullmatch(r"[-: ]*", c.strip())]
-        if section == "lanes" and [plain(c).lower() for c in cells] == LANES_HEADER:
+        if section == "lanes" and [plain(c).lower() for c in cells] in LANES_HEADERS:
             return None  # the Lanes table's own header row
     else:
         cells = [seen]
@@ -791,8 +792,8 @@ def overview(record: dict, ledger: dict | None = None) -> str:
     lane_details = "".join(
         f'<article class="entry" id="{anchor("lane", plain(l.get("lane", "")))}" tabindex="-1">'
         f'<h3>{inline(l.get("lane", ""))}</h3><dl>'
-        + "".join(f'<dt>{label}</dt><dd>{inline(l.get(key, ""))}</dd>'
-                  for key, label in [("owner", "Owner"), ("branch", "Branch"), ("state", "State"), ("now", "Now")])
+        + "".join(f'<dt>{label}</dt><dd>{inline(l.get(key, l.get("owner", "") if key == "worker" else ""))}</dd>'
+                  for key, label in [("worker", "Worker"), ("branch", "Branch"), ("state", "State"), ("now", "Now")])
         + '</dl></article>' for l in lanes
     ) or '<p class="empty">No lanes recorded.</p>'
 
@@ -950,20 +951,20 @@ def cell(text: str) -> str:
 def run_view(status: dict) -> dict:
     """What an orchestrated run's status.json gives the record: one lane per task, the count of tasks in each work
     state, and each blocker, next action and recent change the run states. Raises ValueError for a file that is
-    not a schema 2 status record."""
-    if not isinstance(status, dict) or status.get("schema_version") != 2 or not isinstance(status.get("tasks"), list):
-        raise ValueError("not a schema_version 2 status record with a tasks list; refresh it with "
+    not a schema 3 status record."""
+    if not isinstance(status, dict) or status.get("schema_version") != 3 or not isinstance(status.get("tasks"), list):
+        raise ValueError("not a schema_version 3 status record with a tasks list; refresh it with "
                          "`run.py status <workspace>`")
     lanes, counts, blockers, actions = [], {}, [], []
     for n, task in enumerate(status["tasks"], 1):
-        if not (isinstance(task, dict) and isinstance(task.get("id"), str) and isinstance(task.get("owner"), dict)):
-            raise ValueError(f"tasks[{n - 1}] has no id and owner")
-        owner, work = task["owner"], task.get("work") or {}
+        if not (isinstance(task, dict) and isinstance(task.get("id"), str) and isinstance(task.get("worker"), dict)):
+            raise ValueError(f"tasks[{n - 1}] has no id and worker")
+        worker, work = task["worker"], task.get("work") or {}
         state = work.get("state") or "unknown"
         counts[state] = counts.get(state, 0) + 1
-        label = cell(owner.get("label") or owner.get("id") or "")
-        who = f"[{label}]({owner['href']})" if owner.get("href") else label
-        lanes.append({"lane": f"{n}, {cell(task['id'])}", "owner": who, "branch": cell(owner.get("location") or "—"),
+        label = cell(worker.get("label") or worker.get("id") or "")
+        who = f"[{label}]({worker['href']})" if worker.get("href") else label
+        lanes.append({"lane": f"{n}, {cell(task['id'])}", "worker": who, "branch": cell(worker.get("location") or "—"),
                       "state": LANE_STATE.get(state, "Held"),
                       "now": cell(work.get("summary") or work.get("reason") or task.get("title") or "")})
         if task.get("blocker"):
@@ -977,8 +978,8 @@ def run_view(status: dict) -> dict:
 
 
 def lanes_table(view: dict) -> str:
-    rows = ["| Lane | Owner | Branch | State | Now |", "| --- | --- | --- | --- | --- |"]
-    rows += [f"| {l['lane']} | {l['owner']} | {l['branch']} | {l['state']} | {l['now']} |" for l in view["lanes"]]
+    rows = ["| Lane | Worker | Branch | State | Now |", "| --- | --- | --- | --- | --- |"]
+    rows += [f"| {l['lane']} | {l['worker']} | {l['branch']} | {l['state']} | {l['now']} |" for l in view["lanes"]]
     return "\n".join(rows)
 
 

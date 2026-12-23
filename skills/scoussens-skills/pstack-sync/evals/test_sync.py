@@ -28,8 +28,8 @@ def amp_entry():
     """Facts for every discovery field pstack-sync reads, as harness-discovery saves them."""
     return {
         "context": "Orb",
-        "owners": {"launch": "Start a thread", "inspect": "Read a thread", "resume": "Message the thread",
-                   "workspace_model": "selectable"},
+        "delegates": {"launch": "Start a thread", "inspect": "Read a thread", "resume": "Message the thread",
+                      "workspace_model": "selectable"},
         "helpers": {"invoke": "Task tool", "collect": "Task result", "blocks_caller": True, "readonly": None,
                     "definitions": None},
         "monitoring": {"wake": "A thread schedule"},
@@ -86,7 +86,7 @@ class DiscoveryTests(unittest.TestCase):
     def test_null_is_a_discovered_answer_but_missing_or_unknown_is_a_gap(self):
         entry = amp_entry()
         del entry["ask_user"]
-        entry["owners"]["workspace_model"] = "unknown"
+        entry["delegates"]["workspace_model"] = "unknown"
         self.save({"Amp": entry})
         state = self.state()
         self.assertEqual(state.facts["readonly-subagents"], {"helpers.readonly": None})

@@ -94,7 +94,7 @@ def check_seats(plan, settings, lifecycle, run=None):
     workers = 0
     above = []
     try:
-        lead_rank, standard = rank(lead), rank(seats["worker"])
+        lead_rank, standard = rank(lead), rank(seats["general"])
         for name, role, model, reason in effective_seats(plan, settings, lifecycle, run, warnings):
             workers += role == "worker"
             if not model:  # No backup mapping: the task cannot launch on this profile.
@@ -107,13 +107,13 @@ def check_seats(plan, settings, lifecycle, run=None):
             if actual > standard and reason is not None:  # Older launches stored no reason outside the plan.
                 reason = " ".join(reason.casefold().split())
                 if not reason or reasons.get(reason, name) != name:
-                    errors.append(f"{name}: give a task-specific seatReason for escalation above {seats['worker']}")
+                    errors.append(f"{name}: give a task-specific seatReason for escalation above {seats['general']}")
                 reasons[reason] = name
     except (ValueError, lifecycle.LifecycleError) as err:
         return [str(err)], warnings
     if len(above) * 2 > workers:
         errors.append(f"{len(above)} of {workers} worker tasks rank above the lead {lead}: {', '.join(above)}; "
-                      "lower worker seats for future attempts or raise the lead, then sync")
+                      "lower their seats for future attempts or raise the lead, then sync")
     return errors, warnings
 
 

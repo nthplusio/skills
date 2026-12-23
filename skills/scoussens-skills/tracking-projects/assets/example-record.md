@@ -12,14 +12,14 @@ Last updated: 2026-11-05
 
 ## Where things stand
 
-- **Outcome so far:** the walk menu and the JSON-driven drum work on the plan branch. Saved layouts are designed and waiting on two rulings.
+- **Result so far:** the walk menu and the JSON-driven drum work on the plan branch. Saved layouts are designed and waiting on two rulings.
 - **Delivery head:** `layout-rebuild-plan` at [`ab5d078`](https://example.org/commit/ab5d078). [Hosted CI](https://example.org/runs/42017580376) green on the first run.
 - **Mirror:** `STATUS.md` on branch `layout-rebuild-status`, committed only by the orchestrator. It has no pull request and is never merged.
 - **Feedback:** manual review. Comment on this record naming the decision's id, such as `D1`, then [ask the editor to review it](https://example.org/threads/T-orchestrator). Comments alone do not start review.
 
 ## Lanes
 
-| Lane | Owner | Branch | State | Now |
+| Lane | Worker | Branch | State | Now |
 | --- | --- | --- | --- | --- |
 | 1, integrator | [T-lane-1](https://example.org/threads/T-lane-1) | layout-rebuild-plan | Idle | Plan green at `ab5d078` |
 | 2, data | [T-lane-2](https://example.org/threads/T-lane-2) | layout-rebuild-data | Held | Write-back held on the ID question |

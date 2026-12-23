@@ -250,7 +250,7 @@ class HookCoverage(test_run.Workspace):
         self.assertIn(".nthplusio-skills/decisions-team.json", {e["path"] for e in point["files"]})
 
     def test_every_discovered_harness_is_listed_with_how_a_hook_reaches_it(self):
-        saved = {"schema_version": 3, "harnesses": {
+        saved = {"schema_version": 2, "harnesses": {
             "Amp": {"compaction": {"context_event": {"name": None}, "nearest_event": {"name": "agent.start"}}},
             "OpenAI Codex": {"aliases": ["codex"], "compaction": {"context_event": {"name": "SessionStart"}}},
             "Cursor": {"compaction": {"context_event": {"name": None}, "nearest_event": None}}}}

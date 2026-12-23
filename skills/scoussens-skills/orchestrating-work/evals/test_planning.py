@@ -31,13 +31,13 @@ def outcome(text, *criteria, **extra):
 
 class SeatBalance(goals.GoalRuns):
     settings = {"limits": {"concurrent": 8},  # Two generated orders share the host pool.
-                "seats": {"lead": "openai/gpt-6.3-astra@high", "worker": "openai/gpt-6.3-astra@high",
-                          "worker_judgment": "openai/gpt-6.3-astra@xhigh", "worker_mechanical": "openai/gpt-6.3-astra@medium",
+                "seats": {"lead": "openai/gpt-6.3-astra@high", "general": "openai/gpt-6.3-astra@high",
+                          "judgment": "openai/gpt-6.3-astra@xhigh", "mechanical": "openai/gpt-6.3-astra@medium",
                           "verifier": "openai/gpt-6.3-astra@high"}}
 
     def workers(self, above, total):
         return [{"name": f"part{i}", "type": "worker", "scopedGoal": f"Resolve conflict {i}",
-                 "seat": "worker_judgment" if i < above else "worker",
+                 "seat": "judgment" if i < above else "general",
                  "seatReason": f"Conflicting rules in section {i}"} for i in range(total)]
 
     def setUp(self):
@@ -91,11 +91,11 @@ class SeatBalance(goals.GoalRuns):
             self.assertEqual(len(warnings), 1)
             self.assertIn(base.SONNET, warnings[0])
         self.assertEqual(self.row("old")["model"], base.SONNET)
-        self.assertEqual(slot["model"], self.settings["seats"]["worker"])
+        self.assertEqual(slot["model"], self.settings["seats"]["general"])
 
     def test_majority_counts_ranked_history_but_not_a_finished_unranked_worker(self):
         self.start(task("old", model=base.SONNET, pathsAllowed=[]),
-                   task("high", model=self.settings["seats"]["worker_judgment"], pathsAllowed=[]))
+                   task("high", model=self.settings["seats"]["judgment"], pathsAllowed=[]))
         for name in ("old", "high"):
             self.dispatch(name, "--route", "transfer")
             self.finish(name, goals.HANDOFF)
@@ -115,9 +115,9 @@ class SeatBalance(goals.GoalRuns):
         new = self.workers(0, 1)[0]
         config = self.root / ".nthplusio-skills" / "config.json"
         settings = json.loads(config.read_text())
-        settings["sections"]["orchestrate"]["seats"]["worker_mechanical"] = base.SONNET
+        settings["sections"]["orchestrate"]["seats"]["mechanical"] = base.SONNET
         config.write_text(json.dumps(settings))
-        self.plan(dict(new, seat="worker_mechanical"))
+        self.plan(dict(new, seat="mechanical"))
         self.assertIn(f"cannot rank {base.SONNET};", self.refused("init"))
         for state in ("pending", "reserved", "running", "retry"):
             with self.subTest(state=state):
@@ -130,13 +130,13 @@ class SeatBalance(goals.GoalRuns):
                 if state == "retry":
                     self.ok("complete", "--task", "old", "--result", "error")
                 # An edited seat cannot replace a reservation or a running model.
-                next_seat = "worker" if state in ("reserved", "running") else "worker_mechanical"
+                next_seat = "general" if state in ("reserved", "running") else "mechanical"
                 self.plan(dict(new, name="old", seat=next_seat), new, rootSlug=state)
                 self.assertIn(f"cannot rank {base.SONNET};", self.refused("sync", seen=False))
                 if state in ("pending", "retry"):
                     self.plan(dict(new, name="old"), new, rootSlug=state)
                     self.ok("sync", seen=False)
-                    self.assertEqual(self.ok("reserve", "--task", "old")["model"], self.settings["seats"]["worker"])
+                    self.assertEqual(self.ok("reserve", "--task", "old")["model"], self.settings["seats"]["general"])
 
     def test_init_sync_and_reserve_rank_the_actual_retry_before_writing(self):
         self.plan(*self.workers(3, 4))
@@ -163,7 +163,7 @@ class SeatBalance(goals.GoalRuns):
         self.assertEqual(refusal.count("ranks above the lead"), 3)
         self.assertEqual(self.ok("next")["token"], before)
         revised = self.workers(2, 4)
-        revised[2]["seat"] = "worker_mechanical"
+        revised[2]["seat"] = "mechanical"
         self.plan(*revised)
         self.ok("sync", seen=False)
         self.assertEqual(self.ok("reserve", "--task", "part2")["model"], "openai/gpt-6.3-astra@medium")
@@ -181,7 +181,7 @@ class SeatBalance(goals.GoalRuns):
             with self.subTest(order=(first, second)):
                 self.use(first)
                 tasks = self.workers(2, 5)
-                standard = self.settings["seats"]["worker"]
+                standard = self.settings["seats"]["general"]
 
                 def balanced():
                     # Count actual commitments, not the names or roles left in the edited plan.
@@ -210,7 +210,7 @@ class SeatBalance(goals.GoalRuns):
                 self.escalate("part4")
                 balanced()
                 for edit in (None, {"type": "verifier", "seat": "verifier", "dependsOn": ["part3"]},
-                             {"seat": "worker"}, {"name": "replacement", "seatReason": "Another conflict"}):
+                             {"seat": "general"}, {"name": "replacement", "seatReason": "Another conflict"}):
                     revised = ([{**tasks[0], **edit}] if edit else []) + tasks[1:]
                     self.plan(*revised, rootSlug=first)
                     with self.subTest(edit=edit):
@@ -218,7 +218,7 @@ class SeatBalance(goals.GoalRuns):
                         self.assertIn(majority, self.refused("sync", seen=False))
 
                 # A new standard worker really does make three of six safe.
-                revised[0].update(seat="worker", acceptance=["Compare the replacement"])
+                revised[0].update(seat="general", acceptance=["Compare the replacement"])
                 self.plan(*revised, rootSlug=first)
                 synced = self.ok("sync", seen=False)
                 self.assertEqual(synced["stillRunning"], ["part0"])
@@ -249,7 +249,7 @@ class SeatBalance(goals.GoalRuns):
         brief = self.root / "early.md"
         brief.write_text(self.quality("brief", "--task", "part0").stdout)
         worker = {"handle": "T-early", "title": f"{self.state()['run']['runId']} part0 a1", "state": "working",
-                  "model": self.settings["seats"]["worker_judgment"], "archived": False,
+                  "model": self.settings["seats"]["judgment"], "archived": False,
                   "routes": ["transfer"], "collect": ["report"]}
         with_inboxes(self, worker, *self.inventory(), inboxes={"T-early": brief})
         slot = self.ok("reserve", "--task", "part0", "--reuse", "T-early")
@@ -295,7 +295,7 @@ class SeatBalance(goals.GoalRuns):
         errors, warnings = self.check(tasks)
         self.assertEqual(errors, [])
         self.assertEqual([w.split(":")[0] for w in warnings], ["part0", "part1"])
-        tasks[2]["seat"] = "worker_judgment"
+        tasks[2]["seat"] = "judgment"
         errors, warnings = self.check(tasks)
         self.assertIn("3 of 4", errors[0])
         self.assertEqual(len(warnings), 3)
@@ -321,13 +321,13 @@ class SeatBalance(goals.GoalRuns):
 
     def test_explicit_model_rank_beats_name_and_effort(self):
         self.settings["model_ranks"] = [["z/lead"], ["a/worker"]]
-        self.settings["seats"].update(lead="z/lead@max", worker="a/worker@low")
+        self.settings["seats"].update(lead="z/lead@max", general="a/worker@low")
         self.assertIn("1 of 1", self.check(self.workers(0, 1))[0][0])
         self.assertIn("model_ranks", self.check(self.workers(1, 1))[0][0])
 
     def test_profile_switch_warns_for_verifier_without_counting_it_as_a_worker(self):
         self.settings.update(modelLimits={"primary": "exhausted"}, backup_seats={
-            "lead": "other/model@medium", "worker": "other/model@medium", "verifier": "other/model@high"})
+            "lead": "other/model@medium", "general": "other/model@medium", "verifier": "other/model@high"})
         errors, warnings = self.check(self.workers(0, 1) + [{"name": "audit", "seat": "verifier", "type": "verifier"}])
         self.assertIn("audit: give a task-specific seatReason", errors[0])
         self.assertEqual(warnings, ["audit: other/model@high ranks above the lead other/model@medium"])
@@ -458,7 +458,7 @@ class Progress(base.Workspace):
 class SeatedCriteria(base.Workspace):
     """A seated run whose criteria R1 and R2 are each broader than any one decision."""
     harness = "Amp"
-    dates = {"name": "dates", "type": "worker", "scopedGoal": "Reconcile the two dates", "seat": "worker_judgment",
+    dates = {"name": "dates", "type": "worker", "scopedGoal": "Reconcile the two dates", "seat": "judgment",
              "seatReason": "Two sources disagree"}
     review = {"name": "review", "type": "verifier", "seat": "verifier", "seatReason": "Check both sources",
               "scopedGoal": "Review the finding", "dependsOn": ["dates"]}
@@ -509,7 +509,7 @@ class SeatedCriteria(base.Workspace):
         self.ok("inspect", "--task", "dates", "--state", "working")
 
     def check(self):
-        done = self.run_cli("continuation-check")
+        done = self.run_cli("stop-check")
         return done.returncode, json.loads(done.stdout)
 
     def assert_only_monitor_missing(self):

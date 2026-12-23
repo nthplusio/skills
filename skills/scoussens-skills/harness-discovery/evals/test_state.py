@@ -41,10 +41,10 @@ def discovery_document():
     facts = discovery["harnesses"].pop("REPLACE_WITH_DISCOVERED_HARNESS_NAME")
     facts["compaction"] = compaction_facts()
     facts.update(context="Local terminal", observed_at="2026-10-09T12:00:00Z", sources=["Inspected tool inventory"],
-                 owner_term="session", helper_term="subagent")
+                 delegate_term="session", helper_term="subagent")
     facts["skills"]["load"] = "Load by skill name"
     other = deepcopy(facts)
-    other.update(context="Orb", owner_term="thread")
+    other.update(context="Orb", delegate_term="thread")
     discovery["harnesses"] = {"Claude Code": facts, "Amp": other}
     return discovery
 
@@ -73,7 +73,7 @@ class StateTests(unittest.TestCase):
                 self.assertEqual(result.returncode, 0, result.stderr)
                 entry = json.loads(result.stdout)
                 self.assertEqual(entry["harness"], {"name": "Claude Code", "slug": "claude-code", "context": "Local terminal",
-                                                    "owner_term": "session", "helper_term": "subagent"})
+                                                    "delegate_term": "session", "helper_term": "subagent"})
                 self.assertEqual(entry["skills"]["load"], "Load by skill name")
                 self.assertNotIn("run_root", entry)
 
@@ -164,12 +164,12 @@ class StateTests(unittest.TestCase):
     def test_check_fails_on_a_broken_registry_file(self):
         registry = self.registry()
         broken = json.loads((registry / "claude-code.json").read_text())
-        del broken["entry"]["owner_term"]
+        del broken["entry"]["delegate_term"]
         (registry / "claude-code.json").write_text(json.dumps(broken))
         result = self.state_with_registry(registry, "check", "discovery")
         self.assertEqual(result.returncode, 1)
         self.assertIn("registry/claude-code.json", result.stderr)
-        self.assertIn("owner_term", result.stderr)
+        self.assertIn("delegate_term", result.stderr)
 
     def test_check_accepts_frontmatter_and_definitions_fields(self):
         discovery = discovery_document()
@@ -308,7 +308,7 @@ class StateTests(unittest.TestCase):
         self.assertEqual(self.state("stamp", "--harness", "claude-code").returncode, 0)
 
     def test_versions_this_tool_cannot_read_are_refused(self):
-        for found, message in ((0, "is older than 1"), (2, "update these skills"), ("1", "update these skills")):
+        for found, message in ((0, "is older than 2"), (1, "is older than 2"), (3, "update these skills"), ("2", "update these skills")):
             with self.subTest(found=found):
                 discovery = discovery_document()
                 discovery["schema_version"] = found
@@ -341,7 +341,7 @@ class StateTests(unittest.TestCase):
         expect(("check", "discovery"), "run state.py migrate")
 
         discovery = discovery_document()
-        discovery["schema_version"] = 2
+        discovery["schema_version"] = 3
         self.save(discovery)
         expect(("check", "discovery"), "run harness-discovery")
 
@@ -353,14 +353,14 @@ class StateTests(unittest.TestCase):
         self.save(discovery_document())
         expect(("resolve", "--harness", "Claude"), "run harness-discovery")
 
-    def mapped(self, days_old=0, fingerprint=None, **owner):
+    def mapped(self, days_old=0, fingerprint=None, **delegate):
         """The test document with Claude Code's agents mapped to our terms and evaluated `days_old` days ago."""
         discovery = discovery_document()
         entry = discovery["harnesses"]["Claude Code"]
-        entry["owner_term"] = "teammate"
+        entry["delegate_term"] = "teammate"
         entry["terms"] = {
-            "owner": [{"native": "teammate", "tool": "TeamCreate", "model": True, "effort": None, "workspace": "shared",
-                       "notes": "Teammates share the lead's checkout.", **owner}],
+            "delegate": [{"native": "teammate", "tool": "TeamCreate", "model": True, "effort": None, "workspace": "shared",
+                          "notes": "Teammates share the lead's checkout.", **delegate}],
             "helper": [{"native": "subagent", "tool": "Agent", "model": True, "effort": False, "workspace": "shared"}],
         }
         entry["observed_at"] = (datetime.now(timezone.utc) - timedelta(days=days_old, minutes=5)).isoformat()
@@ -368,6 +368,33 @@ class StateTests(unittest.TestCase):
         discovery["harnesses"]["Amp"]["fingerprint"] = dict(UNVERIFIABLE)
         self.save(discovery)
         return discovery
+
+    def test_migrate_renames_the_agent_kind_a_schema_1_entry_called_owner(self):
+        current = self.mapped()
+        claude = current["harnesses"]["Claude Code"]
+        old = deepcopy(current)
+        old["schema_version"] = 1
+        for facts in old["harnesses"].values():
+            facts["owner_term"] = facts.pop("delegate_term")
+            facts["owners"] = facts.pop("delegates")
+        old_claude = old["harnesses"]["Claude Code"]
+        old_claude["terms"] = {"owner": old_claude["terms"]["delegate"], "helper": old_claude["terms"]["helper"]}
+        old_claude["owners"]["close"] = "Stop the teammate"
+        self.save(old)
+        self.assertIn("run state.py migrate", self.state("check", "discovery").stderr)
+
+        result = self.state("migrate")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.state("check", "discovery").returncode, 0)
+        saved = json.loads(self.discovery_path.read_text())
+        self.assertEqual(saved["schema_version"], 2)
+        migrated = saved["harnesses"]["Claude Code"]
+        self.assertEqual((migrated["delegate_term"], saved["harnesses"]["Amp"]["delegate_term"]), ("teammate", "thread"))
+        self.assertEqual(migrated["delegates"]["close"], "Stop the teammate")
+        self.assertEqual(migrated["terms"], claude["terms"])
+        self.assertFalse({"owner_term", "owners"} & set(migrated))
+        self.assertEqual({key: value for key, value in migrated.items() if key not in ("delegates", "terms")},
+                         {key: value for key, value in claude.items() if key not in ("delegates", "terms")})
 
     def due(self, *arguments, harness="claude-code"):
         result = self.state("due", "--harness", harness, *arguments)
@@ -378,7 +405,7 @@ class StateTests(unittest.TestCase):
         self.mapped()
         self.assertEqual(self.state("check", "discovery").returncode, 0)
         resolved = json.loads(self.state("resolve", "--harness", "claude-code").stdout)
-        self.assertEqual([agent["native"] for agent in resolved["terms"]["owner"]], ["teammate"])
+        self.assertEqual([agent["native"] for agent in resolved["terms"]["delegate"]], ["teammate"])
 
         def refused(change, message):
             discovery = self.mapped()
@@ -388,19 +415,19 @@ class StateTests(unittest.TestCase):
             self.assertEqual(result.returncode, 1, result.stdout)
             self.assertIn(message, result.stderr)
 
-        refused(lambda e: e["terms"].update(teammate=e["terms"].pop("owner")), "exactly the keys owner, helper")
-        refused(lambda e: e["terms"].pop("helper"), "exactly the keys owner, helper")
+        refused(lambda e: e["terms"].update(teammate=e["terms"].pop("delegate")), "exactly the keys delegate, helper")
+        refused(lambda e: e["terms"].pop("helper"), "exactly the keys delegate, helper")
         refused(lambda e: e["terms"]["helper"][0].update(native="teammate"), "names teammate twice")
-        refused(lambda e: e.update(owner_term="session"), "owner_term must be the native name")
-        refused(lambda e: e["terms"]["owner"][0].update(workspace="worktree"), "terms.owner.workspace must be one of")
-        refused(lambda e: e["terms"]["owner"][0].update(model="yes"), "terms.owner.model must be boolean or null")
-        refused(lambda e: e["terms"]["owner"][0].pop("tool"), "missing field 'tool'")
-        refused(lambda e: e["terms"]["owner"][0].update(completion="sometimes"), "terms.owner.completion must be one of each, together, pull")
+        refused(lambda e: e.update(delegate_term="session"), "delegate_term must be the native name")
+        refused(lambda e: e["terms"]["delegate"][0].update(workspace="worktree"), "terms.delegate.workspace must be one of")
+        refused(lambda e: e["terms"]["delegate"][0].update(model="yes"), "terms.delegate.model must be boolean or null")
+        refused(lambda e: e["terms"]["delegate"][0].pop("tool"), "missing field 'tool'")
+        refused(lambda e: e["terms"]["delegate"][0].update(completion="sometimes"), "terms.delegate.completion must be one of each, together, pull")
         refused(lambda e: e["terms"]["helper"][0].update(launch="magic"), "terms.helper.launch must be one of tool, shell, api, user")
         refused(lambda e: e["terms"]["helper"][0].update(follow_up="yes"), "terms.helper.follow_up must be boolean or null")
         discovery = self.mapped()
         discovery["harnesses"]["Claude Code"]["terms"]["helper"][0].update(completion="together", launch="tool", follow_up=True)
-        discovery["harnesses"]["Claude Code"]["terms"]["owner"][0].update(completion=None, launch=None, follow_up=None)
+        discovery["harnesses"]["Claude Code"]["terms"]["delegate"][0].update(completion=None, launch=None, follow_up=None)
         self.save(discovery)
         self.assertEqual(self.state("check", "discovery").returncode, 0, "the three fields are optional and may be null")
 
@@ -631,7 +658,7 @@ class StateTests(unittest.TestCase):
         for path in sorted((SKILL / "registry").glob("*.json")):
             with self.subTest(entry=path.name):
                 entry = json.loads(path.read_text())["entry"]
-                self.assertTrue(entry["terms"]["owner"] or entry["terms"]["helper"], "a seeded entry must not start unmapped")
+                self.assertTrue(entry["terms"]["delegate"] or entry["terms"]["helper"], "a seeded entry must not start unmapped")
 
 
     def test_every_shipped_registry_entry_records_what_a_compaction_keeps(self):
@@ -644,6 +671,18 @@ class StateTests(unittest.TestCase):
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures"
 LEGACY = FIXTURES / "orchestration"
+
+
+def delegate_shape(old):
+    """A schema 1 discovery as schema 2 expects it: the agent-kind keys renamed, nothing else changed."""
+    new = deepcopy(old)
+    new["schema_version"] = 2
+    for facts in new["harnesses"].values():
+        facts["delegate_term"] = facts.pop("owner_term")
+        facts["delegates"] = facts.pop("owners")
+        if "terms" in facts:
+            facts["terms"]["delegate"] = facts["terms"].pop("owner")
+    return new
 
 
 class MigrationTests(unittest.TestCase):
@@ -688,9 +727,10 @@ class MigrationTests(unittest.TestCase):
         summary = self.migrate()
         self.assertTrue(summary["changed"])
         self.assertEqual([Path(target).name for _, target in summary["moved"]], ["discovery.json"])
-        self.assertEqual(summary["upgraded"], [])
+        self.assertEqual([(step["from"], step["to"]) for step in summary["upgraded"]], [(1, 2)])
         self.assertEqual(summary["left"], [str(self.legacy / "config.json"), str(self.legacy / "runs")])
-        self.assertEqual((self.state_dir / "discovery.json").read_bytes(), (LEGACY / "discovery.json").read_bytes())
+        self.assertEqual(json.loads((self.state_dir / "discovery.json").read_text()),
+                         delegate_shape(json.loads((LEGACY / "discovery.json").read_text())))
         self.assertFalse((self.state_dir / "orchestration.json").exists())
         self.assertFalse((self.legacy / "discovery.json").exists())
         self.assertEqual((self.legacy / "config.json").read_bytes(), (LEGACY / "config.json").read_bytes())
@@ -730,12 +770,19 @@ class MigrationTests(unittest.TestCase):
         self.assertEqual(json.loads((self.state_dir / "discovery.json").read_text()), current)
 
     def test_an_identical_legacy_copy_is_removed(self):
-        self.state_dir.mkdir()
-        shutil.copy(LEGACY / "discovery.json", self.state_dir / "discovery.json")
-        summary = self.migrate()
-        self.assertEqual(summary["removed_duplicates"], [str(self.legacy / "discovery.json")])
-        self.assertFalse((self.legacy / "discovery.json").exists())
-        self.assertTrue((self.legacy / "config.json").exists())
+        old = json.loads((LEGACY / "discovery.json").read_text())
+        for kept in (old, delegate_shape(old)):
+            with self.subTest(kept_schema=kept["schema_version"]):
+                shutil.rmtree(self.legacy)
+                shutil.rmtree(self.state_dir, ignore_errors=True)
+                shutil.copytree(LEGACY, self.legacy)
+                self.state_dir.mkdir()
+                (self.state_dir / "discovery.json").write_text(json.dumps(kept))
+                summary = self.migrate()
+                self.assertEqual(summary["removed_duplicates"], [str(self.legacy / "discovery.json")])
+                self.assertFalse((self.legacy / "discovery.json").exists())
+                self.assertTrue((self.legacy / "config.json").exists())
+                self.assertEqual(json.loads((self.state_dir / "discovery.json").read_text()), delegate_shape(old))
 
     def test_a_schema_without_an_upgrade_step_is_refused(self):
         discovery = json.loads((self.legacy / "discovery.json").read_text())
@@ -764,7 +811,8 @@ class MigrationTests(unittest.TestCase):
         git("commit", "-q", "-m", "Save orchestration state")
         self.migrate()
         status = git("status", "--porcelain").splitlines()
-        self.assertIn("R  .orchestration/discovery.json -> .nthplusio-skills/discovery.json", status)
+        # Git records the move; the upgrade to the current schema is an unstaged change on top of it.
+        self.assertIn("RM .orchestration/discovery.json -> .nthplusio-skills/discovery.json", status)
         self.assertNotIn("D  .orchestration/config.json", status)
 
 

@@ -131,7 +131,7 @@ def simple(words, root, cwd):
     if re.fullmatch(r"\$\{?\w+\}?", program):
         return bool(re.fullmatch(r"\$\{?(?:runner|run|quality|recover|decisions|intake|recorder)(?:_py)?\}?", program, re.I)
                     or args and args[0] in {"resume", "next", "sync", "route", "record", "intake-sync", "pending",
-                                         "observe", "reconcile", "review-decisions", "link-ruling", "continuation-check",
+                                         "observe", "reconcile", "review-decisions", "link-ruling", "stop-check",
                                          "brief", "freeze", "import", "binding", "check", "amp-sources"})
     script = Path(program)
     return script.name in RECORDER and (not script.is_absolute() or script.parent.resolve() == Path(__file__).parent
@@ -180,7 +180,7 @@ def shell(command, root, cwd):
             elif token in (">", ">>", "&>", ">&"):
                 target = next(lexer, "")
                 receipt = (any((Path(program).name in RECORDER or program.startswith("$"))
-                               and verb in ("next", "resume", "brief", "status", "continuation-check")
+                               and verb in ("next", "resume", "brief", "status", "stop-check")
                                for program, verb in zip(words, words[1:]))
                            and (target.endswith((".json", ".md")) or target.startswith("$")))
                 if (target != "/dev/null" and not (token == ">&" and target in ("1", "2"))

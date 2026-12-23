@@ -18,7 +18,7 @@ Check `/hooks` in the client and have the owner review any trust prompt. For Cod
 
 `next.watchdog` shows the run's opt-in, not whether the client loaded the hook. At a normal stop, the hook checks only this writer's runs. When an eligible action can wake the lead, Claude Code receives additional context and Codex receives a continuation reason. Collect existing results before retrying. Use `--collect report` even for transfers. Confirm a [standing monitor](coordination.md#standing-monitor) or an authorized alternative before yielding. The hook cannot wake an already idle session or restart a crashed client.
 
-The hook records the `progress` fingerprint and recovery count under `.orchestrate/` for this client and session. When `stop_hook_active` is true, it continues only its own recorded chain. The lowest `limits.watchdog_continuations` among actionable runs caps recoveries without progress. Accepting a task changes the fingerprint and starts a fresh count; notes and routine inspections do not. A new turn starts a new chain. The client can stop sooner. With an older recorder that omits `progress`, the hook requests at most one continuation per turn.
+The hook records the `progress` fingerprint and recovery count under `.orchestrate/` for this client and session. When `stop_hook_active` is true, it continues only its own recorded chain. The lowest `limits.watchdog_wakes` among actionable runs caps recoveries without progress. Accepting a task changes the fingerprint and starts a fresh count; notes and routine inspections do not. A new turn starts a new chain. The client can stop sooner. With an older recorder that omits `progress`, the hook requests at most one recovery per turn.
 
 ## Recover from a hook or recorder fault
 

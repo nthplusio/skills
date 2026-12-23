@@ -37,9 +37,11 @@ stage list is [`assets/stages.json`](../assets/stages.json).
 
 Required:
 
-- `schema_version`: `2`. Schema 1 is the shape records written before this
-  contract used; it still renders, with unknown top-level keys ignored and
-  `approvals` and `follow_ups` not read.
+- `schema_version`: `3`. Schema 2 named a row's `worker` `owner`, a
+  discussion's `worker_id` `owner_id` and a follow-up's `assignee` `owner`; it
+  still renders, read under the new names. Schema 1 is the shape records
+  written before this contract used; it still renders, with unknown top-level
+  keys ignored and `approvals` and `follow_ups` not read.
 - `run_id`: stable ID, included in copied questions and copied context.
 - `title`: short plain-language string.
 - `tasks`: the [rows](#rows).
@@ -69,24 +71,24 @@ carried for a producer that no longer exists; keep extra notes in `history`.
 Each entry in `tasks` is one row: a ticket, a subagent, a child thread, or
 whatever unit the producer tracks.
 
-Required: `id`, `title`, and `owner` with `id`, `label` and `state`. The
-`owner.id` is the actual harness handle of the agent that owns the row.
-One owner may own multiple tasks, including closed tasks. Keep one row per
-task with a unique work `id`; do not invent owner handles to distinguish rows.
-Each task has one accountable writer; a shared owner does not combine its
+Required: `id`, `title`, and `worker` with `id`, `label` and `state`. The
+`worker.id` is the actual harness handle of the agent working the row.
+One worker may hold multiple tasks, including closed tasks. Keep one row per
+task with a unique work `id`; do not invent worker handles to distinguish rows.
+Each task has one accountable writer; a shared worker does not combine its
 tasks or authorize other writers to update that task's record.
 
 Optional, with what the page shows when the field is absent:
 
 | Field | Shown when absent |
 | --- | --- |
-| `owner.href` | the label without a link |
-| `owner.activity` | nothing; when present it is a nonempty sentence about what the agent is doing now |
-| `owner.location` | Not recorded |
-| `owner.handoff` | Not complete |
-| `owner.last_checked_at` | Check time not recorded |
-| `owner.retained_code` | nothing; when present, `kind` is `pushed_branch`, `bundle` or `patch`, `ref` locates it, and `checksum` is shown when given |
-| `work` | a status inferred from `owner.state`, per [work status](#work-status) |
+| `worker.href` | the label without a link |
+| `worker.activity` | nothing; when present it is a nonempty sentence about what the agent is doing now |
+| `worker.location` | Not recorded |
+| `worker.handoff` | Not complete |
+| `worker.last_checked_at` | Check time not recorded |
+| `worker.retained_code` | nothing; when present, `kind` is `pushed_branch`, `bundle` or `patch`, `ref` locates it, and `checksum` is shown when given |
+| `work` | a status inferred from `worker.state`, per [work status](#work-status) |
 | `milestones` | every stage as Not in scope and the stage column reading No stages requested |
 | `blocker` | Nothing, or None in the technical detail |
 | `next_action`, `done_when` | Not recorded |
@@ -99,11 +101,11 @@ Each row records three independent views of status:
 | --- | --- | --- |
 | [Business stage](#business-stages) | `milestones` | Where is the work, against the target stage? |
 | [Business status](#work-status) | `work` | Is it moving, waiting on someone, or how did it end? |
-| [Agent status](#agent-status) | `owner.state`, `owner.activity` | What is the agent that owns the row doing? |
+| [Agent status](#agent-status) | `worker.state`, `worker.activity` | What is the agent working the row doing? |
 
 ### Agent status
 
-| `owner.state` | Overview label | Meaning |
+| `worker.state` | Overview label | Meaning |
 | --- | --- | --- |
 | `active` | Working | The agent is working, possibly through its own subagents. |
 | `waiting` | Waiting | The agent is idle until an answer, a review, a deployment or another event arrives. |
@@ -135,8 +137,8 @@ headline counts those rows separately. Cancellation and deferral never count
 as Done.
 
 A row without `work` still renders: `active`, `waiting` and `blocked`
-owners show `working`, `waiting` and `blocked` with a reason that says the
-status was inferred; every other owner state shows **Confirming status**,
+workers show `working`, `waiting` and `blocked` with a reason that says the
+status was inferred; every other worker state shows **Confirming status**,
 never Done.
 
 ### Business stages
@@ -193,24 +195,24 @@ Pending questions in priority order. Each has a stable `id`, `text` and
 `recommendation`. Optional: `task_ids` naming rows that exist in `tasks`
 (name unassigned work in the text instead), `unblocks` describing what an
 answer enables, `discussion` with the authoritative conversation's
-`owner_id`, readable `label` and `href` (empty when no link exists), and
+`worker_id`, readable `label` and `href` (empty when no link exists), and
 `requires_human: true` when only the user can answer a native gate in that
 conversation. `requires_human` belongs on the decision, beside `discussion`,
-and needs a discussion owner. A decision without `discussion` routes to the
+and needs a discussion worker. A decision without `discussion` routes to the
 coordinator link in [presentation](#presentation).
 
 ```json
 {
   "id": "Q3",
   "text": "Complete the existing sign-in dialog.",
-  "recommendation": "Answer in the runtime owner conversation.",
+  "recommendation": "Answer in the runtime worker conversation.",
   "task_ids": ["ENV-106"],
   "unblocks": "Runtime sign-in",
   "requires_human": true,
   "discussion": {
-    "owner_id": "runtime-owner",
-    "label": "Runtime owner",
-    "href": "https://example.org/conversations/runtime-owner"
+    "worker_id": "runtime-worker",
+    "label": "Runtime worker",
+    "href": "https://example.org/conversations/runtime-worker"
   }
 }
 ```
@@ -253,10 +255,10 @@ Schema 2 sections the page lists under Technical reference:
   `granted_at`, `expires_at` (or `null`) and `state`: `active` (Active),
   `consumed` (Used), `expired` (Expired) or `revoked` (Revoked).
 - `follow_ups`: work found beyond a row's target. Each has `id`, `text`,
-  `from_task` naming a row in `tasks`, `owner` (a ticket or person, or `null`)
-  and an optional `trigger`. A `null` owner shows "Needs an owner" and the
+  `from_task` naming a row in `tasks`, `assignee` (a ticket or person, or `null`)
+  and an optional `trigger`. A `null` assignee shows "Needs an assignee" and the
   overview counts those entries in a callout.
-- `tasks[].runtime`: instances the row's owner created or holds. Each has
+- `tasks[].runtime`: instances the row's worker created or holds. Each has
   `id`, `kind`, `ref` and `state`: `held` (In use), `released` or `retained`
   (Kept on purpose). A retained entry carries a `reason` and an `until`
   timestamp; when `until` is on or before `updated_at` the page marks it
@@ -275,7 +277,7 @@ The page's main readers are non-technical: a tester or an executive tracking
 progress. Write `title`, `goal`, `work.summary`, and each decision's `text`,
 `recommendation` and `unblocks` in plain language, without ticket jargon,
 agent terms or proof IDs. Technical words belong in `reason`, `blocker`,
-`next_action`, stage notes, owner handles and proof, which appear only when
+`next_action`, stage notes, worker handles and proof, which appear only when
 a reader opens an item or decision.
 
 ## A minimal record
@@ -285,16 +287,16 @@ rows with no stages, a snapshot header, and a static page notice:
 
 ```json
 {
-  "schema_version": 2,
+  "schema_version": 3,
   "run_id": "thread-42",
   "title": "Child threads of T-42",
   "presentation": {},
   "tasks": [
     {"id": "T-42-1", "title": "Index last week's meetings",
-     "owner": {"id": "thread-42-1", "label": "Meeting index thread", "state": "active",
+     "worker": {"id": "thread-42-1", "label": "Meeting index thread", "state": "active",
                "activity": "Reading the fourth of nine recordings."}},
     {"id": "T-42-2", "title": "Draft the release brief",
-     "owner": {"id": "thread-42-2", "label": "Release brief thread", "state": "waiting"},
+     "worker": {"id": "thread-42-2", "label": "Release brief thread", "state": "waiting"},
      "work": {"state": "waiting", "summary": "Waiting for the meeting index to finish.",
               "reason": "The brief cites the index."}}
   ]

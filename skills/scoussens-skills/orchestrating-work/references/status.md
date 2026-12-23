@@ -3,7 +3,7 @@
 Every write the recorder makes also refreshes two files in the run's workspace, from the run as it is on disk:
 
 - `report.md`, the lead's and owner's reading of where the run stands.
-- `status.json`, the same facts in the `dashboard` skill's schema 2 shape.
+- `status.json`, the same facts in the `dashboard` skill's schema 3 shape.
 
 Both come from one pass over the run (`overview`), so they count a task the same way. Nobody runs a command to keep them current. `run.py report` and `run.py status` still exist: `report` gives the owner the report and moves their cursor, and `status --link-prefix URL` sets the link prefix.
 
@@ -22,7 +22,7 @@ A write that cannot refresh a view (a file is not writable, say) prints `warning
 | Is it overdue? | A task running past `limits.task_hours` stays `working`, says it is overdue, and has a next action to check it |
 | Did the worker finish, or was the work accepted? | A finished handoff is `awaiting_acceptance` until its verifier passes and, for a task that changes files, the lead integrates it. Only then is it `delivered` |
 
-`status.json` carries, beyond the dashboard's minimum, each row's `blocker` and `next_action`, the owner's `last_checked_at`, and the record's `history`: the latest changes, newest first. The dashboard schema is unchanged.
+`status.json` carries, beyond the dashboard's minimum, each row's `blocker` and `next_action`, the worker's `last_checked_at`, and the record's `history`: the latest changes, newest first. The dashboard schema is unchanged.
 
 ## The owner's cursor and the link prefix
 

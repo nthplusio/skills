@@ -4,7 +4,7 @@
 
 ## Keep the plan in the repository
 
-Use `docs/plans/<rootSlug>.md` as the working record. `plan-record` refreshes it from the synced plan, task results and shared ledger. It never stages or pushes. Keep the slug stable. Reconcile edits if `next.repositoryPlan.state` is `blocked`; the recorder protects human changes and refuses to replace a consolidated outcome. Start follow-up work under a new slug and link the earlier outcome.
+Use `docs/plans/<rootSlug>.md` as the working record. `plan-record` refreshes it from the synced plan, task results and shared ledger. It never stages or pushes. Keep the slug stable. Reconcile edits if `next.repositoryPlan.state` is `blocked`; the recorder protects human changes and refuses to replace a consolidated result. Start follow-up work under a new slug and link the earlier result.
 
 Keep repository-safe goals, checks and verification instructions in the plan. Review the generated Markdown, configured decision ledger, its repository settings and relevant notes together. Commit them with the corresponding work. Check the whole diff for unrelated or private content before sharing, especially when several runs use the ledger. Keep credentials, grants, raw handoffs, worker handles and `.orchestrate/` out of the commit. Report any files held back. `committed` compares the plan and decision files with HEAD; `backup.lastVerified.planAndDecisionsIncluded` checks them against the verified remote commit.
 
@@ -30,7 +30,7 @@ In a fresh checkout, read the committed working plan, ledger, notes and referenc
 
 - `name` (required): lower-case words joined by hyphens, unique in the plan. An open question in the repository's decision ledger holds the task when one of its blocks is `<rootSlug>/<name>`, character for character.
 - `type` (required): `worker`, `verifier`, or `subplanner` for a second-level lead.
-- `support` (optional): `planning`, `decisions`, `integration` or `verification`. Use a configured read-only worker seat for a bounded second opinion when it saves lead time. It consumes a normal slot. Give it no writable paths or publication rights. Review `decisionQueue.proposals` against the latest goal, record adopted changes yourself and acknowledge the review with `review-decisions --impact …`. A proposal cannot decide for the owner or replace the independent final check.
+- `support` (optional): `planning`, `decisions`, `integration` or `verification`. Use a read-only worker on a configured seat for a bounded second opinion when it saves lead time. It consumes a normal slot. Give it no writable paths or publication rights. Review `decisionQueue.proposals` against the latest goal, record adopted changes yourself and acknowledge the review with `review-decisions --impact …`. A proposal cannot decide for the owner or replace the independent final check.
 - `scopedGoal` (required): the outcome this task owns, written to stand alone.
 - `retryScope`: the current instructions and verification recipe for a follow-up. On attempts after the first it replaces `scopedGoal`, `brief` and `verify` until you change or remove it. Keep the [frozen checks and boundaries](briefs.md#follow-up-after-a-failed-check).
 - `seat` and `seatReason` (required for every new assignment): name the configured job class and why it fits. The recorder resolves model and effort. Existing plans with `model` remain readable. If both fields are supplied the model must match the seat.
@@ -70,18 +70,18 @@ When the same failure recurs or `next.exhausted` names a task, inspect the origi
 - Retries: `retry.rounds` defaults to two retries before mandatory review. `of` is the next review boundary. Reassessment preserves history and starts a new window. A verifier checking revised work gets a fresh window. A resend costs no retry. A new window grants no approval or acceptance.
 - Seats: keep the task's seat for narrowed work, an unavailable environment or an ordinary error. Only when the evidence shows the last worker lacked capability, add `--capability-failure` to `reassess` to request one effort step, then `step_up` at the ceiling. Never override an owner's seat choice. A changed seat or profile takes precedence, and verifiers keep their role.
 - Time and spend: runs have no default deadline. Positive `hours` is an explicit owner budget from run start. Respect it even across a pause. `task_hours` and `check_minutes` prompt inspection only. Use authorized spend receipts and a reliable meter for an explicit cost ceiling. When you cannot verify remaining funds, hold affected spend and report the gap. Never estimate cost from launch count.
-- Recovery: the watchdog compares accepted tasks, integrations, criterion coverage, decisions and worker closures. `watchdog_continuations` bounds recoveries at the same progress point. Reassess before automatic recovery runs out. A stopped hook does not close the goal. Honor owner pauses and host limits.
+- Recovery: the watchdog compares accepted tasks, integrations, criterion coverage, decisions and worker closures. `watchdog_wakes` bounds recoveries at the same progress point. Reassess before automatic recovery runs out. A stopped hook does not close the goal. Honor owner pauses and host limits.
 - Integrity: keep evidence and observation freshness, effect permissions, storage expiry, host wait timeouts and resume page sizes. Refresh stale evidence, reconcile uncertain operations and read all pages. These bounds protect a particular action or view; none proves the goal is finished.
 
 ## Choosing a seat
 
 Give the lead the strongest seat. Workers usually run below it. Pick the cheapest suitable seat for mechanical work and monitoring, and a verifier at least as capable as the work it checks.
 
-Compare the host's actual lead with the active profile's `lead`. If they differ, record the actual `model@effort` in `plan.leadModel`. Update it and sync after a switch. If the backup profile omits `lead` or `worker`, the corresponding primary seat remains the comparison point.
+Compare the host's actual lead with the active profile's `lead`. If they differ, record the actual `model@effort` in `plan.leadModel`. Update it and sync after a switch. If the backup omits `lead` or `general`, the corresponding primary seat remains the comparison point.
 
 Set `sections.orchestrate.model_ranks` to groups of model IDs from weakest to strongest, for example `[["vendor/small"], ["vendor/general", "other/peer"], ["vendor/expert"]]`. The group decides first, then effort within a group (`none`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`, `persistent`). The default `*` groups unlisted models with the standard Sonnet model. Replace the list when that tie would misrepresent your models. Omit `*` to refuse unlisted models.
 
-For each assignment above `worker`, give its own `seatReason`: name the failed approach or isolated design choice that needs escalation. A repeated reason across escalations fails even when the lead outranks them. Review each warning above the lead. Count every running or reserved assignment with its original role and model, even after a plan edit removes or renames the task. For each remaining task, count the model due for its next launch (including capability retries) or the model that finished it. Verifiers and subplanners get warnings too, but do not count toward the majority.
+For each assignment above `general`, give its own `seatReason`: name the failed approach or isolated design choice that needs escalation. A repeated reason across escalations fails even when the lead outranks them. Review each warning above the lead. Count every running or reserved assignment with its original role and model, even after a plan edit removes or renames the task. For each remaining task, count the model due for its next launch (including capability retries) or the model that finished it. Verifiers and subplanners get warnings too, but do not count toward the majority.
 
 When adding seats to a model-only run, leave finished launches as recorded. If a finished launch lacks effort and no retry is due, the recorder names it in a warning and excludes it from both sides of the majority check. Never guess its effort. Pending, reserved, running and retry launches still need a rankable `model@effort`.
 
@@ -89,9 +89,9 @@ If more than half the worker tasks outrank the lead, reconcile existing launches
 
 | The task (see [specialist roles and scarce machines](roles.md)) | Seat |
 | --- | --- |
-| Has clear acceptance checks and a bounded scope | `worker` |
-| Requires judgment between alternatives within the approved outcome | `worker_judgment` |
-| Is repetitive, high in volume, and a test or script can check every result | `worker_mechanical` |
+| Has clear acceptance checks and a bounded scope | `general` |
+| Requires judgment between alternatives within the approved outcome | `judgment` |
+| Is repetitive, high in volume, and a test or script can check every result | `mechanical` |
 | Checks another task or the integrated result | `verifier` |
 | Leads an independently owned slice larger than one context window | `sublead` |
 
@@ -101,12 +101,12 @@ Use `lead` for ordinary planning and `lead_hard` when decomposition is the hard 
 
 ## Switching model profiles
 
-`sections.orchestrate.seats` is primary. `backup_seats` is optional and uses the same keys, including `lead`, `lead_hard` and `step_up`. Choose models whose allowance is independent of the exhausted one. Check model and effort support with the host. A profile is a routing rule for the run, never a grant to spend, disclose work to a new provider or change an existing agent. Confirm the owner's authorization for those actions separately.
+`sections.orchestrate.seats` is primary. `backup_seats` is optional and uses the same keys, including `lead`, `lead_hard` and `step_up`. Settings saved before the rename may still name `worker`, `worker_judgment`, `worker_mechanical` or `limits.watchdog_continuations`; the run reads them as `general`, `judgment`, `mechanical` and `watchdog_wakes`, and `init` and `sync --refresh-settings` warn about each one, so you can tell the owner which key to rename. A plan task whose `seat` names an old key still runs; `check`, `init` and `sync` warn until you rename it in plan.json. Choose models whose allowance is independent of the exhausted one. Check model and effort support with the host. A profile is a routing rule for the run, never a grant to spend, disclose work to a new provider or change an existing agent. Confirm the owner's authorization for those actions separately.
 
 For example, this partial backup lets standard work and independent checks continue. Other roles wait. For a mixed-provider primary, explicitly repeat any unaffected seats you want to keep using.
 
 ```json
-{"backup_seats": {"worker": "other/general@high", "verifier": "other/review@high", "step_up": "other/general@xhigh"}}
+{"backup_seats": {"general": "other/general@high", "verifier": "other/review@high", "step_up": "other/general@xhigh"}}
 ```
 
 1. Check the host's own error, quota scope and retry time. Use a profile change for a confirmed usage cap. An ordinary failure, temporary throttling, a context limit, a worker's claim or an idle turn is insufficient. Respect pauses and pending automatic retries. Preserve partial edits and handoffs, reconcile reservations and leave healthy workers alone.
@@ -144,7 +144,7 @@ Ask these in order.
     {
       "name": "toggle-ui",
       "type": "worker",
-      "seat": "worker",
+      "seat": "general",
       "seatReason": "The controls and reload checks are specified.",
       "scopedGoal": "Add a theme toggle to Settings > Appearance that switches the theme at once.",
       "pathsAllowed": ["packages/ui/src/settings/**", "packages/ui/src/theme/**"],
@@ -154,7 +154,7 @@ Ask these in order.
     {
       "name": "preference-api",
       "type": "worker",
-      "seat": "worker_judgment",
+      "seat": "judgment",
       "seatReason": "Migration and rollback choices remain open.",
       "scopedGoal": "Store the theme choice per user and return it with the session.",
       "pathsAllowed": ["packages/api/src/preferences/**", "packages/api/migrations/**"],

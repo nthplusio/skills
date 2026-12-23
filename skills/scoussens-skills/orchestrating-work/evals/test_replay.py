@@ -69,7 +69,7 @@ class Replay(GoalRuns):
         self.assertEqual(rc, code, (args, err or out))
         if args[0] == "resume":
             self.assertLessEqual(len(out.encode()), 4096)
-        if code and args[0] != "continuation-check":
+        if code and args[0] != "stop-check":
             return err
         return out if args[0] == "brief" else json.loads(out)
 
@@ -136,7 +136,7 @@ class Replay(GoalRuns):
 
     def snapshot(self, accepted=False, complete=False):
         view = self.view()
-        report = self.cli("continuation-check", self.workspace, code=0 if complete else 1)
+        report = self.cli("stop-check", self.workspace, code=0 if complete else 1)
         self.assertEqual((report["verdict"], report["canEndTurn"]), ("complete" if complete else "continue", complete))
         self.assertEqual(view["goalWide"]["accepted"], accepted, view["goalWide"]["blockers"])
         self.assertEqual(view["launches"]["used"], len(self.host))

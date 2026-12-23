@@ -35,11 +35,11 @@ def snapshot(records, handle):
         if meta["writer"] != handle or current.lead["id"] != lead["id"]:
             raise store.Refusal(f"{workspace}: inconsistent ownership; reconcile the original writer first")
         version = current.upgraded_from or run.SCHEMA_VERSION
-        if version not in (7, run.SCHEMA_VERSION) or not meta.get("planDigest") or current.plan_edited():
+        if not 7 <= version <= run.SCHEMA_VERSION or not meta.get("planDigest") or current.plan_edited():
             raise store.Refusal(f"{workspace}: establish the last consistent schema 7 plan with the matching recorder first")
         if current.quality_fault or current.ledger_fault:
             raise store.Refusal(current.quality_fault or current.ledger_fault)
-        if version == run.SCHEMA_VERSION and meta.get("policyRevision") != binding.policy_revision(meta):
+        if version > 7 and meta.get("policyRevision") != binding.policy_revision(meta):
             raise store.Refusal(f"{workspace}: policy revision mismatch; recover the original settings")
         data = lifecycle.load(workspace)
         effects.extend(op["id"] for op in data["operations"] if op["status"] in ("intended", "uncertain"))
@@ -172,6 +172,8 @@ def upgraded(files, lead, goals, runs):
             meta["settings"].setdefault("context", {"root": meta["root"], "revision": meta["settingsRevision"]})
             meta["settings"].setdefault("sources", {"determination": meta["settings"].get("determinationSource", "unknown")})
         meta["schemaVersion"] = run.SCHEMA_VERSION
+        run.delegate_terms(state)
+        run.seat_keys(state)
         planning.assign_keys(meta, plan)
         meta["policyRevision"] = binding.policy_revision(meta)
         meta["revision"] += 1

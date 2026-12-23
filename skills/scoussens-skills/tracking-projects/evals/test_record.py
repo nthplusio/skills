@@ -249,13 +249,17 @@ class DecisionForms(unittest.TestCase):
                 self.assertTrue(any("opens with a decision's id or label" in p for p in found), found)
 
     def test_only_the_exact_lanes_header_under_lanes_is_exempt(self):
-        header = "| Lane | Owner | Branch | State | Now |\n| --- | --- | --- | --- | --- |\n"
+        header = "| Lane | Worker | Branch | State | Now |\n| --- | --- | --- | --- | --- |\n"
         self.assertIn(header, EXAMPLE)
-        wider = EXAMPLE.replace(header, "| Lane | Owner | Branch | State | Now | Notes |\n"
-                                        "| --- | --- | --- | --- | --- | --- |\n")
+        # A document from before the rename keeps its Owner header, whose word is also a decision keyword.
+        legacy = EXAMPLE.replace("| Lane | Worker |", "| Lane | Owner |")
+        self.assertEqual(check_text(legacy), [])
+        old_header = header.replace("Worker", "Owner")
+        wider = legacy.replace(old_header, "| Lane | Owner | Branch | State | Now | Notes |\n"
+                                          "| --- | --- | --- | --- | --- | --- |\n")
         self.assertTrue(any('"| Lane | Owner' in p and "opens with a decision's id or label" in p
                             for p in check_text(wider)), check_text(wider))
-        elsewhere = self.under_lane_work(header + "| 4, export | T-lane-4 | layout-export | Idle | Not started |")
+        elsewhere = self.under_lane_work(old_header + "| 4, export | T-lane-4 | layout-export | Idle | Not started |")
         self.assertTrue(any('"| Lane | Owner' in p and "opens with a decision's id or label" in p for p in elsewhere),
                         elsewhere)
 
@@ -335,7 +339,7 @@ class OneHome(Scratch):
         stale = json.loads(self.decide("publication"))
         self.assertFalse(stale["ready"])
         status = self.tmp / "status.json"
-        status.write_text(json.dumps({"schema_version": 2, "tasks": []}))
+        status.write_text(json.dumps({"schema_version": 3, "tasks": []}))
         view = json.loads(run(SCRIPT, "run", status, "--ledger", self.ledger, cwd=self.tmp).stdout)
         self.assertEqual(view["publication"], stale)
         page = self.page()
@@ -362,7 +366,7 @@ class OneHome(Scratch):
         (folder / "config.json").write_text(json.dumps({"schema_version": 1, "sections": {"decisions": settings}}))
         run(DECISIONS, "add", *ID_LINK, cwd=repo)
         status = repo / "status.json"
-        status.write_text(json.dumps({"schema_version": 2, "tasks": []}))
+        status.write_text(json.dumps({"schema_version": 3, "tasks": []}))
         view = json.loads(run(SCRIPT, "run", status, cwd=self.tmp).stdout)
         self.assertFalse(view["publication"]["ready"])
         self.assertEqual(view["publication"], json.loads(run(DECISIONS, "publication", cwd=repo).stdout))

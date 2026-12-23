@@ -70,7 +70,7 @@ adr:183 · #3614, #3616, #3620 · Product owner: Accept ADR 183, which this PR i
 
 A rejected decision still blocks its PRs but is not asked again. Stale assessments are left out; review them again first.
 
-**Follow-up owners.** When an answer moves criteria to a follow-up ticket, resolve its owner in the tracker by forge login, then email, then display name, and record which one matched beside the ticket link. A forge login is often not a tracker user name. If none matches, create the ticket unassigned and name the person in its body rather than failing the creation.
+**Follow-up assignees.** When an answer moves criteria to a follow-up ticket, resolve its assignee in the tracker by forge login, then email, then display name, and record which one matched beside the ticket link. A forge login is often not a tracker user name. If none matches, create the ticket unassigned and name the person in its body rather than failing the creation.
 
 ## HTML artifact
 
