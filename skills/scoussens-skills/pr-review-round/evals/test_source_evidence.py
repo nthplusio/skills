@@ -102,6 +102,18 @@ class SourceEvidenceTests(unittest.TestCase):
         self.assertIn('https://example.test/original-owner', page)
         self.assertEqual(row['assessment']['assessed_at'], '2026-11-04T00:00:00Z')
 
+    def test_late_carry_does_not_backdate_clearance_for_the_merged_head(self):
+        head = 'a' * 40
+        pr = dict(number=17, headRefOid=head, mergedAt='2026-11-02T00:00:00Z')
+        carried = assessment(assessed_at='2026-11-01T00:00:00Z', carried={'at': '2026-11-03T00:00:00Z'})
+        result = round_report.merge_evidence(pr, [carried], [], [])
+        self.assertFalse(result['premerge_assessment'])
+        self.assertEqual(result['local_assessments'][0]['timing'], 'after merge')
+        earlier = assessment(assessed_at='2026-11-01T00:00:00Z', required_proof=['independent'],
+                             independent_review={'head': 'b' * 40, 'verdict': 'pass'})
+        result = round_report.merge_evidence(pr, [earlier, carried], [], [])
+        self.assertEqual(result['open_at_merge'], ['Independent review pending'])
+
     def test_review_time_offsets_equal_timestamps_and_unknown_dates_do_not_imply_premerge_review(self):
         raw, _ = fixture()
         for at, expected in [('2026-11-03T15:30:00-02:00', 'after merge'),

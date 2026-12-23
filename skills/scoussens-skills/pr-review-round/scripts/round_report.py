@@ -174,7 +174,11 @@ def my_review_of(reviews, who, head):
             "at_head": bool(commit) and commit == head, "dismissed": review["state"] == "DISMISSED"}
 
 
-def merge_evidence(pr, assessments, reviews, gaps, writes=()):
+def reviewed_at(item):
+    return item['carried'].get('at') if item.get('carried') else item['assessed_at']
+
+
+def merge_evidence(pr, assessments, reviews, gaps, writes=(), policy=None):
     """A missing local record is not evidence that nobody reviewed a head."""
     merged_at = pr.get("mergedAt")
     def timing(at):
@@ -198,18 +202,25 @@ def merge_evidence(pr, assessments, reviews, gaps, writes=()):
     standing = [r for r in effective.values()
                 if r.get("state") == "APPROVED" and r.get("commitOid") == head]
     pinned = [a for a in assessments if a["head"] == head]
-    prior = max((a for a in pinned if timing(a["assessed_at"]) == "before merge"),
-                key=lambda a: instant(a["assessed_at"]), default={})
+    prior = max((a for a in reversed(pinned) if timing(reviewed_at(a)) == "before merge"),
+                key=lambda a: instant(reviewed_at(a)), default={})
     outstanding = [d["summary"] for d in prior.get("decisions", []) if d["kind"] != "ready"
                    and timing((d.get("waiver") or {}).get("at")) != "before merge"]
     outstanding.extend(f"Changes requested by {actor}" for actor, r in effective.items()
                        if r.get("state") == "CHANGES_REQUESTED" and r.get("commitOid") == head)
-    if "independent" in prior.get("required_proof", []) and (prior.get("independent_review") or {}).get("verdict") != "pass":
-        outstanding.append("Independent review pending")
+    if prior:
+        import risk_proof
+        try:
+            required = risk_proof.required(prior, policy or {"references": {}})
+        except ValueError:
+            outstanding.append("Proof requirements unknown")
+        else:
+            if "independent" in required and not ledger.independent_clearance(prior):
+                outstanding.append("Independent review pending")
     merger = pr.get("mergedBy")
     return {
         "premerge_assessment": bool(prior), "open_at_merge": outstanding,
-        "later_findings": [d["summary"] for a in pinned if timing(a["assessed_at"]) == "after merge"
+        "later_findings": [d["summary"] for a in pinned if timing(reviewed_at(a)) == "after merge"
                            for d in a["decisions"] if d["kind"] != "ready"],
         "merged_by": merger.get("login") if isinstance(merger, dict) else merger,
         # None when reviews could not be read: unknown is not "nobody approved".
@@ -219,8 +230,8 @@ def merge_evidence(pr, assessments, reviews, gaps, writes=()):
         "landing_requests": [{"action": w.get("action"), "at": w.get("at")} for w in writes
                              if w.get("number") == pr.get("number") and w.get("head") == head
                              and timing(w.get("at")) == "before merge"
-                             and w.get("action") in ("enqueue", "enable-auto-merge", "stack-merge")],
-        "local_assessments": [{"at": a["assessed_at"], "timing": timing(a["assessed_at"]),
+                             and w.get("action") in ("enqueue", "enable-auto-merge", "stack-merge", "land-own-pr", "requeue")],
+        "local_assessments": [{"at": reviewed_at(a) or "Unknown", "timing": timing(reviewed_at(a)),
                                "provenance": a.get("provenance") or "Saved local assessment"}
                               for a in assessments if a["head"] == head],
         "exact_head_reviews": [{"actor": (r.get("author") or {}).get("login"),
@@ -304,7 +315,7 @@ def main():
         supplied_numbers = {a["number"] for a in supplied["assessments"]}
         if not rid:
             assessed_now |= supplied_numbers
-    saved.sort(key=lambda a: instant(a["assessed_at"]))
+    saved.sort(key=lambda a: instant(reviewed_at(a)))
     latest = {a["number"]: a for a in saved}
     recorded = ledger_writes(slug)
     # A dismissal's URL is the review it dismissed, which the helper did not post.
@@ -472,7 +483,7 @@ def main():
         rec["requirements_gaps"] = requirement_gaps(evidence.get("ticketEvidence", {}))
         rec["assessment_history"] = [a for a in saved if a["number"] == n]
         if p.get("state") == "MERGED":
-            rec["merge_evidence"] = merge_evidence(p, rec["assessment_history"], reviews, evidence.get("failedFetches", []), recorded)
+            rec["merge_evidence"] = merge_evidence(p, rec["assessment_history"], reviews, evidence.get("failedFetches", []), recorded, policy)
             found = rec["merge_evidence"]
             rec["merge_review_gap"] = not found["premerge_assessment"]
             if not found["landing_requests"]:

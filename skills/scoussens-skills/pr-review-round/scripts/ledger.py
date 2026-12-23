@@ -677,14 +677,18 @@ def require_resolved(assessment, config=None):
     if blockers:
         raise ValueError("unresolved decisions: " + "; ".join(f'{d["owner"]}: {d["unblock"]}' for d in blockers))
     if "independent" in risk_proof.require(assessment, review_config(".", config)):
-        proof = assessment.get("independent_review") or {}
-        author = assessment.get("implementer")
-        if not isinstance(proof, dict) or not all(isinstance(s, str) and s.strip() for s in
-                (author, proof.get("reviewer"), proof.get("source"))) or (
-                author.strip().casefold() == proof["reviewer"].strip().casefold()
-                or proof.get("head") != assessment["head"] or proof.get("base") != assessment["base"]
-                or proof.get("verdict") != "pass" or proof.get("findings") != []):
+        if not independent_clearance(assessment):
             raise ValueError("need a clean independent review and receipt on this head and base")
+
+
+def independent_clearance(assessment):
+    proof = assessment.get("independent_review")
+    author = assessment.get("implementer")
+    return (isinstance(proof, dict) and all(isinstance(s, str) and s.strip() for s in
+            (author, proof.get("reviewer"), proof.get("source")))
+            and author.strip().casefold() != proof["reviewer"].strip().casefold()
+            and proof.get("head") == assessment["head"] and proof.get("base") == assessment["base"]
+            and proof.get("verdict") == "pass" and proof.get("findings") == [])
 
 
 def check_clearance(bundle, repo, number, live):
