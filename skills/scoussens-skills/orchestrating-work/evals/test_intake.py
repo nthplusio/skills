@@ -125,12 +125,12 @@ class CardFixture(RequestFixture):
         self.assertEqual(brief.returncode, 0, brief.stderr)
         return self.ok("reserve", "--task", "dates")
 
-
-class AmpCardReplies(CardFixture):
     def lookup(self, command="amp-sources", *keys):
         return subprocess.run([sys.executable, "-B", SCRIPT.with_name("intake.py"), command, self.workspace, *keys],
                               env=self.env, capture_output=True, text=True)
 
+
+class AmpCardReplies(CardFixture):
     def rulings(self, *messages):
         self.publish(*messages)
         result = self.lookup()
@@ -296,12 +296,14 @@ class AmpCardButtons(CardFixture):
     def test_plain_button_keeps_the_rest_of_the_request_without_granting_it(self):
         words = "D1b. Keep local time. Publish the release."
         card = self.offer(self.show(), "D1a. Use UTC", words)
-        permission = self.accept(card, self.owner(words, createdAt=datetime.now(timezone.utc).isoformat()))
-        self.assertEqual((permission["choice"], permission["purpose"], permission["shownIn"]), ("b", "design", "card-D1"))
+        self.publish(card, self.owner(words, createdAt=datetime.now(timezone.utc).isoformat()))
+        self.enter()
+        reason = self.refused("reply-card", *self.source, "--text", words, *self.writer())
+        self.assertIn("fresh direct reply", reason)
         self.assertEqual(len(self.query("pending")["requests"]), 3)
         self.refused("grant", "--action", "publish", "--target", "release", *self.source, *self.direct, *self.writer())
         self.refused("budget", "--decision", "D1", "--unlimited", *self.writer())
-        self.reserve_dates()
+        self.refused("reserve", "--task", "dates")
 
     def test_bold_button_with_resume_pointer_and_claim(self):
         self.publish()
@@ -319,12 +321,125 @@ class AmpCardButtons(CardFixture):
         card = self.show(options=("Limit this goal to 0 worker starts.", "Remove the worker start limit."),
                          question=f"Worker start limit for goal {self.goal}?")
         words = "D1a. Remove the worker start limit."
+        self.publish(self.offer(card, words), self.answer(words, protocolMessageID="mismatch"))
+        reason = self.refused("reply-card", "--source-ref", "mismatch", "--principal", "owner", "--text", words, *self.writer())
+        self.assertIn("fresh direct reply", reason)
+        words = "D1a. Limit this goal to 0 worker starts."
         permission = self.accept(self.offer(card, "**" + words + "**"), self.answer(words))
         self.assertEqual((permission["purpose"], permission["ceiling"]), ("budget", 0))
         self.refused("budget", "--decision", "D1", "--unlimited", *self.writer())
         self.refused("budget", "--decision", "D1", "--ceiling", "2", *self.writer())
         self.ok("budget", "--decision", "D1", "--ceiling", "0", *self.writer())
         self.assertIn("ceiling 0", self.refused("reserve", "--task", "dates"))
+
+    def test_generated_buttons_quote_their_own_option(self):
+        design = ("Use UTC. Keep the offset! Retain the zone.", "Keep local time? Check for drift.")
+        budget = ("Remove the worker start limit.", "Limit this goal to 0 worker starts.")
+        for key, options, question, prefixes in (
+                ("D1", design, "Which time zone?", (("Use UTC.", "Use UTC. Keep the offset!"), ("Keep local time?",))),
+                ("D2", budget, f"Worker start limit for goal {self.goal}?", ((), ()))):
+            card = self.show(key, options, question=question)
+            messages, expected = [], {}
+            for index, letter in enumerate("ab"):
+                option = options[index]
+                legal = {option, *prefixes[index]}
+                variants = {*legal, options[1 - index], option[:-1], option + " Only after QA signs off.",
+                            option[:-1] + " only after QA signs off.", "Do not " + option, ""}
+                words = option.split()
+                for i in range(len(words)):
+                    variants.add(" ".join(words[:i] + words[i + 1:]))
+                    variants.add(" ".join(words[:i] + ["not"] + words[i:]))
+                    variants.add(" ".join(words[:i] + words[i:i + 2][::-1] + words[i + 2:]))
+                for number, text in enumerate(sorted(variants)):
+                    label = key + letter + "."
+                    line = (label + " " + text).rstrip()
+                    ref = f"{key}{letter}-{number}"
+                    offer = self.offer(card, line if number % 2 else line.replace(label, f"**{label}**"))
+                    messages.extend([{**offer, "protocolMessageID": "offer-" + ref}, self.answer(line, protocolMessageID=ref)])
+                    if text in legal:
+                        expected[ref] = (key, letter)
+            self.publish(*messages)
+            result = self.lookup()
+            self.assertEqual(result.returncode, 0, result.stderr)
+            rows = json.loads(result.stdout)
+            self.assertEqual({r["id"]: (r["part"], r["choice"]) for r in rows if r["kind"] == "ruling"}, expected)
+
+    def obscured(self, message, target=None):
+        for start, end in (("<!--", "-->"), ("<details>", "</details>"), ("<div hidden>", "</div>"),
+                           ("<template>", "</template>"), ("```md", "```"), ("~~~", "~~~"), ("`", "`"),
+                           ("![", "](image.png)"), ("::: collapse", ":::"), ("<suggested-replies>", "</suggested-replies>")):
+            copy = deepcopy(message)
+            block = copy["content"][1]
+            text = target or block["text"]
+            block["text"] = block["text"].replace(text, "\n".join([start, text, end]))
+            yield start, copy
+        yield "collapsed", {**message, "meta": {"collapsed": True}}
+        yield "hidden", {**message, "hidden": True}
+
+    def test_uncertain_delivery_cannot_supply_a_receipt_or_button(self):
+        self.publish()
+        self.enter()
+        self.observe()
+        card = self.show(claim=True)
+        words = "D1a. Use UTC"
+        for name, hidden in self.obscured(self.offer(card, words), words):
+            with self.subTest(name=name):
+                self.publish(hidden, self.answer(words))
+                self.refused("reconcile-card", "--claim", self.claim, "--receipt", "card-D1", *self.writer())
+                self.assertIn("fresh direct reply", self.refused("reply-card", *self.source, "--text", words, *self.writer()))
+        self.publish(self.offer(card, words), self.answer(words))
+        self.ok("reconcile-card", "--claim", self.claim, "--receipt", "card-D1", *self.writer())
+        self.ok("reply-card", *self.source, "--text", words, *self.writer())
+
+    def test_uncertain_history_or_confirmation_cannot_link_an_answer(self):
+        card = self.show()
+        self.record_answer("Use the first choice")
+        self.publish(card)
+        result = self.lookup("amp-confirm", "D1")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        prompt = deepcopy(card)
+        prompt.update(protocolMessageID="recap", createdAt=datetime.now(timezone.utc).isoformat())
+        prompt["content"][1]["text"] = result.stdout.strip()
+        reply = self.answer("Confirm D1a")
+        for name, hidden in self.obscured(card):
+            with self.subTest(history=name):
+                self.publish(hidden, prompt, reply)
+                self.assertNotEqual(self.lookup("amp-confirm", "D1").returncode, 0)
+                self.link(reject=True)
+        for name, hidden in self.obscured(prompt):
+            with self.subTest(prompt=name):
+                self.publish(card, hidden, reply)
+                self.link(reject=True)
+        self.publish(card, prompt, reply)
+        self.enter()
+        self.link()
+        self.reserve_dates()
+
+    def test_unverified_release_keeps_zero_until_an_exact_offer(self):
+        zero, release = "Limit this goal to 0 worker starts.", "Remove the worker start limit."
+        question = f"Worker start limit for goal {self.goal}?"
+        one, answer = self.show(options=(zero, release), question=question), self.answer("D1a")
+        self.accept(one, answer)
+        self.ok("budget", "--decision", "D1", "--ceiling", "0", *self.writer())
+        self.assertIn("ceiling 0", self.refused("reserve", "--task", "dates"))
+        two = self.show("D2", (release, zero), question=question)
+        cases = [(name, card, "D2a") for name, card in self.obscured(two)]
+        for line in ("D2a. Remove the worker start limit only after QA signs off.", "D2a. " + zero):
+            cases.append((line, self.offer(two, line), line))
+        for name, card, words in cases:
+            with self.subTest(name=name):
+                self.publish(one, answer, card, self.answer(words, protocolMessageID="second"))
+                why = self.refused("reply-card", "--source-ref", "second", "--principal", "owner", "--text", words, *self.writer())
+                self.assertIn("fresh direct reply", why)
+                self.refused("budget", "--decision", "D2", "--unlimited", *self.writer())
+                self.assertEqual(self.ok("next")["launchBudget"]["ceiling"], 0)
+                self.refused("reserve", "--task", "dates")
+        words = "D2a. " + release
+        self.publish(one, answer, self.offer(two, words), self.answer(words, protocolMessageID="second"))
+        self.enter()
+        self.ok("reply-card", "--source-ref", "second", "--principal", "owner", "--text", words, *self.writer())
+        self.ok("budget", "--decision", "D2", "--unlimited", *self.writer())
+        self.reserve_dates()
 
     def test_only_exact_single_choices_from_the_same_visible_card(self):
         one = self.show()
