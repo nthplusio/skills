@@ -477,6 +477,94 @@ class AmpCardButtons(CardFixture):
         self.assertIn("fresh direct reply", self.refused("reply-card", *self.source, "--text", words, *self.writer()))
 
 
+class AmpCardFormats(CardFixture):
+    def test_table(self):
+        self.check_format("| Day | Zone |\n| :--- | ---: |\n| Today | UTC |")
+
+    def test_divider(self):
+        self.check_format("---")
+
+    def test_literal_brackets(self):
+        self.check_format("Dates [local time] and offsets [0, 1].")
+
+    def test_task_list(self):
+        self.check_format("- [x] Read the dates\n- [ ] Choose a zone")
+
+    def test_titled_link(self):
+        self.check_format('[Details](https://example.org/notes "Date report")')
+
+    def test_mixed_formatting_across_text_blocks(self):
+        card = self.show()
+        before = "Day | Zone\n--- | :---:\n[Today] | [UTC](https://example.org 'Time zone')"
+        after = "---\n\n- [x] Read the \\[dates\\]"
+        card["content"].insert(1, {"type": "text", "text": before})
+        card["content"].append({"type": "text", "text": after})
+        self.publish(card, self.answer("D1a"))
+        self.ok("reply-card", *self.source, "--text", "D1a", *self.writer())
+
+    def check_format(self, markdown):
+        self.publish()
+        self.enter()
+        self.observe()
+        zero = "Limit this goal to 0 worker starts."
+        card = self.show(options=(zero, "Remove the worker start limit."), claim=True,
+                         question=f"Worker start limit for goal {self.goal}?")
+        words = "D1a. " + zero
+        block = card["content"][1]
+        buttons = f"<suggested-replies>\n{words}\n</suggested-replies>"
+        block["text"] = "\n\n".join(["Update.", markdown, block["text"], buttons])
+        reply = self.answer(words)
+        self.publish(card, reply)
+        self.enter()
+        self.ok("reconcile-card", "--claim", self.claim, "--receipt", "card-D1", *self.writer())
+        self.record_answer(words, where="M-original", at=reply["createdAt"])
+        self.link(purpose="budget")
+        self.ok("budget", "--decision", "D1", "--ceiling", "0", *self.writer())
+        self.assertEqual(self.ok("next")["launchBudget"]["ceiling"], 0)
+
+        old = self.show("D2")
+        original = old["content"][1]["text"]
+        old["content"][1]["text"] = original + "\n\n" + markdown
+        self.record_answer("Use the first choice", "D2")
+        self.publish(card, reply, old)
+        result = self.lookup("amp-confirm", "D2")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        prompt = {**old, "protocolMessageID": "recap", "createdAt": ago(0),
+                  "content": [{"type": "text", "text": result.stdout.strip()}]}
+        self.publish(card, reply, old, prompt, self.answer("Confirm D2a", protocolMessageID="confirmed"))
+        self.ok("link-ruling", "--decision", "D2", "--part", "D2", "--purpose", "design",
+                "--principal", "owner", "--source-ref", "confirmed", *self.writer())
+
+        hidden = []
+        for name, start, end in (("comment", "<!--", "-->"), ("html", "<details>", "</details>"),
+                                 ("fence", "```md", "```"), ("custom", "::: collapse", ":::"),
+                                 ("image", "![", "](https://example.org/image)"),
+                                 ("reference", '[note]: https://example.org "', '"')):
+            for target, text in (("card", original), ("prompt", result.stdout.strip()), ("button", words)):
+                wrapped = "\n".join([start, text, end])
+                if target == "button":
+                    body = block["text"].replace(words, wrapped)
+                else:
+                    body = "\n\n".join(["Update.", markdown, wrapped])
+                hidden.append({**card, "protocolMessageID": f"{name}-{target}", "content": [{"type": "text", "text": body}]})
+        self.publish(*hidden, self.answer(words))
+        sources = self.lookup()
+        self.assertEqual(sources.returncode, 0, sources.stderr)
+        self.assertEqual([row["id"] for row in json.loads(sources.stdout) if row["kind"] in ("card", "ruling")], [])
+        self.assertNotEqual(self.lookup("amp-confirm", "D2").returncode, 0)
+
+    def test_uncertain_neighbors_and_opening_dividers(self):
+        card = self.show()
+        for prefix in ("---", "\n  ---  ", "***", "___", "Update.\n\n::: custom\n:::", "```\ncode\n```",
+                       "![Map](https://example.org/image)", "[details]: https://example.org", "[unfinished](url",
+                       "|A|B|\n|---|---|\n|![Map](image)|B|", "|A|B|\n|---|---|\n|A|<!-- hidden -->|"):
+            with self.subTest(prefix=prefix):
+                message = deepcopy(card)
+                message["content"][1]["text"] = prefix + "\n\n" + card["content"][1]["text"]
+                self.publish(message, self.answer("D1a"))
+                self.assertIn("fresh direct reply", self.refused("reply-card", *self.source, "--text", "D1a", *self.writer()))
+
+
 class AmpOriginals(RequestFixture):
     def prompt(self, key, words, *, hidden=0, version=None, **metadata):
         message = self.owner(words, protocolMessageID=key, meta={"sentAt": 123, **metadata},
