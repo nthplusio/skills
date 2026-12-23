@@ -135,7 +135,7 @@ def classify_amp(export, thread, owner, since):
                          "at": message["createdAt"], "observedAt": observed.isoformat(), "text": words,
                          "edited": edited or revision != 0, "explicitEdit": edited,
                          "control": author == owner and meta.get("fromWebOrApp") is True and version == 0
-                                    and not edited and len(visible) == 1})
+                                    and len(visible) == 1 and not amp_cards.visibility_error(message, visible)})
     return messages, prompts, amp_cards.timeline(export["messages"], ids, owner, thread)
 
 
@@ -207,9 +207,13 @@ def lead_page(lead, host):
     return page
 
 
+def builtin_amp():
+    return "ORCHESTRATE_OBSERVATIONS" not in os.environ and bool(os.getenv("AMP_CURRENT_THREAD_ID"))
+
+
 def adapter(run):
     """Only the lead's adapter sets this environment. No command accepts a path or a claim of authorship."""
-    if "ORCHESTRATE_OBSERVATIONS" not in os.environ and os.getenv("AMP_CURRENT_THREAD_ID"):
+    if builtin_amp():
         return amp_snapshot(run)
     path = Path(os.getenv("ORCHESTRATE_OBSERVATIONS", ""))
     try:
@@ -613,7 +617,7 @@ if __name__ == "__main__":
         run = recorder.Run(args.workspace)
         snapshot = amp_snapshot(run)
         if args.command == "amp-confirm":
-            print(amp_cards.confirmation(run, args.decisions, snapshot["ampTimeline"]))
+            print(amp_cards.confirmation(run, args.decisions, snapshot["ampTimeline"]["latest"]))
             parser.exit()
     except (Refusal, recorder.Refusal) as error:
         parser.error(str(error))

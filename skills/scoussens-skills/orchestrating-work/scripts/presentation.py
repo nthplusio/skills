@@ -105,6 +105,19 @@ def claim(run, args):
         raise Refusal("claim only the next unclaimed question and unseen disclosures; inspect existing claims before resending")
     if not decisions.publication_status(run.ledger, run.ledger_file)["ready"]:
         raise Refusal("publish the current decision page before claiming a card")
+    if args.role == "lead" and intake.builtin_amp() and view["askNext"] in args.decision:
+        key = view["askNext"]
+        entry = quality.entry(run.ledger, key)
+        place = next((p for p in decisions.ranked(run.ledger, run.ledger_file) if p["id"] == key), None)
+        detail = decisions.notes_shown(run.ledger, run.ledger_file, entry)
+        body = "\n".join(decisions.card_lines(entry, detail, place=place))
+        try:
+            amp_cards.check_card(body)
+            if not amp_cards.matches(entry, body):
+                raise Refusal("ambiguous card heading")
+        except Refusal as error:
+            raise Refusal(f"{key}: Amp cannot read the card: {error}. Use decisions.py edit to simplify the Markdown, "
+                          "render and publish again, then retry claim-card.") from error
     destination = run.lead["handle"]
     presenter_host = None
     if args.role != "lead":
@@ -159,10 +172,19 @@ def reconcile(run, args):
     matches = [r for r in host.get("deliveries", []) if r.get("id") == args.receipt]
     if (host["host"] == "Amp" and item["destination"] == run.lead["handle"] and entry
             and item["card"] == revision(entry) and entry["kind"] == "ask"):
-        matches = [{"id": ref, "where": ref, "claim": item["id"], "to": item["destination"],
-                    "card": item["card"], "at": at, "state": "delivered"}
-                   for ref, at, body in host["ampTimeline"]["cards"]
-                   if ref == args.receipt and amp_cards.matches(entry, body)]
+        timeline = host["ampTimeline"]
+        card = timeline["latest"].get(entry["id"])
+        reason = timeline["refused"].get(args.receipt)
+        if not card or card[0] != args.receipt:
+            reason = reason or "not the latest unambiguous display"
+        elif not amp_cards.matches(entry, card[2]):
+            reason = "display does not match the current ledger card"
+        elif intake.moment(card[1]) < intake.moment(item["at"]):
+            reason = "display predates the claim"
+        if reason:
+            raise Refusal(f"{entry['id']}: Amp refused delivery: {reason}. Inspect the original and amp-sources; do not resend.")
+        matches = [{"id": args.receipt, "where": args.receipt, "claim": item["id"], "to": item["destination"],
+                    "card": item["card"], "at": card[1], "state": "delivered"}]
     if (item.get("host") not in (None, host["host"]) or len(matches) != 1 or not intake.text(args.receipt)
             or matches[0].get("claim") != item["id"]
             or matches[0].get("to") != item["destination"] or matches[0].get("card") != item["card"]

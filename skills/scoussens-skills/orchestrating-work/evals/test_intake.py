@@ -138,6 +138,80 @@ class AmpCardReplies(CardFixture):
         self.assertNotIn("Use UTC", result.stdout)
         return {p["part"]: p["choice"] for p in json.loads(result.stdout) if p["kind"] == "ruling"}
 
+    def test_generated_last_display_per_decision(self):
+        cards = {"D1": self.show(), "D2": self.show("D2", question="Which second date?")}
+        rng = random.Random(47)
+        messages, latest, expected = [], {}, {}
+        variants = ["changed", "hidden", "edited", "truncated", "cancelled", "missing-id", "bad-time",
+                    "missing-block", "relay", "html", "loose", "cut", "double", "code", "strike", "front-matter",
+                    "incomplete", "no-type", "unbalanced", "unclosed-image"]
+        events = [(key, kind) for key in cards for kind in variants]
+        rng.shuffle(events)
+        for key, kind in events:
+            other = "D1" if key == "D2" else "D2"
+            for decision, event in ((key, "show"), (other, "show"), (key, kind), (other, "changed"), (key, "show")):
+                card = deepcopy(cards[decision])
+                ref = f"card-{len(messages)}"
+                card.update(protocolMessageID=ref, createdAt=datetime.now(timezone.utc).isoformat())
+                card["content"].append({"type": "text", "text": f"<suggested-replies>\n{decision}a. Use UTC\n</suggested-replies>"})
+                block = card["content"][1]
+                body = block["text"]
+                if event in ("hidden", "edited", "truncated"):
+                    card[event] = True
+                elif event == "cancelled":
+                    card["state"]["stopReason"] = "cancelled"
+                elif event == "missing-id":
+                    del card["protocolMessageID"]
+                elif event == "bad-time":
+                    card["createdAt"] = "missing"
+                elif event == "missing-block":
+                    card["content"].append(None)
+                elif event == "no-type":
+                    del block["type"]
+                elif event == "incomplete":
+                    card["state"]["type"] = "streaming"
+                elif event == "relay":
+                    card["meta"] = {"fromExecutorThreadID": "child"}
+                elif event != "show":
+                    block["text"] = {
+                        "changed": body.replace("Use UTC", "Keep local time"), "html": f"<!--\n{body}\n-->",
+                        "loose": body.replace("**" + decision + ". ", "### " + decision.lower() + ": "),
+                        "cut": " **" + decision, "double": body + "\n\n> " + body,
+                        "code": "```\n" + body, "strike": "~~Wait~~\n" + body, "front-matter": "---\n" + body,
+                        "unbalanced": "[Time](clock((UTC))\n" + body, "unclosed-image": "![Map](name(2)\n" + body,
+                    }[event]
+                messages.append(card)
+                latest[decision] = ref if event == "show" else None
+                for target in cards:
+                    source = f"answer-{len(messages)}-{event}-{target}"
+                    words = target + rng.choice(("a", "a. Use UTC"))
+                    messages.append(self.answer(words, protocolMessageID=source))
+                    if latest.get(target):
+                        expected[source] = (target, latest[target])
+        self.publish(*messages)
+        result = self.lookup()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        actual = {r["id"]: (r["part"], r["shownIn"]) for r in json.loads(result.stdout) if r["kind"] == "ruling"}
+        self.assertEqual(actual, expected)
+
+    def test_confirmation_uses_history_before_the_prompt(self):
+        card = self.show()
+        self.record_answer("Use UTC")
+        self.publish(card)
+        result = self.lookup("amp-confirm", "D1")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        prompt = {**card, "protocolMessageID": "prompt", "createdAt": ago(0),
+                  "content": [{"type": "text", "text": result.stdout.strip()}]}
+        answer = self.answer("Confirm D1a")
+        for bad in ({**card, "hidden": True}, {**card, "content": [{"type": "text", "text": "**D1. Changed**"}]}):
+            repeat = {**bad, "protocolMessageID": "repeat"}
+            self.publish(card, repeat)
+            self.assertNotEqual(self.lookup("amp-confirm", "D1").returncode, 0)
+            self.assertFalse(self.rulings(card, repeat, prompt, answer))
+            self.assertFalse(self.rulings(card, prompt, repeat, answer))
+            self.assertEqual(self.rulings(card, prompt, answer, repeat), {"D1": "a"})
+            self.assertFalse(self.rulings(card, {**prompt, "hidden": True}, self.answer("D1a")))
+
     def test_whole_numbered_replies_and_uninterrupted_batches(self):
         one = self.show()
         self.assertEqual(self.rulings(one, self.answer("b")), {"D1": "b"})
@@ -292,6 +366,69 @@ class AmpCardButtons(CardFixture):
         self.enter()
         result = self.ok("reply-card", *self.source, "--text", answer["content"][0]["text"], *self.writer())
         return result["receipt"]["observation"]["permission"]
+
+    def test_generated_visibility_for_every_part_of_a_choice(self):
+        # Use historical originals so an unreadable inbox item cannot mask a reader failure.
+        card = self.show(at=ago(4))
+        self.record_answer("Use UTC", at=ago(3))
+        self.publish(card)
+        result = self.lookup("amp-confirm", "D1")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        prompt = {**card, "createdAt": ago(2), "content": [{"type": "text", "text": result.stdout.strip()}]}
+        button = deepcopy(card)
+        button["content"].append({"type": "text", "text": "<suggested-replies>\nD1a. Use UTC\n</suggested-replies>"})
+        markers = [(key, True) for key in ("hidden", "collapsed", "edited", "isEdited", "deleted", "truncated", "quoted")]
+        markers.extend([("visible", False), ("editedAt", ago(1)), ("deletedAt", ago(1))])
+        markers.extend(("stopReason", reason) for reason in ("cancelled", "truncated", "length", "max_tokens"))
+        messages, expected = [], []
+        for kind, display, words in (("card", card, "D1a"), ("button", button, "D1a. Use UTC"),
+                                     ("prompt", prompt, "Confirm D1a"), ("reply", card, "D1a")):
+            for level in ("message", "meta", "state", "block"):
+                for marker, value in [(None, None), *markers]:
+                    source = f"{kind}-{level}-{marker}-{len(messages)}"
+                    messages.append({**card, "protocolMessageID": "prior-" + source})
+                    shown = deepcopy(display)
+                    shown["protocolMessageID"] = "display-" + source
+                    reply = self.owner(words, protocolMessageID=source, createdAt=ago(1))
+                    target = reply if kind == "reply" else shown
+                    if not marker:
+                        expected.append(source)
+                    elif level == "message":
+                        target[marker] = value
+                    elif level == "block":
+                        target["content"][1 if kind == "card" else -1][marker] = value
+                    else:
+                        target[level] = {**target.get(level, {}), marker: value}
+                    messages.extend([shown, reply])
+        self.publish(*messages)
+        result = self.lookup()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual([r["id"] for r in json.loads(result.stdout) if r["kind"] == "ruling"], expected)
+
+    def test_conflicting_repeat_or_invisible_reply_cannot_remove_zero(self):
+        zero, release = "Limit this goal to 0 worker starts.", "Remove the worker start limit."
+        question = f"Worker start limit for goal {self.goal}?"
+        one, answer = self.show(options=(zero, release), question=question), self.answer("D1a")
+        self.accept(one, answer)
+        self.ok("budget", "--decision", "D1", "--ceiling", "0", *self.writer())
+        self.assertIn("ceiling 0", self.refused("reserve", "--task", "dates"))
+        two = self.show("D2", (release, zero), question=question)
+        body = two["content"][1]["text"].replace(release, "SWAP").replace(zero, release).replace("SWAP", zero)
+        for case in ("Time remaining > 2 minutes.", "[Clock](https://example.org/wiki/Clock_(UTC))", "hidden", "visible"):
+            with self.subTest(case=case):
+                messages = [one, answer, two]
+                reply = self.owner("D2a", protocolMessageID="second", createdAt=datetime.now(timezone.utc).isoformat())
+                if case == "hidden":
+                    reply["hidden"] = True
+                elif case == "visible":
+                    reply["content"][0]["visible"] = False
+                else:
+                    messages.append({**two, "protocolMessageID": "repeat", "content": [{"type": "text", "text": case + "\n\n" + body}]})
+                self.publish(*messages, reply)
+                self.refused("reply-card", "--source-ref", "second", "--principal", "owner", "--text", "D2a", *self.writer())
+                self.refused("budget", "--decision", "D2", "--unlimited", *self.writer())
+                self.assertEqual(self.ok("next")["launchBudget"]["ceiling"], 0)
+                self.refused("reserve", "--task", "dates")
 
     def test_plain_button_keeps_the_rest_of_the_request_without_granting_it(self):
         words = "D1b. Keep local time. Publish the release."
@@ -478,6 +615,46 @@ class AmpCardButtons(CardFixture):
 
 
 class AmpCardFormats(CardFixture):
+    def test_comparisons_estimates_and_parenthesized_targets(self):
+        link = '[`run.py`](https://example.org/wiki/Time_(UTC_(offset)) "UTC")'
+        card = self.show(question="Round when offset > 12 hours? Allow ~5 minutes of drift?",
+                         options=("Keep ~5 minutes if offset < 12.", "Use " + link + " for offsets > 12."))
+        block = card["content"][1]
+        block["text"] = "\n\n".join(["After ~2 minutes, remaining > 5. See " + link, "![Map](name(2).png)",
+                                      block["text"], ":::gallery grid\n![Map](name((2)).png)\n:::"])
+        self.publish(card, self.answer("D1b"))
+        self.enter()
+        self.ok("reply-card", *self.source, "--text", "D1b", *self.writer())
+        self.reserve_dates()
+
+    def test_claim_preflight_and_delivery_diagnostics(self):
+        self.publish()
+        self.enter()
+        self.observe()
+        self.ledger("add", "--question", "Choose ~~local~~ time?", "--recommendation", "UTC", "--why", "Dates differ",
+                    "--now", "Unsettled", "--option", "UTC", "--option", "Local", "--block", "one/dates")
+        self.ledger("render")
+        self.ok("review-decisions", "--impact", "Check dates", "--area", "R1", "research", "dates")
+        why = self.refused("claim-card", "--decision", "D1", *self.writer())
+        self.assertIn("strikethrough", why)
+        self.assertIn("decisions.py edit", why)
+        self.ledger("edit", "D1", "--question", "Round when offset > 12 hours?")
+        self.ledger("render")
+        self.ok("review-decisions", "--impact", "Check dates", "--area", "R1", "research", "dates")
+        claim = self.ok("claim-card", "--decision", "D1", *self.writer())["receipt"][0]["id"]
+        body = self.ledger("card", "D1")
+        card = {"role": "assistant", "state": {"type": "complete"}, "protocolMessageID": "display",
+                "createdAt": ago(0), "content": [{"type": "text", "text": body}]}
+        for reason, text in (("HTML", "<!--\n" + body + "\n-->"), ("does not match", body.replace("UTC", "GMT")),
+                             ("code", "`unclosed\n" + body), ("Markdown", "[Map](name(2)\n" + body)):
+            self.publish({**card, "content": [{"type": "text", "text": text}]})
+            self.assertIn(reason, self.refused("reconcile-card", "--claim", claim, "--receipt", "display", *self.writer()))
+        self.publish(card, {**card, "hidden": True, "protocolMessageID": "later"})
+        self.assertIn("latest", self.refused("reconcile-card", "--claim", claim, "--receipt", "display", *self.writer()))
+        self.assertIn("hidden", self.refused("reconcile-card", "--claim", claim, "--receipt", "later", *self.writer()))
+        self.publish(card)
+        self.ok("reconcile-card", "--claim", claim, "--receipt", "display", *self.writer())
+
     def test_table(self):
         self.check_format("| Day | Zone |\n| :--- | ---: |\n| Today | UTC |")
 
