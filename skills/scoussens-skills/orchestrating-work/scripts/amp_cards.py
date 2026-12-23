@@ -123,6 +123,32 @@ def unedited(message, thread):
             and f" --handle {thread} --hook Amp" in hook["text"] and "run.py resume --root " in hook["text"])
 
 
+def check_tildes(lines, protected):
+    """Allow a strike only when no decision line lies between or under its delimiters."""
+    opened = {}
+    last_protected = -1
+    for i, line in enumerate(lines):
+        if i in protected:
+            last_protected = i
+        if "~" not in line:
+            continue
+        plain = re.sub(r"`[^`]+`", "code", line)
+        if re.match(r" *(?:(?:[-+*]|\d+[.)]) +)*~~~", plain):
+            raise Refusal("possible tilde fence")
+        for run in re.finditer(r"~+", plain):
+            marker = run[0]
+            if len(marker) > 2:  # inline runs of three or more are not strike delimiters
+                continue
+            delimiter = marker == "~~" or plain.strip() == marker
+            if delimiter and i in protected:
+                raise Refusal("possible strikethrough")
+            if marker in opened and (delimiter or run.start() and not plain[run.start() - 1].isspace()):
+                if opened.pop(marker) <= last_protected:
+                    raise Refusal("possible strikethrough across decision text")
+            elif delimiter or run.end() < len(plain) and not plain[run.end()].isspace():
+                opened.setdefault(marker, i)
+
+
 def check_card(body):
     """Check the complete Markdown, both before claiming and on receipt. Never quote refused text."""
     if not HEADING.search(body):
@@ -138,13 +164,12 @@ def check_card(body):
         lines.extend(buttons.split("\n"))
     if DIVIDER.fullmatch(prose.lstrip().partition("\n")[0].rstrip()):
         raise Refusal("opening divider may start front matter")
-    if re.search(r"~~|~(?=\S)[^~]*?(?<=\S)~", body):
-        raise Refusal("possible strikethrough or tilde fence")
     # A single currency sign or two prices like $5 and $10 do not delimit math.
     plain = re.sub(r"`[^`\n]+`", "code", body)
     if re.search(r"\$\$[\s\S]+?\$\$|\$(?=[^\s$])[^$]+(?<!\s)\$(?![0-9])", plain):
         raise Refusal("possible math delimiters")
-    table = in_card = False
+    protected = set(range(button_start, len(lines)))
+    table = in_card = in_list = False
     gallery_images = None
     for i, line in enumerate(lines):
         if not line.isprintable():
@@ -166,12 +191,22 @@ def check_card(body):
             if line in GALLERIES:
                 gallery_images = 0
             continue
-        if line.startswith("   ") or line.lstrip().startswith((":::", ">", "```")):
-            raise Refusal("indented text, unknown container, quote or code fence")
+        if line.lstrip().startswith((":::", ">", "```")):
+            raise Refusal("unknown container, quote or code fence")
+        if in_list and (HEADING.match(line) or i == button_start):
+            raise Refusal("decision text may continue a list; separate it with a blank line")
         if HEADING.match(line):
             in_card = True
-        elif line.startswith("- **Holding up:** "):
+        if in_card or line.startswith(("- **Priority:**", "- **Answer first:**", "- **Detail:**", "- **Card as first shown:**")):
+            protected.add(i)
+        if line.startswith("- **Holding up:** "):
             in_card = False
+        if line.startswith("   ") and (i in protected or HEADING.match(line.lstrip())):
+            raise Refusal("indented decision text")
+        if not line.strip():
+            in_list = False
+        elif i not in protected and re.match(r" *(?:[-+*]|\d+[.)]) +", line):
+            in_list = True
         # A header and its alignment row establish a table. Still check the contents of every cell.
         if "|" not in line:
             table = False
@@ -192,6 +227,7 @@ def check_card(body):
             raise Refusal(f"line {i + 1}: {reason}")
     if gallery_images is not None:
         raise Refusal("unclosed gallery")
+    check_tildes(lines, protected)
 
 
 def check_message(message, ids, blocks, owner):
@@ -421,26 +457,6 @@ def recommended(entry):
     raise Refusal("The recommendation does not name one option. " + CONFIRM)
 
 
-def batch_choices(run, host, source, reply, shown):
-    keys = batch_keys(run.lead, host, reply)
-    reject_replaced(run.ledger, keys)
-    if not keys or len(keys) != len(set(keys)):
-        raise Refusal("No single uninterrupted batch of open cards. " + CONFIRM)
-    picks = {}
-    for key in keys:
-        if key not in shown:
-            raise Refusal(f"Unverified card {key} in this batch. " + CONFIRM)
-        entry = shown[key][0]
-        # The recorder writes one part at a time. Only this same original may have closed another part.
-        ruling = entry.get("ruling")
-        if entry["status"] != "open" and not (entry["status"] == "answered" and not entry.get("supersededBy")
-                and ruling["where"] == source and ruling["text"] == reply["text"]
-                and intake.moment(ruling["at"]) == intake.moment(reply["at"])):
-            raise Refusal(f"{key} is no longer open for this batch. " + CONFIRM)
-        picks[key] = recommended(entry)
-    return picks
-
-
 def choices(words):
     """Parse the whole reply. No substring, trailing qualifier or caller-supplied decision can resolve ambiguity."""
     words = words.strip().removesuffix(".").strip()
@@ -535,15 +551,11 @@ def confirmation(run, keys, latest):
     return "\n".join([*lines, "", "To confirm each earlier answer, reply Confirm followed by each decision number and option letter."])
 
 
-def all_recommended(words):
-    return words.strip().removesuffix(".").casefold().split() == ["all", "recommended"]
-
-
 def recorded_choice(entry, words):
     """Read an existing ruling against its own card. Never infer a target from the display order."""
     if letter := re.fullmatch(LETTER, words.strip().removesuffix(".").strip(), re.I):
         return (letter[1] or letter[2]).lower()
-    if all_recommended(words):
+    if decisions.all_recommended(words):
         return recommended(entry)
 
 
@@ -569,6 +581,8 @@ def selections(run, host, source, *, recorded=None):
         reply = batch_evidence(run.lead, host, source, recorded)
     else:
         reply = original_reply(run.lead, host, source)
+    if not recorded and decisions.all_recommended(reply["text"]):
+        raise Refusal(decisions.NUMBERED_REPLY)
     confirming = reply["text"].startswith("Confirm ")
     latest = reply["latest"]
     if confirming:
@@ -585,20 +599,19 @@ def selections(run, host, source, *, recorded=None):
     limit = shown.get(numbered) and shown[numbered][0]["question"].startswith(LIMIT)
     if numbered:
         reject_replaced(run.ledger, [numbered])
-    if limit or offers:
+    named_button = offers and re.fullmatch(r"D[1-9][0-9]*[a-d](?:, D[1-9][0-9]*[a-d])*", reply["text"], re.I)
+    if named_button:
+        picks = choices(reply["text"])
+    elif limit or offers:
         if (not match or (not limit and BUTTON_CHOICE.search(reply["text"], match.end()))
                 or re.match(r"\s*(?:/|,|&|or\b|and\b)\s*" + LETTER + r"(?!\w)", reply["text"][match.end():], re.I)):
             raise Refusal("A button must start with one numbered choice. " + CONFIRM)
-        if offers and (not shown.get(numbered) or shown[numbered][1] not in offers):
-            raise Refusal("The current card did not offer this button. " + CONFIRM)
         picks = {numbered: (match[2] or match[3]).lower()}
     elif not confirming:
         if (recorded and recorded["ampStamp"] == reply["stamp"]
                 and (key := recorded["decision"]) in shown
                 and (label := recorded_choice(shown[key][0], reply["text"]))):
             picks = {key: label}
-        elif all_recommended(reply["text"]):
-            picks = batch_choices(run, host, source, reply, shown)
         else:
             picks = choices(reply["text"])
     # Validate the entire answer before selecting a part. Never commit half of a stale combination.
@@ -607,7 +620,9 @@ def selections(run, host, source, *, recorded=None):
         if not shown.get(key) or ord(letter) - 97 >= len(shown[key][0]["options"]):
             raise Refusal("No matching current card and option before this reply. " + CONFIRM)
         entry = shown[key][0]
-        if offers or entry["question"].startswith(LIMIT):
+        if offers and shown[key][1] not in offers:
+            raise Refusal("The current card did not offer this button. " + CONFIRM)
+        if (offers and not named_button) or entry["question"].startswith(LIMIT):
             if key != numbered or not quotes_option(entry, letter, reply["text"][match.end():]):
                 raise Refusal("The owner must quote the selected option. " + CONFIRM)
     if confirming:
@@ -646,18 +661,25 @@ def selected_part(keys, part):
     return next((k for i, k in enumerate(keys, 1) if part in (k, str(i))), None)
 
 
+def recorded_parts(run, source):
+    """Only a saved link identifies an earlier unnumbered answer."""
+    parts = {}
+    for key, link in run.goal.get("rulings", {}).items():
+        old = link["observation"]
+        if (old["source"] == source and old["conversation"] == run.lead["handle"]
+                and "ampStamp" in old["permission"]):
+            parts[key] = old["permission"]
+    return parts
+
+
 def proof(run, host, source, principal, *, decision=None, part=None, words=None, recorded=None):
     import presentation
 
     thread, goal = run.lead["handle"], run.goal["id"]
     if part is not None:
-        reject_replaced(run.ledger, [part])
-        # A link or retry can recheck only its own recorded part, never a sibling's or a legacy letter.
-        for key, link in run.goal.get("rulings", {}).items():
-            old = link["observation"]
-            permission = old["permission"]
-            if (old["source"] == source and old["conversation"] == thread and "ampStamp" in permission
-                    and selected_part(permission.get("batch", ()), part) == key):
+        # Older receipts without a batch have no reliable position. Require their exact decision ID.
+        for key, permission in recorded_parts(run, source).items():
+            if part == key or selected_part(permission.get("batch", ()), part) == key:
                 recorded = permission
                 part = key
                 break
@@ -665,6 +687,7 @@ def proof(run, host, source, principal, *, decision=None, part=None, words=None,
     if principal not in host["owners"][goal] or (words is not None and words != reply["text"]):
         raise Refusal("Cannot verify an unedited owner original. Check intake.py amp-sources. " + CONFIRM)
     if part is not None:
+        reject_replaced(run.ledger, [part])
         selected = selected_part(picks, part)
         if decision and selected != decision:
             raise Refusal("Use --part with the decision ID selected by the original answer.")
@@ -691,8 +714,8 @@ def proof(run, host, source, principal, *, decision=None, part=None, words=None,
     permission = {"kind": "ruling", "scope": "goal", "goal": goal, "decision": decision, "choice": label,
                   "card": presentation.revision(entry), "shownIn": ref, "shownAt": at,
                   "ampStamp": reply["stamp"], **purpose(entry, reply["text"], run.goal, source if part is None else None)}
-    if all_recommended(reply["text"]) and (not recorded or "batch" in recorded):
-        permission["batch"] = recorded["batch"] if recorded else list(picks)
+    if recorded and "batch" in recorded:
+        permission["batch"] = recorded["batch"]
     # A multi-answer reply can have one request part and several distinct decision receipts.
     part = "card:" + decision
     return {"id": intake.identity("Amp", thread, source, part), "host": "Amp", "conversation": thread,
@@ -714,12 +737,11 @@ def sources(run, host):
         if not reply["count"]:
             continue
         try:
-            if all_recommended(reply["text"]):
-                picks = batch_keys(run.lead, host, reply)
-            else:
-                _, _, picks = selections(run, host, source)
+            _, _, picks = selections(run, host, source)
         except Refusal:
-            continue
+            parts = recorded_parts(run, source)
+            order = next((p["batch"] for p in parts.values() if "batch" in p), parts)
+            picks = [key for key in order if key in parts]
         for key in picks:
             try:
                 receipt = proof(run, host, source, owner, part=key)

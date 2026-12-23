@@ -82,7 +82,7 @@ When the ask is an action only the user can take, such as signing in, granting a
 
 - Open with a count, such as "3 decisions; the first blocks Thursday's release". `card` prints open decisions in one priority order, whatever order you pass the ids in, and gives each a **Priority** line: first the answers that let work start now, then those more work waits on, then the oldest. Keep that order in your reply; [references/ledger.md](references/ledger.md#priority-order) has the whole rule. When one answer may settle or change another decision, pass `--after` on the second and say in its `--now` what depends on what, as in "Skip this if you choose to defer in D2."
 - Put status that needs nothing from the user after the cards, one line per item.
-- End with a one-line reply format such as `D1b, D2a`. Accept `All recommended` only for the whole last uninterrupted batch of open design cards. If any card was replaced or an intervening user message changed or cannot be read, ask for fresh numbered choices.
+- Offer one button listing each recommended choice by number and letter, such as `D1b, D2a`. Without buttons, give the same line as the reply format. If the user accepts recommendations without naming the choices, record nothing and ask for the numbered answers.
 - With more than five open, show the first five `card` prints and link the document for the rest. Mark only delivered cards as shown, after delivery, with `--where` naming the reply or published address.
 
 ## Gotchas

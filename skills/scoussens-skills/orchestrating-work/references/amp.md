@@ -77,7 +77,9 @@ An unreadable, edited or truncated repeat that looks like a card heading rules o
 
 `claim-card` checks the generated ask alone. If it refuses before the first claim or display, simplify the named construct with `decisions.py edit`, render and publish again, then retry the claim. A successful claim locks the wording before delivery. `reconcile-card` checks the delivered message, including surrounding prose and buttons. On refusal, inspect the reported cause and the original. Keep the claim and report the gap rather than resending.
 
-Comparisons such as `offset > 12`, estimates such as `~5 minutes`, currency signs and balanced parentheses in link and image targets are fine. Avoid pairs of dollar signs that could render as math. Tables, literal square brackets, task lists and inline links with titles can go before or after the card. Pair the backticks around inline code in link labels. Use dividers between sections only. An opening divider can start hidden metadata. Keep HTML, comments, link reference definitions, strikethrough, code blocks and collapsed sections out of the entire message.
+**Surrounding text rules out a card only if it could hide, strike, wrap, nest or change the meaning of the card or its buttons.** Keep paired tildes wholly outside the decision text. Separate indented lists from cards and buttons with a blank line. A second wording of the same decision still conflicts wherever it appears.
+
+Comparisons such as `offset > 12`, estimates such as `~5 minutes`, currency signs and balanced parentheses in link and image targets are fine. Avoid pairs of dollar signs that could render as math. Tables, literal square brackets, task lists and inline links with titles can go before or after the card. Pair the backticks around inline code in link labels. Use dividers between sections only. An opening divider can start hidden metadata. Keep HTML, comments, link reference definitions, code blocks and collapsed sections out of the entire message.
 
 Put each screenshot on its own line in the surrounding prose, without a title. Keep images out of cards, buttons and table cells. The only custom blocks allowed are `:::gallery side-by-side`, `:::gallery grid` and `:::gallery carousel`. Put only image lines and blank lines inside, then close with `:::` on its own line. Amp may hide captions or other text inside a gallery.
 
@@ -87,13 +89,13 @@ Put each screenshot on its own line in the surrounding prose, without a title. K
 
 If you attach the reply as a work request, cite every decision it answers in `quality.py brief`, for example `--decision D7 --decision D8`. The recorder matches the numbered request part to each card ruling by the same unedited original: host, conversation, message ID, author, time and complete text. Keep the existing receipts after an upgrade. Repeating the same words in another message cannot substitute for the original.
 
-Put buttons in one final `<suggested-replies>` block in the **same message** as the card. Start each line with the decision number and option letter, then copy the option exactly, including punctuation. For a design option you may copy just its first complete sentence or sentences. The owner’s button reply must match the entire offered line after Amp removes bold markers. Added instructions or conditions invalidate the button. Route the full message separately.
+Put buttons in one final `<suggested-replies>` block in the **same message** as the cards. The owner’s button reply must match the entire offered line after Amp removes bold markers. Added instructions or conditions invalidate the button. Route the full message separately.
 
-For **design decisions**, ask for the card number with each letter, even for one card. Offer `D7a` or `D7a, D8b`. The reader also accepts `7 a. 8 b.`, `7a 8b`, `7a and 8b` and `7 and 8 both a`. If a letter lacks its number or the owner adds instructions, honor any restriction, record nothing and ask for a fresh numbered reply.
+For **design decisions**, offer one button listing each recommended choice by number and letter, such as `D7a` or `D7a, D8b`. A button for a single option may instead start with its number and letter and quote the option exactly, including punctuation, or just its first complete sentence or sentences.
 
-`All recommended` covers the entire last uninterrupted batch of open design cards with unambiguous recommendations. A readable owner turn or unrelated visible assistant message ends a batch. Before recording each part, check the whole batch. If any card was replaced or an intervening owner turn was edited, hidden after being visible or unreadable, record no new parts. Ask for the current numbers and letters.
+The reader also accepts typed replies such as `7 a. 8 b.`, `7a 8b`, `7a and 8b` and `7 and 8 both a`. If the owner accepts recommendations without naming the choices, omits a number or adds instructions, honor any restriction, record nothing and ask for a fresh numbered reply.
 
-Keep a recorded ruling when another card in its batch is later replaced or superseded. The recorder still checks the original reply, displays and intervening owner turns. After an upgrade keep existing receipts for unchanged originals, including earlier single letters and `All recommended`. Never use them to infer another ruling.
+After an upgrade, keep existing receipts for unchanged originals, including earlier single letters and `All recommended`. Use the exact decision ID as `--part` when rechecking one. A later replacement or supersession of a sibling leaves it intact. Never use an old receipt to record another answer.
 
 **The export cannot reveal a rewrite that leaves no visible difference on first inspection.** If in doubt, ask for a fresh direct reply after the current card.
 
