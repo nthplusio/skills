@@ -622,6 +622,109 @@ class NumberedReplies(CardFixture):
         self.refused("reserve", "--task", "dates")
 
 
+class RecordedBatches(unittest.TestCase):
+    def test_generated_sibling_changes_preserve_only_recorded_parts(self):
+        for size, action in product((2, 3), ("keep", "replace", "supersede")):
+            with self.subTest(size=size, action=action):
+                case = CardFixture()
+                self.addCleanup(case.doCleanups)
+                case.setUp()
+                self.replay(case, size, action)
+
+    def replay(self, case, size, action):
+        keys = [f"D{i}" for i in range(1, size + 1)]
+        other = keys[0] if size == 2 else keys[-1]
+        cards = [case.show(k, question=f"Which date for {k}?", at=ago(5 - i),
+                           block="one/review" if k == other and action == "replace" else "one/dates")
+                 for i, k in enumerate(keys)]
+        voice = case.owner("Wait", protocolMessageID="voice", meta={"fromUserID": "owner", "fromVoiceCall": True},
+                           content=[{"type": "text", "hidden": True, "text": "Wait"}])
+        words = "All recommended"
+        answer = case.answer(words)
+        messages = [cards[0], voice, *cards[1:], answer]
+        case.publish(*messages)
+        case.enter()
+        for key in (keys if size == 2 else reversed(keys)):
+            if key != other or action != "replace":
+                case.ok("reply-card", *case.source, "--part", key, "--text", words, *case.writer())
+        if action == "supersede":
+            new = f"D{size + 1}"
+            messages.extend([case.show(new, question="Change the date?"), case.answer(new + "b", protocolMessageID="later")])
+            case.publish(*messages)
+            case.enter()
+            case.ok("reply-card", "--source-ref", "later", "--principal", "owner", "--part", new,
+                    "--text", new + "b", *case.writer())
+            case.ledger("supersede", other, "--by", new, "--drop-open")
+        if action == "replace":
+            case.ledger("replace", other, "--now", "New information")
+            case.ledger("render")
+        for item in case.ok("next")["intake"]:
+            case.ok("route", "--request", item["id"], "--role", "lead", "--disposition", "clarification",
+                    "--reason", "Recorded the answers", *case.writer())
+        case.observe()
+        current = [k for k in keys if k != other or action == "keep"]
+        brief = ("brief", "--task", "dates", *(arg for k in current for arg in ("--decision", k)))
+        for resume in (False, True):
+            if resume:
+                case.enter()
+                case.observe()
+                self.assertIn("dates", case.ok("next")["launchable"])
+            for key in current:
+                case.link(key)
+            if not resume:
+                case.ok("review-decisions", "--impact", "Check dates", "--area", "R1", "research", "dates")
+            self.assertIn("dates", case.ok("next")["launchable"])
+            rows = json.loads(case.lookup().stdout)
+            self.assertEqual([r["part"] for r in rows if r["kind"] == "ruling" and r["id"] == "M-original"], current)
+            result = case.quality(*brief)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            case.ok("reserve", "--task", "dates")
+            case.observe()
+            case.ok("release", "--task", "dates")
+        if action != "keep":
+            case.link(other, reject=True)
+            case.refused("reply-card", *case.source, "--part", other, "--text", words, *case.writer())
+        sibling = cards[keys.index(other)]
+        changed = deepcopy(sibling)
+        changed["content"][1]["text"] = changed["content"][1]["text"].replace("Use UTC", "Use local time")
+        for original, change in ((voice, {**voice, "editedAt": ago(0)}), (sibling, changed),
+                                 (answer, case.answer("D1b", createdAt=answer["createdAt"]))):
+            case.publish(*(change if m is original else m for m in messages))
+            case.link(current[0], reject=True)
+            self.assertNotEqual(case.quality(*brief).returncode, 0)
+            case.refused("reserve", "--task", "dates")
+            case.enter()
+            case.observe()
+            self.assertNotIn("dates", case.ok("next")["launchable"])
+
+    def test_late_part_cannot_borrow_another_parts_receipt(self):
+        case = CardFixture()
+        self.addCleanup(case.doCleanups)
+        case.setUp()
+        cards = [case.show(key, question=f"Which date for {key}?") for key in ("D1", "D2", "D3")]
+        voice = case.owner("Wait", protocolMessageID="voice", meta={"fromUserID": "owner", "fromVoiceCall": True},
+                           createdAt=ago(0))
+        voice["content"][0]["hidden"] = True
+        answer = case.answer("All recommended")
+        messages = [cards[0], voice, *cards[1:], answer]
+        case.publish(*messages)
+        case.enter()
+        call = ("reply-card", *case.source, "--text", "All recommended", "--part")
+        case.ok(*call, "2", *case.writer())
+        case.ledger("replace", "D1", "--now", "Changed")
+        case.ledger("render")
+        case.enter()
+        self.assertEqual(case.ok(*call, "2", *case.writer())["receipt"]["decision"], "D2")
+        self.assertIn("D1 was replaced", case.refused(*call, "3", *case.writer()))
+        voice["content"][0]["hidden"] = False
+        case.publish(*messages)
+        case.enter()
+        voice["content"][0]["hidden"] = True
+        case.publish(*messages)
+        case.enter()
+        self.assertIn("hidden after being visible", case.link("D2", reject=True))
+
+
 class VoiceCalls(CardFixture):
     def hidden(self, words, ref):
         message = self.answer(words, protocolMessageID=ref, meta={"fromUserID": "owner", "sentAt": 123,

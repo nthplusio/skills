@@ -547,12 +547,28 @@ def recorded_choice(entry, words):
         return recommended(entry)
 
 
+def original_reply(lead, host, source):
+    reply = host["ampTimeline"]["replies"].get(source)
+    if not reply or any(m["id"] == source and m["edited"] for m in host["messages"]
+                        if m["conversation"] == lead["handle"]):
+        raise Refusal("Cannot verify an unedited owner original. Check intake.py amp-sources. " + CONFIRM)
+    return reply
+
+
+def batch_evidence(lead, host, source, permission):
+    """Recheck the original displays and owner turns, independent of later rulings on sibling cards."""
+    reply = original_reply(lead, host, source)
+    if batch_keys(lead, host, reply) != permission["batch"] or reply["stamp"] != permission["ampStamp"]:
+        raise Refusal("The original batch or owner reply changed. " + CONFIRM)
+    return reply
+
+
 def selections(run, host, source, *, recorded=None):
     timeline = host["ampTimeline"]
-    reply = timeline["replies"].get(source)
-    if not reply or any(m["id"] == source and m["edited"] for m in host["messages"]
-                        if m["conversation"] == run.lead["handle"]):
-        raise Refusal("Cannot verify an unedited owner original. Check intake.py amp-sources. " + CONFIRM)
+    if recorded and "batch" in recorded:
+        reply = batch_evidence(run.lead, host, source, recorded)
+    else:
+        reply = original_reply(run.lead, host, source)
     confirming = reply["text"].startswith("Confirm ")
     latest = reply["latest"]
     if confirming:
@@ -577,7 +593,7 @@ def selections(run, host, source, *, recorded=None):
             raise Refusal("The current card did not offer this button. " + CONFIRM)
         picks = {numbered: (match[2] or match[3]).lower()}
     elif not confirming:
-        if (recorded and "batch" not in recorded and recorded["ampStamp"] == reply["stamp"]
+        if (recorded and recorded["ampStamp"] == reply["stamp"]
                 and (key := recorded["decision"]) in shown
                 and (label := recorded_choice(shown[key][0], reply["text"]))):
             picks = {key: label}
@@ -626,17 +642,30 @@ def same_original(request, ruling, key):
                                                        "revision", "ownershipRevision")))
 
 
+def selected_part(keys, part):
+    return next((k for i, k in enumerate(keys, 1) if part in (k, str(i))), None)
+
+
 def proof(run, host, source, principal, *, decision=None, part=None, words=None, recorded=None):
     import presentation
 
     thread, goal = run.lead["handle"], run.goal["id"]
     if part is not None:
         reject_replaced(run.ledger, [part])
+        # A link or retry can recheck only its own recorded part, never a sibling's or a legacy letter.
+        for key, link in run.goal.get("rulings", {}).items():
+            old = link["observation"]
+            permission = old["permission"]
+            if (old["source"] == source and old["conversation"] == thread and "ampStamp" in permission
+                    and selected_part(permission.get("batch", ()), part) == key):
+                recorded = permission
+                part = key
+                break
     reply, shown, picks = selections(run, host, source, recorded=recorded)
     if principal not in host["owners"][goal] or (words is not None and words != reply["text"]):
         raise Refusal("Cannot verify an unedited owner original. Check intake.py amp-sources. " + CONFIRM)
     if part is not None:
-        selected = next((k for i, k in enumerate(picks, 1) if part in (k, str(i))), None)
+        selected = selected_part(picks, part)
         if decision and selected != decision:
             raise Refusal("Use --part with the decision ID selected by the original answer.")
         decision = selected
@@ -663,7 +692,7 @@ def proof(run, host, source, principal, *, decision=None, part=None, words=None,
                   "card": presentation.revision(entry), "shownIn": ref, "shownAt": at,
                   "ampStamp": reply["stamp"], **purpose(entry, reply["text"], run.goal, source if part is None else None)}
     if all_recommended(reply["text"]) and (not recorded or "batch" in recorded):
-        permission["batch"] = list(picks)
+        permission["batch"] = recorded["batch"] if recorded else list(picks)
     # A multi-answer reply can have one request part and several distinct decision receipts.
     part = "card:" + decision
     return {"id": intake.identity("Amp", thread, source, part), "host": "Amp", "conversation": thread,
@@ -685,7 +714,10 @@ def sources(run, host):
         if not reply["count"]:
             continue
         try:
-            _, _, picks = selections(run, host, source)
+            if all_recommended(reply["text"]):
+                picks = batch_keys(run.lead, host, reply)
+            else:
+                _, _, picks = selections(run, host, source)
         except Refusal:
             continue
         for key in picks:
