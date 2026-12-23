@@ -136,7 +136,10 @@ class Upgrade(base.Workspace):
         first, second = [self.cli("resume", *self.common) for _ in range(2)]
         self.assertEqual(first["obligations"], second["obligations"])
         self.assertEqual(second["faults"], [])
-        self.assertEqual(self.row("a")["history"], json.loads(self.initial[self.workspace / "state.json"])["tasks"][0]["history"])
+        before = json.loads(self.initial[self.workspace / "state.json"])["tasks"][0]["history"]
+        # The only change is the agent kind's new name.
+        self.assertEqual(self.row("a")["history"],
+                         [dict(e, term={"owner": "delegate"}.get(e["term"], e["term"])) for e in before])
         self.assertEqual(self.ledger.read_bytes(), self.initial[self.ledger])
         self.assertEqual(self.ok("next")["decisionQueue"]["gaps"], [])
         self.assertEqual(self.ok("next")["decisionQueue"]["open"], ["D1"])

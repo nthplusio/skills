@@ -19,13 +19,13 @@
       "https://ampcode.com/docs/customize/plugins (plugin locations, reloading; read 2026-12-14)",
       "registry/amp.json"
     ],
-    "owner_term": "thread",
+    "delegate_term": "thread",
     "helper_term": "subagent",
-    "owners": {
+    "delegates": {
       "launch": "`create_thread` with a `prompt` and an `intent`; `model` takes a provider/model ID or a plugin, custom or external agent mode, and `effort` takes none, minimal, low, medium, high, xhigh or max for a model that supports it. Without `model` the thread runs on the model the user chose for new threads. `agent_mode` is deprecated. `executor` is orb (default: a fresh orb and checkout from the project's default branch) or runner with a `runner_id`, and a runner takes an optional `worktree` branch name. Returns at once with the thread ID; the new thread does not inherit this conversation, uncommitted files or unpushed commits.",
       "inspect": "`read_thread` answers a question against the thread's full history or its current context window; `get_thread_status` returns the agent state, the model and reasoning effort the thread recorded running, and any pending user-input dialog; `find_thread` searches by keyword, repository, label or date, and `parent:<thread>` lists the threads a thread created. None of these wake the thread. `amp threads markdown T-…` renders one from a shell, with every heading one level deeper than it was written; `read_thread` answers in its own words, so neither returns a message verbatim.",
       "message": "`send_thread_message` to a thread the user owns or can contribute to; it wakes the thread, starts a turn and carries a reply route. A message answers a pending dialog unless the dialog is marked requiresHuman, in which case the message queues behind it.",
-      "collect": "Ask the owner in its prompt to `send_thread_message` its result back to the coordinator's thread ID, or call `wait_for_threads` (up to 10 threads, up to 600 seconds a call) and then `read_thread`. Use one path, not both. A settled thread may be waiting on its owner, so read its outcome before counting it finished. Files come back only by explicit transfer (see evidence).",
+      "collect": "Ask the delegate in its prompt to `send_thread_message` its result back to the coordinator's thread ID, or call `wait_for_threads` (up to 10 threads, up to 600 seconds a call) and then `read_thread`. Use one path, not both. A settled thread may be waiting on its owner, so read its outcome before counting it finished. Files come back only by explicit transfer (see evidence).",
       "close": "`update_thread` with `archived: true` on a thread the user owns, or `amp threads archive`. Amp's guidance allows archiving only when the user asks or the thread's work is over. An archived orb is not resumed for file downloads.",
       "resume": "`send_thread_message` to the same thread, or open its URL and prompt. A paused orb wakes with conversation, files, and services in place; it pauses again a few minutes after the agent finishes.",
       "workspace_model": "selectable"
@@ -99,7 +99,7 @@
     },
     "ask_user": "`ask_user_choice`: one question with 2 to 5 options and an optional free-text 'Other'; the thread blocks (and may sleep) until the user answers in a dialog. Amp's guidance allows it only when the user explicitly asked to be asked questions; otherwise questions go in the reply.",
     "models": {
-      "select": "For an owner: `create_thread` `model` with a provider/model ID such as anthropic/claude-sonnet-5-5, plus `effort`. A model named by the user, a skill or a guidance file counts as an explicit choice; otherwise leave `model` out. For a helper: Task takes no model and runs on the caller's model, so work that needs another model goes to a thread.",
+      "select": "For a delegate: `create_thread` `model` with a provider/model ID such as anthropic/claude-sonnet-5-5, plus `effort`. A model named by the user, a skill or a guidance file counts as an explicit choice; otherwise leave `model` out. For a helper: Task takes no model and runs on the caller's model, so work that needs another model goes to a thread.",
       "list": "`list_agent_modes` returns the models the workspace allows with each model's reasoning efforts and default effort, then plugin modes; `amp models` prints the same list in a shell."
     },
     "evidence": {
@@ -170,7 +170,7 @@
       "Compaction: the skills, guidance, summary and restore facts are one observation from one compaction of one thread; the event facts come from the plugin API page, apart from nearest_event: one agent.start plugin was run and appended its message to messages from worker threads."
     ],
     "terms": {
-      "owner": [
+      "delegate": [
         {
           "native": "thread",
           "tool": "create_thread",

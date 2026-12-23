@@ -14,7 +14,7 @@ from datetime import datetime, timedelta, timezone
 
 SKILL = Path(__file__).resolve().parent.parent
 SCRIPT = SKILL / "scripts" / "run.py"
-CURRENT_SCHEMA = 8
+CURRENT_SCHEMA = 9
 RENDERER = SKILL.parent / "dashboard" / "scripts" / "render_dashboard.py"
 SONNET, OPUS = "anthropic/claude-sonnet-5-5", "anthropic/claude-opus-5-5"
 PASS = "## Status\nsuccess\n## Branch\n`feature/actual`\n## Verification\nunit-test-verified\nFindings: []\n"
@@ -231,9 +231,9 @@ class Workspace(unittest.TestCase):
     def integrate(self, name, *how):
         return self.ok("integrate", "--task", name, *(how or ("--in-place",)))
 
-    def discover(self, harness, owner=(), helper=()):
+    def discover(self, harness, delegate=(), helper=()):
         """Save agent kinds the way harness-discovery does, in the repository's own state."""
-        saved = {"schema_version": 3, "harnesses": {harness: {"terms": {"owner": list(owner), "helper": list(helper)}}}}
+        saved = {"schema_version": 2, "harnesses": {harness: {"terms": {"delegate": list(delegate), "helper": list(helper)}}}}
         (self.root / ".nthplusio-skills" / "discovery.json").write_text(json.dumps(saved))
 
 
@@ -670,7 +670,7 @@ class Upgrade(Workspace):
         self.assertEqual((state["run"]["schemaVersion"], state["run"]["root"], state["run"]["authority"]["pushBranches"]),
                          (CURRENT_SCHEMA, str(self.root.resolve()), False))
         self.assertEqual([(r["handleKind"], r["handleTerm"], [h["term"] for h in r["history"]]) for r in state["tasks"]],
-                         [("thread", "owner", ["owner"]), ("subagent", "helper", ["helper"]), ("lead", "lead", ["lead"])])
+                         [("thread", "delegate", ["delegate"]), ("subagent", "helper", ["helper"]), ("lead", "lead", ["lead"])])
         self.ok("note", "--message", "x")
         self.assertFalse([n for n in self.ok("next")["notices"] if "schemaVersion" in n])
         self.assertIsNone(self.ok("sync")["upgradedFrom"])
@@ -679,12 +679,13 @@ class Upgrade(Workspace):
     def test_both_recorders_that_wrote_version_6_are_read_and_synced_to_current(self):
         """Lead records and seat settings came from one recorder, the watchdog and ownerWait from the other."""
         def records(state):
-            state["run"].pop("ownerWait", None)
+            state["run"].pop("delegateWait", None)
             state["run"]["settings"]["limits"].pop("watchdog_continuations", None)
 
         def continuity(state):
             for key in ("policy", "ledgerRequired", "seatPlan", "determinationSource"):
                 state["run"]["settings"].pop(key, None)
+            state["run"].pop("delegateWait", None)
             state["run"].update(watchdog=True, ownerWait=None)
 
         for variant, watchdog in ((records, False), (continuity, True)):
@@ -700,6 +701,47 @@ class Upgrade(Workspace):
                 self.ok("note", "--message", "x")
                 shutil.rmtree(self.root / ".orchestrate")
                 self.workspace.mkdir(parents=True)
+
+    def test_a_version_8_run_that_called_delegates_owner_is_synced_to_delegate(self):
+        self.harness = "Amp"
+        self.discover("Amp", delegate=[kind("thread")], helper=[kind("subagent")])
+        self.start(task("a"), task("b"))
+        self.dispatch("a", "--handle-kind", "thread")
+        self.dispatch("b", "--handle-kind", "subagent")
+
+        def version_8(state):
+            state["run"]["schemaVersion"] = 8
+            for agent in state["run"]["agents"]["kinds"]:
+                agent["term"] = {"delegate": "owner"}.get(agent["term"], agent["term"])
+            for row in state["tasks"]:
+                row["handleTerm"] = {"delegate": "owner"}.get(row["handleTerm"], row["handleTerm"])
+                for entry in row["history"]:
+                    entry["term"] = {"delegate": "owner"}.get(entry["term"], entry["term"])
+            state["run"]["ownerWait"] = state["run"].pop("delegateWait", None)
+        self.edit_state(version_8)
+
+        self.assertEqual(self.ok("sync")["upgradedFrom"], 8)
+        state = self.state()
+        self.assertEqual(state["run"]["schemaVersion"], CURRENT_SCHEMA)
+        self.assertEqual(sorted((k["native"], k["term"]) for k in state["run"]["agents"]["kinds"]),
+                         [("subagent", "helper"), ("thread", "delegate")])
+        self.assertEqual([(r["handleTerm"], [h["term"] for h in r["history"]]) for r in state["tasks"]],
+                         [("delegate", ["delegate"]), ("helper", ["helper"])])
+        self.assertNotIn("ownerWait", state["run"])
+        self.assertIn("delegateWait", state["run"])
+
+    def test_a_schema_1_discovery_is_refused_with_the_migrate_command(self):
+        self.harness = "Amp"
+        self.discover("Amp", delegate=[kind("thread")])
+        path = self.root / ".nthplusio-skills" / "discovery.json"
+        saved = json.loads(path.read_text())
+        saved["schema_version"] = 1
+        saved["harnesses"]["Amp"]["terms"] = {"owner": saved["harnesses"]["Amp"]["terms"]["delegate"], "helper": []}
+        path.write_text(json.dumps(saved))
+        self.plan(task("a"))
+        said = self.refused("init")
+        self.assertIn("discovery schema 1", said)
+        self.assertIn("state.py migrate", said)
 
 
 class Authority(Workspace):
@@ -851,33 +893,33 @@ class AgentKinds(Workspace):
     pushing = {"pushBranches": True, "openPullRequest": False, "offLimits": []}
 
     def test_without_saved_discovery_the_two_default_kinds_are_accepted_with_a_warning(self):
-        self.discover("Cursor", owner=[agent("background-agent")])  # saved, but for another harness
+        self.discover("Cursor", delegate=[agent("background-agent")])  # saved, but for another harness
         warnings = self.start(task("a"), task("b"), task("c"))["warnings"]
         self.assertTrue(any("harness-discovery has not been run for claude-code" in w for w in warnings), warnings)
         self.dispatch("a", "--handle-kind", "thread")
         self.dispatch("b", "--handle-kind", "subagent")
         self.assertEqual([(self.row(n)["handleKind"], self.row(n)["handleTerm"]) for n in "ab"],
-                         [("thread", "owner"), ("subagent", "helper")])
+                         [("thread", "delegate"), ("subagent", "helper")])
         self.assertIn("--handle-kind background-agent is not an agent kind on record for claude-code; "
                       "use one of thread, subagent, lead", self.refused("dispatch", "--task", "c", "--handle-id", "x",
                                                                          "--handle-kind", "background-agent"))
 
     def test_the_harness_is_matched_by_slug_and_its_native_names_replace_the_defaults(self):
-        self.discover("Claude Code", owner=[agent("background-agent")], helper=[agent("task")])
+        self.discover("Claude Code", delegate=[agent("background-agent")], helper=[agent("task")])
         started = self.start(task("a"), task("b"), task("c"))
         self.assertEqual((started["handleKinds"], [w for w in started["warnings"] if "harness-discovery" in w]),
                          (["background-agent", "task", "lead"], []))
-        self.dispatch("a")  # the one owner-kind agent is the default
+        self.dispatch("a")  # the one delegate kind is the default
         self.dispatch("b", "--handle-kind", "task")
         self.assertEqual([(self.row(n)["handleKind"], self.row(n)["history"][0]["term"]) for n in "ab"],
-                         [("background-agent", "owner"), ("task", "helper")])
+                         [("background-agent", "delegate"), ("task", "helper")])
         self.assertIn("--handle-kind thread is not an agent kind on record",
                       self.refused("dispatch", "--task", "c", "--handle-id", "x", "--handle-kind", "thread"))
         self.assertEqual(self.row("c")["status"], "pending")
 
     def test_a_harness_is_also_found_by_an_alias_of_its_entry(self):
-        saved = {"schema_version": 3, "harnesses": {"Cursor": {"aliases": ["Grok Build"], "terms": {
-            "owner": [agent("background-agent")], "helper": [agent("task")]}}}}
+        saved = {"schema_version": 2, "harnesses": {"Cursor": {"aliases": ["Grok Build"], "terms": {
+            "delegate": [agent("background-agent")], "helper": [agent("task")]}}}}
         (self.root / ".nthplusio-skills" / "discovery.json").write_text(json.dumps(saved))
         for name in ("Grok Build", "grok-build", "Cursor"):
             with self.subTest(harness=name):
@@ -892,14 +934,14 @@ class AgentKinds(Workspace):
         warnings = self.start(task("a"))["warnings"]
         self.assertTrue(any("harness-discovery has not been run for Grok" in w for w in warnings), warnings)
 
-    def test_with_two_owner_kinds_the_dispatch_must_name_one(self):
-        self.discover("Claude Code", owner=[agent("background-agent"), agent("teammate")])
+    def test_with_two_delegate_kinds_the_dispatch_must_name_one(self):
+        self.discover("Claude Code", delegate=[agent("background-agent"), agent("teammate")])
         self.start(task("a"))
         self.assertIn("pass --handle-kind", self.refused("dispatch", "--task", "a", "--handle-id", "x"))
         self.dispatch("a", "--handle-kind", "teammate")
 
     def test_an_agent_that_cannot_be_given_a_model_records_the_model_it_runs_on(self):
-        self.discover("Claude Code", owner=[agent("background-agent")], helper=[agent("task", model=False)])
+        self.discover("Claude Code", delegate=[agent("background-agent")], helper=[agent("task", model=False)])
         self.start(task("a", agent="helper"), task("b"))
         said = self.refused("dispatch", "--task", "a", "--handle-id", "x", "--handle-kind", "task")
         self.assertIn(f"a task cannot be given a model on claude-code, so it does not run on a's seat {SONNET}@high; "
@@ -911,8 +953,8 @@ class AgentKinds(Workspace):
         self.assertEqual(self.row("b")["model"], f"{SONNET}@high")
 
     def test_an_isolated_agent_needs_push_authority(self):
-        kinds = dict(owner=[agent("cloud", workspace="isolated"), agent("worktree", workspace="selectable"),
-                            agent("mystery", workspace="unknown")], helper=[agent("task", workspace="shared")])
+        kinds = dict(delegate=[agent("cloud", workspace="isolated"), agent("worktree", workspace="selectable"),
+                               agent("mystery", workspace="unknown")], helper=[agent("task", workspace="shared")])
         self.discover("Claude Code", **kinds)
         self.start(task("a"), task("b"), task("c"), task("d"))
         said = self.refused("dispatch", "--task", "a", "--handle-id", "x", "--handle-kind", "cloud")
@@ -928,7 +970,7 @@ class AgentKinds(Workspace):
     def test_sync_picks_up_discovery_saved_after_the_run_began(self):
         self.start(task("a"))
         self.assertEqual(self.ok("next")["agents"]["source"], "default")
-        self.discover("Claude Code", owner=[agent("background-agent")])
+        self.discover("Claude Code", delegate=[agent("background-agent")])
         self.ok("sync")
         found = self.ok("next")["agents"]
         self.assertEqual((found["source"], [k["native"] for k in found["kinds"]]), ("discovery", ["background-agent"]))
@@ -938,11 +980,11 @@ class AgentKinds(Workspace):
 
     def test_a_saved_kind_the_run_cannot_use_is_refused_at_init(self):
         self.plan(task("a"))
-        for wrong, said in (({"workspace": "elsewhere"}, "terms.owner[0].workspace must be one of shared, isolated"),
-                            ({"native": "lead"}, "terms.owner[0].native is lead"),
-                            ({"model": "yes"}, "terms.owner[0].model must be true or false or null")):
+        for wrong, said in (({"workspace": "elsewhere"}, "terms.delegate[0].workspace must be one of shared, isolated"),
+                            ({"native": "lead"}, "terms.delegate[0].native is lead"),
+                            ({"model": "yes"}, "terms.delegate[0].model must be true or false or null")):
             with self.subTest(wrong=wrong):
-                self.discover("Claude Code", owner=[{**agent("cloud"), **wrong}])
+                self.discover("Claude Code", delegate=[{**agent("cloud"), **wrong}])
                 self.assertIn(said, self.refused("init"))
                 self.assertFalse((self.workspace / "state.json").exists())
 
@@ -1305,7 +1347,7 @@ def kind(native, model=True, workspace="shared", completion=None, **extra):
     return {**agent(native, model, workspace), "completion": completion, "follow_up": True, "launch": "tool", **extra}
 
 
-AMP_LIKE = dict(owner=[kind("thread", workspace="selectable", completion="each")],
+AMP_LIKE = dict(delegate=[kind("thread", workspace="selectable", completion="each")],
                 helper=[kind("subagent", model=False, completion="together")])
 
 
@@ -1329,7 +1371,7 @@ class LeadModel(Workspace):
         said = self.refused("dispatch", "--task", "b", "--handle-id", "lead", "--handle-kind", "lead", "--model", OPUS)
         self.assertIn('set "agent": "lead" on b', said)
         self.dispatch("b", "--handle-kind", "subagent", "--model", f"{OPUS}@high")
-        self.dispatch("a", "--handle-kind", "thread")  # an owner given the seat needs no say-so
+        self.dispatch("a", "--handle-kind", "thread")  # a delegate given the seat needs no say-so
         self.plan(task("a"), task("look", pathsAllowed=[]), task("slice", "subplanner"), task("b", agent="helper"),
                   task("c", agent="helper"))
         self.ok("sync")
@@ -1339,7 +1381,7 @@ class LeadModel(Workspace):
 
     def test_check_init_and_sync_warn_for_each_file_changing_task_the_plan_puts_on_the_leads_model(self):
         self.discover("Amp", **AMP_LIKE)
-        tasks = (task("a", agent="lead"), task("b", agent="helper"), task("c", agent="owner"),
+        tasks = (task("a", agent="lead"), task("b", agent="helper"), task("c", agent="delegate"),
                  task("look", pathsAllowed=[], agent="lead"), task("final", "verifier", dependsOn=["a", "b", "c"]))
         for command in ("check", "init", "sync"):
             with self.subTest(command=command):
@@ -1347,8 +1389,8 @@ class LeadModel(Workspace):
                 warned = [w.split(":")[0] for w in self.ok(command)["warnings"] if "lead's own model" in w]
                 self.assertEqual(warned, ["a", "b"])
 
-    def test_an_owner_kind_that_cannot_be_given_a_model_is_allowed_by_agent_helper(self):
-        self.discover("Amp", owner=[kind("cli", model=False)], helper=[])
+    def test_a_delegate_kind_that_cannot_be_given_a_model_is_allowed_by_agent_helper(self):
+        self.discover("Amp", delegate=[kind("cli", model=False)], helper=[])
         self.start(task("a"), task("b", agent="helper"))
         self.assertIn('set "agent": "helper" on a', self.refused("dispatch", "--task", "a", "--handle-id", "x",
                                                                "--model", OPUS))
@@ -1356,7 +1398,7 @@ class LeadModel(Workspace):
         self.assertEqual(self.ok("next")["leadModel"]["tasks"], ["b"])
 
     def test_a_helper_that_can_be_given_a_model_is_not_the_leads_model(self):
-        self.discover("Amp", owner=[kind("thread")], helper=[kind("task", model=True)])
+        self.discover("Amp", delegate=[kind("thread")], helper=[kind("task", model=True)])
         warnings = self.start(task("b", agent="helper"))["warnings"]
         self.assertFalse([w for w in warnings if "lead's own model" in w], warnings)
         self.dispatch("b", "--handle-kind", "task")
@@ -1367,8 +1409,8 @@ class Completion(Workspace):
     harness = "Amp"
 
     def test_next_says_how_each_running_task_will_report(self):
-        self.discover("Amp", owner=[kind("thread", completion="each"), kind("cron", completion="pull"),
-                                    kind("mystery")], helper=[kind("subagent", model=False, completion="together")])
+        self.discover("Amp", delegate=[kind("thread", completion="each"), kind("cron", completion="pull"),
+                                       kind("mystery")], helper=[kind("subagent", model=False, completion="together")])
         reading = dict(pathsAllowed=[])
         self.start(*(task(n, **reading) for n in ("a", "b", "c", "d", "e")))
         found = self.ok("next")["agents"]["kinds"]
@@ -1677,7 +1719,7 @@ class LaunchRecord(Workspace):
     harness = "claude-code"
 
     def test_only_local_lead_work_can_use_wait(self):
-        self.discover("Claude Code", owner=[agent("cloud")], helper=[agent("task")])
+        self.discover("Claude Code", delegate=[agent("cloud")], helper=[agent("task")])
         self.start(task("a", pathsAllowed=[]))
         for handle in ("cloud", "task"):
             error = self.refused("dispatch", "--task", "a", "--handle-id", "T-a", "--handle-kind", handle,
@@ -1702,7 +1744,7 @@ class LaunchRecord(Workspace):
                       self.refused("complete", "--task", "a", "--result", "finished"))
 
     def test_an_isolated_agent_takes_unpushed_work_by_file_transfer(self):
-        self.discover("Claude Code", owner=[agent("cloud", workspace="isolated")], helper=[agent("task")])
+        self.discover("Claude Code", delegate=[agent("cloud", workspace="isolated")], helper=[agent("task")])
         self.start(task("a"), task("b"))
         said = self.refused("dispatch", "--task", "a", "--handle-id", "x", "--handle-kind", "cloud")
         self.assertIn("record the launch with --route transfer", said)
@@ -1759,7 +1801,7 @@ class PathGuard(Workspace):
         self.assertIn("running task a also owns", self.refused("dispatch", "--task", "a2", "--handle-id", "T-a2"))
 
     def test_agents_in_separate_checkouts_get_a_warning_not_a_refusal(self):
-        self.discover("Claude Code", owner=[agent("cloud", workspace="isolated"), agent("bg", workspace="selectable")])
+        self.discover("Claude Code", delegate=[agent("cloud", workspace="isolated"), agent("bg", workspace="selectable")])
         self.harness = "claude-code"
         pushing = {"pushBranches": True, "openPullRequest": False, "offLimits": []}
         self.start(task("one", pathsAllowed=["src/**"]), task("two", pathsAllowed=["src/**"]),
@@ -1919,7 +1961,7 @@ class Closing(Workspace):
         self.assertIn("close finished workers yourself", " ".join(found["rules"]))
         self.assertFalse(self.ok("close", "--handle-id", "T-a")["closed"]["ownerAgreed"])
 
-    def test_only_an_owner_agent_nothing_more_is_needed_from_is_listed(self):
+    def test_only_a_delegate_nothing_more_is_needed_from_is_listed(self):
         self.start(task("a"), task("check", "verifier", verifies="a"), task("r"),
                    task("h", pathsAllowed=[]), task("look", pathsAllowed=[]), authority=CLOSES)
         self.dispatch("a", "--handle-kind", "thread")
@@ -2033,9 +2075,9 @@ class Closing(Workspace):
         self.assertIsNotNone(self.state()["adopted"][0]["closed"])
 
     def test_how_to_close_and_what_to_keep_come_from_discovery(self):
-        saved = {"schema_version": 3, "harnesses": {"Amp": {
-            "terms": {"owner": [kind("thread")], "helper": []},
-            "owners": {"close": "archive the thread"}, "evidence": {"retain_before_close": "push its branch"}}}}
+        saved = {"schema_version": 2, "harnesses": {"Amp": {
+            "terms": {"delegate": [kind("thread")], "helper": []},
+            "delegates": {"close": "archive the thread"}, "evidence": {"retain_before_close": "push its branch"}}}}
         (self.root / ".nthplusio-skills" / "discovery.json").write_text(json.dumps(saved))
         self.start(task("a"))
         self.assertEqual(self.ok("next")["closing"], {"how": "archive the thread", "retain": "push its branch",
@@ -2485,7 +2527,7 @@ class Hooks(Workspace):
         self.harness = "alternate"
         path = self.root / ".nthplusio-skills" / "discovery.json"
         wait = "Wait up to 5s"
-        path.write_text(json.dumps({"schema_version": 3, "harnesses": {
+        path.write_text(json.dumps({"schema_version": 2, "harnesses": {
             "Example": {"aliases": [self.harness], "monitoring": {"wait": wait}}}}))
         self.plan(task("a"))
         self.ok("init", "--watchdog")
@@ -3488,9 +3530,9 @@ class Inspecting(Workspace):
 
     def test_next_names_the_harness_own_way_to_read_an_agents_state(self):
         self.harness = "Amp"
-        saved = {"schema_version": 3, "harnesses": {"Amp": {
-            "terms": {"owner": [kind("thread", completion="each")], "helper": []},
-            "owners": {"inspect": "`get_thread_status` returns the agent state"}}}}
+        saved = {"schema_version": 2, "harnesses": {"Amp": {
+            "terms": {"delegate": [kind("thread", completion="each")], "helper": []},
+            "delegates": {"inspect": "`get_thread_status` returns the agent state"}}}}
         (self.root / ".nthplusio-skills" / "discovery.json").write_text(json.dumps(saved))
         self.start(task("a"))
         self.dispatch("a", "--handle-kind", "thread")

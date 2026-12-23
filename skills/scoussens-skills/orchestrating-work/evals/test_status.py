@@ -145,7 +145,7 @@ class Counts(Views):
 
     def test_a_helper_is_never_unknown_because_the_lead_does_not_inspect_it(self):
         self.harness = "Amp"
-        self.discover("Amp", owner=[kind("thread", workspace="selectable", completion="each")],
+        self.discover("Amp", delegate=[kind("thread", workspace="selectable", completion="each")],
                       helper=[kind("subagent", model=False, completion="together")])
         self.start(task("a", agent="helper"))
         self.dispatch("a", "--handle-kind", "subagent", "--model", f"{OPUS}@high")

@@ -151,7 +151,7 @@
         },
         "verifies": {"$ref": "#/$defs/name", "description": "verifier only: the one task it checks"},
         "agent": {
-          "enum": ["owner", "helper", "lead"],
+          "enum": ["delegate", "helper", "lead"],
           "description": "the pack's term for the agent this task is meant for. helper or lead is the lead's recorded choice to run file-changing work or a subplanner on the lead's own model; without it such a dispatch is refused"
         }
       }

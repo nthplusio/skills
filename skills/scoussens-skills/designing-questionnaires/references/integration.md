@@ -12,12 +12,12 @@ durable harness survey is needed.
 | --- | --- | --- |
 | Publishing | `artifacts` | Stable URL, update operation, audience/authentication, same-origin API routing; test served updates |
 | Feedback/event delivery | `artifacts[].interaction`, `monitoring.notifications` | Distinguish native review controls from custom forms; prove a saved form triggers the selected route |
-| Agent wake-up (automatic only) | `monitoring.wake`, `owners.message` | A message in the actual reviewer's conversation/queue, not an HTTP acknowledgment; idle/resume behavior and expiration limits |
+| Agent wake-up (automatic only) | `monitoring.wake`, `delegates.message` | A message in the actual reviewer's conversation/queue, not an HTTP acknowledgment; idle/resume behavior and expiration limits |
 | Persistence | `evidence.retain_before_close`, artifact limits | Disk/database lifetime, service restart behavior, backup/export and retention before closure; distinguish durable file from always-on worker |
 | Browser verification | `sources`, `limitations` | Installed browser or harness tool and supported viewport, DOM and recording operations; name untested browsers |
 | Issue tracker | `repository.ticket_sources`, `ticket_template`, `notes` | Actual configured tool/repository and read permissions; lack of configuration is a result, not a reason to invent tickets |
 | Team chat channel (only if chosen) | `sources`, `limitations`, `monitoring.wake` for scheduled watches | The connected route to the chosen tool (MCP server, connector, CLI or bot) and its read, reply and post operations; an actual read of the chosen channel and a post check, per [channel guidance](channel.md); whether a schedule can wake the reviewer |
-| Category research | `owners`, `helpers`, `sources`, `limitations` | Code/source access, bounded assignments, actual concurrency, continuation and result collection; shared versus isolated checkouts and how local changes reach a researcher |
+| Category research | `delegates`, `helpers`, `sources`, `limitations` | Code/source access, bounded assignments, actual concurrency, continuation and result collection; shared versus isolated checkouts and how local changes reach a researcher |
 
 The current schema has no dedicated browser, database or chat channel capability key; record
 those observations in its existing descriptive fields. Do not fork the schema

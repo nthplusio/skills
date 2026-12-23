@@ -135,7 +135,7 @@ import binding  # noqa: E402
 
 DECLARATION = SKILL / "config" / "orchestrate.section.json"
 ASSETS = SKILL / "assets"
-SCHEMA_VERSION = 8
+SCHEMA_VERSION = 9
 EFFORTS = ["low", "medium", "high", "xhigh", "max"]
 PASSED = ("live-ui-verified", "unit-test-verified", "type-check-only")
 VERDICTS = PASSED + ("verifier-blocked", "verifier-failed", "not-verified")
@@ -146,9 +146,9 @@ CHECK_MINUTES = 30  # limits.check_minutes for a run whose saved settings predat
 # The handoff headings the recorder reads, which every first brief must therefore hold: a worker's, then a verifier's.
 READ_HEADINGS = {False: ("Status", "Branch", "Verification"), True: ("Verification", "Target")}
 RESEND = "Ask the agent to resend its handoff in the handoff format; do not edit it yourself."
-TERMS = ("owner", "helper")  # the pack's own names for an agent a lead can start
+TERMS = ("delegate", "helper")  # the pack's own names for an agent a lead can start
 # Accepted when harness-discovery saved no agents for the run's harness. Nothing is known about them.
-FALLBACK_KINDS = {"thread": "owner", "subagent": "helper"}
+FALLBACK_KINDS = {"thread": "delegate", "subagent": "helper"}
 LEDGER = "decisions.json"  # a workspace ledger from before the repository's; next says to move its entries
 CURSOR = "report-cursor.json"  # the owner's cursor and the link prefix; refreshing report.md never moves them
 WEIGHTS = "decision-weights.json"  # what decisions.py reads of this run to order the open asks
@@ -379,9 +379,26 @@ def upgrade(state):
     meta.setdefault("inspecting", None)
     state.setdefault("adopted", [])  # version 5 to 6: agents the run did not dispatch, recorded for closing
     # Version 6 to 7 fills in nothing. Two recorders wrote version 6: one kept lead, goal, lifecycle and quality
-    # records beside state.json and seat settings in it, the other added the watchdog, ownerWait and a final
+    # records beside state.json and seat settings in it, the other added the watchdog, the wait fact and a final
     # check's evidence. Every field either added is optional, so a file from either reads as it is.
+    delegate_terms(state)  # version 8 to 9
     return version
+
+
+def delegate_terms(state):
+    """Version 8 to 9: the addressable agent kind is a delegate; "owner" now means only the person.
+    Every path that brings a state.json to the current version calls this."""
+    meta = state.get("run") if isinstance(state.get("run"), dict) else {}
+    agents = meta.get("agents") if isinstance(meta.get("agents"), dict) else {}
+    rows = [row for row in state.get("tasks") or [] if isinstance(row, dict)]
+    entries = [k for k in agents.get("kinds") or [] if isinstance(k, dict)] + rows
+    entries += [e for row in rows if isinstance(row.get("history"), list) for e in row["history"] if isinstance(e, dict)]
+    for entry in entries:
+        for key in ("term", "handleTerm"):
+            if entry.get(key) == "owner":
+                entry[key] = "delegate"
+    if "ownerWait" in meta:
+        meta["delegateWait"] = meta.pop("ownerWait")
 
 
 def read_state(workspace):
@@ -678,7 +695,7 @@ def harness_entry(saved, harness):
 
 
 def saved_facts(root, harness):
-    """Snapshot the owner operations from one harness-discovery entry."""
+    """Snapshot the delegate operations from one harness-discovery entry."""
     try:
         saved = json.loads((Path(root) / ".nthplusio-skills" / "discovery.json").read_text(encoding="utf-8"))
     except (OSError, ValueError):
@@ -689,8 +706,8 @@ def saved_facts(root, harness):
         value = entry.get(group, {}).get(name) if isinstance(entry.get(group), dict) else None
         return value if isinstance(value, str) and value.strip() else None
 
-    return {"closing": {"how": fact("owners", "close"), "retain": fact("evidence", "retain_before_close")},
-            "inspecting": fact("owners", "inspect"), "ownerWait": fact("monitoring", "wait")}
+    return {"closing": {"how": fact("delegates", "close"), "retain": fact("evidence", "retain_before_close")},
+            "inspecting": fact("delegates", "inspect"), "delegateWait": fact("monitoring", "wait")}
 
 
 def read_agents(root, harness):
@@ -701,7 +718,11 @@ def read_agents(root, harness):
                 "run harness-discovery, then sync")
     if not path.exists():
         return fallback, f"harness-discovery has not been run: {path} does not exist, {accepted}"
-    key, entry = harness_entry(read_json(path, "discovery.json"), harness)
+    saved = read_json(path, "discovery.json")
+    if isinstance(saved, dict) and saved.get("schema_version") == 1:
+        raise Refusal(f"{path} is discovery schema 1, which named delegates `owner`; run harness-discovery's "
+                      "`state.py migrate`, then sync")
+    key, entry = harness_entry(saved, harness)
     terms = entry.get("terms") if entry is not None else None
     if not isinstance(terms, dict) or not any(terms.get(term) for term in TERMS):
         return fallback, f"harness-discovery has not been run for {harness}: {path} maps none of its agents, {accepted}"
@@ -789,7 +810,7 @@ def check_plan(plan, settings, depth, kinds=None, quality=None):
             if not seat or set(fit.get("independentOf", [])) - by_name.keys():
                 errors.append(f"{label}: fit requires a seated task and independentOf must name existing tasks")
         if task.get("support") and (not seat or task["type"] != "worker" or task.get("pathsAllowed")
-                                    or task.get("openPR") or task.get("agent", "owner") != "owner"):
+                                    or task.get("openPR") or task.get("agent", "delegate") != "delegate"):
             errors.append(f"{label}: support needs a seated, read-only worker without publication rights")
         if seat:
             allowed = {"worker": ("worker", "worker_judgment", "worker_mechanical"),
@@ -1623,7 +1644,7 @@ class Run:
         if look and look["state"] in STALLED:
             return "stalled"
         check = self.settings["limits"].get("check_minutes", CHECK_MINUTES) or 0
-        if row["handleTerm"] == "owner" and (not look or (check and hours_since(look["at"], self.at) * 60 >= check)):
+        if row["handleTerm"] == "delegate" and (not look or (check and hours_since(look["at"], self.at) * 60 >= check)):
             return "unknown"
         return "working"
 
@@ -1706,7 +1727,7 @@ class Run:
         kind = self.kind_of(entry["handleKind"]) or {}
         if kind.get("term") == "lead":
             return record, "it is you, the lead"
-        if kind.get("term") != "owner":
+        if kind.get("term") != "delegate":
             return record, (f"a {entry['handleKind']} is a helper, which ends by itself when it returns its result"
                             if kind.get("term") == "helper" else
                             f"{entry['handleKind']} is not an agent kind on record for this run")
@@ -1747,7 +1768,7 @@ class Run:
         return "a retry is still possible, and a follow-up to the same agent keeps what it has read"
 
     def to_close(self, retained=None):
-        """Each owner-kind agent that may be closed now, once per handle."""
+        """Each delegate that may be closed now, once per handle."""
         if retained is None:
             retained = self.retention()
         closed, out = self.closed_handles(), []
@@ -1879,8 +1900,8 @@ class Run:
         next task goes to, which then takes the slot its agent already holds."""
         active = self.allocation.active.keys() | self.allocation.handles
         if self.settings.get("seatPlan"):
-            owners = {e["agentId"] for r in self.rows.values() for e in r["history"] if e["term"] == "owner"}
-            held = (owners | {a["agentId"] for a in self.adopted}) - self.closed_handles()
+            delegates = {e["agentId"] for r in self.rows.values() for e in r["history"] if e["term"] == "delegate"}
+            held = (delegates | {a["agentId"] for a in self.adopted}) - self.closed_handles()
         else:
             held = {item["agentId"] for item in self.to_close(retained={}) if not self.asks_first(item)}
         return sorted(held - active - {reuse})
@@ -2098,7 +2119,7 @@ class Run:
             "activeSeats": lifecycle().active_seats(self.settings),
             "modelHolds": {name: why for name, why in external.items() if self.tasks[name].get("modelHold")},
             "watchdog": self.watchdog_enabled(),
-            "monitoring": {"wait": self.meta.get("ownerWait")},
+            "monitoring": {"wait": self.meta.get("delegateWait")},
             "root": self.meta["root"], "depth": self.meta["depth"],
             "authority": self.meta["authority"], "agents": self.meta["agents"],
             "elapsedHours": elapsed, "hoursBudget": limits["hours"] or None, "taskHours": task_hours or None,
@@ -2914,11 +2935,11 @@ def agent_kind(run, wanted):
     kinds, harness = run.meta["agents"]["kinds"], run.meta["harness"]
     names = ", ".join([kind["native"] for kind in kinds] + ["lead"])
     if wanted is None:
-        owners = [kind for kind in kinds if kind["term"] == "owner"]
-        if len(owners) != 1:
-            raise Refusal(f"pass --handle-kind: {harness} has {len(owners)} owner-kind agents on record, so none is "
+        delegates = [kind for kind in kinds if kind["term"] == "delegate"]
+        if len(delegates) != 1:
+            raise Refusal(f"pass --handle-kind: {harness} has {len(delegates)} delegate kinds on record, so none is "
                           f"the default. Use one of {names}")
-        return owners[0]
+        return delegates[0]
     if wanted == "lead":
         return LEAD_KIND
     for kind in kinds:
@@ -3293,7 +3314,7 @@ def cmd_sync(args):
         if any(closing.values()) or not any(run.meta["closing"].values()):
             run.meta["closing"] = closing
         run.meta["inspecting"] = facts["inspecting"] or run.meta["inspecting"]
-        run.meta["ownerWait"] = facts["ownerWait"]
+        run.meta["delegateWait"] = facts["delegateWait"]
         before, run.meta["authority"] = run.meta["authority"], run.plan["authority"]
         if before is not None and before != run.plan["authority"]:
             run.attention(f"sync: authority changed from {json.dumps(before)} to {json.dumps(run.plan['authority'])}")
@@ -3868,8 +3889,8 @@ def cmd_dispatch(args):
         run = open_run(args)
         row, task = run.row(args.task), run.tasks.get(args.task)
         kind = agent_kind(run, args.handle_kind)
-        if task and task.get("support") and kind["term"] != "owner":
-            raise Refusal("support requires an owner running the configured seat")
+        if task and task.get("support") and kind["term"] != "delegate":
+            raise Refusal("support requires a delegate running the configured seat")
         seated = run.settings.get("seatPlan")
         if args.prepare and not seated:
             raise Refusal("dispatch --prepare requires a seated assignment")
@@ -4460,7 +4481,7 @@ def cmd_close(args):
 
 
 def cmd_adopt(args):
-    """Record an owner-kind agent that belongs to this work and that no dispatch recorded, so the run
+    """Record a delegate that belongs to this work and that no dispatch recorded, so the run
     can list it for closing."""
     with Lock(args.workspace):
         run = open_run(args, plan=False)
@@ -4484,7 +4505,7 @@ def cmd_adopt(args):
         if any(entry["agentId"] == args.handle_id for entry in run.adopted):
             return {"ok": True, "agentId": args.handle_id, "unchanged": True}
         kind = agent_kind(run, args.handle_kind)
-        if kind["term"] != "owner":
+        if kind["term"] != "delegate":
             raise Refusal(f"a {kind['native']} is not an agent you close: " + (
                 "it is your own work" if kind["term"] == "lead" else "it ends by itself when it returns its result"))
         entry = {"agentId": args.handle_id, "handleKind": kind["native"], "note": note, "at": now(), "closed": None}
@@ -4619,7 +4640,7 @@ def report_text(run, out):
             for entry in r["history"]:
                 kind = run.kind_of(entry["handleKind"]) or {}
                 text = f"- {entry['agentId']} ({entry['handleKind']}, {r['name']})"
-                if kind.get("term") == "owner" and not entry["closed"] and text not in still:
+                if kind.get("term") == "delegate" and not entry["closed"] and text not in still:
                     still.append(text)
         still += [f"- {entry['agentId']} ({entry['handleKind']}, adopted: {entry['note']})"
                   for entry in run.adopted if not entry["closed"]]
@@ -6173,7 +6194,7 @@ def main(argv=None):
     p.add_argument("--evidence", help="new result reference when a reused worker has already finished")
     p.add_argument("--handle-id", required=True, help="the handle the launch tool returned, or the writer with --handle-kind lead")
     p.add_argument("--handle-kind", help="the harness's name for the agent, as next lists under agents, or lead for the "
-                                         "lead's own work; defaults to the harness's one owner-kind agent")
+                                         "lead's own work; defaults to the harness's one delegate kind")
     p.add_argument("--model", help="the model the agent runs on, when it differs from the plan")
     p.add_argument("--branch")
     p.add_argument("--start-commit", help="the commit the agent started from, when not what startingRef names now")
@@ -6234,7 +6255,7 @@ def main(argv=None):
     p.add_argument("--link-prefix", help="URL that a thread handle is appended to, such as https://ampcode.com/threads")
     p = command("adopt", cmd_adopt, writes=True)
     p.add_argument("--handle-id", required=True, help="an open agent that belongs to this work and that no dispatch recorded")
-    p.add_argument("--handle-kind", help="the harness's name for the agent; defaults to its one owner-kind agent")
+    p.add_argument("--handle-kind", help="the harness's name for the agent; defaults to its one delegate kind")
     p.add_argument("--note", required=True, help="what the agent did and where its work is, in one sentence")
     p = command("close", cmd_close, writes=True)
     p.add_argument("--handle-id", required=True, help="the agent you closed with the harness's own tool, as next lists it")

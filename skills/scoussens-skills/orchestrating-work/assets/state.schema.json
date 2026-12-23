@@ -68,7 +68,7 @@
       "additionalProperties": false,
       "properties": {
         "schemaVersion": {
-          "const": 8
+          "const": 9
         },
         "policyRevision": {"type": "string"},
         "policyHistory": {"type": "array", "items": {"type": "object"}},
@@ -219,7 +219,7 @@
                 "string",
                 "null"
               ],
-              "description": "owners.close: how this harness closes an agent"
+              "description": "delegates.close: how this harness closes an agent"
             },
             "retain": {
               "type": [
@@ -230,16 +230,16 @@
             }
           }
         },
-        "ownerWait": {
+        "delegateWait": {
           "type": ["string", "null"],
-          "description": "monitoring.wait from discovery, including any restrictions on waiting for owners"
+          "description": "monitoring.wait from discovery, including any restrictions on waiting for delegates"
         },
         "inspecting": {
           "type": [
             "string",
             "null"
           ],
-          "description": "owners.inspect: how this harness reads the state of an agent the lead started, as harness-discovery saved it, copied at init and sync"
+          "description": "delegates.inspect: how this harness reads the state of an agent the lead started, as harness-discovery saved it, copied at init and sync"
         }
       }
     },
@@ -363,7 +363,7 @@
         },
         "term": {
           "enum": [
-            "owner",
+            "delegate",
             "helper"
           ],
           "description": "the pack's term the native agent maps to"
@@ -537,7 +537,7 @@
         },
         "handleTerm": {
           "enum": [
-            "owner",
+            "delegate",
             "helper",
             "lead",
             null
@@ -849,7 +849,7 @@
         },
         "term": {
           "enum": [
-            "owner",
+            "delegate",
             "helper",
             "lead"
           ],
@@ -1084,7 +1084,7 @@
         "handleKind": {
           "type": "string",
           "minLength": 1,
-          "description": "the harness's name for the agent, an owner kind"
+          "description": "the harness's name for the agent, a delegate kind"
         },
         "note": {
           "type": "string",

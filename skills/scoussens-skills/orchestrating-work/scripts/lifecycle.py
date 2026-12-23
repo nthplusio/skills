@@ -781,7 +781,7 @@ def archive_receipts(records, data, at):
     known = {a["handle"]: a["at"] for a in records["adopted"] if not a["closed"]}
     for attempt in records["attempts"]:
         handle = attempt["handle"]
-        if attempt["term"] != "owner" or attempt["running"] or attempt["closed"]:
+        if attempt["term"] != "delegate" or attempt["running"] or attempt["closed"]:
             unavailable.add(handle)
         elif handle not in known or moment(attempt["startedAt"]) > moment(known[handle]):
             known[handle] = attempt["startedAt"]
@@ -969,12 +969,12 @@ def reconcile(records, data, at=None):
     retained = set(records.get("retained", []))
     running = {a["handle"] for a in records["attempts"] if a["running"]}
     finished_open = sorted(({a["handle"] for a in records["attempts"]
-                             if a["latest"] and not a["running"] and not a["closed"] and a["term"] == "owner"
+                             if a["latest"] and not a["running"] and not a["closed"] and a["term"] == "delegate"
                              and not archived_in(observed.get(a["handle"]))}
                             | {a["handle"] for a in records["adopted"]
                                if not a["closed"] and not archived_in(observed.get(a["handle"]))}) - running)
     open_workers = sorted({a["handle"] for a in records["attempts"]
-                           if a["term"] == "owner" and not a["closed"] and a["latest"]
+                           if a["term"] == "delegate" and not a["closed"] and a["latest"]
                            and not archived_in(observed.get(a["handle"]))}
                           | set(finished_open)
                           | {u["handle"] for u in unmatched if u["class"] != "unrelated"})

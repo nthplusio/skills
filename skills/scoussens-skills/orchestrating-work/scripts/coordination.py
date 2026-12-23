@@ -36,7 +36,7 @@ def watch_list(snapshot):
     monitor = next((row for row in snapshot["running"] if is_monitor(tasks[row["name"]][0])), None)
     children = []
     for row in snapshot["running"]:
-        if row is monitor or row["handleTerm"] != "owner":
+        if row is monitor or row["handleTerm"] != "delegate":
             continue
         task = row["name"]
         key = [snapshot["scope"], out["runId"], task, tasks[task][1], row["agentId"], row["since"]]
@@ -245,7 +245,7 @@ def evaluate(snapshot, now):
     watch = watch_list(snapshot)
     soonest = None
     for row in live:
-        owner, seen = row["handleTerm"] == "owner", row["inspected"]
+        delegate, seen = row["handleTerm"] == "delegate", row["inspected"]
         check = obligations.get("workerChecks", {}).get(row["name"])
         if check:
             need("unverified-worker", row["name"], check["what"], check["do"], kind="unverified-worker")
@@ -255,7 +255,7 @@ def evaluate(snapshot, now):
             if not watch["children"]:
                 continue
             task = snapshot["tasks"][row["name"]][0]
-            if (not owner or row["gap"] or task.get("model") != out["activeSeats"].get("worker_mechanical")
+            if (not delegate or row["gap"] or task.get("model") != out["activeSeats"].get("worker_mechanical")
                     or task.get("seat") not in ("mechanical", "worker_mechanical")):
                 need("unverified-worker", row["name"], "the monitor needs the active mechanical seat and a report route",
                      "Check the effective seat and route. Reconcile the existing monitor before replacement.",
@@ -274,7 +274,7 @@ def evaluate(snapshot, now):
                         "collect": row["collect"], "completion": row["completion"],
                         "inspected": seen["at"] if seen else None, "minutesSinceSeen": int(age) if seen else None,
                         "reports": gap is None})
-        if owner:
+        if delegate:
             how = " (inspecting.how names it)" if out["inspecting"]["how"] else ""
             look = (f"Read its state with the harness's own tool{how}, then record it with inspect "
                     f"--task {row['name']} --state <working|idle|blocked|unreachable>, using the token from next.")

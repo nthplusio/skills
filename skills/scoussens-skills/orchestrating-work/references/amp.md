@@ -2,7 +2,7 @@
 
 Read this only when the lead runs in Amp. It maps the skill's steps to Amp's tools as their schemas read on 2026-12-14; when a tool's own description differs, the tool is right.
 
-- **Kinds.** A thread is the owner kind and takes a model and an effort. A `Task` subagent is the helper kind and always runs on your model.
+- **Kinds.** A thread is the delegate kind and takes a model and an effort. A `Task` subagent is the helper kind and always runs on your model.
 - **Launch a thread.** `create_thread` with `prompt`, `title`, `intent`, and the seat split into two arguments: `anthropic/claude-sonnet-5-5@high` becomes `model: "anthropic/claude-sonnet-5-5"` and `effort: "high"`. Do not pass `agent_mode`; it is deprecated. Pass the `title` that `reserve` printed. The returned thread ID is the handle for `--handle-id`, with `--handle-kind thread`.
 - **Confirm before sending work.** For a seated thread, ask only for acknowledgement at launch. Use `get_thread_status.model` and `reasoningEffort` for the effective seat, including on reuse. Follow [the send protocol](lifecycle.md#send-a-seated-assignment-once). Include the prepared `send.id` alongside the unedited brief in `send_thread_message`. Match the ID and sender in the destination thread's original message before recording receipt. A queued send, a truncated preview missing the ID or an idle thread alone cannot establish receipt.
 - **Launch a subagent.** `Task` takes no model, so a subagent costs what you cost. Use it for short work whose result you consume, and record it with `--handle-kind subagent --model <your model>`. Give code and wide reading to a thread on its seat; the recorder refuses a file-changing task on a subagent unless the task sets `"agent": "helper"`.

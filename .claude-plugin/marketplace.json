@@ -136,7 +136,7 @@
     {
       "name": "harness-discovery",
       "source": "./skills/scoussens-skills/harness-discovery",
-      "description": "Discovers agent capabilities and repository ticket conventions, saving sourced facts by harness and mapping each harness's own agents onto the pack's owner and helper terms. Covers sessions, subagents, wake-ups, skills, instructions, questions, models, and HTML destinations. Use when pstack-sync, dashboard, or another caller needs discovery, when a saved evaluation is due, or for /harness-discovery. For one saved fact, read that field instead of starting a full survey.",
+      "description": "Discovers agent capabilities and repository ticket conventions, saving sourced facts by harness and mapping each harness's own agents onto the pack's delegate and helper terms. Covers sessions, subagents, wake-ups, skills, instructions, questions, models, and HTML destinations. Use when pstack-sync, dashboard, or another caller needs discovery, when a saved evaluation is due, or for /harness-discovery. For one saved fact, read that field instead of starting a full survey.",
       "version": "0.0.0",
       "category": "productivity",
       "strict": false,

@@ -8,7 +8,7 @@ description: >-
 compatibility: Python 3.9+ for scripts/run.py and scripts/decisions.py (standard library only). Git only for repository work. A harness that can launch other agents.
 disable-model-invocation: true
 metadata:
-  needs: terms, owners.launch, owners.inspect, owners.message, owners.collect, owners.resume, owners.workspace_model, owners.close, helpers.invoke, monitoring.wait, monitoring.wake, models.select, artifacts, evidence.transfer, evidence.retain_before_close, compaction.skills, compaction.restore, compaction.nearest_event
+  needs: terms, delegates.launch, delegates.inspect, delegates.message, delegates.collect, delegates.resume, delegates.workspace_model, delegates.close, helpers.invoke, monitoring.wait, monitoring.wake, models.select, artifacts, evidence.transfer, evidence.retain_before_close, compaction.skills, compaction.restore, compaction.nearest_event
 ---
 
 # Orchestrating work
@@ -27,7 +27,7 @@ You are the lead: you own the goal, the plan and the final judgment. The owner c
 - **Check once, on the whole.** One independent check runs on the integrated result; a single task gets its own verifier only when a mistake there is costly or hard to see.
 - **Close workers promptly.** Confirm retention, authority and host state through [lifecycle](references/lifecycle.md). An idle worker is still open.
 - **Plan ahead, ask one at a time.** At kickoff, on resume, after each result, ruling or goal change, and before pausing, follow the [decision loop](references/decisions.md). List promised topics in `plan.decisionAreas`. Apply determination to every independent choice and record the whole ready queue through `decision-needed`. Keep dependent topics conditional. Resolve `decisionQueue.gaps` and review changed inputs and affected descendants before presenting the next choice in this turn.
-- **Give each card one presenter.** Check `owners.inspect` for the original conversation and delivery evidence. Follow [claim, reconcile and reply](references/decisions.md#one-presenter-per-revision). Publish the current page, `claim-card` before sending, and `reconcile-card` against the destination before marking delivery. Use `reply-card` for verified answers or vetoes, then continue with the next independent question. If publication or observation fails, report the gap and keep independent work moving. Never resend on an uncertain receipt.
+- **Give each card one presenter.** Check `delegates.inspect` for the original conversation and delivery evidence. Follow [claim, reconcile and reply](references/decisions.md#one-presenter-per-revision). Publish the current page, `claim-card` before sending, and `reconcile-card` against the destination before marking delivery. Use `reply-card` for verified answers or vetoes, then continue with the next independent question. If publication or observation fails, report the gap and keep independent work moving. Never resend on an uncertain receipt.
 - **On every entry, check the runtime, then run `run.py resume --root <root> --handle <you>` before acting.** Read the full relevant records and all obligation pages. If the list digest changes while paging, start again.
 
 ## 0. Restore leadership before acting
@@ -61,7 +61,7 @@ Write `plan.json` in `.orchestrate/<rootSlug>/` at the authorized workspace root
 - Write each task as if you will never steer it again: the outcome, why it matters, its paths, its acceptance checks and how they will be checked.
 - Give workers that run at the same time separate paths. The recorder refuses two tasks whose `pathsAllowed` overlap when both work in one checkout, and warns when they work in separate checkouts.
 - Every task needs `seat` and `seatReason`. Use the configured model and effort the reservation prints. If the host cannot launch that seat, hold the assignment. Never substitute the lead.
-- Check `owners.message`, `owners.inspect` and `owners.collect` before launch. Budget one slot for the [standing monitor](references/coordination.md#standing-monitor) on the cheapest configured worker seat. If the host cannot confirm this wake path, arrange an authorized alternative or report the gap before dispatch.
+- Check `delegates.message`, `delegates.inspect` and `delegates.collect` before launch. Budget one slot for the [standing monitor](references/coordination.md#standing-monitor) on the cheapest configured worker seat. If the host cannot confirm this wake path, arrange an authorized alternative or report the gap before dispatch.
 - Stay shallow: add a second-level lead only for a slice that is independently owned and larger than one context window.
 - When the goal names tickets, load `working-tickets`, read each one, and put its ID and title in the task that covers it.
 

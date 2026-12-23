@@ -10,7 +10,7 @@ Other repositories have already saved these keys, so the renames need a migratio
 
 | # | Old | New | Where |
 |---|-----|-----|-------|
-| 1 | Agent kind `owner`: `terms.owner`, the `owners.*` capability block, `owners.*` in `metadata.needs` | `delegate`: `terms.delegate`, `delegates.*` | `harness-discovery` (state.py, template, three registries, evals, SKILL.md), `pstack-sync` dialects and tests, `orchestrating-work` and `designing-questionnaires` `metadata.needs` and references, `orchestrating-work` run.py and state schema |
+| 1 | Agent kind `owner`: `terms.owner`, `owner_term`, the `owners.*` capability block, `owners.*` in `metadata.needs` and `distribution/catalog.json`; in orchestrating-work's run state, the `owner` term of each agent kind and dispatch, the plan task `agent` value, and `ownerWait` | `delegate`: `terms.delegate`, `delegate_term`, `delegates.*`, term `delegate`, `delegateWait` | `harness-discovery` (state.py, template, three registries, evals, SKILL.md), `pstack-sync` dialects and tests, `orchestrating-work` and `designing-questionnaires` `metadata.needs` and references, `distribution/catalog.json`, `orchestrating-work` run.py, lifecycle.py, state and plan schemas (run state schema 8 to 9), this repository's own `.nthplusio-skills/discovery.json` |
 | 2 | Task `owner` | `worker` | `dashboard` status contract, renderer and fixtures; `tracking-projects` record.py and tests; `orchestrating-work` status.json writer |
 | 3 | `discussion.owner_id` | `discussion.worker_id` | `dashboard` status contract, renderer and fixtures |
 | 4 | `follow_ups[].owner` | `follow_ups[].assignee`; "Needs an owner" becomes "Needs an assignee" | `dashboard`; `pr-review-round` follow-up wording |
@@ -23,9 +23,11 @@ Prose that uses "owner" for an agent, such as "work owner" in `harness-discovery
 
 ## Acceptance criteria
 
-- [ ] `rg -n 'terms\.owner|"owners"|owners\.(launch|inspect|message|collect|close|resume|workspace_model)' skills` finds nothing outside migration code and its tests.
-- [ ] `state.py migrate` upgrades a schema 1 `discovery.json` to schema 2 with `terms.owner` moved to `terms.delegate` and `owners` moved to `delegates`, and leaves every other field unchanged. The step is added to `UPGRADES`, with a schema 1 fixture under `harness-discovery/evals/fixtures/`.
-- [ ] `state.py check` on a schema 1 file refuses it with "run state.py migrate".
+- [x] `rg -n 'terms\.owner|"owners"|owners\.(launch|inspect|message|collect|close|resume|workspace_model)' skills` finds nothing outside migration code and its tests.
+- [x] `state.py migrate` upgrades a schema 1 `discovery.json` to schema 2 with `terms.owner` moved to `terms.delegate` and `owners` moved to `delegates`, and leaves every other field unchanged. The step is added to `UPGRADES`; the existing `orchestration` fixture is the schema 1 shape.
+- [x] `state.py check` on a schema 1 file refuses it with "run state.py migrate".
+- [x] A legacy copy and a current copy that match once both are upgraded count as duplicates, and the kept copy is upgraded too.
+- [x] orchestrating-work refuses a schema 1 `discovery.json` with the migrate command, and `sync` brings run state from schema 8 to 9 with every `owner` term and `ownerWait` renamed.
 - [ ] The dashboard renders a schema 3 status record with `tasks[].worker`, `discussion.worker_id` and `follow_ups[].assignee`, and still renders the schema 2 fixture unchanged.
 - [ ] `tracking-projects record.py run` reads a schema 3 status record, and refuses schema 2 with a message naming the refresh command.
 - [ ] A follow-up without an assignee shows "Needs an assignee".

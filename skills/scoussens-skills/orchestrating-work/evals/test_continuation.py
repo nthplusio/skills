@@ -12,8 +12,8 @@ import test_run as base
 from test_run import AMP_LIKE, OPUS, PASS, kind, task
 
 CLOSES = {"pushBranches": False, "openPullRequest": False, "offLimits": [], "closeWorkers": True}
-CRON = dict(owner=[kind("thread", workspace="selectable", completion="each"),
-                   kind("cron", workspace="selectable", completion="pull")],
+CRON = dict(delegate=[kind("thread", workspace="selectable", completion="each"),
+                      kind("cron", workspace="selectable", completion="pull")],
             helper=[kind("subagent", model=False, completion="together")])
 VERIFIED = "## Verification\nunit-test-verified\n"
 APPROVAL = {"party": "lab operator", "release": "approves the test window"}
