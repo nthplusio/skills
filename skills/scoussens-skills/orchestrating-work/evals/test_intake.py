@@ -279,6 +279,89 @@ class AmpCardReplies(CardFixture):
         self.link("D2")
 
 
+class AmpCardButtons(CardFixture):
+    def offer(self, card, *lines):
+        message = deepcopy(card)
+        block = message["content"][1]
+        block["text"] = "\n".join(["Status update.", "", block["text"], "", "One question open.", "",
+                                   "<suggested-replies>", *lines, "</suggested-replies>"])
+        return message
+
+    def accept(self, card, answer):
+        self.publish(card, answer)
+        self.enter()
+        result = self.ok("reply-card", *self.source, "--text", answer["content"][0]["text"], *self.writer())
+        return result["receipt"]["observation"]["permission"]
+
+    def test_plain_button_keeps_the_rest_of_the_request_without_granting_it(self):
+        words = "D1b. Keep local time. Publish the release."
+        card = self.offer(self.show(), "D1a. Use UTC", words)
+        permission = self.accept(card, self.owner(words, createdAt=datetime.now(timezone.utc).isoformat()))
+        self.assertEqual((permission["choice"], permission["purpose"], permission["shownIn"]), ("b", "design", "card-D1"))
+        self.assertEqual(len(self.query("pending")["requests"]), 3)
+        self.refused("grant", "--action", "publish", "--target", "release", *self.source, *self.direct, *self.writer())
+        self.refused("budget", "--decision", "D1", "--unlimited", *self.writer())
+        self.reserve_dates()
+
+    def test_bold_button_with_resume_pointer_and_claim(self):
+        self.publish()
+        self.enter()
+        self.observe()
+        card = self.offer(self.show(claim=True), "**D1a. Use** UTC", "D1b. Keep local time")
+        words = "D1a. Use UTC"
+        self.publish(card, self.answer(words))
+        self.enter()
+        self.ok("reconcile-card", "--claim", self.claim, "--receipt", "card-D1", *self.writer())
+        self.ok("reply-card", *self.source, "--text", words, *self.writer())
+        self.reserve_dates()
+
+    def test_only_the_option_sets_a_limit(self):
+        card = self.show(options=("Limit this goal to 0 worker starts.", "Remove the worker start limit."),
+                         question=f"Worker start limit for goal {self.goal}?")
+        words = "D1a. Remove the worker start limit."
+        permission = self.accept(self.offer(card, "**" + words + "**"), self.answer(words))
+        self.assertEqual((permission["purpose"], permission["ceiling"]), ("budget", 0))
+        self.refused("budget", "--decision", "D1", "--unlimited", *self.writer())
+        self.refused("budget", "--decision", "D1", "--ceiling", "2", *self.writer())
+        self.ok("budget", "--decision", "D1", "--ceiling", "0", *self.writer())
+        self.assertIn("ceiling 0", self.refused("reserve", "--task", "dates"))
+
+    def test_only_exact_single_choices_from_the_same_visible_card(self):
+        one = self.show()
+        words = "D1a. Use UTC"
+        offered = self.offer(one, "**D1a.** Use UTC")
+        stale = deepcopy(offered)
+        stale["content"][1]["text"] = stale["content"][1]["text"].replace("(a) Use UTC", "(a) Use GMT")
+        elsewhere = deepcopy(one)
+        elsewhere["protocolMessageID"] = "elsewhere"
+        elsewhere["content"][1]["text"] = "No question here."
+        elsewhere = self.offer(elsewhere, words)
+        hidden = deepcopy(offered)
+        hidden["content"][1]["hidden"] = True
+        after = deepcopy(offered)
+        after["content"][1]["text"] += "\nMore prose."
+        reply = self.answer(words)
+        cases = [("changed", [offered], self.answer("D1a. Use GMT")),
+                 ("condition", [offered], self.answer(words + " if free")),
+                 ("spacing", [offered], self.answer("D1a.  Use UTC")),
+                 ("punctuation", [offered], self.answer(words + ".")),
+                 ("earlier", [elsewhere, one], reply), ("later", [one, elsewhere], reply),
+                 ("outdated", [stale], reply), ("hidden", [hidden], reply), ("not final", [after], reply),
+                 ("relay", [offered], self.answer(words, meta={**reply["meta"], "fromExecutorThreadID": "child"})),
+                 ("watchdog", [offered], self.answer("[orchestrating-work:watchdog] " + words))]
+        for line in ("b", "a. Use UTC", "D1a. Use UTC or D1b. Keep local time", "D1a and 1b", "D1a or (b)", "D2a. Use UTC",
+                     "D1another option", "D1c. Unknown", "Choose D1a. Use UTC"):
+            cases.append((line, [self.offer(one, line)], self.answer(line)))
+        for name, messages, answer in cases:
+            with self.subTest(name=name):
+                self.publish(*messages, answer)
+                reason = self.refused("reply-card", *self.source, "--text", answer["content"][0]["text"], *self.writer())
+                self.assertIn("fresh direct reply", reason)
+        other = self.show("D2", question="Which second date?")
+        self.publish(one, self.offer(other, words), self.answer(words))
+        self.assertIn("fresh direct reply", self.refused("reply-card", *self.source, "--text", words, *self.writer()))
+
+
 class AmpOriginals(RequestFixture):
     def prompt(self, key, words, *, hidden=0, version=None, **metadata):
         message = self.owner(words, protocolMessageID=key, meta={"sentAt": 123, **metadata},
