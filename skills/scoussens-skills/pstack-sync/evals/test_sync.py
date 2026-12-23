@@ -15,6 +15,7 @@ import unittest
 SKILL = Path(__file__).resolve().parent.parent
 DISCOVERY_SKILL = SKILL.parent / "harness-discovery"
 SCRIPT = SKILL / "scripts" / "sync.py"
+FORK_COMMANDS = ("sync.py",)
 sys.path.insert(0, str(SKILL / "scripts"))
 import sync  # noqa: E402
 
