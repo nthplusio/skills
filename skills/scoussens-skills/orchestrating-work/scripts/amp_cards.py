@@ -105,7 +105,8 @@ def unedited(message, thread):
     blocks, meta = message["content"], message.get("meta", {})
     version = message.get("protocolMessageVersion")
     if (type(version) is not int or blocks[0].get("type") != "text"
-            or meta.get("fromWebOrApp", True) is not True or (not meta.get("sentAt") and not meta.get("fromWebOrApp"))):
+            or any(info.get("fromWebOrApp", True) is not True for info in (message, meta))
+            or (not meta.get("sentAt") and not meta.get("fromWebOrApp"))):
         return False
     if version == 0:
         return len(blocks) == 1

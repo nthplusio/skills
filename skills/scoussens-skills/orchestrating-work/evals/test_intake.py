@@ -32,8 +32,7 @@ class AmpFixture(GoalRuns):
         self.goal = self.begin("one")["goal"]
         self.message = {"protocolMessageID": "M-original", "protocolMessageVersion": 0, "role": "user",
                         "createdAt": ago(0), "meta": {"fromWebOrApp": True, "fromUserID": "owner"},
-                        "content": [{"type": "text", "text": f"Allow push on feature for goal {self.goal} run one"},
-                                    {"type": "text", "hidden": True, "text": "private context"}]}
+                        "content": [{"type": "text", "text": f"Allow push on feature for goal {self.goal} run one"}]}
         self.grant = ("grant", "--action", "push", "--target", "feature", "--principal", "owner",
                       "--source-ref", "M-original")
         self.direct = ("--source-channel", "owner-direct", "--authenticated")
@@ -1434,9 +1433,116 @@ class FullPool(RequestFixture):
         self.assertNotEqual(self.quality(*call).returncode, 0)
 
 
-class AmpAuthority(AmpFixture):
+class AmpAuthority(CardFixture):
+    def deliveries(self, words):
+        for client in ({}, {"fromDeviceID": "d"}, {"fromWebOrApp": True}):
+            meta = {"fromUserID": "owner", "sentAt": 123, **client}
+            yield self.owner(words, meta=meta)
+            yield self.answer(words, meta=meta)
+            yield self.owner(words, protocolMessageVersion=1, meta={**meta, "quickReply": True, "steer": True,
+                             "quickReplyPending": True, "quickReplyAfterDelivery": True})
+
+    def test_owner_controls_bind_to_the_same_scope_across_deliveries(self):
+        for i, message in enumerate(self.deliveries("")):
+            with self.subTest(delivery=i):
+                slug = f"run{i}"
+                goal = self.begin(slug)["goal"]
+                messages = []
+
+                def send(ref, words):
+                    item = deepcopy(message)
+                    item.update(protocolMessageID=ref, createdAt=ago(0))
+                    item["content"][0]["text"] = words
+                    messages.append(item)
+                    self.publish(*messages)
+
+                scope = f"for goal {goal} run {slug}"
+                grant = ("grant", "--principal", "owner", *self.direct)
+                publish = ("--action", "publish", "--target", "release")
+                send(f"other-{i}", f"Allow publish on release for goal {self.goal} run {slug}")
+                self.refused(*grant, *publish, "--source-ref", f"other-{i}", *self.writer())
+                send(f"allow-{i}", f"Allow publish on release {scope}")
+                self.enter()
+                self.observe()
+                allowed = self.ok(*grant, *publish, "--source-ref", f"allow-{i}", *self.writer())["grant"]
+                proof = allowed["source"]["observation"]["permission"]
+                self.assertEqual((proof["goal"], proof["scope"]), (goal, slug))
+                self.refused("effect", "--intend", "push", "--target", "release", *self.writer())
+                self.refused("effect", "--intend", "publish", "--target", "other", *self.writer())
+                op = self.ok("effect", "--intend", "publish", "--target", "release", *self.writer())["operation"]["id"]
+                self.assertTrue(self.ok("effect", "--check", op, *self.writer())["authorized"])
+                send(f"deny-{i}", f"Deny publish on release {scope}")
+                key = self.ok(*grant, *publish, "--source-ref", f"deny-{i}", "--deny", *self.writer())["grant"]["id"]
+                self.refused("effect", "--check", op, *self.writer())
+                send(f"revoke-{i}", f"Revoke {key} {scope}")
+                self.ok(*grant, "--source-ref", f"revoke-{i}", "--revoke", key, *self.writer())
+                self.assertTrue(self.ok("effect", "--check", op, *self.writer())["authorized"])
+                send(f"cancel-{i}", f"Cancel goal {goal}")
+                result = self.ok("record", "--kind", "cancel", "--principal", "owner", "--source-ref", f"cancel-{i}",
+                                 "--text", f"Cancel goal {goal}", *self.writer())
+                self.assertEqual(result["status"], "cancelled")
+
+    def test_every_control_delivery_rejects_non_original_or_obscured_messages(self):
+        origins = ("fromExecutorThreadID", "threadSend", "fromToolUseID", "fromSubagentToolUseID", "fromAutomation",
+                   "automationType", "scheduleID", "fromScheduleID", "fromPlugin", "watchdog", "relay",
+                   "fromPersonalAccessToken", "fromPersonalAccessTokenID", "fromExternalPlatform")
+        flags = [(k, True) for k in ("hidden", "collapsed", "edited", "isEdited", "quoted", "deleted", "truncated")]
+        flags.extend([("visible", False), ("editedAt", ago(0)), ("deletedAt", ago(0))])
+        flags.extend(("stopReason", reason) for reason in ("cancelled", "truncated", "length", "max_tokens"))
+        messages, expected = [], []
+        for i, message in enumerate(self.deliveries(self.message["content"][0]["text"])):
+            expected.append(f"valid-{i}")
+            messages.append({**message, "protocolMessageID": expected[-1]})
+            for level in ("message", "meta", "state", "block"):
+                cases = list(flags)
+                if level in ("message", "meta"):
+                    cases.extend((k, True) for k in origins)
+                    cases.extend(("fromWebOrApp", value) for value in (False, None, 1, "true"))
+                if level == "meta":
+                    cases.extend([("fromUserID", "other"), ("fromUserID", None)])
+                if level == "state":
+                    cases.append(("type", "pending"))
+                for marker, value in cases:
+                    item = deepcopy(message)
+                    item["protocolMessageID"] = f"{i}-{level}-{marker}-{len(messages)}"
+                    if level == "message":
+                        if marker in ("truncated", "deleted"):
+                            continue  # These invalidate the entire export, as does an all-hidden prompt.
+                        item[marker] = value
+                    elif level == "block":
+                        if marker == "hidden":
+                            continue
+                        item["content"][0][marker] = value
+                    else:
+                        item.setdefault(level, {})[marker] = value
+                    messages.append(item)
+        self.publish(*messages)
+        result = self.lookup()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertCountEqual([m["id"] for m in json.loads(result.stdout) if m["kind"] != "request"], expected)
+
+    def test_control_refusals_tell_the_lead_how_to_retry(self):
+        words = self.message["content"][0]["text"]
+        answer = self.answer(words)
+        block, pointer = answer["content"]
+        cases = [self.owner(words, meta={"sentAt": 123}), self.owner(words, meta={"fromUserID": "other", "sentAt": 123}),
+                 {**answer, "content": [block]}, {**answer, "protocolMessageVersion": 2},
+                 {**answer, "content": [block, {**pointer, "text": "unrecognized"}]},
+                 {**self.message, "content": [block, {"type": "text", "text": ""}]},
+                 {**self.message, "content": [block, {"type": "text", "hidden": True, "text": "unknown"}]}]
+        cases.extend(self.owner(words, meta={**answer["meta"], "fromWebOrApp": v}) for v in (False, None, 1, "true"))
+        for message in self.deliveries(words):
+            cases.extend([{**message, "deleted": True}, {**message, "truncated": True},
+                          {**message, "content": [{**block, "hidden": True}, *message["content"][1:]]}])
+        for message in cases:
+            with self.subTest(message=message):
+                self.publish(message)
+                why = self.refused(*self.grant, *self.direct, *self.writer())
+                self.assertRegex(why, "amp-sources|inspect the non-text original|fresh direct")
+
     def test_only_fresh_scoped_originals_authorize_a_retry_and_effect(self):
-        self.publish(self.message, {"role": "assistant", "content": [{"type": "text", "text": "private reply"}]})
+        original = self.answer(self.message["content"][0]["text"])
+        self.publish(original, {"role": "assistant", "content": [{"type": "text", "text": "private reply"}]})
         self.refused(*self.grant, *self.direct, "--recipient", "other", *self.writer())
         self.refused(*self.grant, *self.direct, "--target", "another", *self.writer())
         self.refused(*self.grant, *self.direct, "--conversation", "other", *self.writer())
@@ -1448,18 +1554,19 @@ class AmpAuthority(AmpFixture):
         self.assertNotIn("private", self.last.stdout)
         for path in self.root.rglob("*"):
             if path.is_file():
-                self.assertNotIn(b"private context", path.read_bytes())
+                self.assertNotIn(original["content"][1]["text"].encode(), path.read_bytes())
                 self.assertNotIn(b"private reply", path.read_bytes())
         self.enter()
         self.observe()
         op = self.ok("effect", "--intend", "push", "--target", "feature", *self.writer())["operation"]["id"]
-        self.publish({**self.message, "protocolMessageVersion": 1})
+        self.publish({**original, "protocolMessageVersion": 2})
         self.refused("effect", "--check", op, *self.writer())
-        self.publish({**self.message, "content": [{"type": "text", "text": f"Allow push on feature for goal {self.goal}"}]})
+        self.publish({**original, "content": [{"type": "text", "text": f"Allow push on feature for goal {self.goal}"},
+                                              original["content"][1]]})
         self.refused("effect", "--check", op, *self.writer())
         self.export.unlink()
         self.refused("effect", "--check", op, *self.writer())
-        self.publish(self.message)
+        self.publish(original)
         self.assertTrue(self.ok("effect", "--check", op, *self.writer())["authorized"])
 
     @unittest.skipUnless(shutil.which("bun"), "bun is not installed to load the Amp plugin")
@@ -1530,12 +1637,13 @@ class AmpAuthority(AmpFixture):
 
     def test_cancel_from_the_lead_export_needs_no_snapshot_or_private_message_dump(self):
         words = f"Cancel goal {self.goal}"
-        self.publish({**self.message, "content": [{"type": "text", "text": words}, self.message["content"][1]]})
+        original = self.answer(words)
+        self.publish(original)
         sources = subprocess.check_output([sys.executable, "-B", SCRIPT.with_name("intake.py"), "amp-sources",
                                            self.workspace], env=self.env, text=True)
         self.assertIn("M-original", sources)
         self.assertNotIn(words, sources)
-        self.assertNotIn("private context", sources)
+        self.assertNotIn(original["content"][1]["text"], sources)
         cancel = ("record", "--kind", "cancel", "--principal", "owner", "--source-ref", "M-original")
         self.refused(*cancel, "--text", "Cancel another goal", *self.writer())
         self.assertEqual(self.ok(*cancel, "--text", words, *self.writer())["status"], "cancelled")
