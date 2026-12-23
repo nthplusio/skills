@@ -387,20 +387,117 @@ class Edit(CliTest):
         self.add("Q?", options=["a", "b"], recommendation="rec", blocks=["x"])
         self.ok("shown", "D1", "--where", "reply 1")
 
-    def test_a_change_to_any_field_of_the_card_clears_shown(self):
+    def test_a_shown_card_refuses_changes_to_each_field(self):
+        self.add("Sign in?", options=[], step="Sign in.")
+        self.ok("shown", "D2", "--where", "reply 2")
         changes = {"question": ["--question", "Another?"], "recommendation": ["--recommendation", "other"],
                    "options": ["--option", "c", "--option", "d"], "why": ["--why", "another reason"],
                    "now": ["--now", "moved on"], "example": ["--example", "one input"],
-                   "tradeoff": ["--tradeoff", "a cost"], "steps": ["--no-options", "--step", "Sign in."]}
+                   "tradeoff": ["--tradeoff", "a cost"], "steps": ["--step", "Sign out."],
+                   "ifWait": ["--if-wait", "The build waits."]}
         for name, flags in changes.items():
             with self.subTest(change=name):
-                self.fresh(name.replace(" ", "-"))
-                self.add("Q?", options=["a", "b"], recommendation="rec", blocks=["x"])
-                self.ok("shown", "D1", "--where", "reply 1")
-                self.assertIsNotNone(self.entry("D1")["shown"])
-                self.ok("edit", "D1", *flags)
-                self.assertIsNone(self.entry("D1")["shown"])
-                self.assertIn("1 not yet shown", self.summary())
+                ident = "D2" if name in ("steps", "ifWait") else "D1"
+                before = self.ledger.read_bytes()
+                self.refused(self.run_cli("edit", ident, *flags, "--block", "y"), "shown", f"replace {ident}")
+                self.assertEqual(self.ledger.read_bytes(), before)
+
+    def test_a_shown_standing_choice_needs_a_later_ruling(self):
+        self.add("Use one copy", kind="decided")
+        self.ok("edit", "D2", "--why", "Less drift.")
+        self.ok("shown", "D2", "--where", "page")
+        before = self.ledger.read_bytes()
+        for flag in ("--question", "--why"):
+            self.refused(self.run_cli("edit", "D2", flag, "New wording"), "supersede D2")
+        self.refused(self.run_cli("replace", "D2", "--question", "New choice"), "open ask")
+        self.assertEqual(self.ledger.read_bytes(), before)
+
+    def test_replace_preserves_history_and_only_the_new_ask_waits(self):
+        self.ok("refer", "D1", "--party", "support", "--where", "ticket 3")
+        before = self.ledger.read_bytes()
+        original = self.entry("D1")
+        at = "2026-12-21T12:00:00+00:00"
+        self.assertEqual(self.ok("replace", "D1", "--option", "x", "--option", "y", "--at", at).out, "D2\n")
+        self.assertEqual(self.ledger.with_suffix(".json.bak").read_bytes(), before)
+        old, new = self.data()["entries"]
+        self.assertEqual(old["supersededBy"]["by"], "D2")
+        self.assertEqual(old, dict(original, status="superseded", supersededBy=old["supersededBy"]))
+        self.assertEqual(new, dict(original, id="D2", replaces="D1", options=["x", "y"], shown=None, added=at))
+        self.assertEqual(json.loads(self.ok("list", "--unshown", "--json").out), [new])
+        self.assertIn("D1 ask superseded; replaced by D2; Q?", self.ok("list").out)
+        self.assertIn("D1 replaced by D2", self.ok("check").out)
+        self.assertIn("D1 replaced by D2", self.summary())
+        self.assertIn("1 open, 1 blocking (D2 blocks x)", self.summary())
+        page = Path(self.ok("render").out.strip()).read_text()
+        self.assertNotIn("### D1.", page)
+        self.assertIn("Replaces D1.", page)
+        self.assertIn("Replaced by D2 without a ruling", page)
+        counts = json.loads(self.ok("obligations", "--json").out)["counts"]
+        self.assertEqual([counts[k] for k in ("open", "answered", "superseded", "unshown", "missingLinks", "followUps")],
+                         [1, 0, 1, 1, 0, 0])
+
+    def test_old_numbers_refuse_every_action_and_name_the_latest_ask(self):
+        self.ok("replace", "D1", "--question", "Revised?")
+        self.ok("shown", "D2", "--where", "reply 2")
+        self.ok("replace", "D2", "--why", "New evidence.")
+        before = self.ledger.read_bytes()
+        for old in ("D1", "D2"):
+            for args in [("answer", old, "--ruling", "Yes", "--source", "owner", "--where", "reply 3"),
+                         ("shown", "D3", old, "--where", "page"), ("card", old), ("edit", old, "--no-blocks"),
+                         ("replace", old, "--why", "Change"), ("supersede", "D3", "--by", old),
+                         ("consequence", old, "--kind", "none", "--what", "Nothing follows"),
+                         ("import", "--id", old, "--question", "Reuse?", "--at", "2026-12-01T10:00:00Z", "--ruling", "Yes")]:
+                with self.subTest(args=args):
+                    self.refused(self.run_cli(*args), old, "D3")
+                    self.assertEqual(self.ledger.read_bytes(), before)
+        self.ok("shown", "D3", "--where", "reply 3")
+        self.ok("answer", "D3", "--ruling", "Yes")
+        self.refused(self.run_cli("replace", "D3", "--why", "Change"), "answered")
+        self.refused(self.run_cli("supersede", "D3", "--by", "D1"), "D3", "replaced")
+        self.refused(self.run_cli("answer", "D1", "--ruling", "No"), "D3", "answered")
+        self.assertIn("none open", self.summary())
+
+    def test_replace_redirects_waiting_asks_only_after_all_fields_pass(self):
+        self.add("Before?")
+        self.ok("edit", "D1", "--after", "D2")
+        self.add("Later?", after=["D1", "D2"])
+        self.add("Also later?", after="D1")
+        self.ok("shown", "D3", "--where", "reply 2")
+        before = {p: p.read_bytes() for p in self.ledger.parent.iterdir()}
+        for flags, reason in [(["--option", "only"], "two --option"), (["--after", "D3"], "circle"),
+                              (["--block", " "], "blocks"), (["--at", "bad"], "--at")]:
+            self.refused(self.run_cli("replace", "D1", "--question", "Revised?", *flags), reason)
+            self.assertEqual({p: p.read_bytes() for p in self.ledger.parent.iterdir()}, before)
+        self.ok("replace", "D1", "--question", "Revised?")
+        self.assertEqual(self.entry("D5")["after"], ["D2"])
+        self.assertEqual(self.entry("D3")["after"], ["D5", "D2"])
+        self.assertEqual(self.entry("D4")["after"], ["D5"])
+        self.assertEqual(self.entry("D3")["shown"]["where"], "reply 2")
+        self.refused(self.run_cli("edit", "D4", "--after", "D1"), "D5")
+
+    def test_replacement_links_must_match_in_both_directions(self):
+        self.ok("replace", "D1", "--why", "Changed")
+        ledger = self.data()
+        for field, index in [("replaces", 1), ("supersededBy", 0)]:
+            broken = copy.deepcopy(ledger)
+            del broken["entries"][index][field]
+            self.write_ledger(broken)
+            self.refused(self.run_cli("check"), "supersededBy")
+
+    def test_version_6_withdrawal_text_is_not_a_replacement_link(self):
+        self.add("Dropped?")
+        self.ok("withdraw", "D2", "--reason", "Replaced by D1.")
+        ledger = self.data()
+        self.write_ledger(dict(ledger, schemaVersion=6))
+        before = self.ledger.read_bytes()
+        self.ok("check")
+        self.ok("render")
+        self.assertEqual(self.ledger.read_bytes(), before)
+        done = self.run_cli("replace", "D1", "--question", "Next?")
+        self.assertEqual((done.code, done.out), (0, "D3\n"))
+        self.assertEqual(self.data()["schemaVersion"], 7)
+        self.assertEqual(self.entry("D2"), ledger["entries"][1])
+        self.assertEqual(self.ledger.with_suffix(".json.bak").read_bytes(), before)
 
     def test_a_change_to_blocks_keeps_shown_and_stores_them_exactly(self):
         shown = self.entry("D1")["shown"]
@@ -418,8 +515,9 @@ class Edit(CliTest):
         self.assertEqual(self.entry("D1")["shown"], shown)
 
     def test_edit_replaces_options_wholesale(self):
-        self.ok("edit", "D1", "--option", "c", "--option", "d")
-        self.assertEqual(self.entry("D1")["options"], ["c", "d"])
+        self.add("Unseen?")
+        self.ok("edit", "D2", "--option", "c", "--option", "d")
+        self.assertEqual(self.entry("D2")["options"], ["c", "d"])
 
     def test_edit_refuses_what_it_cannot_do(self):
         self.add("B", kind="decided")
@@ -498,7 +596,7 @@ class Faults(CliTest):
         self.refused(self.run_cli("check"), "entries[0].status", "and 1 more")
 
     def test_an_unknown_schema_version_is_refused(self):
-        for version in (7, 0, "1", "6", 1.5, None, True):
+        for version in (8, 0, "1", "7", 1.5, None, True):
             with self.subTest(version=version):
                 self.fresh(f"version-{type(version).__name__}-{version}")
                 data = self.fixture_data()
@@ -554,7 +652,7 @@ class Files(CliTest):
     def test_the_first_save_creates_the_directory_and_leaves_no_scratch_file(self):
         self.add("A?")
         self.assertEqual(sorted(p.name for p in self.ledger.parent.iterdir()), ["decisions.json", "decisions.md"])
-        self.assertEqual(self.data()["schemaVersion"], 6)
+        self.assertEqual(self.data()["schemaVersion"], 7)
         self.assertEqual(list(self.data()), ["schemaVersion", "published", "notesPublished", "links", "nextId", "entries"])
         self.assertTrue(self.ledger.read_bytes().endswith(b"\n"))
 
@@ -1136,7 +1234,6 @@ class Limits(CliTest):
 
     def test_an_edit_past_a_cap_changes_nothing(self):
         self.add("A?")
-        self.ok("shown", "D1", "--where", "reply 1")
         before = self.ledger.read_bytes()
         self.refused(self.run_cli("edit", "D1", "--why", sentence(41)), "nothing was changed", "--why is 41 words")
         self.refused(self.run_cli("edit", "D1", "--option", "only one"), "at least two --option")
@@ -1335,7 +1432,7 @@ class Version4And5(CliTest):
 
     def test_version_4_gains_all_three_fields_and_a_ruling_from_before_is_not_flagged(self):
         data, today = self.rewritten(4, ("determination", "consequences", "supersededBy"))
-        self.assertEqual((data["schemaVersion"], data["entries"]), (6, today["entries"]))
+        self.assertEqual((data["schemaVersion"], data["entries"]), (7, today["entries"]))
         self.assertIsNone(self.entry("D3")["consequences"])  # answered while holding up migrate, before follow-ups
         self.assertNotIn("missing an action link", self.ok("check").out)
 
@@ -1343,7 +1440,7 @@ class Version4And5(CliTest):
         def routed(entries):
             entries[4]["determination"] = dict(self.LEAD)  # D5, a choice that stands
         data, today = self.rewritten(5, ("consequences", "supersededBy"), routed)
-        self.assertEqual((data["schemaVersion"], data["entries"]), (6, today["entries"]))
+        self.assertEqual((data["schemaVersion"], data["entries"]), (7, today["entries"]))
         self.assertEqual(self.entry("D5")["determination"], self.LEAD)
         self.assertNotIn("missing an action link", self.ok("check").out)
         self.assertEqual(self.ok("veto", "D5", "--ruling", "No.").out,
@@ -1353,7 +1450,7 @@ class Version4And5(CliTest):
         def followed(entries):
             entries[2]["consequences"] = [dict(self.WORK)]  # D3, answered
         data, today = self.rewritten(5, ("determination",), followed)
-        self.assertEqual((data["schemaVersion"], data["entries"]), (6, today["entries"]))
+        self.assertEqual((data["schemaVersion"], data["entries"]), (7, today["entries"]))
         self.assertEqual([item["id"] for item in json.loads(self.ok("obligations", "--json").out)["followUps"]],
                          ["D3.1"])
         self.assertTrue(all(entry["determination"] is None for entry in data["entries"]))
@@ -1387,7 +1484,7 @@ class Version2(CliTest):
         self.assertIn("decisions.json.bak holds the file as it was", done.err)
         self.assertNotIn("card", done.err)  # only a version 1 file holds cards to move
         data = self.data()
-        self.assertEqual((data["schemaVersion"], data["notesPublished"], data["entries"]), (6, None, old["entries"]))
+        self.assertEqual((data["schemaVersion"], data["notesPublished"], data["entries"]), (7, None, old["entries"]))
         self.assertEqual(self.ledger.with_name("decisions.json.bak").read_bytes(), before)
         self.assertFalse(self.ledger.with_name("decisions").exists())
         self.ok("publish-notes", "https://example.test/notes")  # the file is in today's shape: nothing more is said
@@ -1411,7 +1508,7 @@ class Version3(CliTest):
         self.assertIn("decisions.json.bak holds the file as it was", done.err)
         data = self.data()
         today["entries"][1]["after"] = ["D1"]
-        self.assertEqual((data["schemaVersion"], data["entries"]), (6, today["entries"]))
+        self.assertEqual((data["schemaVersion"], data["entries"]), (7, today["entries"]))
 
 
 class Priority(CliTest):
@@ -1625,7 +1722,7 @@ class EarlierShape(CliTest):
         self.assertTrue(result.err.startswith("note: "), result.err)
         self.assertIn("6 earlier card(s)", result.err)
         data = self.data()
-        self.assertEqual((data["schemaVersion"], data["links"], data["notesPublished"]), (6, [], None))
+        self.assertEqual((data["schemaVersion"], data["links"], data["notesPublished"]), (7, [], None))
         self.assertTrue(all("card" not in entry and entry["legacy"] and entry["after"] == [] for entry in data["entries"]))
         for entry in old["entries"]:
             notes = (self.ledger.parent / "decisions" / f"{entry['id']}.md").read_text(encoding="utf-8")
@@ -1668,12 +1765,13 @@ class EarlierShape(CliTest):
         for part in ("note: D1 was recorded before cards had fields", "incomplete", "edit"):
             self.assertIn(part, shown.err)
         before = self.ledger.read_bytes()
-        self.refused(self.run_cli("edit", "D1", "--tradeoff", "A cost."), "recorded before cards had fields", "--why")
+        self.refused(self.run_cli("edit", "D1", "--tradeoff", "A cost."), "replace D1")
+        self.refused(self.run_cli("replace", "D1", "--tradeoff", "A cost."), "recorded before cards had fields", "--why")
         self.assertEqual(self.ledger.read_bytes(), before)
-        self.ok("edit", "D1", "--why", "Two branches are active.", "--now", "No pull request is open.")
-        d1 = self.entry("D1")
-        self.assertEqual((d1["legacy"], d1["shown"], d1["options"]), (False, None, ["main", "release"]))
-        self.assertIn("- **Why it's asked:** Two branches are active.", self.ok("card", "D1").out)  # and no note
+        self.ok("replace", "D1", "--why", "Two branches are active.", "--now", "No pull request is open.")
+        new = self.entry("D7")
+        self.assertEqual((new["legacy"], new["shown"], new["options"]), (False, None, ["main", "release"]))
+        self.assertIn("- **Why it's asked:** Two branches are active.", self.ok("card", "D7").out)  # and no note
         self.assertNotIn("D1", self.ok("check").out.splitlines()[1])
         self.ok("shown", "D2", "--where", "reply 30")
         self.ok("answer", "D2", "--ruling", "Name them.")  # an earlier ask the owner saw is ruled on as it stands
@@ -1872,12 +1970,12 @@ class ShowAndAnswer(CliTest):
         self.refused(self.run_cli("answer", "D1", "--ruling", "yes"), "D1", "not recorded as shown", "shown D1")
         self.assertEqual(self.ledger.read_bytes(), before)
         self.ok("shown", "D1", "--where", "reply 1")
-        self.ok("edit", "D1", "--question", "A, reworded?")  # the owner has not seen the changed card
-        self.refused(self.run_cli("answer", "D1", "--ruling", "yes"), "D1", "shown")
-        self.ok("shown", "D1", "--where", "reply 2")
-        self.ok("answer", "D1", "--ruling", "yes")
+        self.ok("replace", "D1", "--question", "A, reworded?")  # the owner has not seen the changed card
+        self.refused(self.run_cli("answer", "D2", "--ruling", "yes"), "D2", "shown")
+        self.ok("shown", "D2", "--where", "reply 2")
+        self.ok("answer", "D2", "--ruling", "yes")
         self.add("B", kind="decided")  # a veto needs no showing
-        self.ok("veto", "D2", "--ruling", "no")
+        self.ok("veto", "D3", "--ruling", "no")
 
     def test_in_a_new_thread_not_shown_in_returns_the_cards_shown_only_in_another(self):
         self.add("A?")  # shown in the old thread
@@ -2185,7 +2283,7 @@ class FollowUps(CliTest):
         self.assertEqual((done.code, done.out), (0, "D3.1\n"))
         self.assertIn("decisions.json.bak holds the file as it was", done.err)
         data = self.data()
-        self.assertEqual(data["schemaVersion"], 6)
+        self.assertEqual(data["schemaVersion"], 7)
         self.assertEqual([(e["id"], e["supersededBy"], None if e["consequences"] is None else len(e["consequences"]))
                           for e in data["entries"]],
                          [("D1", None, 0), ("D2", None, 0), ("D3", None, 1), ("D4", None, 0), ("D5", None, 0),
@@ -2223,7 +2321,7 @@ class FollowUps(CliTest):
             "entries[0].consequences[1]": lambda d: d["entries"][0]["consequences"][1].update(party=""),
             "entries[0].supersededBy.by": lambda d: d["entries"][0].update(
                 supersededBy={"by": "D7", "at": "2026-12-16T09:00:00Z", "reason": ""}),
-            "entries[0].status": lambda d: d["entries"][0].update(status="superseded"),
+            "entries[0].ruling": lambda d: d["entries"][0].update(status="superseded"),
         }
         for fault, mutate in cases.items():
             with self.subTest(fault=fault):
