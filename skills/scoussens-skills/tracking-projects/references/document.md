@@ -133,7 +133,7 @@ a standing choice, so its `--why` opens with it, as in
 
 `decisions.py` builds an ask's card from the fields passed to `add`, and
 `decisions.py card ID` prints it. Show the owner that text; never write a card
-yourself. `add` and `edit` refuse an ask that lacks a required field, and any
+yourself. `add`, `edit` and `replace` refuse an ask that lacks a required field, and any
 field over its word cap; `add --help` gives each cap.
 
 | Card label | Flag | Holds | Required |
@@ -162,9 +162,9 @@ The card and the overview name that file in one line and never print it.
 
 When feedback arrives, keep its identity, original words and receipt with the
 ruling: `--where` names the source message, and `--ruling-file` keeps the
-words unedited. A question the owner asks back leaves the ask open; when the
-card changes to answer it, set the changed fields with `edit`, which marks it
-to be shown again.
+words unedited. A question the owner asks back leaves the ask open. If the
+clarification changes the card, run `replace ID` with the changed fields and
+show the owner the new number and card before recording an answer.
 
 ### Lane work
 

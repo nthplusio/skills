@@ -17,8 +17,8 @@
       "type": "string"
     },
     "schemaVersion": {
-      "const": 6,
-      "description": "the shape of this file; decisions.py also reads version 5, which came in two shapes, one lacking each entry's consequences and supersededBy and the other its determination, version 4, which lacked all three, version 3, which also lacked after, version 2, which also lacked links and notesPublished, and version 1, which held a free-form card, and rewrites each as version 6 on the first save"
+      "const": 7,
+      "description": "decisions.py reads versions 1 through 6 and rewrites them on the first save. Version 7 adds replacement links between asks without recording a ruling."
     },
     "publishedRevision": {
       "type": "string",
@@ -291,7 +291,12 @@
               "type": "string"
             }
           },
-          "description": "the later ruling that replaced this decision, when and why; null while this decision is in force"
+          "description": "the next ask that replaced an unanswered ask, or the later ruling that superseded a decision in force, when and why"
+        },
+        "replaces": {
+          "type": "string",
+          "pattern": "^D[1-9][0-9]*$",
+          "description": "the superseded ask this ask directly replaced"
         },
         "legacy": {
           "type": "boolean",
@@ -368,7 +373,7 @@
             "object",
             "null"
           ],
-          "description": "when and where the card was last put in front of the owner; null when it has not been, or when an edit changed the card since",
+          "description": "when and where the card was last put in front of the owner; null until shown",
           "required": [
             "at",
             "where"
@@ -408,9 +413,10 @@
                 "enum": [
                   "open",
                   "answered",
-                  "withdrawn"
+                  "withdrawn",
+                  "superseded"
                 ],
-                "errorMessage": "of an ask must be open, answered or withdrawn"
+                "errorMessage": "of an ask must be open, answered, withdrawn or superseded"
               },
               "determination": {
                 "properties": {
@@ -621,7 +627,7 @@
             "properties": {
               "supersededBy": {
                 "type": "object",
-                "errorMessage": "must name the later ruling once the decision is superseded"
+                "errorMessage": "must name the replacement ask or later ruling"
               }
             }
           }
@@ -645,7 +651,7 @@
             "properties": {
               "supersededBy": {
                 "type": "null",
-                "errorMessage": "must be null: only a decision in force is superseded"
+                "errorMessage": "must be null on an open or withdrawn ask or a standing choice"
               }
             }
           }
@@ -653,13 +659,16 @@
         {
           "if": {
             "required": [
+              "kind",
               "status"
             ],
             "properties": {
+              "kind": {"const": "ask"},
               "status": {
                 "enum": [
                   "open",
-                  "withdrawn"
+                  "withdrawn",
+                  "superseded"
                 ]
               }
             }

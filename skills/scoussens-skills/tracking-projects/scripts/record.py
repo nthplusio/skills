@@ -476,9 +476,10 @@ def ledger_problems(ledger: dict) -> list[str]:
     """Open asks recorded before cards had fields, which the owner cannot rule from. decisions.py refuses an
     incomplete or over-long ask when it is written, so a card with fields needs no check here."""
     return [f"{e['id']} \"{e['question'][:60]}\": open ask was recorded before cards had fields, so its card lacks "
-            f"them; give it its fields with decisions.py edit {e['id']} --recommendation, --why, --now and one "
+            f"them; give it its fields with decisions.py {'replace' if e['shown'] else 'edit'} {e['id']} "
+            "--recommendation, --why, --now and one "
             "--option for each alternative (or one --step for each step only the owner can take), then show the "
-            f"owner what decisions.py card {e['id']} prints"
+            f"owner what decisions.py card {'<new id>' if e['shown'] else e['id']} prints"
             for e in ledger["entries"] if e["status"] == "open" and e["legacy"]]
 
 

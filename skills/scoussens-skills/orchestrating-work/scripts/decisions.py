@@ -25,6 +25,7 @@ Usage:
   decisions.py drop CID --reason TEXT [--at TIME] [--ledger PATH]
   decisions.py supersede ID --by ID [--reason TEXT] [--drop-open] [--at TIME] [--ledger PATH]
   decisions.py obligations [--json] [--ledger PATH]
+  decisions.py replace ID <edit flags> [--at TIME] [--ledger PATH]
   decisions.py edit ID [--question TEXT] [--recommendation TEXT] [--why TEXT] [--now TEXT] [--example TEXT]
                    [--tradeoff TEXT] [--if-wait TEXT] [--option TEXT]... [--no-options] [--step TEXT]... [--no-steps]
                    [--block NAME]... [--no-blocks] [--after ID]... [--no-after] [--ledger PATH]
@@ -44,8 +45,8 @@ pass the ledger's own path. A ledger that does not exist yet holds no decisions.
 the previous file as <ledger>.bak and replaces. No file it writes is more open than the ledger: chmod the ledger
 once, and its backup, notes and rendered pages keep the same permissions.
 
-An entry is an `ask` (the owner must answer; status open, answered or withdrawn) or a `decided` choice (the agent
-made it and the owner may veto it; status standing or vetoed). Ids are D1, D2 and so on, and are never reused.
+An entry is an `ask` (open, answered, withdrawn or superseded) or a `decided` choice (standing, vetoed or
+superseded). Ids are D1, D2 and so on, and are never reused.
 An entry routed by orchestrating-work's determination policy holds a `determination`: the level, row and policy
 version that put it with the owner (an ask) or the lead (a decided entry), the criteria it affects and the evidence
 it rests on; determination.py assess prints the flags. `veto` names the criteria whose work the veto invalidates,
@@ -85,8 +86,9 @@ records no consequence is flagged as missing its action link; a ruling recorded 
   Decisions: 3 open, 1 blocking (D2 blocks final-check); 4 decided without you, 1 not yet shown. Details: <URL or path>
 and, with nothing open, `Decisions: none open; 4 decided without you, 1 not yet shown. Details: <URL or path>`.
 It is `Decisions: none open.` alone only when nothing is open, no choice stands and no follow-up is owed. Open
-follow-ups, when there are any, follow "not yet shown": `; 2 follow-ups open (1 awaiting proof), 1 missing a task link`. An edit that changes a field
-of the card clears `shown`, so the changed card is shown again; an edit to `blocks` or `after` does not. `shown` needs
+follow-ups, when there are any, follow "not yet shown": `; 2 follow-ups open (1 awaiting proof), 1 missing a task link`.
+Once shown, only `blocks` and `after` can change. `replace` gives a revised open ask the next id and prints it.
+Show that card before recording an answer. For a standing choice, use `supersede` with a later ruling. `shown` needs
 --where, the place the owner saw the cards. `list --not-shown-in WHERE` keeps the open asks and
 standing choices whose last showing's `where` does not contain WHERE, such as the id of a new thread, though the
 card may have been shown in another one; a card last shown on the page that is still the published address is
@@ -102,12 +104,12 @@ writes from every notes file. Without it the page gives the file's path as text,
 nothing on a published page. `link` puts a named link, such as an archive of older decisions, at the top of the
 page. `import` records a decision closed before the ledger held it, such as one
 on a page kept by hand, as one row: what was decided and the owner's words, with --id when the owner already
-knows it by a number. A ledger of schemaVersion 5, from before either `determination` or `consequences` and
+knows it by a number. A ledger of schemaVersion 6, from before ask replacement, 5, from before either `determination` or `consequences` and
 `supersededBy`, 4, from before all three, 3, from before `after`, or 2, from before links and a notes address, is
 read and rewritten on the first save.
 A ledger written before cards had fields (schemaVersion 1) is still read. Its entries are marked `legacy`,
 and the first save rewrites the file in today's shape and moves each earlier card, as the owner saw it, into that
-entry's notes file. `check` names the open legacy asks; give each its fields with `edit`.
+entry's notes file. `check` names the open legacy asks; give each its fields with `edit` if unseen, otherwise `replace`.
 
 Another script imports the functions load, counts, summary_line, open_asks, ranked, invalidated, follow_ups,
 default_path, card_lines, notes_path, shown_from_root, notes_shown, linked, one_line, render and Refusal. Importing this file does nothing else. A refusal prints one line starting `error: ` on stderr, says
@@ -129,8 +131,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 SCHEMA_FILE = Path(__file__).resolve().parent.parent / "assets" / "decisions.schema.json"
-SCHEMA_VERSION = 6
-OLDER_VERSIONS = (1, 2, 3, 4, 5)  # shapes this script still reads; the first save rewrites one as SCHEMA_VERSION
+SCHEMA_VERSION = 7
+OLDER_VERSIONS = (1, 2, 3, 4, 5, 6)  # shapes this script still reads; the first save rewrites one as SCHEMA_VERSION
 FIELD_ORDER = ("$schema", "schemaVersion", "published", "notesPublished", "links", "nextId", "entries")
 LEDGER_NAME = "decisions.json"
 DEFAULT_LEDGER = Path(".nthplusio-skills") / LEDGER_NAME
@@ -146,7 +148,7 @@ ACTIVE = ("open", "standing")  # the statuses that still wait on the owner or ma
 STATUSES = ("open", "answered", "withdrawn", "standing", "vetoed", "superseded")
 TEXT_FIELDS = ("question", "recommendation", "why", "now", "example", "tradeoff", "ifWait")
 LIST_FIELDS = ("options", "steps")
-# An edit to one of these changes what the owner was shown, so the card must be shown again.
+# These fields are fixed once the owner has seen the card.
 SHOWN_FIELDS = TEXT_FIELDS + LIST_FIELDS
 FLAGS = {"question": "--question", "recommendation": "--recommendation", "why": "--why", "now": "--now",
          "example": "--example", "tradeoff": "--tradeoff", "ifWait": "--if-wait", "options": "--option",
@@ -342,11 +344,15 @@ def message_reference(value):
     return None
 
 
+def replaced_ask(entry):
+    return entry["kind"] == "ask" and entry["status"] == "superseded"
+
+
 def structure_problems(ledger):
     """The rules about follow-ups and supersession that the schema cannot state, as (path, message) pairs, for a
     ledger that fits the schema: a consequence id belongs to its entry and is used once, a kind reaches only the
     states it can, a referral names its party and next action, and a superseding ruling is another entry."""
-    found, known = [], {entry["id"] for entry in ledger["entries"]}
+    found, known = [], {entry["id"]: entry for entry in ledger["entries"]}
     for index, entry in enumerate(ledger["entries"]):
         advice = entry.get("consultation")
         if advice and entry["ruling"]:
@@ -374,6 +380,15 @@ def structure_problems(ledger):
         by = (entry["supersededBy"] or {}).get("by")
         if by is not None and (by not in known or by == entry["id"]):
             found.append((("entries", index, "supersededBy", "by"), f"names {by}, which is not another entry in the ledger"))
+        elif replaced_ask(entry):
+            if int(by[1:]) <= int(entry["id"][1:]) or known[by].get("replaces") != entry["id"]:
+                found.append((("entries", index, "supersededBy", "by"), "must name a higher numbered ask that links back"))
+        elif by and replaced_ask(known[by]):
+            found.append((("entries", index, "supersededBy", "by"), f"names {by}, an ask with no ruling"))
+        if "replaces" in entry:
+            old = known.get(entry["replaces"])
+            if entry["kind"] != "ask" or not old or not replaced_ask(old) or old["supersededBy"]["by"] != entry["id"]:
+                found.append((("entries", index, "replaces"), "must link two asks in both directions"))
     return found
 
 
@@ -492,6 +507,8 @@ def upgraded(ledger):
     notes files."""
     entries = ledger.get("entries")
     out = dict(ledger, schemaVersion=SCHEMA_VERSION)
+    if ledger["schemaVersion"] == 6:
+        return out  # replacement links are optional; no earlier entry needs one
     out.setdefault("notesPublished", None)
     out.setdefault("links", [])
     if not isinstance(entries, list):
@@ -711,7 +728,7 @@ def invalidated(ledger):
     """Map criteria to vetoed or replaced rulings that require a fresh check."""
     out = {}
     for entry in ledger["entries"]:
-        if (entry["status"] == "vetoed" or entry["supersededBy"]) and entry["determination"]:
+        if not replaced_ask(entry) and (entry["status"] == "vetoed" or entry["supersededBy"]) and entry["determination"]:
             for criterion in entry["determination"]["criteria"]:
                 out.setdefault(criterion, []).append(entry["id"])
     return out
@@ -883,8 +900,12 @@ def summary_line(ledger, path):
     """The one line an agent gives its owner instead of repeating cards. path is the ledger's own path, named
     as the place of the details when no published URL is recorded."""
     c = counts(ledger)
+    changes = [f"{e['replaces']} replaced by {e['id']}" for e in ledger["entries"] if "replaces" in e]
+    history = "; " + ", ".join(changes[-NAMED:]) if changes else ""
+    if len(changes) > NAMED:
+        history += f", and {several(len(changes) - NAMED, 'earlier replacement')}"
     if c["open"] == 0 and c["decided"] == 0 and not c["followUps"] and not c["missingLinks"]:
-        return "Decisions: none open."  # with nothing open, standing or owed, nothing can wait to be shown
+        return f"Decisions: none open{history}."
     if c["open"]:
         named = [f"{ask['id']} blocks {one_line(name, NAME_WIDTH)}" for ask in open_asks(ledger, path)
                  for name in ask["blocks"]]
@@ -895,7 +916,7 @@ def summary_line(ledger, path):
         head = "none open"
     publication = publication_status(ledger, path)
     where = one_line(publication["url"] if publication["ready"] and publication["url"] else publication["path"])
-    return (f"Decisions: {head}; {c['decided']} decided without you, {c['unshown']} not yet shown{owed_phrase(c)}. "
+    return (f"Decisions: {head}; {c['decided']} decided without you, {c['unshown']} not yet shown{owed_phrase(c)}{history}. "
             f"Details: {where}")
 
 
@@ -979,6 +1000,8 @@ def after_problems(ledger, entry):
             out.append(f"--after {ident} names the ask itself; name the ask whose answer may change this one")
         elif other is None:
             out.append(f"--after {ident} names no entry in the ledger; list the open asks with list --status open")
+        elif replaced_ask(other):
+            out.append(f"--after {replacement_hint(by_id, other)}")
         elif other["kind"] != "ask" or other["status"] != "open":
             out.append(f"--after {ident} names an entry that is {other['status']}, and only an open ask can come "
                        "first; leave it out")
@@ -1009,6 +1032,8 @@ def card_lines(entry, detail=None, heading=None, place=None):
         replaced = f" Superseded by {entry['supersededBy']['by']}." if entry["supersededBy"] else ""
         return [f"- **{ident}.** {question}{stop}{why}{replaced}{more}"]
     out = [f"{heading} {ident}. {question}" if heading else f"**{ident}. {question}**", ""]
+    if "replaces" in entry:
+        out += [f"Replaces {entry['replaces']}.", ""]
     if entry.get("consultation") and entry["status"] == "open":
         out += [f"Consulting {one_line(entry['consultation']['party'])}. The decision remains open.", ""]
     if entry["recommendation"].strip():
@@ -1150,7 +1175,9 @@ def render(ledger, path=None):
     if closed:
         out += ["## Rulings", "", "| | Decision | Ruling | When |", "| --- | --- | --- | --- |"]
         for entry in closed:
-            if entry["status"] == "withdrawn":
+            if replaced_ask(entry):
+                ruling, when = f"Replaced by {entry['supersededBy']['by']} without a ruling.", entry["supersededBy"]["at"]
+            elif entry["status"] == "withdrawn":
                 ruling, when = f"Withdrawn: {cell(entry['withdrawn']['reason'], 160)}", entry["withdrawn"]["at"]
             elif entry["status"] == "superseded":
                 ruling, when = replaced(entry).strip(), entry["supersededBy"]["at"]
@@ -1160,6 +1187,8 @@ def render(ledger, path=None):
                                 entry["ruling"]["at"])
                 if entry['ruling']['where']:
                     ruling += f" Owner message: {cell(entry['ruling']['where'], None)}."
+            if "replaces" in entry:
+                ruling += f" Replaces {entry['replaces']}."
             if advice := entry.get('consultation'):
                 ruling += f" Consulted {cell(advice['party'], None)} at {cell(advice['where'], None)}."
             link = f" ({detail(entry)})" if detail(entry) else ""
@@ -1236,9 +1265,18 @@ def ledger_path(args):
     return path
 
 
-def find(ledger, ident, path):
+def replacement_hint(by_id, entry):
+    current = entry
+    while replaced_ask(current):  # validated links always point to a higher number
+        current = by_id[current["supersededBy"]["by"]]
+    return f"{entry['id']} was replaced; the current ask is {current['id']} ({current['status']})"
+
+
+def find(ledger, ident, path, *, history=False):
     for entry in ledger["entries"]:
         if entry["id"] == ident.strip().upper():
+            if not history and replaced_ask(entry):
+                raise Refusal(replacement_hint({e["id"]: e for e in ledger["entries"]}, entry))
             return entry
     ids = [entry["id"] for entry in ledger["entries"]]
     known = ", ".join(ids[:10]) + (", and more" if len(ids) > 10 else "") if ids else "none yet"
@@ -1357,6 +1395,7 @@ def cmd_import(args):
                           f"or leave --id out for the next free id, D{number}")
         number = int(match.group(1))
         if any(entry["id"] == f"D{number}" for entry in ledger["entries"]):
+            find(ledger, args.id, path)  # name the current ask if this one was replaced
             raise Refusal(f"D{number} is already in the ledger, and an id is used once; leave --id out for the "
                           f"next free id, D{ledger['nextId']}")
     at = moment_from(args)
@@ -1411,14 +1450,14 @@ def cmd_card(args):
     legacy = [e["id"] for e in asks if e["legacy"] and e["status"] == "open"]
     if legacy:
         print(f"note: {', '.join(legacy)} {'was' if len(legacy) == 1 else 'were'} recorded before cards had fields, "
-              "so the card above is incomplete; give each its fields with edit (--recommendation, --why, --now, "
+              "so the card above is incomplete; use replace if shown, otherwise edit (--recommendation, --why, --now, "
               "--option or --step, --tradeoff) before you show it", file=sys.stderr)
 
 
 def cmd_notes(args):
     path = ledger_path(args)
     ledger = load(path)
-    entry = find(ledger, args.id, path)
+    entry = find(ledger, args.id, path, history=True)
     target = notes_path(path, entry["id"])
     if not target.exists():
         text = (f"# {entry['id']} notes: {one_line(entry['question'])}\n\nThe owner's page does not show this file. "
@@ -1532,13 +1571,16 @@ def cmd_edit(args):
     path = ledger_path(args)
     ledger = load(path)
     entry = find(ledger, args.id, path)
+    replacing = args.command == "replace"
+    if replacing and entry["status"] != "open":
+        raise Refusal(f"{entry['id']} is {entry['status']}; replace needs an open ask")
     if entry["status"] not in ACTIVE:
         raise Refusal(f"{entry['id']} is {entry['status']}, so it is closed and edit does not change it; add a new "
                       "entry instead")
     if (args.options and args.no_options) or (args.blocks and args.no_blocks) or (args.after and args.no_after):
         raise Refusal("pass --option or --no-options, --block or --no-blocks, and --after or --no-after, not both "
                       "of a pair")
-    refuse_card_flag(args, "edit")
+    refuse_card_flag(args, args.command)
     if args.steps and args.no_steps:
         raise Refusal("pass --step or --no-steps, not both")
     changes = {"question": args.question, "recommendation": args.recommendation, "why": args.why, "now": args.now,
@@ -1554,24 +1596,40 @@ def cmd_edit(args):
                       "--no-blocks, --after or --no-after")
     if changes.get("blocks") and entry["kind"] == "decided":
         raise Refusal(f"{entry['id']} is a choice the agent made, which holds nothing up, so it takes no --block")
-    reshown = any(entry[key] != value for key, value in changes.items() if key in SHOWN_FIELDS)
-    was_legacy = entry["legacy"]
-    entry.update(changes)
-    found = after_problems(ledger, entry) if "after" in changes else []
+    changed = [FLAGS[key] for key in SHOWN_FIELDS if key in changes and entry[key] != changes[key]]
+    if replacing and not changed:
+        raise Refusal("replace needs a changed card field; use edit for --block or --after alone")
+    if changed and entry["shown"] and not replacing:
+        remedy = (f"replace {entry['id']} with the changed fields" if entry["kind"] == "ask" else
+                  f"supersede {entry['id']} --by ID once the owner makes a later ruling")
+        raise Refusal(f"nothing was changed: {entry['id']} was shown, so {', '.join(changed)} cannot change; run {remedy}")
+    revised = {**entry, **changes}
+    # Check dependencies under the original id before redirecting edges, so a cycle through a dependent is visible.
+    found = after_problems(ledger, revised) if "after" in changes else []
     if found:
         more = f" (and {len(found) - 1} more)" if len(found) > 1 else ""
         raise Refusal(f"nothing was changed: {found[0]}{more}")
-    if reshown:
-        entry["legacy"] = False  # an edit to the card gives the entry its fields, so it is judged as any other
-        found = entry_problems(entry)
+    if changed:
+        revised["legacy"] = False
+        found = entry_problems(revised)
         if found:
             more = f" (and {len(found) - 1} more)" if len(found) > 1 else ""
             first = (f"{entry['id']} was recorded before cards had fields, so an edit to its card passes every "
-                     f"field; " if was_legacy else "")
+                     f"field; " if entry["legacy"] else "")
             raise Refusal(f"nothing was changed: {first}{found[0]}{more}")
-        entry["shown"] = None
+    if replacing:
+        old, new, at = entry["id"], f"D{ledger['nextId']}", moment_from(args)
+        revised.update(id=new, replaces=old, shown=None, added=at)
+        entry.update(status="superseded", supersededBy={"by": new, "at": at, "reason": "Revised ask"})
+        for other in ledger["entries"]:
+            if other["status"] == "open" and old in other["after"]:
+                other["after"] = [new if ident == old else ident for ident in other["after"]]
+        ledger["entries"].append(revised)
+        ledger["nextId"] += 1
+    else:
+        entry.update(revised)
     save(path, ledger)
-    print(f"{entry['id']} edited" + ("; its card is not yet shown" if reshown else ""))
+    print(revised["id"] if replacing else f"{entry['id']} edited" + ("; its card is not yet shown" if changed else ""))
 
 
 # --------------------------------------------------------------------------
@@ -2016,6 +2074,10 @@ def cmd_list(args):
         owing = sum(1 for item in e["consequences"] or [] if item["state"] in OPEN_STATES)
         owed = f" {several(owing, 'follow-up')} owed;" if owing else ""
         replaced_by = f" superseded by {e['supersededBy']['by']};" if e["supersededBy"] else ""
+        if replaced_ask(e):
+            replaced_by, blocks = f" replaced by {e['supersededBy']['by']};", ""
+        if "replaces" in e:
+            replaced_by += f" replaces {e['replaces']};"
         print(f"{e['id']} {e['kind']} {e['status']};{replaced_by}{priority}{blocks}{owed}{shown} {one_line(e['question'], 100)}")
 
 
@@ -2028,13 +2090,17 @@ def cmd_check(args):
     legacy = [e["id"] for e in ledger["entries"] if e["status"] == "open" and e["legacy"]]
     if legacy:
         print(f"note: {', '.join(legacy)} {'was' if len(legacy) == 1 else 'were'} recorded before cards had fields; "
-              "give each its fields with edit (--recommendation, --why, --now, --option or --step, --tradeoff), "
+              "use replace if shown, otherwise edit (--recommendation, --why, --now, --option or --step, --tradeoff), "
               "then show the new card")
     for entry in ledger["entries"]:  # a file edited by hand, as after a merge, can hold a card add would refuse
+        if replaced_ask(entry):
+            print(f"{entry['id']} replaced by {entry['supersededBy']['by']} without a ruling")
         found = entry_problems(entry) if entry["status"] in ACTIVE else []
         if found:
             more = f" (and {len(found) - 1} more)" if len(found) > 1 else ""
-            print(f"note: {entry['id']} holds a card add would refuse: {found[0]}{more}; correct it with edit")
+            remedy = "replace" if entry["kind"] == "ask" else "supersede with a later ruling"
+            print(f"note: {entry['id']} holds a card add would refuse: {found[0]}{more}; correct it with "
+                  + (remedy if entry["shown"] else "edit"))
         found = after_problems(ledger, entry) if entry["status"] == "open" else []
         if found:  # as after an id was renumbered to repair a merge
             print(f"note: {entry['id']}: {found[0]}; correct it with edit --after or --no-after")
@@ -2155,18 +2221,23 @@ def build_parser():
     p.add_argument("id")
     p.add_argument("--reason", required=True)
     p.add_argument("--at", help=at_help)
-    p = command("edit", cmd_edit)
-    p.add_argument("id")
-    p.add_argument("--question", help=f"the question of an ask, or the choice of a decided entry; at most "
-                   f"{CAPS['question']} words")
-    p.add_argument("--no-options", action="store_true")
-    p.add_argument("--no-steps", action="store_true")
-    p.add_argument("--block", "--blocks", dest="blocks", action="append")
-    p.add_argument("--no-blocks", action="store_true")
-    p.add_argument("--after", action="append", metavar="ID",
-                   help="an open ask the owner should answer before this one; replaces the whole list")
-    p.add_argument("--no-after", action="store_true")
-    card_flags(p)
+    for verb, help_text in (("edit", "change an unseen card or update what an ask blocks or waits on"),
+                            ("replace", "close an open ask and print the new id, carrying over unspecified fields")):
+        p = command(verb, cmd_edit, help=help_text)
+        p.add_argument("id")
+        if verb == "replace":
+            p.add_argument("--at", help=at_help)
+        p.add_argument("--question", help=f"the question of an ask, or the choice of a decided entry; at most "
+                       f"{CAPS['question']} words")
+        p.add_argument("--no-options", action="store_true")
+        p.add_argument("--no-steps", action="store_true")
+        p.add_argument("--block", "--blocks", dest="blocks", action="append")
+        p.add_argument("--no-blocks", action="store_true")
+        p.add_argument("--after", action="append", metavar="ID",
+                       help="an open ask the owner should answer before this one; replaces the whole list")
+        p.add_argument("--no-after", action="store_true")
+        card_flags(p)
+
     def follow_flags(p, kind_required=False):
         p.add_argument("--what", help=f"work: what was approved. referral: what is asked of the outside party. none: "
                        f"why nothing follows; at most {CONSEQUENCE_CAPS['what']} words")
