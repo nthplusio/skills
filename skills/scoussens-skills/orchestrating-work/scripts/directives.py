@@ -89,9 +89,9 @@ def citations(run, task):
             raise Refusal("refresh the internal assignment's original before issuing a brief")
         return set()
     proof = route.get("observation")
-    host = intake.adapter(run)
     if (not proof or route["disposition"] != "attach" or route["link"] != task["name"]
-            or inbox[request]["run"] != run.workspace.name or not routing.current(run, route, host)):
+            or inbox[request]["run"] != run.workspace.name
+            or not routing.current(run, route, host := intake.adapter(run))):
         raise Refusal(f"verify and attach the current request {request} before issuing a brief")
     parts.add(proof["id"])
     required = {e["id"] for e in (run.ledger or {}).get("entries", []) if e["kind"] == "ask"
