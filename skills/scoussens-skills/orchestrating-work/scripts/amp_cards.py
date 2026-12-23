@@ -568,6 +568,30 @@ def selections(run, host, source):
     return reply, shown, picks
 
 
+def attached_choices(run, host, request):
+    """Only a verified card answer adds citations beyond the ledger's recorded source links."""
+    if (host["host"] != "Amp" or "ampTimeline" not in host
+            or request["conversation"] != run.lead["handle"] or request["permission"]["kind"] != "request"):
+        return ()
+    try:
+        _, _, picks = selections(run, host, request["source"])
+        return picks
+    except Refusal:
+        # Ordinary work requests are not card answers. Recorded rulings still require their own proof.
+        return ()
+
+
+def same_original(request, ruling, key):
+    """Match the whole Amp message, without making its distinct request and ruling parts interchangeable."""
+    permission = ruling["permission"]
+    return (request["host"] == "Amp" and request["permission"]["kind"] == "request"
+            and request["permission"].get("edited") is False and request["revision"] == "0"
+            and ruling["part"] == "card:" + key and permission.get("decision") == key
+            and permission["kind"] == "ruling" and "ampStamp" in permission
+            and all(request[k] == ruling[k] for k in ("host", "conversation", "source", "author", "at", "digest",
+                                                       "revision", "ownershipRevision")))
+
+
 def proof(run, host, source, principal, *, decision=None, part=None, words=None):
     import presentation
 

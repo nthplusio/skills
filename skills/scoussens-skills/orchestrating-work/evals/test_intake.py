@@ -450,6 +450,74 @@ class AmpCardReplies(CardFixture):
         self.link("D2")
 
 
+class AttachedCard(CardFixture):
+    def attach(self, words):
+        item, = self.ok("next")["intake"]
+        self.assertEqual((item["source"], item["part"]), ("M-original", "1"))
+        task = {**self.research, "name": "convert", "scopedGoal": "Convert both dates", "request": item["id"],
+                "seatReason": "Resolve ambiguous offsets", "acceptance": ["Both dates use the chosen offset"]}
+        self.plan(self.research, task, {**self.review, "dependsOn": ["dates", "convert"]}, rootSlug="one",
+                  repoUrl=None, baseBranch=None, acceptanceCriteria=["Do not invent a date"])
+        self.ok("sync", seen=False)
+        self.quality("freeze").check_returncode()
+        self.ok("record", "--kind", "directive", *self.source, "--text", words, *self.writer())
+        self.ok("route", "--request", item["id"], "--role", "lead", "--disposition", "attach",
+                "--link", "convert", "--reason", "Use the approved conversion", *self.writer())
+        self.observe()
+
+    def prepare(self, words):
+        card, answer = self.show(), self.answer(words)
+        self.publish(card, answer)
+        self.enter()
+        self.ok("reply-card", *self.source, "--text", words, *self.writer())
+        self.attach(words)
+        return card, answer
+
+    def reserve(self, *args):
+        brief = self.quality("brief", "--task", "convert", "--decision", "D1", *args)
+        self.assertEqual(brief.returncode, 0, brief.stderr)
+        self.ok("reserve", "--task", "convert")
+        self.assertTrue(self.row("convert")["reserved"])
+
+    def test_numbered_answer_can_also_be_the_attached_request(self):
+        self.prepare("D1a")
+        self.reserve()
+
+    def test_short_answer_still_needs_the_unedited_original(self):
+        card, answer = self.prepare("1a")
+        for change in ({"editedAt": ago(0)}, {"createdAt": ago(1)}, {"meta": {"fromUserID": "other"}},
+                       {"content": self.answer("1b")["content"]}):
+            with self.subTest(change=change):
+                self.publish(card, {**answer, **change})
+                self.assertNotEqual(self.quality("brief", "--task", "convert", "--decision", "D1").returncode, 0)
+                self.refused("reserve", "--task", "convert")
+        self.publish(card, answer)
+        self.reserve()
+
+    def test_identical_words_in_another_message_do_not_supply_the_ruling(self):
+        answer = self.answer("D1a")
+        self.publish(self.show(at=ago(1)), {**answer, "protocolMessageID": "earlier"}, answer)
+        self.enter()
+        self.ok("reply-card", "--source-ref", "earlier", "--principal", "owner", "--text", "D1a", *self.writer())
+        self.attach("D1a")
+        self.assertIn("different source", self.quality("brief", "--task", "convert", "--decision", "D1").stderr)
+        self.assertIn("different source", self.refused("reserve", "--task", "convert"))
+
+    def test_combined_answer_needs_every_ruling_and_citation(self):
+        words = "D1a D2b"
+        self.publish(self.show(), self.show("D2", question="Which second date?"), self.answer(words))
+        self.enter()
+        self.ok("reply-card", *self.source, "--text", words, "--part", "D1", *self.writer())
+        self.attach(words)
+        call = ("brief", "--task", "convert", "--decision", "D1")
+        self.assertIn("D2", self.quality(*call, "--decision", "D2").stderr)
+        self.assertIn("D2", self.refused("reserve", "--task", "convert"))
+        self.ok("reply-card", *self.source, "--text", words, "--part", "D2", *self.writer())
+        self.assertIn("--decision D2", self.quality(*call).stderr)
+        self.assertIn("--decision D1", self.quality("brief", "--task", "convert", "--decision", "D2").stderr)
+        self.reserve("--decision", "D2")
+
+
 class AmpCardButtons(CardFixture):
     def offer(self, card, *lines):
         message = deepcopy(card)

@@ -12,8 +12,45 @@ from unittest.mock import patch
 import zipfile
 from pathlib import Path
 
+import test_acceptance
+import test_intake
 import test_run as base
 from test_intake import CardFixture
+
+
+class UpgradeAttachedCard(unittest.TestCase):
+    def test_old_request_and_card_receipts_reserve_without_relinking(self):
+        archive = subprocess.run(["git", "archive", "--format=zip",
+                                  "008c7a2a50e8231be8c92b79924cda2a791b9505:skills/scoussens-skills/orchestrating-work"],
+                                 cwd=base.SKILL.parents[2], capture_output=True)
+        if archive.returncode:
+            self.skipTest("The pre-repair recorder is unavailable in this checkout")
+        with tempfile.TemporaryDirectory() as folder:
+            old = Path(folder)
+            with zipfile.ZipFile(io.BytesIO(archive.stdout)) as source:
+                source.extractall(old)
+            case = test_intake.AttachedCard()
+            self.addCleanup(case.doCleanups)
+            script = old / "scripts/run.py"
+            with patch.multiple(base, SCRIPT=script, DECISIONS=old / "scripts/decisions.py"), \
+                    patch.object(test_acceptance, "SCRIPT", script):
+                case.setUp()
+                case.prepare("D1a")
+                self.assertIn("different source part", case.quality("brief", "--task", "convert", "--decision", "D1").stderr)
+                self.assertIn("different source part", case.refused("reserve", "--task", "convert"))
+            ledger = case.root / ".nthplusio-skills/decisions.json"
+            original = ledger.read_bytes()
+            goal = case.workspace.parent / "goals" / f"{case.goal}.json"
+            before = json.loads(goal.read_bytes())
+            subprocess.check_output([sys.executable, "-B", base.SCRIPT.with_name("recover.py"), "migrate", "--root", case.root,
+                                     "--handle", "lead", "--previous-skill", old, "--apply", "--cutover"], env=case.env)
+            case.enter()
+            case.observe()
+            case.reserve()
+            self.assertEqual(ledger.read_bytes(), original)
+            after = json.loads(goal.read_bytes())
+            for field in ("routes", "rulings"):
+                self.assertEqual(after[field], before[field])
 
 
 class UpgradeReplies(CardFixture):
