@@ -118,7 +118,9 @@ For a goal with a single contributing run, the owner can accept the remaining de
 {"kind":"ruling","purpose":"limitation","scope":"goal","goal":"dates","run":"first","condition":{"after":"review@8","repair":"repair@1","review":"review@9"},"reviewedRevision":"<full commit>","exceptions":{"review@9:date":"The second date remains uncertain. Confirm it with the source before publication."}}
 ```
 
-If the earlier instruction did not name the result and its limits, obtain the owner's confirmation of that scope. Keep both original verifier handoffs. Record the current decision with `run.py accept-limits <workspace> --writer <you> --seen <token> --decision D7`. Report `accepted-with-limits` with the exceptions and failed criteria. This closes work without changing any checks, granting release authority or claiming delivery. A changed original, ruling, scope or revision reopens the goal. Worker closeout still applies.
+If the earlier instruction did not name the result and its limits, obtain the owner's confirmation of that scope. Keep both original verifier handoffs. At the exact reviewed commit, record the current decision with `run.py accept-limits <workspace> --writer <you> --seen <token> --decision D7`. Report `accepted-with-limits` with the exceptions and failed criteria. This closes work without changing any checks, granting release authority or claiming delivery. Worker closeout still applies.
+
+Commit the closing ruling in the configured decision ledger by itself before consolidation. If publication updates the ledger again, commit it separately too. `next` keeps the saved stop only while the original evidence and scope still match, each new commit has one parent and changes only that ledger without changing the ruling, and the latest ledger matches the checkout. A merge or a commit touching another file reopens the goal even if you revert it later.
 
 ## When the record is missing
 

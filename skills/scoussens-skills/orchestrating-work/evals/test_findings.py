@@ -12,6 +12,7 @@ import zipfile
 
 from test_acceptance import GoalRuns
 import test_continuation
+import test_run
 from test_quality import Quality
 from test_run import DEFECT, PASS, SCRIPT, SKILL, task
 
@@ -172,6 +173,8 @@ class Reports(Quality):
 
 
 class StopRules(GoalRuns, Quality):
+    git = test_run.Repository.git
+
     def failed_review(self, number, revision):
         handle = f"reviewer-{number}"
         brief = self.root / "review.md"
@@ -187,7 +190,8 @@ class StopRules(GoalRuns, Quality):
                       "--attempt", number, "--handle-id", handle)
         self.assertEqual(out["resultStatus"], "failed")
 
-    def test_only_the_current_owner_can_stop_after_one_repair_with_the_documented_failures(self):
+    def review_after_repair(self):
+        (self.root / ".git/info/exclude").write_text("/*.md\n/inventory.json\n/delivery.json\n")
         self.begin("first")
         self.enter()
         self.observe()
@@ -196,17 +200,24 @@ class StopRules(GoalRuns, Quality):
         self.quality("triage", "--finding", "review@1:failure", "--disposition", "reject",
                      "--contrary", "The first date does have two sources").check_returncode()
         repair = {**self.research, "name": "repair", "seatReason": "Resolve the second date's conflicting sources",
-                  "acceptance": ["Check the second date"]}
+                  "acceptance": ["Check the second date"], "pathsAllowed": ["result.txt"]}
         self.plan(self.research, repair, {**self.review, "dependsOn": ["dates", "repair"]}, rootSlug="first",
                   repoUrl=None, baseBranch=None, acceptanceCriteria=["Do not invent a date"])
         self.ok("sync", seen=False)
         self.quality("freeze").check_returncode()
+        (self.root / "result.txt").write_text("Date uncertain\n")
         self.attempt("repair")
+        self.integrate("repair")
+        self.ok("plan-record", *self.writer())
         revision = self.commit("one repair")
         self.failed_review(2, revision)
+        return {"run": "first", "condition": {"after": "review@1", "repair": "repair@1", "review": "review@2"},
+                "reviewedRevision": revision, "exceptions": {"review@2:failure": "Treat the second date as uncertain"}}
+
+    def test_only_the_current_owner_can_stop_after_one_repair_with_the_documented_failures(self):
+        rule = self.review_after_repair()
+        revision = rule["reviewedRevision"]
         key = "review@2:failure"
-        rule = {"run": "first", "condition": {"after": "review@1", "repair": "repair@1", "review": "review@2"},
-                "reviewedRevision": revision, "exceptions": {key: "Treat the second date as uncertain"}}
         with patch.dict(os.environ, self.env, clear=True):
             self.assertIn("answered owner", self.refused("accept-limits", "--decision", self.decided(), *self.writer()))
             for invalid in ({"run": "other"}, {"exceptions": {"review@1:failure": "older review"}},
@@ -258,6 +269,79 @@ class StopRules(GoalRuns, Quality):
             self.commit("changed result")
             self.assertEqual(self.ok("next")["delivery"], "open")
             self.assertIn(["evidence", "first/R1"], test_continuation.Checkpoint.resumed_items(self))
+
+    def test_only_a_saved_stop_survives_a_linear_history_of_ledger_updates(self):
+        rule = self.review_after_repair()
+        revision = rule["reviewedRevision"]
+        decision = self.ask("Stop and document the uncertain date")
+        self.link_answer(decision, purpose="limitation", **rule)
+        ledger = self.root / ".nthplusio-skills/decisions.json"
+        original = ledger.read_bytes()
+        self.git("add", ledger)
+        self.git("commit", "-qm", "ledger before acceptance", "--", ledger)
+        self.assertIn("current revision", self.refused("accept-limits", "--decision", decision, *self.writer()))
+        self.git("switch", "--detach", revision)
+        ledger.write_bytes(original)
+        receipt = self.ok("accept-limits", "--decision", decision, *self.writer())["receipt"]
+        self.archived.update(self.handles())
+        obs = self.observe()["observation"]["id"]
+        self.ok("record-close", "--evidence", obs, *self.writer())
+
+        def closed(committed):
+            out = self.ok("next")
+            self.assertEqual(out["delivery"], "accepted-with-limits")
+            self.assertEqual(out["acceptedLimits"], receipt)
+            self.assertFalse(out["goalAccepted"] or out["acceptance"]["release"])
+            plan = out["repositoryPlan"]
+            self.assertEqual(plan["decisionIds"], [decision])
+            self.assertIn(ledger.relative_to(self.root).as_posix(), plan["files"])
+            self.assertEqual((plan["state"], plan["committed"], plan["readyToConsolidate"]),
+                             ("current", committed, committed))
+
+        closed(False)
+        self.git("add", ledger)
+        self.git("commit", "-qm", "closing ruling", "--", ledger)
+        closed(True)
+        self.decide("publish", "https://example.test/decisions")
+        self.assertEqual(self.ok("next")["delivery"], "open")  # bytes do not yet match HEAD
+        self.git("commit", "-qm", "record publication", "--", ledger)
+        closed(True)
+        tip = self.git("rev-parse", "HEAD")
+
+        result = self.root / "result.txt"
+        result.write_text("Invented date\n")
+        self.assertEqual(self.ok("next")["delivery"], "open")
+        result.write_text("Date uncertain\n")
+        with patch.dict(os.environ, self.env, clear=True):
+            changed = run.Run(self.workspace)
+            changed.plan["goal"] = "Different goal"
+            self.assertIsNone(findings.current_limits(changed))
+            changed = run.Run(self.workspace)
+            changed.quality["criteria"][0]["text"] = "Different criterion"
+            self.assertIsNone(findings.current_limits(changed))
+        closed(True)
+
+        updated = self.ledger()
+        updated["entries"][0]["ruling"]["text"] = "Continue instead"
+        ledger.write_text(json.dumps(updated))
+        self.git("commit", "-qm", "different ruling", "--", ledger)
+        self.assertEqual(self.ok("next")["delivery"], "open")
+        ledger.write_bytes(original)
+        self.git("commit", "-qm", "restore ruling", "--", ledger)
+        self.assertEqual(self.ok("next")["delivery"], "open")
+        self.git("switch", "--detach", tip)
+
+        ledger.write_bytes(original)
+        result.write_text("Invented date\n")
+        self.git("commit", "-qm", "also edit result", "--", ledger, result)
+        self.assertEqual(self.ok("next")["delivery"], "open")
+        result.write_text("Date uncertain\n")
+        self.git("commit", "-qm", "restore result", "--", result)
+        self.assertEqual(self.git("diff", "--name-only", revision, "HEAD"), ledger.relative_to(self.root).as_posix())
+        self.assertEqual(self.ok("next")["delivery"], "open")
+        merge = self.git("commit-tree", "HEAD^{tree}", "-p", tip, "-p", revision, "-m", "ledger-only merge")
+        self.git("switch", "--detach", merge)
+        self.assertEqual(self.ok("next")["delivery"], "open")
 
 
 class Delivery(GoalRuns):
