@@ -83,6 +83,8 @@ Set `sections.orchestrate.model_ranks` to groups of model IDs from weakest to st
 
 For each assignment above `general`, give its own `seatReason`: name the failed approach or isolated design choice that needs escalation. A repeated reason across escalations fails even when the lead outranks them. Review each warning above the lead. Count every running or reserved assignment with its original role and model, even after a plan edit removes or renames the task. For each remaining task, count the model due for its next launch (including capability retries) or the model that finished it. Verifiers and subplanners get warnings too, but do not count toward the majority.
 
+When adding seats to a model-only run, leave finished launches as recorded. If a finished launch lacks effort and no retry is due, the recorder names it in a warning and excludes it from both sides of the majority check. Never guess its effort. Pending, reserved, running and retry launches still need a rankable `model@effort`.
+
 If more than half the worker tasks outrank the lead, reconcile existing launches and collect their results. Lower seats for future attempts or switch the lead, then sync before reserving more work. Editing a seat cannot change the model that already did the work.
 
 | The task (see [specialist roles and scarce machines](roles.md)) | Seat |

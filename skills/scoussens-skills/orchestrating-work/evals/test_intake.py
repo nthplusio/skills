@@ -201,6 +201,52 @@ class AmpCardReplies(CardFixture):
         actual = {r["id"]: (r["part"], r["shownIn"]) for r in json.loads(result.stdout) if r["kind"] == "ruling"}
         self.assertEqual(actual, expected)
 
+    def test_formatted_fields_never_revive_an_earlier_design_card(self):
+        card = self.show()
+        title, _, fields = card["content"][1]["text"].partition("\n")
+        title = title.strip("*")
+        fields = fields.replace("Use UTC", "TEMP").replace("Keep local time", "Use UTC").replace("TEMP", "Keep local time")
+        rng = random.Random(90)
+
+        def wrap(label):
+            for _ in range(rng.randint(1, 5)):
+                label = rng.choice(("**{}**", "_{}_", "***{}***", "[{}](notes_(one))", "### {}")).format(label)
+            return label
+
+        swaps = [pattern.format(title) + "\n" + fields for pattern in
+                 ("**[{}](url)**", "### [{}](url)", "***__{}__***", "__*[{}](url)*__", "[**{}**](url)")]
+        swaps.extend(["[D1][notes]. Which time zone?\n" + fields + "\n[notes]: url",
+                      "[D](url)**1**. Which time zone?\nConsulting support. The decision remains open.\n" + fields])
+        for _ in range(128):
+            changed = fields
+            for label in ("Recommendation", "Why it's asked", "Now", "Options", "Holding up"):
+                changed = changed.replace(f"**{label}:**", wrap(label + ":"))
+            heading = rng.choice((title, title.replace("D1.", "D1"), title.replace("D1", wrap("D1"))))
+            swaps.append(wrap(heading) + "\n" + changed)
+        mentions = ["Decisions: 1 open, 1 blocking (D1 blocks dates).", "D1 is open.", "[D1. Notes](notes)",
+                    "- **D1:** Still waiting.", "Card D1: (a) local or (b) UTC?"]
+        messages, expected = [], {}
+        for i, body in enumerate(swaps + mentions):
+            original = {**card, "protocolMessageID": f"original-{i}"}
+            repeat = {**card, "protocolMessageID": f"repeat-{i}", "content": [{"type": "text", "text": body}]}
+            reply = self.answer("D1a", protocolMessageID=f"answer-{i}")
+            messages.extend([original, repeat, reply])
+            if body in mentions:
+                expected[f"answer-{i}"] = f"original-{i}"
+        self.publish(*messages)
+        result = self.lookup()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual({r["id"]: r["shownIn"] for r in json.loads(result.stdout) if r["kind"] == "ruling"}, expected)
+
+    def test_owner_only_version_zero_reply_selects_just_the_named_card(self):
+        first, second = self.show(), self.show("D2", question="Which second date?")
+        self.assertFalse(self.rulings(first, second, self.answer("D1b", meta={"fromUserID": "owner"})))
+        reply = self.owner("D1b", meta={"fromUserID": "owner"}, createdAt=datetime.now(timezone.utc).isoformat())
+        self.assertEqual(self.rulings(first, second, reply), {"D1": "b"})
+        self.enter()
+        self.refused("reply-card", *self.source, "--part", "D2", "--text", "D1b", *self.writer())
+        self.ok("reply-card", *self.source, "--part", "D1", "--text", "D1b", *self.writer())
+
     def test_confirmation_uses_history_before_the_prompt(self):
         card = self.show()
         self.record_answer("Use UTC")
@@ -1435,6 +1481,7 @@ class FullPool(RequestFixture):
 
 class AmpAuthority(CardFixture):
     def deliveries(self, words):
+        yield self.owner(words, meta={"fromUserID": "owner"})
         for client in ({}, {"fromDeviceID": "d"}, {"fromWebOrApp": True}):
             meta = {"fromUserID": "owner", "sentAt": 123, **client}
             yield self.owner(words, meta=meta)
@@ -1602,7 +1649,8 @@ class AmpAuthority(CardFixture):
         m = self.message
         before = (self.workspace / "lifecycle.json").read_bytes()
         for change in ({"role": "assistant"}, {"meta": {**m["meta"], "fromExecutorThreadID": "worker"}},
-                       {"meta": {**m["meta"], "fromUserID": "other"}}, {"meta": {"fromUserID": "owner"}},
+                       {"meta": {**m["meta"], "fromUserID": "other"}}, {"meta": {}},
+                       self.answer(m["content"][0]["text"], meta={"fromUserID": "owner"}),
                        {"protocolMessageVersion": 1}, {"protocolMessageVersion": False}, {"protocolMessageVersion": None},
                        {"createdAt": None}, {"createdAt": ago(-5)}, {"content": m["content"] + [{"type": "image"}]},
                        {"content": [{"type": "text", "text": "Allow push on feature for goal other"}]},

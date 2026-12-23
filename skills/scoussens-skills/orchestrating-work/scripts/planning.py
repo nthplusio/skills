@@ -23,7 +23,7 @@ def items(plan):
     return [{"id": f"O{i}", **item} for i, item in enumerate(plan.get("outcomes", []), 1)]
 
 
-def effective_seats(plan, settings, lifecycle, run):
+def effective_seats(plan, settings, lifecycle, run, warnings):
     """Count live assignments first. A plan supplies only the tasks they don't cover."""
     live = defaultdict(list)
     if run:
@@ -38,15 +38,25 @@ def effective_seats(plan, settings, lifecycle, run):
         row = run.rows.get(name) if run else None
         if name in live:
             for bound in live[name]:
-                model = bound.get("model") or (run.launch_model(row) if task else row["model"])
+                model = bound.get("model")
+                if not model and row["reserved"] and not settings.get("seatPlan"):
+                    # Legacy reservations omit the model. Replay the synced offer, before any edits.
+                    terms = row.get("offer", {"model": row["model"]})
+                    model = terms["model"] if row["status"] == "pending" else run.suggested_model(row, terms) or row["model"]
+                if not model:
+                    model = run.launch_model(row) if task else row["model"]
                 yield name, bound.get("type", row["type"]), model, bound.get("seatReason", task.get("seatReason"))
             continue
         model = lifecycle.resolve_seat(task, settings)["model"]
         role = task["type"]
         if row and row["status"] not in ("pending", "pruned"):
             role = row["type"]
+            retry = run.retry_reason(row) and not run.superseded(name) and row["attempts"] < run.limit(row)
+            if not retry and row["status"] != "running" and "@" not in row["model"]:
+                warnings.append(f"{name}: finished attempt {row['attempts']} on {row['model']} recorded no effort; "
+                                "excluded from seat ranking and the worker count")
+                continue
             if role != "verifier":
-                retry = run.retry_reason(row) and not run.superseded(name) and row["attempts"] < run.limit(row)
                 if not retry:
                     model = row["model"]
                 elif model:
@@ -85,7 +95,7 @@ def check_seats(plan, settings, lifecycle, run=None):
     above = []
     try:
         lead_rank, standard = rank(lead), rank(seats["general"])
-        for name, role, model, reason in effective_seats(plan, settings, lifecycle, run):
+        for name, role, model, reason in effective_seats(plan, settings, lifecycle, run, warnings):
             workers += role == "worker"
             if not model:  # No backup mapping: the task cannot launch on this profile.
                 continue
