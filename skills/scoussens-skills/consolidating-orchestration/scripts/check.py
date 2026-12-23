@@ -42,11 +42,12 @@ def decisions(doc, ledger_link):
 
 
 def check_adr(plan, directory, link):
-    target = Path(link)
-    adr = (plan.parent / target).resolve()
-    require(not target.is_absolute() and adr.is_relative_to(directory) and adr.suffix == '.md',
-            f'use a relative Markdown link into {directory}: {link}')
-    text = adr.read_text(encoding='utf-8')
+    match = re.fullmatch(r'\.\./((?:adr|decisions)/[^/()\s]+\.md)', link)
+    require(match, f'use a direct relative Markdown link into docs/adr or docs/decisions: {link}')
+    adr = (plan.parent.parent / match[1]).absolute()
+    require(adr.resolve() == adr and adr.is_relative_to(directory),
+            f'use a relative Markdown link into {directory} without symlinks: {link}')
+    text = adr.read_bytes().decode().replace('\r\n', '\n')
     doc = sections(text)
     statuses = re.findall(r'^Status: *(.*)$', text, re.M)
     if 'Status' in doc:
@@ -70,7 +71,7 @@ def check(plan, directory):
     ledger_path = decision_ledger.workspace_path(Path.cwd()).relative_to(Path.cwd())
     ledger_link = f'[Decision ledger](../../{ledger_path.as_posix()})'
     original = decisions(sections(base.stdout), ledger_link)
-    text = plan.read_text(encoding='utf-8')
+    text = plan.read_bytes().decode().replace('\r\n', '\n')
     require([line for line in text.splitlines() if '<!-- orchestration-' in line] == [marker],
             f'replace the active marker with {marker} on its own line')
     doc = sections(text)
