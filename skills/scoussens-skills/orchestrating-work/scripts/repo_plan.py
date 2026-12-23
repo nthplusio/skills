@@ -111,6 +111,10 @@ def inspect(run, git, write=False, revision="HEAD"):
         entries = decisions(run)
         target = current if consolidated else render(run, entries)
         ids = [e["id"] for e in entries]
+        # The owner closed the goal after review. Require that ruling in the ledger
+        # without adding it to the plan bytes the verifier already checked.
+        if run.limits and run.limits["decision"] not in ids:
+            ids.append(run.limits["decision"])
         prior = set(re.findall(rb"^- (D[1-9][0-9]*):", current or b"", re.M))
         if prior - {i.encode() for i in ids} or (consolidated and len(prior) != len(ids)):
             raise ValueError("a decision disappeared; restore the ledger or retain its ID in plan.decisionIds")
@@ -118,7 +122,7 @@ def inspect(run, git, write=False, revision="HEAD"):
             persistence.atomic_write(path, target, backup=False)
             current = path.read_bytes()
         files = [result["path"]]
-        if entries:
+        if ids:
             files.append(run.ledger_file.relative_to(root).as_posix())
             if run.ledger_file.name != LEDGER_NAME:
                 files.append(".nthplusio-skills/config.json")
