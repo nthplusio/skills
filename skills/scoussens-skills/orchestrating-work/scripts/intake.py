@@ -105,6 +105,7 @@ def classify_amp(export, thread, owner, since):
     ids = Counter(m["protocolMessageID"] for m in export["messages"] if text(m.get("protocolMessageID")))
     messages = []
     prompts = []
+    silent_calls = set()
     for message in export["messages"]:
         if message.get("role") != "user":
             continue
@@ -121,11 +122,19 @@ def classify_amp(export, thread, owner, since):
         if origin == "excluded":
             continue
         at = moment(message.get("createdAt"))
-        if at < created:
-            continue
-        if type(version) is not int or version < 0 or message.get("deleted") or message.get("truncated") or at > observed:
+        if at >= created and (type(version) is not int or version < 0 or message.get("deleted")
+                              or message.get("truncated") or at > observed):
             raise Refusal("incomplete or ambiguous original in the lead conversation; retry amp-sources")
         visible = [c for c in content if c.get("hidden") is not True]
+        if meta.get("fromVoiceCall") is True:
+            if any(c.get("type") != "text" or not isinstance(c.get("text"), str) for c in content):
+                raise Refusal("inspect the non-text original in the lead conversation")
+            if origin == "original" and not visible:
+                # Cover the event without breaking a visible card batch, even before the inbox boundary.
+                silent_calls.add(ref)
+                continue
+        if at < created:
+            continue
         if any(c.get("type") == "text" and not isinstance(c.get("text"), str) for c in visible):
             raise Refusal("incomplete visible text")
         words = "\n".join(c["text"] for c in visible if c.get("type") == "text" and text(c.get("text")))
@@ -145,7 +154,8 @@ def classify_amp(export, thread, owner, since):
                          "edited": edited or revision != 0, "explicitEdit": edited,
                          "control": origin == "original" and amp_cards.unedited(message, thread)
                                     and len(visible) == 1 and not amp_cards.visibility_error(message, visible)})
-    return messages, prompts, amp_cards.timeline(export["messages"], ids, owner, thread)
+    events = (m for m in export["messages"] if m.get("protocolMessageID") not in silent_calls)
+    return messages, prompts, amp_cards.timeline(events, ids, owner, thread)
 
 
 def amp_snapshot(run):

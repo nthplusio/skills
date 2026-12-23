@@ -518,6 +518,55 @@ class AttachedCard(CardFixture):
         self.reserve("--decision", "D2")
 
 
+class VoiceCalls(CardFixture):
+    def hidden(self, words, ref):
+        message = self.answer(words, protocolMessageID=ref, meta={"fromUserID": "owner", "sentAt": 123,
+                                                               "fromVoiceCall": True, "steer": True})
+        message["content"][0]["hidden"] = True
+        return message
+
+    def test_hidden_call_is_covered_without_interrupting_the_card_or_authorizing_anything(self):
+        card = self.show()
+        silent = self.hidden("D1b", "silent")
+        grant = self.hidden(self.message["content"][0]["text"], "grant")
+        self.publish(card, silent, self.answer("a"), grant)
+        self.enter()
+        result = self.lookup()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual([(r["id"], r["kind"]) for r in json.loads(result.stdout)],
+                         [("M-original", "request"), ("card-D1", "card"), ("M-original", "ruling")])
+        self.assertEqual([r["source"] for r in self.ok("next")["intake"]], ["M-original"])
+        self.query("pending", "--recorded", "--message-id", "grant")
+        self.refused("grant", "--action", "push", "--target", "feature", "--principal", "owner", "--source-ref", "grant",
+                     *self.direct, *self.writer())
+        self.refused("reply-card", "--source-ref", "silent", "--principal", "owner", "--text", "D1b", *self.writer())
+        self.ok("reply-card", *self.source, "--text", "a", *self.writer())
+        self.reserve_dates()
+
+    def test_skip_requires_an_owner_voice_marker_and_only_hidden_text(self):
+        silent = self.hidden("D1a", "silent")
+        self.publish({**silent, "meta": {"fromUserID": "owner"}})
+        self.assertNotEqual(self.lookup().returncode, 0)
+        self.publish({**silent, "meta": {"fromVoiceCall": True}})
+        self.assertNotEqual(self.lookup().returncode, 0)
+        for marker in (None, False, 1, "true"):
+            self.publish({**silent, "meta": {**silent["meta"], "fromVoiceCall": marker}})
+            self.assertNotEqual(self.lookup().returncode, 0)
+        for block in ({"type": "image"}, {"type": "image", "hidden": True}, {"type": "unknown", "hidden": True},
+                      {"type": "text", "hidden": True}, {"type": "text", "text": " "}):
+            self.publish({**silent, "content": [*silent["content"], block]})
+            self.assertNotEqual(self.lookup().returncode, 0)
+        visible = self.answer("D1a")
+        visible["meta"]["fromVoiceCall"] = True
+        for kind in ("image", "unknown"):
+            self.publish({**visible, "content": [*visible["content"], {"type": kind}]})
+            self.assertNotEqual(self.lookup().returncode, 0)
+        self.publish(self.show(at=ago(1)), visible)
+        self.enter()
+        self.assertEqual([r["source"] for r in self.ok("next")["intake"]], ["M-original"])
+        self.ok("reply-card", *self.source, "--text", "D1a", *self.writer())
+
+
 class AmpCardButtons(CardFixture):
     def offer(self, card, *lines):
         message = deepcopy(card)
