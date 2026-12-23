@@ -493,6 +493,49 @@ class AmpCardFormats(CardFixture):
     def test_titled_link(self):
         self.check_format('[Details](https://example.org/notes "Date report")')
 
+    def test_link_with_code_in_the_label(self):
+        self.check_format('See [the `run.py` and `intake.py` changes](https://example.org/diff "Compare")')
+
+    def test_standalone_image(self):
+        self.check_format("![Map](https://example.org/image)")
+
+    def test_side_by_side_gallery(self):
+        self.check_format(":::gallery side-by-side\n![Before](before.png)\n\n![After](after.png)\n:::")
+
+    def test_grid_gallery(self):
+        self.check_format(":::gallery grid\n![Map](https://example.org/image)\n:::")
+
+    def test_carousel_gallery(self):
+        self.check_format(":::gallery carousel\n![Map](file:///tmp/map.png)\n:::")
+
+    def test_media_cannot_interrupt_or_hide_decision_text(self):
+        card = self.show()
+        body = card["content"][1]["text"]
+        image = "![Map](map.png)"
+        gallery = f":::gallery grid\n{image}\n:::"
+        invalid = {
+            "unterminated-code": "[`run.py](file)\n" + body,
+            "extra-backtick": "[`run.py``](file)\n" + body,
+            "titled-image": '![Map](map.png "Hidden title")\n' + body,
+            "multiline-label": "![Map\ntoday](map.png)\n" + body,
+            "caption": image + " Today\n" + body,
+            "table-cell": "| Map |\n| --- |\n| " + image + " |\n" + body,
+            "unclosed": body + "\n\n:::gallery grid\n" + image,
+            "nested": f":::gallery carousel\n{gallery}\n:::\n{body}",
+            "unknown": gallery.replace("grid", "strip") + "\n" + body,
+            "gallery-prose": f":::gallery grid\n{image}\nNote\n:::\n{body}",
+            "gallery-card": f":::gallery grid\n{image}\n{body}\n:::",
+            "gallery-across-buttons": f"{body}\n:::gallery grid\n{image}\n<suggested-replies>\n:::\n</suggested-replies>",
+        }
+        for kind, media in (("image", image), ("gallery", gallery)):
+            invalid[kind + "-in-card"] = body.replace("- **Options:**", media + "\n- **Options:**")
+            invalid[kind + "-in-buttons"] = f"{body}\n<suggested-replies>\n{media}\nD1a. Use UTC\n</suggested-replies>"
+        self.publish(*({**card, "protocolMessageID": name, "content": [{"type": "text", "text": text}]}
+                       for name, text in invalid.items()), self.answer("D1a. Use UTC"))
+        result = self.lookup()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual([row["id"] for row in json.loads(result.stdout) if row["kind"] in ("card", "ruling")], [])
+
     def test_mixed_formatting_across_text_blocks(self):
         card = self.show()
         before = "Day | Zone\n--- | :---:\n[Today] | [UTC](https://example.org 'Time zone')"
@@ -556,7 +599,7 @@ class AmpCardFormats(CardFixture):
     def test_uncertain_neighbors_and_opening_dividers(self):
         card = self.show()
         for prefix in ("---", "\n  ---  ", "***", "___", "Update.\n\n::: custom\n:::", "```\ncode\n```",
-                       "![Map](https://example.org/image)", "[details]: https://example.org", "[unfinished](url",
+                       "See ![Map](https://example.org/image)", "[details]: https://example.org", "[unfinished](url",
                        "|A|B|\n|---|---|\n|![Map](image)|B|", "|A|B|\n|---|---|\n|A|<!-- hidden -->|"):
             with self.subTest(prefix=prefix):
                 message = deepcopy(card)
