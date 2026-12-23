@@ -40,6 +40,13 @@ class OwnerDecisionTests(unittest.TestCase):
     def setUp(self):
         state = tempfile.TemporaryDirectory()
         self.addCleanup(state.cleanup)
+        def login(command, **kwargs):
+            self.assertEqual(command, ["gh", "api", "user", "--jq", ".login"])
+            return subprocess.CompletedProcess(command, 0, "reviewer\n", "")
+
+        client = patch.object(ledger, "subprocess")
+        client.start().run.side_effect = login
+        self.addCleanup(client.stop)
         for active in (patch.dict(os.environ, XDG_STATE_HOME=state.name),
                        patch.object(ledger, "repo_slug", return_value="owner/repo")):
             active.start()
@@ -303,9 +310,7 @@ class OwnerDecisionTests(unittest.TestCase):
         mine = adr_gated(3716)
         mine["decisions"][0]["owner_login"] = "reviewer"
         path = self.save(screenshots, mine)
-        login = lambda command, **kwargs: subprocess.CompletedProcess(command, 0, "reviewer\n", "")
-        with patch.object(subprocess, "run", side_effect=login):  # `gh api user`: the round's user
-            out, _ = self.cli("waiting", "--assessments", str(path))
+        out, _ = self.cli("waiting", "--assessments", str(path))
         yours, others = out.split("Waiting on someone else:")
         self.assertIn("Waiting on you: 1 decision(s)", yours)
         self.assertIn("adr:183 · #3716", yours)
