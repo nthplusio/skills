@@ -76,9 +76,9 @@ def lead_range(run, host):
         cursor = lead.setdefault("cursors", {}).setdefault("lead", {})
         known = {r["source"] for r in direct_items(lead)}
         if "untracked" not in cursor:
-            # The first export is a boundary, not a request to triage the entire conversation.
-            earlier = [m for m in messages if m["id"] != host["through"] and m["id"] not in known]
-            cursor.update(start=host["through"] if earlier else None, untracked=len(earlier))
+            # Coverage includes relays and wakes, but only an original can start the inbox.
+            earlier = sum(m["id"] not in known for m in messages[:-1])
+            cursor.update(start=messages[-1]["id"] if earlier else None, untracked=earlier)
         if start := cursor.get("start"):
             if start not in host["prompts"]:
                 raise Refusal("restore the original intake boundary")
@@ -173,6 +173,33 @@ def capture(run):
             "untracked": cursor.get("untracked", 0)}
 
 
+def assigned_worker(records, goal, member, plans, route):
+    """Completion preserves an assignment. Retirement or withdrawal ends it."""
+    if member not in goal["members"] or any(w["run"] == member for w in goal.get("withdrawn", [])):
+        return False
+    if member not in plans:
+        plan = json.loads((records / member / "plan.json").read_bytes())
+        plans[member] = {t["name"]: t for t in plan["tasks"]}
+    task = plans[member].get(route["link"])
+    return (task is not None and task["type"] == "worker" and not task.get("supersededBy")
+            and task.get("request") == route.get("primary", route["request"]))
+
+
+def effective_route(records, lead, goal, item, plans):
+    """Return the disposition that still applies to this original, including a releasable hold."""
+    if not goal or item.get("replaced") or item["goal"] != goal["id"]:
+        return None
+    route = goal.get("routes", {}).get(item["id"])
+    if not route or route["ownershipRevision"] != lead["ownershipRevision"]:
+        return None
+    if route["disposition"] == "attach":
+        if not assigned_worker(records, goal, item["run"], plans, route):
+            return None
+        if not route.get("internal") and not intake.recorded_instruction(goal, route["observation"]):
+            return None
+    return route
+
+
 def direct_pending(records, lead, goals):
     """The same read-only predicate drives the host check and the recorder's actions."""
     by_id = {g["id"]: g for g in goals}
@@ -180,24 +207,16 @@ def direct_pending(records, lead, goals):
     todo = []
     for item in direct_items(lead):
         key = item["id"]
-        route = by_id.get(item["goal"], {}).get("routes", {}).get(key, {})
-        disposition = route.get("disposition")
-        if route.get("ownershipRevision") == lead["ownershipRevision"]:
-            if disposition in ("status", "clarification", "lead"):
-                continue
-            if disposition == "attach":
-                if item["run"] not in plans:
-                    plans[item["run"]] = json.loads((records / item["run"] / "plan.json").read_bytes())
-                if any(t["name"] == route["link"] and t["type"] == "worker" and t.get("request") == route.get("primary", key)
-                       for t in plans[item["run"]]["tasks"]):
-                    continue
+        route = effective_route(records, lead, by_id.get(item["goal"]), item, plans)
+        if route and route["disposition"] != "hold":
+            continue
         label = f"{item['source']} revision {item['revision']} part {item['part']}"
         who = "Owner request" if item["author"] else "Request (author unverified)"
         entry = {"id": key, "what": f"{who} {label}", "source": item["source"], "unverified": not item["author"],
                  "revision": item["revision"], "part": item["part"], "edited": item["edited"],
                  "do": f"Classify {label} with route --role lead --request {key} --disposition "
                        "status|clarification|lead|attach|hold --reason <why>. For work, sync the worker's request and add --link <task>."}
-        if disposition == "hold" and route.get("ownershipRevision") == lead["ownershipRevision"]:
+        if route:
             entry.update(waiting="the recorded release condition", what=f"Held {label}: {route['reason']}")
         todo.append(entry)
     return todo
@@ -535,13 +554,19 @@ def route_part(run, args, item):
         result["action"] = args.lead_action
     if args.disposition == "attach" and args.request != key:
         result["primary"] = args.request
-    if previous and result.items() <= previous.items():
-        return previous
-    prior = previous
+    records = store.records_of(run.workspace)
+    goal = run.goal
     if item["goal"] and item["goal"] != run.goal["id"]:
-        goals, _ = store.goals_of(store.records_of(run.workspace), run.lead["id"])
-        prior = next((g.get("routes", {}).get(key) for g in goals if g["id"] == item["goal"]), None)
-    if item["goal"] and (not prior or prior["disposition"] != "hold"):
+        goals, faults = store.goals_of(records, run.lead["id"])
+        goal = next((g for g in goals if g["id"] == item["goal"]), None)
+        if faults or not goal:
+            raise Refusal("restore the original goal before routing this part")
+    plans = {run.workspace.name: run.tasks}
+    prior = effective_route(records, run.lead, goal, item, plans)
+    if (prior and item["run"] == run.workspace.name and result.items() <= prior.items()
+            and result.get("primary") == prior.get("primary")):
+        return prior
+    if prior and prior["disposition"] != "hold":
         raise Refusal("this part already has a disposition; inspect the original route")
     if args.disposition in ("status", "clarification", "lead"):
         source = intake.identity(item["host"], item["conversation"], item["source"], item["part"])
@@ -564,8 +589,7 @@ def route_part(run, args, item):
                              words + " " + args.reason, re.I)):
             raise Refusal("name only the lead action in the original; attach or hold new investigation")
     if args.disposition == "attach":
-        task = run.tasks.get(args.link)
-        if (not task or task["type"] != "worker" or task.get("request") != args.request or run.withdrawn()
+        if (not assigned_worker(records, run.goal, run.workspace.name, plans, result)
                 or run.rows[args.link]["status"] != "pending" or run.rows[args.link].get("reserved")):
             raise Refusal("sync a pending worker task with this request ID before attaching it")
         if item["author"] is None:

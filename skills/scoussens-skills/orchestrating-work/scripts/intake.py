@@ -382,21 +382,26 @@ def launch_holds(run, data):
             if not lifecycle.authorize(None, "launch", name, matching, run.at.isoformat())[0]:
                 held[name] = f"Recheck the kickoff rule {rule} and its effective restrictions before launching {name}."
         if request := task.get("request"):
-            route = getattr(run, "goal", {}).get("routes", {}).get(request, {})
-            proof = route.get("observation", {})
-            if (route.get("disposition") != "attach" or route.get("link") != name
-                    or route.get("ownershipRevision") != run.lead["ownershipRevision"]
-                    or (proof.get("permission", {}).get("intent") != "implement"
-                        and not run.lead.get("intake", {}).get(request, {}).get("direct"))
-                    or run.lead.get("intake", {}).get(request, {}).get("run") != run.workspace.name):
+            import routing
+            item = getattr(run, "lead", {}).get("intake", {}).get(request, {})
+            if item.get("direct"):
+                route = routing.effective_route(run.workspace.parent, run.lead, run.goal, item,
+                                                {run.workspace.name: run.tasks})
+            else:
+                route = getattr(run, "goal", {}).get("routes", {}).get(request)
+                if route and (route["ownershipRevision"] != run.lead["ownershipRevision"]
+                              or route.get("observation", {}).get("permission", {}).get("intent") != "implement"):
+                    route = None
+            if (not route or route["disposition"] != "attach" or route["link"] != name
+                    or item.get("run") != run.workspace.name):
                 held[name] = f"Verify and route implementation request {request} before launching {name}."
                 continue
             if route.get("internal"):
-                import routing
                 if not routing.internal_current(run, route):
                     held[name] = f"Recheck the unverified request {request} before launching {name}."
                 continue
-            if not recorded_instruction(run.goal, proof):
+            proof = route["observation"]
+            if not item.get("direct") and not recorded_instruction(run.goal, proof):
                 held[name] = (f"The instruction for {request} is missing or superseded. Retire {name} or attach "
                               "a current implementation request and sync the plan.")
                 continue
