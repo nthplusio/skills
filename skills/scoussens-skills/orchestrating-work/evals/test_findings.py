@@ -285,14 +285,19 @@ class StopRules(GoalRuns, Quality):
         self.consolidate(self.close_records(notes=True))
 
     def test_checker_and_restarted_stop_read_the_same_outcome_files(self):
+        adr = "Status: Accepted\n## Context\nConflict.\n## Choice\nKeep offset.\n## Consequences\nNo guessing.\n"
+        existing = self.root / "docs/adr"
+        existing.mkdir(parents=True)
+        (existing / "reuse.md").write_text(adr)
+        (existing / "rewrite.md").write_text(adr + "Earlier decision.\n")
         plan = self.close_records(block=True)
         tip = self.git("rev-parse", "HEAD")
         checker = SKILL.parent / "consolidating-orchestration" / "scripts" / "check.py"
         outcome = ("<!-- orchestration-outcome: first -->\n## Outcome\nPartial: R1 remains unmet.\n"
                    "## Criteria and evidence\nR1: uncertain date.\n## Delivery\nNo release.\n"
                    "## Follow-ups\nConfirm date.\n## Decisions\n- D1: answered ADR [Date](../{}) · Keep offset.\n")
-        adr = "Status: Accepted\n## Context\nConflict.\n## Choice\nKeep offset.\n## Consequences\nNo guessing.\n"
         for link, accepted in (("adr/date.md", True), ("decisions/date.md", True), ("adr/crlf.md", True),
+                               ("adr/reuse.md", True), ("adr/rewrite.md", False), ("adr/executable.md", False),
                                ("adr/nested/date.md", False), ("adr/./date.md", False), ("custom/date.md", False),
                                ("adr/alias.md", False), ("adr/draft.md", False), ("adr/incomplete.md", False)):
             with self.subTest(link=link):
@@ -309,10 +314,12 @@ class StopRules(GoalRuns, Quality):
                 else:
                     content = adr.replace("Accepted", "Draft") if link == "adr/draft.md" else adr
                     path.write_bytes(content.replace("\n", newline).encode())
+                    if link == "adr/executable.md":
+                        path.chmod(0o755)
+                self.git("add", plan, path)
                 checked = subprocess.run([sys.executable, "-B", checker, plan.relative_to(self.root), "--adr-dir", "docs"],
                                          cwd=self.root, env=self.env, capture_output=True, text=True)
                 self.assertEqual(checked.returncode, 0 if accepted else 2, checked.stderr)
-                self.git("add", plan, path)
                 self.git("commit", "-qm", "outcome", "--", plan, path)
                 self.enter()
                 out = self.ok("next")
