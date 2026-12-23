@@ -1326,7 +1326,8 @@ class Run:
                 del coverage[key]
         gaps = [key for key in areas if key not in coverage]
         ready = [e["id"] for e in pending if not waiting[e["id"]]]
-        shown = [e["id"] for e in pending if e["shown"]]
+        repo_plan = sibling("repo_plan")
+        shown = [e["id"] for e in pending if repo_plan.delivered(e)]
         review = bool(changes or gaps or revisit or unresolved)
         review_ids = sorted(i for i in affected if planning.DECISION.fullmatch(i))
         goal_ids = set(scoped)
@@ -1344,7 +1345,7 @@ class Run:
                     other.plan_current()
                     if other.ledger_fault or other.quality_fault:
                         raise Refusal(other.ledger_fault or other.quality_fault)
-                    goal_ids.update(e["id"] for e in sibling("repo_plan").decisions(other) if not other.pause or e["shown"])
+                    goal_ids.update(e["id"] for e in repo_plan.decisions(other) if not other.pause or repo_plan.delivered(e))
                 except (ValueError, OSError, Refusal, sibling("persistence").Refusal):
                     # goal_wide diagnoses the member. A broken sibling cannot authorize another send.
                     ready = []
@@ -2207,7 +2208,7 @@ class Run:
             if self.tracks_closeout or item["askOwner"]:
                 block = item["closureBlock"] = self.closure_block(item)
                 item["closureAsks"] = [e["id"] for e in (self.ledger or {}).get("entries", [])
-                                       if e["status"] == "open" and e["shown"] and block in e["blocks"]]
+                                       if e["status"] == "open" and sibling("repo_plan").delivered(e) and block in e["blocks"]]
         if quality is not None:
             out["quality"] = quality
         waiting_on = {criterion for key in (quality or {}).get("findingBlockers", [])
@@ -4828,7 +4829,7 @@ def decisions_section(run, out):
 
     def shown(entry):
         seen = entry["shown"]
-        if seen is None:
+        if not sibling("repo_plan").delivered(entry):
             return "not yet shown to the owner"
         return f"shown to the owner {seen['at']}" + (f" in {seen['where']}" if seen["where"] else "")
 

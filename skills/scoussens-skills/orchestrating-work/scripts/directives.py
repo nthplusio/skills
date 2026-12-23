@@ -14,6 +14,7 @@ def require_active(goal, proof):
 
 
 def link(run, args):
+    amp_cards.reject_replaced(run.ledger, [args.decision])
     entry = quality.entry(run.ledger, args.decision)
     if not entry or entry["status"] != "answered" or entry.get("supersededBy"):
         raise Refusal("link a current answered ask; import an unsolicited ruling with its original time and words")

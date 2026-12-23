@@ -147,7 +147,6 @@ class AmpCardReplies(CardFixture):
     def test_generated_last_display_per_decision(self):
         cards = {"D1": self.show(), "D2": self.show("D2", question="Which second date?")}
         rng = random.Random(47)
-        messages, latest, expected = [], {}, {}
         variants = ["changed", "hidden", "edited", "truncated", "cancelled", "missing-id", "bad-time",
                     "missing-block", "relay", "html", "loose", "cut", "double", "code", "strike", "front-matter",
                     "incomplete", "no-type", "unbalanced", "unclosed-image", "inline-options", "no-separator"]
@@ -157,6 +156,9 @@ class AmpCardReplies(CardFixture):
         events = [(key, kind) for key in cards for kind in variants + mentions]
         rng.shuffle(events)
         for key, kind in events:
+            # Each export starts with unused numbers. A conflict survives even a correct reprint.
+            messages, latest, expected = [], {}, {}
+            conflicts = set()
             other = "D1" if key == "D2" else "D2"
             for decision, event in ((key, "show"), (other, "show"), (key, kind), (other, "changed"), (key, "show")):
                 card = deepcopy(cards[decision])
@@ -194,19 +196,21 @@ class AmpCardReplies(CardFixture):
                         "unbalanced": "[Time](clock((UTC))\n" + body, "unclosed-image": "![Map](name(2)\n" + body,
                     }[event]
                 messages.append(card)
+                if event in ("changed", "inline-options"):
+                    conflicts.add(decision)
                 if event not in mentions:
-                    latest[decision] = ref if event == "show" else None
+                    latest[decision] = ref if event == "show" and decision not in conflicts else None
                 for target in cards:
                     source = f"answer-{len(messages)}-{target}"
                     words = target + rng.choice(("a", "a. Use UTC"))
                     messages.append(self.answer(words, protocolMessageID=source))
                     if latest.get(target):
                         expected[source] = (target, latest[target])
-        self.publish(*messages)
-        result = self.lookup()
-        self.assertEqual(result.returncode, 0, result.stderr)
-        actual = {r["id"]: (r["part"], r["shownIn"]) for r in json.loads(result.stdout) if r["kind"] == "ruling"}
-        self.assertEqual(actual, expected)
+            self.publish(*messages)
+            result = self.lookup()
+            self.assertEqual(result.returncode, 0, result.stderr)
+            actual = {r["id"]: (r["part"], r["shownIn"]) for r in json.loads(result.stdout) if r["kind"] == "ruling"}
+            self.assertEqual(actual, expected, kind)
 
     def test_formatted_fields_never_revive_an_earlier_design_card(self):
         card = self.show()
@@ -232,18 +236,15 @@ class AmpCardReplies(CardFixture):
             swaps.append(wrap(heading) + "\n" + changed)
         mentions = ["Decisions: 1 open, 1 blocking (D1 blocks dates).", "D1 is open.", "[D1. Notes](notes)",
                     "- **D1:** Still waiting.", "Card D1: (a) local or (b) UTC?"]
-        messages, expected = [], {}
         for i, body in enumerate(swaps + mentions):
             original = {**card, "protocolMessageID": f"original-{i}"}
             repeat = {**card, "protocolMessageID": f"repeat-{i}", "content": [{"type": "text", "text": body}]}
             reply = self.answer("D1a", protocolMessageID=f"answer-{i}")
-            messages.extend([original, repeat, reply])
-            if body in mentions:
-                expected[f"answer-{i}"] = f"original-{i}"
-        self.publish(*messages)
-        result = self.lookup()
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual({r["id"]: r["shownIn"] for r in json.loads(result.stdout) if r["kind"] == "ruling"}, expected)
+            self.publish(original, repeat, reply)
+            result = self.lookup()
+            self.assertEqual(result.returncode, 0, result.stderr)
+            expected = {f"answer-{i}": f"original-{i}"} if body in mentions else {}
+            self.assertEqual({r["id"]: r["shownIn"] for r in json.loads(result.stdout) if r["kind"] == "ruling"}, expected)
 
     def test_owner_only_version_zero_reply_selects_just_the_named_card(self):
         first, second = self.show(), self.show("D2", question="Which second date?")
@@ -462,6 +463,82 @@ class AmpCardButtons(CardFixture):
         self.enter()
         result = self.ok("reply-card", *self.source, "--text", answer["content"][0]["text"], *self.writer())
         return result["receipt"]["observation"]["permission"]
+
+    def replacement(self, old, new, *, at=None):
+        self.ledger("replace", old, "--question", f"Which zone for {new}?", "--at", at or ago(0))
+        self.ledger("render")
+        body = self.ledger("card", new)
+        self.assertIn(f"Replaces {old}.", body)
+        self.ledger("shown", new, "--where", "lead")
+        return {"role": "assistant", "state": {"type": "complete"}, "protocolMessageID": "card-" + new,
+                "protocolMessageVersion": 1, "createdAt": ago(0), "content": [{"type": "thinking"}, {"type": "text", "text": body}]}
+
+    def test_replaced_replies_reject_the_whole_answer_and_name_the_latest_number(self):
+        first = self.offer(self.show(), "D1a. Use UTC")
+        second = self.replacement("D1", "D2")
+        third = self.offer(self.replacement("D2", "D3"), "D3a. Use UTC")
+        self.publish(first, second, third)
+        self.enter()
+        path = self.root / ".nthplusio-skills/decisions.json"
+        original = path.read_bytes()
+        for words in ("D1a. Use UTC", "D1a", "2 b", "a", "All recommended", "D3b D1a", "2 and 3 both a", "Confirm D1a, D3b"):
+            with self.subTest(words=words):
+                cards = (first,) if words in ("a", "All recommended") else (first, second, third)
+                self.publish(*cards, self.answer(words))
+                self.assertFalse([r for r in json.loads(self.lookup().stdout) if r["kind"] == "ruling"])
+                why = self.refused("reply-card", *self.source, "--text", words, *self.writer())
+                self.assertIn("D3", why)
+                self.assertEqual(path.read_bytes(), original)
+                self.assertFalse(self.ok("next")["decisionQueue"]["pendingReplies"])
+        self.assertIn("D3", self.lookup("amp-confirm", "D1").stderr)
+        self.assertIn("D3", self.link("D2", reject=True))
+        for words in ("a", "All recommended", "D3a", "D3a. Use UTC"):
+            self.publish(first, second, third, self.answer(words))
+            rows = json.loads(self.lookup().stdout)
+            self.assertEqual([(r["part"], r["shownIn"]) for r in rows if r["kind"] == "ruling"], [("D3", "card-D3")])
+        self.ok("reply-card", *self.source, "--text", words, *self.writer())
+        self.assertEqual([e["status"] for e in json.loads(path.read_bytes())["entries"]], ["superseded", "superseded", "answered"])
+
+    def test_bare_choice_uses_replacement_time_not_the_current_ledger_status(self):
+        first = self.show(at=ago(6))
+        other = self.show("D2", question="What about the second date?", at=ago(5))
+        self.replacement("D1", "D3", at=ago(3))
+        boundary = self.answer("Not yet", protocolMessageID="pause", createdAt=ago(5.5))
+        for minutes, expected in ((4, []), (2, ["D2"])):
+            self.publish(first, boundary, other, self.answer("a", createdAt=ago(minutes)))
+            self.assertEqual([r["part"] for r in json.loads(self.lookup().stdout) if r["kind"] == "ruling"], expected)
+
+    def test_claim_locks_wording_before_delivery_but_cannot_prove_a_reply(self):
+        self.publish()
+        self.enter()
+        self.observe()
+        card = self.show(claim=True)
+        path = self.root / ".nthplusio-skills/decisions.json"
+        original = path.read_bytes()
+        for edit in (("--question", "Which country?"), ("--option", "Time here", "--option", "Time there")):
+            attempt = subprocess.run([sys.executable, "-B", test_run.DECISIONS, "edit", "D1", *edit, "--ledger", path],
+                                     env=self.env, capture_output=True, text=True)
+            self.assertNotEqual(attempt.returncode, 0)
+            self.assertIn("replace D1", attempt.stderr)
+            self.assertEqual(path.read_bytes(), original)
+        self.publish(card, self.answer("D1a"))
+        self.refused("reply-card", *self.source, "--text", "D1a", *self.writer())
+        self.ok("reconcile-card", "--claim", self.claim, "--receipt", "card-D1", *self.writer())
+        self.ok("reply-card", *self.source, "--text", "D1a", *self.writer())
+
+    def test_a_conflicting_card_cannot_be_reset_by_reprinting_the_original(self):
+        card = self.offer(self.show(), "D1a. Use UTC")
+        other = self.show("D2", question="Which second date?")
+        for field in ("Which time zone?", "(b) Keep local time"):
+            changed = deepcopy(card)
+            changed["protocolMessageID"] = "conflict"
+            block = changed["content"][1]
+            block["text"] = block["text"].replace(field, field + " instead")
+            repeat = {**card, "protocolMessageID": "reprint"}
+            self.publish(card, changed, repeat, other, self.answer("D1a. Use UTC"),
+                         self.answer("D2a D1a", protocolMessageID="both"), self.answer("D2b", protocolMessageID="ok"))
+            self.assertEqual([r["id"] for r in json.loads(self.lookup().stdout) if r["kind"] == "ruling"], ["ok"])
+            self.refused("reply-card", *self.source, "--text", "D1a. Use UTC", *self.writer())
 
     def test_generated_launch_replies_never_change_another_goals_limit(self):
         other = self.begin("two")["goal"]

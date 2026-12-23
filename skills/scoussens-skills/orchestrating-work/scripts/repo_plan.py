@@ -9,6 +9,14 @@ import persistence
 import planning
 
 
+CLAIMED = "Claimed for delivery; no receipt yet"
+
+
+def delivered(entry):
+    """A claim locks the shared ledger's wording, but only a receipt proves delivery."""
+    return entry["shown"] is not None and entry["shown"]["where"] != CLAIMED
+
+
 def decisions(run):
     ids = set(run.plan.get("decisionIds", [])) | planning.decision_ids(run.plan)
     for route in run.plan.get("decisionRoutes", []):
@@ -125,7 +133,7 @@ def result_links(text, marker, heading, entries, ledger, *, cancelled=False):
             continue
         link = re.fullmatch(r"ADR \[[^\]]+\]\(\.\./((?:adr|decisions)/[^/()\s]+\.md)\)", disposition)
         answered = status == "answered" and (entry.get("ruling") or {}).get("text", "").strip()
-        if not link or entry.get("supersededBy") or not (answered or status == "standing" and entry["shown"]):
+        if not link or entry.get("supersededBy") or not (answered or status == "standing" and delivered(entry)):
             raise ValueError("only a current answer or shown standing choice can support a linked ADR")
         links.add(f"docs/{link[1]}")
     if pending or not entries:
