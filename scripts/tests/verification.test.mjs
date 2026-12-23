@@ -109,7 +109,7 @@ class Isolation(unittest.TestCase):
                     return
                 self.assertEqual(result.returncode, 0, result.stderr)
                 pid, output = result.stdout.decode().split(' ', 1)
-                pids.add(pid)
+                pids.add(int(pid))
                 self.assertEqual(output, f'__main__ {root} {arg} {arg} {arg}\\n')
                 self.assertEqual(result.stderr, b'done\\n' if arg == 'new' else b'exit\\n')
         launch('first')

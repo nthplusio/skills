@@ -15,7 +15,6 @@ import { discoverPluginSkillDirs, discoverSkillDirs } from './lib/discover-skill
 
 const ROOT = process.cwd()
 const recorder = join(ROOT, 'skills/scoussens-skills/orchestrating-work/evals')
-const decisions = join(ROOT, 'skills/scoussens-skills/decision-needed/evals')
 
 export async function runSkills(tests, serial) {
   const suites = [...discoverSkillDirs(ROOT), ...discoverPluginSkillDirs(ROOT)]
@@ -32,7 +31,7 @@ export async function runSkills(tests, serial) {
         const rel = relative(ROOT, dir)
         console.log(`\n▶ ${rel}`)
         const output = join(temp, `${suites.indexOf(dir)}.json`)
-        const child = spawn('python3', ['-B', 'scripts/run-suite.py', dir, output, workers], { stdio: 'inherit' })
+        const child = spawn('python3', ['-B', 'scripts/run-suite.py', dir, output, serial ? '--serial' : workers], { stdio: 'inherit' })
         const [code, signal] = await once(child, 'close')
         if (code !== 0 || !existsSync(output)) {
           console.error(`✗ ${rel}: ${signal ?? `exit ${code}`}`)
@@ -49,10 +48,9 @@ export async function runSkills(tests, serial) {
 
   if (serial) await lane([...suites])
   else {
-    const others = suites.filter(dir => dir !== recorder && dir !== decisions)
+    const others = suites.filter(dir => dir !== recorder)
     await Promise.all([
       lane(suites.filter(dir => dir === recorder), Math.min(availableParallelism(), 8)),
-      lane(suites.filter(dir => dir === decisions), 1),
       ...Array.from({ length: Math.min(availableParallelism(), 3) }, () => lane(others)),
     ])
   }

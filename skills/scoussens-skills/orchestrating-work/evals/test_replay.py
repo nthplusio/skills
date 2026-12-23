@@ -42,6 +42,7 @@ if __name__ == "__main__" and sys.argv[1:] == ["--session"]:
 
 
 class Replay(GoalRuns):
+    long_running = True
     session = None
 
     @contextmanager

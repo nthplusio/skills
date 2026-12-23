@@ -25,31 +25,38 @@ def serve():
 
     def start(parser, args=None, namespace=None):
         argparse.ArgumentParser.parse_args = parse
-        if args is not None:
+        if args is not None and args != sys.argv[1:]:
             raise RuntimeError('CLI no longer parses sys.argv')
         # The recorder imports its other commands lazily. Warm only code and
         # the content-checked installation digest, never a workspace or schema.
-        if 'binding' in sys.modules and Path(sys.argv[0]).parent.parent.name == 'orchestrating-work':
-            import binding, decisions, intake, quality, presentation, routing, launch_policy, resources
-            binding.fingerprint(binding.SKILL)
+        if Path(sys.argv[0]).name in ('run.py', 'quality.py', 'recover.py', 'intake.py') and (
+                Path(sys.argv[0]).with_name('persistence.py').is_file()):
+            import decisions, lifecycle, persistence, planning, quality, run
+            decisions.resolver()
+            if Path(sys.argv[0]).parent.parent.name == 'orchestrating-work':
+                import amp_cards, binding, findings, intake, launch_policy, presentation, resources, routing
+                binding.fingerprint(binding.SKILL)
         gc.collect()
         gc.freeze()
         for line in sys.stdin.buffer:
-            argv, cwd, env = json.loads(line)
+            argv, cwd, env, capture_stderr = json.loads(line)
             pid = os.fork()
             if pid:
                 _, status = os.waitpid(pid, 0)
                 print(os.waitstatus_to_exitcode(status), flush=True)
                 continue
             for target, fd in enumerate(fds):
-                os.dup2(fd, target)
+                if target != 2 or capture_stderr:
+                    os.dup2(fd, target)
                 os.close(fd)
             os.chdir(cwd)
             for name in os.environ.keys() - env.keys():
                 del os.environ[name]
             os.environ.update({k: v for k, v in env.items() if os.environ.get(k) != v})
             sys.argv[:] = argv
-            return parse(parser, namespace=namespace)
+            if args is not None:
+                args[:] = argv[1:]
+            return parse(parser, args, namespace)
         os._exit(0)
 
     argparse.ArgumentParser.parse_args = start
@@ -94,8 +101,9 @@ class ForkCLI:
             stdin.write(kw['input'])
             stdin.seek(0)
         env = kw.get('env')
+        capture_stderr = kw.get('capture_output') or kw.get('stderr') == subprocess.PIPE
         request = [list(map(os.fsdecode, args[2:])), os.path.abspath(kw.get('cwd') or '.'),
-                   dict(os.environ if env is None else env)]
+                   dict(os.environ if env is None else env), capture_stderr]
         self.process.stdin.write(json.dumps(request).encode() + b'\n')
         self.process.stdin.flush()
         reply = self.process.stdout.readline()
@@ -107,7 +115,7 @@ class ForkCLI:
             value = f.read()
             return value.decode().replace('\r\n', '\n').replace('\r', '\n') if kw.get('text') else value
 
-        result = subprocess.CompletedProcess(args, int(reply), read(stdout), read(stderr))
+        result = subprocess.CompletedProcess(args, int(reply), read(stdout), read(stderr) if capture_stderr else None)
         if kw.get('check'):
             result.check_returncode()
         return result
@@ -129,8 +137,9 @@ def install(scripts, names):
     def captured(args, *pos, **kw):
         if (not isinstance(args, list) or len(args) < 4 or args[:2] != [sys.executable, '-B']
                 or str(args[2]) not in entries or pos
-                or kw.keys() - {'text', 'check', 'capture_output', 'env', 'cwd', 'input', 'stdin', 'stdout', 'stderr'}
-                or not (kw.get('capture_output') or kw.get('stdout') == kw.get('stderr') == subprocess.PIPE)
+                or kw.keys() - {'text', 'check', 'capture_output', 'env', 'cwd', 'input', 'stdin', 'stdout', 'stderr', 'timeout'}
+                or kw.get('timeout') is not None or kw.get('stderr') not in (None, subprocess.PIPE)
+                or not (kw.get('capture_output') or kw.get('stdout') == subprocess.PIPE)
                 or kw.get('stdin') not in (None, subprocess.DEVNULL) or isinstance(kw.get('input'), str)
                 or any(isinstance(arg, bytes) for arg in args) or sources() != original):
             return launch(args, *pos, **kw)

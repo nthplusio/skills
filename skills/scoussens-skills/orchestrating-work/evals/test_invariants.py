@@ -543,6 +543,8 @@ class ReviewMachine(Machine):
 
 
 class StartInvariants(unittest.TestCase):
+    long_running = True
+
     def test_generated_orders(self):
         subprocess.run([sys.executable, "-B", __file__], check=True)
 

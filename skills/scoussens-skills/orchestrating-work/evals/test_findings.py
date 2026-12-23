@@ -598,6 +598,8 @@ class Delivery(GoalRuns):
 
 
 class Legacy(GoalRuns):
+    long_running = True
+
     def setUp(self):
         super().setUp()
         self.old = Path(self.briefs.name) / "previous"

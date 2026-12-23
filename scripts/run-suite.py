@@ -87,12 +87,10 @@ def cache_commands(scripts, cache, commands):
     fork_cli.install(scripts, commands)
 
 
-def parallel(tests, scripts, workers):
+def parallel(tests, scripts, workers, commands):
     groups = defaultdict(list)
-    commands = set()
     for test in tests:
         module = sys.modules[type(test).__module__]
-        commands.update(getattr(module, 'FORK_COMMANDS', ()))
         # Never split shared setup, teardown or cleanups across processes.
         shared = hasattr(module, 'setUpModule') or hasattr(module, 'tearDownModule')
         groups[module if shared else type(test)].append(test)
@@ -105,7 +103,10 @@ def parallel(tests, scripts, workers):
         for path in scripts.glob('*.py'):
             py_compile.compile(str(path), doraise=True, invalidation_mode=py_compile.PycInvalidationMode.CHECKED_HASH)
         with ProcessPoolExecutor(workers, initializer=cache_commands, initargs=(scripts, cache, commands)) as pool:
-            pending = [pool.submit(run, unittest.TestSuite(group)) for group in sorted(groups.values(), key=len, reverse=True)]
+            def priority(group):
+                return getattr(type(group[0]), 'long_running', False), len(group)
+
+            pending = [pool.submit(run, unittest.TestSuite(group)) for group in sorted(groups.values(), key=priority, reverse=True)]
             for future in as_completed(pending):
                 yield future.result()
 
@@ -121,9 +122,13 @@ def main(directory, output, workers):
     if not expected:
         sys.exit(f'Empty discovery in {directory}')
     print(f'{directory}: discovered {len(tests)} tests', flush=True)
+    scripts = Path(directory).parent / 'scripts'
+    commands = {name for test in tests for name in getattr(sys.modules[type(test).__module__], 'FORK_COMMANDS', ())}
     if workers and not loader.errors:
-        batches = parallel(tests, Path(directory).parent / 'scripts', workers)
+        batches = parallel(tests, scripts, workers, commands)
     else:
+        if workers is not None:
+            fork_cli.install(scripts, commands)
         batches = [run(suite)]
     rows = []
     ok = True
@@ -143,4 +148,4 @@ def main(directory, output, workers):
 
 
 if __name__ == '__main__':
-    sys.exit(main(sys.argv[1], sys.argv[2], int(sys.argv[3])))
+    sys.exit(main(sys.argv[1], sys.argv[2], None if sys.argv[3] == '--serial' else int(sys.argv[3])))

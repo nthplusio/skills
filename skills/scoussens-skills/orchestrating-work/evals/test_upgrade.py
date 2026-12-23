@@ -143,6 +143,7 @@ class UpgradeLaunchScope(CardFixture):
 
 
 class Upgrade(base.Workspace):
+    long_running = True
     settings = {"limits": {"dispatches": 2, "concurrent": 4}}
 
     @classmethod
