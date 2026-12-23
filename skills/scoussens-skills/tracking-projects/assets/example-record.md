@@ -19,7 +19,7 @@ Last updated: 2026-11-05
 
 ## Lanes
 
-| Lane | Owner | Branch | State | Now |
+| Lane | Worker | Branch | State | Now |
 | --- | --- | --- | --- | --- |
 | 1, integrator | [T-lane-1](https://example.org/threads/T-lane-1) | layout-rebuild-plan | Idle | Plan green at `ab5d078` |
 | 2, data | [T-lane-2](https://example.org/threads/T-lane-2) | layout-rebuild-data | Held | Write-back held on the ID question |

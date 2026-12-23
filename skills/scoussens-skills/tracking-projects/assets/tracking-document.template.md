@@ -21,7 +21,7 @@ Last updated: <YYYY-MM-DD>
 
 ## Lanes
 
-| Lane | Owner | Branch | State | Now |
+| Lane | Worker | Branch | State | Now |
 | --- | --- | --- | --- | --- |
 | 1, <purpose> | [<thread or person>](https://<link>) | <branch or —> | Working | <What it is doing, in a few words> |
 

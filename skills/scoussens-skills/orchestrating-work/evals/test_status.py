@@ -75,7 +75,7 @@ class Refresh(Views):
         self.integrate("b")
         self.dispatch("c", *SHARED)  # more writes, each refreshing the views
         self.assertEqual(self.cursor(), {"reportedAt": given, "linkPrefix": "https://example.org/threads"})
-        self.assertEqual(self.rows()["c"]["owner"]["href"], "https://example.org/threads/T-c")
+        self.assertEqual(self.rows()["c"]["worker"]["href"], "https://example.org/threads/T-c")
         self.assertEqual([i["event"] for i in self.ok("next")["sinceReport"]], ["b was integrated"])
         self.assertIn("- c: thread T-c", self.report())
 
@@ -130,7 +130,7 @@ class Counts(Views):
         self.edit_state(lambda s: s["tasks"][0].update(startedAt=ago(45)))
         self.ok("report")
         a = self.rows()["a"]
-        self.assertEqual((a["work"]["state"], a["owner"]["state"], self.work("b")["state"]),
+        self.assertEqual((a["work"]["state"], a["worker"]["state"], self.work("b")["state"]),
                          ("unknown", "unreachable", "working"))
         self.assertIn("past limits.check_minutes", a["work"]["reason"])
         self.assertIn("inspects its agent", a["next_action"])
@@ -141,7 +141,7 @@ class Counts(Views):
         self.assertIn("- Inspect: a.", text)
         self.ok("inspect", "--task", "a", "--state", "working")
         self.assertEqual(self.work("a")["state"], "working")
-        self.assertEqual(self.rows()["a"]["owner"]["last_checked_at"], self.row("a")["inspected"]["at"])
+        self.assertEqual(self.rows()["a"]["worker"]["last_checked_at"], self.row("a")["inspected"]["at"])
 
     def test_a_helper_is_never_unknown_because_the_lead_does_not_inspect_it(self):
         self.harness = "Amp"
@@ -186,7 +186,7 @@ class Idle(Views):
         self.assertEqual((found["agentStates"], found["workers"]["running"]),
                          ({"working": 1, "unknown": 0, "stalled": 1}, 2))
         a = self.rows()["a"]
-        self.assertEqual((a["work"]["state"], a["owner"]["state"]), ("blocked", "waiting"))
+        self.assertEqual((a["work"]["state"], a["worker"]["state"]), ("blocked", "waiting"))
         self.assertIn("has not been restarted", a["work"]["summary"])
         self.assertIn("ended its turn", a["blocker"])
         self.assertIn("restarts it or replaces it", a["next_action"])
@@ -215,15 +215,15 @@ class Partial(Views):
         self.dispatch("a")
         self.finish("a", "## Status\npartial\n")
         a = self.rows()["a"]
-        self.assertEqual((a["work"]["state"], a["owner"]["state"]), ("waiting", "complete"))
+        self.assertEqual((a["work"]["state"], a["worker"]["state"]), ("waiting", "complete"))
         self.assertIn("attempt 2 of 2 is next", a["work"]["reason"])
         self.assertEqual(a["next_action"], "The lead dispatches it again.")
         self.assertNotIn("blocker", a)
         text = self.report()
         self.assertIn("1 to retry", text)
         self.assertIn("- Retry: a (attempt 2 of 2).", text)
-        self.assertIn("Handed off attempt 1", a["owner"]["activity"])
-        self.assertIn("not accepted yet", a["owner"]["activity"])
+        self.assertIn("Handed off attempt 1", a["worker"]["activity"])
+        self.assertIn("not accepted yet", a["worker"]["activity"])
 
     def test_a_partial_handoff_with_no_attempts_left_requires_replanning(self):
         self.start(task("a"))
@@ -277,15 +277,15 @@ class Acceptance(Views):
         self.dispatch("build", *SHARED)
         self.finish("build")
         build = self.rows()["build"]
-        self.assertEqual((build["owner"]["state"], build["work"]["state"]), ("complete", "awaiting_acceptance"))
+        self.assertEqual((build["worker"]["state"], build["work"]["state"]), ("complete", "awaiting_acceptance"))
         self.assertIn("independent check", build["work"]["summary"])
-        self.assertIn("not accepted yet", build["owner"]["activity"])
+        self.assertIn("not accepted yet", build["worker"]["activity"])
         self.dispatch("check", *SHARED)
         self.finish("check")
         build = self.rows()["build"]
         self.assertEqual(build["work"]["state"], "awaiting_acceptance")  # checked, but not yet in the result
         self.assertIn("merges it", build["next_action"])
-        self.assertNotIn("not accepted", build["owner"]["activity"])
+        self.assertNotIn("not accepted", build["worker"]["activity"])
         self.integrate("build")
         self.assertEqual(self.work("build")["state"], "delivered")
 

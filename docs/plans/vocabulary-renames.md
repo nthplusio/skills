@@ -11,9 +11,9 @@ Other repositories have already saved these keys, so the renames need a migratio
 | # | Old | New | Where |
 |---|-----|-----|-------|
 | 1 | Agent kind `owner`: `terms.owner`, `owner_term`, the `owners.*` capability block, `owners.*` in `metadata.needs` and `distribution/catalog.json`; in orchestrating-work's run state, the `owner` term of each agent kind and dispatch, the plan task `agent` value, and `ownerWait` | `delegate`: `terms.delegate`, `delegate_term`, `delegates.*`, term `delegate`, `delegateWait` | `harness-discovery` (state.py, template, three registries, evals, SKILL.md), `pstack-sync` dialects and tests, `orchestrating-work` and `designing-questionnaires` `metadata.needs` and references, `distribution/catalog.json`, `orchestrating-work` run.py, lifecycle.py, state and plan schemas (run state schema 8 to 9), this repository's own `.nthplusio-skills/discovery.json` |
-| 2 | Task `owner` | `worker` | `dashboard` status contract, renderer and fixtures; `tracking-projects` record.py and tests; `orchestrating-work` status.json writer |
+| 2 | Task `owner`; the tracking record's `Lane \| Owner` column | `worker`; `Lane \| Worker` (the old header still parses) | `dashboard` status contract, renderer, page template and fixtures; `tracking-projects` record.py, template, example and tests; `orchestrating-work` status.json writer |
 | 3 | `discussion.owner_id` | `discussion.worker_id` | `dashboard` status contract, renderer and fixtures |
-| 4 | `follow_ups[].owner` | `follow_ups[].assignee`; "Needs an owner" becomes "Needs an assignee" | `dashboard`; `pr-review-round` follow-up wording |
+| 4 | `follow_ups[].owner` | `follow_ups[].assignee`; "Owned by" becomes "Assigned to" and "Needs an owner" becomes "Needs an assignee" | `dashboard`; `pr-review-round` follow-up wording |
 | 5 | `<!-- orchestration-outcome: … -->` and `## Outcome` | `<!-- orchestration-result: … -->` and `## Result` | `consolidating-orchestration` SKILL.md, check.py and tests; `docs/plans/outcomes.md`; "Outcome so far" in `tracking-projects` becomes "Result so far" |
 | 6 | `run.py continuation-check` | `run.py stop-check` | `orchestrating-work` run.py, SKILL.md, references and evals |
 | 7 | Setting `watchdog_continuations` | `watchdog_wakes` | `orchestrating-work` settings declaration, state schema, run.py, `stop.md` |
@@ -28,9 +28,9 @@ Prose that uses "owner" for an agent, such as "work owner" in `harness-discovery
 - [x] `state.py check` on a schema 1 file refuses it with "run state.py migrate".
 - [x] A legacy copy and a current copy that match once both are upgraded count as duplicates, and the kept copy is upgraded too.
 - [x] orchestrating-work refuses a schema 1 `discovery.json` with the migrate command, and `sync` brings run state from schema 8 to 9 with every `owner` term and `ownerWait` renamed.
-- [ ] The dashboard renders a schema 3 status record with `tasks[].worker`, `discussion.worker_id` and `follow_ups[].assignee`, and still renders the schema 2 fixture unchanged.
-- [ ] `tracking-projects record.py run` reads a schema 3 status record, and refuses schema 2 with a message naming the refresh command.
-- [ ] A follow-up without an assignee shows "Needs an assignee".
+- [x] The dashboard renders a schema 3 status record with `tasks[].worker`, `discussion.worker_id` and `follow_ups[].assignee`, and renders the same record written with schema 2's names to the same page.
+- [x] `tracking-projects record.py run` reads a schema 3 status record, and refuses schema 2 with a message naming the refresh command.
+- [x] A follow-up without an assignee shows "Needs an assignee".
 - [ ] `consolidating-orchestration check.py` passes a plan with the new marker and `## Result`, and still passes the existing `docs/plans/outcomes.md`.
 - [ ] `run.py stop-check` behaves exactly as `continuation-check` did, and `run.py continuation-check` exits with an error naming `stop-check`.
 - [ ] The settings resolver accepts `seats.general`, `seats.judgment` and `watchdog_wakes`. Given `seats.worker`, `seats.worker_judgment` or `watchdog_continuations`, it uses the value and reports the new name to rename it to.

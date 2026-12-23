@@ -509,10 +509,10 @@ class Records(Workspace):
         self.finish("build")
         self.ok("status", "--link-prefix", "https://example.org/threads")
         record = json.loads((self.workspace / "status.json").read_text())
-        states = {t["id"]: (t["owner"]["state"], t["work"]["state"]) for t in record["tasks"]}
+        states = {t["id"]: (t["worker"]["state"], t["work"]["state"]) for t in record["tasks"]}
         self.assertEqual(states, {"build": ("complete", "awaiting_acceptance"), "check": ("waiting", "ready"),
                                   "docs": ("waiting", "waiting")})
-        self.assertEqual(record["tasks"][0]["owner"]["href"], "https://example.org/threads/T-build")
+        self.assertEqual(record["tasks"][0]["worker"]["href"], "https://example.org/threads/T-build")
         page = self.root / "page.html"
         done = subprocess.run([sys.executable, "-B", str(RENDERER), str(self.workspace / "status.json"), str(page)],
                               capture_output=True, text=True)
@@ -2019,7 +2019,7 @@ class Closing(Workspace):
         self.assertIn("T-a is recorded as closed", self.refused("dispatch", "--task", "b", "--handle-id", "T-a",
                                                                 "--handle-kind", "thread"))
         self.ok("status")
-        owners = {t["id"]: t["owner"] for t in json.loads((self.workspace / "status.json").read_text())["tasks"]}
+        owners = {t["id"]: t["worker"] for t in json.loads((self.workspace / "status.json").read_text())["tasks"]}
         self.assertEqual((owners["a"]["state"], owners["b"]["state"]), ("closed", "waiting"))
         self.plan(task("a", pathsAllowed=[]), task("b"), authority=CLOSES)
         self.ok("sync")
@@ -3476,9 +3476,9 @@ class Inspecting(Workspace):
         self.assertEqual(re.findall(r"^- (\w+): thread", report, re.M), ["b"])  # nor listed under Running
         self.ok("status")
         rows = {t["id"]: t for t in json.loads((self.workspace / "status.json").read_text())["tasks"]}
-        self.assertEqual((rows["a"]["owner"]["state"], rows["a"]["work"]["state"], rows["b"]["owner"]["state"],
+        self.assertEqual((rows["a"]["worker"]["state"], rows["a"]["work"]["state"], rows["b"]["worker"]["state"],
                           rows["b"]["work"]["state"]), ("waiting", "blocked", "active", "working"))
-        self.assertIn("idle when the lead inspected it", rows["a"]["owner"]["activity"])
+        self.assertIn("idle when the lead inspected it", rows["a"]["worker"]["activity"])
         # Old as it grows, a stalled task is not asked about again: its step stays until the lead sees it at work.
         self.edit_state(lambda s: s["tasks"][0]["inspected"].update(at=ago(90)))
         found = self.ok("next")

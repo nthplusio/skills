@@ -4,7 +4,7 @@
 The renderer checks the shape of the record: known top-level keys, value sets, well-formed IDs
 and references that resolve. It does not judge whether the record is true or whether the
 producer followed its own lifecycle rules; a producer with such rules checks them before
-rendering. It never invokes owners or checks.
+rendering. It never invokes workers or checks.
 """
 
 import argparse
@@ -27,8 +27,8 @@ STAGE_LIST = json.loads((ASSETS / "stages.json").read_text())
 STAGES = {item["key"]: (item["label"], item["technical_label"], item["description"]) for item in STAGE_LIST}
 REQUIRED_STAGES = tuple(item["key"] for item in STAGE_LIST if item["required"])
 NOT_RECORDED = {"state": "not_requested", "note": "Not recorded in this status record.", "evidence": []}
-# Status of the agent that owns the row.
-OWNER_STATES = {
+# Status of the agent working the row.
+WORKER_STATES = {
     "active": "Working",
     "waiting": "Waiting",
     "blocked": "Blocked",
@@ -57,7 +57,9 @@ WORK_STATES = {
 }
 GROUPS = {"attention": "Needs attention", "moving": "In progress", "resolved": "Wrapped up"}
 # Schema 2 fixes the set of top-level keys; schema 1 records keep rendering with extra keys ignored.
-SCHEMA_VERSIONS = (1, 2)
+# Schema 3 renames the agent on each row to worker, a discussion's owner_id to worker_id and a
+# follow-up's owner to assignee; earlier records are read under the new names.
+SCHEMA_VERSIONS = (1, 2, 3)
 V2_FIELDS = {"schema_version", "run_id", "title", "goal", "updated_at", "config_path", "harness_name",
              "notice", "run_choices", "monitoring", "presentation", "decisions", "tasks", "evidence",
              "history", "approvals", "contract_version", "follow_ups", "closed_at"}
@@ -89,12 +91,12 @@ def friendly_interval(seconds):
 def work_status(task):
     if "work" in task:
         return task["work"]
-    owner_state = task["owner"]["state"]
-    state = {"active": "working", "waiting": "waiting", "blocked": "blocked"}.get(owner_state, "unknown")
+    worker_state = task["worker"]["state"]
+    state = {"active": "working", "waiting": "waiting", "blocked": "blocked"}.get(worker_state, "unknown")
     if state == "unknown":
         return {"state": state, "summary": "We're confirming how this item ended.",
                 "reason": "Outcome not recorded; inspect the retained result before classifying."}
-    return {"state": state, "reason": "Work status inferred from owner activity; confirm at the next scan."}
+    return {"state": state, "reason": "Work status inferred from worker activity; confirm at the next scan."}
 
 
 def stages(task):
@@ -173,12 +175,12 @@ def nonempty(value, field):
 
 def with_defaults(task):
     """A copy of the row with the contract's defaults filled in, so the page never reads a missing field."""
-    task, owner = dict(task), dict(task["owner"])
+    task, worker = dict(task), dict(task["worker"])
     for field, default in TASK_DEFAULTS.items():
         task.setdefault(field, list(default) if isinstance(default, list) else default)
     for field in ("location", "handoff"):
-        owner.setdefault(field, "")
-    task["owner"] = owner
+        worker.setdefault(field, "")
+    task["worker"] = worker
     return task
 
 
@@ -197,14 +199,14 @@ def check_shape(data, tasks, evidence, decisions):
         if not item.get("href") and not item.get("output", "").strip():
             raise ValueError(f"{item['id']}: proof needs an artifact link or literal output")
     for task in tasks.values():
-        key, owner = task["id"], task["owner"]
-        nonempty(owner.get("id"), f"{key}: owner needs its actual harness ID; owner.id")
-        if owner["state"] not in OWNER_STATES:
-            raise ValueError(f"{key}: invalid owner state")
-        activity = owner.get("activity")
+        key, worker = task["id"], task["worker"]
+        nonempty(worker.get("id"), f"{key}: worker needs its actual harness ID; worker.id")
+        if worker["state"] not in WORKER_STATES:
+            raise ValueError(f"{key}: invalid worker state")
+        activity = worker.get("activity")
         if activity is not None and (not isinstance(activity, str) or not activity.strip()):
-            raise ValueError(f"{key}: owner activity must be nonempty text when present")
-        code = owner.get("retained_code")
+            raise ValueError(f"{key}: worker activity must be nonempty text when present")
+        code = worker.get("retained_code")
         if code is not None and (not isinstance(code, dict) or code.get("kind") not in CODE_KINDS):
             raise ValueError(f"{key}: retained_code.kind must be one of {', '.join(CODE_KINDS)}")
         recorded = task.get("milestones")
@@ -244,21 +246,36 @@ def check_shape(data, tasks, evidence, decisions):
             raise ValueError(f"{item['id']}: unknown affected task; task_ids must name assigned rows in tasks. Name unassigned tickets in the decision text and leave task_ids empty.")
         discussion = item.get("discussion", {})
         if not isinstance(discussion, dict) or (discussion and any(
-            not isinstance(discussion.get(key), str) or not discussion[key].strip() for key in ("owner_id", "label")
+            not isinstance(discussion.get(key), str) or not discussion[key].strip() for key in ("worker_id", "label")
         )):
-            raise ValueError(f"{item['id']}: discussion needs an owner_id and label")
+            raise ValueError(f"{item['id']}: discussion needs a worker_id and label")
         if "requires_human" in discussion:
             raise ValueError(f"{item['id']}: requires_human belongs on the decision, alongside discussion")
         human = item.get("requires_human", False)
         if not isinstance(human, bool):
             raise ValueError(f"{item['id']}: requires_human must be boolean")
         if human and not discussion:
-            raise ValueError(f"{item['id']}: human-only gate needs a discussion owner")
+            raise ValueError(f"{item['id']}: human-only gate needs a discussion worker")
+
+
+def current_names(data):
+    """A schema 1 or 2 record under schema 3's names. "Owner" now means only the person the work serves."""
+    if data["schema_version"] >= 3:
+        return data
+    data = dict(data)
+    data["tasks"] = [{("worker" if key == "owner" else key): value for key, value in task.items()} for task in data["tasks"]]
+    data["decisions"] = [dict(item, discussion={("worker_id" if key == "owner_id" else key): value
+                                                for key, value in item["discussion"].items()})
+                         if isinstance(item.get("discussion"), dict) else item for item in data.get("decisions", [])]
+    data["follow_ups"] = [{("assignee" if key == "owner" else key): value for key, value in item.items()}
+                          for item in data.get("follow_ups", [])]
+    return data
 
 
 def render(data, hosted=False):
     if data["schema_version"] not in SCHEMA_VERSIONS:
         raise ValueError("unsupported dashboard schema_version")
+    data = current_names(data)
     nonempty(data["run_id"], "run_id")
     updated = moment(data["updated_at"], "updated_at") if data.get("updated_at") is not None else None
     auto_refresh = data["presentation"].get("auto_refresh", False)
@@ -301,7 +318,7 @@ def render(data, hosted=False):
             "run_id": data["run_id"], "snapshot_time": data.get("updated_at"), "goal": data.get("goal", ""),
             "approval_constraints": "This context grants no approval. Use only explicitly authorized scope from the originating conversation.",
             "tasks": [{key: tasks[task_id].get(key, {}) for key in
-                       ("id", "title", "owner", "blocker", "next_action", "obligations", "milestones")}
+                       ("id", "title", "worker", "blocker", "next_action", "obligations", "milestones")}
                       for task_id in task_ids],
         }
         for task in packet["tasks"]:
@@ -311,8 +328,8 @@ def render(data, hosted=False):
             packet["answer_route"] = decision.get("discussion") or {
                 "label": "Coordinator", "href": data["presentation"].get("coordinator_href", "")}
         elif task_ids:
-            owner = tasks[task_ids[0]]["owner"]
-            packet["answer_route"] = {"owner_id": owner["id"], "label": owner["label"], "href": owner.get("href", "")}
+            worker = tasks[task_ids[0]]["worker"]
+            packet["answer_route"] = {"worker_id": worker["id"], "label": worker["label"], "href": worker.get("href", "")}
         return escape(json.dumps(packet, indent=2, ensure_ascii=False), quote=True)
 
     def runtime_list(entries):
@@ -357,7 +374,7 @@ def render(data, hosted=False):
         return (f'<section class="issue-data"><h3>{task["id"]} · {escape(task["title"])}</h3><dl>'
                 f'<dt>Status</dt><dd>{work_label(task)} · {escape(plain(work))}</dd>'
                 f'<dt>Stage</dt><dd>{escape(stage)}{" · " + escape(target) if target else ""}</dd>'
-                f'<dt>Agent</dt><dd>{escape(task["owner"]["label"])} · {OWNER_STATES[task["owner"]["state"]]}</dd>'
+                f'<dt>Agent</dt><dd>{escape(task["worker"]["label"])} · {WORKER_STATES[task["worker"]["state"]]}</dd>'
                 f'<dt>Holding it up</dt><dd>{escape(task["blocker"] or "Nothing")}</dd>'
                 f'<dt>Next action</dt><dd>{escape(task["next_action"] or "Not recorded")}</dd>'
                 f'<dt>Evidence</dt><dd>{proof_links(task_proof_ids(task)) or "None retained"}</dd></dl></section>')
@@ -378,13 +395,13 @@ def render(data, hosted=False):
     counts = dict.fromkeys(WORK_STATES, 0)
     for task in tasks.values():
         key = task["id"]
-        owner = task["owner"]
-        agent = OWNER_STATES[owner["state"]]
+        worker = task["worker"]
+        agent = WORKER_STATES[worker["state"]]
         work = work_status(task)
         label, group = work_label(task), WORK_STATES[work["state"]][1]
         counts[work["state"]] += 1
         work_badge = f'<span class="work-status work-{work["state"]}">{label}</span>'
-        agent_badge = f'<span class="agent-status agent-{owner["state"]}">{agent}</span>'
+        agent_badge = f'<span class="agent-status agent-{worker["state"]}">{agent}</span>'
         related = [item for item in decisions.values() if key in item.get("task_ids", [])]
         decision_links = " · ".join(anchor(f'#decision-{item["id"]}', item["id"]) for item in related)
         story = escape(plain(work))
@@ -407,7 +424,7 @@ def render(data, hosted=False):
                 + (f' Sign-off by {escape(phase["accountable"])}; revisit {escape(phase["revisit"])}.' if phase.get("accountable") else "")
                 + '</small></div></div>')
         rows[group].append(
-            f'<tr id="row-{key}" data-work-state="{work["state"]}" data-owner-state="{owner["state"]}"><td class="task-cell" data-label="Item">'
+            f'<tr id="row-{key}" data-work-state="{work["state"]}" data-worker-state="{worker["state"]}"><td class="task-cell" data-label="Item">'
             f'<button class="task-picker" data-task="{key}" aria-pressed="false" aria-haspopup="dialog">'
             f'<span>{escape(task["title"])}</span><small>{key}</small></button></td>'
             f'<td data-label="Stage" class="stage-cell">{stepper(task)}<b>{escape(stage)}</b>'
@@ -416,23 +433,23 @@ def render(data, hosted=False):
             f'<td data-label="What\'s happening" class="reason-cell">{story}</td>'
             f'<td data-label="Agent" class="agent-cell">{agent_badge}</td></tr>'
         )
-        lifecycle = "Complete, closure pending / unavailable" if owner["state"] == "complete" else agent
-        checked = owner.get("last_checked_at")
+        lifecycle = "Complete, closure pending / unavailable" if worker["state"] == "complete" else agent
+        checked = worker.get("last_checked_at")
         resources = ", ".join(task["resources"]) or "None shared"
         dependencies = ", ".join(task["blocked_by"]) or "None"
         obligations = "; ".join(task["obligations"]) or "None outstanding"
         orchestration = (
-            f'<dt>Status</dt><dd>{agent_badge} <code>{owner["state"]}</code>'
-            + (f' · {escape(lifecycle)}' if owner["state"] == "complete" else "") + '</dd>'
-            + (f'<dt>Doing now</dt><dd>{escape(owner["activity"])}</dd>' if owner.get("activity") else "")
-            + f'<dt>Agent</dt><dd>{anchor(owner.get("href"), owner["label"])} <code>{escape(owner["id"])}</code></dd>'
+            f'<dt>Status</dt><dd>{agent_badge} <code>{worker["state"]}</code>'
+            + (f' · {escape(lifecycle)}' if worker["state"] == "complete" else "") + '</dd>'
+            + (f'<dt>Doing now</dt><dd>{escape(worker["activity"])}</dd>' if worker.get("activity") else "")
+            + f'<dt>Agent</dt><dd>{anchor(worker.get("href"), worker["label"])} <code>{escape(worker["id"])}</code></dd>'
             f'<dt>Last checked</dt><dd>{escape(checked or "Check time not recorded")}</dd>'
-            f'<dt>Work location</dt><dd>{escape(owner["location"] or "Not recorded")}</dd>'
-            f'<dt>Retained handoff</dt><dd>{escape(owner["handoff"] or "Not complete")}</dd>'
-            + (f'<dt>Retained code</dt><dd>{CODE_KINDS[owner["retained_code"]["kind"]]} '
-               f'<code>{escape(owner["retained_code"]["ref"])}</code>'
-               + (f' · checksum <code>{escape(owner["retained_code"]["checksum"])}</code>' if owner["retained_code"].get("checksum") else "")
-               + '</dd>' if owner.get("retained_code") else "")
+            f'<dt>Work location</dt><dd>{escape(worker["location"] or "Not recorded")}</dd>'
+            f'<dt>Retained handoff</dt><dd>{escape(worker["handoff"] or "Not complete")}</dd>'
+            + (f'<dt>Retained code</dt><dd>{CODE_KINDS[worker["retained_code"]["kind"]]} '
+               f'<code>{escape(worker["retained_code"]["ref"])}</code>'
+               + (f' · checksum <code>{escape(worker["retained_code"]["checksum"])}</code>' if worker["retained_code"].get("checksum") else "")
+               + '</dd>' if worker.get("retained_code") else "")
             + (f'<dt>Runtime</dt><dd>{runtime_list(task["runtime"])}</dd>' if task.get("runtime") else "")
         )
         technical = (
@@ -459,12 +476,12 @@ def render(data, hosted=False):
             f'<button class="quiet" data-copy-id="{key}">Copy ID</button></div>'
             f'<div class="question-options"><button data-question="{escape(question(task, "status"), quote=True)}">Prepare status question</button>'
             f'<button data-question="{escape(question(task, "proof"), quote=True)}">Prepare evidence question</button></div>'
-            f'<div class="share-actions"><button data-discussion-owner="{escape(owner["id"], quote=True)}" '
-            f'data-discussion-label="{escape(owner["label"], quote=True)}" data-discussion-href="{link(owner.get("href", ""), hosted)}" '
+            f'<div class="share-actions"><button data-discussion-worker="{escape(worker["id"], quote=True)}" '
+            f'data-discussion-label="{escape(worker["label"], quote=True)}" data-discussion-href="{link(worker.get("href", ""), hosted)}" '
             f'data-context="{context_packet([key])}">Copy context for agent</button>'
-            f'{anchor(owner.get("href"), "Open work owner conversation") if owner.get("href") else escape(owner["label"] + " (" + owner["id"] + ")")}'
-            '<small>Copy, then paste into this owner\'s existing conversation. Copy does not send anything.'
-            + (' No direct link is configured.' if not owner.get("href") else "")
+            f'{anchor(worker.get("href"), "Open the worker conversation") if worker.get("href") else escape(worker["label"] + " (" + worker["id"] + ")")}'
+            '<small>Copy, then paste into this worker\'s existing conversation. Copy does not send anything.'
+            + (' No direct link is configured.' if not worker.get("href") else "")
             + '</small><p class="share-feedback" role="status" aria-live="polite"></p></div></section>'
             '</details>'
         )
@@ -484,23 +501,23 @@ def render(data, hosted=False):
             raise ValueError(f"{item['id']}: unknown affected task; task_ids must name assigned rows in tasks. Name unassigned tickets in the decision text and leave task_ids empty.")
         discussion = item.get("discussion", {})
         if not isinstance(discussion, dict) or (discussion and any(
-            not isinstance(discussion.get(key), str) or not discussion[key].strip() for key in ("owner_id", "label")
+            not isinstance(discussion.get(key), str) or not discussion[key].strip() for key in ("worker_id", "label")
         )):
-            raise ValueError(f"{item['id']}: discussion needs an owner_id and label")
+            raise ValueError(f"{item['id']}: discussion needs a worker_id and label")
         if "requires_human" in discussion:
             raise ValueError(f"{item['id']}: requires_human belongs on the decision, alongside discussion")
         human = item.get("requires_human", False)
         if not isinstance(human, bool):
             raise ValueError(f"{item['id']}: requires_human must be boolean")
         if human and not discussion:
-            raise ValueError(f"{item['id']}: human-only gate needs a discussion owner")
+            raise ValueError(f"{item['id']}: human-only gate needs a discussion worker")
         href = discussion.get("href", "")
         if discussion:
             route = (anchor(href, "Answer in conversation" if human else "Open discussion") if href
-                     else escape(f"Discuss with {discussion['label']} ({discussion['owner_id']})"))
+                     else escape(f"Discuss with {discussion['label']} ({discussion['worker_id']})"))
         else:
             route = anchor(data["presentation"].get("coordinator_href"), "Open coordinator")
-        attributes = (f'data-discussion-owner="{escape(discussion.get("owner_id", ""), quote=True)}" '
+        attributes = (f'data-discussion-worker="{escape(discussion.get("worker_id", ""), quote=True)}" '
                       f'data-discussion-label="{escape(discussion.get("label", "coordinator"), quote=True)}" '
                       f'data-discussion-href="{link(href, hosted)}" data-requires-human="{str(human).lower()}"')
         prompt = f"In orchestration run {data['run_id']}, decision {item['id']}: {item['text']} Explain the recommendation and the consequence of each option."
@@ -544,9 +561,9 @@ def render(data, hosted=False):
     follow_up_html = "".join(
         f'<li id="follow-up-{item["id"]}"><b>{item["id"]}</b> {escape(item["text"])}'
         f'<small>From {anchor("#task-" + item["from_task"], item["from_task"])} · '
-        f'{"Owned by " + escape(item["owner"]) if item.get("owner") else "Needs an owner"}'
+        f'{"Assigned to " + escape(item["assignee"]) if item.get("assignee") else "Needs an assignee"}'
         f'{" · " + escape(item["trigger"]) if item.get("trigger") else ""}</small></li>' for item in follow_ups.values())
-    unowned = sum(1 for item in follow_ups.values() if not item.get("owner"))
+    unassigned = sum(1 for item in follow_ups.values() if not item.get("assignee"))
     notice = data.get("notice", "")
     if data.get("closed_at"):
         notice = (notice + " " if notice else "") + f"This run closed at {data['closed_at']}. The page no longer changes."
@@ -569,8 +586,8 @@ def render(data, hosted=False):
         headline = "No items are assigned yet."
     callout = (f'<a class="callout" href="#decisions">{len(decisions)} decision{"s" if len(decisions) != 1 else ""} '
                f'need{"s" if len(decisions) == 1 else ""} your input →</a>' if decisions else "")
-    if unowned:
-        callout += (f'<a class="callout" href="#follow-ups">{unowned} follow-up{"s need" if unowned != 1 else " needs"} an owner →</a>')
+    if unassigned:
+        callout += (f'<a class="callout" href="#follow-ups">{unassigned} follow-up{"s need" if unassigned != 1 else " needs"} an assignee →</a>')
     if overdue:
         callout += (f'<a class="callout" href="#runtime">{len(overdue)} kept resource'
                     f'{"s are" if len(overdue) != 1 else " is"} past {"their" if len(overdue) != 1 else "its"} cleanup date →</a>')
@@ -587,8 +604,8 @@ def render(data, hosted=False):
         "METER_LABEL": escape(", ".join(f"{count} {label.lower()}" for _, label, count in segments if count) or "No items"),
         "METER_LEGEND": meter_legend,
         "AGENT_COUNTS": "".join(f'<span class="agent-status agent-{state}"><b>{count}</b> {label}</span>'
-                                 for state, label in OWNER_STATES.items()
-                                 if (count := sum(task["owner"]["state"] == state for task in tasks.values())))
+                                 for state, label in WORKER_STATES.items()
+                                 if (count := sum(task["worker"]["state"] == state for task in tasks.values())))
                         or '<span class="muted">No agents assigned yet.</span>',
         "WORK_COUNTS": "".join(f'<span class="work-status work-{state}"><b>{count}</b> {WORK_STATES[state][0]}</span>'
                                 for state, count in counts.items() if count),

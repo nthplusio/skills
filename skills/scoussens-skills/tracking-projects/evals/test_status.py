@@ -15,16 +15,16 @@ from test_record import EXAMPLE, SCRIPT, Scratch, check_text, run
 sys.dont_write_bytecode = True
 
 
-def row(name, state, owner=None, summary=None, **extra):
+def row(name, state, worker=None, summary=None, **extra):
     """One task row as orchestrating-work's run.py writes it, with synthetic names."""
     work = {"state": state, "summary": summary or f"{name} is {state}.", "reason": f"{name} reason"}
-    owner = {"id": f"T-{name}", "label": f"Worker thread {name}", "state": "active", "location": f"orch/demo/{name}",
-             **(owner or {})}
-    return {"id": name, "title": f"Do {name}", "owner": owner, "work": work, **extra}
+    worker = {"id": f"T-{name}", "label": f"Worker thread {name}", "state": "active", "location": f"orch/demo/{name}",
+              **(worker or {})}
+    return {"id": name, "title": f"Do {name}", "worker": worker, "work": work, **extra}
 
 
 def status(*tasks, **top):
-    return {"schema_version": 2, "run_id": "demo-2026-12-17", "title": "Demo run", "presentation": {},
+    return {"schema_version": 3, "run_id": "demo-2026-12-17", "title": "Demo run", "presentation": {},
             "updated_at": "2026-12-17T14:00:00+00:00", "tasks": list(tasks), **top}
 
 
@@ -36,7 +36,7 @@ class RunView(Scratch):
 
     def test_each_task_is_a_lane_with_the_record_s_own_state_word(self):
         done = self.view(status(
-            row("a", "working", owner={"href": "https://example.org/threads/T-a"}),
+            row("a", "working", worker={"href": "https://example.org/threads/T-a"}),
             row("b", "blocked", blocker="b is stopped", next_action="The lead restarts it."),
             row("c", "waiting"), row("d", "needs_decision"), row("e", "unknown"), row("f", "ready"),
             row("g", "awaiting_acceptance"), row("h", "delivered"), row("i", "cancelled")))
@@ -44,7 +44,7 @@ class RunView(Scratch):
         view = json.loads(done.stdout)
         self.assertEqual([lane["state"] for lane in view["lanes"]],
                          ["Working", "Held", "Held", "Held", "Held", "Idle", "Idle", "Ended", "Ended"])
-        self.assertEqual(view["lanes"][0]["owner"], "[Worker thread a](https://example.org/threads/T-a)")
+        self.assertEqual(view["lanes"][0]["worker"], "[Worker thread a](https://example.org/threads/T-a)")
         self.assertEqual(view["lanes"][0]["lane"], "1, a")
         self.assertEqual(view["counts"], {"working": 1, "blocked": 1, "waiting": 1, "needs_decision": 1,
                                           "unknown": 1, "ready": 1, "awaiting_acceptance": 1, "delivered": 1,
@@ -68,13 +68,13 @@ class RunView(Scratch):
                           "--format", "markdown").stdout.strip()
         self.assertEqual(len(table.splitlines()), 4)
         self.assertIn("Waits / on a. yes", table)  # a pipe would split the cell and a question mark reads as an ask
-        text = re.sub(r"\| Lane \| Owner.*?\n\n", table + "\n\n", EXAMPLE, count=1, flags=re.S)
+        text = re.sub(r"\| Lane \| Worker.*?\n\n", table + "\n\n", EXAMPLE, count=1, flags=re.S)
         self.assertIn("| 2, b |", text)
         self.assertNotIn("T-lane-3", text)  # the example's own rows are gone
         self.assertEqual(check_text(text), [])
 
     def test_a_file_that_is_not_a_status_record_is_refused_with_the_command_that_writes_one(self):
-        for record in ({"tasks": []}, status(), {"schema_version": 1, "tasks": []}, [1], status({"id": "a"})):
+        for record in ({"tasks": []}, status(), {"schema_version": 1, "tasks": []}, status(schema_version=2), [1], status({"id": "a"})):
             with self.subTest(record=record):
                 done = self.view(record)
                 if record == status():

@@ -30,7 +30,7 @@ Include a **Feedback** bullet naming the manual or automatic review mode, a usab
 
 ## Lanes
 
-A table: `Lane | Owner | Branch | State | Now`. One row per worker thread,
+A table: `Lane | Worker | Branch | State | Now`. One row per worker thread,
 person or watcher. State is a plain word: Working, Held, Idle, Watching or
 Ended. **Never put a dropdown chip or other interactive chip in a table**: chip
 syntax contains `|` and breaks the row, and repeated saves stack escape

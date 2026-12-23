@@ -5880,12 +5880,12 @@ def cmd_transfer(args):
                 "next": f"run reconcile --entry --writer {args.writer} before any effect"}
 
 
-OWNER_STATE = {"pending": "waiting", "running": "active", "handed-off": "complete", "error": "blocked",
+WORKER_STATE = {"pending": "waiting", "running": "active", "handed-off": "complete", "error": "blocked",
                "cancelled": "closed", "pruned": "closed"}
 
 
 def status_record(run, out, link_prefix=None):
-    """One row per task, in the shape the dashboard skill's status contract reads (schema_version 2). out is the
+    """One row per task, in the shape the dashboard skill's status contract reads (schema_version 3). out is the
     run's overview, so a row and the report count a task the same way. Beyond the minimum a row carries `blocker`
     and `next_action`, an agent's `last_checked_at`, and the record carries `history`, the latest changes."""
     rows = []
@@ -5893,36 +5893,36 @@ def status_record(run, out, link_prefix=None):
         task = run.tasks.get(row["name"], {})
         kind = {"worker": "Worker", "subplanner": "Second-level lead", "verifier": "Verifier"}[row["type"]]
         label = "The lead, doing it itself" if row["handleTerm"] == "lead" else f"{kind} {row['handleKind']}"
-        owner = {"id": row["agentId"] or f"unassigned-{row['name']}",
-                 "label": label if row["agentId"] else "Not assigned yet",
-                 "state": OWNER_STATE[row["status"]],
-                 "location": "in the lead's checkout" if row["whereabouts"] == "in-place" else row["branch"]}
+        worker = {"id": row["agentId"] or f"unassigned-{row['name']}",
+                  "label": label if row["agentId"] else "Not assigned yet",
+                  "state": WORKER_STATE[row["status"]],
+                  "location": "in the lead's checkout" if row["whereabouts"] == "in-place" else row["branch"]}
         if row["history"] and row["history"][-1]["closed"]:
-            owner["state"] = "closed"
-            owner["activity"] = f"Closed at {row['history'][-1]['closed']['at']}."
+            worker["state"] = "closed"
+            worker["activity"] = f"Closed at {row['history'][-1]['closed']['at']}."
         if row["agentId"] and row["handleKind"] == "thread" and link_prefix:
-            owner["href"] = link_prefix.rstrip("/") + "/" + row["agentId"]
+            worker["href"] = link_prefix.rstrip("/") + "/" + row["agentId"]
         if row["status"] == "running":
             look = row["inspected"]
-            owner["activity"] = (f"Dispatched {row['startedAt']} ({hours_since(row['startedAt'], run.at):.1f} h ago) on "
+            worker["activity"] = (f"Dispatched {row['startedAt']} ({hours_since(row['startedAt'], run.at):.1f} h ago) on "
                                  f"{row['model']}, attempt {row['attempts']}.")
             if look:
-                owner["activity"] += f" Its agent was {look['state']} when the lead inspected it at {look['at']}."
-                owner["last_checked_at"] = look["at"]
-                owner["state"] = {"working": "active", "idle": "waiting", "blocked": "blocked",
+                worker["activity"] += f" Its agent was {look['state']} when the lead inspected it at {look['at']}."
+                worker["last_checked_at"] = look["at"]
+                worker["state"] = {"working": "active", "idle": "waiting", "blocked": "blocked",
                                   "unreachable": "unreachable"}[look["state"]]
             if run.sighting(row) == "unknown":
-                owner["state"] = "unreachable"
-                owner["activity"] += " Nothing has shown it at work lately, so the lead has to inspect it."
-        elif row["status"] == "handed-off" and "activity" not in owner:
-            owner["activity"] = (f"Handed off attempt {row['attempts']} at {row['finishedAt']}; "
+                worker["state"] = "unreachable"
+                worker["activity"] += " Nothing has shown it at work lately, so the lead has to inspect it."
+        elif row["status"] == "handed-off" and "activity" not in worker:
+            worker["activity"] = (f"Handed off attempt {row['attempts']} at {row['finishedAt']}; "
                                  f"{'accepted' if run.passed(row) else 'not accepted yet'}.")
         if row["handoffPath"]:
-            owner["handoff"] = row["handoffPath"]
+            worker["handoff"] = row["handoffPath"]
         title = (task.get("scopedGoal") or row["name"]).strip().splitlines()[0]
         work, next_action = work_status(run, row, out)
         entry = {"id": row["name"], "title": title if len(title) <= 90 else title[:87] + "...",
-                 "owner": owner, "work": work}
+                 "worker": worker, "work": work}
         if work["state"] in ("blocked", "needs_decision", "unknown"):
             entry["blocker"] = work["reason"]
         if next_action:
@@ -5931,7 +5931,7 @@ def status_record(run, out, link_prefix=None):
         if unmet:
             entry["blocked_by"] = unmet
         rows.append(entry)
-    record = {"schema_version": 2, "run_id": run.meta["runId"],
+    record = {"schema_version": 3, "run_id": run.meta["runId"],
               "title": run.plan.get("summary") or run.plan["rootSlug"],
               "presentation": {"actions": out["actions"], "gates": out["gates"]},
               "updated_at": run.at.isoformat(timespec="milliseconds"), "tasks": rows}
