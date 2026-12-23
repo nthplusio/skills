@@ -1,6 +1,7 @@
 """Resolve one installed skill, without importing or executing a candidate installation."""
 
 import hashlib
+import io
 import json
 import os
 import re
@@ -19,44 +20,53 @@ def invocation(skill=SKILL):
             for name in ("run", "quality", "recover", "decisions")}
 
 
-_digests = {}
+_installation = None
 
 
 def fingerprint(skill):
     """Read the bytes the host actually selected. In particular, don't search a cache by mtime."""
+    global _installation
     skill = Path(skill).resolve()
     scripts = skill / "scripts"
 
+    def read(*patterns):
+        return [(path, path.read_bytes()) for pattern in patterns for path in sorted(skill.glob(pattern))
+                if path.is_file()]
+
+    files = {"instructions": read("SKILL.md", "references/**/*.md"),
+             "scripts": read("scripts/*.py", "assets/*.json", "config/*.json"),
+             "hooks": read("assets/hooks/**/*.ts", "assets/hooks/**/*.py")}
+    # Compare names and bytes even when sizes and timestamps match. The caller
+    # can edit a lead's binding, so never hand out the cached dictionaries.
+    previous = _installation
+    if previous and previous[0] == files:
+        saved = previous[1]
+        return {**saved, "schemas": saved["schemas"].copy()}
+
+    sources = dict(files["scripts"])
+
     def number(path, name):
-        if not path.is_file():
+        if path not in sources:
             return None
-        match = re.search(rf"^{name}\s*=\s*(\d+)\s*$", path.read_text(), re.M)
+        with io.TextIOWrapper(io.BytesIO(sources[path])) as source:
+            match = re.search(rf"^{name}\s*=\s*(\d+)\s*$", source.read(), re.M)
         return int(match[1]) if match else None
 
-    def digest(*patterns):
-        files = [(path, path.read_bytes()) for pattern in patterns for path in sorted(skill.glob(pattern))
-                 if path.is_file()]
-        # A command may verify the same installation many times. Compare every
-        # name and byte, including edits that preserve both size and timestamp.
-        previous = _digests.get(patterns)
-        if previous and previous[0] == files:
-            return previous[1]
+    def digest(group):
         h = hashlib.sha256()
-        for path, data in files:
+        for path, data in group:
             h.update(path.relative_to(skill).as_posix().encode() + b"\0")
             h.update(hashlib.sha256(data).digest())
-        result = h.hexdigest()
-        if skill == SKILL:
-            _digests[patterns] = files, result
-        return result
+        return h.hexdigest()
 
-    return {"recorder": number(scripts / "binding.py", "PROTOCOL") or 1,
-            "schemas": {name: number(scripts / f"{name}.py", "VERSION" if name == "lifecycle" else "SCHEMA_VERSION")
-                        for name in ("run", "persistence", "quality", "lifecycle")},
-            "instructions": digest("SKILL.md", "references/**/*.md"),
-            "scripts": digest("scripts/*.py", "assets/*.json", "config/*.json"),
-            "hookProtocol": number(scripts / "binding.py", "HOOK_PROTOCOL") or 1,
-            "hooks": digest("assets/hooks/**/*.ts", "assets/hooks/**/*.py")}
+    result = {"recorder": number(scripts / "binding.py", "PROTOCOL") or 1,
+              "schemas": {name: number(scripts / f"{name}.py", "VERSION" if name == "lifecycle" else "SCHEMA_VERSION")
+                          for name in ("run", "persistence", "quality", "lifecycle")},
+              "instructions": digest(files["instructions"]), "scripts": digest(files["scripts"]),
+              "hookProtocol": number(scripts / "binding.py", "HOOK_PROTOCOL") or 1, "hooks": digest(files["hooks"])}
+    if skill == SKILL:
+        _installation = files, {**result, "schemas": result["schemas"].copy()}
+    return result
 
 
 def installed_amp(root):
