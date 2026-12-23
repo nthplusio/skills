@@ -99,8 +99,9 @@ def sections(text, required):
     return doc
 
 
-def outcome_links(text, marker, entries, ledger):
+def outcome_links(text, marker, entries, ledger, *, cancelled=False):
     """Match the consolidation contract against the generated plan's decision rows, not the whole ledger."""
+    text = text.replace("\r\n", "\n")
     if [line for line in text.splitlines() if "<!-- orchestration-" in line] != [marker]:
         raise ValueError("expected one outcome marker")
     doc = sections(text, ("Outcome", "Criteria and evidence", "Delivery", "Follow-ups", "Decisions"))
@@ -111,12 +112,14 @@ def outcome_links(text, marker, entries, ledger):
     for row in doc["Decisions"].splitlines():
         if not row.strip() or row == f"[Decision ledger](../../{ledger})":
             continue
-        match = re.fullmatch(r"- (D[1-9][0-9]*): (\w+) (.+?) · (.+)", row)
-        if not match or not match[4].strip() or "](" in match[4]:
+        detail, _, summary = row.partition(" · ")
+        match = re.fullmatch(r"- (D[1-9][0-9]*): (\w+) (.+)", detail)
+        if not match or not summary.strip() or "](" in summary:
             raise ValueError("expected a scoped decision with a disposition and plain-text summary")
-        ident, status, disposition, _ = match.groups()
+        ident, status, disposition = match.groups()
         entry = pending.pop(ident, None)
-        if not entry or entry["status"] != status or status == "open":
+        if not entry or entry["status"] != status or (
+                status == "open" and not (cancelled and doc["Outcome"].startswith("Cancelled:"))):
             raise ValueError("decision differs from the committed scope or ledger")
         if disposition == "local":
             continue
@@ -131,6 +134,7 @@ def outcome_links(text, marker, entries, ledger):
 
 
 def check_adr(text):
+    text = text.replace("\r\n", "\n")
     doc = sections(text, ("Context", "Consequences"))
     statuses = re.findall(r"^Status: *(.*)$", text, re.M)
     if "Status" in doc:
@@ -156,6 +160,7 @@ class Records:
         if closing and closing not in self.ids:
             self.ids.append(closing)
         self.files = [self.plan]
+        self.ledger = None
         self.notes = set()
         if self.ids:
             self.ledger = run.ledger_file.relative_to(self.root).as_posix()
@@ -170,8 +175,10 @@ class Records:
         self.current = self.read(self.plan) if (self.root / self.plan).exists() else None
         self.consolidated = self.marker.encode() in (self.current or b"").splitlines()
         self.adrs = set()
-        if closing and self.consolidated:
-            self.adrs = outcome_links(self.current.decode(), self.marker, self.entries, self.ledger)
+        cancelled = getattr(run, "goal", {}).get("status") == "cancelled"
+        # An outcome marker alone still protects a legacy plan from regeneration.
+        if self.consolidated and (closing or cancelled or (run.quality or {}).get("checks")):
+            self.adrs = outcome_links(self.current.decode(), self.marker, self.entries, self.ledger, cancelled=cancelled)
             for name in sorted(self.adrs):
                 check_adr(self.read(name).decode())
                 self.files.append(name)

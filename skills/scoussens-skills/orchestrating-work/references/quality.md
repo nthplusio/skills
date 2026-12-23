@@ -94,6 +94,8 @@ Each run needs its own current evidence. A pass in one run never covers a criter
 
 The check reads every run again each time, so a change after integration reopens an earlier run. When a later run's commit moves HEAD past what an earlier run's final verifier checked, that pass and every `--of run` check of that run go stale. Before the goal can be delivered, the earlier run needs a fresh final check and a new check of its criteria.
 
+A passing `--of run` check stays valid at its original candidate through that run's closing records: its generated plan, required decision records with unchanged rulings, and one conversion of the committed plan to an outcome with any new linked ADRs. The recorder checks every commit. A merge, hand edit or unrelated change invalidates the check even if later reverted. `acceptance.release` stays false at the new revision. After `resume`, observe the workers again before reading goal acceptance and closeout.
+
 Three things require `goalWide` to be accepted:
 
 - `record --kind delivery`, which also requires the run's own `goalAccepted`. It stores the latest check of every live criterion of each accepted run, with its state and run name, and the state of every run.

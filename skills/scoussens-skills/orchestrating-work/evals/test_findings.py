@@ -284,6 +284,75 @@ class StopRules(GoalRuns, Quality):
     def test_required_notes_then_consolidation(self):
         self.consolidate(self.close_records(notes=True))
 
+    def test_checker_and_restarted_stop_read_the_same_outcome_files(self):
+        adr = "Status: Accepted\n## Context\nConflict.\n## Choice\nKeep offset.\n## Consequences\nNo guessing.\n"
+        existing = self.root / "docs/adr"
+        existing.mkdir(parents=True)
+        (existing / "reuse.md").write_text(adr)
+        (existing / "rewrite.md").write_text(adr + "Earlier decision.\n")
+        plan = self.close_records(block=True)
+        tip = self.git("rev-parse", "HEAD")
+        checker = SKILL.parent / "consolidating-orchestration" / "scripts" / "check.py"
+        outcome = ("<!-- orchestration-outcome: first -->\n## Outcome\nPartial: R1 remains unmet.\n"
+                   "## Criteria and evidence\nR1: uncertain date.\n## Delivery\nNo release.\n"
+                   "## Follow-ups\nConfirm date.\n## Decisions\n- D1: answered ADR [Date](../{}) · Keep offset.\n")
+        for link, accepted in (("adr/date.md", True), ("decisions/date.md", True), ("adr/crlf.md", True),
+                               ("adr/reuse.md", True), ("adr/rewrite.md", False), ("adr/executable.md", False),
+                               ("adr/nested/date.md", False), ("adr/./date.md", False), ("custom/date.md", False),
+                               ("adr/alias.md", False), ("adr/draft.md", False), ("adr/incomplete.md", False)):
+            with self.subTest(link=link):
+                path = self.root / "docs" / link
+                path.parent.mkdir(parents=True, exist_ok=True)
+                newline = "\r\n" if link == "adr/crlf.md" else "\n"
+                text = outcome.format(link)
+                if link == "adr/incomplete.md":
+                    text = text.replace("No release.", "")
+                plan.write_bytes(text.replace("\n", newline).encode())
+                if link == "adr/alias.md":
+                    path.with_name("real.md").write_text(adr)
+                    path.symlink_to("real.md")
+                else:
+                    content = adr.replace("Accepted", "Draft") if link == "adr/draft.md" else adr
+                    path.write_bytes(content.replace("\n", newline).encode())
+                    if link == "adr/executable.md":
+                        path.chmod(0o755)
+                self.git("add", plan, path)
+                checked = subprocess.run([sys.executable, "-B", checker, plan.relative_to(self.root), "--adr-dir", "docs"],
+                                         cwd=self.root, env=self.env, capture_output=True, text=True)
+                self.assertEqual(checked.returncode, 0 if accepted else 2, checked.stderr)
+                self.git("commit", "-qm", "outcome", "--", plan, path)
+                self.enter()
+                out = self.ok("next")
+                self.assertEqual(out["delivery"], "accepted-with-limits" if accepted else "open")
+                self.assertEqual(out["goalWide"]["closeout"], accepted)
+                self.assertFalse(out["goalAccepted"] or out["acceptance"]["release"])
+                self.git("switch", "--detach", tip)
+
+    def test_cancelled_outcome_keeps_an_open_local_decision_after_restart(self):
+        self.begin("first")
+        self.enter()
+        self.ask(block="first/dates")
+        self.original("stop", "cancel", "Stop")
+        self.ok("record", "--kind", "cancel", "--principal", "owner", "--source-ref", "stop", "--authenticated",
+                "--text", "Stop", *self.writer())
+        record = self.ok("plan-record", *self.writer())["repositoryPlan"]
+        self.git("add", *record["files"])
+        self.git("commit", "-qm", "cancelled plan", "--", *record["files"])
+        self.assertTrue(self.ok("next")["repositoryPlan"]["readyToConsolidate"])
+        plan = self.root / record["path"]
+        plan.write_text("<!-- orchestration-outcome: first -->\n## Outcome\nCancelled: owner stopped work.\n"
+                        "## Criteria and evidence\nR1 unchecked.\n## Delivery\nNone.\n## Follow-ups\nNone.\n"
+                        "## Decisions\n- D1: open local · Abandoned.\n")
+        checker = SKILL.parent / "consolidating-orchestration" / "scripts" / "check.py"
+        subprocess.run([sys.executable, "-B", checker, record["path"]], cwd=self.root, env=self.env,
+                       capture_output=True, check=True)
+        self.git("commit", "-qm", "cancelled outcome", "--", plan)
+        self.enter()
+        out = self.ok("next")
+        self.assertEqual(out["delivery"], "cancelled")
+        self.assertTrue(out["repositoryPlan"]["committed"] and out["goalWide"]["closeout"])
+        self.assertFalse(out["goalAccepted"] or out["goalWide"]["accepted"])
+
     def test_generated_plan_then_consolidation_with_only_its_linked_adr(self):
         plan = self.close_records(block=True)
         generated = plan.read_bytes()

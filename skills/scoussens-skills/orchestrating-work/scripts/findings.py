@@ -287,7 +287,7 @@ def record_history(run, top, revision, head, records, generated):
     if head == revision:
         return not records.consolidated
     chain = git(top, "--no-replace-objects", "rev-list", "--parents", "--first-parent", f"{revision}..{head}", "--")
-    if not chain or blob(head, records.ledger) != records.read(records.ledger):
+    if not chain or (records.ledger and blob(head, records.ledger) != records.read(records.ledger)):
         return False
     paths = {(records.root / name).relative_to(top).as_posix(): name for name in records.files}
     expected = head
@@ -319,7 +319,7 @@ def record_history(run, top, revision, head, records, generated):
             # Only one transition from a committed active plan to its outcome, with new ADRs alongside it.
             if (saw_outcome or not records.consolidated or changed[records.plan] != records.current
                     or changed.keys() - {records.plan} - records.adrs or blob(parent, records.plan) != generated
-                    or not same_rulings(blob(parent, records.ledger))
+                    or (records.ledger and not same_rulings(blob(parent, records.ledger)))
                     or any(blob(parent, name) != records.read(name) for name in records.notes)
                     or any(blob(commit, name) != records.read(name) for name in records.adrs)):
                 return False
