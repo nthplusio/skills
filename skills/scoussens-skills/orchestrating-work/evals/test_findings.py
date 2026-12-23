@@ -214,6 +214,104 @@ class StopRules(GoalRuns, Quality):
         return {"run": "first", "condition": {"after": "review@1", "repair": "repair@1", "review": "review@2"},
                 "reviewedRevision": revision, "exceptions": {"review@2:failure": "Treat the second date as uncertain"}}
 
+    def close_records(self, *, notes=False, block=False):
+        rule = self.review_after_repair()
+        decision = self.ask("Stop and document the uncertain date", block="first/repair" if block else None)
+        if notes:
+            self.decide("notes", decision)
+        self.link_answer(decision, purpose="limitation", **rule)
+        self.ok("accept-limits", "--decision", decision, *self.writer())
+        self.archived.update(self.handles())
+        self.ok("record-close", "--evidence", self.observe()["observation"]["id"], *self.writer())
+        ledger = ".nthplusio-skills/decisions.json"
+        self.git("add", ledger)
+        self.git("commit", "-qm", "closing ruling", "--", ledger)
+        record = self.ok("next")["repositoryPlan"]
+        self.assertEqual(record["decisionIds"], [decision])
+        self.assertEqual(record["readyToConsolidate"], not notes and not block)
+        if notes:
+            name = f".nthplusio-skills/decisions/{decision}.md"
+            self.assertIn(name, record["files"])
+            note = self.root / name
+            original = note.read_bytes()
+            note.write_bytes(original + b"Other evidence\n")
+            self.assertEqual(self.ok("next")["delivery"], "open")
+            note.write_bytes(original)
+        if block:
+            self.assertEqual(record["state"], "stale")
+            self.ok("plan-record", *self.writer())
+        if notes or block:
+            self.git("add", *record["files"])
+            self.assertFalse(self.ok("next")["repositoryPlan"]["readyToConsolidate"])
+            self.git("commit", "-qm", "required records", "--", *record["files"])
+        out = self.ok("next")
+        self.assertEqual(out["delivery"], "accepted-with-limits")
+        self.assertTrue(out["repositoryPlan"]["readyToConsolidate"])
+        return self.root / record["path"]
+
+    def consolidate(self, plan, *, adr=False):
+        files = [plan.relative_to(self.root).as_posix()]
+        decision = "- None recorded."
+        if adr:
+            decision = "- D1: answered ADR [Date policy](../adr/0001-date.md) · Preserve uncertainty."
+            files.append("docs/adr/0001-date.md")
+            path = self.root / files[-1]
+            path.parent.mkdir()
+            path.write_text("Status: Accepted\n## Context\nSources conflict.\n## Decision\nLeave dates uncertain.\n"
+                            "## Consequences\nNo invented dates.\n")
+        plan.write_text("<!-- orchestration-outcome: first -->\n# first\n## Outcome\nAccepted with documented limits.\n"
+                        "## Criteria and evidence\nR1 unmet after the second review.\n## Delivery\nNo release.\n"
+                        f"## Follow-ups\nConfirm the second date.\n## Decisions\n{decision}\n")
+        checker = SKILL.parent / "consolidating-orchestration" / "scripts" / "check.py"
+        checked = subprocess.run([sys.executable, "-B", checker, files[0]], cwd=self.root, env=self.env,
+                                 capture_output=True, text=True)
+        self.assertEqual(checked.returncode, 0, checked.stderr)
+        self.git("add", *files)
+        self.git("commit", "-qm", "record partial outcome", "--", *files)
+        self.enter()
+        out = self.ok("next")
+        self.assertEqual(out["delivery"], "accepted-with-limits")
+        self.assertFalse(out["goalAccepted"] or out["acceptance"]["release"])
+        record = out["repositoryPlan"]
+        self.assertEqual(record["state"], "consolidated")
+        self.assertTrue(record["committed"])
+        self.assertFalse(record["readyToConsolidate"])
+        self.assertIn(files[-1], record["files"])
+
+    def test_ledger_alone_then_consolidation(self):
+        self.consolidate(self.close_records())
+
+    def test_required_notes_then_consolidation(self):
+        self.consolidate(self.close_records(notes=True))
+
+    def test_generated_plan_then_consolidation_with_only_its_linked_adr(self):
+        plan = self.close_records(block=True)
+        generated = plan.read_bytes()
+        tip = self.git("rev-parse", "HEAD")
+        body = generated.partition(b"\n")[2] + b"Hand edit\n"
+        for invalid in (f"<!-- orchestration-plan: first {hashlib.sha256(body).hexdigest()} -->\n".encode() + body,
+                        "<!-- orchestration-outcome: first -->\n# Outcome\n- D1: answered local · Stop.\n".encode()):
+            plan.write_bytes(invalid)
+            self.assertEqual(self.ok("next")["delivery"], "open")
+            self.git("commit", "-qm", "hand edit", "--", plan)
+            self.assertEqual(self.ok("next")["delivery"], "open")
+            plan.write_bytes(generated)
+            self.git("commit", "-qm", "restore generated bytes", "--", plan)
+            self.assertEqual(self.ok("next")["delivery"], "open")
+            self.git("switch", "--detach", tip)
+        self.consolidate(plan, adr=True)
+        tip = self.git("rev-parse", "HEAD")
+        for name in ("docs/adr/0001-date.md", "docs/adr/other.md", ".nthplusio-skills/decisions/D9.md", "other.txt"):
+            path = self.root / name
+            path.parent.mkdir(exist_ok=True)
+            path.write_text((self.root / "docs/adr/0001-date.md").read_text() + "Other change.\n")
+            self.git("add", name)
+            self.git("commit", "-qm", "other change", "--", name)
+            self.assertEqual(self.ok("next")["delivery"], "open")
+            self.git("revert", "--no-edit", "HEAD")
+            self.assertEqual(self.ok("next")["delivery"], "open")
+            self.git("switch", "--detach", tip)
+
     def test_only_the_current_owner_can_stop_after_one_repair_with_the_documented_failures(self):
         rule = self.review_after_repair()
         revision = rule["reviewedRevision"]

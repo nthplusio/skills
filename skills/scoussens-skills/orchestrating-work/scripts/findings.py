@@ -265,18 +265,33 @@ def view(record, observed, cover, proofs):
             if count else None}
 
 
-def ledger_only_history(run, top, revision, head, decision):
-    """A net diff would hide a changed result or ruling that a later commit restored."""
+def record_history(run, top, revision, head, records, generated):
+    """Check each transition. A net diff would hide a result or ruling that a later commit restored."""
     import decisions
     import quality
     from run import git
 
-    chain = git(top, "--no-replace-objects", "rev-list", "--parents", "--first-parent", f"{revision}..{head}", "--")
-    if not chain or not run.ledger_file.is_file() or run.ledger_file.is_symlink():
+    def blob(commit, name):
+        value = git(records.root, "--no-replace-objects", "cat-file", "blob", f"{commit}:./{name}")
+        return value.encode() if value is not None else None
+
+    def same_rulings(data):
+        if not data:
+            return False
+        ledger = json.loads(data)
+        return not decisions.ledger_problems(ledger) and all(
+            quality.fingerprint(ledger, i) == quality.fingerprint(run.ledger, i) for i in records.ids)
+
+    if records.current != generated and not records.consolidated and records.current != blob(head, records.plan):
         return False
-    path = run.ledger_file.relative_to(top).as_posix()
-    ruling = quality.fingerprint(run.ledger, decision)
+    if head == revision:
+        return not records.consolidated
+    chain = git(top, "--no-replace-objects", "rev-list", "--parents", "--first-parent", f"{revision}..{head}", "--")
+    if not chain or blob(head, records.ledger) != records.read(records.ledger):
+        return False
+    paths = {(records.root / name).relative_to(top).as_posix(): name for name in records.files}
     expected = head
+    saw_outcome = False
     for line in chain.splitlines():
         parts = line.split()
         if len(parts) != 2 or parts[0] != expected:
@@ -284,16 +299,36 @@ def ledger_only_history(run, top, revision, head, decision):
         commit, parent = parts
         diff = git(top, "--no-replace-objects", "diff-tree", "-r", "--raw", "-z", "--no-renames",
                    "--ignore-submodules=none", parent, commit, "--")
-        header, _, paths = (diff or "").partition("\0")
-        fields = header.split()  # old mode, new mode, old blob, new blob, status
-        if paths != path + "\0" or len(fields) != 5 or fields[1] not in ("100644", "100755"):
+        if not diff or not diff.endswith("\0"):
             return False
-        blob = git(top, "--no-replace-objects", "cat-file", "blob", f"{commit}:{path}")
-        if not blob or (commit == head and blob.encode("utf-8") != run.ledger_file.read_bytes()):
+        parts = diff[:-1].split("\0")
+        if len(parts) % 2:
             return False
-        ledger = json.loads(blob)
-        if decisions.ledger_problems(ledger) or quality.fingerprint(ledger, decision) != ruling:
+        changed = {}
+        for header, path in zip(parts[::2], parts[1::2]):
+            fields = header.split()  # old mode, new mode, old blob, new blob, status
+            if len(fields) != 5 or fields[0] not in (":000000", ":100644") or fields[1] != "100644" or path not in paths:
+                return False
+            name = paths[path]
+            if name in records.adrs and fields[4] != "A":
+                return False
+            changed[name] = blob(commit, name)
+        if records.ledger in changed and not same_rulings(changed[records.ledger]):
             return False
+        if records.plan in changed and changed[records.plan] != generated:
+            # Only one transition from a committed active plan to its outcome, with new ADRs alongside it.
+            if (saw_outcome or not records.consolidated or changed[records.plan] != records.current
+                    or changed.keys() - {records.plan} - records.adrs or blob(parent, records.plan) != generated
+                    or not same_rulings(blob(parent, records.ledger))
+                    or any(blob(parent, name) != records.read(name) for name in records.notes)
+                    or any(blob(commit, name) != records.read(name) for name in records.adrs)):
+                return False
+            saw_outcome = True
+        else:
+            if changed.keys() - {records.plan, records.ledger} - records.notes:
+                return False
+            if any(changed[name] != records.read(name) for name in changed.keys() & records.notes):
+                return False
         expected = parent
     return expected == revision
 
@@ -302,6 +337,7 @@ def stop_receipt(run, decision, *, revalidating=False):
     """Rebuild the owner's exception from the original, never from a standing ledger note or a prior receipt."""
     import directives
     import quality
+    import repo_plan
     import run as recorder
 
     member = run.workspace.name
@@ -350,8 +386,16 @@ def stop_receipt(run, decision, *, revalidating=False):
             or parsed["checked"] != revision
             or evidence["candidate"]["worktree"] != recorder.worktree_digest(top, run.workspace, run.candidate_globs())
             or review["reservation"].get("staleBrief") or quality.verifier_change(run, final)
-            or (head != revision and not (revalidating and ledger_only_history(run, top, revision, head, decision)))):
+            or (not revalidating and head != revision)):
         raise Refusal("the stop rule must name the full current revision checked by the final verifier")
+    try:
+        records = repo_plan.Records(run, decision)
+        generated = repo_plan.render(run, records.entries)
+        if not record_history(run, top, revision, head, records, generated):
+            raise Refusal("the stop rule permits only the reviewed result and its closing records")
+        notes = {name: quality.sha(records.read(name)) for name in records.notes}
+    except (OSError, ValueError) as err:
+        raise Refusal(f"check the closing records: {err}") from err
     summary = quality.summary(run.quality, run.plan, quality.observe(run), quality.live_scopes(run), details=True)
     if summary["issues"] or summary["legacyReviews"] or set(summary["findingBlockers"]) != set(exceptions):
         raise Refusal("document exactly the remaining findings and reconcile any other open reviews")
@@ -367,6 +411,7 @@ def stop_receipt(run, decision, *, revalidating=False):
         failed.update(report["criteria"])
     return {"goal": run.goal["id"], "run": member, "decision": decision, "source": proof["id"],
             "sourceRevision": proof["revision"], "ruling": quality.fingerprint(run.ledger, decision),
+            **({"notes": notes} if notes else {}),
             "plan": run.meta["planDigest"], "inputs": quality.final_inputs(run), "condition": condition,
             "reviewedRevision": revision, "exceptions": exceptions, "failedCriteria": sorted(failed)}
 
