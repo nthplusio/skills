@@ -106,7 +106,7 @@ def lead_range(run, host):
             messages = [m for m in messages if m["id"] in current or m["id"] in known]
     parts = []
     for message in messages:
-        if not intake.original_message(message):
+        if intake.message_origin(message) != "original":
             continue
         if not isinstance(message.get("parts"), dict) or not message["parts"] or message.get("truncated"):
             raise Refusal("incomplete owner message")

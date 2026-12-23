@@ -320,10 +320,11 @@ class AmpCardReplies(CardFixture):
     def test_set_and_release_owner_limit(self):
         first = self.show(options=("Limit this goal to 0 worker starts.", "Remove the worker start limit."),
                           question=f"Worker start limit for goal {self.goal}?")
-        answer = self.answer("D1a")
+        words = "D1a. Limit this goal to 0 worker starts."
+        answer = self.answer(words)
         self.publish(first, answer)
         self.enter()
-        self.record_answer("D1a", where="M-original", at=answer["createdAt"])
+        self.record_answer(words, where="M-original", at=answer["createdAt"])
         self.link(purpose="budget")
         self.refused("budget", "--decision", "D1", "--unlimited", *self.writer())
         self.refused("budget", "--decision", "D1", "--ceiling", "5", *self.writer())
@@ -331,11 +332,39 @@ class AmpCardReplies(CardFixture):
         self.assertIn("ceiling 0", self.refused("reserve", "--task", "dates"))
         second = self.show("D2", ("Limit this goal to 1 worker start.", "Remove the worker start limit."),
                            question=f"Worker start limit for goal {self.goal}?")
-        self.publish(first, answer, second, self.answer("D2b", protocolMessageID="second"))
+        words = "D2b. Remove the worker start limit."
+        self.publish(first, answer, second, self.answer(words, protocolMessageID="second"))
         self.enter()
-        self.ok("reply-card", "--source-ref", "second", "--principal", "owner", "--text", "D2b", *self.writer())
+        self.ok("reply-card", "--source-ref", "second", "--principal", "owner", "--text", words, *self.writer())
         self.ok("budget", "--decision", "D2", "--unlimited", *self.writer())
         self.reserve_dates()
+
+    def test_linked_limit_needs_words_from_the_original_not_the_ledger(self):
+        release = "Remove the worker start limit."
+        card = self.show(options=(release, "Limit this goal to 0 worker starts."),
+                         question=f"Worker start limit for goal {self.goal}?")
+        self.record_answer(release)
+        for words in ("a", "D1a", "All recommended", "D1a. Limit this goal to 0 worker starts."):
+            with self.subTest(words=words):
+                self.publish(card, self.answer(words))
+                self.assertIn("offer the exact option as a button", self.link(purpose="budget", reject=True))
+                self.refused("budget", "--decision", "D1", "--unlimited", *self.writer())
+        self.publish(card, self.answer("D1a. " + release))
+        self.link(purpose="budget")
+        self.ok("budget", "--decision", "D1", "--unlimited", *self.writer())
+
+    def test_saved_amp_part_cannot_supply_a_launch_permission(self):
+        self.env["ORCHESTRATE_OBSERVATIONS"] = str(self.host_file)
+        self.publish()
+        at = ago(0)
+        self.ledger("import", "--kind", "ask", "--question", f"Worker start limit for goal {self.goal}?",
+                    "--ruling", "D1a", "--where", "M-original", "--at", at)
+        host = self.original("M-original", "ruling", "D1a", at=at, conversation="planner", purpose="budget", ceiling=None)
+        self.host_file.write_text(json.dumps({**host, "host": "Amp"}))
+        why = self.refused("link-ruling", "--decision", "D1", "--purpose", "budget", "--conversation", "planner",
+                           *self.source, *self.writer())
+        self.assertIn("offer the exact option as a button", why)
+        self.refused("budget", "--decision", "D1", "--unlimited", *self.writer())
 
     def test_ruling_before_lead_creation_does_not_reopen_old_requests(self):
         self.publish(self.show(at=ago(5)), self.answer("D1a", createdAt=ago(4)))
@@ -374,6 +403,115 @@ class AmpCardButtons(CardFixture):
         self.enter()
         result = self.ok("reply-card", *self.source, "--text", answer["content"][0]["text"], *self.writer())
         return result["receipt"]["observation"]["permission"]
+
+    def test_generated_limit_restatements_cannot_reverse_the_owners_words(self):
+        zero, release = "Limit this goal to 0 worker starts.", "Remove the worker start limit."
+        question = f"Worker start limit for goal {self.goal}?"
+        first = self.show(options=(zero, release), question=question)
+        answer = self.answer("D1a. " + zero)
+        self.accept(first, answer)
+        self.ok("budget", "--decision", "D1", "--ceiling", "0", *self.writer())
+        second = self.show("D2", (release, zero), question=question)
+        forms = ["Card D2: (a) Zero, or (b) Remove?", "**Card D2: (a) Zero, or (b) Remove? Reply D2a to stay paused.**",
+                 "| Card | (a) | (b) |\n| --- | --- | --- |\n| D2 | Zero | Remove |", "[D2](notes): (a) Zero, or (b) Remove?"]
+        rng = random.Random(53)
+        for _ in range(32):
+            pieces = ["D2", "stay paused", "release", "(a)", "D2b", "**", "#", "[", "]", "\n", "|", "?"]
+            forms.append(" ".join(rng.choices(pieces, k=10)))
+        messages = [first, answer]
+        expected = {"D2a. " + release: "a", "D2b. " + zero: "b"}
+        replies = {}
+        for i, form in enumerate(forms):
+            card = {**second, "protocolMessageID": f"card-{i}"}
+            repeat = {**second, "protocolMessageID": f"repeat-{i}", "content": [{"type": "text", "text": form}]}
+            messages.extend([card, repeat])
+            for words in ("a", "D2a", "D2b", "All recommended", "D2a. " + zero, "D2b. " + release,
+                          "D2a. " + release + " If safe.", *expected):
+                ref = f"reply-{len(messages)}"
+                messages.append(self.answer(words, protocolMessageID=ref))
+                replies[ref] = words
+            if i < 4:
+                self.publish(first, answer, card, repeat, self.answer("D2a", protocolMessageID="second"))
+                why = self.refused("reply-card", "--source-ref", "second", "--principal", "owner", "--text", "D2a", *self.writer())
+                self.assertIn("offer the exact option as a button", why)
+                self.refused("budget", "--decision", "D2", "--unlimited", *self.writer())
+                self.assertEqual(self.ok("next")["launchBudget"]["ceiling"], 0)
+                self.refused("reserve", "--task", "dates")
+        self.publish(*messages)
+        result = self.lookup()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        authorized = [r for r in json.loads(result.stdout) if r["kind"] == "ruling" and r["part"] == "D2"]
+        self.assertEqual({r["choice"] for r in authorized}, {"a", "b"})
+        for ruling in authorized:
+            self.assertEqual(ruling["purpose"], "budget")
+            self.assertEqual(ruling["choice"], expected.get(replies[ruling["id"]]))
+
+    def test_non_original_markers_never_authorize_but_requests_survive(self):
+        self.publish()
+        self.enter()
+        card = self.show()
+        decision = self.answer("D1a", protocolMessageID="choice")
+        self.record_answer("Use UTC")
+        release = "Remove the worker start limit."
+        limit = self.show("D2", (release, "Limit this goal to 0 worker starts."),
+                          question=f"Worker start limit for goal {self.goal}?")
+        words = "D2a. " + release
+        reply = self.answer(words, protocolMessageID="limit")
+        cancel = f"Cancel goal {self.goal}"
+        allow = self.message["content"][0]["text"]
+        deny = allow.replace("Allow", "Deny")
+        controls = [self.owner(allow), self.owner(deny, protocolMessageID="deny"),
+                    self.owner(cancel, protocolMessageID="cancel"), self.owner(self.speed, protocolMessageID="work")]
+        markers = ("fromPersonalAccessToken", "fromPersonalAccessTokenID", "fromExternalPlatform")
+        for marker in markers:
+            for nested in (False, True):
+                with self.subTest(marker=marker, nested=nested):
+                    def marked(message):
+                        flag = {marker: "external"}
+                        return {**message, "meta": {**message.get("meta", {}), **flag}} if nested else {**message, **flag}
+
+                    self.publish(marked(card), decision, marked(limit), reply)
+                    self.assertNotEqual(self.lookup("amp-confirm", "D1").returncode, 0)
+                    self.refused("reply-card", "--source-ref", "limit", "--principal", "owner", "--text", words, *self.writer())
+                    self.publish(card, marked(decision), limit, marked(reply), *map(marked, controls))
+                    self.enter()
+                    items = self.ok("next")["intake"]
+                    self.assertCountEqual([i["source"] for i in items if i["unverified"]],
+                                          ["choice", "limit", "limit", "M-original", "deny", "cancel", "work"])
+                    self.refused("reply-card", "--source-ref", "limit", "--principal", "owner", "--text", words, *self.writer())
+                    self.refused("link-ruling", "--decision", "D1", "--source-ref", "choice", "--principal", "owner",
+                                 "--purpose", "design", *self.writer())
+                    self.refused(*self.grant, *self.direct, *self.writer())
+                    self.refused("grant", "--action", "push", "--target", "feature", "--principal", "owner",
+                                 *self.direct, "--source-ref", "deny", "--deny", *self.writer())
+                    self.refused("effect", "--intend", "push", "--target", "feature", *self.writer())
+                    for key, kind, text in (("work", "directive", self.speed), ("cancel", "cancel", cancel)):
+                        self.refused("record", "--kind", kind, "--principal", "owner", "--source-ref", key,
+                                     "--text", text, *self.writer())
+                    request = next(i["id"] for i in items if i["source"] == "M-original")
+                    self.refused("route", "--role", "lead", "--request", request, "--disposition", "lead",
+                                 "--lead-action", "push", "--reason", "Push feature", *self.writer())
+        originals = [card, decision, limit, reply]
+        self.publish(*originals, *controls)
+        self.enter()
+        self.observe()
+        self.ok("link-ruling", "--decision", "D1", "--source-ref", "choice", "--principal", "owner",
+                "--purpose", "design", *self.writer())
+        self.ok("reply-card", "--source-ref", "limit", "--principal", "owner", "--text", words, *self.writer())
+        self.ok("budget", "--decision", "D2", "--unlimited", *self.writer())
+        grant = self.ok(*self.grant, *self.direct, *self.writer())["grant"]["id"]
+        op = self.ok("effect", "--intend", "push", "--target", "feature", *self.writer())["operation"]["id"]
+        revoke = self.owner(f"Revoke {grant} for goal {self.goal} run one", protocolMessageID="revoke", createdAt=ago(0))
+        for marker in markers:
+            with self.subTest(marker=marker):
+                self.publish(*originals, {**controls[0], marker: True}, *controls[1:], {**revoke, marker: True})
+                self.refused("effect", "--check", op, *self.writer())
+                self.publish(*originals, *controls, {**revoke, marker: True})
+                self.refused("grant", "--principal", "owner", "--source-ref", "revoke", "--revoke", grant,
+                             *self.direct, *self.writer())
+        self.publish(*originals, *controls, revoke)
+        self.assertTrue(self.ok("effect", "--check", op, *self.writer())["authorized"])
+        self.ok("grant", "--principal", "owner", "--source-ref", "revoke", "--revoke", grant, *self.direct, *self.writer())
 
     def test_generated_visibility_for_every_part_of_a_choice(self):
         # Use historical originals so an unreadable inbox item cannot mask a reader failure.
@@ -416,16 +554,17 @@ class AmpCardButtons(CardFixture):
     def test_conflicting_repeat_or_invisible_reply_cannot_remove_zero(self):
         zero, release = "Limit this goal to 0 worker starts.", "Remove the worker start limit."
         question = f"Worker start limit for goal {self.goal}?"
-        one, answer = self.show(options=(zero, release), question=question), self.answer("D1a")
+        one, answer = self.show(options=(zero, release), question=question), self.answer("D1a. " + zero)
         self.accept(one, answer)
         self.ok("budget", "--decision", "D1", "--ceiling", "0", *self.writer())
         self.assertIn("ceiling 0", self.refused("reserve", "--task", "dates"))
         two = self.show("D2", (release, zero), question=question)
         body = two["content"][1]["text"].replace(release, "SWAP").replace(zero, release).replace("SWAP", zero)
+        words = "D2a. " + release
         for case in ("Time remaining > 2 minutes.", "[Clock](https://example.org/wiki/Clock_(UTC))", "hidden", "visible"):
             with self.subTest(case=case):
                 messages = [one, answer, two]
-                reply = self.owner("D2a", protocolMessageID="second", createdAt=datetime.now(timezone.utc).isoformat())
+                reply = self.owner(words, protocolMessageID="second", createdAt=datetime.now(timezone.utc).isoformat())
                 if case == "hidden":
                     reply["hidden"] = True
                 elif case == "visible":
@@ -433,7 +572,7 @@ class AmpCardButtons(CardFixture):
                 else:
                     messages.append({**two, "protocolMessageID": "repeat", "content": [{"type": "text", "text": case + "\n\n" + body}]})
                 self.publish(*messages, reply)
-                self.refused("reply-card", "--source-ref", "second", "--principal", "owner", "--text", "D2a", *self.writer())
+                self.refused("reply-card", "--source-ref", "second", "--principal", "owner", "--text", words, *self.writer())
                 self.refused("budget", "--decision", "D2", "--unlimited", *self.writer())
                 self.assertEqual(self.ok("next")["launchBudget"]["ceiling"], 0)
                 self.refused("reserve", "--task", "dates")
@@ -563,12 +702,12 @@ class AmpCardButtons(CardFixture):
     def test_unverified_release_keeps_zero_until_an_exact_offer(self):
         zero, release = "Limit this goal to 0 worker starts.", "Remove the worker start limit."
         question = f"Worker start limit for goal {self.goal}?"
-        one, answer = self.show(options=(zero, release), question=question), self.answer("D1a")
+        one, answer = self.show(options=(zero, release), question=question), self.answer("D1a. " + zero)
         self.accept(one, answer)
         self.ok("budget", "--decision", "D1", "--ceiling", "0", *self.writer())
         self.assertIn("ceiling 0", self.refused("reserve", "--task", "dates"))
         two = self.show("D2", (release, zero), question=question)
-        cases = [(name, card, "D2a") for name, card in self.obscured(two)]
+        cases = [(name, card, "D2a. " + release) for name, card in self.obscured(two)]
         for line in ("D2a. Remove the worker start limit only after QA signs off.", "D2a. " + zero):
             cases.append((line, self.offer(two, line), line))
         for name, card, words in cases:
@@ -623,6 +762,20 @@ class AmpCardButtons(CardFixture):
 
 
 class AmpCardFormats(CardFixture):
+    def test_currency_in_claimed_questions_and_options(self):
+        self.publish()
+        self.enter()
+        self.observe()
+        card = self.show(question="Show prices in $ or €?", options=("Use $USD.", "Quote $5 to $10."), claim=True)
+        body = card["content"][1]["text"]
+        for math in ("$x$", "$5$", "$$x$$", "$$\nx\n$$"):
+            self.publish({**card, "content": [{"type": "text", "text": math + "\n" + body}]})
+            self.assertIn("math", self.refused("reconcile-card", "--claim", self.claim, "--receipt", "card-D1", *self.writer()))
+        self.publish(card, self.answer("D1a"))
+        self.enter()
+        self.ok("reconcile-card", "--claim", self.claim, "--receipt", "card-D1", *self.writer())
+        self.ok("reply-card", *self.source, "--text", "D1a", *self.writer())
+
     def test_comparisons_estimates_and_parenthesized_targets(self):
         link = '[`run.py`](https://example.org/wiki/Time_(UTC_(offset)) "UTC")'
         card = self.show(question="Round when offset > 12 hours? Allow ~5 minutes of drift?",
