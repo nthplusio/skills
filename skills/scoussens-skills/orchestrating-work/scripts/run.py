@@ -771,8 +771,7 @@ def check_plan(plan, settings, depth, kinds=None, run=None):
         warnings.append("plan.acceptanceCriteria is empty; the final check has nothing to check against")
     if any(path[:1] in (("tasks",), ("outcomes",), ("leadModel",)) for path, _ in shape):
         return errors, warnings
-    models = run.seat_models() if run else None
-    seat_errors, seat_warnings = sibling("planning").check_seats(plan, settings, lifecycle(), models)
+    seat_errors, seat_warnings = sibling("planning").check_seats(plan, settings, lifecycle(), run)
     errors.extend(seat_errors)
     warnings.extend(seat_warnings)
     if any(t.get("seat") for t in tasks) and (not all(t.get("seat") for t in tasks) or not plan.get("acceptanceCriteria")):
@@ -1608,25 +1607,6 @@ class Run:
         if row["status"] == "pending":
             return self.tasks[row["name"]]["model"]
         return self.suggested_model(row) or row["model"]
-
-    def seat_models(self):
-        """Count each task once. A reservation binds its model until dispatch or release."""
-        models = {}
-        for name, task in self.tasks.items():
-            row = self.rows.get(name)
-            if not task.get("seat") or not row or row["status"] == "pruned":
-                continue
-            bound = self.slots.get(name, {}).get("assignment", {}).get("model")
-            if bound:
-                models[name] = bound
-            elif row["status"] == "pending" or row["type"] == "verifier":
-                continue  # The active profile supplies the seat.
-            elif self.retry_reason(row) and not self.superseded(name) and row["attempts"] < self.limit(row):
-                if not task.get("modelHold"):
-                    models[name] = self.launch_model(row)
-            else:
-                models[name] = row["model"]
-        return models
 
     def running(self):
         return [r for r in self.rows.values() if r["status"] == "running"]
@@ -3794,6 +3774,7 @@ def reservation(run, row, assignment, reuse=None):
     issued = assignment["issued"]
     binding = {"run": run.meta["runId"], "task": row["name"], "attempt": row["attempts"] + 1,
                "plan": run.meta["planDigest"], "paths": assignment["paths"],
+               "type": row["type"], "seatReason": assignment["task"].get("seatReason"),
                "seat": assignment["task"].get("seat"), "model": assignment["model"], "brief": issued.get("digest")}
     if issued:
         binding["issued"] = issued
@@ -3813,7 +3794,7 @@ def cmd_reserve(args):
         run = open_run(args)
         row, task = run.row(args.task), run.tasks.get(args.task)
         assignment = launch_gate(run, row, args.reuse)
-        errors, warnings = sibling("planning").check_seats(run.plan, run.settings, lifecycle(), run.seat_models())
+        errors, warnings = sibling("planning").check_seats(run.plan, run.settings, lifecycle(), run)
         if errors and not assignment.get("recovery"):
             raise Refusal("cannot reserve:\n  " + "\n  ".join(errors + warnings))
         warnings.extend(errors)
@@ -4041,6 +4022,7 @@ def cmd_dispatch(args):
         if stale:
             row["history"][-1]["reservation"]["staleBrief"] = True
         if run.settings.get("seatPlan"):
+            row["history"][-1]["reservation"].update(type=row["type"], model=model, seatReason=task.get("seatReason"))
             row["history"][-1]["modelProfile"] = lifecycle().model_profile(run.settings)
             if send:
                 row["history"][-1]["send"] = {**send, "receipt": assignment["receipt"]}

@@ -3,6 +3,7 @@
 The outcome breakdown in plan.json: whether planning, not only a decision reference, accounts for the goal before the
 lead may wait. Seat checks use the same frozen settings and seat resolver as run.py."""
 
+from itertools import permutations
 import json
 import subprocess
 import sys
@@ -29,7 +30,8 @@ def outcome(text, *criteria, **extra):
 
 
 class SeatBalance(goals.GoalRuns):
-    settings = {"seats": {"lead": "openai/gpt-6.3-astra@high", "worker": "openai/gpt-6.3-astra@high",
+    settings = {"limits": {"concurrent": 8},  # Two generated orders share the host pool.
+                "seats": {"lead": "openai/gpt-6.3-astra@high", "worker": "openai/gpt-6.3-astra@high",
                           "worker_judgment": "openai/gpt-6.3-astra@xhigh", "worker_mechanical": "openai/gpt-6.3-astra@medium",
                           "verifier": "openai/gpt-6.3-astra@high"}}
 
@@ -43,8 +45,8 @@ class SeatBalance(goals.GoalRuns):
         self.settings = skills_config.resolve(self.root, "orchestrate", base.SKILL / "config/orchestrate.section.json",
                                               personal=self.root / "absent.json")["values"]
 
-    def check(self, tasks, overrides=None, **top):
-        return planning.check_seats({"tasks": tasks, **top}, self.settings, lifecycle, overrides)
+    def check(self, tasks, **top):
+        return planning.check_seats({"tasks": tasks, **top}, self.settings, lifecycle)
 
     def inventory(self):
         return [{"handle": a["agentId"], "state": "idle", "model": a["model"], "uniqueEvidence": [],
@@ -113,6 +115,67 @@ class SeatBalance(goals.GoalRuns):
         self.fail_worker("part2")
         self.escalate("part1")
 
+    def test_generated_live_membership_across_plan_edits(self):
+        for first, second in permutations(("start", "fail")):
+            with self.subTest(order=(first, second)):
+                self.use(first)
+                tasks = self.workers(2, 5)
+                standard = self.settings["seats"]["worker"]
+
+                def balanced():
+                    # Count actual commitments, not the names or roles left in the edited plan.
+                    workers = [r for r in self.state()["tasks"] if r["type"] == "worker" and r["status"] != "pruned"]
+                    high = [r["name"] for r in workers if
+                            (r["reserved"]["assignment"]["model"] if r["reserved"] else r["model"]) != standard]
+                    self.assertLessEqual(2 * len(high), len(workers), high)
+
+                self.start(*tasks, rootSlug=first)
+                balanced()
+                self.enter()
+                self.observe()
+                for step in (first, second):
+                    name = "part0" if step == "start" else "part4"
+                    handle = f"{first}-{name}"
+                    brief = self.root / f"{name}.md"
+                    brief.write_text(self.quality("brief", "--task", name).stdout)
+                    self.ok("reserve", "--task", name)
+                    balanced()
+                    self.send_assignment(name, handle, "--brief", brief, "--route", "transfer", "--collect", "report")
+                    balanced()
+                    self.observe()
+                    if step == "fail":
+                        self.ok("complete", "--task", name, "--result", "error", "--handle-id", handle, "--attempt", 1)
+                        balanced()
+                self.escalate("part4")
+                balanced()
+                for edit in (None, {"type": "verifier", "seat": "verifier", "dependsOn": ["part3"]},
+                             {"seat": "worker"}, {"name": "replacement", "seatReason": "Another conflict"}):
+                    revised = ([{**tasks[0], **edit}] if edit else []) + tasks[1:]
+                    self.plan(*revised, rootSlug=first)
+                    with self.subTest(edit=edit):
+                        majority = "4 of 6" if edit and "name" in edit else "3 of 5"
+                        self.assertIn(majority, self.refused("sync", seen=False))
+
+                # A new standard worker really does make three of six safe.
+                revised[0].update(seat="worker", acceptance=["Compare the replacement"])
+                self.plan(*revised, rootSlug=first)
+                synced = self.ok("sync", seen=False)
+                self.assertEqual(synced["stillRunning"], ["part0"])
+                balanced()
+                self.quality("freeze").check_returncode()
+                self.enter()
+                self.observe()
+                for name in (("part4", "part1") if first == "start" else ("part1", "part4")):
+                    warnings = self.ok("reserve", "--task", name)["warnings"]
+                    self.assertCountEqual([w.split(":")[0] for w in warnings], ["part0", "part1", "part4"])
+                    balanced()
+                self.observe()
+                self.ok("complete", "--task", "part0", "--result", "error", "--handle-id", f"{first}-part0", "--attempt", 1)
+                balanced()
+                self.archived.update(self.handles())
+                self.ok("record-close", "--evidence", self.observe()["id"], *self.writer())
+                balanced()
+
     def test_two_pending_retries_block_every_first_reservation_but_allow_recording_an_early_start(self):
         self.two_failures()
         self.escalate("part2")
@@ -171,9 +234,16 @@ class SeatBalance(goals.GoalRuns):
         errors, warnings = self.check(tasks)
         self.assertEqual(errors, [])
         self.assertEqual([w.split(":")[0] for w in warnings], ["part0", "part1"])
-        for result in (self.check(self.workers(3, 4)), self.check(tasks, {"part2": "openai/gpt-6.3-astra@xhigh"})):
-            self.assertIn("3 of 4", result[0][0])
-            self.assertEqual(len(result[1]), 3)
+        tasks[2]["seat"] = "worker_judgment"
+        errors, warnings = self.check(tasks)
+        self.assertIn("3 of 4", errors[0])
+        self.assertEqual(len(warnings), 3)
+        self.start(*self.workers(2, 4))
+        self.enter()
+        self.observe()
+        self.fail_worker("part2")
+        self.escalate("part2")
+        self.assertIn("3 of 4", self.refused("reserve", "--task", "part0"))
 
     def test_above_standard_even_under_lead_needs_its_own_reason(self):
         tasks = self.workers(2, 2)
