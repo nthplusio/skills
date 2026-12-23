@@ -141,10 +141,8 @@ def simple(words, root, cwd):
 def mark_literals(match):
     """Preserve quoting through shlex with a byte that cannot occur in shell argv."""
     word = match[0]
-    if word.startswith("'"):
+    if word.startswith("'") or (word.startswith('"') and "$" not in word):
         return EXPANSION.sub(lambda m: "\0" + m[0], word)
-    if word.startswith('"'):
-        return re.sub(r"[*?\[~{]", lambda m: "\0" + m[0], word)
     return word
 
 

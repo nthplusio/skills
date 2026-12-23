@@ -205,6 +205,7 @@ env PYTHONDONTWRITEBYTECODE=1 python3 "$R" sync "$w" --root . --seen "$t" --writ
         safe = [cmd('git -C . status --short && git diff --stat | head'), cmd('rg -n speed docs; cat README.md'),
                 cmd('git merge --no-ff accepted && npm run verify'), cmd('python3 -B -m unittest discover -s evals'),
                 cmd('python3 "$skill/scripts/run.py" resume --root . --handle lead | jq .'),
+                cmd('python3 -B "${RUNNER}" next "$ws"'), cmd('bash -lc \'python3 "${runner}" next .\''),
                 cmd('for p in 1 2; do python3 -B "$RUNNER" resume --root . --handle lead --page "$p" | jq .; done'),
                 cmd('t(){ python3 -B "$RUNNER" next "$R" | jq -r .token; }\n'
                     'python3 -B "$RUNNER" route "$R" --seen "$(t)" --disposition status --reason "Answered"'),
