@@ -19,6 +19,9 @@ def invocation(skill=SKILL):
             for name in ("run", "quality", "recover", "decisions")}
 
 
+_digests = {}
+
+
 def fingerprint(skill):
     """Read the bytes the host actually selected. In particular, don't search a cache by mtime."""
     skill = Path(skill).resolve()
@@ -31,13 +34,21 @@ def fingerprint(skill):
         return int(match[1]) if match else None
 
     def digest(*patterns):
+        files = [(path, path.read_bytes()) for pattern in patterns for path in sorted(skill.glob(pattern))
+                 if path.is_file()]
+        # A command may verify the same installation many times. Compare every
+        # name and byte, including edits that preserve both size and timestamp.
+        previous = _digests.get(patterns)
+        if previous and previous[0] == files:
+            return previous[1]
         h = hashlib.sha256()
-        for pattern in patterns:
-            for path in sorted(skill.glob(pattern)):
-                if path.is_file():
-                    h.update(path.relative_to(skill).as_posix().encode() + b"\0")
-                    h.update(hashlib.sha256(path.read_bytes()).digest())
-        return h.hexdigest()
+        for path, data in files:
+            h.update(path.relative_to(skill).as_posix().encode() + b"\0")
+            h.update(hashlib.sha256(data).digest())
+        result = h.hexdigest()
+        if skill == SKILL:
+            _digests[patterns] = files, result
+        return result
 
     return {"recorder": number(scripts / "binding.py", "PROTOCOL") or 1,
             "schemas": {name: number(scripts / f"{name}.py", "VERSION" if name == "lifecycle" else "SCHEMA_VERSION")
