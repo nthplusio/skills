@@ -75,6 +75,15 @@ def run_queue(reads, raw, *, argv=(), saved=None, login="reviewer", elsewhere=()
 
 class HandoffTests(unittest.TestCase):
     def setUp(self):
+        # queue also reads branch rules through a separate gh client. The
+        # recorded repository has no readable rules, regardless of local auth.
+        def unavailable(command, **kwargs):
+            self.assertEqual(command, ["gh", "api", "repos/sample/product/rules/branches/main?per_page=100"])
+            return subprocess.CompletedProcess(command, 1, "", "unavailable")
+
+        rules = patch("branch_rules.subprocess")
+        rules.start().run.side_effect = unavailable
+        self.addCleanup(rules.stop)
         for name, value in (("me", "reviewer"), ("assessments", {}), ("base_changes", {"files": [], "commits": []})):
             local = patch.object(queue, name, return_value=value)
             local.start()
