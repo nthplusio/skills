@@ -30,7 +30,7 @@ Commit the ledger with the work it belongs to: the repository tracks `decisions.
 
 Two branches can each add `D7`. Every command refuses a ledger with a repeated id, or with a `nextId` that is not above every id, and names the id, as in `entries[7].id repeats D7`; a file that still holds Git's conflict markers is refused too. Do not restore `decisions.json.bak`: it is not tracked and holds only this side's last save, so it loses both branches' new entries. Repair the file itself:
 
-1. Delete any conflict-marker lines (`<<<<<<<`, `=======`, `>>>>>>>`) and keep the entries of both sides. Give each entry from the branch merged in that repeats an id the next free number, starting above the highest id in the file, rename its notes file, when it has one, to the new id, renumber its follow-ups (`D7.1` becomes `D9.1`), and correct any `--after` or `supersededBy` that named it. Two branches that each wrote `decisions/D7.md` conflict there too: keep both files, one under each id.
+1. Delete any conflict-marker lines (`<<<<<<<`, `=======`, `>>>>>>>`) and keep the entries of both sides. Give each entry from the branch merged in that repeats an id the next free number, starting above the highest id in the file. Renumber any replacement chain in order so each successor has a higher number. Rename each affected notes file, renumber follow-ups (`D7.1` becomes `D9.1`) and correct `after`, `supersededBy.by` and `replaces` references on that branch. Two branches that each wrote `decisions/D7.md` conflict there too: keep both files, one under each id.
 2. Set `nextId` one above the highest id.
 3. Run `check` until it prints ok, then tell the owner which ids changed.
 
@@ -157,7 +157,7 @@ The earlier entries keep their question, options, status and rulings. The owner 
 
 A refusal is one line on standard error starting `error: `. If the message says the ledger was saved but the page failed, repair the destination and run `render` without repeating the change.
 
-- `answer` on an unseen ask: show the card, run `shown ID --where …`, then record the owner's answer to that card. If a reply names a replaced number, get a fresh answer for the current number the refusal names.
+- `answer` on an ask not recorded as shown: show the card, run `shown ID --where …`, then record the owner's answer to that card. If a reply names a replaced number, get a fresh answer for the current number the refusal names.
 - `answer` on an answered ask: the owner changed their mind. `add` a new ask, or record a new standing choice whose `--why` says the owner changed the ruling, and quote the new ruling in its notes file.
 - `answer` on a `decided` entry, or `veto` on an ask: use the other command.
 - `edit` on an answered, withdrawn or vetoed entry: `add` a new entry instead.
