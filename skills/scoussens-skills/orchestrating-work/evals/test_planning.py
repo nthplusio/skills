@@ -13,6 +13,7 @@ import test_operations
 import test_run as base
 from test_run import AMP_LIKE, FIELDS, task
 from test_continuation import Checkpoint, later
+from test_receipts import with_inboxes
 
 sys.path.insert(0, str(base.SCRIPT.parent))
 import lifecycle
@@ -45,6 +46,27 @@ class SeatBalance(goals.GoalRuns):
     def check(self, tasks, overrides=None, **top):
         return planning.check_seats({"tasks": tasks, **top}, self.settings, lifecycle, overrides)
 
+    def inventory(self):
+        return [{"handle": a["agentId"], "state": "idle", "model": a["model"], "uniqueEvidence": [],
+                 "archived": a["agentId"] in self.archived} for r in self.state()["tasks"] for a in r["history"]]
+
+    def observe(self):
+        return test_operations.Operations.inventory(self, *self.inventory())
+
+    def fail_worker(self, name):
+        handle = f"T-{name}"
+        brief = self.root / f"{name}.md"
+        brief.write_text(self.quality("brief", "--task", name).stdout)
+        slot = self.ok("reserve", "--task", name)
+        self.send_assignment(name, handle, "--brief", brief, "--route", "transfer", "--collect", "report")
+        self.observe()
+        self.ok("complete", "--task", name, "--result", "error", "--handle-id", handle, "--attempt", 1)
+        return slot
+
+    def escalate(self, name):
+        self.ok("reassess", "--task", name, "--evidence", "Worker missed conflicting rules twice",
+                "--approach", "Derive a precedence table first", "--capability-failure")
+
     def test_coordination_plan_refused_even_with_reasons(self):
         tasks = self.workers(20, 31)
         tasks.extend({"name": name, "type": "verifier", "seat": "verifier", "seatReason": "Independent check"}
@@ -68,16 +90,10 @@ class SeatBalance(goals.GoalRuns):
         self.assertEqual(len(warnings), 2)
         self.enter()
         self.observe()
-        brief = self.root / "part2.md"
-        brief.write_text(self.quality("brief", "--task", "part2").stdout)
-        slot = self.ok("reserve", "--task", "part2")
+        slot = self.fail_worker("part2")
         self.assertEqual(slot["warnings"], warnings)
-        self.send_assignment("part2", "T-part2", "--brief", brief, "--route", "transfer", "--collect", "report")
-        test_operations.Operations.inventory(self, {"handle": "T-part2", "state": "idle", "model": slot["model"], "archived": False})
-        self.ok("complete", "--task", "part2", "--result", "error", "--handle-id", "T-part2", "--attempt", "1")
         self.assertEqual(self.ok("next")["retry"][0]["suggestedModel"], slot["model"])
-        self.ok("reassess", "--task", "part2", "--evidence", "Worker missed conflicting rules twice",
-                "--approach", "Derive a precedence table first", "--capability-failure")
+        self.escalate("part2")
         before = self.ok("next")["token"]
         refusal = self.refused("reserve", "--task", "part2")
         self.assertIn("3 of 4", refusal)
@@ -88,6 +104,65 @@ class SeatBalance(goals.GoalRuns):
         self.plan(*revised)
         self.ok("sync", seen=False)
         self.assertEqual(self.ok("reserve", "--task", "part2")["model"], "openai/gpt-6.3-astra@medium")
+
+    def two_failures(self):
+        self.start(*self.workers(1, 4))
+        self.enter()
+        self.observe()
+        self.fail_worker("part1")
+        self.fail_worker("part2")
+        self.escalate("part1")
+
+    def test_two_pending_retries_block_every_first_reservation_but_allow_recording_an_early_start(self):
+        self.two_failures()
+        self.escalate("part2")
+        token = self.ok("next")["token"]
+        for name in ("part1", "part2", "part0"):
+            self.assertIn("3 of 4", self.refused("reserve", "--task", name, seen=token))
+        self.assertIn("3 of 4", self.refused("sync", seen=token))
+        self.assertEqual(self.ok("next")["token"], token)
+
+        brief = self.root / "early.md"
+        brief.write_text(self.quality("brief", "--task", "part0").stdout)
+        worker = {"handle": "T-early", "title": f"{self.state()['run']['runId']} part0 a1", "state": "working",
+                  "model": self.settings["seats"]["worker_judgment"], "archived": False,
+                  "routes": ["transfer"], "collect": ["report"]}
+        with_inboxes(self, worker, *self.inventory(), inboxes={"T-early": brief})
+        slot = self.ok("reserve", "--task", "part0", "--reuse", "T-early")
+        self.assertIn("Do not send", slot["next"])
+        self.assertIn("3 of 4", " ".join(slot["warnings"]))
+        self.ok("dispatch", "--task", "part0", "--handle-id", "T-early", "--brief", brief, "--route", "transfer")
+
+    def test_retry_majority_counts_reserved_running_and_finished_work_without_blocking_receipts(self):
+        self.two_failures()
+        warnings = [w for w in self.ok("sync")["warnings"] if "ranks above the lead" in w]
+        self.assertEqual([w.split(":")[0] for w in warnings], ["part0", "part1"])
+        brief = self.root / "retry.md"
+        brief.write_text(self.quality("brief", "--task", "part1").stdout)
+        self.assertEqual(self.ok("reserve", "--task", "part1")["warnings"], warnings)
+        self.escalate("part2")
+
+        def blocked():
+            token = self.ok("next")["token"]
+            for args in (("sync",), ("reserve", "--task", "part2"), ("reserve", "--task", "part0")):
+                error = self.refused(*args, seen=token)
+                self.assertIn("3 of 4", error)
+                self.assertIn("part0, part1, part2", error)
+                self.assertIn("raise the lead", error)
+            self.assertEqual(self.ok("next")["token"], token)
+
+        blocked()
+        self.send_assignment("part1", "T-retry", "--brief", brief, "--route", "transfer", "--collect", "report")
+        blocked()
+        report = self.root / "handoff.md"
+        report.write_text(goals.HANDOFF)
+        self.observe()
+        self.ok("complete", "--task", "part1", "--result", "finished", "--handoff", report,
+                "--handle-id", "T-retry", "--attempt", 2)
+        self.archived.update(self.handles())
+        obs = self.observe()["id"]
+        self.assertCountEqual(self.ok("record-close", "--evidence", obs, *self.writer())["recorded"], self.handles())
+        blocked()
 
     def test_equal_passes_half_warns_one_more_fails_even_on_retry(self):
         self.assertEqual(self.check(self.workers(0, 4)), ([], []))
