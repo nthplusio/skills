@@ -1,6 +1,7 @@
 """Public recorder replays. The private adapter file is separate from the writer's commands and relays."""
 
 from copy import deepcopy
+from datetime import datetime, timezone
 import json
 import os
 from pathlib import Path
@@ -73,6 +74,209 @@ class RequestFixture(AmpFixture):
         self.assertEqual([i["id"] for i in self.ok("next")["intake"]], keys)
         self.assertEqual(self.query("pending", "--recorded", "--message-id", "M-original")["requests"], keys)
         return keys[0]
+
+
+class CardFixture(RequestFixture):
+    source = ("--source-ref", "M-original", "--principal", "owner")
+
+    def ledger(self, *args):
+        return subprocess.check_output([sys.executable, "-B", test_run.DECISIONS, *args, "--ledger",
+                                        self.root / ".nthplusio-skills/decisions.json"], env=self.env, text=True).strip()
+
+    def show(self, key="D1", options=("Use UTC", "Keep local time"), *, at=None, question="Which time zone?", claim=False):
+        self.ledger("add", "--question", question, "--recommendation", options[0], "--why", "Dates differ",
+                    "--now", "Unsettled", "--option", options[0], "--option", options[1], "--block", "one/dates")
+        self.ledger("render")
+        if claim:
+            self.ok("review-decisions", "--impact", "Check the dates", "--area", "R1", "research", "dates")
+            self.claim = self.ok("claim-card", "--decision", key, *self.writer())["receipt"][0]["id"]
+        card = self.ledger("card", key)
+        at = at or ago(0)
+        if not claim:
+            self.ledger("shown", key, "--where", "lead", "--at", at)
+        return {"role": "assistant", "state": {"type": "complete"}, "protocolMessageID": "card-" + key, "protocolMessageVersion": 1,
+                "createdAt": at, "content": [{"type": "thinking"}, {"type": "text", "text": card}, {"type": "tool_use"}]}
+
+    def answer(self, words, **fields):
+        pointer = ("You lead orchestrated work as lead, with 1 run(s) on open goals. Before anything else run "
+                   "`python3 -B /skill/scripts/run.py resume --root /repo --handle lead --hook Amp`: it restores "
+                   "your role, goals, obligations and next step. Read /skill/SKILL.md if you no longer hold the skill's text.")
+        return {"role": "user", "protocolMessageID": "M-original",
+                "meta": {"fromUserID": "owner", "sentAt": 123, "fromDeviceID": "d"},
+                "protocolMessageVersion": 1, "createdAt": datetime.now(timezone.utc).isoformat(),
+                "content": [{"type": "text", "text": words},
+                {"type": "text", "text": pointer, "hidden": True}], **fields}
+
+    def record_answer(self, words, key="D1", **kwargs):
+        self.ledger("answer", key, "--source", "owner", "--where", kwargs.get("where", "lead"), "--ruling", words,
+                    "--at", kwargs.get("at", ago(0)))
+
+    def link(self, key="D1", purpose="design", reject=False):
+        return (self.refused if reject else self.ok)("link-ruling", "--decision", key, "--purpose", purpose, "--part", key,
+                                                     *self.source, *self.writer())
+
+    def reserve_dates(self):
+        for item in self.ok("next")["intake"]:
+            self.ok("route", "--request", item["id"], "--role", "lead", "--disposition", "clarification",
+                    "--reason", "Recorded the owner's answer", *self.writer())
+        self.observe()
+        self.ok("review-decisions", "--impact", "Check dates against the ruling", "--area", "R1", "research", "dates")
+        brief = self.quality("brief", "--task", "dates", "--decision", "D1")
+        self.assertEqual(brief.returncode, 0, brief.stderr)
+        return self.ok("reserve", "--task", "dates")
+
+
+class AmpCardReplies(CardFixture):
+    def lookup(self, command="amp-sources", *keys):
+        return subprocess.run([sys.executable, "-B", SCRIPT.with_name("intake.py"), command, self.workspace, *keys],
+                              env=self.env, capture_output=True, text=True)
+
+    def rulings(self, *messages):
+        self.publish(*messages)
+        result = self.lookup()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn("Use UTC", result.stdout)
+        return {p["part"]: p["choice"] for p in json.loads(result.stdout) if p["kind"] == "ruling"}
+
+    def test_whole_numbered_replies_and_uninterrupted_batches(self):
+        one = self.show()
+        self.assertEqual(self.rulings(one, self.answer("b")), {"D1": "b"})
+        two = self.show("D2", question="Which second date?")
+        many = {"D1": "a", "D2": "b"}
+        for words, picks in (("D1a", {"D1": "a"}), ("1 b", {"D1": "b"}), ("D1: (a), D2: b", many),
+                             ("1a 2b", many), ("1 a. 2 b.", many), ("D1a and 2b", many), ("1a\n2b", many),
+                             ("1 and D2 both b", {"D1": "b", "D2": "b"}), ("ALL  RECOMMENDED.", {"D1": "a", "D2": "a"}),
+                             ("b", {}), ("D1a, D1b", {}), ("1a 2c", {}), ("D1a only if free", {}),
+                             ("1a and 2b then publish", {}), ('"1a"', {}), ("> 1a", {}), ("`1a`", {})):
+            with self.subTest(words=words):
+                self.assertEqual(self.rulings(one, two, self.answer(words)), picks)
+        interrupted = self.answer("Not yet", protocolMessageID="other")
+        self.assertEqual(self.rulings(one, interrupted, two, self.answer("All recommended")), {"D2": "a"})
+        self.assertFalse(self.rulings(one, interrupted, two, self.answer("a")))
+        self.assertFalse(self.rulings(one, self.answer("a")))
+        self.assertFalse(self.rulings(one, {**one, "protocolMessageID": "duplicate"}, self.answer("All recommended")))
+        self.publish(one, two, self.answer("1a and 2b"))
+        self.enter()
+        for key, letter in many.items():
+            result = self.ok("reply-card", *self.source, "--part", key, "--text", "1a and 2b", *self.writer())
+            self.assertEqual(result["receipt"]["observation"]["permission"]["choice"], letter)
+
+    def test_only_original_visible_answers_after_the_card(self):
+        card = self.show()
+        answer = self.answer("1a")
+        meta, blocks = answer["meta"], answer["content"]
+        quick = {**meta, "quickReply": True, "steer": True, "quickReplyPending": True, "quickReplyAfterDelivery": True}
+        delivered = {**answer, "meta": quick, "content": blocks[:1]}
+        self.assertEqual(self.rulings(card, delivered), {"D1": "a"})
+        self.assertEqual(self.rulings(card, self.owner("a", createdAt=ago(0))), {"D1": "a"})
+        cases = [{**answer, "meta": {**meta, k: v}} for k, v in (("fromExecutorThreadID", "child"),
+                 ("threadSend", {}), ("fromAutomation", True), ("fromUserID", "other"), ("edited", True),
+                 ("isEdited", True), ("editedAt", ago(0)), ("fromWebOrApp", False), ("watchdog", True))]
+        cases += [{**answer, "meta": {"sentAt": 123}}, {**answer, "protocolMessageVersion": 2},
+                  {**answer, "content": blocks[:1]}, {**answer, "content": [blocks[0], {**blocks[1], "text": "other"}]},
+                  {**answer, "createdAt": card["createdAt"]}, {**answer, "editedAt": ago(0)},
+                  {**delivered, "meta": {**quick, "steer": False}}, {**delivered, "protocolMessageVersion": 2},
+                  {**delivered, "meta": {**quick, "editedAt": ago(0)}}, {**delivered, "fromExecutorThreadID": "child"},
+                  self.answer("[orchestrating-work:watchdog] 1a"), self.answer("1a if approved"), self.answer("> 1a")]
+        for candidate in cases:
+            self.publish(card, candidate)
+            why = self.refused("reply-card", *self.source, "--text", candidate["content"][0]["text"], *self.writer())
+            self.assertIn("fresh direct reply", why)
+        self.assertFalse(self.rulings(answer, card))
+        for block in ({"type": "thinking"}, {"type": "tool_use"}, {"type": "text", "hidden": True}):
+            self.assertFalse(self.rulings({**card, "content": [{**card["content"][1], **block}]}, answer))
+
+    @unittest.skipUnless(shutil.which("bun"), "bun is needed for the Amp hook")
+    def test_real_pointer_and_claim_then_edit(self):
+        self.publish()
+        self.enter()
+        self.observe()
+        card = self.show(claim=True)
+        answer = self.answer("1a")
+        answer["content"][1]["text"] = test_run.Hooks.amp_event(self, "lead", "", "1a")["message"]["content"]
+        self.publish(card, answer)
+        self.enter()
+        self.ok("reconcile-card", "--claim", self.claim, "--receipt", "card-D1", *self.writer())
+        self.ok("reply-card", *self.source, "--text", "1a", *self.writer())
+        self.publish(card, {**answer, "editedAt": ago(0)})
+        self.enter()
+        self.observe()
+        self.assertNotIn("dates", self.ok("next")["launchable"])
+        self.refused("reserve", "--task", "dates")
+
+    def test_confirmation_needs_previous_delivery_and_never_raises_a_limit(self):
+        one, two = self.show(), self.show("D2", question="Which other date?")
+        self.record_answer("Use the first choice")
+        self.record_answer("Prefer local dates", "D2")
+        self.publish(one, two)
+        prompt = self.lookup("amp-confirm", "D1", "D2")
+        self.assertEqual(prompt.returncode, 0, prompt.stderr)
+        recap = {**one, "protocolMessageID": "recap", "createdAt": ago(0),
+                 "content": [{"type": "text", "text": prompt.stdout.strip()}]}
+        answer = self.answer("Confirm D1a, D2b")
+        self.assertFalse(self.rulings(one, recap, answer))
+        self.assertNotEqual(self.lookup("amp-confirm", "D1", "D2").returncode, 0)
+        self.assertFalse(self.rulings(one, two, recap, self.answer("Confirm D1, D2")))
+        self.assertEqual(self.rulings(one, two, recap, answer), {"D1": "a", "D2": "b"})
+        self.enter()
+        self.link("D1", "budget", reject=True)
+        self.link("D1")
+        self.link("D2")
+        self.refused("budget", "--decision", "D2", "--unlimited", *self.writer())
+        limit = self.show("D3", ("Limit this goal to 1 worker start.", "Remove the worker start limit."),
+                          question=f"Worker start limit for goal {self.goal}?")
+        self.record_answer("D3b", "D3")
+        self.publish(one, two, recap, answer, limit)
+        self.assertNotEqual(self.lookup("amp-confirm", "D1", "D3").returncode, 0)
+
+    def test_answer_from_the_export_reaches_a_reservation(self):
+        self.publish(self.show(), self.answer("D1a"))
+        self.enter()
+        self.ok("reply-card", *self.source, "--text", "D1a", *self.writer())
+        self.reserve_dates()
+
+    def test_set_and_release_owner_limit(self):
+        first = self.show(options=("Limit this goal to 0 worker starts.", "Remove the worker start limit."),
+                          question=f"Worker start limit for goal {self.goal}?")
+        answer = self.answer("D1a")
+        self.publish(first, answer)
+        self.enter()
+        self.record_answer("D1a", where="M-original", at=answer["createdAt"])
+        self.link(purpose="budget")
+        self.refused("budget", "--decision", "D1", "--unlimited", *self.writer())
+        self.refused("budget", "--decision", "D1", "--ceiling", "5", *self.writer())
+        self.ok("budget", "--decision", "D1", "--ceiling", "0", *self.writer())
+        self.assertIn("ceiling 0", self.refused("reserve", "--task", "dates"))
+        second = self.show("D2", ("Limit this goal to 1 worker start.", "Remove the worker start limit."),
+                           question=f"Worker start limit for goal {self.goal}?")
+        self.publish(first, answer, second, self.answer("D2b", protocolMessageID="second"))
+        self.enter()
+        self.ok("reply-card", "--source-ref", "second", "--principal", "owner", "--text", "D2b", *self.writer())
+        self.ok("budget", "--decision", "D2", "--unlimited", *self.writer())
+        self.reserve_dates()
+
+    def test_ruling_before_lead_creation_does_not_reopen_old_requests(self):
+        self.publish(self.show(at=ago(5)), self.answer("D1a", createdAt=ago(4)))
+        self.enter()
+        self.assertEqual(self.ok("next")["intake"], [])
+        self.ok("reply-card", *self.source, "--text", "D1a", *self.writer())
+
+    def test_historical_ledger_can_name_the_option_and_thread(self):
+        self.publish(self.show(), self.answer("D1a"))
+        self.enter()
+        self.record_answer("Use UTC")
+        self.link()
+        self.reserve_dates()
+
+    def test_history_cannot_relabel_an_answer_or_redirect_its_part(self):
+        one, two = self.show(), self.show("D2", question="Which second date?")
+        self.publish(one, two, self.answer("D1a, D2b"))
+        self.enter()
+        self.record_answer("Keep local time")
+        self.record_answer("Keep local time", "D2")
+        self.assertIn("conflicting option", self.link(reject=True))
+        self.refused("link-ruling", "--decision", "D2", "--purpose", "design", "--part", "D1", *self.source, *self.writer())
+        self.link("D2")
 
 
 class AmpOriginals(RequestFixture):

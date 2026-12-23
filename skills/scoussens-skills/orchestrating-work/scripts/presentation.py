@@ -3,6 +3,7 @@
 from contextlib import redirect_stdout
 from io import StringIO
 
+import amp_cards
 import decisions
 import intake
 import persistence as store
@@ -16,11 +17,29 @@ def revision(entry):
     return intake.digest({key: entry[key] for key in decisions.SHOWN_FIELDS})
 
 
+def refresh(run, proof):
+    permission = proof["permission"]
+    if proof["host"] == "Amp" and "ampStamp" in permission:
+        key = permission["decision"]
+        entry = quality.entry(run.ledger, key)
+        if (not entry or proof["conversation"] != run.lead["handle"]
+                or proof["ownershipRevision"] != run.lead["ownershipRevision"]):
+            raise Refusal("Restore the original owner's card or ask for a new decision.")
+        verify_reply(run, entry, proof)
+        if intake.recorded_view.get():
+            if (run.lead.get("cursors", {}).get("lead", {}).get("gap")
+                    or run.lead.get("ampReplies", {}).get(proof["source"]) != permission["ampStamp"]):
+                raise Refusal("Run resume and reconcile the original Amp answer.")
+            return proof
+        return amp_cards.proof(run, intake.amp_snapshot(run), proof["source"], proof["author"], decision=key)
+    return intake.observe(run, proof["source"], proof["conversation"], proof["part"], proof["author"],
+                          member=permission["scope"])
+
+
 def current_permission(run, proof):
     """Recheck the original owner message before another member relies on it."""
     try:
-        fresh = intake.observe(run, proof["source"], proof["conversation"], proof["part"], proof["author"],
-                               member=proof["permission"]["scope"])
+        fresh = refresh(run, proof)
     except Refusal:
         return False
     return intake.same(proof, fresh)
@@ -138,6 +157,12 @@ def reconcile(run, args):
         return item
     host = intake.adapter(run)
     matches = [r for r in host.get("deliveries", []) if r.get("id") == args.receipt]
+    if (host["host"] == "Amp" and item["destination"] == run.lead["handle"] and entry
+            and item["card"] == revision(entry) and entry["kind"] == "ask"):
+        matches = [{"id": ref, "where": ref, "claim": item["id"], "to": item["destination"],
+                    "card": item["card"], "at": at, "state": "delivered"}
+                   for ref, at, body in host["ampTimeline"]["cards"]
+                   if ref == args.receipt and amp_cards.matches(entry, body)]
     if (item.get("host") not in (None, host["host"]) or len(matches) != 1 or not intake.text(args.receipt)
             or matches[0].get("claim") != item["id"]
             or matches[0].get("to") != item["destination"] or matches[0].get("card") != item["card"]
@@ -175,14 +200,21 @@ def verify_reply(run, entry, proof):
     if any(c["state"] == "claimed" for c in claims):
         raise Refusal("reconcile-card with the actual delivery before accepting a reply")
     if (not entry["shown"] or proof["permission"].get("decision") != key or proof["permission"].get("card") != card
-            or intake.moment(proof["at"]) < intake.moment(entry["shown"]["at"])
+            or intake.moment(proof["at"]) < intake.moment(proof["permission"]["shownAt"] if "ampStamp" in proof["permission"]
+                                                         else entry["shown"]["at"])
             or (claims and not any(c["state"] == "delivered" and c["card"] == card
+                                   and c["goal"] == run.goal["id"]
+                                   and c["where"] == proof["permission"].get("shownIn", c["where"])
                                    and c["where"] == entry["shown"]["where"] for c in claims))):
         raise Refusal("clarify the owner's reply against the current shown options in this scope")
 
 
 def reply(run, args):
-    proof = intake.observe(run, args.source_ref, args.conversation, args.part, args.principal, words=args.text)
+    host = intake.adapter(run)
+    if host["host"] == "Amp" and args.conversation in (None, run.lead["handle"]):
+        proof = amp_cards.proof(run, host, args.source_ref, args.principal, part=args.part, words=args.text)
+    else:
+        proof = intake.observe(run, args.source_ref, args.conversation, args.part, args.principal, words=args.text, host=host)
     kind = proof["permission"]["kind"]
     intake.remember(run, proof)
     if kind == "parallel":
