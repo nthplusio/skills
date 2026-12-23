@@ -265,10 +265,79 @@ def view(record, observed, cover, proofs):
             if count else None}
 
 
-def stop_receipt(run, decision):
+def record_history(run, top, revision, head, records, generated):
+    """Check each transition. A net diff would hide a result or ruling that a later commit restored."""
+    import decisions
+    import quality
+    from run import git
+
+    def blob(commit, name):
+        value = git(records.root, "--no-replace-objects", "cat-file", "blob", f"{commit}:./{name}")
+        return value.encode() if value is not None else None
+
+    def same_rulings(data):
+        if not data:
+            return False
+        ledger = json.loads(data)
+        return not decisions.ledger_problems(ledger) and all(
+            quality.fingerprint(ledger, i) == quality.fingerprint(run.ledger, i) for i in records.ids)
+
+    if records.current != generated and not records.consolidated and records.current != blob(head, records.plan):
+        return False
+    if head == revision:
+        return not records.consolidated
+    chain = git(top, "--no-replace-objects", "rev-list", "--parents", "--first-parent", f"{revision}..{head}", "--")
+    if not chain or (records.ledger and blob(head, records.ledger) != records.read(records.ledger)):
+        return False
+    paths = {(records.root / name).relative_to(top).as_posix(): name for name in records.files}
+    expected = head
+    saw_outcome = False
+    for line in chain.splitlines():
+        parts = line.split()
+        if len(parts) != 2 or parts[0] != expected:
+            return False
+        commit, parent = parts
+        diff = git(top, "--no-replace-objects", "diff-tree", "-r", "--raw", "-z", "--no-renames",
+                   "--ignore-submodules=none", parent, commit, "--")
+        if not diff or not diff.endswith("\0"):
+            return False
+        parts = diff[:-1].split("\0")
+        if len(parts) % 2:
+            return False
+        changed = {}
+        for header, path in zip(parts[::2], parts[1::2]):
+            fields = header.split()  # old mode, new mode, old blob, new blob, status
+            if len(fields) != 5 or fields[0] not in (":000000", ":100644") or fields[1] != "100644" or path not in paths:
+                return False
+            name = paths[path]
+            if name in records.adrs and fields[4] != "A":
+                return False
+            changed[name] = blob(commit, name)
+        if records.ledger in changed and not same_rulings(changed[records.ledger]):
+            return False
+        if records.plan in changed and changed[records.plan] != generated:
+            # Only one transition from a committed active plan to its outcome, with new ADRs alongside it.
+            if (saw_outcome or not records.consolidated or changed[records.plan] != records.current
+                    or changed.keys() - {records.plan} - records.adrs or blob(parent, records.plan) != generated
+                    or (records.ledger and not same_rulings(blob(parent, records.ledger)))
+                    or any(blob(parent, name) != records.read(name) for name in records.notes)
+                    or any(blob(commit, name) != records.read(name) for name in records.adrs)):
+                return False
+            saw_outcome = True
+        else:
+            if changed.keys() - {records.plan, records.ledger} - records.notes:
+                return False
+            if any(changed[name] != records.read(name) for name in changed.keys() & records.notes):
+                return False
+        expected = parent
+    return expected == revision
+
+
+def stop_receipt(run, decision, *, revalidating=False):
     """Rebuild the owner's exception from the original, never from a standing ledger note or a prior receipt."""
     import directives
     import quality
+    import repo_plan
     import run as recorder
 
     member = run.workspace.name
@@ -311,12 +380,22 @@ def stop_receipt(run, decision):
     result = {"kind": "revision", "of": "run", "ref": revision}
     evidence = run.evidence(final)
     top = recorder.top_of(run.meta["root"])
-    if (not exact(result) or not top or recorder.commit_of(top, "HEAD") != revision or not evidence
+    head = top and recorder.commit_of(top, "HEAD")
+    if (not exact(result) or not head or not evidence
             or evidence["candidate"]["commit"] != revision or evidence["checked"] != revision
             or parsed["checked"] != revision
             or evidence["candidate"]["worktree"] != recorder.worktree_digest(top, run.workspace, run.candidate_globs())
-            or review["reservation"].get("staleBrief") or quality.verifier_change(run, final)):
+            or review["reservation"].get("staleBrief") or quality.verifier_change(run, final)
+            or (not revalidating and head != revision)):
         raise Refusal("the stop rule must name the full current revision checked by the final verifier")
+    try:
+        records = repo_plan.Records(run, decision)
+        generated = repo_plan.render(run, records.entries)
+        if not record_history(run, top, revision, head, records, generated):
+            raise Refusal("the stop rule permits only the reviewed result and its closing records")
+        notes = {name: quality.sha(records.read(name)) for name in records.notes}
+    except (OSError, ValueError) as err:
+        raise Refusal(f"check the closing records: {err}") from err
     summary = quality.summary(run.quality, run.plan, quality.observe(run), quality.live_scopes(run), details=True)
     if summary["issues"] or summary["legacyReviews"] or set(summary["findingBlockers"]) != set(exceptions):
         raise Refusal("document exactly the remaining findings and reconcile any other open reviews")
@@ -332,6 +411,7 @@ def stop_receipt(run, decision):
         failed.update(report["criteria"])
     return {"goal": run.goal["id"], "run": member, "decision": decision, "source": proof["id"],
             "sourceRevision": proof["revision"], "ruling": quality.fingerprint(run.ledger, decision),
+            **({"notes": notes} if notes else {}),
             "plan": run.meta["planDigest"], "inputs": quality.final_inputs(run), "condition": condition,
             "reviewedRevision": revision, "exceptions": exceptions, "failedCriteria": sorted(failed)}
 
@@ -352,10 +432,10 @@ def accept_limits(run, args):
 
 def current_limits(run):
     saved = run.goal.get("acceptedLimits")
-    if run.goal["status"] != "accepted-with-limits" or not saved:
+    if run.goal["status"] != "accepted-with-limits" or not isinstance(saved, dict) or not text(saved.get("decision")):
         return None
     try:
-        current = stop_receipt(run, saved["decision"])
-    except Refusal:
+        current = stop_receipt(run, saved["decision"], revalidating=True)
+    except (Refusal, OSError, ValueError):
         return None
     return current if current == saved else None

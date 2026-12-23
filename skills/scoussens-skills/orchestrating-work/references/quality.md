@@ -32,6 +32,8 @@ quality.py brief <workspace> --writer <you> --seen <token> --task <name> [--deci
 
 Redirect stdout as shown to save the brief. `--save-to <path>` tells the worker where to save its copy; it does not write a file.
 
+For a task with `request`, cite each current answered ask imported from its original message with `--decision`. If the recorder refuses a citation, [link the ruling](intake.md) to the same source and part before retrying. Omitting the flag cannot remove a required citation.
+
 This prints the task's whole brief in the order `briefs.md` gives. It includes the goal, the task, its boundaries and the criteria block, followed by inputs, working rules and the handoff format. The block quotes the run criteria, the task's criteria and, for a verifier, its target's criteria verbatim. Then it lists the rulings that apply. These are the amendments behind those criteria, answered asks that held the task, and any decision you name with `--decision`. Its last line is `Criteria digest:`.
 
 Keep the exact brief you send. When the host shows a worker that started before reservation, the recorder uses the first full brief issued for that launch title. Regenerating the brief cannot change the worker’s assignment. Follow [recovery advice](lifecycle.md) with the original file, even after an owner veto or an edit to the result.
@@ -92,6 +94,8 @@ Each run needs its own current evidence. A pass in one run never covers a criter
 
 The check reads every run again each time, so a change after integration reopens an earlier run. When a later run's commit moves HEAD past what an earlier run's final verifier checked, that pass and every `--of run` check of that run go stale. Before the goal can be delivered, the earlier run needs a fresh final check and a new check of its criteria.
 
+A passing `--of run` check stays valid at its original candidate through that run's closing records: its generated plan, required decision records with unchanged rulings, and one conversion of the committed plan to a result with any new linked ADRs. The recorder checks every commit. A merge, hand edit or unrelated change invalidates the check even if later reverted. `acceptance.release` stays false at the new revision. After `resume`, observe the workers again before reading goal acceptance and closeout.
+
 Three things require `goalWide` to be accepted:
 
 - `record --kind delivery`, which also requires the run's own `goalAccepted`. It stores the latest check of every live criterion of each accepted run, with its state and run name, and the state of every run.
@@ -116,7 +120,11 @@ For a goal with a single contributing run, the owner can accept the remaining de
 {"kind":"ruling","purpose":"limitation","scope":"goal","goal":"dates","run":"first","condition":{"after":"review@8","repair":"repair@1","review":"review@9"},"reviewedRevision":"<full commit>","exceptions":{"review@9:date":"The second date remains uncertain. Confirm it with the source before publication."}}
 ```
 
-If the earlier instruction did not name the result and its limits, obtain the owner's confirmation of that scope. Keep both original verifier handoffs. Record the current decision with `run.py accept-limits <workspace> --writer <you> --seen <token> --decision D7`. Report `accepted-with-limits` with the exceptions and failed criteria. This closes work without changing any checks, granting release authority or claiming delivery. A changed original, ruling, scope or revision reopens the goal. Worker closeout still applies.
+If the earlier instruction did not name the result and its limits, obtain the owner's confirmation of that scope. Keep both original verifier handoffs. At the exact reviewed commit, record the current decision with `run.py accept-limits <workspace> --writer <you> --seen <token> --decision D7`. Report `accepted-with-limits` with the exceptions and failed criteria. This closes work without changing any checks, granting release authority or claiming delivery. Worker closeout still applies.
+
+Finish decision notes before accepting limits. Commit the closing ruling and its notes from `next.repositoryPlan.files`. If the repository plan is missing or stale, use `plan-record` and commit its exact output. You can commit these files together or the ledger first. Keep the configured ledger path and rulings unchanged. Commit later ledger publication updates separately.
+
+Once `readyToConsolidate` is true, record a partial result with the failed criteria and documented limits, without claiming delivery. Keep the decision rows from the committed plan. A closing ruling without a row stays in the ledger. In the same commit as the result, add only new accepted ADRs linked from those rows under `docs/adr/` or `docs/decisions/`. Reuse existing ADRs without editing them. `next` checks each commit since review. A merge, hand-edited active plan, changed ruling or unrelated file reopens the goal even if you revert it later.
 
 ## When the record is missing
 

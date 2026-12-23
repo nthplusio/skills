@@ -1,6 +1,7 @@
 """Preview and compare a lead-wide cutover. persistence owns the fence, replacements and checkpoints."""
 
 import json
+import tempfile
 from contextlib import ExitStack
 from pathlib import Path
 
@@ -10,6 +11,7 @@ import lifecycle
 import persistence as store
 import planning
 import run
+import skills_config
 
 
 def members(records, handle):
@@ -33,11 +35,11 @@ def snapshot(records, handle):
         if meta["writer"] != handle or current.lead["id"] != lead["id"]:
             raise store.Refusal(f"{workspace}: inconsistent ownership; reconcile the original writer first")
         version = current.upgraded_from or run.SCHEMA_VERSION
-        if version not in (7, run.SCHEMA_VERSION) or not meta.get("planDigest") or current.plan_edited():
+        if not 7 <= version <= run.SCHEMA_VERSION or not meta.get("planDigest") or current.plan_edited():
             raise store.Refusal(f"{workspace}: establish the last consistent schema 7 plan with the matching recorder first")
         if current.quality_fault or current.ledger_fault:
             raise store.Refusal(current.quality_fault or current.ledger_fault)
-        if version == run.SCHEMA_VERSION and meta.get("policyRevision") != binding.policy_revision(meta):
+        if version > 7 and meta.get("policyRevision") != binding.policy_revision(meta):
             raise store.Refusal(f"{workspace}: policy revision mismatch; recover the original settings")
         data = lifecycle.load(workspace)
         effects.extend(op["id"] for op in data["operations"] if op["status"] in ("intended", "uncertain"))
@@ -92,6 +94,39 @@ def rollback_window(records, lead, files):
     if binding.fingerprint(window["previous"]) != window["previousBinding"]:
         raise store.Refusal("the matching previous runtime is unavailable; restore its verified installation")
     return window, store.checked_files(window["before"])
+
+
+def rehearse(args):
+    """Fork the pinned generation, including its ledger, without connecting the copy to the live store."""
+    root = Path(args.root).resolve()
+    records = root / ".orchestrate"
+    with store.records_lock(records):
+        store.require_consistent_history(records)
+        lead, _, runs = members(records, args.handle)
+        files = store.files_of(records, lead["id"])
+        rollback_window(records, lead, files)
+        if store.pending(records):
+            raise store.Refusal("reconcile pending operations before rehearsing")
+        config = skills_config.repository_path(root)
+        if config.is_file():
+            files[skills_config.REPOSITORY_FILE] = config.read_bytes()
+    folder = Path(tempfile.mkdtemp(prefix="launch-rehearsal-")).resolve()
+    copy = folder / "root"
+    lead.update(store=str(folder / "store"), rehearsal=True)
+    files[store.lead_path(records, lead["id"]).relative_to(root).as_posix()] = store.encode(lead)
+    for workspace in runs:
+        path = (workspace / "state.json").relative_to(root).as_posix()
+        state = json.loads(files[path])
+        state["run"]["root"] = str(copy)
+        files[path] = run.encode_state(state)
+    for name, content in files.items():
+        path = copy / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(content)
+    if store.ledger_files(copy)[0] != store.ledger_files(root)[0]:
+        raise store.Refusal(f"ledger configuration differs; discard {folder} and reconcile the settings")
+    return {"root": str(copy), "store": lead["store"], "runs": [ws.name for ws in runs],
+            "next": "Use only this root and store. Resume, verify rulings and reserve here. Never launch or send."}
 
 
 def preview(records, handle, direction):

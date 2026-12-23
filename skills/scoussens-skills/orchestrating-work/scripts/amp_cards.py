@@ -1,0 +1,523 @@
+"""Derive card replies from the lead export, independently of the request inbox and its start date."""
+
+from datetime import datetime, timezone
+import hashlib
+import json
+import re
+
+import decisions
+import intake
+import repo_plan
+from persistence import Refusal
+
+
+CONFIRM = ("Show the current card and ask for a fresh direct reply without other instructions. "
+           "For design use D7a. For a launch limit offer the exact option as a button, including its number and letter.")
+HEADING = re.compile(r"^\*\*(D[1-9][0-9]*)\. ", re.M)
+# A possible display needs a heading position and a heading cue. A mention alone does not replace a card.
+POSSIBLE = re.compile(r"""
+    (?: ^(?:[^\w\n\[]|_)* | (?:\*\*|__|>) [\t ]* (?=D\d+\.) )
+    (D[1-9][0-9]*)(?![a-z0-9])
+    (?= (?P<fields>[^\n]*\n\s*[-* >]*(?:Recommendation|Options|Holding\ up|Why\ it's\ asked):)
+      | [\t ]*(?: \. | [:–—-](?:[\t ]|$) | $ )   # separator or cut-off title
+      | [^\n]*\([a-d]\)[^\n]*\([a-d]\)           # multiple inline choices
+    )
+""", re.I | re.M | re.X)
+LETTER = r"(?:option\s+)?(?:\(([a-d])\)|([a-d]))"
+CHOICE = re.compile(r"D?([1-9][0-9]*)\s*(?:[:=.-]\s*)?" + LETTER, re.I)
+BUTTON_CHOICE = re.compile(r"(?<!\w)" + CHOICE.pattern + r"(?!\w)", re.I)
+SEPARATOR = re.compile(r"(?:\s*[,;.]\s*(?:and\s+)?|\s+(?:and\s+)?)", re.I)
+LIMIT = "Worker start limit for goal "
+REVIEW = "Confirm these earlier design decisions for goal "
+BUTTONS = "\n<suggested-replies>\n"
+END_BUTTONS = "\n</suggested-replies>"
+DIVIDER = re.compile(r"(?:- *){3,}|(?:\* *){3,}|(?:_ *){3,}|\+{3,}")
+TABLE_RULE = re.compile(r"(?=.*\|)\|? *:?-+:? *(?:\| *:?-+:? *)*\|?")
+IMAGE = re.compile(r"!\[[^\[\]<>`\\]*\]\(")
+TITLE = re.compile(r''' +(?:"[^"<>`]*"|'[^'<>`]*'|\([^()<>`]*\))\)''')
+TARGET = re.compile(r"[^<>`\s\\]+")
+GALLERIES = (":::gallery side-by-side", ":::gallery grid", ":::gallery carousel")
+INLINE = re.compile(r"""(?:
+    [^<`\[\]|\\]+                    # plain text, emphasis and list markers
+    | <(?![a-zA-Z/!?])               # comparison, not an HTML opener
+    | `[^`]+`(?!`)                   # a single complete inline code span
+    | (?<!!)\[                       # never an inline image
+      (?: [^\[\]`<>\\]*\](?![:(])    # literal brackets or a task box
+        | (?P<link>(?:[^\[\]`<>\\]|`[^`]+`(?!`))*\]\()  # link label with complete code spans
+      )
+    | \\["\\nt\[\]]                   # quoted earlier answers and escaped brackets
+)""", re.X)
+
+
+def target_end(line, start, *, image=False):
+    target = TARGET.match(line, start)
+    if not target:
+        return None
+    depth = 0
+    for i in range(start, target.end()):
+        if line[i] == "(":
+            depth += 1
+        elif line[i] == ")":
+            if not depth:
+                return i + 1 if i > start else None
+            depth -= 1
+    if not depth and not image and (title := TITLE.match(line, target.end())):
+        return title.end()
+
+
+def image_line(line):
+    match = IMAGE.match(line)
+    return match and target_end(line, match.end(), image=True) == len(line)
+
+
+def readable_line(line):
+    pos = 0
+    while pos < len(line):
+        token = INLINE.match(line, pos)
+        if not token:
+            return False
+        pos = token.end()
+        if token["link"]:
+            pos = target_end(line, pos)
+            if pos is None:
+                return False
+    return True
+
+
+def visibility_error(message, blocks):
+    for info in (message, message.get("meta", {}), message.get("state", {}), *blocks):
+        if not isinstance(info, dict):
+            return "invalid visibility metadata"
+        if info.get("hidden") or info.get("collapsed") or info.get("visible", True) is not True:
+            return "hidden or collapsed text"
+        if (any(info.get(k) is not None for k in ("editedAt", "deletedAt"))
+                or any(info.get(k) for k in ("edited", "isEdited", "deleted", "truncated", "quoted"))):
+            return "edited, deleted, truncated or quoted text"
+        if info.get("stopReason") in ("cancelled", "truncated", "length", "max_tokens"):
+            return "cancelled or truncated message"
+    state = message.get("state", {})
+    if (message.get("role") == "assistant" or "type" in state) and state.get("type") != "complete":
+        return "incomplete message"
+
+
+def unedited(message, thread):
+    """Only known, independently visible delivery updates can account for protocol increments."""
+    blocks, meta = message["content"], message.get("meta", {})
+    version = message.get("protocolMessageVersion")
+    if (type(version) is not int or blocks[0].get("type") != "text"
+            or any(info.get("fromWebOrApp", True) is not True for info in (message, meta))
+            or (not meta.get("sentAt") and not meta.get("fromWebOrApp"))):
+        return False
+    if version == 0:
+        return len(blocks) == 1
+    if version != 1 or not meta.get("sentAt"):
+        return False
+    if len(blocks) == 1:
+        return all(meta.get(k) is True for k in ("quickReply", "steer", "quickReplyPending", "quickReplyAfterDelivery"))
+    hook = blocks[1]
+    return (len(blocks) == 2 and hook.get("hidden") is True and hook.get("type") == "text"
+            and intake.text(hook.get("text")) and hook["text"].startswith(f"You lead orchestrated work as {thread}, with ")
+            and f" --handle {thread} --hook Amp" in hook["text"] and "run.py resume --root " in hook["text"])
+
+
+def check_card(body):
+    """Check the complete Markdown, both before claiming and on receipt. Never quote refused text."""
+    if not HEADING.search(body):
+        raise Refusal("missing or malformed card heading")
+    prose, marker, buttons = body.partition(BUTTONS)
+    if marker:
+        buttons, end, rest = buttons.partition(END_BUTTONS)
+        if not end or rest.strip() or HEADING.search(buttons):
+            raise Refusal("malformed or non-final suggested replies")
+    lines = prose.split("\n")
+    button_start = len(lines)
+    if marker:
+        lines.extend(buttons.split("\n"))
+    if DIVIDER.fullmatch(prose.lstrip().partition("\n")[0].rstrip()):
+        raise Refusal("opening divider may start front matter")
+    if re.search(r"~~|~(?=\S)[^~]*?(?<=\S)~", body):
+        raise Refusal("possible strikethrough or tilde fence")
+    # A single currency sign or two prices like $5 and $10 do not delimit math.
+    plain = re.sub(r"`[^`\n]+`", "code", body)
+    if re.search(r"\$\$[\s\S]+?\$\$|\$(?=[^\s$])[^$]+(?<!\s)\$(?![0-9])", plain):
+        raise Refusal("possible math delimiters")
+    table = in_card = False
+    gallery_images = None
+    for i, line in enumerate(lines):
+        if not line.isprintable():
+            raise Refusal("nonprinting characters")
+        # Amp may hide gallery prose and image labels. Neither may carry any part of a decision.
+        if gallery_images is not None:
+            if i >= button_start:
+                raise Refusal("gallery overlaps suggested replies")
+            if line == ":::" and gallery_images:
+                gallery_images = None
+            elif image_line(line):
+                gallery_images += 1
+            elif line.strip():
+                raise Refusal("invalid gallery contents")
+            continue
+        if line in GALLERIES or image_line(line):
+            if in_card or table or i >= button_start:
+                raise Refusal("image or gallery inside card, table or buttons")
+            if line in GALLERIES:
+                gallery_images = 0
+            continue
+        if line.startswith("   ") or line.lstrip().startswith((":::", ">", "```")):
+            raise Refusal("indented text, unknown container, quote or code fence")
+        if HEADING.match(line):
+            in_card = True
+        elif line.startswith("- **Holding up:** "):
+            in_card = False
+        # A header and its alignment row establish a table. Still check the contents of every cell.
+        if "|" not in line:
+            table = False
+        elif not table:
+            table = i + 1 < len(lines) and TABLE_RULE.fullmatch(lines[i + 1].strip()) is not None
+        if line.lstrip().startswith("---") and not (table or DIVIDER.fullmatch(line.strip())):
+            raise Refusal("possible front matter")
+        cells = line.split("|") if table else [line]
+        if not all(readable_line(cell) for cell in cells):
+            if re.search(r"<[a-zA-Z/!?]", line):
+                reason = "HTML tag or comment"
+            elif "]:" in line:
+                reason = "link reference definition"
+            elif "`" in line:
+                reason = "incomplete code span or unsupported Markdown"
+            else:
+                reason = "unsupported Markdown or unbalanced link"
+            raise Refusal(f"line {i + 1}: {reason}")
+    if gallery_images is not None:
+        raise Refusal("unclosed gallery")
+
+
+def check_message(message, ids, blocks, owner):
+    ref = message.get("protocolMessageID")
+    if not intake.text(ref) or ids[ref] != 1:
+        raise Refusal("missing or duplicate message ID")
+    if intake.message_origin(message, owner) != "original":
+        raise Refusal("not an original lead conversation message")
+    content = message.get("content")
+    if (not isinstance(content, list) or not content or not all(isinstance(c, dict) and intake.text(c.get("type")) for c in content)
+            or any(not isinstance(b.get("text"), str) for b in blocks)):
+        raise Refusal("incomplete message body")
+    if error := visibility_error(message, blocks):
+        raise Refusal(error)
+    intake.moment(message.get("createdAt"))
+
+
+def possible_headings(body):
+    for match in POSSIBLE.finditer(body):
+        if not match["fields"] and match[0].lstrip().startswith((">", '"', "“", "'")):
+            line = body[match.start():].partition("\n")[0]
+            if CHOICE.fullmatch(line.strip("> \"“”'.")):
+                continue
+        yield match[1].upper()
+
+
+def timeline(messages, ids, owner, thread):
+    """Snapshot the last possible display per ID at each answer. A refusal replaces evidence, too."""
+    cards, replies, latest, prior, refused = [], {}, {}, {}, {}
+    history = hashlib.sha256()
+    start = 0
+    for message in messages:
+        ref, at = message.get("protocolMessageID"), message.get("createdAt")
+        role, content = message.get("role"), message.get("content")
+        blocks = content if isinstance(content, list) else [content]
+        if (role == "user" and blocks and all(isinstance(c, dict) and c.get("type") == "tool_result" for c in blocks)):
+            continue
+        # Only assistant text can replace a display. Never search thinking or tool payloads.
+        text = [b for b in blocks if isinstance(b, dict) and (b.get("type") == "text" or not b.get("type"))]
+        if role == "assistant":
+            body = "\n".join(b["text"] for b in text if intake.text(b.get("text")))
+            raw = "\n".join([body, *(b for b in blocks if isinstance(b, str))])
+            keys = list(possible_headings(raw))
+        try:
+            # A recognized resume pointer is context, not part of the owner's answer.
+            check_message(message, ids, text if role == "assistant" else blocks[:1], owner)
+            if role == "assistant":
+                if not body:
+                    continue
+                check_card(body)
+        except Refusal as error:
+            if role == "assistant":
+                if intake.text(ref):
+                    refused[ref] = str(error)
+                if keys:
+                    latest.update(dict.fromkeys(keys))
+                    history.update(intake.digest(["unreadable", keys]).encode())
+            start = len(cards)
+            continue
+        if role == "assistant":
+            if body.startswith(REVIEW):
+                prior[ref] = latest.copy()
+            card = (ref, at, body)
+            cards.append(card)
+            history.update(intake.digest(card).encode())
+            latest.update(dict.fromkeys(keys, card))
+            continue
+        if role == "user" and unedited(message, thread):
+            words = blocks[0].get("text")
+            if intake.text(words) and not words.startswith(("[orchestrating-work:watchdog]", "Orchestration watchdog:")):
+                replies[ref] = {"at": at, "text": words, "count": len(cards), "start": start,
+                                "latest": latest.copy(),
+                                "stamp": intake.digest([history.hexdigest(), start, owner, at, words])}
+        start = len(cards)
+    return {"cards": cards, "replies": replies, "latest": latest, "prior": prior, "refused": refused}
+
+
+def matches(entry, body):
+    # Blocks, ranking and notes can change without changing the card revision.
+    body = body.partition(BUTTONS)[0]
+    lines = decisions.card_lines({**entry, "status": "open"})
+    expected = "\n".join(lines[:-1])
+    return (not body.startswith(REVIEW) and list(possible_headings(body)).count(entry["id"]) == 1
+            and re.search(r"^" + re.escape(expected) + r"\n- \*\*Holding up:\*\* ", body, re.M) is not None)
+
+
+def offered(body, words):
+    """Amp sends a button's whole line without the bold label markers."""
+    lines = body.partition(BUTTONS)[2].partition(END_BUTTONS)[0]
+    return any(re.sub(r"\*\*([^*]+)\*\*", r"\1", line) == words for line in lines.split("\n"))
+
+
+def quotes_option(entry, letter, suffix):
+    option = decisions.one_line(entry["options"][ord(letter) - 97])
+    match = re.fullmatch(r"[.:]? +(.+)", suffix)
+    if not match:
+        return False
+    words = match[1]
+    return words == option or (not entry["question"].startswith(LIMIT) and words.endswith((".", "?", "!"))
+                               and option.startswith(words + " "))
+
+
+def shown_before(run, timeline, reply, latest):
+    """Use both export order and host timestamps, never the time an old ledger was transcribed."""
+    entries = {e["id"]: e for e in (run.ledger or {}).get("entries", []) if e["kind"] == "ask"}
+    # A missing display does not prove a second question was closed. Never resolve a bare letter by omission.
+    shown = {key: None for key, entry in entries.items() if entry["shown"] and entry["status"] == "open"
+             and intake.moment(entry["shown"]["at"]) <= intake.moment(reply["at"])}
+    batch, offers = [], set()
+    for i, (ref, _, body) in enumerate(timeline["cards"][:reply["count"]]):
+        if body.startswith(REVIEW):
+            batch.clear()
+            continue
+        # An old button with a generic label cannot shadow a later, unrelated bare answer.
+        if (i >= reply["start"] or BUTTON_CHOICE.match(reply["text"])) and offered(body, reply["text"]):
+            offers.add(ref)
+        if i >= reply["start"]:
+            batch.extend(HEADING.findall(body))
+    for key, card in latest.items():
+        entry = entries.get(key)
+        if (not card or not entry or not entry["shown"] or not matches(entry, card[2])
+                or intake.moment(card[1]) >= intake.moment(reply["at"])):
+            shown[key] = None
+        else:
+            shown[key] = (entry, card[0], card[1])
+    return shown, batch, offers
+
+
+def recommended(entry):
+    recommendation = entry["recommendation"].strip()
+    labels = [chr(97 + i) for i, option in enumerate(entry["options"]) if option.strip() == recommendation]
+    if len(labels) == 1:
+        return labels[0]
+    if label := re.fullmatch(LETTER + r"\.?", recommendation, re.I):
+        return (label[1] or label[2]).lower()
+    raise Refusal("The recommendation does not name one option. " + CONFIRM)
+
+
+def choices(words, shown, at, batch):
+    """Parse the whole reply. No substring, trailing qualifier or caller-supplied decision can resolve ambiguity."""
+    words = words.strip().removesuffix(".").strip()
+    bare = re.fullmatch(LETTER, words, re.I)
+    if bare or words.casefold().split() == ["all", "recommended"]:
+        opened = {}
+        for key, item in shown.items():
+            if not bare and key not in batch:
+                continue
+            if not item:
+                raise Refusal("Unverified card in this conversation. " + CONFIRM)
+            entry = item[0]
+            closed = entry.get("ruling") or entry.get("withdrawn")
+            if not closed or intake.moment(closed["at"]) >= intake.moment(at):
+                opened[key] = entry
+        if bare:
+            if len(opened) != 1 or list(opened) != batch:
+                raise Refusal("A bare letter needs exactly one open card. " + CONFIRM)
+            return {next(iter(opened)): (bare[1] or bare[2]).lower()}
+        if not batch or len(batch) != len(opened):
+            raise Refusal("No single uninterrupted batch of open cards. " + CONFIRM)
+        return {k: recommended(opened[k]) for k in batch}
+    both = re.fullmatch(r"d?([1-9][0-9]*)\s+and\s+d?([1-9][0-9]*)\s+both\s+([a-d])", words.lower())
+    if both and both[1] != both[2]:
+        return {"D" + both[1]: both[3], "D" + both[2]: both[3]}
+    picks = {}
+    pos = 0
+    while match := CHOICE.match(words, pos):
+        key = "D" + match[1]
+        if key in picks:
+            break
+        picks[key] = (match[2] or match[3]).lower()
+        if match.end() == len(words):
+            return picks
+        if not (separator := SEPARATOR.match(words, match.end())):
+            break
+        pos = separator.end()
+    raise Refusal("Ambiguous or qualified answer. " + CONFIRM)
+
+
+def launch_choice(words):
+    """The owner's own words must determine the limit even without a card or ledger."""
+    label = BUTTON_CHOICE.match(words)
+    if not label:
+        return None
+    option = re.fullmatch(r"[.:]? +(Remove the worker start limit\.|Limit this goal to (0|[1-9][0-9]{0,8}) worker starts?\.)",
+                          words[label.end():])
+    if option:
+        return {"decision": "D" + label[1], "choice": (label[2] or label[3]).lower(),
+                "ceiling": int(option[2]) if option[2] else None}
+
+
+def purpose(entry, words, goal):
+    if not entry["question"].startswith(LIMIT):
+        return {"purpose": "design"}
+    if entry["question"] != f"{LIMIT}{goal}?":
+        raise Refusal("Show a launch card for the current goal. " + CONFIRM)
+    if not (choice := launch_choice(words)):
+        raise Refusal("Show an explicit goal launch ceiling or release as in references/amp.md. " + CONFIRM)
+    return {"purpose": "budget", "ceiling": choice["ceiling"]}
+
+
+def scoped(run):
+    try:
+        return {e["id"]: e for e in repo_plan.decisions(run)}
+    except ValueError as err:
+        raise Refusal(str(err)) from err
+
+
+def confirmation(run, keys, latest):
+    """A confirmation repeats the complete design cards and earlier words, never a launch permission."""
+    entries = scoped(run)
+    if not keys or len(keys) != len(set(keys)):
+        raise Refusal("Name each earlier design decision once.")
+    lines = [f"{REVIEW}{run.goal['id']}?"]
+    for key in keys:
+        entry = entries.get(key)
+        if (not entry or not entry["shown"] or entry["status"] != "answered" or entry.get("supersededBy")
+                or not entry["options"] or entry["question"].startswith(LIMIT)
+                or not latest.get(key) or not matches(entry, latest[key][2])
+                or any(c["decision"] == key for c in run.lead.get("presentations", []))):
+            raise Refusal(f"{key}: confirm only earlier shown, answered design cards without claims.")
+        lines += ["", *decisions.card_lines(entry), "Earlier answer: " + json.dumps(entry["ruling"]["text"], ensure_ascii=False)]
+    return "\n".join([*lines, "", "To confirm each earlier answer, reply Confirm followed by each decision number and option letter."])
+
+
+def selections(run, host, source):
+    timeline = host["ampTimeline"]
+    reply = timeline["replies"].get(source)
+    if not reply or any(m["id"] == source and m["edited"] for m in host["messages"]
+                        if m["conversation"] == run.lead["handle"]):
+        raise Refusal("Cannot verify an unedited owner original. Check intake.py amp-sources. " + CONFIRM)
+    confirming = reply["text"].startswith("Confirm ")
+    latest = reply["latest"]
+    if confirming:
+        if reply["count"] <= reply["start"]:
+            raise Refusal("Show the exact amp-confirm output first.")
+        ref, stamp, prompt = timeline["cards"][reply["count"] - 1]
+        # The recap must not supply its own evidence, or allow a later display to rewrite history.
+        latest = timeline["prior"].get(ref, {})
+    shown, batch, offers = shown_before(run, timeline, reply, latest)
+    match = BUTTON_CHOICE.match(reply["text"])
+    numbered = "D" + match[1] if match else None
+    limit = shown.get(numbered) and shown[numbered][0]["question"].startswith(LIMIT)
+    if limit or offers:
+        if (not match or BUTTON_CHOICE.search(reply["text"], match.end())
+                or re.match(r"\s*(?:/|,|&|or\b|and\b)\s*" + LETTER + r"(?!\w)", reply["text"][match.end():], re.I)):
+            raise Refusal("A button must start with one numbered choice. " + CONFIRM)
+        if offers and (not shown.get(numbered) or shown[numbered][1] not in offers):
+            raise Refusal("The current card did not offer this button. " + CONFIRM)
+        picks = {numbered: (match[2] or match[3]).lower()}
+    else:
+        picks = choices(reply["text"].removeprefix("Confirm "), shown, reply["at"], batch)
+    for key, letter in picks.items():
+        if not shown.get(key) or ord(letter) - 97 >= len(shown[key][0]["options"]):
+            raise Refusal("No matching current card and option before this reply. " + CONFIRM)
+        entry = shown[key][0]
+        if offers or entry["question"].startswith(LIMIT):
+            if key != numbered or not quotes_option(entry, letter, reply["text"][match.end():]):
+                raise Refusal("The owner must quote the selected option. " + CONFIRM)
+    if confirming:
+        if (prompt != confirmation(run, list(picks), latest) or intake.moment(stamp) >= intake.moment(reply["at"])
+                or any(max(intake.moment(shown[k][0]["ruling"]["at"]), intake.moment(shown[k][2]))
+                       >= intake.moment(stamp) for k in picks)):
+            raise Refusal("Recheck the exact amp-confirm message and ask for a fresh numbered confirmation.")
+    return reply, shown, picks
+
+
+def proof(run, host, source, principal, *, decision=None, part=None, words=None):
+    import presentation
+
+    thread, goal = run.lead["handle"], run.goal["id"]
+    reply, shown, picks = selections(run, host, source)
+    if principal not in host["owners"][goal] or (words is not None and words != reply["text"]):
+        raise Refusal("Cannot verify an unedited owner original. Check intake.py amp-sources. " + CONFIRM)
+    if part is not None:
+        selected = next((k for i, k in enumerate(picks, 1) if part in (k, str(i))), None)
+        if decision and selected != decision:
+            raise Refusal("Use --part with the decision ID selected by the original answer.")
+        decision = selected
+    if decision not in picks:
+        raise Refusal("The reply does not select this decision. Check the answer number with --part. " + CONFIRM)
+    # Scope a new link in the issuing run. Other members can then recheck a goal-wide budget.
+    if part is not None and decision not in scoped(run):
+        raise Refusal("Check the decision's task blocks or plan.decisionIds in the correct run.")
+    entry, ref, at = shown[decision]
+    if entry.get("supersededBy") or entry["status"] not in ("open", "answered"):
+        raise Refusal("Check the current decision and ask about the replacement instead.")
+    label = picks[decision]
+    option = entry["options"][ord(label) - 97]
+    if entry["ruling"] and entry["ruling"]["text"] not in (reply["text"], option):
+        try:
+            same = choices(entry["ruling"]["text"], {decision: shown[decision]}, reply["at"], [decision]) == {decision: label}
+        except Refusal:
+            same = reply["text"].startswith("Confirm ") and entry["ruling"]["text"] not in entry["options"]
+        if not same:
+            raise Refusal("Reconcile the ledger's conflicting option without overwriting it. " + CONFIRM)
+    permission = {"kind": "ruling", "scope": "goal", "goal": goal, "decision": decision, "choice": label,
+                  "card": presentation.revision(entry), "shownIn": ref, "shownAt": at,
+                  "ampStamp": reply["stamp"], **purpose(entry, reply["text"], goal)}
+    # A multi-answer reply can have one request part and several distinct decision receipts.
+    part = "card:" + decision
+    return {"id": intake.identity("Amp", thread, source, part), "host": "Amp", "conversation": thread,
+            "source": source, "part": part, "author": principal, "at": reply["at"], "revision": "0",
+            "observedAt": datetime.now(timezone.utc).isoformat(), "ownershipRevision": run.lead["ownershipRevision"],
+            "digest": hashlib.sha256(reply["text"].encode()).hexdigest(), "permission": permission, "restrictions": None}
+
+
+def sources(run, host):
+    """List source metadata only. An older original never becomes an inbox request or a grant."""
+    import presentation
+
+    owner, = host["owners"][run.goal["id"]]
+    timeline = host["ampTimeline"]
+    for ref, at, body in timeline["cards"]:
+        for key in HEADING.findall(body):
+            yield {"id": ref, "at": at, "kind": "card", "part": key}
+    for source, reply in timeline["replies"].items():
+        if not reply["count"]:
+            continue
+        try:
+            _, _, picks = selections(run, host, source)
+        except Refusal:
+            continue
+        for key in picks:
+            try:
+                receipt = proof(run, host, source, owner, part=key)
+                entry = next(e for e in run.ledger["entries"] if e["id"] == key)
+                presentation.verify_reply(run, entry, receipt)
+            except Refusal:
+                continue
+            permission = receipt["permission"]
+            yield {"id": source, "author": owner, "at": reply["at"], "kind": "ruling", "part": key,
+                   "purpose": permission["purpose"], "choice": permission["choice"], "shownIn": permission["shownIn"]}

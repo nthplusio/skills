@@ -193,8 +193,9 @@ class Workspace(unittest.TestCase):
     def send_assignment(self, name, handle, *args):
         """Fake the two host observations either side of a seated assignment."""
         row = self.row(name)
+        model = row["reserved"]["assignment"]["model"]
         worker = {"handle": handle, "title": row["reserved"]["title"], "state": "idle", "archived": False,
-                  "model": row["model"], "routes": ["transfer"], "collect": ["wait", "report"]}
+                  "model": model, "routes": ["transfer"], "collect": ["wait", "report"]}
         others = [{"handle": r["agentId"], "model": r["model"], "state": "idle", "archived": False}
                   for r in self.state()["tasks"] if r["agentId"] and r["agentId"] != handle]
         path = self.root / "delivery.json"
@@ -2566,7 +2567,7 @@ class Hooks(Workspace):
     @unittest.skipUnless(shutil.which("bun"), "bun is not installed to load the Amp plugin")
     def test_the_amp_plugin_appends_the_pointer_to_a_turn(self):
         self.start(task("a"))
-        self.assertIsNone(self.amp_event("other"))
+        self.assertEqual(self.amp_event("other"), {})
         result = self.amp_event("lead")
         self.assertEqual(result["message"]["display"], False)
         self.assertIn("You lead orchestrated work", result["message"]["content"])

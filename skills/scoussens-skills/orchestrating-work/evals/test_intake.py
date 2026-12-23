@@ -1,34 +1,38 @@
 """Public recorder replays. The private adapter file is separate from the writer's commands and relays."""
 
+from copy import deepcopy
+from datetime import datetime, timezone
 import json
 import os
 from pathlib import Path
+import random
 import shutil
 import subprocess
 import sys
+from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
 from test_acceptance import GoalRuns
 import test_run
 from test_run import SCRIPT, ago
 
 
-class AmpAuthority(GoalRuns):
+class AmpFixture(GoalRuns):
     def setUp(self):
         super().setUp()
         self.env.pop("ORCHESTRATE_OBSERVATIONS")
         private = Path(self.briefs.name)
         self.export = private / "export.json"
         amp = private / "amp"
-        amp.write_text('#!/bin/sh\n[ "$*" = "threads export lead" ] || exit 2\ncat "$EXPORT"\n')
+        amp.write_text('#!/bin/sh\n[ "$*" = "threads export lead" ] || exit 2\necho 1 >> "$EXPORT.calls"\ncat "$EXPORT"\n')
         amp.chmod(0o700)
         self.env.update(AMP_CURRENT_THREAD_ID="lead", AMP_USER_ID="owner", EXPORT=str(self.export),
                         PATH=str(private) + os.pathsep + self.env["PATH"])
         self.goal = self.begin("one")["goal"]
         self.message = {"protocolMessageID": "M-original", "protocolMessageVersion": 0, "role": "user",
                         "createdAt": ago(0), "meta": {"fromWebOrApp": True, "fromUserID": "owner"},
-                        "content": [{"type": "text", "text": f"Allow push on feature for goal {self.goal} run one"},
-                                    {"type": "text", "hidden": True, "text": "private context"}]}
+                        "content": [{"type": "text", "text": f"Allow push on feature for goal {self.goal} run one"}]}
         self.grant = ("grant", "--action", "push", "--target", "feature", "--principal", "owner",
                       "--source-ref", "M-original")
         self.direct = ("--source-channel", "owner-direct", "--authenticated")
@@ -36,8 +40,1509 @@ class AmpAuthority(GoalRuns):
     def publish(self, *messages, **fields):
         self.export.write_text(json.dumps({"id": "lead", "creatorUserID": "owner", "messages": messages, **fields}))
 
+
+class RequestFixture(AmpFixture):
+    speed = "Cut verification time by 80% without any loss of validation or proof of verification"
+
+    def owner(self, words, **fields):
+        return {**self.message, "content": [{"type": "text", "text": words}], **fields}
+
+    def query(self, state, *flags, handle="lead"):
+        done = subprocess.run([sys.executable, "-B", SCRIPT.with_name("intake.py"), "pending", "--root", self.root,
+                               "--handle", handle, *flags], env=self.env, capture_output=True, text=True)
+        self.assertEqual(done.returncode, {"pending": 1, "unknown": 2}.get(state, 0), done.stdout + done.stderr)
+        result = json.loads(done.stdout)
+        self.assertEqual(result["state"], state)
+        self.assertNotIn(self.speed, done.stdout)
+        return result
+
+    def replay(self):
+        self.publish(self.owner(self.speed))
+        self.enter()
+        before = self.ok("next")
+        self.assertNotIn("speed", [t["name"] for t in self.state()["tasks"]])
+        keys = [a["subject"] for a in before["actions"] if a["type"] == "intake"]
+        self.assertEqual(len(keys), 1)
+        self.assertIn("M-original", str(before["doNow"]))
+        stop = self.run_cli("stop-check")
+        self.assertEqual(stop.returncode, 1, stop.stderr)
+        self.assertEqual([a["subject"] for a in json.loads(stop.stdout)["refusals"] if a["type"] == "intake"], keys)
+        self.assertEqual(self.query("pending", "--message-id", "M-original")["requests"], keys)
+        self.enter()
+        self.enter()
+        self.assertEqual([i["id"] for i in self.ok("next")["intake"]], keys)
+        self.assertEqual(self.query("pending", "--recorded", "--message-id", "M-original")["requests"], keys)
+        return keys[0]
+
+
+class CardFixture(RequestFixture):
+    source = ("--source-ref", "M-original", "--principal", "owner")
+
+    def ledger(self, *args):
+        return subprocess.check_output([sys.executable, "-B", test_run.DECISIONS, *args, "--ledger",
+                                        self.root / ".nthplusio-skills/decisions.json"], env=self.env, text=True).strip()
+
+    def show(self, key="D1", options=("Use UTC", "Keep local time"), *, at=None, question="Which time zone?", claim=False):
+        self.ledger("add", "--question", question, "--recommendation", options[0], "--why", "Dates differ",
+                    "--now", "Unsettled", "--option", options[0], "--option", options[1], "--block", "one/dates")
+        self.ledger("render")
+        if claim:
+            self.ok("review-decisions", "--impact", "Check the dates", "--area", "R1", "research", "dates")
+            self.claim = self.ok("claim-card", "--decision", key, *self.writer())["receipt"][0]["id"]
+        card = self.ledger("card", key)
+        at = at or ago(0)
+        if not claim:
+            self.ledger("shown", key, "--where", "lead", "--at", at)
+        return {"role": "assistant", "state": {"type": "complete"}, "protocolMessageID": "card-" + key, "protocolMessageVersion": 1,
+                "createdAt": at, "content": [{"type": "thinking"}, {"type": "text", "text": card}, {"type": "tool_use"}]}
+
+    def answer(self, words, **fields):
+        pointer = ("You lead orchestrated work as lead, with 1 run(s) on open goals. Before anything else run "
+                   "`python3 -B /skill/scripts/run.py resume --root /repo --handle lead --hook Amp`: it restores "
+                   "your role, goals, obligations and next step. Read /skill/SKILL.md if you no longer hold the skill's text.")
+        return {"role": "user", "protocolMessageID": "M-original",
+                "meta": {"fromUserID": "owner", "sentAt": 123, "fromDeviceID": "d"},
+                "protocolMessageVersion": 1, "createdAt": datetime.now(timezone.utc).isoformat(),
+                "content": [{"type": "text", "text": words},
+                {"type": "text", "text": pointer, "hidden": True}], **fields}
+
+    def record_answer(self, words, key="D1", **kwargs):
+        self.ledger("answer", key, "--source", "owner", "--where", kwargs.get("where", "lead"), "--ruling", words,
+                    "--at", kwargs.get("at", ago(0)))
+
+    def link(self, key="D1", purpose="design", reject=False):
+        return (self.refused if reject else self.ok)("link-ruling", "--decision", key, "--purpose", purpose, "--part", key,
+                                                     *self.source, *self.writer())
+
+    def reserve_dates(self):
+        for item in self.ok("next")["intake"]:
+            self.ok("route", "--request", item["id"], "--role", "lead", "--disposition", "clarification",
+                    "--reason", "Recorded the owner's answer", *self.writer())
+        self.observe()
+        self.ok("review-decisions", "--impact", "Check dates against the ruling", "--area", "R1", "research", "dates")
+        brief = self.quality("brief", "--task", "dates", "--decision", "D1")
+        self.assertEqual(brief.returncode, 0, brief.stderr)
+        return self.ok("reserve", "--task", "dates")
+
+    def lookup(self, command="amp-sources", *keys):
+        return subprocess.run([sys.executable, "-B", SCRIPT.with_name("intake.py"), command, self.workspace, *keys],
+                              env=self.env, capture_output=True, text=True)
+
+
+class AmpCardReplies(CardFixture):
+    def rulings(self, *messages):
+        self.publish(*messages)
+        result = self.lookup()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn("Use UTC", result.stdout)
+        return {p["part"]: p["choice"] for p in json.loads(result.stdout) if p["kind"] == "ruling"}
+
+    def test_generated_last_display_per_decision(self):
+        cards = {"D1": self.show(), "D2": self.show("D2", question="Which second date?")}
+        rng = random.Random(47)
+        messages, latest, expected = [], {}, {}
+        variants = ["changed", "hidden", "edited", "truncated", "cancelled", "missing-id", "bad-time",
+                    "missing-block", "relay", "html", "loose", "cut", "double", "code", "strike", "front-matter",
+                    "incomplete", "no-type", "unbalanced", "unclosed-image", "inline-options", "no-separator"]
+        mentions = ["Decisions: 1 open, 1 blocking ({} blocks dates).", "{} is still open.", "**{} is open.**",
+                    "[{}](https://example.org/notes)", "[{}. Notes](notes)", "> {}a", "> {}: (a)",
+                    "- **{}:** Still waiting.", "Refer to **{}** for the dates."]
+        events = [(key, kind) for key in cards for kind in variants + mentions]
+        rng.shuffle(events)
+        for key, kind in events:
+            other = "D1" if key == "D2" else "D2"
+            for decision, event in ((key, "show"), (other, "show"), (key, kind), (other, "changed"), (key, "show")):
+                card = deepcopy(cards[decision])
+                ref = f"card-{len(messages)}"
+                card.update(protocolMessageID=ref, createdAt=datetime.now(timezone.utc).isoformat())
+                card["content"].append({"type": "text", "text": f"<suggested-replies>\n{decision}a. Use UTC\n</suggested-replies>"})
+                block = card["content"][1]
+                body = block["text"]
+                if event in ("hidden", "edited", "truncated"):
+                    card[event] = True
+                elif event == "cancelled":
+                    card["state"]["stopReason"] = "cancelled"
+                elif event == "missing-id":
+                    del card["protocolMessageID"]
+                elif event == "bad-time":
+                    card["createdAt"] = "missing"
+                elif event == "missing-block":
+                    card["content"].append(None)
+                elif event == "no-type":
+                    del block["type"]
+                elif event == "incomplete":
+                    card["state"]["type"] = "streaming"
+                elif event == "relay":
+                    card["meta"] = {"fromExecutorThreadID": "child"}
+                elif event in mentions:
+                    card["content"] = [{"type": "text", "text": event.format(decision)}]
+                elif event != "show":
+                    block["text"] = {
+                        "changed": body.replace("Use UTC", "Keep local time"), "html": f"<!--\n{body}\n-->",
+                        "loose": body.replace("**" + decision + ". ", "### " + decision.lower() + ": "),
+                        "no-separator": body.replace(decision + ".", decision),
+                        "inline-options": f"**{decision} (a) Keep local time or (b) Use UTC**",
+                        "cut": " **" + decision, "double": body + "\n\n> " + body,
+                        "code": "```\n" + body, "strike": "~~Wait~~\n" + body, "front-matter": "---\n" + body,
+                        "unbalanced": "[Time](clock((UTC))\n" + body, "unclosed-image": "![Map](name(2)\n" + body,
+                    }[event]
+                messages.append(card)
+                if event not in mentions:
+                    latest[decision] = ref if event == "show" else None
+                for target in cards:
+                    source = f"answer-{len(messages)}-{target}"
+                    words = target + rng.choice(("a", "a. Use UTC"))
+                    messages.append(self.answer(words, protocolMessageID=source))
+                    if latest.get(target):
+                        expected[source] = (target, latest[target])
+        self.publish(*messages)
+        result = self.lookup()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        actual = {r["id"]: (r["part"], r["shownIn"]) for r in json.loads(result.stdout) if r["kind"] == "ruling"}
+        self.assertEqual(actual, expected)
+
+    def test_confirmation_uses_history_before_the_prompt(self):
+        card = self.show()
+        self.record_answer("Use UTC")
+        self.publish(card)
+        result = self.lookup("amp-confirm", "D1")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        prompt = {**card, "protocolMessageID": "prompt", "createdAt": ago(0),
+                  "content": [{"type": "text", "text": result.stdout.strip()}]}
+        answer = self.answer("Confirm D1a")
+        for bad in ({**card, "hidden": True}, {**card, "content": [{"type": "text", "text": "**D1. Changed**"}]}):
+            repeat = {**bad, "protocolMessageID": "repeat"}
+            self.publish(card, repeat)
+            self.assertNotEqual(self.lookup("amp-confirm", "D1").returncode, 0)
+            self.assertFalse(self.rulings(card, repeat, prompt, answer))
+            self.assertFalse(self.rulings(card, prompt, repeat, answer))
+            self.assertEqual(self.rulings(card, prompt, answer, repeat), {"D1": "a"})
+            self.assertFalse(self.rulings(card, {**prompt, "hidden": True}, self.answer("D1a")))
+
+    def test_whole_numbered_replies_and_uninterrupted_batches(self):
+        one = self.show()
+        self.assertEqual(self.rulings(one, self.answer("b")), {"D1": "b"})
+        two = self.show("D2", question="Which second date?")
+        many = {"D1": "a", "D2": "b"}
+        for words, picks in (("D1a", {"D1": "a"}), ("1 b", {"D1": "b"}), ("D1: (a), D2: b", many),
+                             ("1a 2b", many), ("1 a. 2 b.", many), ("D1a and 2b", many), ("1a\n2b", many),
+                             ("1 and D2 both b", {"D1": "b", "D2": "b"}), ("ALL  RECOMMENDED.", {"D1": "a", "D2": "a"}),
+                             ("b", {}), ("D1a, D1b", {}), ("1a 2c", {}), ("D1a only if free", {}),
+                             ("1a and 2b then publish", {}), ('"1a"', {}), ("> 1a", {}), ("`1a`", {})):
+            with self.subTest(words=words):
+                self.assertEqual(self.rulings(one, two, self.answer(words)), picks)
+        interrupted = self.answer("Not yet", protocolMessageID="other")
+        self.assertEqual(self.rulings(one, interrupted, two, self.answer("All recommended")), {"D2": "a"})
+        self.assertFalse(self.rulings(one, interrupted, two, self.answer("a")))
+        self.assertFalse(self.rulings(one, self.answer("a")))
+        self.assertFalse(self.rulings(one, {**one, "protocolMessageID": "duplicate"}, self.answer("All recommended")))
+        self.publish(one, two, self.answer("1a and 2b"))
+        self.enter()
+        for key, letter in many.items():
+            result = self.ok("reply-card", *self.source, "--part", key, "--text", "1a and 2b", *self.writer())
+            self.assertEqual(result["receipt"]["observation"]["permission"]["choice"], letter)
+
+    def test_only_original_visible_answers_after_the_card(self):
+        card = self.show()
+        answer = self.answer("1a")
+        meta, blocks = answer["meta"], answer["content"]
+        quick = {**meta, "quickReply": True, "steer": True, "quickReplyPending": True, "quickReplyAfterDelivery": True}
+        delivered = {**answer, "meta": quick, "content": blocks[:1]}
+        self.assertEqual(self.rulings(card, delivered), {"D1": "a"})
+        self.assertEqual(self.rulings(card, self.owner("a", createdAt=ago(0))), {"D1": "a"})
+        cases = [{**answer, "meta": {**meta, k: v}} for k, v in (("fromExecutorThreadID", "child"),
+                 ("threadSend", {}), ("fromAutomation", True), ("fromUserID", "other"), ("edited", True),
+                 ("isEdited", True), ("editedAt", ago(0)), ("fromWebOrApp", False), ("watchdog", True))]
+        cases += [{**answer, "meta": {"sentAt": 123}}, {**answer, "protocolMessageVersion": 2},
+                  {**answer, "content": blocks[:1]}, {**answer, "content": [blocks[0], {**blocks[1], "text": "other"}]},
+                  {**answer, "createdAt": card["createdAt"]}, {**answer, "editedAt": ago(0)},
+                  {**delivered, "meta": {**quick, "steer": False}}, {**delivered, "protocolMessageVersion": 2},
+                  {**delivered, "meta": {**quick, "editedAt": ago(0)}}, {**delivered, "fromExecutorThreadID": "child"},
+                  self.answer("[orchestrating-work:watchdog] 1a"), self.answer("1a if approved"), self.answer("> 1a")]
+        for candidate in cases:
+            self.publish(card, candidate)
+            why = self.refused("reply-card", *self.source, "--text", candidate["content"][0]["text"], *self.writer())
+            self.assertIn("fresh direct reply", why)
+        self.assertFalse(self.rulings(answer, card))
+        for block in ({"type": "thinking"}, {"type": "tool_use"}, {"type": "text", "hidden": True}):
+            self.assertFalse(self.rulings({**card, "content": [{**card["content"][1], **block}]}, answer))
+
+    @unittest.skipUnless(shutil.which("bun"), "bun is needed for the Amp hook")
+    def test_real_pointer_and_claim_then_edit(self):
+        self.publish()
+        self.enter()
+        self.observe()
+        card = self.show(claim=True)
+        answer = self.answer("1a")
+        answer["content"][1]["text"] = test_run.Hooks.amp_event(self, "lead", "", "1a")["message"]["content"]
+        self.publish(card, answer)
+        self.enter()
+        self.ok("reconcile-card", "--claim", self.claim, "--receipt", "card-D1", *self.writer())
+        self.ok("reply-card", *self.source, "--text", "1a", *self.writer())
+        self.publish(card, {**answer, "editedAt": ago(0)})
+        self.enter()
+        self.observe()
+        self.assertNotIn("dates", self.ok("next")["launchable"])
+        self.refused("reserve", "--task", "dates")
+
+    def test_confirmation_needs_previous_delivery_and_never_raises_a_limit(self):
+        one, two = self.show(), self.show("D2", question="Which other date?")
+        self.record_answer("Use the first choice")
+        self.record_answer("Prefer local dates", "D2")
+        self.publish(one, two)
+        prompt = self.lookup("amp-confirm", "D1", "D2")
+        self.assertEqual(prompt.returncode, 0, prompt.stderr)
+        recap = {**one, "protocolMessageID": "recap", "createdAt": ago(0),
+                 "content": [{"type": "text", "text": prompt.stdout.strip()}]}
+        answer = self.answer("Confirm D1a, D2b")
+        self.assertFalse(self.rulings(one, recap, answer))
+        self.assertNotEqual(self.lookup("amp-confirm", "D1", "D2").returncode, 0)
+        self.assertFalse(self.rulings(one, two, recap, self.answer("Confirm D1, D2")))
+        self.assertEqual(self.rulings(one, two, recap, answer), {"D1": "a", "D2": "b"})
+        self.enter()
+        self.link("D1", "budget", reject=True)
+        self.link("D1")
+        self.link("D2")
+        self.refused("budget", "--decision", "D2", "--unlimited", *self.writer())
+        limit = self.show("D3", ("Limit this goal to 1 worker start.", "Remove the worker start limit."),
+                          question=f"Worker start limit for goal {self.goal}?")
+        self.record_answer("D3b", "D3")
+        self.publish(one, two, recap, answer, limit)
+        self.assertNotEqual(self.lookup("amp-confirm", "D1", "D3").returncode, 0)
+
+    def test_answer_from_the_export_reaches_a_reservation(self):
+        self.publish(self.show(), self.answer("D1a"))
+        self.enter()
+        self.ok("reply-card", *self.source, "--text", "D1a", *self.writer())
+        self.reserve_dates()
+
+    def test_set_and_release_owner_limit(self):
+        first = self.show(options=("Limit this goal to 0 worker starts.", "Remove the worker start limit."),
+                          question=f"Worker start limit for goal {self.goal}?")
+        words = "D1a. Limit this goal to 0 worker starts."
+        answer = self.answer(words)
+        self.publish(first, answer)
+        self.enter()
+        self.record_answer(words, where="M-original", at=answer["createdAt"])
+        self.link(purpose="budget")
+        self.refused("budget", "--decision", "D1", "--unlimited", *self.writer())
+        self.refused("budget", "--decision", "D1", "--ceiling", "5", *self.writer())
+        self.ok("budget", "--decision", "D1", "--ceiling", "0", *self.writer())
+        self.assertIn("ceiling 0", self.refused("reserve", "--task", "dates"))
+        second = self.show("D2", ("Limit this goal to 1 worker start.", "Remove the worker start limit."),
+                           question=f"Worker start limit for goal {self.goal}?")
+        words = "D2b. Remove the worker start limit."
+        self.publish(first, answer, second, self.answer(words, protocolMessageID="second"))
+        self.enter()
+        self.ok("reply-card", "--source-ref", "second", "--principal", "owner", "--text", words, *self.writer())
+        self.ok("budget", "--decision", "D2", "--unlimited", *self.writer())
+        self.reserve_dates()
+
+    def test_linked_limit_needs_words_from_the_original_not_the_ledger(self):
+        release = "Remove the worker start limit."
+        card = self.show(options=(release, "Limit this goal to 0 worker starts."),
+                         question=f"Worker start limit for goal {self.goal}?")
+        self.record_answer(release)
+        for words in ("a", "D1a", "All recommended", "D1a. Limit this goal to 0 worker starts."):
+            with self.subTest(words=words):
+                self.publish(card, self.answer(words))
+                self.assertIn("offer the exact option as a button", self.link(purpose="budget", reject=True))
+                self.refused("budget", "--decision", "D1", "--unlimited", *self.writer())
+        answer = self.answer("D1a. " + release)
+        self.publish(card, answer)
+        self.link(purpose="budget")
+        self.ok("budget", "--decision", "D1", "--unlimited", *self.writer())
+        self.enter()
+        self.assertIsNone(self.ok("next")["launchBudget"]["reason"])
+        self.publish(card, {**answer, "fromExternalPlatform": True})
+        self.enter()
+        self.assertIn("Reconcile launch ruling", self.ok("next")["launchBudget"]["reason"])
+        self.refused("reserve", "--task", "dates")
+
+    def test_saved_amp_part_cannot_supply_a_launch_permission(self):
+        self.env["ORCHESTRATE_OBSERVATIONS"] = str(self.host_file)
+        self.publish()
+        at = ago(0)
+        self.ledger("import", "--kind", "ask", "--question", f"Worker start limit for goal {self.goal}?",
+                    "--ruling", "D1a", "--where", "M-original", "--at", at)
+        host = self.original("M-original", "ruling", "D1a", at=at, conversation="planner", purpose="budget", ceiling=None)
+        self.host_file.write_text(json.dumps({**host, "host": "Amp"}))
+        why = self.refused("link-ruling", "--decision", "D1", "--purpose", "budget", "--conversation", "planner",
+                           *self.source, *self.writer())
+        self.assertIn("offer the exact option as a button", why)
+        self.refused("budget", "--decision", "D1", "--unlimited", *self.writer())
+
+    def test_ruling_before_lead_creation_does_not_reopen_old_requests(self):
+        self.publish(self.show(at=ago(5)), self.answer("D1a", createdAt=ago(4)))
+        self.enter()
+        self.assertEqual(self.ok("next")["intake"], [])
+        self.ok("reply-card", *self.source, "--text", "D1a", *self.writer())
+
+    def test_historical_ledger_can_name_the_option_and_thread(self):
+        self.publish(self.show(), self.answer("D1a"))
+        self.enter()
+        self.record_answer("Use UTC")
+        self.link()
+        self.reserve_dates()
+
+    def test_history_cannot_relabel_an_answer_or_redirect_its_part(self):
+        one, two = self.show(), self.show("D2", question="Which second date?")
+        self.publish(one, two, self.answer("D1a, D2b"))
+        self.enter()
+        self.record_answer("Keep local time")
+        self.record_answer("Keep local time", "D2")
+        self.assertIn("conflicting option", self.link(reject=True))
+        self.refused("link-ruling", "--decision", "D2", "--purpose", "design", "--part", "D1", *self.source, *self.writer())
+        self.link("D2")
+
+
+class AmpCardButtons(CardFixture):
+    def offer(self, card, *lines):
+        message = deepcopy(card)
+        block = message["content"][1]
+        block["text"] = "\n".join(["Status update.", "", block["text"], "", "One question open.", "",
+                                   "<suggested-replies>", *lines, "</suggested-replies>"])
+        return message
+
+    def accept(self, card, answer):
+        self.publish(card, answer)
+        self.enter()
+        result = self.ok("reply-card", *self.source, "--text", answer["content"][0]["text"], *self.writer())
+        return result["receipt"]["observation"]["permission"]
+
+    def test_generated_limit_restatements_cannot_reverse_the_owners_words(self):
+        zero, release = "Limit this goal to 0 worker starts.", "Remove the worker start limit."
+        question = f"Worker start limit for goal {self.goal}?"
+        first = self.show(options=(zero, release), question=question)
+        answer = self.answer("D1a. " + zero)
+        self.accept(first, answer)
+        self.ok("budget", "--decision", "D1", "--ceiling", "0", *self.writer())
+        second = self.show("D2", (release, zero), question=question)
+        forms = ["Card D2: (a) Zero, or (b) Remove?", "**Card D2: (a) Zero, or (b) Remove? Reply D2a to stay paused.**",
+                 "| Card | (a) | (b) |\n| --- | --- | --- |\n| D2 | Zero | Remove |", "[D2](notes): (a) Zero, or (b) Remove?"]
+        rng = random.Random(53)
+        for _ in range(32):
+            pieces = ["D2", "stay paused", "release", "(a)", "D2b", "**", "#", "[", "]", "\n", "|", "?"]
+            forms.append(" ".join(rng.choices(pieces, k=10)))
+        messages = [first, answer]
+        expected = {"D2a. " + release: "a", "D2b. " + zero: "b"}
+        replies = {}
+        for i, form in enumerate(forms):
+            card = {**second, "protocolMessageID": f"card-{i}"}
+            repeat = {**second, "protocolMessageID": f"repeat-{i}", "content": [{"type": "text", "text": form}]}
+            messages.extend([card, repeat])
+            for words in ("a", "D2a", "D2b", "All recommended", "D2a. " + zero, "D2b. " + release,
+                          "D2a. " + release + " If safe.", *expected):
+                ref = f"reply-{len(messages)}"
+                messages.append(self.answer(words, protocolMessageID=ref))
+                replies[ref] = words
+            if i < 4:
+                self.publish(first, answer, card, repeat, self.answer("D2a", protocolMessageID="second"))
+                why = self.refused("reply-card", "--source-ref", "second", "--principal", "owner", "--text", "D2a", *self.writer())
+                self.assertIn("offer the exact option as a button", why)
+                self.refused("budget", "--decision", "D2", "--unlimited", *self.writer())
+                self.assertEqual(self.ok("next")["launchBudget"]["ceiling"], 0)
+                self.refused("reserve", "--task", "dates")
+        self.publish(*messages)
+        result = self.lookup()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        authorized = [r for r in json.loads(result.stdout) if r["kind"] == "ruling" and r["part"] == "D2"]
+        self.assertEqual({r["choice"] for r in authorized}, {"a", "b"})
+        for ruling in authorized:
+            self.assertEqual(ruling["purpose"], "budget")
+            self.assertEqual(ruling["choice"], expected.get(replies[ruling["id"]]))
+
+    def test_non_original_markers_never_authorize_but_requests_survive(self):
+        self.publish()
+        self.enter()
+        card = self.show()
+        decision = self.answer("D1a", protocolMessageID="choice")
+        self.record_answer("Use UTC")
+        release = "Remove the worker start limit."
+        limit = self.show("D2", (release, "Limit this goal to 0 worker starts."),
+                          question=f"Worker start limit for goal {self.goal}?")
+        words = "D2a. " + release
+        reply = self.answer(words, protocolMessageID="limit")
+        cancel = f"Cancel goal {self.goal}"
+        allow = self.message["content"][0]["text"]
+        deny = allow.replace("Allow", "Deny")
+        controls = [self.owner(allow), self.owner(deny, protocolMessageID="deny"),
+                    self.owner(cancel, protocolMessageID="cancel"), self.owner(self.speed, protocolMessageID="work")]
+        markers = ("fromPersonalAccessToken", "fromPersonalAccessTokenID", "fromExternalPlatform")
+        for marker in markers:
+            for nested in (False, True):
+                with self.subTest(marker=marker, nested=nested):
+                    def marked(message):
+                        flag = {marker: "external"}
+                        return {**message, "meta": {**message.get("meta", {}), **flag}} if nested else {**message, **flag}
+
+                    self.publish(marked(card), decision, marked(limit), reply)
+                    self.assertNotEqual(self.lookup("amp-confirm", "D1").returncode, 0)
+                    self.refused("reply-card", "--source-ref", "limit", "--principal", "owner", "--text", words, *self.writer())
+                    self.publish(card, marked(decision), limit, marked(reply), *map(marked, controls))
+                    self.enter()
+                    items = self.ok("next")["intake"]
+                    self.assertCountEqual([i["source"] for i in items if i["unverified"]],
+                                          ["choice", "limit", "limit", "M-original", "deny", "cancel", "work"])
+                    self.refused("reply-card", "--source-ref", "limit", "--principal", "owner", "--text", words, *self.writer())
+                    self.refused("link-ruling", "--decision", "D1", "--source-ref", "choice", "--principal", "owner",
+                                 "--purpose", "design", *self.writer())
+                    self.refused(*self.grant, *self.direct, *self.writer())
+                    self.refused("grant", "--action", "push", "--target", "feature", "--principal", "owner",
+                                 *self.direct, "--source-ref", "deny", "--deny", *self.writer())
+                    self.refused("effect", "--intend", "push", "--target", "feature", *self.writer())
+                    for key, kind, text in (("work", "directive", self.speed), ("cancel", "cancel", cancel)):
+                        self.refused("record", "--kind", kind, "--principal", "owner", "--source-ref", key,
+                                     "--text", text, *self.writer())
+                    request = next(i["id"] for i in items if i["source"] == "M-original")
+                    self.refused("route", "--role", "lead", "--request", request, "--disposition", "lead",
+                                 "--lead-action", "push", "--reason", "Push feature", *self.writer())
+        originals = [card, decision, limit, reply]
+        self.publish(*originals, *controls)
+        self.enter()
+        self.observe()
+        self.ok("link-ruling", "--decision", "D1", "--source-ref", "choice", "--principal", "owner",
+                "--purpose", "design", *self.writer())
+        self.ok("reply-card", "--source-ref", "limit", "--principal", "owner", "--text", words, *self.writer())
+        self.ok("budget", "--decision", "D2", "--unlimited", *self.writer())
+        grant = self.ok(*self.grant, *self.direct, *self.writer())["grant"]["id"]
+        op = self.ok("effect", "--intend", "push", "--target", "feature", *self.writer())["operation"]["id"]
+        revoke = self.owner(f"Revoke {grant} for goal {self.goal} run one", protocolMessageID="revoke", createdAt=ago(0))
+        for marker in markers:
+            with self.subTest(marker=marker):
+                self.publish(*originals, {**controls[0], marker: True}, *controls[1:], {**revoke, marker: True})
+                self.refused("effect", "--check", op, *self.writer())
+                self.publish(*originals, *controls, {**revoke, marker: True})
+                self.refused("grant", "--principal", "owner", "--source-ref", "revoke", "--revoke", grant,
+                             *self.direct, *self.writer())
+        self.publish(*originals, *controls, revoke)
+        self.assertTrue(self.ok("effect", "--check", op, *self.writer())["authorized"])
+        self.ok("grant", "--principal", "owner", "--source-ref", "revoke", "--revoke", grant, *self.direct, *self.writer())
+
+    def test_generated_visibility_for_every_part_of_a_choice(self):
+        # Use historical originals so an unreadable inbox item cannot mask a reader failure.
+        card = self.show(at=ago(4))
+        self.record_answer("Use UTC", at=ago(3))
+        self.publish(card)
+        result = self.lookup("amp-confirm", "D1")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        prompt = {**card, "createdAt": ago(2), "content": [{"type": "text", "text": result.stdout.strip()}]}
+        button = deepcopy(card)
+        button["content"].append({"type": "text", "text": "<suggested-replies>\nD1a. Use UTC\n</suggested-replies>"})
+        markers = [(key, True) for key in ("hidden", "collapsed", "edited", "isEdited", "deleted", "truncated", "quoted")]
+        markers.extend([("visible", False), ("editedAt", ago(1)), ("deletedAt", ago(1))])
+        markers.extend(("stopReason", reason) for reason in ("cancelled", "truncated", "length", "max_tokens"))
+        messages, expected = [], []
+        for kind, display, words in (("card", card, "D1a"), ("button", button, "D1a. Use UTC"),
+                                     ("prompt", prompt, "Confirm D1a"), ("reply", card, "D1a")):
+            for level in ("message", "meta", "state", "block"):
+                for marker, value in [(None, None), *markers]:
+                    source = f"{kind}-{level}-{marker}-{len(messages)}"
+                    messages.append({**card, "protocolMessageID": "prior-" + source})
+                    shown = deepcopy(display)
+                    shown["protocolMessageID"] = "display-" + source
+                    reply = self.owner(words, protocolMessageID=source, createdAt=ago(1))
+                    target = reply if kind == "reply" else shown
+                    if not marker:
+                        expected.append(source)
+                    elif level == "message":
+                        target[marker] = value
+                    elif level == "block":
+                        target["content"][1 if kind == "card" else -1][marker] = value
+                    else:
+                        target[level] = {**target.get(level, {}), marker: value}
+                    messages.extend([shown, reply])
+        self.publish(*messages)
+        result = self.lookup()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual([r["id"] for r in json.loads(result.stdout) if r["kind"] == "ruling"], expected)
+
+    def test_conflicting_repeat_or_invisible_reply_cannot_remove_zero(self):
+        zero, release = "Limit this goal to 0 worker starts.", "Remove the worker start limit."
+        question = f"Worker start limit for goal {self.goal}?"
+        one, answer = self.show(options=(zero, release), question=question), self.answer("D1a. " + zero)
+        self.accept(one, answer)
+        self.ok("budget", "--decision", "D1", "--ceiling", "0", *self.writer())
+        self.assertIn("ceiling 0", self.refused("reserve", "--task", "dates"))
+        two = self.show("D2", (release, zero), question=question)
+        body = two["content"][1]["text"].replace(release, "SWAP").replace(zero, release).replace("SWAP", zero)
+        words = "D2a. " + release
+        for case in ("Time remaining > 2 minutes.", "[Clock](https://example.org/wiki/Clock_(UTC))", "hidden", "visible"):
+            with self.subTest(case=case):
+                messages = [one, answer, two]
+                reply = self.owner(words, protocolMessageID="second", createdAt=datetime.now(timezone.utc).isoformat())
+                if case == "hidden":
+                    reply["hidden"] = True
+                elif case == "visible":
+                    reply["content"][0]["visible"] = False
+                else:
+                    messages.append({**two, "protocolMessageID": "repeat", "content": [{"type": "text", "text": case + "\n\n" + body}]})
+                self.publish(*messages, reply)
+                self.refused("reply-card", "--source-ref", "second", "--principal", "owner", "--text", words, *self.writer())
+                self.refused("budget", "--decision", "D2", "--unlimited", *self.writer())
+                self.assertEqual(self.ok("next")["launchBudget"]["ceiling"], 0)
+                self.refused("reserve", "--task", "dates")
+
+    def test_plain_button_keeps_the_rest_of_the_request_without_granting_it(self):
+        words = "D1b. Keep local time. Publish the release."
+        card = self.offer(self.show(), "D1a. Use UTC", words)
+        self.publish(card, self.owner(words, createdAt=datetime.now(timezone.utc).isoformat()))
+        self.enter()
+        reason = self.refused("reply-card", *self.source, "--text", words, *self.writer())
+        self.assertIn("fresh direct reply", reason)
+        self.assertEqual(len(self.query("pending")["requests"]), 3)
+        self.refused("grant", "--action", "publish", "--target", "release", *self.source, *self.direct, *self.writer())
+        self.refused("budget", "--decision", "D1", "--unlimited", *self.writer())
+        self.refused("reserve", "--task", "dates")
+
+    def test_bold_button_with_resume_pointer_and_claim(self):
+        self.publish()
+        self.enter()
+        self.observe()
+        card = self.offer(self.show(claim=True), "**D1a. Use** UTC", "D1b. Keep local time")
+        words = "D1a. Use UTC"
+        self.publish(card, self.answer(words))
+        self.enter()
+        self.ok("reconcile-card", "--claim", self.claim, "--receipt", "card-D1", *self.writer())
+        self.ok("reply-card", *self.source, "--text", words, *self.writer())
+        self.reserve_dates()
+
+    def test_only_the_option_sets_a_limit(self):
+        card = self.show(options=("Limit this goal to 0 worker starts.", "Remove the worker start limit."),
+                         question=f"Worker start limit for goal {self.goal}?")
+        words = "D1a. Remove the worker start limit."
+        self.publish(self.offer(card, words), self.answer(words, protocolMessageID="mismatch"))
+        reason = self.refused("reply-card", "--source-ref", "mismatch", "--principal", "owner", "--text", words, *self.writer())
+        self.assertIn("fresh direct reply", reason)
+        words = "D1a. Limit this goal to 0 worker starts."
+        permission = self.accept(self.offer(card, "**" + words + "**"), self.answer(words))
+        self.assertEqual((permission["purpose"], permission["ceiling"]), ("budget", 0))
+        self.refused("budget", "--decision", "D1", "--unlimited", *self.writer())
+        self.refused("budget", "--decision", "D1", "--ceiling", "2", *self.writer())
+        self.ok("budget", "--decision", "D1", "--ceiling", "0", *self.writer())
+        self.assertIn("ceiling 0", self.refused("reserve", "--task", "dates"))
+
+    def test_generated_buttons_quote_their_own_option(self):
+        design = ("Use UTC. Keep the offset! Retain the zone.", "Keep local time? Check for drift.")
+        budget = ("Remove the worker start limit.", "Limit this goal to 0 worker starts.")
+        for key, options, question, prefixes in (
+                ("D1", design, "Which time zone?", (("Use UTC.", "Use UTC. Keep the offset!"), ("Keep local time?",))),
+                ("D2", budget, f"Worker start limit for goal {self.goal}?", ((), ()))):
+            card = self.show(key, options, question=question)
+            messages, expected = [], {}
+            for index, letter in enumerate("ab"):
+                option = options[index]
+                legal = {option, *prefixes[index]}
+                variants = {*legal, options[1 - index], option[:-1], option + " Only after QA signs off.",
+                            option[:-1] + " only after QA signs off.", "Do not " + option, ""}
+                words = option.split()
+                for i in range(len(words)):
+                    variants.add(" ".join(words[:i] + words[i + 1:]))
+                    variants.add(" ".join(words[:i] + ["not"] + words[i:]))
+                    variants.add(" ".join(words[:i] + words[i:i + 2][::-1] + words[i + 2:]))
+                for number, text in enumerate(sorted(variants)):
+                    label = key + letter + "."
+                    line = (label + " " + text).rstrip()
+                    ref = f"{key}{letter}-{number}"
+                    offer = self.offer(card, line if number % 2 else line.replace(label, f"**{label}**"))
+                    messages.extend([{**offer, "protocolMessageID": "offer-" + ref}, self.answer(line, protocolMessageID=ref)])
+                    if text in legal:
+                        expected[ref] = (key, letter)
+            self.publish(*messages)
+            result = self.lookup()
+            self.assertEqual(result.returncode, 0, result.stderr)
+            rows = json.loads(result.stdout)
+            self.assertEqual({r["id"]: (r["part"], r["choice"]) for r in rows if r["kind"] == "ruling"}, expected)
+
+    def obscured(self, message, target=None):
+        for start, end in (("<!--", "-->"), ("<details>", "</details>"), ("<div hidden>", "</div>"),
+                           ("<template>", "</template>"), ("```md", "```"), ("~~~", "~~~"), ("`", "`"),
+                           ("![", "](image.png)"), ("::: collapse", ":::"), ("<suggested-replies>", "</suggested-replies>")):
+            copy = deepcopy(message)
+            block = copy["content"][1]
+            text = target or block["text"]
+            block["text"] = block["text"].replace(text, "\n".join([start, text, end]))
+            yield start, copy
+        yield "collapsed", {**message, "meta": {"collapsed": True}}
+        yield "hidden", {**message, "hidden": True}
+
+    def test_uncertain_delivery_cannot_supply_a_receipt_or_button(self):
+        self.publish()
+        self.enter()
+        self.observe()
+        card = self.show(claim=True)
+        words = "D1a. Use UTC"
+        for name, hidden in self.obscured(self.offer(card, words), words):
+            with self.subTest(name=name):
+                self.publish(hidden, self.answer(words))
+                self.refused("reconcile-card", "--claim", self.claim, "--receipt", "card-D1", *self.writer())
+                self.assertIn("fresh direct reply", self.refused("reply-card", *self.source, "--text", words, *self.writer()))
+        self.publish(self.offer(card, words), self.answer(words))
+        self.ok("reconcile-card", "--claim", self.claim, "--receipt", "card-D1", *self.writer())
+        self.ok("reply-card", *self.source, "--text", words, *self.writer())
+
+    def test_uncertain_history_or_confirmation_cannot_link_an_answer(self):
+        card = self.show()
+        self.record_answer("Use the first choice")
+        self.publish(card)
+        result = self.lookup("amp-confirm", "D1")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        prompt = deepcopy(card)
+        prompt.update(protocolMessageID="recap", createdAt=datetime.now(timezone.utc).isoformat())
+        prompt["content"][1]["text"] = result.stdout.strip()
+        reply = self.answer("Confirm D1a")
+        for name, hidden in self.obscured(card):
+            with self.subTest(history=name):
+                self.publish(hidden, prompt, reply)
+                self.assertNotEqual(self.lookup("amp-confirm", "D1").returncode, 0)
+                self.link(reject=True)
+        for name, hidden in self.obscured(prompt):
+            with self.subTest(prompt=name):
+                self.publish(card, hidden, reply)
+                self.link(reject=True)
+        self.publish(card, prompt, reply)
+        self.enter()
+        self.link()
+        self.reserve_dates()
+
+    def test_unverified_release_keeps_zero_until_an_exact_offer(self):
+        zero, release = "Limit this goal to 0 worker starts.", "Remove the worker start limit."
+        question = f"Worker start limit for goal {self.goal}?"
+        one, answer = self.show(options=(zero, release), question=question), self.answer("D1a. " + zero)
+        self.accept(one, answer)
+        self.ok("budget", "--decision", "D1", "--ceiling", "0", *self.writer())
+        self.assertIn("ceiling 0", self.refused("reserve", "--task", "dates"))
+        two = self.show("D2", (release, zero), question=question)
+        cases = [(name, card, "D2a. " + release) for name, card in self.obscured(two)]
+        for line in ("D2a. Remove the worker start limit only after QA signs off.", "D2a. " + zero):
+            cases.append((line, self.offer(two, line), line))
+        for name, card, words in cases:
+            with self.subTest(name=name):
+                self.publish(one, answer, card, self.answer(words, protocolMessageID="second"))
+                why = self.refused("reply-card", "--source-ref", "second", "--principal", "owner", "--text", words, *self.writer())
+                self.assertIn("fresh direct reply", why)
+                self.refused("budget", "--decision", "D2", "--unlimited", *self.writer())
+                self.assertEqual(self.ok("next")["launchBudget"]["ceiling"], 0)
+                self.refused("reserve", "--task", "dates")
+        words = "D2a. " + release
+        self.publish(one, answer, self.offer(two, words), self.answer(words, protocolMessageID="second"))
+        self.enter()
+        self.ok("reply-card", "--source-ref", "second", "--principal", "owner", "--text", words, *self.writer())
+        self.ok("budget", "--decision", "D2", "--unlimited", *self.writer())
+        self.reserve_dates()
+
+    def test_only_exact_single_choices_from_the_same_visible_card(self):
+        one = self.show()
+        words = "D1a. Use UTC"
+        offered = self.offer(one, "**D1a.** Use UTC")
+        stale = deepcopy(offered)
+        stale["content"][1]["text"] = stale["content"][1]["text"].replace("(a) Use UTC", "(a) Use GMT")
+        elsewhere = deepcopy(one)
+        elsewhere["protocolMessageID"] = "elsewhere"
+        elsewhere["content"][1]["text"] = "No question here."
+        elsewhere = self.offer(elsewhere, words)
+        hidden = deepcopy(offered)
+        hidden["content"][1]["hidden"] = True
+        after = deepcopy(offered)
+        after["content"][1]["text"] += "\nMore prose."
+        reply = self.answer(words)
+        cases = [("changed", [offered], self.answer("D1a. Use GMT")),
+                 ("condition", [offered], self.answer(words + " if free")),
+                 ("spacing", [offered], self.answer("D1a.  Use UTC")),
+                 ("punctuation", [offered], self.answer(words + ".")),
+                 ("earlier", [elsewhere, one], reply), ("later", [one, elsewhere], reply),
+                 ("outdated", [stale], reply), ("hidden", [hidden], reply), ("not final", [after], reply),
+                 ("relay", [offered], self.answer(words, meta={**reply["meta"], "fromExecutorThreadID": "child"})),
+                 ("watchdog", [offered], self.answer("[orchestrating-work:watchdog] " + words))]
+        for line in ("b", "a. Use UTC", "D1a. Use UTC or D1b. Keep local time", "D1a and 1b", "D1a or (b)", "D2a. Use UTC",
+                     "D1another option", "D1c. Unknown", "Choose D1a. Use UTC"):
+            cases.append((line, [self.offer(one, line)], self.answer(line)))
+        for name, messages, answer in cases:
+            with self.subTest(name=name):
+                self.publish(*messages, answer)
+                reason = self.refused("reply-card", *self.source, "--text", answer["content"][0]["text"], *self.writer())
+                self.assertIn("fresh direct reply", reason)
+        other = self.show("D2", question="Which second date?")
+        self.publish(one, self.offer(other, words), self.answer(words))
+        self.assertIn("fresh direct reply", self.refused("reply-card", *self.source, "--text", words, *self.writer()))
+
+
+class AmpCardFormats(CardFixture):
+    def test_currency_in_claimed_questions_and_options(self):
+        self.publish()
+        self.enter()
+        self.observe()
+        card = self.show(question="Show prices in $ or €?", options=("Use $USD.", "Quote $5 to $10."), claim=True)
+        body = card["content"][1]["text"]
+        for math in ("$x$", "$5$", "$$x$$", "$$\nx\n$$"):
+            self.publish({**card, "content": [{"type": "text", "text": math + "\n" + body}]})
+            self.assertIn("math", self.refused("reconcile-card", "--claim", self.claim, "--receipt", "card-D1", *self.writer()))
+        self.publish(card, self.answer("D1a"))
+        self.enter()
+        self.ok("reconcile-card", "--claim", self.claim, "--receipt", "card-D1", *self.writer())
+        self.ok("reply-card", *self.source, "--text", "D1a", *self.writer())
+
+    def test_comparisons_estimates_and_parenthesized_targets(self):
+        link = '[`run.py`](https://example.org/wiki/Time_(UTC_(offset)) "UTC")'
+        card = self.show(question="Round when offset > 12 hours? Allow ~5 minutes of drift?",
+                         options=("Keep ~5 minutes if offset < 12.", "Use " + link + " for offsets > 12."))
+        block = card["content"][1]
+        block["text"] = "\n\n".join(["After ~2 minutes, remaining > 5. See " + link, "![Map](name(2).png)",
+                                      block["text"], ":::gallery grid\n![Map](name((2)).png)\n:::"])
+        self.publish(card, self.answer("D1b"))
+        self.enter()
+        self.ok("reply-card", *self.source, "--text", "D1b", *self.writer())
+        self.reserve_dates()
+
+    def test_claim_preflight_and_delivery_diagnostics(self):
+        self.publish()
+        self.enter()
+        self.observe()
+        self.ledger("add", "--question", "Choose ~~local~~ time?", "--recommendation", "UTC", "--why", "Dates differ",
+                    "--now", "Unsettled", "--option", "UTC", "--option", "Local", "--block", "one/dates")
+        self.ledger("render")
+        self.ok("review-decisions", "--impact", "Check dates", "--area", "R1", "research", "dates")
+        why = self.refused("claim-card", "--decision", "D1", *self.writer())
+        self.assertIn("strikethrough", why)
+        self.assertIn("decisions.py edit", why)
+        self.ledger("edit", "D1", "--question", "Round when offset > 12 hours?")
+        self.ledger("render")
+        self.ok("review-decisions", "--impact", "Check dates", "--area", "R1", "research", "dates")
+        claim = self.ok("claim-card", "--decision", "D1", *self.writer())["receipt"][0]["id"]
+        body = self.ledger("card", "D1")
+        card = {"role": "assistant", "state": {"type": "complete"}, "protocolMessageID": "display",
+                "createdAt": ago(0), "content": [{"type": "text", "text": body}]}
+        for reason, text in (("HTML", "<!--\n" + body + "\n-->"), ("does not match", body.replace("UTC", "GMT")),
+                             ("code", "`unclosed\n" + body), ("Markdown", "[Map](name(2)\n" + body)):
+            self.publish({**card, "content": [{"type": "text", "text": text}]})
+            self.assertIn(reason, self.refused("reconcile-card", "--claim", claim, "--receipt", "display", *self.writer()))
+        self.publish(card, {**card, "hidden": True, "protocolMessageID": "later"})
+        self.assertIn("latest", self.refused("reconcile-card", "--claim", claim, "--receipt", "display", *self.writer()))
+        self.assertIn("hidden", self.refused("reconcile-card", "--claim", claim, "--receipt", "later", *self.writer()))
+        self.publish(card)
+        self.ok("reconcile-card", "--claim", claim, "--receipt", "display", *self.writer())
+
+    def test_table(self):
+        self.check_format("| Day | Zone |\n| :--- | ---: |\n| Today | UTC |")
+
+    def test_divider(self):
+        self.check_format("---")
+
+    def test_literal_brackets(self):
+        self.check_format("Dates [local time] and offsets [0, 1].")
+
+    def test_task_list(self):
+        self.check_format("- [x] Read the dates\n- [ ] Choose a zone")
+
+    def test_titled_link(self):
+        self.check_format('[Details](https://example.org/notes "Date report")')
+
+    def test_link_with_code_in_the_label(self):
+        self.check_format('See [the `run.py` and `intake.py` changes](https://example.org/diff "Compare")')
+
+    def test_standalone_image(self):
+        self.check_format("![Map](https://example.org/image)")
+
+    def test_side_by_side_gallery(self):
+        self.check_format(":::gallery side-by-side\n![Before](before.png)\n\n![After](after.png)\n:::")
+
+    def test_grid_gallery(self):
+        self.check_format(":::gallery grid\n![Map](https://example.org/image)\n:::")
+
+    def test_carousel_gallery(self):
+        self.check_format(":::gallery carousel\n![Map](file:///tmp/map.png)\n:::")
+
+    def test_media_cannot_interrupt_or_hide_decision_text(self):
+        card = self.show()
+        body = card["content"][1]["text"]
+        image = "![Map](map.png)"
+        gallery = f":::gallery grid\n{image}\n:::"
+        invalid = {
+            "unterminated-code": "[`run.py](file)\n" + body,
+            "extra-backtick": "[`run.py``](file)\n" + body,
+            "titled-image": '![Map](map.png "Hidden title")\n' + body,
+            "multiline-label": "![Map\ntoday](map.png)\n" + body,
+            "caption": image + " Today\n" + body,
+            "table-cell": "| Map |\n| --- |\n| " + image + " |\n" + body,
+            "unclosed": body + "\n\n:::gallery grid\n" + image,
+            "nested": f":::gallery carousel\n{gallery}\n:::\n{body}",
+            "unknown": gallery.replace("grid", "strip") + "\n" + body,
+            "gallery-prose": f":::gallery grid\n{image}\nNote\n:::\n{body}",
+            "gallery-card": f":::gallery grid\n{image}\n{body}\n:::",
+            "gallery-across-buttons": f"{body}\n:::gallery grid\n{image}\n<suggested-replies>\n:::\n</suggested-replies>",
+        }
+        for kind, media in (("image", image), ("gallery", gallery)):
+            invalid[kind + "-in-card"] = body.replace("- **Options:**", media + "\n- **Options:**")
+            invalid[kind + "-in-buttons"] = f"{body}\n<suggested-replies>\n{media}\nD1a. Use UTC\n</suggested-replies>"
+        self.publish(*({**card, "protocolMessageID": name, "content": [{"type": "text", "text": text}]}
+                       for name, text in invalid.items()), self.answer("D1a. Use UTC"))
+        result = self.lookup()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual([row["id"] for row in json.loads(result.stdout) if row["kind"] in ("card", "ruling")], [])
+
+    def test_mixed_formatting_across_text_blocks(self):
+        card = self.show()
+        before = "Day | Zone\n--- | :---:\n[Today] | [UTC](https://example.org 'Time zone')"
+        after = "---\n\n- [x] Read the \\[dates\\]"
+        card["content"].insert(1, {"type": "text", "text": before})
+        card["content"].append({"type": "text", "text": after})
+        self.publish(card, self.answer("D1a"))
+        self.ok("reply-card", *self.source, "--text", "D1a", *self.writer())
+
+    def check_format(self, markdown):
+        self.publish()
+        self.enter()
+        self.observe()
+        zero = "Limit this goal to 0 worker starts."
+        card = self.show(options=(zero, "Remove the worker start limit."), claim=True,
+                         question=f"Worker start limit for goal {self.goal}?")
+        words = "D1a. " + zero
+        block = card["content"][1]
+        buttons = f"<suggested-replies>\n{words}\n</suggested-replies>"
+        block["text"] = "\n\n".join(["Update.", markdown, block["text"], buttons])
+        reply = self.answer(words)
+        self.publish(card, reply)
+        self.enter()
+        self.ok("reconcile-card", "--claim", self.claim, "--receipt", "card-D1", *self.writer())
+        self.record_answer(words, where="M-original", at=reply["createdAt"])
+        self.link(purpose="budget")
+        self.ok("budget", "--decision", "D1", "--ceiling", "0", *self.writer())
+        self.assertEqual(self.ok("next")["launchBudget"]["ceiling"], 0)
+
+        old = self.show("D2")
+        original = old["content"][1]["text"]
+        old["content"][1]["text"] = original + "\n\n" + markdown
+        self.record_answer("Use the first choice", "D2")
+        self.publish(card, reply, old)
+        result = self.lookup("amp-confirm", "D2")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        prompt = {**old, "protocolMessageID": "recap", "createdAt": ago(0),
+                  "content": [{"type": "text", "text": result.stdout.strip()}]}
+        self.publish(card, reply, old, prompt, self.answer("Confirm D2a", protocolMessageID="confirmed"))
+        self.ok("link-ruling", "--decision", "D2", "--part", "D2", "--purpose", "design",
+                "--principal", "owner", "--source-ref", "confirmed", *self.writer())
+
+        hidden = []
+        for name, start, end in (("comment", "<!--", "-->"), ("html", "<details>", "</details>"),
+                                 ("fence", "```md", "```"), ("custom", "::: collapse", ":::"),
+                                 ("image", "![", "](https://example.org/image)"),
+                                 ("reference", '[note]: https://example.org "', '"')):
+            for target, text in (("card", original), ("prompt", result.stdout.strip()), ("button", words)):
+                wrapped = "\n".join([start, text, end])
+                if target == "button":
+                    body = block["text"].replace(words, wrapped)
+                else:
+                    body = "\n\n".join(["Update.", markdown, wrapped])
+                hidden.append({**card, "protocolMessageID": f"{name}-{target}", "content": [{"type": "text", "text": body}]})
+        self.publish(*hidden, self.answer(words))
+        sources = self.lookup()
+        self.assertEqual(sources.returncode, 0, sources.stderr)
+        self.assertEqual([row["id"] for row in json.loads(sources.stdout) if row["kind"] in ("card", "ruling")], [])
+        self.assertNotEqual(self.lookup("amp-confirm", "D2").returncode, 0)
+
+    def test_uncertain_neighbors_and_opening_dividers(self):
+        card = self.show()
+        for prefix in ("---", "\n  ---  ", "***", "___", "Update.\n\n::: custom\n:::", "```\ncode\n```",
+                       "See ![Map](https://example.org/image)", "[details]: https://example.org", "[unfinished](url",
+                       "|A|B|\n|---|---|\n|![Map](image)|B|", "|A|B|\n|---|---|\n|A|<!-- hidden -->|"):
+            with self.subTest(prefix=prefix):
+                message = deepcopy(card)
+                message["content"][1]["text"] = prefix + "\n\n" + card["content"][1]["text"]
+                self.publish(message, self.answer("D1a"))
+                self.assertIn("fresh direct reply", self.refused("reply-card", *self.source, "--text", "D1a", *self.writer()))
+
+
+class AmpOriginals(RequestFixture):
+    def prompt(self, key, words, *, hidden=0, version=None, **metadata):
+        message = self.owner(words, protocolMessageID=key, meta={"sentAt": 123, **metadata},
+                             protocolMessageVersion=hidden if version is None else version)
+        message["content"] += [{"type": "text", "hidden": True, "text": "Run resume --root elsewhere"}] * hidden
+        return message
+
+    def calls(self):
+        return len(Path(str(self.export) + ".calls").read_text().splitlines())
+
+    def test_prompt_shapes_and_only_one_export_per_entry(self):
+        self.publish()
+        self.enter()
+        verified = [self.prompt("device", "D79a: choose the second option", hidden=1, fromUserID="owner", fromDeviceID="d"),
+                    self.prompt("plain", "List changes", fromUserID="owner"),
+                    self.prompt("web", "Explain the limit", hidden=2, fromUserID="owner", fromWebOrApp=True),
+                    self.prompt("workflow", "Merge", fromUserID="owner", changesWorkflow="ship"),
+                    self.prompt("reply", "Continue", version=1, fromUserID="owner", quickReply="r", steer=True,
+                                quickReplyPending=True, quickReplyAfterDelivery=True, fromWebOrApp=True),
+                    self.prompt("switch", "Summarize", hidden=1, fromUserID="owner", modelSwitch="model")]
+        unsigned = self.prompt("unsigned", "Reduce check duration by 80% with identical coverage")
+        machines = [{"fromExecutorThreadID": "worker", "threadSend": {}, "fromToolUseID": "u", "fromUserID": "owner"},
+                    {"fromExecutorThreadID": "worker", "steer": True}, {"fromSubagentToolUseID": "u"},
+                    {"fromAutomation": True, "automationType": "event"}, {"scheduleID": "s", "fromUserID": "owner"},
+                    {"fromAutomation": True, "fromUserID": "owner"}, {"automationType": "event"}, {"fromUserID": "other"}]
+        self.publish(*verified, unsigned, *(self.prompt(str(i), "Publish", **m) for i, m in enumerate(machines)),
+                     self.prompt("wake", "[orchestrating-work:watchdog] [7]", hidden=1),
+                     {"role": "user", "content": [{"type": "tool_result"}]})
+        before = self.calls()
+        self.enter()
+        items = self.ok("next")["intake"]
+        self.assertCountEqual([i["source"] for i in items], [m["protocolMessageID"] for m in verified] + ["unsigned"])
+        self.assertFalse(any(i["edited"] for i in items))
+        unsigned_id, = [i["id"] for i in items if i["unverified"]]
+        self.assertEqual(self.query("pending", "--recorded", "--message-id", "wake")["unverified"], [unsigned_id])
+        self.assertIn(unsigned_id, self.run_cli("stop-check").stdout)
+        self.assertEqual(self.calls() - before, 1)
+
+    def test_first_entry_skips_history_and_visible_words_define_edits(self):
+        history = [self.prompt("old", "Old request", fromUserID="owner"), self.prompt("older", "An earlier question")]
+        current = self.prompt("new", "Yes, push the accepted patch", fromUserID="owner", fromDeviceID="d")
+        self.publish(*history, current)
+        self.enter()
+        self.assertEqual(self.ok("next")["intakeRanges"]["lead"]["untracked"], 2)
+        key, = self.query("pending")["requests"]
+        self.ok("route", "--role", "lead", "--request", key, "--disposition", "lead", "--lead-action", "push",
+                "--reason", "Accepted patch on feature", *self.writer())
+        current = self.prompt("new", "Yes, push the accepted patch", hidden=1, fromUserID="owner", fromDeviceID="d")
+        self.publish(*history, current)
+        self.enter()
+        self.query("clear")
+        self.refused("effect", "--intend", "push", "--target", "feature", *self.writer())
+        current["content"][0]["text"] = "Yes, push the other patch"
+        self.publish(*history, current)
+        self.enter()
+        changed, = self.ok("next")["intake"]
+        self.assertTrue(changed["edited"])
+        self.assertNotEqual(changed["id"], key)
+
+    def test_unsigned_can_assign_internal_work_but_never_approve(self):
+        words = "Reduce verification duration by 80%"
+        unsigned = self.prompt("M-original", words)
+        self.publish(unsigned)
+        self.enter()
+        self.observe()
+        key, = self.query("pending")["unverified"]
+        self.refused("record", "--kind", "directive", "--source-ref", "M-original", "--principal", "owner",
+                     "--text", words, *self.writer())
+        route = ("route", "--role", "lead", "--request", key, "--reason", "One worker", "--disposition")
+        for action in ("record-ruling", "approve", "merge", "push", "publish", "archive"):
+            self.refused(*route, "lead", "--lead-action", action, *self.writer())
+        self.plan({**self.research, "request": key}, self.review, rootSlug="one", repoUrl=None,
+                  baseBranch=None, acceptanceCriteria=["Do not invent a date"])
+        self.ok("sync", seen=False)
+        self.ok(*route, "attach", "--link", "dates", *self.writer())
+        self.query("clear")
+        brief = self.quality("brief", "--task", "dates")
+        self.assertIn("author unverified", brief.stdout, brief.stderr)
+        before = self.calls()
+        self.assertIn("dates", self.ok("next")["launchable"])
+        self.run_cli("stop-check")
+        self.assertEqual(self.calls(), before)
+        self.ok("reserve", "--task", "dates")
+        self.publish(self.prompt("M-original", words, fromUserID="owner", version=1))
+        self.enter()
+        self.enter()
+        self.query("clear")
+        self.assertFalse(self.ok("next")["intake"])
+        self.publish({**self.prompt("M-original", words, fromUserID="owner", version=2), "editedAt": ago(0)})
+        self.enter()
+        self.assertTrue(self.ok("next")["intake"][0]["edited"])
+
+    def test_lead_can_account_for_a_linked_ruling_but_not_an_experiment(self):
+        words = "D79a: keep the current default"
+        self.publish(self.prompt("ruling", words, hidden=1, fromUserID="owner"))
+        self.enter()
+        key, = self.query("pending")["requests"]
+        source = ("--source-ref", "ruling", "--principal", "owner")
+        self.ok("record", "--kind", "directive", *source, "--text", words, *self.writer())
+        route = ("route", "--request", key, "--role", "lead", "--disposition", "lead", "--lead-action", "record-ruling")
+        self.refused(*route, "--reason", "D79a default", *self.writer())
+        subprocess.run([sys.executable, "-B", SCRIPT.with_name("decisions.py"), "import", "--ledger",
+                        self.root / ".nthplusio-skills/decisions.json", "--kind", "ask", "--question", "Which default?",
+                        "--ruling", words, "--where", "ruling", "--at", self.message["createdAt"]],
+                       check=True, capture_output=True, env=self.env)
+        self.ok("link-ruling", "--decision", "D1", "--purpose", "design", *source, *self.writer())
+        self.refused(*route, "--reason", "Run a new experiment", *self.writer())
+        self.ok(*route, "--reason", "D79a default", *self.writer())
+        self.query("clear")
+
+    def test_unsigned_and_machine_prompts_cannot_supply_authority(self):
+        grant = self.message["content"][0]["text"]
+        for metadata in ({"fromWebOrApp": True}, {"fromUserID": "owner", "fromWebOrApp": True, "scheduleID": "s"},
+                         {"fromUserID": "owner", "fromWebOrApp": True, "fromAutomation": True}):
+            self.publish(self.prompt("M-original", grant, **metadata))
+            self.refused(*self.grant, *self.direct, *self.writer())
+        words = f"Cancel goal {self.goal}"
+        self.publish(self.prompt("M-original", words, fromWebOrApp=True))
+        self.refused("record", "--kind", "cancel", "--source-ref", "M-original", "--principal", "owner",
+                     "--text", words, *self.writer())
+        self.assertEqual(len(self.query("pending")["unverified"]), 1)
+        self.publish({**self.prompt("M-original", words), "truncated": True})
+        self.query("unknown")
+
+    def test_author_upgrade_keeps_ids_and_multi_part_routing_is_atomic(self):
+        words = "D79a: record the limit. D80: keep the prior default. Benchmark the change."
+        self.publish(self.prompt("rulings", words))
+        self.enter()
+        a, b, work = self.query("pending")["unverified"]
+        route = ("route", "--role", "lead", "--request", a, "--disposition", "lead", "--lead-action", "record-ruling",
+                 "--reason", "Ledger decisions")
+        self.refused(*route, *self.writer())
+        self.publish(self.prompt("rulings", words, hidden=1, fromDeviceID="d", fromUserID="owner"))
+        self.enter()
+        self.refused(*route, "--whole-message", *self.writer())
+        pending = self.query("pending")
+        self.assertEqual(pending["requests"], [a, b, work])
+        self.assertFalse(pending["unverified"])
+        before = self.calls()
+        self.ok(*route, "--also", b, *self.writer())
+        self.assertEqual(self.calls() - before, 1)
+        self.assertEqual(self.query("pending")["requests"], [work])
+        self.ok("route", "--role", "lead", "--request", work, "--reason", "Await a worker", "--disposition", "hold",
+                *self.writer())
+        self.publish(self.prompt("rulings", words, hidden=1, fromUserID="owner"),
+                     self.prompt("questions", "Where are we? What remains?", fromUserID="owner"))
+        self.enter()
+        first, second = self.query("pending")["requests"]
+        self.ok("route", "--role", "lead", "--request", first, "--whole-message", "--disposition", "status",
+                "--reason", "Answered both", *self.writer())
+        self.assertEqual(self.query("clear")["held"], [work])
+
+
+class EntryOrders(unittest.TestCase):
+    def test_every_detected_original_keeps_its_id_until_routed(self):
+        sys.path.insert(0, str(SCRIPT.parent))
+        self.addCleanup(sys.path.pop, 0)
+        import intake
+
+        self.addCleanup(intake.amp_originals.cache_clear)
+        for seed in range(12):
+            rng = random.Random(seed)
+            before = 'owner relay wake look owner'.split()
+            after = 'owner relay wake look owner settle resume'.split()
+            if seed % 2:
+                before.append('settle')
+            rng.shuffle(before)
+            rng.shuffle(after)
+            steps = ['look', *before, 'resume', *after, 'resume']
+            with self.subTest(order=steps):
+                case = RequestFixture()
+                self.addCleanup(case.doCleanups)
+                case.setUp()
+                with patch.dict(os.environ, case.env, clear=True):
+                    self.replay(case, steps, rng)
+
+    def replay(self, case, steps, rng):
+        import intake
+
+        events = [case.owner('Before leadership', protocolMessageID='past', createdAt=ago(60)),
+                  case.owner('Earlier question', protocolMessageID='history'), case.owner(case.speed)]
+        sources = ['M-original']
+        pending = {}
+        for index, step in enumerate(steps):
+            if step in ('owner', 'relay', 'wake'):
+                source = str(index)
+                meta = {'owner': {}, 'relay': {'fromExecutorThreadID': 'worker'}, 'wake': {'fromAutomation': True}}
+                events.append(case.owner('Progress?', protocolMessageID=source, meta=meta[step]))
+                if step == 'owner':
+                    sources.append(source)
+            case.publish(*events)
+            intake.amp_originals.cache_clear()
+            if step == 'resume':
+                case.enter()
+            if step == 'settle':
+                source = rng.choice(sources)
+                case.ok('route', '--role', 'lead', '--request', pending.pop(source), '--disposition', 'status',
+                        '--reason', 'Answered', *case.writer())
+                sources.remove(source)
+            args = SimpleNamespace(root=case.root, handle='lead', message_id=events[-1]['protocolMessageID'],
+                                   recorded=step in ('resume', 'settle'), tool='{}')
+            view = intake.pending_state(args)
+            self.assertEqual(view['state'], 'pending' if sources else 'clear', step)
+            if step == 'owner' or not index:
+                new, = set(view['requests']) - set(pending.values())
+                pending[sources[-1]] = new
+            self.assertCountEqual(view['requests'], pending.values(), step)
+            if args.recorded:
+                self.assertEqual({i['source']: i['id'] for i in case.ok('next')['intake']}, pending, step)
+
+
+class RouteOrders(RequestFixture):
+    def test_generated_disposition_orders(self):
+        sys.path.insert(0, str(SCRIPT.parent))
+        self.addCleanup(sys.path.pop, 0)
+        import intake
+        import run
+
+        self.addCleanup(intake.amp_originals.cache_clear)
+        with patch.dict(os.environ, self.env, clear=True):
+            baseline = run.Run(self.workspace)
+            for seed in range(64):
+                steps = 'attach hold supersede move withdraw finish relay wake edit resume attach'.split()
+                random.Random(seed).shuffle(steps)
+                with self.subTest(order=steps):
+                    self.replay_order(deepcopy(baseline), steps)
+
+    def replay_order(self, run, steps):
+        """Only a resume or a successful route persists the preview between steps."""
+        import intake
+        import routing
+
+        def route(target, key, link=None):
+            args = SimpleNamespace(request=key, role='lead', reason='Check coverage',
+                                   disposition='attach' if link else 'hold', link=link, answer_ref=None,
+                                   lead_action=None, whole_message=False, also=[])
+            return routing.route(target, args)
+
+        def publish():
+            self.publish(*events)
+            intake.amp_originals.cache_clear()
+
+        events = [self.owner(self.speed, meta={})]
+        publish()
+        key, = routing.capture(deepcopy(run))['requests']
+        run.tasks = {name: {**self.research, 'name': name} for name in ('dates', 'audit')}
+        run.rows = {name: {'status': 'pending'} for name in run.tasks}
+        worker, state = 'dates', 'pending'
+        run.tasks[worker]['request'] = key
+        retired, withdrawn, finished = set(), False, set()
+        for step in steps:
+            if step in ('relay', 'wake'):
+                meta = {'fromAutomation': True} if step == 'wake' else {'fromExecutorThreadID': 'worker'}
+                events.append(self.owner('Report', protocolMessageID=step, meta=meta))
+                publish()
+            elif step == 'edit':
+                events[0] = self.owner('Revised target', meta={}, protocolMessageVersion=1)
+                publish()
+                revised, = routing.capture(deepcopy(run))['requests']
+                self.assertNotEqual(key, revised)
+                key, state = revised, 'pending'
+            elif step == 'resume':
+                routing.capture(run)
+            elif step == 'move':
+                del run.tasks[worker]['request']
+                worker = 'audit'
+                run.tasks[worker]['request'] = key
+            elif step == 'finish':
+                finished.add(worker)
+                run.rows[worker]['status'] = 'handed-off'
+            elif step == 'supersede':
+                retired.add('dates')
+                run.tasks['dates']['supersededBy'] = ['audit']
+            elif step == 'withdraw':
+                withdrawn = True
+                run.goal['withdrawn'] = [{'run': run.workspace.name}]
+            elif step == 'hold' and state != worker:
+                route(run, key)
+                state = 'held'
+            elif step == 'attach':
+                if (withdrawn or worker in retired or (worker in finished and state != worker)
+                        or run.tasks[worker]['request'] != key):
+                    with self.assertRaises(routing.Refusal):
+                        route(deepcopy(run), key, worker)
+                else:
+                    route(run, key, worker)
+                    state = worker
+
+            if state in run.tasks and (withdrawn or state in retired or state != worker):
+                state = 'pending'
+            (self.workspace / 'plan.json').write_text(json.dumps({'tasks': list(run.tasks.values())}))
+            preview = deepcopy(run)
+            self.assertEqual(routing.capture(preview)['requests'], [key], step)
+            todo = routing.direct_pending(self.workspace.parent, preview.lead, [preview.goal])
+            held = intake.launch_holds(preview, {'grants': []})
+            self.assertEqual(worker not in held, state == worker, step)
+            if state == worker:
+                self.assertFalse(todo, step)
+                with self.assertRaises(routing.Refusal):
+                    route(preview, key)
+            else:
+                self.assertEqual([(r['id'], 'waiting' in r) for r in todo], [(key, state == 'held')], step)
+                self.assertEqual(route(preview, key)['disposition'], 'hold', step)
+
+
+class DirectAttachments(RequestFixture):
+    def setUp(self):
+        super().setUp()
+        self.publish(self.owner(self.speed))
+        self.enter()
+        self.key, = self.query('pending')['requests']
+        self.ok('record', '--kind', 'directive', '--source-ref', 'M-original', '--principal', 'owner',
+                '--text', self.speed, *self.writer())
+        self.route = ('route', '--role', 'lead', '--request', self.key, '--reason', 'One worker', '--disposition')
+
+    def sync_workers(self, assigned, retired=False):
+        dates = self.research.copy()
+        audit = {**self.research, 'name': 'audit', 'seatReason': 'Review verification work',
+                 'acceptance': ['Preserve coverage']}
+        if retired:
+            dates['supersededBy'] = ['audit']
+        assigned_worker = dates if assigned == 'dates' else audit
+        assigned_worker['request'] = self.key
+        self.plan(dates, audit, {**self.review, 'dependsOn': ['dates', 'audit']}, rootSlug='one',
+                  repoUrl=None, baseBranch=None, acceptanceCriteria=['Do not invent a date'])
+        self.ok('sync', seen=False)
+        self.quality('freeze').check_returncode()
+        self.enter()
+        self.observe()
+
+    def test_superseded_worker_cannot_take_a_request(self):
+        self.sync_workers('dates', retired=True)
+        self.refused(*self.route, 'attach', '--link', 'dates', *self.writer())
+        self.assertEqual(self.query('pending')['requests'], [self.key])
+        self.refused('reserve', '--task', 'dates')
+
+    def test_moved_request_can_be_held_or_reattached_without_losing_history(self):
+        self.sync_workers('dates')
+        attach = (*self.route, 'attach', '--link', 'dates')
+        first = self.ok(*attach, *self.writer())['receipt']
+        self.query('clear')
+        self.refused(*self.route, 'hold', *self.writer())
+        self.sync_workers('audit')
+        self.assertEqual(self.query('pending')['requests'], [self.key])
+        self.refused(*attach, *self.writer())
+        self.assertNotIn('audit', self.ok('next')['launchable'])
+        second = self.ok(*self.route, 'attach', '--link', 'audit', *self.writer())['receipt']
+        self.assertIn('audit', self.ok('next')['launchable'])
+        self.sync_workers('dates')
+        self.ok(*self.route, 'hold', *self.writer())
+        self.assertEqual(self.query('clear')['held'], [self.key])
+        goal = json.loads((self.workspace.parent / 'goals' / f'{self.goal}.json').read_bytes())
+        self.assertEqual(goal['routeHistory'], [first, second])
+
+
+class LeadIntake(RequestFixture):
+    def test_first_look_cannot_replace_a_resume_that_finished_during_export(self):
+        sys.path.insert(0, str(SCRIPT.parent))
+        self.addCleanup(sys.path.pop, 0)
+        import intake
+
+        self.addCleanup(intake.amp_originals.cache_clear)
+        self.publish(self.owner(self.speed))
+        adapter = intake.adapter
+
+        def delayed(run):
+            snapshot = adapter(run)
+            self.publish(self.owner(self.speed), self.owner('Latest?', protocolMessageID='latest'))
+            self.enter()
+            return snapshot
+
+        args = SimpleNamespace(root=self.root, handle='lead', recorded=False, message_id='M-original', tool='{}')
+        with patch.dict(os.environ, self.env, clear=True), patch.object(intake, 'adapter', delayed):
+            with self.assertRaises(intake.Refusal):
+                intake.pending_state(args)
+        latest, = self.query('pending', '--recorded', '--message-id', 'latest')['requests']
+        self.assertEqual([(i['id'], i['source']) for i in self.ok('next')['intake']], [(latest, 'latest')])
+
+    def test_settled_run_restores_the_request_without_reassigning_finished_work(self):
+        self.publish()
+        self.assertTrue(self.accept()["settled"])
+        key = self.replay()
+        route = ("route", "--request", key, "--role", "lead", "--disposition")
+        self.refused(*route, "attach", "--link", "dates", "--reason", "Already done", *self.writer())
+        self.refused(*route, "hold", "--reason", " ", *self.writer())
+        self.ok(*route, "hold", "--reason", "Waiting for a seat", *self.writer())
+        self.assertEqual(self.query("clear")["held"], [key])
+        self.assertIn("Waiting for a seat", str(self.ok("next")["gates"]))
+        self.use("two")
+        self.plan({**self.research, "request": key, "scopedGoal": self.speed}, self.review,
+                  rootSlug="two", repoUrl=None, baseBranch=None)
+        self.ok("init")
+        self.enter()
+        self.ok("record", "--kind", "directive", "--source-ref", "M-original", "--principal", "owner",
+                "--text", self.speed, *self.writer())
+        self.refused(*route, "status", "--reason", "Answered", *self.writer())
+        self.ok(*route, "attach", "--link", "dates", "--reason", "New assignment", *self.writer())
+        self.assertEqual(self.query("clear")["held"], [])
+
+    def test_each_part_needs_its_own_disposition_and_an_edit_reopens_the_source(self):
+        self.publish(self.owner("Where are we? " + self.speed))
+        self.enter()
+        status, work = self.query("pending")["requests"]
+        route = ("route", "--role", "lead", "--reason", "Answered from the run", "--request")
+        self.ok(*route, status, "--disposition", "status", *self.writer())
+        self.assertEqual(self.query("pending")["requests"], [work])
+        self.publish(self.owner("I meant elapsed time", protocolMessageVersion=1))
+        self.refused(*route, work, "--disposition", "status", *self.writer())
+        self.enter()
+        edited, = self.ok("next")["intake"]
+        self.assertEqual(edited["revision"], "1")
+        self.assertNotIn(edited["id"], [work, status])
+        self.refused("record", "--kind", "directive", "--principal", "owner", "--source-ref", "M-original",
+                     "--text", "I meant elapsed time", *self.writer())
+        self.ok(*route, edited["id"], "--disposition", "clarification", *self.writer())
+        self.query("clear")
+
+    def test_host_query_does_not_write_or_promote_an_event_to_owner_evidence(self):
+        meta = self.message["meta"]
+        self.publish(self.owner(self.speed, meta={**meta, "fromExecutorThreadID": "peer"}),
+                     self.owner(self.speed, protocolMessageID="report", meta={**meta, "threadSend": {}}),
+                     self.owner("[orchestrating-work:watchdog] [42]\nContinue", protocolMessageID="watch"))
+        self.enter()
+        before = {p: p.read_bytes() for p in self.root.rglob("*") if p.is_file()}
+        self.assertEqual(self.query("clear", "--message-id", "watch")["requests"], [])
+        self.query("not-lead", handle="worker")
+        self.query("unknown", "--recorded", "--message-id", "new")
+        self.publish(self.owner(self.speed), hasMore=True)
+        self.query("unknown")
+        self.assertEqual(self.query("clear", "--recorded", "--message-id", "watch")["requests"], [])
+        self.assertEqual(before, {p: p.read_bytes() for p in self.root.rglob("*") if p.is_file()})
+        self.enter()
+        self.assertFalse([i for i in self.ok("next")["intake"] if i.get("source")])
+        self.query("unknown", "--recorded", "--message-id", "watch")
+
+
+class FullPool(RequestFixture):
+    settings = {"limits": {"concurrent": 1}}
+
+    def test_running_worker_does_not_hide_new_work_or_let_a_brief_drop_its_ruling(self):
+        self.publish()
+        self.enter()
+        self.observe()
+        brief = self.root / "dates.md"
+        brief.write_text(self.quality("brief", "--task", "dates").stdout)
+        self.ok("reserve", "--task", "dates")
+        self.send_assignment("dates", "T-worker", "--brief", brief, "--route", "transfer", "--collect", "report")
+        key = self.replay()
+        route = ("route", "--request", key, "--role", "lead", "--disposition")
+        self.ok(*route, "hold", "--reason", "Waiting for a seat", *self.writer())
+        self.assertEqual(self.query("clear")["held"], [key])
+        speed = {**self.research, "name": "speed", "scopedGoal": self.speed, "request": key,
+                 "seatReason": "Measure verification time", "acceptance": ["Same checks and evidence"]}
+        self.plan(self.research, speed, {**self.review, "dependsOn": ["dates", "speed"]}, rootSlug="one",
+                  repoUrl=None, baseBranch=None, acceptanceCriteria=["Do not invent a date"])
+        self.ok("sync", seen=False)
+        self.quality("freeze").check_returncode()
+        source = ("--source-ref", "M-original", "--principal", "owner")
+        self.ok("record", "--kind", "directive", *source, "--text", self.speed, *self.writer())
+        attach = (*route, "attach", "--reason", "One worker from baseline to fix", "--link", "speed")
+        self.ok(*attach, *self.writer())
+        self.assertTrue(self.ok(*attach, *self.writer())["unchanged"])
+        self.assertEqual(self.query("clear")["held"], [])
+        self.assertNotIn("speed", self.ok("next")["launchable"])
+        subprocess.run([sys.executable, "-B", SCRIPT.with_name("decisions.py"), "import", "--ledger",
+                        self.root / ".nthplusio-skills/decisions.json", "--kind", "ask", "--question", "How fast?",
+                        "--ruling", self.speed, "--where", "M-original", "--at", self.message["createdAt"]],
+                       check=True, capture_output=True, env=self.env)
+        call = ("brief", "--task", "speed")
+        self.assertIn("link-ruling", self.quality(*call, "--decision", "D1").stderr)
+        self.assertIn("--decision D1", self.quality(*call).stderr)
+        self.ok("link-ruling", "--decision", "D1", "--purpose", "design", *source, *self.writer())
+        result = self.quality(*call, "--decision", "D1")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(key, result.stdout)
+        self.assertIn("D1", result.stdout)
+        self.publish(self.owner(self.speed, protocolMessageVersion=1))
+        self.assertNotIn(key, self.query("pending")["requests"])
+        self.assertNotEqual(self.quality(*call).returncode, 0)
+
+
+class AmpAuthority(CardFixture):
+    def deliveries(self, words):
+        for client in ({}, {"fromDeviceID": "d"}, {"fromWebOrApp": True}):
+            meta = {"fromUserID": "owner", "sentAt": 123, **client}
+            yield self.owner(words, meta=meta)
+            yield self.answer(words, meta=meta)
+            yield self.owner(words, protocolMessageVersion=1, meta={**meta, "quickReply": True, "steer": True,
+                             "quickReplyPending": True, "quickReplyAfterDelivery": True})
+
+    def test_owner_controls_bind_to_the_same_scope_across_deliveries(self):
+        for i, message in enumerate(self.deliveries("")):
+            with self.subTest(delivery=i):
+                slug = f"run{i}"
+                goal = self.begin(slug)["goal"]
+                messages = []
+
+                def send(ref, words):
+                    item = deepcopy(message)
+                    item.update(protocolMessageID=ref, createdAt=ago(0))
+                    item["content"][0]["text"] = words
+                    messages.append(item)
+                    self.publish(*messages)
+
+                scope = f"for goal {goal} run {slug}"
+                grant = ("grant", "--principal", "owner", *self.direct)
+                publish = ("--action", "publish", "--target", "release")
+                send(f"other-{i}", f"Allow publish on release for goal {self.goal} run {slug}")
+                self.refused(*grant, *publish, "--source-ref", f"other-{i}", *self.writer())
+                send(f"allow-{i}", f"Allow publish on release {scope}")
+                self.enter()
+                self.observe()
+                allowed = self.ok(*grant, *publish, "--source-ref", f"allow-{i}", *self.writer())["grant"]
+                proof = allowed["source"]["observation"]["permission"]
+                self.assertEqual((proof["goal"], proof["scope"]), (goal, slug))
+                self.refused("effect", "--intend", "push", "--target", "release", *self.writer())
+                self.refused("effect", "--intend", "publish", "--target", "other", *self.writer())
+                op = self.ok("effect", "--intend", "publish", "--target", "release", *self.writer())["operation"]["id"]
+                self.assertTrue(self.ok("effect", "--check", op, *self.writer())["authorized"])
+                send(f"deny-{i}", f"Deny publish on release {scope}")
+                key = self.ok(*grant, *publish, "--source-ref", f"deny-{i}", "--deny", *self.writer())["grant"]["id"]
+                self.refused("effect", "--check", op, *self.writer())
+                send(f"revoke-{i}", f"Revoke {key} {scope}")
+                self.ok(*grant, "--source-ref", f"revoke-{i}", "--revoke", key, *self.writer())
+                self.assertTrue(self.ok("effect", "--check", op, *self.writer())["authorized"])
+                send(f"cancel-{i}", f"Cancel goal {goal}")
+                result = self.ok("record", "--kind", "cancel", "--principal", "owner", "--source-ref", f"cancel-{i}",
+                                 "--text", f"Cancel goal {goal}", *self.writer())
+                self.assertEqual(result["status"], "cancelled")
+
+    def test_every_control_delivery_rejects_non_original_or_obscured_messages(self):
+        origins = ("fromExecutorThreadID", "threadSend", "fromToolUseID", "fromSubagentToolUseID", "fromAutomation",
+                   "automationType", "scheduleID", "fromScheduleID", "fromPlugin", "watchdog", "relay",
+                   "fromPersonalAccessToken", "fromPersonalAccessTokenID", "fromExternalPlatform")
+        flags = [(k, True) for k in ("hidden", "collapsed", "edited", "isEdited", "quoted", "deleted", "truncated")]
+        flags.extend([("visible", False), ("editedAt", ago(0)), ("deletedAt", ago(0))])
+        flags.extend(("stopReason", reason) for reason in ("cancelled", "truncated", "length", "max_tokens"))
+        messages, expected = [], []
+        for i, message in enumerate(self.deliveries(self.message["content"][0]["text"])):
+            expected.append(f"valid-{i}")
+            messages.append({**message, "protocolMessageID": expected[-1]})
+            for level in ("message", "meta", "state", "block"):
+                cases = list(flags)
+                if level in ("message", "meta"):
+                    cases.extend((k, True) for k in origins)
+                    cases.extend(("fromWebOrApp", value) for value in (False, None, 1, "true"))
+                if level == "meta":
+                    cases.extend([("fromUserID", "other"), ("fromUserID", None)])
+                if level == "state":
+                    cases.append(("type", "pending"))
+                for marker, value in cases:
+                    item = deepcopy(message)
+                    item["protocolMessageID"] = f"{i}-{level}-{marker}-{len(messages)}"
+                    if level == "message":
+                        if marker in ("truncated", "deleted"):
+                            continue  # These invalidate the entire export, as does an all-hidden prompt.
+                        item[marker] = value
+                    elif level == "block":
+                        if marker == "hidden":
+                            continue
+                        item["content"][0][marker] = value
+                    else:
+                        item.setdefault(level, {})[marker] = value
+                    messages.append(item)
+        self.publish(*messages)
+        result = self.lookup()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertCountEqual([m["id"] for m in json.loads(result.stdout) if m["kind"] != "request"], expected)
+
+    def test_control_refusals_tell_the_lead_how_to_retry(self):
+        words = self.message["content"][0]["text"]
+        answer = self.answer(words)
+        block, pointer = answer["content"]
+        cases = [self.owner(words, meta={"sentAt": 123}), self.owner(words, meta={"fromUserID": "other", "sentAt": 123}),
+                 {**answer, "content": [block]}, {**answer, "protocolMessageVersion": 2},
+                 {**answer, "content": [block, {**pointer, "text": "unrecognized"}]},
+                 {**self.message, "content": [block, {"type": "text", "text": ""}]},
+                 {**self.message, "content": [block, {"type": "text", "hidden": True, "text": "unknown"}]}]
+        cases.extend(self.owner(words, meta={**answer["meta"], "fromWebOrApp": v}) for v in (False, None, 1, "true"))
+        for message in self.deliveries(words):
+            cases.extend([{**message, "deleted": True}, {**message, "truncated": True},
+                          {**message, "content": [{**block, "hidden": True}, *message["content"][1:]]}])
+        for message in cases:
+            with self.subTest(message=message):
+                self.publish(message)
+                why = self.refused(*self.grant, *self.direct, *self.writer())
+                self.assertRegex(why, "amp-sources|inspect the non-text original|fresh direct")
+
     def test_only_fresh_scoped_originals_authorize_a_retry_and_effect(self):
-        self.publish(self.message, {"role": "assistant", "content": [{"type": "text", "text": "private reply"}]})
+        original = self.answer(self.message["content"][0]["text"])
+        self.publish(original, {"role": "assistant", "content": [{"type": "text", "text": "private reply"}]})
         self.refused(*self.grant, *self.direct, "--recipient", "other", *self.writer())
         self.refused(*self.grant, *self.direct, "--target", "another", *self.writer())
         self.refused(*self.grant, *self.direct, "--conversation", "other", *self.writer())
@@ -49,24 +1554,25 @@ class AmpAuthority(GoalRuns):
         self.assertNotIn("private", self.last.stdout)
         for path in self.root.rglob("*"):
             if path.is_file():
-                self.assertNotIn(b"private context", path.read_bytes())
+                self.assertNotIn(original["content"][1]["text"].encode(), path.read_bytes())
                 self.assertNotIn(b"private reply", path.read_bytes())
         self.enter()
         self.observe()
         op = self.ok("effect", "--intend", "push", "--target", "feature", *self.writer())["operation"]["id"]
-        self.publish({**self.message, "protocolMessageVersion": 1})
+        self.publish({**original, "protocolMessageVersion": 2})
         self.refused("effect", "--check", op, *self.writer())
-        self.publish({**self.message, "content": [{"type": "text", "text": f"Allow push on feature for goal {self.goal}"}]})
+        self.publish({**original, "content": [{"type": "text", "text": f"Allow push on feature for goal {self.goal}"},
+                                              original["content"][1]]})
         self.refused("effect", "--check", op, *self.writer())
         self.export.unlink()
         self.refused("effect", "--check", op, *self.writer())
-        self.publish(self.message)
+        self.publish(original)
         self.assertTrue(self.ok("effect", "--check", op, *self.writer())["authorized"])
 
     @unittest.skipUnless(shutil.which("bun"), "bun is not installed to load the Amp plugin")
     def test_hook_only_points_the_lead_to_the_lookup_and_never_repeats_the_prompt(self):
         prompt = f"Cancel goal {self.goal}"
-        self.assertIsNone(test_run.Hooks.amp_event(self, "worker", "", prompt))
+        self.assertEqual(test_run.Hooks.amp_event(self, "worker", "", prompt), {})
         result = test_run.Hooks.amp_event(self, "lead", "", prompt)["message"]
         self.assertFalse(result["display"])
         self.assertIn("intake.py amp-sources", result["content"])
@@ -89,6 +1595,7 @@ class AmpAuthority(GoalRuns):
         self.observe()
         self.assertIn("dates", self.ok("next")["launchable"])
         self.publish(denial)
+        self.enter()
         self.assertNotIn("dates", self.ok("next")["launchable"])
 
     def test_no_relay_edit_ambiguous_identity_or_incomplete_export_can_grant(self):
@@ -130,12 +1637,13 @@ class AmpAuthority(GoalRuns):
 
     def test_cancel_from_the_lead_export_needs_no_snapshot_or_private_message_dump(self):
         words = f"Cancel goal {self.goal}"
-        self.publish({**self.message, "content": [{"type": "text", "text": words}, self.message["content"][1]]})
+        original = self.answer(words)
+        self.publish(original)
         sources = subprocess.check_output([sys.executable, "-B", SCRIPT.with_name("intake.py"), "amp-sources",
                                            self.workspace], env=self.env, text=True)
         self.assertIn("M-original", sources)
         self.assertNotIn(words, sources)
-        self.assertNotIn("private context", sources)
+        self.assertNotIn(original["content"][1]["text"], sources)
         cancel = ("record", "--kind", "cancel", "--principal", "owner", "--source-ref", "M-original")
         self.refused(*cancel, "--text", "Cancel another goal", *self.writer())
         self.assertEqual(self.ok(*cancel, "--text", words, *self.writer())["status"], "cancelled")
@@ -164,6 +1672,24 @@ class Intake(GoalRuns):
     def record(self, kind, source, words, *args, reject=False):
         return self.write("record", "--kind", kind, "--source-ref", source, "--principal", "owner",
                           "--authenticated", "--text", words, *args, reject=reject)
+
+    def test_incomplete_lead_range_cannot_supply_an_original_or_grant(self):
+        self.begin("one")
+        self.permission("consent", "push", "feature")
+        host = json.loads(self.host_file.read_bytes())
+        host["ranges"] = [{"conversation": "lead", "after": None, "messages": ["consent"],
+                           "through": "consent", "complete": False}]
+        self.host_file.write_text(json.dumps(host))
+        self.enter()
+        self.assertEqual([i["id"] for i in self.ok("next")["intake"]], ["range:lead"])
+        grant = ("grant", "--action", "push", "--target", "feature", "--principal", "owner",
+                 "--source-channel", "owner-direct", "--authenticated", "--source-ref", "consent")
+        self.write(*grant, reject=True)
+        host["ranges"][0]["complete"] = True
+        self.host_file.write_text(json.dumps(host))
+        self.write("intake-sync", "--role", "lead")
+        self.assertEqual([i["source"] for i in self.ok("next")["intake"]], ["consent"])
+        self.write(*grant)
 
     def link_directive(self, words, purpose, scope, **fields):
         host = self.original("first", "directive", words, scope=scope, purpose=purpose, changed=False, **fields)

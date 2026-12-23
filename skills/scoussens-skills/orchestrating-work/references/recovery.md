@@ -44,7 +44,7 @@ Compare `bound`, `expected`, `observed`, `helpers`, `policies` and the hook diag
 
 3. If interrupted, repeat the same command with the same runtime. Keep `.history-conflict` and `migrations/pending.json` in place. Never move the intent into `journal/`, copy a single `.bak` over a live file, or start a writer against a mixed generation. On conflict, preserve both sets and reconcile the named bytes against the verified checkpoint. Unknown versions, damaged backups or missing history require recovery of the whole set.
 4. Compare the receipt's obligations and preserved facts before any new write. Read `recover.py rollback --root "$root" --handle "$lead"` for the available generation. To reverse the cutover, keep writers isolated and repeat that rollback command with `--apply --cutover`. Switch to its returned original invocation. The store pins the verified prior checkpoint across rotation. **The first subsequent write or external effect closes rollback**, including a normal `resume`. After that, reconcile forward.
-5. To continue on the new runtime, check `binding`, then `resume`. Compare obligations across entries. Reconcile and observe workers afresh. Do not carry an old token, observation or checked hook forward. Migration disables monitoring. Recheck each host independently before enabling it.
+5. [Rehearse a reservation](#rehearse-a-reservation-before-resume) before resuming live work. After a successful rehearsal, check `binding`, then `resume` on the original root. Compare obligations across entries. Repeat the verified steps with fresh observations and tokens. Migration disables monitoring. Recheck each host independently before enabling it.
 
 The recorder maps area and outcome labels to permanent keys from the last synced plan. A changed or ambiguous subject needs review. Keep existing criterion, decision and attempt IDs. A settings refresh records the previous policy and does not release an owner constraint.
 
@@ -53,6 +53,32 @@ The recorder maps area and outcome labels to permanent keys from the last synced
 Read `launchBudget` after recording or replaying an answer. The owner's latest original message governs, even if an older answer arrived last. A new goal-wide budget directive holds launches until you link the ruling and record it with `budget`. If rulings at the same instant disagree, ask for a later ceiling or explicit release. If `launchBudget.reservationHold` names a disputed ruling, restore the original observation or link and record a later answer under a new decision ID. Never fall back to an earlier permission.
 
 Confirmed starts, retries and outstanding reservations count across all member runs. A successor uses `init --goal <id>` to continue that budget. Collect receipts for work already sent without launching again.
+
+## Rehearse a reservation before resume
+
+Keep live writers and hooks stopped. Run `python3 -B "$skill/scripts/recover.py" rehearse --root "$root" --handle "$lead"`. This checks the rollback window and copies the migrated records, settings and ledger into a private temporary directory with a separate store. Set `$trial_root` and `$trial_store` to the returned `root` and `store`. Choose an existing run name from `runs` and the next intended task. Perform the following in a separate shell with the same authenticated lead, using only the copy:
+
+```sh
+export ORCHESTRATE_STORE="$trial_store"
+workspace="$trial_root/.orchestrate/$run"
+python3 -B "$skill/scripts/run.py" resume --root "$trial_root" --handle "$lead"
+python3 -B "$skill/scripts/run.py" next "$workspace"
+```
+
+Stop on any fault. Use `--writer "$lead" --seen <token>` on each write, reading `next` again for each token. Verify and link each required original ruling using the host adapter, including [earlier Amp answers](amp.md#link-a-card-reply). Record any verified limit with `budget`. Account for pending requests, [observe the workers](lifecycle.md) and complete [decision review](decisions.md) in the copy. Generate `quality.py brief <workspace> --task <task> --decision D7` with each required decision, then actually run `run.py reserve <workspace> --task <task>`. Check the returned task, attempt and seat. **Never launch, dispatch, send, publish or enable hooks from the copy.** A read-only check or a refused reservation does not pass the rehearsal.
+
+Exit the trial shell. Verify `python3 -B "$skill/scripts/recover.py" rollback --root "$root" --handle "$lead"` still reports `ok: true`. If the trial failed, keep the original isolated. To roll back, run the same command with `--apply --cutover`, then use the returned original invocation. Otherwise correct the cause and rehearse again from a fresh copy. Discard the private trial directory and store after inspection. Never copy trial records back.
+
+## Recover forward after an earlier resume
+
+If `resume` already closed rollback on `461be1f`, keep that generation as the source. Set `$old_skill` to its matching skill directory, `$skill` to the replacement, `$root` to the original repository and `$lead` to the current handle. Stop other writers and hooks, settle effects and journals and sync any plan changes with the bound recorder. Checkpoint **the current state**, then stop the old recorder and preview the replacement:
+
+```sh
+python3 -B "$old_skill/scripts/recover.py" save --root "$root" --handle "$lead"
+python3 -B "$skill/scripts/recover.py" migrate --root "$root" --handle "$lead"
+```
+
+Check the preview as in [change runtimes](#change-runtimes-as-a-whole-generation). Set `$digest` to its `source`. With the old runtime isolated, run `python3 -B "$skill/scripts/recover.py" migrate --root "$root" --handle "$lead" --previous-skill "$old_skill" --source "$digest" --apply --cutover`. This opens a **new** rollback window to the checkpoint just saved. Rehearse, verify rollback, then repeat the successful steps on the original as above. Never restore the stale pre-resume backup.
 
 ## Match the worker's copy before recording a start
 

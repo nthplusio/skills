@@ -1,5 +1,6 @@
 """Lead-wide upgrades exercised through fresh CLI processes, including the old reader when available."""
 
+from contextlib import contextmanager
 import io
 import json
 import shutil
@@ -7,10 +8,98 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 import zipfile
 from pathlib import Path
 
 import test_run as base
+from test_intake import CardFixture
+
+
+class UpgradeReplies(CardFixture):
+    def begin(self, slug):
+        self.use(slug)
+        self.old = Path(self.briefs.name) / "previous"
+        archive = subprocess.run(["git", "archive", "--format=zip",
+                                  "461be1f1e6fc360416681c5b5e81ee9917ed8b2a:skills/scoussens-skills/orchestrating-work"],
+                                 cwd=base.SKILL.parents[2], capture_output=True)
+        if archive.returncode:
+            shutil.copytree(base.SKILL, self.old)
+            (self.old / "SKILL.md").write_text("Previous instructions\n")
+        else:
+            with zipfile.ZipFile(io.BytesIO(archive.stdout)) as source:
+                source.extractall(self.old)
+        self.plan(self.research, self.review, rootSlug=slug, repoUrl=None, baseBranch=None,
+                  acceptanceCriteria=["Do not invent a date"])
+        self.publish(self.show(at=base.ago(3)), self.answer("D1a", createdAt=base.ago(2)))
+        self.record_answer("Use UTC", at=base.ago(1))
+        self.ledger("render")
+        return json.loads(subprocess.check_output([sys.executable, "-B", self.old / "scripts/run.py", "init",
+                                                   self.workspace, "--root", self.root, "--writer", "lead"], env=self.env))
+
+    def recover(self, command, *args):
+        return json.loads(subprocess.check_output([sys.executable, "-B", base.SCRIPT.with_name("recover.py"), command,
+                                                   "--root", self.root, "--handle", "lead", *args], env=self.env))
+
+    @contextmanager
+    def trial(self):
+        trial = self.recover("rehearse")
+        root = Path(trial["root"])
+        self.addCleanup(shutil.rmtree, root.parent)
+        with patch.multiple(self, root=root, workspace=root / ".orchestrate/one"):
+            with patch.dict(self.env, ORCHESTRATE_STORE=trial["store"]):
+                self.enter()
+                yield
+
+    def test_real_trial_without_live_resume_then_rollback_and_upgrade(self):
+        original = self.state()
+        flags = ("--apply", "--cutover", "--previous-skill", self.old)
+        self.recover("migrate", *flags)
+        with self.trial():
+            self.observe()
+            self.assertIn("link-ruling", self.refused("reserve", "--task", "dates"))
+        self.assertTrue(self.recover("rollback")["ok"])
+        self.recover("rollback", *flags)
+        self.assertEqual(self.state(), original)
+        self.recover("migrate", *flags)
+        with self.trial():
+            self.link()
+            self.assertIn("Do not launch", self.reserve_dates()["next"])
+            self.assertIn("Rehearsal ends", self.refused("dispatch", "--task", "dates", "--handle-id", "T-trial",
+                                                        "--prepare", brief=False))
+        self.assertTrue(self.recover("rollback")["ok"])
+        self.assertFalse(self.row("dates")["reserved"])
+        self.enter()
+        self.link()
+        self.reserve_dates()
+        self.assertFalse(self.recover("rollback")["ok"])
+
+    def test_closed_window_recovers_forward_from_published_runtime(self):
+        previous = Path(self.briefs.name) / "earlier"
+        shutil.copytree(self.old, previous)
+        (previous / "SKILL.md").write_text("Before the published version\n")
+
+        def old(skill, command, *args, script="recover"):
+            return json.loads(subprocess.check_output([sys.executable, "-B", skill / f"scripts/{script}.py", command,
+                                                       "--root", self.root, "--handle", "lead", *args], env=self.env))
+
+        # Go through a real generation change so resume has a rollback window to close.
+        old(previous, "migrate", "--apply", "--cutover", "--previous-skill", self.old)
+        self.assertFalse(old(previous, "resume", script="run")["faults"])
+        old(self.old, "migrate", "--apply", "--cutover", "--previous-skill", previous)
+        self.assertTrue(old(self.old, "rollback")["ok"])
+        self.assertFalse(old(self.old, "resume", script="run")["faults"])
+        self.assertFalse(old(self.old, "rollback")["ok"])
+        old(self.old, "save")
+        digest = self.recover("migrate")["source"]
+        self.recover("migrate", "--apply", "--cutover", "--source", digest, "--previous-skill", self.old)
+        with self.trial():
+            self.link()
+            self.reserve_dates()
+        self.assertTrue(self.recover("rollback")["ok"])
+        self.enter()
+        self.link()
+        self.reserve_dates()
 
 
 class Upgrade(base.Workspace):

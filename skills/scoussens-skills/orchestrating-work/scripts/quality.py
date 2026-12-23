@@ -389,6 +389,9 @@ def block(record, plan, ledger, name, brief=None):
     extra = brief.get("decisions", [])
     lines = ["## Criteria", "These criteria are quoted verbatim from the run's frozen record. Do not reword them; "
              "report against their ids."]
+    if request := task.get("request"):
+        lines.append(f"Owner request: {request}" if not brief.get("internal") else
+                     f"Request: {request} (author unverified at assignment; internal work only, no approval)")
     for item in active(record, set(scopes)):
         lines.append(f"- {item['id']}: {item['text']}")
     if fit := task.get("fit"):
@@ -685,6 +688,15 @@ def ruling_gaps(run):
     return gaps
 
 
+def checked_revision(check, observed):
+    result = check["result"]
+    if result["of"] == "run" and check["outcome"] == "pass":
+        reviewed = observed.get("closing", {}).get(check.get("verifier"))
+        if reviewed:
+            return reviewed
+    return observed["revisions"].get(result["of"])
+
+
 def assess(record, check, seen, by_id, observed, *, only=None):
     """Evaluate the shared result and the requested criteria. A dependency on a whole check needs them all."""
     if check["id"] in seen:
@@ -710,7 +722,7 @@ def assess(record, check, seen, by_id, observed, *, only=None):
         if observed["files"][result["path"]] != result["digest"]:
             return False, f"{result['path']} changed or cannot be read since the check"
     elif result["kind"] == "revision":
-        current = observed["revisions"].get(result["of"])
+        current = checked_revision(check, observed)
         if current is None:
             return False, f"the current revision of {result['of']} cannot be observed, so the check is reopened"
         if not (current.startswith(result["ref"]) or result["ref"].startswith(current)):
@@ -774,7 +786,7 @@ def summary(record, plan, observed, live_scopes, *, details=False):
 
 def current_proof(record, check, observed, checks):
     result = check["result"]
-    if result["kind"] == "revision" and observed["revisions"].get(result["of"]) != result["ref"]:
+    if result["kind"] == "revision" and checked_revision(check, observed) != result["ref"]:
         return False
     return (check["outcome"] == "pass" and check["reviewer"] not in check["producers"]
             and ("reviewers" not in observed or check["reviewer"] in observed["reviewers"])
@@ -790,6 +802,37 @@ def recorder():
     sys.dont_write_bytecode = True  # a compiled copy inside the skill folder would ship as a binary file
     import run
     return run
+
+
+def closing_revisions(run, top, head):
+    """Keep a recorded pass at its original candidate, never substitute that revision for HEAD globally."""
+    if not head or not run.tracks_closeout or run.ledger_fault or run.quality_fault or run.plan_edited():
+        return {}
+    candidates = {}
+    for check in (run.quality or {}).get("checks", []):
+        result = check["result"]
+        row = run.rows.get(check.get("verifier"))
+        if (check["outcome"] != "pass" or result.get("of") != "run" or not row or not run.passed(row)
+                or run.superseded(row["name"]) or row["agentId"] != check["reviewer"]
+                or row["attempts"] != check["attempts"].get(row["name"])):
+            continue
+        evidence = run.evidence(row)
+        if not evidence or not evidence["checked"] or run.wrong_commit(row):
+            continue
+        revision = evidence["candidate"]["commit"]
+        if head != revision and revision.startswith(result["ref"]):
+            candidates[row["name"]] = revision
+    if not candidates or any(run.stale(row) for row in run.rows.values() if not run.superseded(row["name"])):
+        return {}
+    repo_plan = recorder().sibling("repo_plan")
+    try:
+        records = repo_plan.Records(run, None)
+        generated = repo_plan.render(run, records.entries)
+        valid = {revision for revision in set(candidates.values())
+                 if findings.record_history(run, top, revision, head, records, generated)}
+    except (OSError, ValueError):
+        return {}
+    return {name: revision for name, revision in candidates.items() if revision in valid}
 
 
 def observations(run):
@@ -811,6 +854,7 @@ def observations(run):
                 paths.add(item["path"])
     return {"attempts": {n: r["attempts"] for n, r in run.rows.items()},
             "vetoes": recorder().sibling("decisions").invalidated(run.ledger) if run.ledger else {},
+            "closing": closing_revisions(run, top, head),
             "revisions": revisions, "at": run.at, "files": {path: file_digest(path) for path in paths}}
 
 
@@ -1099,15 +1143,20 @@ def cmd_brief(args):
         problems = drift(record, run.plan)
         if problems:
             raise Refusal("the plan and the frozen criteria disagree: " + "; ".join(problems))
-        task_scopes(run.plan, args.task)
+        _, task = task_scopes(run.plan, args.task)
         for ident in args.decision or []:
             if entry(run.ledger, ident) is None:
                 raise Refusal(f"{ident} is not in the decision ledger")
         previous = record["briefs"].get(args.task, {})
         cited = sorted(set(args.decision or []) | set(previous.get("decisions", [])))
+        required = recorder().sibling("directives").citations(run, task)
+        if missing := required.difference(cited):
+            raise Refusal("the linked request requires " + " ".join(f"--decision {key}" for key in sorted(missing)))
         for ident in cited:
             recorder().sibling("directives").design(run, ident)
         brief = {"decisions": cited, "at": now()}
+        if getattr(run, "goal", {}).get("routes", {}).get(task.get("request"), {}).get("internal"):
+            brief["internal"] = True
         row = run.rows[args.task]
         if row["history"] and not row["history"][-1].get("reservation", {}).get("issued"):
             current = attempt_brief(record, row)
@@ -1203,8 +1252,10 @@ def cmd_check(args):
         if args.outcome == "pass" and args.reviewer in made:
             raise Refusal(f"{args.reviewer} produced what these criteria judge, and no producer approves its own "
                           "output; have an independent verifier check it and record that verifier as --reviewer")
+        observed = observations(run)
         if args.outcome == "pass" and run.tracks_closeout:
-            if not reviewer or run.superseded(reviewer["name"]) or run.moved(reviewer):
+            if (not reviewer or run.superseded(reviewer["name"]) or reviewer["name"] in observed["closing"]
+                    or run.observe_candidate(reviewer, observed)):
                 raise Refusal("passing evidence needs a successful current final verifier handle; verify changed inputs again")
             claim = reviewer["history"][-1].get("claim")
             if claim and not set(args.criterion) <= set(claim["proves"]):
@@ -1218,7 +1269,7 @@ def cmd_check(args):
                  "outcome": args.outcome, "expected": args.expected, "observed": args.observed,
                  "method": args.method, "reviewer": args.reviewer, "producers": sorted(made),
                  "result": result, "freshUntil": args.fresh_until, "dependsOn": args.depends_on or [],
-                 "vetoes": observations(run)["vetoes"],
+                 "vetoes": observed["vetoes"],
                  "attempts": {name: row["attempts"] for name, row in run.rows.items() if name in scopes or
                               ("run" in scopes and (not run.tracks_closeout or row["type"] != "verifier"))},
                  "at": now()}

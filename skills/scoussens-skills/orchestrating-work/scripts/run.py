@@ -791,7 +791,7 @@ def changes_files(task):
     return task.get("type") != "verifier" and bool(task.get("pathsAllowed"))
 
 
-def check_plan(plan, settings, depth, kinds=None, quality=None):
+def check_plan(plan, settings, depth, kinds=None, run=None):
     """Return (errors, warnings). An error stops init and sync; a warning does not. The shape comes
     from assets/plan.schema.json; the rules below it are the ones a schema cannot state. kinds are the
     run's agent kinds, or None when none are known yet."""
@@ -817,7 +817,7 @@ def check_plan(plan, settings, depth, kinds=None, quality=None):
         warnings.append("plan.acceptanceCriteria is empty; the final check has nothing to check against")
     if any(path[:1] in (("tasks",), ("outcomes",), ("leadModel",)) for path, _ in shape):
         return errors, warnings
-    seat_errors, seat_warnings = sibling("planning").check_seats(plan, settings, lifecycle())
+    seat_errors, seat_warnings = sibling("planning").check_seats(plan, settings, lifecycle(), run)
     errors.extend(seat_errors)
     warnings.extend(seat_warnings)
     if any(t.get("seat") for t in tasks) and (not all(t.get("seat") for t in tasks) or not plan.get("acceptanceCriteria")):
@@ -902,6 +902,7 @@ def check_plan(plan, settings, depth, kinds=None, quality=None):
                                 f"seat, because {how}; keep it to work small enough to be worth that, or remove agent "
                                 "and launch a kind that can be given the seat")
     if not shape:
+        quality = run.quality if run else None
         active_ids = {c["id"] for c in sibling("quality").active(quality, {"run"})} if quality else None
         errors += sibling("planning").check(plan, active_ids)
         errors += sibling("routing").check(plan, settings)
@@ -1092,9 +1093,7 @@ class Run:
             # Migrated seat plans predate model ranks. Keep their frozen seats, even if local settings changed.
             config = sibling("skills_config")
             self.settings["model_ranks"] = config.defaults(config.load_declaration(DECLARATION)["properties"]["model_ranks"])
-        tasks = self.plan.get("tasks")
-        self.tasks = {t["name"]: resolved_task(t, self.settings) for t in (tasks if isinstance(tasks, list) else [])
-                      if isinstance(t, dict) and isinstance(t.get("name"), str)}
+        self.tasks = self.resolved_tasks()
         self.rows = {r["name"]: r for r in self.state["tasks"]}
         self.adopted = self.state["adopted"]
         self.ledger_file, fault = ledger_path(self.meta["root"])
@@ -1133,6 +1132,11 @@ class Run:
             self.limits = sibling("findings").current_limits(self)
             if self.limits is None:
                 self.goal["status"] = "open"
+
+    def resolved_tasks(self):
+        tasks = self.plan.get("tasks")
+        return {t["name"]: resolved_task(t, self.settings) for t in (tasks if isinstance(tasks, list) else [])
+                if isinstance(t, dict) and isinstance(t.get("name"), str)}
 
     def ledger_path(self):
         """The ledger for this run's authorized workspace."""
@@ -1496,8 +1500,11 @@ class Run:
             return None
         if row["history"][-1].get("reservation", {}).get("staleBrief"):
             return "the verifier started under earlier criteria or rulings; verify against the current brief"
-        if self.tracks_closeout and (why := sibling("quality").verifier_change(self, row, observed)):
-            return why
+        if self.tracks_closeout:
+            quality = sibling("quality")
+            observed = observed or quality.observations(self)
+            if why := quality.verifier_change(self, row, observed):
+                return why
         if ev is None:
             return "no candidate commit was recorded" if top_of(self.meta["root"]) else None
         cand, top = ev["candidate"], top_of(self.meta["root"])
@@ -1512,7 +1519,9 @@ class Run:
         head = commit_of(top, cand["ref"])
         if head is None:
             return f"{cand['ref']}, the ref of the candidate {short}, no longer names a commit"
-        changed = changed_paths(top, self.workspace, cand["commit"], head)
+        closing = (observed and observed["closing"].get(row["name"]) == cand["commit"]
+                   and observed["revisions"]["run"] == head)
+        changed = [] if closing else changed_paths(top, self.workspace, cand["commit"], head)
         if changed is None:
             return f"candidate {short} cannot be compared with {cand['ref']} at {head[:12]}"
         if changed:
@@ -1548,10 +1557,8 @@ class Run:
         return {"commit": commit, "ref": ref, "worktree": worktree_digest(top, self.workspace, self.candidate_globs()),
                 "at": now()}
 
-    def acceptance(self, quality):
-        """Whether the run's result is accepted for release, which is more than every task having passed. A run of
-        investigations that all passed has findings and nothing to release. Work that changes files is accepted
-        only when it is integrated and a final check passed on the candidate as it stands now."""
+    def acceptance(self, quality, observed):
+        """Closing records preserve acceptance of the original result, never release of a new candidate."""
         live = [r for r in self.rows.values() if r["status"] != "pruned" and not self.superseded(r["name"])]
         files = [r for r in live if changes_files(self.tasks.get(r["name"], {}))]
         finals = [r for r in live if self.final(r)]
@@ -1580,7 +1587,8 @@ class Run:
                 candidate = {"commit": r["evidence"]["candidate"]["commit"], "ref": r["evidence"]["candidate"]["ref"],
                              "checked": r["evidence"]["checked"], "task": r["name"]}
         state = "not-accepted" if blockers else "accepted" if files else "investigated"
-        return {"state": state, "release": state == "accepted", "blockers": blockers, "candidate": candidate,
+        release = state == "accepted" and not (observed and observed["closing"])
+        return {"state": state, "release": release, "blockers": blockers, "candidate": candidate,
                 "legacyFinalCheck": legacy}
 
     def unmet(self, row):
@@ -2192,7 +2200,7 @@ class Run:
                                              else r["resultStatus"] == "success" and not self.stale(r)
                                              and not self.moved(r) for r in active)
             and (self.settings.get("seatPlan") or quality is None or quality.get("allCovered") is True),
-            "acceptance": self.acceptance(quality),
+            "acceptance": self.acceptance(quality, observed),
             "attention": self.state["attention"], "notices": notices,
         }
         for item in out["toClose"]:
@@ -2802,6 +2810,8 @@ class Run:
             accept = out["acceptance"]
             what = ("an investigation: its tasks passed and nothing changed files, so there is nothing to release"
                     if accept["state"] == "investigated" else
+                    "accepted at the reviewed revision only; the later closing records were not checked for release"
+                    if accept["state"] == "accepted" else
                     "not accepted for release: " + "; ".join(accept["blockers"]))
             steps.append(f"Report this run as {what}. A task passing is not release acceptance, which needs every "
                          "file-changing task integrated and a final check that passed on the candidate as it stands now.")
@@ -3200,8 +3210,8 @@ def receipt_refusal(report):
 # Commands
 # --------------------------------------------------------------------------
 
-def plan_or_refuse(plan, settings, depth, kinds=None, quality=None):
-    errors, warnings = check_plan(plan, settings, depth, kinds, quality)
+def plan_or_refuse(plan, settings, depth, kinds=None, run=None):
+    errors, warnings = check_plan(plan, settings, depth, kinds, run)
     if errors:
         raise Refusal("plan.json has problems:\n  " + "\n  ".join(errors + warnings))
     return warnings
@@ -3263,11 +3273,10 @@ def cmd_check(args):
     if (workspace / "state.json").exists():
         run = Run(workspace)
         settings, depth, kinds = run.settings, run.meta["depth"], run.meta["agents"]["kinds"]
-        quality = run.quality
     else:
         settings, depth, kinds = load_settings(args.root)[0], args.depth, None
-        quality = None
-    return {"ok": True, "warnings": plan_or_refuse(plan, settings, depth, kinds, quality)}
+        run = None
+    return {"ok": True, "warnings": plan_or_refuse(plan, settings, depth, kinds, run)}
 
 
 MODEL_RECOVERY = ("Refresh approved backup_seats with sync --refresh-settings or confirm quota recovery and "
@@ -3332,7 +3341,9 @@ def cmd_sync(args):
         else:
             warning = (f"discovery.json no longer maps the agents of {run.meta['harness']}; the run keeps the kinds "
                        "it recorded earlier")
-        warnings = plan_or_refuse(run.plan, run.settings, run.meta["depth"], run.meta["agents"]["kinds"], run.quality) + renamed
+        if args.model_event or args.refresh_settings:
+            run.tasks = run.resolved_tasks()
+        warnings = plan_or_refuse(run.plan, run.settings, run.meta["depth"], run.meta["agents"]["kinds"], run) + renamed
         snapshot_policy(run.settings, run.plan, root)
         run.settings["ledgerRequired"] |= required
         run.settings["seatPlan"] = seat_plan
@@ -3340,7 +3351,6 @@ def cmd_sync(args):
             raise Refusal("every task needs a configured seat")
         if previous_policy and previous_policy != run.settings["policy"]:
             run.attention(f"Determination changed from {previous_policy} to {run.settings['policy']}; applies to new choices only")
-        run.tasks = {t["name"]: resolved_task(t, run.settings) for t in run.plan["tasks"]}
         if warning:
             warnings.append(warning)
         run.meta["root"] = str(root)
@@ -3447,7 +3457,7 @@ def cmd_next(args):
             and (retired or (out["goalAccepted"] and out["goalWide"]["accepted"]
                              and not open_ids.intersection(record["decisionIds"]))))
         if record["readyToConsolidate"]:
-            out["doNow"].insert(0, "Check all contributing runs before using consolidating-orchestration for the outcome and ADRs.")
+            out["doNow"].insert(0, "Check all contributing runs before using consolidating-orchestration for the result and ADRs.")
         if record["state"] == "blocked":
             out["notices"].append(record["reason"])
         elif record["state"] in ("missing", "stale"):
@@ -3523,7 +3533,7 @@ def cmd_plan_record(args):
             raise Refusal("plan-record needs a Git repository; keep non-repository plans in the run workspace")
         record = sibling("repo_plan").inspect(run, git, write=True)
         if record["state"] != "current":
-            raise Refusal(record.get("reason", "preserve the consolidated outcome; use a new slug for follow-up work"))
+            raise Refusal(record.get("reason", "preserve the consolidated result; use a new slug for follow-up work"))
         return {"ok": True, "repositoryPlan": record}
 
 
@@ -3660,7 +3670,7 @@ def launch_controls(run, data, budget):
     return {"runId": run.meta["runId"], "operations": data["operations"], "launchBudget": budget,
             "stillWorking": run.still_working,
             "reservations": reservation_states(run, data), "inventory": data if run.settings.get("seatPlan") else None,
-            "authorityHolds": sibling("intake").launch_holds(run, data) | sibling("directives").design_holds(run),
+            "authorityHolds": sibling("directives").design_holds(run) | sibling("intake").launch_holds(run, data),
             "pause": run.pause and f"the owner paused this scope in {run.pause['source']}; record its release before launching",
             "ended": run.withdrawn() or getattr(run, "goal", {}).get("status", "open") != "open" or
                      (run.tracks_closeout and run.lead["status"] != "active")}
@@ -3831,6 +3841,7 @@ def reservation(run, row, assignment, reuse=None):
     issued = assignment["issued"]
     binding = {"run": run.meta["runId"], "task": row["name"], "attempt": row["attempts"] + 1,
                "plan": run.meta["planDigest"], "paths": assignment["paths"],
+               "type": row["type"], "seatReason": assignment["task"].get("seatReason"),
                "seat": assignment["task"].get("seat"), "model": assignment["model"], "brief": issued.get("digest")}
     if issued:
         binding["issued"] = issued
@@ -3850,10 +3861,10 @@ def cmd_reserve(args):
         run = open_run(args)
         row, task = run.row(args.task), run.tasks.get(args.task)
         assignment = launch_gate(run, row, args.reuse)
-        errors, warnings = sibling("planning").check_seats(run.plan, run.settings, lifecycle(),
-                                                            {args.task: run.launch_model(row)})
-        if errors:
+        errors, warnings = sibling("planning").check_seats(run.plan, run.settings, lifecycle(), run)
+        if errors and not assignment.get("recovery"):
             raise Refusal("cannot reserve:\n  " + "\n  ".join(errors + warnings))
+        warnings.extend(errors)
         row["reserved"] = reservation(run, row, assignment, args.reuse)
         row["lastUpdate"] = now()
         run.save()
@@ -3861,7 +3872,9 @@ def cmd_reserve(args):
                 "seat": task.get("seat"), "seatReason": task.get("seatReason"), "model": run.launch_model(row),
                 "modelProfile": lifecycle().model_profile(run.settings), "warnings": warnings,
                 "claim": assignment.get("claim"),
-                "next": (f"Record dispatch on {args.reuse} only. Do not send work or launch again."
+                "next": ("Rehearsal only. Do not launch or send. Check rollback on the original root."
+                         if getattr(run, "lead", {}).get("rehearsal") else
+                         f"Record dispatch on {args.reuse} only. Do not send work or launch again."
                          if assignment.get("recovery") else
                          "Acknowledge only, without task work. Observe the effective seat, then dispatch --prepare."
                          if run.settings.get("seatPlan") else "Launch the assigned worker and record dispatch."),
@@ -3927,6 +3940,8 @@ def cmd_release(args):
 def cmd_dispatch(args):
     with Lock(args.workspace):
         run = open_run(args)
+        if getattr(run, "lead", {}).get("rehearsal"):
+            raise Refusal("Rehearsal ends at reserve. Check rollback on the original root.")
         row, task = run.row(args.task), run.tasks.get(args.task)
         kind = agent_kind(run, args.handle_kind)
         if task and task.get("support") and kind["term"] != "delegate":
@@ -4078,6 +4093,7 @@ def cmd_dispatch(args):
         if stale:
             row["history"][-1]["reservation"]["staleBrief"] = True
         if run.settings.get("seatPlan"):
+            row["history"][-1]["reservation"].update(type=row["type"], model=model, seatReason=task.get("seatReason"))
             row["history"][-1]["modelProfile"] = lifecycle().model_profile(run.settings)
             if send:
                 row["history"][-1]["send"] = {**send, "receipt": assignment["receipt"]}
@@ -4670,7 +4686,10 @@ def report_text(run, out):
             lines.append(f"- {r['name']}: {r['verification'] or 'no verdict'}{stale}{where}")
         lines += [] if finals else ["- The plan has no final check."]
         accept = out["acceptance"]
-        lines.append(f"- Release acceptance: {accept['state']}" + (f" ({'; '.join(accept['blockers'])})" if accept["blockers"] else ""))
+        if accept["state"] == "accepted" and not accept["release"]:
+            lines.append("- Release acceptance: not-accepted (only the revision before closeout was checked)")
+        else:
+            lines.append(f"- Release acceptance: {accept['state']}" + (f" ({'; '.join(accept['blockers'])})" if accept["blockers"] else ""))
         lines += ["", "## Failed or removed", ""]
         gone = [f"- {name}: {why}" for name, why in trouble.items()] + \
                [f"- {r['name']}: {r['status']}" for r in removed]
@@ -5177,7 +5196,10 @@ def cmd_note(args):
 def cmd_intake(args):
     with Lock(args.workspace):
         run = open_run(args)
-        if run.lead["handle"] != args.writer or run.lead["status"] != "active" or run.goal["status"] != "open":
+        inbox = ((args.command == "intake-sync" and args.role == "lead") or
+                 (args.command == "route" and args.disposition in ("status", "clarification", "lead", "hold")))
+        if (run.lead["handle"] != args.writer or run.lead["status"] != "active"
+                or (run.goal["status"] != "open" and not inbox)):
             raise Refusal("only the current lead can route work in an open goal")
         if run.withdrawn() and args.command in ("intake", "intake-sync", "assign-role"):
             raise Refusal("use an active member of this goal to receive specialist requests")
@@ -6443,7 +6465,15 @@ def main(argv=None):
             print(text)
         return 0
     try:
-        out = args.func(args)
+        if args.command == "next" or (args.command == "stop-check" and args.wake != "schedule"):
+            view = sibling("intake").recorded_view
+            token = view.set(True)
+            try:
+                out = args.func(args)
+            finally:
+                view.reset(token)
+        else:
+            out = args.func(args)
         if args.command in ("resume", "checkpoint", "restore", "import"):
             print(json.dumps(out, indent=2 if args.command != "resume" else None, ensure_ascii=False))
             return 0

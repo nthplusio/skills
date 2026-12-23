@@ -1,6 +1,8 @@
 """Goal obligations. Keep source links private and leave the shared decision ledger to its writer."""
 
+import amp_cards
 import intake
+import presentation
 import quality
 import routing
 from persistence import Refusal
@@ -16,13 +18,17 @@ def link(run, args):
     if not entry or entry["status"] != "answered" or entry.get("supersededBy"):
         raise Refusal("link a current answered ask; import an unsolicited ruling with its original time and words")
     ruling = entry["ruling"]
-    proof = intake.observe(run, args.source_ref, args.conversation, args.part, args.principal, words=ruling["text"])
-    if ruling["where"] != args.source_ref or intake.moment(ruling["at"]) != intake.moment(proof["at"]):
-        raise Refusal("the ruling does not cite the original message and time")
-    if proof["permission"]["kind"] not in ("ruling", "directive", "correction"):
+    host = intake.adapter(run)
+    if host["host"] == "Amp" and entry["shown"] and args.conversation in (None, run.lead["handle"]):
+        proof = amp_cards.proof(run, host, args.source_ref, args.principal, decision=args.decision, part=args.part)
+    else:
+        proof = intake.observe(run, args.source_ref, args.conversation, args.part, args.principal,
+                               words=ruling["text"], host=host)
+        if ruling["where"] != args.source_ref or intake.moment(ruling["at"]) != intake.moment(proof["at"]):
+            raise Refusal("the ruling does not cite the original message and time")
+    if proof["permission"]["kind"] not in ("ruling", "directive", "correction", "request"):
         raise Refusal("the source is not a ruling")
     if "card" in proof["permission"] or any(c["decision"] == args.decision for c in run.lead.get("presentations", [])):
-        import presentation
         presentation.verify_reply(run, entry, proof)
     intake.require(proof, purpose=args.purpose)
     require_active(run.goal, proof)
@@ -40,7 +46,7 @@ def authority(run, decision, purpose, **fields):
     if not link or link["ruling"] != quality.fingerprint(run.ledger, decision):
         raise Refusal(f"{decision} needs a current original observation; use link-ruling --purpose {purpose}")
     old = link["observation"]
-    fresh = intake.observe(run, old["source"], old["conversation"], old["part"], old["author"])
+    fresh = presentation.refresh(run, old)
     if not intake.same(old, fresh):
         raise Refusal("the ruling's source changed; reconcile before acting")
     intake.require(fresh, purpose=purpose, **fields)
@@ -53,11 +59,61 @@ def design(run, decision):
     if entry and entry["kind"] == "ask" and entry["status"] == "answered" and not entry.get("supersededBy"):
         applied = any(a.get("decision") == decision and not a.get("void")
                       for a in (run.quality or {}).get("amendments", []))
+        for policy in getattr(run, "goal", {}).get("launchPolicy", []):
+            if not applied and policy.get("decision") == decision and (policy.get("observation") or {}).get("host") == "Amp":
+                authority(run, decision, "budget", scope="goal", ceiling=policy["ceiling"])
+                return
         authority(run, decision, "amend" if applied else "design")
+
+
+def citations(run, task):
+    """An import names the original even before the first successful link-ruling or brief."""
+    request = task.get("request")
+    routes = getattr(run, "goal", {}).get("routes", {})
+    inbox = getattr(run, "lead", {}).get("intake", {})
+    parts = set()
+    for key, route in routes.items():
+        item = inbox.get(key, {})
+        if (item.get("direct") and not item.get("replaced") and item.get("run") == run.workspace.name
+                and route["disposition"] == "attach" and route["link"] == task["name"]):
+            if not routing.effective_route(run.workspace.parent, run.lead, run.goal, item, {run.workspace.name: run.tasks}):
+                raise Refusal(f"reattach or hold request {key} before issuing a brief")
+            if route.get("observation"):
+                parts.add(route["observation"]["id"])
+    if not request:
+        return set()
+    route = routes.get(request, {})
+    if route.get("internal"):
+        if route["link"] != task["name"] or not routing.internal_current(run, route):
+            raise Refusal("refresh the internal assignment's original before issuing a brief")
+        return set()
+    proof = route.get("observation")
+    if (not proof or route["disposition"] != "attach" or route["link"] != task["name"]
+            or inbox[request]["run"] != run.workspace.name or not routing.current(run, route, intake.adapter(run))):
+        raise Refusal(f"verify and attach the current request {request} before issuing a brief")
+    parts.add(proof["id"])
+    required = {e["id"] for e in (run.ledger or {}).get("entries", []) if e["kind"] == "ask"
+                and e["status"] == "answered" and not e.get("supersededBy") and e["ruling"]["where"] == proof["source"]}
+    for key, link in run.goal.get("rulings", {}).items():
+        if link["observation"]["id"] in parts and not quality.entry(run.ledger, key):
+            raise Refusal(f"restore the linked request's missing ruling {key}")
+        if key in required and link["observation"]["id"] not in parts:
+            raise Refusal(f"{key} cites a different source part; reconcile the ruling")
+    return required
 
 
 def design_holds(run):
     held = {}
+    for task in run.tasks.values():
+        try:
+            required = citations(run, task)
+            for key in required:
+                design(run, key)
+            brief = (run.quality or {}).get("briefs", {}).get(task["name"])
+            if brief and required.difference(brief.get("decisions", [])):
+                held[task["name"]] = "Regenerate the brief with the linked request's required decisions."
+        except Refusal as err:
+            held[task["name"]] = str(err)
     for entry in (run.ledger or {}).get("entries", []):
         if entry["status"] != "answered" or entry.get("supersededBy"):
             continue

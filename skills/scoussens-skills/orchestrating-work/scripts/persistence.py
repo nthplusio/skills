@@ -1274,9 +1274,12 @@ def resume(root, handle, overview, cli, skill_text, store=None, hook=None, page=
                 host.setdefault("turnEnd", {"status": "unavailable"})
             if store and store != lead.get("store"):
                 lead["store"] = store
+            goals, _ = goals_of(records, lead["id"])
+            if goals:
+                import routing
+                routing.capture(routing.lead_reader(records, lead, goals))
             lead["revision"] += 1
             writes = [(path, file_sha(path), encode(lead))]
-            goals, _ = goals_of(records, lead["id"])
             runs, _ = runs_of(records, {g["id"] for g in goals})
             import lifecycle
             for run in runs:
@@ -1396,6 +1399,8 @@ def resume(root, handle, overview, cli, skill_text, store=None, hook=None, page=
                         "pageCommand": f"{resume_cmd} --page N" if items else None},
         "next": next_step,
     }
+    if "untracked" in (cursor := lead.get("cursors", {}).get("lead", {})):
+        card["intake"] = {"through": cursor.get("through"), "untracked": cursor["untracked"], "gap": cursor["gap"]}
     if any((run / "watchdog.paused").exists() for run in runs):
         card["monitoring"] = MONITORING_PAUSED
     if items and not faults and (len(pages) > 1 or not fits(card)):
@@ -1462,6 +1467,8 @@ def hook_coverage(root, lead):
 
 def check_store_history(records, lead, store):
     require_consistent_history(records)
+    if lead.get("rehearsal") and store and store != lead["store"]:
+        raise Refusal("use only the rehearsal store; unset ORCHESTRATE_STORE in the trial shell")
     locator, fault = read_locator(store or lead.get("store"), lead["id"])
     if fault:
         raise Refusal(f"recovery fault: {fault}")

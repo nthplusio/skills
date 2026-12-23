@@ -5,6 +5,7 @@ Usage:
   recover.py binding --handle ID [--root DIR] [--skill DIR --recorder PATH --quality PATH]
   recover.py migrate --handle ID [--root DIR] [--apply --cutover --previous-skill DIR --source DIGEST]
   recover.py rollback --handle ID [--root DIR] [--apply --cutover]
+  recover.py rehearse --handle ID [--root DIR]
   recover.py save --handle ID [--root DIR] [--branch REF --base REF]
   recover.py check --handle ID [--root DIR] [--store DIR]
   recover.py restore --handle ID [--root DIR] [--store DIR]
@@ -180,6 +181,10 @@ def main(argv=None):
             p.add_argument("--cutover", action="store_true", help="confirm old writers and hooks stopped and isolated")
             p.add_argument("--source", help="the reviewed preview's generation digest")
             p.add_argument("--previous-skill", help="separate installation retained for rollback")
+    p = sub.add_parser("rehearse", help="copy a migrated generation into a private root and store for a trial reservation")
+    p.add_argument("--root", default=".")
+    p.add_argument("--handle", required=True)
+    p.set_defaults(func=migration.rehearse)
     p = sub.add_parser("save", help="checkpoint the lead's records and bundle one branch into its store")
     p.add_argument("--rotate", action="store_true", help="verify a separate generation even without changed records")
     p.add_argument("--root", default=".", help="the repository that holds .orchestrate/")

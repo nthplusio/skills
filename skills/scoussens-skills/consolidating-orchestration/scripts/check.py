@@ -42,11 +42,16 @@ def decisions(doc, ledger_link):
 
 
 def check_adr(plan, directory, link):
-    target = Path(link)
-    adr = (plan.parent / target).resolve()
-    require(not target.is_absolute() and adr.is_relative_to(directory) and adr.suffix == '.md',
-            f'use a relative Markdown link into {directory}: {link}')
-    text = adr.read_text(encoding='utf-8')
+    match = re.fullmatch(r'\.\./((?:adr|decisions)/[^/()\s]+\.md)', link)
+    require(match, f'use a direct relative Markdown link into docs/adr or docs/decisions: {link}')
+    adr = (plan.parent.parent / match[1]).absolute()
+    require(adr.resolve() == adr and adr.is_relative_to(directory),
+            f'use a relative Markdown link into {directory} without symlinks: {link}')
+    require(adr.is_file() and not adr.stat().st_mode & 0o100, f'{link}: use a regular non-executable file')
+    diff = subprocess.run(['git', '--literal-pathspecs', 'diff', '--quiet', '--no-renames', '--diff-filter=a',
+                           'HEAD', '--', adr], capture_output=True)
+    require(diff.returncode == 0, f'{link}: link an existing ADR unchanged or add a new one')
+    text = adr.read_bytes().decode().replace('\r\n', '\n')
     doc = sections(text)
     statuses = re.findall(r'^Status: *(.*)$', text, re.M)
     if 'Status' in doc:
@@ -60,6 +65,7 @@ def check_adr(plan, directory, link):
 def check(plan, directory):
     require(plan.parent == Path('docs/plans') and plan.suffix == '.md' and plan.resolve() == plan.absolute(),
             'run from repository root with docs/plans/<slug>.md')
+    require(plan.is_file() and not plan.stat().st_mode & 0o100, 'use a regular non-executable result file')
     require(directory.is_relative_to(Path.cwd()), 'ADR directory must be inside the repository')
     base = subprocess.run(['git', 'show', f'HEAD:{plan}'], capture_output=True, encoding='utf-8')
     require(base.returncode == 0, f'cannot read committed plan HEAD:{plan}')
@@ -72,7 +78,7 @@ def check(plan, directory):
     ledger_path = decision_ledger.workspace_path(Path.cwd()).relative_to(Path.cwd())
     ledger_link = f'[Decision ledger](../../{ledger_path.as_posix()})'
     original = decisions(sections(base.stdout), ledger_link)
-    text = plan.read_text(encoding='utf-8')
+    text = plan.read_bytes().decode().replace('\r\n', '\n')
     markers = [line for line in text.splitlines() if '<!-- orchestration-' in line]
     require(markers in ([marker], [legacy]), f'replace the active marker with {marker} on its own line')
     # A plan consolidated before the rename keeps its old marker and ## Outcome until it is next consolidated.

@@ -1,6 +1,12 @@
 """Optional goal mandates, specialist proposals, and acknowledgements. Only the lead writes these records."""
 
+from copy import deepcopy
+import hashlib
+import json
+import os
+import re
 from shlex import quote
+from types import SimpleNamespace
 
 import intake
 import lifecycle
@@ -9,6 +15,7 @@ from persistence import Refusal
 
 
 INTENTS = ("explore", "design", "implement", "release")
+LEAD_ACTIONS = ("record-ruling", "approve", "merge", "push", "publish", "archive")
 
 
 def check(plan, settings):
@@ -38,11 +45,216 @@ def reader(run, name):
 
 def requests(run):
     for item in run.lead.get("intake", {}).values():
-        if item["goal"] != run.goal["id"]:
+        if item.get("direct") or item["goal"] != run.goal["id"]:
             continue
         owner = reader(run, item["run"]) if item["scope"] == "goal" else item["run"]
         if owner == run.workspace.name:
             yield item
+
+
+def lead_reader(records, lead, goals):
+    """One inbox, even if several goals share this conversation or all of them have settled."""
+    goal = max(goals, key=lambda g: (g["status"] == "open", g["createdAt"], g["id"]))
+    withdrawn = {w["run"] for w in goal.get("withdrawn", [])}
+    member = next((name for name in goal["members"] if name not in withdrawn), goal["members"][0])
+    return SimpleNamespace(lead=lead, goal=goal, workspace=records / member,
+                           meta={"writer": lead["handle"], "root": str(records.parent)})
+
+
+def open_reader(records, lead, goals):
+    """Only a scoped stop needs the recorder's next-view receipt check to decide whether work can start."""
+    reader = lead_reader(records, lead, goals)
+    if reader.goal["status"] == "open":
+        return reader
+    stops = [g for g in goals if g["status"] == "accepted-with-limits"]
+    for goal in sorted(stops, key=lambda g: (g["createdAt"], g["id"]), reverse=True):
+        import run
+        reader = lead_reader(records, lead, [goal])
+        token = intake.recorded_view.set(True)
+        try:
+            reader.goal = run.Run(reader.workspace).goal
+        except run.Refusal as err:
+            raise Refusal(str(err)) from err
+        finally:
+            intake.recorded_view.reset(token)
+        if reader.goal["status"] == "open":
+            return reader
+
+
+def direct_items(lead):
+    return [r for r in lead.get("intake", {}).values() if r.get("direct") and not r.get("replaced")]
+
+
+def lead_range(run, host):
+    """An incomplete range never introduces an owner or advances the event cursor."""
+    lead = run.lead
+    conversation = lead["handle"]
+    if "through" not in host:
+        return None
+    messages = [m for m in host.get("messages", []) if m.get("conversation") == conversation]
+    if host["host"] == "Amp":
+        cursor = lead.setdefault("cursors", {}).setdefault("lead", {})
+        known = {r["source"] for r in direct_items(lead)}
+        if "untracked" not in cursor:
+            # Coverage includes relays and wakes, but only an original can start the inbox.
+            earlier = sum(m["id"] not in known for m in messages[:-1])
+            cursor.update(start=messages[-1]["id"] if earlier else None, untracked=earlier)
+        if start := cursor.get("start"):
+            if start not in host["prompts"]:
+                raise Refusal("restore the original intake boundary")
+            current = set(host["prompts"][host["prompts"].index(start):])
+            messages = [m for m in messages if m["id"] in current or m["id"] in known]
+    parts = []
+    for message in messages:
+        if intake.message_origin(message) != "original":
+            continue
+        if not isinstance(message.get("parts"), dict) or not message["parts"] or message.get("truncated"):
+            raise Refusal("incomplete owner message")
+        for part, spec in message["parts"].items():
+            if not isinstance(spec, dict) or not intake.text(spec.get("goal")):
+                raise Refusal("incomplete owner message part")
+            owners = host["owners"].get(spec["goal"])
+            if not isinstance(owners, list):
+                raise Refusal("missing owner lookup")
+            unverified = host["host"] == "Amp" and message["author"] is None
+            if not unverified and message.get("author") not in owners:
+                continue
+            target = run
+            if spec.get("goal") != run.goal["id"]:
+                goals, _ = store.goals_of(store.records_of(run.workspace), lead["id"])
+                matching = [g for g in goals if g["id"] == spec.get("goal")]
+                if not matching:
+                    continue
+                target = lead_reader(store.records_of(run.workspace), lead, matching)
+            if unverified:
+                fields = {"host": "Amp", "conversation": conversation, "source": message["id"], "part": part,
+                          "author": None, "revision": message["revision"], "at": message["at"],
+                          "digest": hashlib.sha256(message["text"].encode()).hexdigest(),
+                          "ownershipRevision": lead["ownershipRevision"]}
+            else:
+                proof = intake.observe(target, message.get("id"), conversation, part, message["author"], host=host,
+                                       member=spec.get("scope"))
+                fields = {key: proof[key] for key in ("host", "conversation", "source", "part", "author", "revision",
+                                                      "at", "digest", "ownershipRevision")}
+            fields["edited"] = bool(spec.get("edited") or message.get("edited"))
+            # If the same original gains a byline later, keep the already routed request ID.
+            key = intake.digest({**fields, "author": owners[0]} if unverified else fields)[:24]
+            parts.append({**fields, "id": key, "direct": True, "goal": None, "run": None, "scope": spec["scope"],
+                          "intent": spec["kind"]})
+            if host["host"] == "Amp" and not unverified:
+                parts[-1]["projection"] = proof
+    return {"through": host["through"], "parts": parts}
+
+
+def capture(run):
+    """Merge the complete lead projection into the existing intake, retaining earlier revisions for audit."""
+    lead = run.lead
+    if lead["status"] != "active":
+        return None
+    host = None
+    try:
+        host = intake.adapter(run)
+        page = lead_range(run, host)
+    except Refusal as err:
+        amp = os.getenv("AMP_CURRENT_THREAD_ID") == lead["handle"] and "ORCHESTRATE_OBSERVATIONS" not in os.environ
+        if not (host or lead.get("cursors", {}).get("lead") or amp or isinstance(err, intake.IncompleteRange)):
+            return None
+        lead.setdefault("cursors", {}).setdefault("lead", {})["gap"] = True
+        return {"gap": "Restore the complete lead range and run intake-sync --role lead."}
+    if page is None:
+        return None
+    if host["host"] == "Amp" and lead.get("ampReplies"):
+        import amp_cards
+
+        replies = host["ampTimeline"]["replies"]
+        lead["ampReplies"] = {key: replies.get(key, {}).get("stamp") for key in lead["ampReplies"]}
+        # Before the whole-option rule, even a bare letter could have an unchanged stamp.
+        goals, _ = store.goals_of(store.records_of(run.workspace), lead["id"])
+        for goal in goals:
+            for link in goal.get("rulings", {}).values():
+                proof = link["observation"]
+                permission, source = proof["permission"], proof["source"]
+                if "ampStamp" in permission and permission.get("purpose") == "budget" and source in replies:
+                    choice = amp_cards.launch_choice(replies[source]["text"])
+                    if not choice or not choice.items() <= permission.items():
+                        lead["ampReplies"][source] = None
+    inbox = lead.setdefault("intake", {})
+    current = {item["id"] for item in page["parts"]}
+    sources = {(item["host"], item["conversation"], item["source"]) for item in page["parts"]}
+    missing = []
+    for old in direct_items(lead):
+        if old["id"] not in current:
+            if (old["host"], old["conversation"], old["source"]) in sources:
+                old["replaced"] = True
+            else:
+                missing.append(old["id"])
+    for item in page["parts"]:
+        saved = inbox.setdefault(item["id"], item)
+        if item["host"] == "Amp":
+            if not item["author"] and saved["author"]:
+                missing.append(item["id"])
+            elif item["author"] and not intake.same(saved.get("projection", {}), item["projection"]):
+                if not saved["author"]:
+                    saved["bylineAdded"] = True
+                saved.update(author=item["author"], projection=item["projection"])
+        if saved.get("replaced"):
+            missing.append(item["id"])
+    cursor = lead.setdefault("cursors", {}).setdefault("lead", {})
+    if missing:
+        cursor["gap"] = True
+        return {"gap": "Restore the missing lead originals and run intake-sync --role lead.", "missing": missing}
+    cursor.update(through=page["through"], gap=False, ownershipRevision=lead["ownershipRevision"])
+    return {"through": page["through"], "requests": [p["id"] for p in page["parts"]],
+            "untracked": cursor.get("untracked", 0)}
+
+
+def assigned_worker(records, goal, member, plans, route):
+    """Completion preserves an assignment. Retirement or withdrawal ends it."""
+    if member not in goal["members"] or any(w["run"] == member for w in goal.get("withdrawn", [])):
+        return False
+    if member not in plans:
+        plan = json.loads((records / member / "plan.json").read_bytes())
+        plans[member] = {t["name"]: t for t in plan["tasks"]}
+    task = plans[member].get(route["link"])
+    return (task is not None and task["type"] == "worker" and not task.get("supersededBy")
+            and task.get("request") == route.get("primary", route["request"]))
+
+
+def effective_route(records, lead, goal, item, plans):
+    """Return the disposition that still applies to this original, including a releasable hold."""
+    if not goal or item.get("replaced") or item["goal"] != goal["id"]:
+        return None
+    route = goal.get("routes", {}).get(item["id"])
+    if not route or route["ownershipRevision"] != lead["ownershipRevision"]:
+        return None
+    if route["disposition"] == "attach":
+        if not assigned_worker(records, goal, item["run"], plans, route):
+            return None
+        if not route.get("internal") and not intake.recorded_instruction(goal, route["observation"]):
+            return None
+    return route
+
+
+def direct_pending(records, lead, goals):
+    """The same read-only predicate drives the host check and the recorder's actions."""
+    by_id = {g["id"]: g for g in goals}
+    plans = {}
+    todo = []
+    for item in direct_items(lead):
+        key = item["id"]
+        route = effective_route(records, lead, by_id.get(item["goal"]), item, plans)
+        if route and route["disposition"] != "hold":
+            continue
+        label = f"{item['source']} revision {item['revision']} part {item['part']}"
+        who = "Owner request" if item["author"] else "Request (author unverified)"
+        entry = {"id": key, "what": f"{who} {label}", "source": item["source"], "unverified": not item["author"],
+                 "revision": item["revision"], "part": item["part"], "edited": item["edited"],
+                 "do": f"Classify {label} with route --role lead --request {key} --disposition "
+                       "status|clarification|lead|attach|hold --reason <why>. For work, sync the worker's request and add --link <task>."}
+        if route:
+            entry.update(waiting="the recorded release condition", what=f"Held {label}: {route['reason']}")
+        todo.append(entry)
+    return todo
 
 
 def assign(run, args, data):
@@ -185,6 +397,10 @@ def source_range(run, conversation):
 
 
 def sync(run, args):
+    if args.role == "lead":
+        if args.conversation and args.conversation != run.lead["handle"]:
+            raise Refusal("only the current lead conversation supplies direct requests")
+        return capture(run) or {"gap": "The adapter supplies no complete lead range."}
     if args.conversation is None:
         return recover_range(run, assignment(run, args.role)["handle"])
     if args.conversation not in conversations(run, args.role):
@@ -209,6 +425,20 @@ def recover_range(run, conversation):
 def ranges(run, data=None):
     pages = {}
     inbox = run.lead.get("intake", {})
+    records = store.records_of(run.workspace)
+    goals, _ = store.goals_of(records, run.lead["id"])
+    if goals and lead_reader(records, run.lead, goals).workspace == run.workspace.resolve():
+        cursor = run.lead.get("cursors", {}).get("lead", {})
+        if "untracked" in cursor or (os.getenv("AMP_CURRENT_THREAD_ID") == run.lead["handle"]
+                                    and "ORCHESTRATE_OBSERVATIONS" not in os.environ):
+            page = {"through": cursor.get("through"), "untracked": cursor.get("untracked", 0),
+                    "pending": direct_pending(records, run.lead, goals)}
+            if cursor.get("gap", True):
+                page["gap"] = "Restore the complete lead range and run intake-sync --role lead."
+            pages["lead"] = page
+        elif page := capture(view := lead_reader(records, deepcopy(run.lead), goals)):
+            page.pop("requests", None)
+            pages["lead"] = {**page, "pending": direct_pending(records, view.lead, goals)}
     for role in run.goal.get("assignments", {}):
         for index, conversation in enumerate(conversations(run, role, data)):
             historical = index or run.goal["assignments"][role] != run.workspace.name
@@ -313,7 +543,114 @@ def resolve(run, args, request, previous, result, host):
     result.update(answer=answer, sourceDigest=source_digest(source, request["part"]))
 
 
+def internal_current(run, route):
+    """An unsigned prompt can motivate internal work, never authorize an effect or ruling."""
+    key = route["request"]
+    item = run.lead["intake"][key]
+    if (item.get("replaced") or route["ownershipRevision"] != run.lead["ownershipRevision"]
+            or item["run"] != run.workspace.name):
+        return False
+    if intake.recorded_view.get():
+        return not run.lead["cursors"]["lead"]["gap"]
+    try:
+        page = lead_range(run, intake.adapter(run))
+        return bool(page and any(p["id"] == key for p in page["parts"]))
+    except Refusal:
+        return False
+
+
+def route_direct(run, args):
+    page = capture(run)
+    if not page or page.get("gap") or args.request not in page["requests"]:
+        raise Refusal("verify the current owner message and revision with intake-sync --role lead")
+    if (args.role != "lead" or args.answer_ref or not intake.text(args.reason)
+            or args.disposition not in ("status", "clarification", "lead", "hold", "attach")
+            or (args.disposition == "lead") != bool(args.lead_action)):
+        raise Refusal("give a reason and a disposition; only lead requires --lead-action")
+    inbox = run.lead["intake"]
+    first = inbox[args.request]
+    group = [k for k in page["requests"] if inbox[k]["source"] == first["source"]]
+    keys = group if args.whole_message else [args.request, *args.also]
+    if len(set(keys)) != len(keys) or not set(keys) <= set(group):
+        raise Refusal("choose distinct parts of the same current message")
+    results = [route_part(run, args, inbox[key]) for key in keys]
+    return results[0] if len(results) == 1 else {"routes": results}
+
+
+def route_part(run, args, item):
+    key = item["id"]
+    routes = run.goal.setdefault("routes", {})
+    previous = routes.get(key)
+    result = {"request": key, "disposition": args.disposition, "reason": args.reason, "role": "lead",
+              "link": args.link, "ownershipRevision": run.lead["ownershipRevision"], "to": item["conversation"]}
+    if args.lead_action:
+        if not item["author"] or item["edited"]:
+            raise Refusal("hold for a verified unedited owner confirmation before recording lead work")
+        result["action"] = args.lead_action
+    if args.disposition == "attach" and args.request != key:
+        result["primary"] = args.request
+    records = store.records_of(run.workspace)
+    goal = run.goal
+    if item["goal"] and item["goal"] != run.goal["id"]:
+        goals, faults = store.goals_of(records, run.lead["id"])
+        goal = next((g for g in goals if g["id"] == item["goal"]), None)
+        if faults or not goal:
+            raise Refusal("restore the original goal before routing this part")
+    plans = {run.workspace.name: run.tasks}
+    prior = effective_route(records, run.lead, goal, item, plans)
+    if (prior and item["run"] == run.workspace.name and result.items() <= prior.items()
+            and result.get("primary") == prior.get("primary")):
+        return prior
+    if prior and prior["disposition"] != "hold":
+        raise Refusal("this part already has a disposition; inspect the original route")
+    if args.disposition in ("status", "clarification", "lead"):
+        source = intake.identity(item["host"], item["conversation"], item["source"], item["part"])
+        if any(d.get("id") == source and d["kind"] in ("directive", "correction")
+               for d in run.goal.get("directives", [])):
+            if args.lead_action != "record-ruling" or not any(
+                    link["observation"]["id"] == source and link["observation"]["digest"] == item["digest"]
+                    for link in run.goal.get("rulings", {}).values()):
+                raise Refusal("attach or hold the recorded work directive, or link its ruling first")
+    if args.lead_action:
+        original = source_message(item, intake.adapter(run))
+        parts = original["parts"]
+        offset = parts[item["part"]].get("offset", 0)
+        end = min((p["offset"] for p in parts.values() if p.get("offset", 0) > offset), default=None)
+        words = original["text"][offset:end]
+        marker = {"record-ruling": r"ruling|decision|D\d+[a-z]*", "approve": r"approve[d]?|approval"}.get(
+            args.lead_action, args.lead_action)
+        if (not re.search(rf"\b(?:{marker})\b", words, re.I)
+                or re.search(r"\b(?:experiment|benchmark|prototyp|investigat|reproduc|profil|measur)\w*\b",
+                             words + " " + args.reason, re.I)):
+            raise Refusal("name only the lead action in the original; attach or hold new investigation")
+    if args.disposition == "attach":
+        if (not assigned_worker(records, run.goal, run.workspace.name, plans, result)
+                or run.rows[args.link]["status"] != "pending" or run.rows[args.link].get("reserved")):
+            raise Refusal("sync a pending worker task with this request ID before attaching it")
+        if item["author"] is None:
+            result["internal"] = True
+        else:
+            proof = intake.observe(run, item["source"], item["conversation"], item["part"], item["author"])
+            if (item["edited"] or proof["digest"] != item["digest"] or proof["revision"] != item["revision"]
+                    or not intake.recorded_instruction(run.goal, proof)):
+                raise Refusal("record the unedited work directive before attaching it to a worker")
+            result["observation"] = proof
+    elif args.link:
+        raise Refusal("only attach takes a worker link")
+    if previous:
+        run.goal.setdefault("routeHistory", []).append(previous)
+    result["id"] = intake.digest(result)[:24]
+    item.update(goal=run.goal["id"], run=run.workspace.name)
+    routes[key] = result
+    return result
+
+
 def route(run, args):
+    if (run.lead.get("intake", {}).get(args.request, {}).get("direct")
+            or args.request not in run.lead.get("intake", {})):
+        return route_direct(run, args)
+    if args.disposition in ("status", "clarification", "lead", "hold") or args.also or args.whole_message or args.lead_action:
+        raise Refusal("only an original in the lead conversation accepts that disposition")
     request = next((r for r in requests(run) if r["id"] == args.request), None)
     if not request or not intake.text(args.reason):
         raise Refusal("cite a local proposal and explain the disposition")
@@ -395,6 +732,12 @@ def acknowledge(run, args):
 def pending(run, pages):
     todo = []
     for name, page in pages.items():
+        if name == "lead":
+            todo.extend(page["pending"])
+            if page.get("gap"):
+                todo.append({"id": "range:lead", "what": "Lead conversation lookup incomplete",
+                             "waiting": "the host", "do": page["gap"]})
+            continue
         command = f"intake-sync --role {quote(page.get('role', name))}"
         if page.get("conversation"):
             command += f" --conversation {quote(page['conversation'])}"
@@ -463,7 +806,12 @@ def commands(command, handler):
     p.add_argument("--conversation", help="an earlier conversation of this role with outstanding requests")
     p = write("route", route)
     p.add_argument("--request", required=True)
-    p.add_argument("--disposition", choices=("clarify", "attach", "amend", "new-goal", "decline"), required=True)
+    batch = p.add_mutually_exclusive_group()
+    batch.add_argument("--also", action="append", default=[], help="another request ID from the same message; repeat")
+    batch.add_argument("--whole-message", action="store_true")
+    p.add_argument("--lead-action", choices=LEAD_ACTIONS)
+    p.add_argument("--disposition", choices=("clarify", "attach", "amend", "new-goal", "decline",
+                                            "status", "clarification", "lead", "hold"), required=True)
     p.add_argument("--role", required=True)
     p.add_argument("--reason", required=True)
     p.add_argument("--principal")

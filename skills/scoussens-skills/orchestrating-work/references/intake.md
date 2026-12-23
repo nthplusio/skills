@@ -1,6 +1,25 @@
-# Specialist intake and original authority
+# Request intake and original authority
 
 Only the lead writes the records, accepts results or changes the integrated outcome. Specialists can prepare independent proposals in parallel. When an owner contacts a specialist, acknowledge receipt there, forward the original reference, revision, requested outcome and scope to the lead, then continue only the existing assignment. Do not start overlapping work or turn a design choice into implementation or release permission.
+
+## Route the lead's own conversation
+
+Run `resume` on each new prompt, including after settlement. `next` and `stop-check` show the recorded requests before a task exists. Look in the first active member of the newest open goal, or the latest goal if all have closed. To refresh without starting another entry, run `run.py intake-sync <workspace> --role lead`. Add `--writer <lead> --seen <fresh next token>` to each write. If the host cannot verify a complete range, disclose the gap, recover the originals and hold dependent work.
+
+On hosts without a pre-tool hook, the boundary is advisory. The recorder still tracks requests. Inspect `next.intake` and route each pending part before any experiment, even a scratch command. Keep collecting unrelated worker reports.
+
+Read the whole original. Match `next.intake` by `source`, `revision` and `part`. An edit reopens review. Get a fresh original before relying on edited instructions. Run `run.py route <workspace> --role lead --request <id> --reason <why> --disposition <choice>`. For the same disposition on several parts of one message, repeat `--also <id>` or use `--whole-message`. The recorder saves all selected parts together or none.
+
+**Author unverified:** Route the prompt even though it proves no authority. For internal work, attach directly without recording an owner directive. Hold any ruling, change to frozen criteria or external action for a verified confirmation. A later byline on the same words updates the existing request.
+
+- `status` or `clarification`: answer from existing evidence only. For “How far along are we? Cut verification time by 80%,” answer the first part and assign the second. If one part combines both, treat it as work. Record controls separately before classifying their receipt. A disposition grants no permission.
+- `lead --lead-action <action>`: name the authorized action in the verified original (`record-ruling`, `approve`, `merge`, `push`, `publish` or `archive`) and its scope in `--reason`. This accounts for lead work only. Check grants and effects separately. Split off any new experiment or investigation for a worker.
+- `attach --link <task>`: locate the affected paths and read existing evidence. The worker owns the first benchmark, reproduction, prototype or investigation that produces new evidence, even in scratch space. For a verified owner, [record the directive](#change-the-proof-when-the-result-changes) for each selected part with its full words. Set `request` on a pending worker task to the primary `--request` ID, sync the plan, freeze new checks, then attach. Use each directive ID returned by `record` for `resolve-directive` and independent proof. A closed goal needs a new run under an open goal before attaching work.
+- `hold`: state the blocker and release condition, including a full pool or missing capability. Keep collecting workers and reviewing existing results. When the blocker clears, route the held ID to a worker.
+
+Finishing a task leaves its assignment intact. Moving the request, superseding its worker or withdrawing the run reopens the affected parts. Sync the replacement worker and attach again, or record a hold. The recorder keeps the earlier route and refuses to replace an assignment that still applies.
+
+The adapter's complete `ranges` entry for the lead handle includes all new message IDs. Keep previously observed originals available. Give independently actionable requests separate parts. An event ID, a relay, a worker report or an automatic wake alone never proves authorship.
 
 ## Assign the responsibility, not a permanent worker
 
@@ -85,6 +104,6 @@ Do not start work on a superseded request, even with a reservation. Reconcile an
 
 1. `run.py record <workspace> --kind correction --principal owner-id --conversation planner-1 --source-ref m17 --part 1 --scope goal --text 'Check three sources.'` creates a goal obligation. Use `directive` for a new instruction. A correction always changes the result. Only use `changed: false` for a directive the existing criteria already cover.
 2. Reuse a matching answered ask. For an unsolicited explicit ruling use `decisions.py import --kind ask --question 'How many sources must agree?' --ruling 'Check three sources.' --where m17 --at 2026-01-01T12:00:00Z` in the project. Inspect the ledger by original reference before retrying. Never invent a conversation or ask twice.
-3. `run.py link-ruling <workspace> --decision D1 --principal owner-id --conversation planner-1 --source-ref m17 --purpose amend` links the answer privately. The part names the purpose and, for amendments, `criterion` (the criterion ID or the scope for `--add-to`). Use `purpose: design` for a design ruling and `purpose: budget` with `ceiling` for a goal launch limit. Standalone answers use `kind: ruling`.
+3. `run.py link-ruling <workspace> --decision D1 --principal owner-id --conversation planner-1 --source-ref m17 --purpose amend` links the answer privately. The part names the purpose and, for amendments, `criterion` (the criterion ID or the scope for `--add-to`). Use `purpose: design` for a design ruling. For a goal launch limit on Amp, use the [lead's launch card](amp.md#link-a-card-reply). Other adapters supply `purpose: budget` with `ceiling`. Standalone answers use `kind: ruling`.
 4. Follow [quality](quality.md) to amend `R1`, update the plan and sync. In **every member**, even one joining later, run `resolve-directive --request <directive-id> --reason <why>` with one disposition. For changed work cite `--amendment A1`. Otherwise cite `--criterion <id>` for the task or outcome to check, `--clarify` for an open question, or `--transfer <active member>` before withdrawal. For an unaffected member use `--unaffected --disclosed <delivery-id>` with an observed delivery (`id`, `request`, `to` the owner, `text` equal to the explanation, `state: delivered`). Reuse the same scoped explanation when it applies. A changed result still needs an amendment in a responsible member.
 5. Recheck the integrated result independently. Add `--directive <directive-id>` to `quality.py check --criterion R1` with the current result, method, expected and observed evidence covering the third source. Repeat the flag for each requirement the check verifies. A generic pass cannot close the gap. Inspect `next.directiveGaps` and `goalWide.accepted` before delivery. Collect finished workers with `complete` even while a requirement remains open.

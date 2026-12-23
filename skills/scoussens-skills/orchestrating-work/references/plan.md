@@ -81,9 +81,11 @@ Compare the host's actual lead with the active profile's `lead`. If they differ,
 
 Set `sections.orchestrate.model_ranks` to groups of model IDs from weakest to strongest, for example `[["vendor/small"], ["vendor/general", "other/peer"], ["vendor/expert"]]`. The group decides first, then effort within a group (`none`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`, `persistent`). The default `*` groups unlisted models with the standard Sonnet model. Replace the list when that tie would misrepresent your models. Omit `*` to refuse unlisted models.
 
-For each assignment above `general`, give its own `seatReason`: name the failed approach or isolated design choice that needs escalation. A repeated reason across escalations fails even when the lead outranks them. Review each warning above the lead. If more than half the `worker` tasks outrank it, lower their seats or switch the lead before dispatch. Verifiers and subplanners get warnings too, but do not count toward the majority.
+For each assignment above `general`, give its own `seatReason`: name the failed approach or isolated design choice that needs escalation. A repeated reason across escalations fails even when the lead outranks them. Review each warning above the lead. Count every running or reserved assignment with its original role and model, even after a plan edit removes or renames the task. For each remaining task, count the model due for its next launch (including capability retries) or the model that finished it. Verifiers and subplanners get warnings too, but do not count toward the majority.
 
-| The task | Seat |
+If more than half the worker tasks outrank the lead, reconcile existing launches and collect their results. Lower seats for future attempts or switch the lead, then sync before reserving more work. Editing a seat cannot change the model that already did the work.
+
+| The task (see [specialist roles and scarce machines](roles.md)) | Seat |
 | --- | --- |
 | Has clear acceptance checks and a bounded scope | `general` |
 | Requires judgment between alternatives within the approved outcome | `judgment` |
