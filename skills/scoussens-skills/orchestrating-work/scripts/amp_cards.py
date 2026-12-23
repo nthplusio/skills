@@ -13,8 +13,15 @@ from persistence import Refusal
 
 CONFIRM = "Ask the owner for a fresh direct reply like D7a after showing the current card, without other instructions."
 HEADING = re.compile(r"^\*\*(D[1-9][0-9]*)\. ", re.M)
-# An indented, quoted, wrapped or cut-off heading can replace a display. An inline reference is not a heading.
-POSSIBLE = re.compile(r"(?:^(?:[^\w\n]|_)*|\*\*|__|> *)(D[1-9][0-9]*)(?![a-zA-Z0-9])", re.I | re.M)
+# A possible display needs a heading position and a heading cue. A mention alone does not replace a card.
+POSSIBLE = re.compile(r"""
+    (?: ^(?:[^\w\n\[]|_)* | (?:\*\*|__|>) [\t ]* (?=D\d+\.) )
+    (D[1-9][0-9]*)(?![a-z0-9])
+    (?= (?P<fields>[^\n]*\n\s*[-* >]*(?:Recommendation|Options|Holding\ up|Why\ it's\ asked):)
+      | [\t ]*(?: \. | [:–—-](?:[\t ]|$) | $ )   # separator or cut-off title
+      | [^\n]*\([a-d]\)[^\n]*\([a-d]\)           # multiple inline choices
+    )
+""", re.I | re.M | re.X)
 LETTER = r"(?:option\s+)?(?:\(([a-d])\)|([a-d]))"
 CHOICE = re.compile(r"D?([1-9][0-9]*)\s*(?:[:=.-]\s*)?" + LETTER, re.I)
 BUTTON_CHOICE = re.compile(r"(?<!\w)" + CHOICE.pattern + r"(?!\w)", re.I)
@@ -194,6 +201,15 @@ def check_message(message, ids, blocks):
     intake.moment(message.get("createdAt"))
 
 
+def possible_headings(body):
+    for match in POSSIBLE.finditer(body):
+        if not match["fields"] and match[0].lstrip().startswith((">", '"', "“", "'")):
+            line = body[match.start():].partition("\n")[0]
+            if CHOICE.fullmatch(line.strip("> \"“”'.")):
+                continue
+        yield match[1].upper()
+
+
 def timeline(messages, ids, owner, thread):
     """Snapshot the last possible display per ID at each answer. A refusal replaces evidence, too."""
     cards, replies, latest, prior, refused = [], {}, {}, {}, {}
@@ -210,7 +226,7 @@ def timeline(messages, ids, owner, thread):
         if role == "assistant":
             body = "\n".join(b["text"] for b in text if intake.text(b.get("text")))
             raw = "\n".join([body, *(b for b in blocks if isinstance(b, str))])
-            keys = [key.upper() for key in POSSIBLE.findall(raw)]
+            keys = list(possible_headings(raw))
         try:
             # A recognized resume pointer is context, not part of the owner's answer.
             check_message(message, ids, text if role == "assistant" else blocks[:1])
@@ -250,7 +266,7 @@ def matches(entry, body):
     body = body.partition(BUTTONS)[0]
     lines = decisions.card_lines({**entry, "status": "open"})
     expected = "\n".join(lines[:-1])
-    return (not body.startswith(REVIEW) and POSSIBLE.findall(body.upper()).count(entry["id"]) == 1
+    return (not body.startswith(REVIEW) and list(possible_headings(body)).count(entry["id"]) == 1
             and re.search(r"^" + re.escape(expected) + r"\n- \*\*Holding up:\*\* ", body, re.M) is not None)
 
 

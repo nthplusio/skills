@@ -144,8 +144,11 @@ class AmpCardReplies(CardFixture):
         messages, latest, expected = [], {}, {}
         variants = ["changed", "hidden", "edited", "truncated", "cancelled", "missing-id", "bad-time",
                     "missing-block", "relay", "html", "loose", "cut", "double", "code", "strike", "front-matter",
-                    "incomplete", "no-type", "unbalanced", "unclosed-image"]
-        events = [(key, kind) for key in cards for kind in variants]
+                    "incomplete", "no-type", "unbalanced", "unclosed-image", "inline-options", "no-separator"]
+        mentions = ["Decisions: 1 open, 1 blocking ({} blocks dates).", "{} is still open.", "**{} is open.**",
+                    "[{}](https://example.org/notes)", "[{}. Notes](notes)", "> {}a", "> {}: (a)",
+                    "- **{}:** Still waiting.", "Refer to **{}** for the dates."]
+        events = [(key, kind) for key in cards for kind in variants + mentions]
         rng.shuffle(events)
         for key, kind in events:
             other = "D1" if key == "D2" else "D2"
@@ -172,18 +175,23 @@ class AmpCardReplies(CardFixture):
                     card["state"]["type"] = "streaming"
                 elif event == "relay":
                     card["meta"] = {"fromExecutorThreadID": "child"}
+                elif event in mentions:
+                    card["content"] = [{"type": "text", "text": event.format(decision)}]
                 elif event != "show":
                     block["text"] = {
                         "changed": body.replace("Use UTC", "Keep local time"), "html": f"<!--\n{body}\n-->",
                         "loose": body.replace("**" + decision + ". ", "### " + decision.lower() + ": "),
+                        "no-separator": body.replace(decision + ".", decision),
+                        "inline-options": f"**{decision} (a) Keep local time or (b) Use UTC**",
                         "cut": " **" + decision, "double": body + "\n\n> " + body,
                         "code": "```\n" + body, "strike": "~~Wait~~\n" + body, "front-matter": "---\n" + body,
                         "unbalanced": "[Time](clock((UTC))\n" + body, "unclosed-image": "![Map](name(2)\n" + body,
                     }[event]
                 messages.append(card)
-                latest[decision] = ref if event == "show" else None
+                if event not in mentions:
+                    latest[decision] = ref if event == "show" else None
                 for target in cards:
-                    source = f"answer-{len(messages)}-{event}-{target}"
+                    source = f"answer-{len(messages)}-{target}"
                     words = target + rng.choice(("a", "a. Use UTC"))
                     messages.append(self.answer(words, protocolMessageID=source))
                     if latest.get(target):
