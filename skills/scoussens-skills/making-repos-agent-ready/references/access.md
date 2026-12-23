@@ -31,7 +31,7 @@ When an operation fails, record the exact error, then isolate the cause with one
 
 ## Mark the items
 
-List every operation you found in the evidence, including the ones you did not run, with its environment and result. Give each operation its own status for each item, then give the item its worst one: any `gap` makes it a `gap`, otherwise any `unknown` makes it `unknown`. Only `access.works-fresh` depends on running the operation. Judge `access.limits` and `access.documented` from the docs, scripts and command help, so a missing runbook or a production default is a `gap` even when the operation was never run. Mark all three items `n/a` only when the search found no operation, and say where you looked.
+List every operation you found in the evidence, including the ones you did not run, with its environment and result. When you update the evidence after a fix, keep any misleading check and its result until the operation itself works, because the next assessment starts from this record. Give each operation its own status for each item, then give the item its worst one: any `gap` makes it a `gap`, otherwise any `unknown` makes it `unknown`. Only `access.works-fresh` depends on running the operation. Judge `access.limits` and `access.documented` from the docs, scripts and command help, so a missing runbook or a production default is a `gap` even when the operation was never run. Mark all three items `n/a` only when the search found no operation, and say where you looked.
 
 For `access.works-fresh`, an operation:
 
