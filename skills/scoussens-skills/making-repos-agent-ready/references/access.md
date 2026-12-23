@@ -12,7 +12,7 @@ Match the two lists. An operation with no credential is a lead, and so is a cred
 
 ## Try the real operation
 
-A version number, a login check or a status call proves only itself. Run the operation, using its smallest read.
+A version number, a login check or a status call proves only itself. Run the operation, using its smallest read. When such a check passes but the operation fails, record both results and tell the owner in your answer that the check is misleading, because people and agents will keep trusting it.
 
 **Without asking**, make read-only calls outside production with access the session already has.
 
