@@ -105,7 +105,8 @@ def inspect(run, git, write=False, revision="HEAD"):
         consolidated = False
         if current is not None:
             header, _, body = current.partition(b"\n")
-            consolidated = f"<!-- orchestration-outcome: {slug} -->".encode() in current.splitlines()
+            consolidated = any(f"<!-- orchestration-{kind}: {slug} -->".encode() in current.splitlines()
+                               for kind in ("result", "outcome"))
             if not consolidated and header != f"<!-- orchestration-plan: {slug} {sha256(body).hexdigest()} -->".encode():
                 raise ValueError("preserve the existing plan or human edits; reconcile manually before refreshing")
         entries = decisions(run)

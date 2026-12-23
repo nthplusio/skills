@@ -4,7 +4,7 @@
 
 ## Keep the plan in the repository
 
-Use `docs/plans/<rootSlug>.md` as the working record. `plan-record` refreshes it from the synced plan, task results and shared ledger. It never stages or pushes. Keep the slug stable. Reconcile edits if `next.repositoryPlan.state` is `blocked`; the recorder protects human changes and refuses to replace a consolidated outcome. Start follow-up work under a new slug and link the earlier outcome.
+Use `docs/plans/<rootSlug>.md` as the working record. `plan-record` refreshes it from the synced plan, task results and shared ledger. It never stages or pushes. Keep the slug stable. Reconcile edits if `next.repositoryPlan.state` is `blocked`; the recorder protects human changes and refuses to replace a consolidated result. Start follow-up work under a new slug and link the earlier result.
 
 Keep repository-safe goals, checks and verification instructions in the plan. Review the generated Markdown, configured decision ledger, its repository settings and relevant notes together. Commit them with the corresponding work. Check the whole diff for unrelated or private content before sharing, especially when several runs use the ledger. Keep credentials, grants, raw handoffs, worker handles and `.orchestrate/` out of the commit. Report any files held back. `committed` compares the plan and decision files with HEAD; `backup.lastVerified.planAndDecisionsIncluded` checks them against the verified remote commit.
 

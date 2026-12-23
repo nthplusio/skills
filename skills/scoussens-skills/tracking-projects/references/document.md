@@ -20,7 +20,7 @@ The record holds no owner decisions; they are entries in the decisions ledger
 
 ## Where things stand
 
-Three to five bullets the owner can read in ten seconds: the outcome so far,
+Three to five bullets the owner can read in ten seconds: the result so far,
 the delivery head with its CI result, and where the mirror lives. Leave out
 how many decisions wait on the owner: the overview puts the ledger's summary
 line above these bullets, and `record.py check` fails on a "Waiting on" bullet. Rewrite these

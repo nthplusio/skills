@@ -31,7 +31,7 @@ Prose that uses "owner" for an agent, such as "work owner" in `harness-discovery
 - [x] The dashboard renders a schema 3 status record with `tasks[].worker`, `discussion.worker_id` and `follow_ups[].assignee`, and renders the same record written with schema 2's names to the same page.
 - [x] `tracking-projects record.py run` reads a schema 3 status record, and refuses schema 2 with a message naming the refresh command.
 - [x] A follow-up without an assignee shows "Needs an assignee".
-- [ ] `consolidating-orchestration check.py` passes a plan with the new marker and `## Result`, and still passes the existing `docs/plans/outcomes.md`.
+- [x] `consolidating-orchestration check.py` passes a plan with the new marker and `## Result`, and still passes the existing `docs/plans/outcomes.md`.
 - [ ] `run.py stop-check` behaves exactly as `continuation-check` did, and `run.py continuation-check` exits with an error naming `stop-check`.
 - [ ] The settings resolver accepts `seats.general`, `seats.judgment` and `watchdog_wakes`. Given `seats.worker`, `seats.worker_judgment` or `watchdog_continuations`, it uses the value and reports the new name to rename it to.
 - [ ] `npm run verify` passes.

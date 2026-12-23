@@ -14,7 +14,7 @@ Last updated: <YYYY-MM-DD>
 
 ## Where things stand
 
-- **Outcome so far:** <What works now, in one sentence.>
+- **Result so far:** <What works now, in one sentence.>
 - **Delivery head:** <branch> at [`<short sha>`](<commit URL>). <CI result, with a link to the run.>
 - **Mirror:** `STATUS.md` on branch `<project>-status`, committed only by <Editor>. It has no pull request and is never merged.
 - **Feedback:** <Manual or verified automatic review. Where the owner responds, who reviews it, and the exact action that starts review.>

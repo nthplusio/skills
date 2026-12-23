@@ -148,7 +148,7 @@ Every recorder write refreshes [the run view](references/status.md). After a rul
 
 Deliver only within verified grants. Record the receipt with `record --kind delivery` and the same source fields as a directive. Use `cancel` for an authenticated cancellation or `release-lead` for explicit release after closeout. Report accepted results, pending approvals, unarchived workers, delivery and storage health separately.
 
-When the whole orchestration finishes in a repository, load `consolidating-orchestration`. Check all contributing runs and commit the current plan and decisions before condensing them. Replace the working plan with the verified outcome and link lasting decisions to ADRs. Keep the ledger and private recovery intact. If the skill is unavailable, leave the active plan in place and report consolidation pending. Go idle without polling.
+When the whole orchestration finishes in a repository, load `consolidating-orchestration`. Check all contributing runs and commit the current plan and decisions before condensing them. Replace the working plan with the verified result and link lasting decisions to ADRs. Keep the ledger and private recovery intact. If the skill is unavailable, leave the active plan in place and report consolidation pending. Go idle without polling.
 
 ## Ending a turn
 

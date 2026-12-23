@@ -79,7 +79,8 @@ class Backup(Repository):
     def test_refresh_preserves_human_edits_and_consolidated_outcomes(self):
         path = self.root / "docs/plans/demo.md"
         self.ok("plan-record", *self.write_args())
-        for text in (path.read_text() + "Owner correction\n", "<!-- orchestration-outcome: demo -->\n# Final\n"):
+        for text in (path.read_text() + "Owner correction\n", "<!-- orchestration-result: demo -->\n# Final\n",
+                     "<!-- orchestration-outcome: demo -->\n# Final\n"):
             path.write_text(text)
             self.refused("plan-record", *self.write_args())
             self.assertEqual(path.read_text(), text)
