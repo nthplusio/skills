@@ -61,6 +61,26 @@ def lead_reader(records, lead, goals):
                            meta={"writer": lead["handle"], "root": str(records.parent)})
 
 
+def open_reader(records, lead, goals):
+    """Only a scoped stop needs the recorder's next-view receipt check to decide whether work can start."""
+    reader = lead_reader(records, lead, goals)
+    if reader.goal["status"] == "open":
+        return reader
+    stops = [g for g in goals if g["status"] == "accepted-with-limits"]
+    for goal in sorted(stops, key=lambda g: (g["createdAt"], g["id"]), reverse=True):
+        import run
+        reader = lead_reader(records, lead, [goal])
+        token = intake.recorded_view.set(True)
+        try:
+            reader.goal = run.Run(reader.workspace).goal
+        except run.Refusal as err:
+            raise Refusal(str(err)) from err
+        finally:
+            intake.recorded_view.reset(token)
+        if reader.goal["status"] == "open":
+            return reader
+
+
 def direct_items(lead):
     return [r for r in lead.get("intake", {}).values() if r.get("direct") and not r.get("replaced")]
 

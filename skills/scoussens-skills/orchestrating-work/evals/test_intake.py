@@ -228,6 +228,64 @@ class AmpOriginals(RequestFixture):
         self.assertEqual(self.query("clear")["held"], [work])
 
 
+class EntryOrders(unittest.TestCase):
+    def test_every_detected_original_keeps_its_id_until_routed(self):
+        sys.path.insert(0, str(SCRIPT.parent))
+        self.addCleanup(sys.path.pop, 0)
+        import intake
+
+        self.addCleanup(intake.amp_originals.cache_clear)
+        for seed in range(12):
+            rng = random.Random(seed)
+            before = 'owner relay wake look owner'.split()
+            after = 'owner relay wake look owner settle resume'.split()
+            if seed % 2:
+                before.append('settle')
+            rng.shuffle(before)
+            rng.shuffle(after)
+            steps = ['look', *before, 'resume', *after, 'resume']
+            with self.subTest(order=steps):
+                case = RequestFixture()
+                self.addCleanup(case.doCleanups)
+                case.setUp()
+                with patch.dict(os.environ, case.env, clear=True):
+                    self.replay(case, steps, rng)
+
+    def replay(self, case, steps, rng):
+        import intake
+
+        events = [case.owner('Before leadership', protocolMessageID='past', createdAt=ago(60)),
+                  case.owner('Earlier question', protocolMessageID='history'), case.owner(case.speed)]
+        sources = ['M-original']
+        pending = {}
+        for index, step in enumerate(steps):
+            if step in ('owner', 'relay', 'wake'):
+                source = str(index)
+                meta = {'owner': {}, 'relay': {'fromExecutorThreadID': 'worker'}, 'wake': {'fromAutomation': True}}
+                events.append(case.owner('Progress?', protocolMessageID=source, meta=meta[step]))
+                if step == 'owner':
+                    sources.append(source)
+            case.publish(*events)
+            intake.amp_originals.cache_clear()
+            if step == 'resume':
+                case.enter()
+            if step == 'settle':
+                source = rng.choice(sources)
+                case.ok('route', '--role', 'lead', '--request', pending.pop(source), '--disposition', 'status',
+                        '--reason', 'Answered', *case.writer())
+                sources.remove(source)
+            args = SimpleNamespace(root=case.root, handle='lead', message_id=events[-1]['protocolMessageID'],
+                                   recorded=step in ('resume', 'settle'), tool='{}')
+            view = intake.pending_state(args)
+            self.assertEqual(view['state'], 'pending' if sources else 'clear', step)
+            if step == 'owner' or not index:
+                new, = set(view['requests']) - set(pending.values())
+                pending[sources[-1]] = new
+            self.assertCountEqual(view['requests'], pending.values(), step)
+            if args.recorded:
+                self.assertEqual({i['source']: i['id'] for i in case.ok('next')['intake']}, pending, step)
+
+
 class RouteOrders(RequestFixture):
     def test_generated_disposition_orders(self):
         sys.path.insert(0, str(SCRIPT.parent))
@@ -373,6 +431,28 @@ class DirectAttachments(RequestFixture):
 
 
 class LeadIntake(RequestFixture):
+    def test_first_look_cannot_replace_a_resume_that_finished_during_export(self):
+        sys.path.insert(0, str(SCRIPT.parent))
+        self.addCleanup(sys.path.pop, 0)
+        import intake
+
+        self.addCleanup(intake.amp_originals.cache_clear)
+        self.publish(self.owner(self.speed))
+        adapter = intake.adapter
+
+        def delayed(run):
+            snapshot = adapter(run)
+            self.publish(self.owner(self.speed), self.owner('Latest?', protocolMessageID='latest'))
+            self.enter()
+            return snapshot
+
+        args = SimpleNamespace(root=self.root, handle='lead', recorded=False, message_id='M-original', tool='{}')
+        with patch.dict(os.environ, self.env, clear=True), patch.object(intake, 'adapter', delayed):
+            with self.assertRaises(intake.Refusal):
+                intake.pending_state(args)
+        latest, = self.query('pending', '--recorded', '--message-id', 'latest')['requests']
+        self.assertEqual([(i['id'], i['source']) for i in self.ok('next')['intake']], [(latest, 'latest')])
+
     def test_settled_run_restores_the_request_without_reassigning_finished_work(self):
         self.publish()
         self.assertTrue(self.accept()["settled"])
