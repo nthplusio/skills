@@ -174,12 +174,10 @@ def capture(run):
             for link in goal.get("rulings", {}).values():
                 proof = link["observation"]
                 permission, source = proof["permission"], proof["source"]
-                if "batch" in permission and source in replies:
+                if "ampStamp" in permission and "batch" in permission:
                     try:
-                        keys = amp_cards.batch_keys(lead, host, replies[source])
+                        amp_cards.batch_evidence(lead, host, source, permission)
                     except Refusal:
-                        keys = None
-                    if keys != permission["batch"]:
                         lead["ampReplies"][source] = None
                 if "ampStamp" in permission and permission.get("purpose") == "budget" and source in replies:
                     choice = amp_cards.launch_choice(replies[source]["text"])

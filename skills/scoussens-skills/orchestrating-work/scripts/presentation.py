@@ -27,7 +27,6 @@ def refresh(run, proof):
             raise Refusal("Restore the original owner's card or ask for a new decision.")
         verify_reply(run, entry, proof)
         if intake.recorded_view.get():
-            amp_cards.reject_replaced(run.ledger, permission.get("batch", []))
             if (run.lead.get("cursors", {}).get("lead", {}).get("gap")
                     or run.lead.get("ampReplies", {}).get(proof["source"]) != permission["ampStamp"]):
                 raise Refusal("Run resume and reconcile the original Amp answer.")

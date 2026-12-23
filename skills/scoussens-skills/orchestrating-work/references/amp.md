@@ -91,7 +91,9 @@ Put buttons in one final `<suggested-replies>` block in the **same message** as 
 
 For **design decisions**, ask for the card number with each letter, even for one card. Offer `D7a` or `D7a, D8b`. The reader also accepts `7 a. 8 b.`, `7a 8b`, `7a and 8b` and `7 and 8 both a`. If a letter lacks its number or the owner adds instructions, honor any restriction, record nothing and ask for a fresh numbered reply.
 
-`All recommended` covers the entire last uninterrupted batch of open design cards with unambiguous recommendations. A readable owner turn or unrelated visible assistant message ends a batch. If any card in the batch was replaced or an intervening owner turn was edited, hidden after being visible or unreadable, record none of it. Ask for the current numbers and letters. After an upgrade keep existing receipts for unchanged originals, including earlier single letters and `All recommended`. Never use them to infer another ruling.
+`All recommended` covers the entire last uninterrupted batch of open design cards with unambiguous recommendations. A readable owner turn or unrelated visible assistant message ends a batch. Before recording each part, check the whole batch. If any card was replaced or an intervening owner turn was edited, hidden after being visible or unreadable, record no new parts. Ask for the current numbers and letters.
+
+Keep a recorded ruling when another card in its batch is later replaced or superseded. The recorder still checks the original reply, displays and intervening owner turns. After an upgrade keep existing receipts for unchanged originals, including earlier single letters and `All recommended`. Never use them to infer another ruling.
 
 **The export cannot reveal a rewrite that leaves no visible difference on first inspection.** If in doubt, ask for a fresh direct reply after the current card.
 
