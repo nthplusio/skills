@@ -1,6 +1,8 @@
 """Goal obligations. Keep source links private and leave the shared decision ledger to its writer."""
 
+import amp_cards
 import intake
+import presentation
 import quality
 import routing
 from persistence import Refusal
@@ -16,13 +18,17 @@ def link(run, args):
     if not entry or entry["status"] != "answered" or entry.get("supersededBy"):
         raise Refusal("link a current answered ask; import an unsolicited ruling with its original time and words")
     ruling = entry["ruling"]
-    proof = intake.observe(run, args.source_ref, args.conversation, args.part, args.principal, words=ruling["text"])
-    if ruling["where"] != args.source_ref or intake.moment(ruling["at"]) != intake.moment(proof["at"]):
-        raise Refusal("the ruling does not cite the original message and time")
+    host = intake.adapter(run)
+    if host["host"] == "Amp" and entry["shown"] and args.conversation in (None, run.lead["handle"]):
+        proof = amp_cards.proof(run, host, args.source_ref, args.principal, decision=args.decision, part=args.part)
+    else:
+        proof = intake.observe(run, args.source_ref, args.conversation, args.part, args.principal,
+                               words=ruling["text"], host=host)
+        if ruling["where"] != args.source_ref or intake.moment(ruling["at"]) != intake.moment(proof["at"]):
+            raise Refusal("the ruling does not cite the original message and time")
     if proof["permission"]["kind"] not in ("ruling", "directive", "correction", "request"):
         raise Refusal("the source is not a ruling")
     if "card" in proof["permission"] or any(c["decision"] == args.decision for c in run.lead.get("presentations", [])):
-        import presentation
         presentation.verify_reply(run, entry, proof)
     intake.require(proof, purpose=args.purpose)
     require_active(run.goal, proof)
@@ -40,7 +46,7 @@ def authority(run, decision, purpose, **fields):
     if not link or link["ruling"] != quality.fingerprint(run.ledger, decision):
         raise Refusal(f"{decision} needs a current original observation; use link-ruling --purpose {purpose}")
     old = link["observation"]
-    fresh = intake.observe(run, old["source"], old["conversation"], old["part"], old["author"])
+    fresh = presentation.refresh(run, old)
     if not intake.same(old, fresh):
         raise Refusal("the ruling's source changed; reconcile before acting")
     intake.require(fresh, purpose=purpose, **fields)
@@ -53,6 +59,10 @@ def design(run, decision):
     if entry and entry["kind"] == "ask" and entry["status"] == "answered" and not entry.get("supersededBy"):
         applied = any(a.get("decision") == decision and not a.get("void")
                       for a in (run.quality or {}).get("amendments", []))
+        for policy in getattr(run, "goal", {}).get("launchPolicy", []):
+            if not applied and policy.get("decision") == decision and (policy.get("observation") or {}).get("host") == "Amp":
+                authority(run, decision, "budget", scope="goal", ceiling=policy["ceiling"])
+                return
         authority(run, decision, "amend" if applied else "design")
 
 

@@ -163,6 +163,9 @@ def capture(run):
         return {"gap": "Restore the complete lead range and run intake-sync --role lead."}
     if page is None:
         return None
+    if host["host"] == "Amp" and lead.get("ampReplies"):
+        replies = host["ampTimeline"]["replies"]
+        lead["ampReplies"] = {key: replies.get(key, {}).get("stamp") for key in lead["ampReplies"]}
     inbox = lead.setdefault("intake", {})
     current = {item["id"] for item in page["parts"]}
     sources = {(item["host"], item["conversation"], item["source"]) for item in page["parts"]}

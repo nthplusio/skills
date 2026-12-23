@@ -3811,7 +3811,9 @@ def cmd_reserve(args):
                 "seat": task.get("seat"), "seatReason": task.get("seatReason"), "model": run.launch_model(row),
                 "modelProfile": lifecycle().model_profile(run.settings), "warnings": warnings,
                 "claim": assignment.get("claim"),
-                "next": (f"Record dispatch on {args.reuse} only. Do not send work or launch again."
+                "next": ("Rehearsal only. Do not launch or send. Check rollback on the original root."
+                         if getattr(run, "lead", {}).get("rehearsal") else
+                         f"Record dispatch on {args.reuse} only. Do not send work or launch again."
                          if assignment.get("recovery") else
                          "Acknowledge only, without task work. Observe the effective seat, then dispatch --prepare."
                          if run.settings.get("seatPlan") else "Launch the assigned worker and record dispatch."),
@@ -3877,6 +3879,8 @@ def cmd_release(args):
 def cmd_dispatch(args):
     with Lock(args.workspace):
         run = open_run(args)
+        if getattr(run, "lead", {}).get("rehearsal"):
+            raise Refusal("Rehearsal ends at reserve. Check rollback on the original root.")
         row, task = run.row(args.task), run.tasks.get(args.task)
         kind = agent_kind(run, args.handle_kind)
         if task and task.get("support") and kind["term"] != "owner":

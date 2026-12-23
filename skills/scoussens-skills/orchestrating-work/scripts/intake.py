@@ -85,6 +85,8 @@ def amp_originals(thread, owner, since):
 
 def classify_amp(export, thread, owner, since):
     """A human-shaped prompt needs routing even if the export cannot prove its author."""
+    import amp_cards
+
     if (not isinstance(export, dict) or export.get("id") != thread or export.get("creatorUserID") != owner
             or export.get("truncated", False) is not False or export.get("complete", True) is not True
             or export.get("hasMore", False) is not False or not isinstance(export.get("meta", {}), dict)
@@ -134,7 +136,7 @@ def classify_amp(export, thread, owner, since):
                          "edited": edited or revision != 0, "explicitEdit": edited,
                          "control": author == owner and meta.get("fromWebOrApp") is True and version == 0
                                     and not edited and len(visible) == 1})
-    return messages, prompts
+    return messages, prompts, amp_cards.timeline(export["messages"], ids, owner, thread)
 
 
 def amp_snapshot(run):
@@ -155,7 +157,7 @@ def amp_snapshot(run):
             "owners": {goal: [owner]}}
     if recorded_view.get():
         return {**host, "messages": []}
-    originals, prompts = amp_originals(thread, owner, lead["createdAt"])
+    originals, prompts, timeline = amp_originals(thread, owner, lead["createdAt"])
     prior = {r["source"]: r for r in lead.get("intake", {}).values() if r.get("direct") and not r.get("replaced")
              and r["conversation"] == thread and r["host"] == "Amp"}
     messages = [m.copy() for m in originals]
@@ -179,7 +181,8 @@ def amp_snapshot(run):
             message["parts"] = {str(i): {"kind": "request", "goal": goal, "scope": "goal", "offset": offset,
                                          "purpose": "design", "changed": False,
                                          "edited": message["edited"]} for i, offset in enumerate(starts, 1)}
-    return {**host, "messages": messages, "prompts": prompts, "through": prompts[-1] if prompts else None}
+    return {**host, "messages": messages, "prompts": prompts, "through": prompts[-1] if prompts else None,
+            "ampTimeline": timeline}
 
 
 class IncompleteRange(Refusal):
@@ -240,7 +243,10 @@ def adapter(run):
                 message["parts"] = matches[0]["parts"]
         host["messages"] = [m for m in saved if m.get("conversation") != run.lead["handle"]] + fresh["messages"]
         host["owners"].update(fresh["owners"])
+        host.pop("ampTimeline", None)
         host.update(host="Amp", through=fresh.get("through"), prompts=fresh.get("prompts", []))
+        if "ampTimeline" in fresh:
+            host["ampTimeline"] = fresh["ampTimeline"]
     elif page := lead_page(run.lead, host):
         host["through"] = page["through"]
         known = {r["source"] for r in run.lead.get("intake", {}).values() if r.get("direct")}
@@ -297,7 +303,8 @@ def observe(run, source, conversation, part, principal, *, rule=False, words=Non
     permission = parts.get(part) if isinstance(parts, dict) else None
     if member and member != "goal" and member not in run.goal["members"]:
         raise Refusal("the observed source belongs to another goal")
-    if (not isinstance(permission, dict) or not text(permission.get("kind")) or permission.get("goal") != run.goal["id"]
+    if (not isinstance(permission, dict) or "ampStamp" in permission
+            or not text(permission.get("kind")) or permission.get("goal") != run.goal["id"]
             or permission.get("scope") not in ("goal", member or run.workspace.name)):
         raise Refusal("the observed source part does not authorize this goal or run")
     if rule and (original.get("active") is not True or not text(original.get("restrictions"))
@@ -485,6 +492,8 @@ def remember(run, proof):
     if (any(receipt[k] != v for k, v in signature.items())
             or receipt["parts"].setdefault(proof["part"], part) != part):
         raise Refusal("conflicting source revision; reconcile the edit before acting")
+    if proof["host"] == "Amp" and "ampStamp" in proof["permission"]:
+        run.lead.setdefault("ampReplies", {})[proof["source"]] = proof["permission"]["ampStamp"]
     if proof["conversation"] != "host-rule":
         owner = {"host": proof["host"], "principal": proof["author"], "goal": run.goal["id"],
                  "ownershipRevision": proof["ownershipRevision"]}
@@ -580,6 +589,9 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Inspect owner intake without printing the owner's words.")
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("amp-sources").add_argument("workspace", type=Path)
+    confirm = commands.add_parser("amp-confirm", help="render earlier design cards and rulings for the owner")
+    confirm.add_argument("workspace", type=Path)
+    confirm.add_argument("decisions", nargs="+")
     query = commands.add_parser("pending", help="0 clear or not-lead, 1 pending, 2 unknown")
     query.add_argument("--root", type=Path, required=True)
     query.add_argument("--handle", required=True)
@@ -595,10 +607,16 @@ if __name__ == "__main__":
         print(json.dumps(result))
         raise SystemExit({"pending": 1, "unknown": 2}.get(result["state"], 0))
 
+    import amp_cards
     import run as recorder
     try:
-        snapshot = amp_snapshot(recorder.Run(args.workspace))
+        run = recorder.Run(args.workspace)
+        snapshot = amp_snapshot(run)
+        if args.command == "amp-confirm":
+            print(amp_cards.confirmation(run, args.decisions, snapshot["ampTimeline"]))
+            parser.exit()
     except (Refusal, recorder.Refusal) as error:
         parser.error(str(error))
-    print(json.dumps([{**{key: m[key] for key in ("id", "author", "revision", "at")}, "kind": m["parts"]["1"]["kind"]}
-                      for m in snapshot["messages"]]))
+    sources = [{**{key: m[key] for key in ("id", "author", "revision", "at")}, "kind": m["parts"]["1"]["kind"]}
+               for m in snapshot["messages"]]
+    print(json.dumps(sources + list(amp_cards.sources(run, snapshot))))

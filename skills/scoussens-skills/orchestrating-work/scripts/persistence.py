@@ -1467,6 +1467,8 @@ def hook_coverage(root, lead):
 
 def check_store_history(records, lead, store):
     require_consistent_history(records)
+    if lead.get("rehearsal") and store and store != lead["store"]:
+        raise Refusal("use only the rehearsal store; unset ORCHESTRATE_STORE in the trial shell")
     locator, fault = read_locator(store or lead.get("store"), lead["id"])
     if fault:
         raise Refusal(f"recovery fault: {fault}")
