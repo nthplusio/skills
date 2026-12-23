@@ -2,6 +2,7 @@
 
 from datetime import datetime, timezone
 import hashlib
+from html import unescape
 import json
 import re
 
@@ -14,15 +15,17 @@ from persistence import Refusal
 CONFIRM = ("Show the current card and ask for a fresh direct reply without other instructions. "
            "For design use D7a. For a launch limit offer the exact option as a button, including its number and letter.")
 HEADING = re.compile(r"^\*\*(D[1-9][0-9]*)\. ", re.M)
-# A possible display needs a heading position and a heading cue. A mention alone does not replace a card.
-POSSIBLE = re.compile(r"""
+FIELD = re.compile(r"\W*(?:Recommendation|Options|Holding up|Why it's asked|Now|Example):", re.I)
+DISPLAY = re.compile(r"\W*(D[1-9][0-9]*)(?![a-z0-9])", re.I)
+# Without fields, keep the source cues for cut-off titles and ambiguous inline offers.
+PARTIAL = re.compile(r"""
     (?: ^(?:[^\w\n\[]|_)* | (?:\*\*|__|>) [\t ]* (?=D\d+\.) )
     (D[1-9][0-9]*)(?![a-z0-9])
-    (?= (?P<fields>[^\n]*\n\s*[-* >]*(?:Recommendation|Options|Holding\ up|Why\ it's\ asked):)
-      | [\t ]*(?: \. | [:–—-](?:[\t ]|$) | $ )   # separator or cut-off title
+    (?= [\t ]*(?: \. | [:–—-](?:[\t ]|$) | $ )   # separator or cut-off title
       | [^\n]*\([a-d]\)[^\n]*\([a-d]\)           # multiple inline choices
     )
-""", re.I | re.M | re.X)
+""", re.I | re.X)
+FORMATTING = str.maketrans("", "", "*_#`[]\\")
 LETTER = r"(?:option\s+)?(?:\(([a-d])\)|([a-d]))"
 CHOICE = re.compile(r"D?([1-9][0-9]*)\s*(?:[:=.-]\s*)?" + LETTER, re.I)
 BUTTON_CHOICE = re.compile(r"(?<!\w)" + CHOICE.pattern + r"(?!\w)", re.I)
@@ -105,8 +108,7 @@ def unedited(message, thread):
     blocks, meta = message["content"], message.get("meta", {})
     version = message.get("protocolMessageVersion")
     if (type(version) is not int or blocks[0].get("type") != "text"
-            or any(info.get("fromWebOrApp", True) is not True for info in (message, meta))
-            or (not meta.get("sentAt") and not meta.get("fromWebOrApp"))):
+            or any(info.get("fromWebOrApp", True) is not True for info in (message, meta))):
         return False
     if version == 0:
         return len(blocks) == 1
@@ -206,13 +208,36 @@ def check_message(message, ids, blocks, owner):
     intake.moment(message.get("createdAt"))
 
 
+def display_text(line):
+    """Keep visible labels, not link destinations. This projection can veto a card, never prove one."""
+    line = re.sub(r"\]\[[^\[\]]*\](?!\()", "]", line)
+    parts, start = [], 0
+    while (link := line.find("](", start)) >= 0:
+        parts.append(line[start:link])
+        start = target_end(line, link + 2) or link + 2
+    parts.append(line[start:])
+    return unescape("".join(parts)).translate(FORMATTING).strip()
+
+
 def possible_headings(body):
-    for match in POSSIBLE.finditer(body):
-        if not match["fields"] and match[0].lstrip().startswith((">", '"', "“", "'")):
-            line = body[match.start():].partition("\n")[0]
-            if CHOICE.fullmatch(line.strip("> \"“”'.")):
+    pending = None
+    for line in body.splitlines():
+        text = display_text(line)
+        # A field belongs to the most recent title, even across a consultation note or blank lines.
+        if title := DISPLAY.match(text):
+            pending = title[1].upper()
+        elif pending and FIELD.match(text):
+            yield pending
+            pending = None
+        # A standalone link or bold status label can look like a cut-off title after flattening.
+        for match in PARTIAL.finditer(line):
+            if (match[0].lstrip().startswith((">", '"', "“", "'"))
+                    and CHOICE.fullmatch(line[match.start():].strip("> \"“”'."))):
                 continue
-        yield match[1].upper()
+            key = match[1].upper()
+            if key == pending:
+                pending = None
+            yield key
 
 
 def timeline(messages, ids, owner, thread):
