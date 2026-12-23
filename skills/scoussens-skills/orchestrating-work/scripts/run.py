@@ -1451,8 +1451,11 @@ class Run:
             return None
         if row["history"][-1].get("reservation", {}).get("staleBrief"):
             return "the verifier started under earlier criteria or rulings; verify against the current brief"
-        if self.tracks_closeout and (why := sibling("quality").verifier_change(self, row, observed)):
-            return why
+        if self.tracks_closeout:
+            quality = sibling("quality")
+            observed = observed or quality.observations(self)
+            if why := quality.verifier_change(self, row, observed):
+                return why
         if ev is None:
             return "no candidate commit was recorded" if top_of(self.meta["root"]) else None
         cand, top = ev["candidate"], top_of(self.meta["root"])
@@ -1467,7 +1470,9 @@ class Run:
         head = commit_of(top, cand["ref"])
         if head is None:
             return f"{cand['ref']}, the ref of the candidate {short}, no longer names a commit"
-        changed = changed_paths(top, self.workspace, cand["commit"], head)
+        closing = (observed and observed["closing"].get(row["name"]) == cand["commit"]
+                   and observed["revisions"]["run"] == head)
+        changed = [] if closing else changed_paths(top, self.workspace, cand["commit"], head)
         if changed is None:
             return f"candidate {short} cannot be compared with {cand['ref']} at {head[:12]}"
         if changed:
@@ -1503,10 +1508,8 @@ class Run:
         return {"commit": commit, "ref": ref, "worktree": worktree_digest(top, self.workspace, self.candidate_globs()),
                 "at": now()}
 
-    def acceptance(self, quality):
-        """Whether the run's result is accepted for release, which is more than every task having passed. A run of
-        investigations that all passed has findings and nothing to release. Work that changes files is accepted
-        only when it is integrated and a final check passed on the candidate as it stands now."""
+    def acceptance(self, quality, observed):
+        """Closing records preserve acceptance of the original result, never release of a new candidate."""
         live = [r for r in self.rows.values() if r["status"] != "pruned" and not self.superseded(r["name"])]
         files = [r for r in live if changes_files(self.tasks.get(r["name"], {}))]
         finals = [r for r in live if self.final(r)]
@@ -1535,7 +1538,8 @@ class Run:
                 candidate = {"commit": r["evidence"]["candidate"]["commit"], "ref": r["evidence"]["candidate"]["ref"],
                              "checked": r["evidence"]["checked"], "task": r["name"]}
         state = "not-accepted" if blockers else "accepted" if files else "investigated"
-        return {"state": state, "release": state == "accepted", "blockers": blockers, "candidate": candidate,
+        release = state == "accepted" and not (observed and observed["closing"])
+        return {"state": state, "release": release, "blockers": blockers, "candidate": candidate,
                 "legacyFinalCheck": legacy}
 
     def unmet(self, row):
@@ -2147,7 +2151,7 @@ class Run:
                                              else r["resultStatus"] == "success" and not self.stale(r)
                                              and not self.moved(r) for r in active)
             and (self.settings.get("seatPlan") or quality is None or quality.get("allCovered") is True),
-            "acceptance": self.acceptance(quality),
+            "acceptance": self.acceptance(quality, observed),
             "attention": self.state["attention"], "notices": notices,
         }
         for item in out["toClose"]:
@@ -2757,6 +2761,8 @@ class Run:
             accept = out["acceptance"]
             what = ("an investigation: its tasks passed and nothing changed files, so there is nothing to release"
                     if accept["state"] == "investigated" else
+                    "accepted at the reviewed revision only; the later closing records were not checked for release"
+                    if accept["state"] == "accepted" else
                     "not accepted for release: " + "; ".join(accept["blockers"]))
             steps.append(f"Report this run as {what}. A task passing is not release acceptance, which needs every "
                          "file-changing task integrated and a final check that passed on the candidate as it stands now.")
@@ -4615,7 +4621,10 @@ def report_text(run, out):
             lines.append(f"- {r['name']}: {r['verification'] or 'no verdict'}{stale}{where}")
         lines += [] if finals else ["- The plan has no final check."]
         accept = out["acceptance"]
-        lines.append(f"- Release acceptance: {accept['state']}" + (f" ({'; '.join(accept['blockers'])})" if accept["blockers"] else ""))
+        if accept["state"] == "accepted" and not accept["release"]:
+            lines.append("- Release acceptance: not-accepted (only the revision before closeout was checked)")
+        else:
+            lines.append(f"- Release acceptance: {accept['state']}" + (f" ({'; '.join(accept['blockers'])})" if accept["blockers"] else ""))
         lines += ["", "## Failed or removed", ""]
         gone = [f"- {name}: {why}" for name, why in trouble.items()] + \
                [f"- {r['name']}: {r['status']}" for r in removed]
