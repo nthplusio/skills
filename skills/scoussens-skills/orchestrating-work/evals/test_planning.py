@@ -77,6 +77,67 @@ class SeatBalance(goals.GoalRuns):
         self.assertIn("20 of 31", errors[0])
         self.assertEqual(len(warnings), 20)
 
+    def test_adopting_seats_excludes_only_finished_launches_without_effort(self):
+        self.start(task("old", model=base.SONNET, pathsAllowed=[]))
+        self.dispatch("old", "--route", "transfer")
+        self.finish("old", goals.HANDOFF)
+        old = dict(self.workers(0, 1)[0], name="old")
+        self.plan(old, *self.workers(0, 1))
+        synced = self.ok("sync", seen=False)
+        self.assertEqual(synced["added"], ["part0"])
+        slot = self.ok("reserve", "--task", "part0")
+        for result in (synced, slot):
+            warnings = [w for w in result["warnings"] if "old" in w and "effort" in w]
+            self.assertEqual(len(warnings), 1)
+            self.assertIn(base.SONNET, warnings[0])
+        self.assertEqual(self.row("old")["model"], base.SONNET)
+        self.assertEqual(slot["model"], self.settings["seats"]["worker"])
+
+    def test_majority_counts_ranked_history_but_not_a_finished_unranked_worker(self):
+        self.start(task("old", model=base.SONNET, pathsAllowed=[]),
+                   task("high", model=self.settings["seats"]["worker_judgment"], pathsAllowed=[]))
+        for name in ("old", "high"):
+            self.dispatch(name, "--route", "transfer")
+            self.finish(name, goals.HANDOFF)
+        old, high = self.workers(0, 2)
+        old.update(name="old")
+        high.update(name="high", seatReason="Resolve conflicting dates")
+        self.plan(old, high, *self.workers(1, 3))
+        warnings = self.ok("sync", seen=False)["warnings"]
+        self.assertEqual([w.split(":")[0] for w in warnings if "ranks above" in w], ["high", "part0"])
+        self.plan(old, high, *self.workers(2, 3))
+        self.assertIn("3 of 4 worker tasks", self.refused("sync", seen=False))
+        self.plan(old, high, *self.workers(1, 2))
+        self.assertIn("2 of 3 worker tasks", self.refused("sync", seen=False))
+
+    def test_adopting_seats_still_requires_effort_for_every_live_or_future_launch(self):
+        old = task("old", model=base.SONNET, pathsAllowed=[])
+        new = self.workers(0, 1)[0]
+        config = self.root / ".nthplusio-skills" / "config.json"
+        settings = json.loads(config.read_text())
+        settings["sections"]["orchestrate"]["seats"]["worker_mechanical"] = base.SONNET
+        config.write_text(json.dumps(settings))
+        self.plan(dict(new, seat="worker_mechanical"))
+        self.assertIn(f"cannot rank {base.SONNET};", self.refused("init"))
+        for state in ("pending", "reserved", "running", "retry"):
+            with self.subTest(state=state):
+                self.use(state)
+                self.start(old, rootSlug=state)
+                if state == "reserved":
+                    self.ok("reserve", "--task", "old")
+                if state in ("running", "retry"):
+                    self.dispatch("old", "--route", "transfer")
+                if state == "retry":
+                    self.ok("complete", "--task", "old", "--result", "error")
+                # An edited seat cannot replace a reservation or a running model.
+                next_seat = "worker" if state in ("reserved", "running") else "worker_mechanical"
+                self.plan(dict(new, name="old", seat=next_seat), new, rootSlug=state)
+                self.assertIn(f"cannot rank {base.SONNET};", self.refused("sync", seen=False))
+                if state in ("pending", "retry"):
+                    self.plan(dict(new, name="old"), new, rootSlug=state)
+                    self.ok("sync", seen=False)
+                    self.assertEqual(self.ok("reserve", "--task", "old")["model"], self.settings["seats"]["worker"])
+
     def test_init_sync_and_reserve_rank_the_actual_retry_before_writing(self):
         self.plan(*self.workers(3, 4))
         refusal = self.refused("init")
