@@ -99,12 +99,12 @@ def sections(text, required):
     return doc
 
 
-def outcome_links(text, marker, entries, ledger, *, cancelled=False):
+def result_links(text, marker, heading, entries, ledger, *, cancelled=False):
     """Match the consolidation contract against the generated plan's decision rows, not the whole ledger."""
     text = text.replace("\r\n", "\n")
     if [line for line in text.splitlines() if "<!-- orchestration-" in line] != [marker]:
-        raise ValueError("expected one outcome marker")
-    doc = sections(text, ("Outcome", "Criteria and evidence", "Delivery", "Follow-ups", "Decisions"))
+        raise ValueError("expected one result marker")
+    doc = sections(text, (heading, "Criteria and evidence", "Delivery", "Follow-ups", "Decisions"))
     if not entries and doc["Decisions"] == "- None recorded.":
         return set()
     pending = {e["id"]: e for e in entries}
@@ -119,7 +119,7 @@ def outcome_links(text, marker, entries, ledger, *, cancelled=False):
         ident, status, disposition = match.groups()
         entry = pending.pop(ident, None)
         if not entry or entry["status"] != status or (
-                status == "open" and not (cancelled and doc["Outcome"].startswith("Cancelled:"))):
+                status == "open" and not (cancelled and doc[heading].startswith("Cancelled:"))):
             raise ValueError("decision differs from the committed scope or ledger")
         if disposition == "local":
             continue
@@ -129,7 +129,7 @@ def outcome_links(text, marker, entries, ledger, *, cancelled=False):
             raise ValueError("only a current answer or shown standing choice can support a linked ADR")
         links.add(f"docs/{link[1]}")
     if pending or not entries:
-        raise ValueError("outcome must retain the committed plan's decisions")
+        raise ValueError("result must retain the committed plan's decisions")
     return links
 
 
@@ -153,7 +153,6 @@ class Records:
     def __init__(self, run, closing):
         self.root = Path(run.meta["root"])
         self.plan = plan_path(run)
-        self.marker = f"<!-- orchestration-outcome: {run.plan['rootSlug']} -->"
         self.entries = decisions(run)
         self.ids = [e["id"] for e in self.entries]
         # A ruling issued after review can require evidence without adding a row to the reviewed plan.
@@ -173,12 +172,18 @@ class Records:
                     self.notes.add(note.relative_to(self.root).as_posix())
             self.files.extend(sorted(self.notes))
         self.current = self.read(self.plan) if (self.root / self.plan).exists() else None
-        self.consolidated = self.marker.encode() in (self.current or b"").splitlines()
+        # A plan consolidated before the rename keeps its outcome marker and heading until it is next consolidated.
+        lines = (self.current or b"").splitlines()
+        self.marker, heading = next(
+            ((marker, name) for name in ("Result", "Outcome")
+             if (marker := f"<!-- orchestration-{name.lower()}: {run.plan['rootSlug']} -->").encode() in lines), (None, None))
+        self.consolidated = self.marker is not None
         self.adrs = set()
         cancelled = getattr(run, "goal", {}).get("status") == "cancelled"
-        # An outcome marker alone still protects a legacy plan from regeneration.
+        # A result marker alone still protects a legacy plan from regeneration.
         if self.consolidated and (closing or cancelled or (run.quality or {}).get("checks")):
-            self.adrs = outcome_links(self.current.decode(), self.marker, self.entries, self.ledger, cancelled=cancelled)
+            self.adrs = result_links(self.current.decode(), self.marker, heading, self.entries, self.ledger,
+                                     cancelled=cancelled)
             for name in sorted(self.adrs):
                 check_adr(self.read(name).decode())
                 self.files.append(name)

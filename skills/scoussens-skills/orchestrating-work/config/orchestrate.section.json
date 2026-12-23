@@ -24,17 +24,20 @@
           "type": "string",
           "default": "anthropic/claude-fable-5-2@high"
         },
-        "worker": {
+        "general": {
           "type": "string",
-          "default": "anthropic/claude-sonnet-5-5@high"
+          "default": "anthropic/claude-sonnet-5-5@high",
+          "renamedFrom": "worker"
         },
-        "worker_judgment": {
+        "judgment": {
           "type": "string",
-          "default": "anthropic/claude-opus-5-5@medium"
+          "default": "anthropic/claude-opus-5-5@medium",
+          "renamedFrom": "worker_judgment"
         },
-        "worker_mechanical": {
+        "mechanical": {
           "type": "string",
-          "default": "anthropic/claude-haiku-5-5@medium"
+          "default": "anthropic/claude-haiku-5-5@medium",
+          "renamedFrom": "worker_mechanical"
         },
         "verifier": {
           "type": "string",
@@ -63,13 +66,13 @@
     },
     "backup_seats": {
       "type": "object",
-      "question": "Which model@effort may each seat use when the primary profile hits its usage limit? Omit a seat to hold that work until the primary recovers.",
+      "question": "Which model@effort may each seat use when its primary hits a confirmed usage limit? Omit a seat to hold that work until the primary recovers.",
       "properties": {
         "lead": {"type": "string"},
         "lead_hard": {"type": "string"},
-        "worker": {"type": "string"},
-        "worker_judgment": {"type": "string"},
-        "worker_mechanical": {"type": "string"},
+        "general": {"type": "string", "renamedFrom": "worker"},
+        "judgment": {"type": "string", "renamedFrom": "worker_judgment"},
+        "mechanical": {"type": "string", "renamedFrom": "worker_mechanical"},
         "verifier": {"type": "string"},
         "sublead": {"type": "string"},
         "step_up": {"type": "string"}
@@ -100,8 +103,9 @@
           "type": "integer",
           "default": 30
         },
-        "watchdog_continuations": {
+        "watchdog_wakes": {
           "type": "integer",
+          "renamedFrom": "watchdog_continuations",
           "question": "How many automatic recoveries without progress before pausing recovery (0 disables it)?",
           "default": 3
         }

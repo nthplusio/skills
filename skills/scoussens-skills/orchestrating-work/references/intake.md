@@ -4,7 +4,7 @@ Only the lead writes the records, accepts results or changes the integrated outc
 
 ## Route the lead's own conversation
 
-Run `resume` on each new prompt, including after settlement. `next` and `continuation-check` show the recorded requests before a task exists. Look in the first active member of the newest open goal, or the latest goal if all have closed. To refresh without starting another entry, run `run.py intake-sync <workspace> --role lead`. Add `--writer <lead> --seen <fresh next token>` to each write. If the host cannot verify a complete range, disclose the gap, recover the originals and hold dependent work.
+Run `resume` on each new prompt, including after settlement. `next` and `stop-check` show the recorded requests before a task exists. Look in the first active member of the newest open goal, or the latest goal if all have closed. To refresh without starting another entry, run `run.py intake-sync <workspace> --role lead`. Add `--writer <lead> --seen <fresh next token>` to each write. If the host cannot verify a complete range, disclose the gap, recover the originals and hold dependent work.
 
 On hosts without a pre-tool hook, the boundary is advisory. The recorder still tracks requests. Inspect `next.intake` and route each pending part before any experiment, even a scratch command. Keep collecting unrelated worker reports.
 
@@ -30,7 +30,7 @@ Add only the roles the goal needs to `plan.json`. The run supplies the goal. The
 ```json
 {
   "mandates": [{
-    "role": "planner", "seat": "worker_judgment", "scope": "source coverage",
+    "role": "planner", "seat": "judgment", "scope": "source coverage",
     "contribution": "research only", "discussion": "prepare questions about conflicting dates",
     "independence": "do not verify your own findings", "end": "source list agreed"
   }]

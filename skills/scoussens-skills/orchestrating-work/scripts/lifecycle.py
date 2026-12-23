@@ -40,12 +40,14 @@ VERSION = 1
 
 # A seat class, the settings key that names its model and effort, and when to choose it.
 SEATS = {
-    "mechanical": ("worker_mechanical", "repetitive work a check can confirm"),
-    "standard": ("worker", "bounded work with a clear outcome"),
-    "judgment": ("worker_judgment", "open choices inside an agreed outcome"),
+    "mechanical": ("mechanical", "repetitive work a check can confirm"),
+    "standard": ("general", "bounded work with a clear outcome"),
+    "judgment": ("judgment", "open choices inside an agreed outcome"),
     "verifier": ("verifier", "an independent check of another agent's result"),
     "sublead": ("sublead", "an independently owned effort larger than one context window"),
 }
+# Seat keys before run state version 10, and their names now. A plan written before then still names them.
+RENAMED_SEATS = {"worker": "general", "worker_judgment": "judgment", "worker_mechanical": "mechanical"}
 AUTHORITATIVE = ("owner-direct", "host-rule")  # channels that can carry authority
 EVIDENCE_ONLY = ("relay", "handoff", "summary", "note", "copied")  # channels that never can
 # Actions that need a grant: determination never stands in for one.
@@ -136,7 +138,7 @@ def resolve_seat(task, settings):
     `seatReason`. A task with only `model`, as plans written before seats have, keeps that model, and the
     reason says so. A task whose `model` disagrees with its seat is refused: one of the two is wrong."""
     seats = (settings or {}).get("seats") or {}
-    seat = task.get("seat")
+    seat = RENAMED_SEATS.get(task.get("seat"), task.get("seat"))
     if seat is None:
         model = task.get("model")
         if not isinstance(model, str) or not model:
@@ -781,7 +783,7 @@ def archive_receipts(records, data, at):
     known = {a["handle"]: a["at"] for a in records["adopted"] if not a["closed"]}
     for attempt in records["attempts"]:
         handle = attempt["handle"]
-        if attempt["term"] != "owner" or attempt["running"] or attempt["closed"]:
+        if attempt["term"] != "delegate" or attempt["running"] or attempt["closed"]:
             unavailable.add(handle)
         elif handle not in known or moment(attempt["startedAt"]) > moment(known[handle]):
             known[handle] = attempt["startedAt"]
@@ -969,12 +971,12 @@ def reconcile(records, data, at=None):
     retained = set(records.get("retained", []))
     running = {a["handle"] for a in records["attempts"] if a["running"]}
     finished_open = sorted(({a["handle"] for a in records["attempts"]
-                             if a["latest"] and not a["running"] and not a["closed"] and a["term"] == "owner"
+                             if a["latest"] and not a["running"] and not a["closed"] and a["term"] == "delegate"
                              and not archived_in(observed.get(a["handle"]))}
                             | {a["handle"] for a in records["adopted"]
                                if not a["closed"] and not archived_in(observed.get(a["handle"]))}) - running)
     open_workers = sorted({a["handle"] for a in records["attempts"]
-                           if a["term"] == "owner" and not a["closed"] and a["latest"]
+                           if a["term"] == "delegate" and not a["closed"] and a["latest"]
                            and not archived_in(observed.get(a["handle"]))}
                           | set(finished_open)
                           | {u["handle"] for u in unmatched if u["class"] != "unrelated"})

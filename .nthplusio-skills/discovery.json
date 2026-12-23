@@ -1,5 +1,5 @@
 {
-  "schema_version": 1,
+  "schema_version": 2,
   "repository": {
     "guidance": [
       "AGENTS.md",
@@ -30,17 +30,7 @@
         "https://ampcode.com/docs/customize/plugins (plugin locations, reloading; read 2026-12-14)",
         "registry/amp.json"
       ],
-      "owner_term": "thread",
       "helper_term": "subagent",
-      "owners": {
-        "launch": "`create_thread` with a `prompt` and an `intent`; `model` takes a provider/model ID or a plugin, custom or external agent mode, and `effort` takes none, minimal, low, medium, high, xhigh or max for a model that supports it. Without `model` the thread runs on the model the user chose for new threads. `agent_mode` is deprecated. `executor` is orb (default: a fresh orb and checkout from the project's default branch) or runner with a `runner_id`, and a runner takes an optional `worktree` branch name. Returns at once with the thread ID; the new thread does not inherit this conversation, uncommitted files or unpushed commits.",
-        "inspect": "`read_thread` answers a question against the thread's full history or its current context window; `get_thread_status` returns the agent state, the model and reasoning effort the thread recorded running, and any pending user-input dialog; `find_thread` searches by keyword, repository, label or date, and `parent:<thread>` lists the threads a thread created. None of these wake the thread. `amp threads markdown T-…` renders one from a shell, with every heading one level deeper than it was written; `read_thread` answers in its own words, so neither returns a message verbatim.",
-        "message": "`send_thread_message` to a thread the user owns or can contribute to; it wakes the thread, starts a turn and carries a reply route. A message answers a pending dialog unless the dialog is marked requiresHuman, in which case the message queues behind it.",
-        "collect": "Ask the owner in its prompt to `send_thread_message` its result back to the coordinator's thread ID, or call `wait_for_threads` (up to 10 threads, up to 600 seconds a call) and then `read_thread`. Use one path, not both. A settled thread may be waiting on its owner, so read its outcome before counting it finished. Files come back only by explicit transfer (see evidence).",
-        "close": "`update_thread` with `archived: true` on a thread the user owns, or `amp threads archive`. Amp's guidance allows archiving only when the user asks or the thread's work is over. An archived orb is not resumed for file downloads.",
-        "resume": "`send_thread_message` to the same thread, or open its URL and prompt. A paused orb wakes with conversation, files, and services in place; it pauses again a few minutes after the agent finishes.",
-        "workspace_model": "selectable"
-      },
       "helpers": {
         "invoke": "`Task` with a `prompt` and a short `description`. It starts a separate run of the caller's own model with its own context, shell, web and file-editing tools, in the caller's workspace. `mode: wait` (default) holds the caller's next turn; `mode: async` returns the subagent's ID at once. Calls issued in one turn run at the same time. A subagent cannot message another subagent.",
         "collect": "The subagent's one final message arrives as the tool result; the caller never sees its step-by-step work. Results of async subagents arrive together as user messages naming each ID: the caller's next turn starts only once every background subagent has finished or the user writes, so one slow subagent holds back the results of the fast ones. `subagent_stop` stops one.",
@@ -181,19 +171,6 @@
         "Compaction: the skills, guidance, summary and restore facts are one observation from one compaction of one thread; the event facts come from the plugin API page, apart from nearest_event: one agent.start plugin was run and appended its message to messages from worker threads."
       ],
       "terms": {
-        "owner": [
-          {
-            "native": "thread",
-            "tool": "create_thread",
-            "model": true,
-            "effort": true,
-            "workspace": "selectable",
-            "notes": "An orb thread has its own orb and a checkout from the project's default branch. A runner thread shares the runner's directory, or takes a Git worktree when create_thread is given `worktree`. Its result reaches the launcher only when its prompt asks it to `send_thread_message` the launcher's thread; each such message wakes the launcher by itself.",
-            "completion": "each",
-            "follow_up": true,
-            "launch": "tool"
-          }
-        ],
         "helper": [
           {
             "native": "subagent",
@@ -206,6 +183,19 @@
             "follow_up": true,
             "launch": "tool"
           }
+        ],
+        "delegate": [
+          {
+            "native": "thread",
+            "tool": "create_thread",
+            "model": true,
+            "effort": true,
+            "workspace": "selectable",
+            "notes": "An orb thread has its own orb and a checkout from the project's default branch. A runner thread shares the runner's directory, or takes a Git worktree when create_thread is given `worktree`. Its result reaches the launcher only when its prompt asks it to `send_thread_message` the launcher's thread; each such message wakes the launcher by itself.",
+            "completion": "each",
+            "follow_up": true,
+            "launch": "tool"
+          }
         ]
       },
       "fingerprint": {
@@ -213,7 +203,17 @@
         "value": "5e3c50683ee8",
         "note": "sha1 of the tool names `amp tools list` prints. That list holds only the executor's tools, so a change to a thread tool such as create_thread does not move it; the `discovery.max_age_days` age rule covers those. Observed with Amp CLI 0.0.1797264054 on 2026-12-14."
       },
-      "basis": "observed"
+      "basis": "observed",
+      "delegate_term": "thread",
+      "delegates": {
+        "launch": "`create_thread` with a `prompt` and an `intent`; `model` takes a provider/model ID or a plugin, custom or external agent mode, and `effort` takes none, minimal, low, medium, high, xhigh or max for a model that supports it. Without `model` the thread runs on the model the user chose for new threads. `agent_mode` is deprecated. `executor` is orb (default: a fresh orb and checkout from the project's default branch) or runner with a `runner_id`, and a runner takes an optional `worktree` branch name. Returns at once with the thread ID; the new thread does not inherit this conversation, uncommitted files or unpushed commits.",
+        "inspect": "`read_thread` answers a question against the thread's full history or its current context window; `get_thread_status` returns the agent state, the model and reasoning effort the thread recorded running, and any pending user-input dialog; `find_thread` searches by keyword, repository, label or date, and `parent:<thread>` lists the threads a thread created. None of these wake the thread. `amp threads markdown T-\u2026` renders one from a shell, with every heading one level deeper than it was written; `read_thread` answers in its own words, so neither returns a message verbatim.",
+        "message": "`send_thread_message` to a thread the user owns or can contribute to; it wakes the thread, starts a turn and carries a reply route. A message answers a pending dialog unless the dialog is marked requiresHuman, in which case the message queues behind it.",
+        "collect": "Ask the owner in its prompt to `send_thread_message` its result back to the coordinator's thread ID, or call `wait_for_threads` (up to 10 threads, up to 600 seconds a call) and then `read_thread`. Use one path, not both. A settled thread may be waiting on its owner, so read its outcome before counting it finished. Files come back only by explicit transfer (see evidence).",
+        "close": "`update_thread` with `archived: true` on a thread the user owns, or `amp threads archive`. Amp's guidance allows archiving only when the user asks or the thread's work is over. An archived orb is not resumed for file downloads.",
+        "resume": "`send_thread_message` to the same thread, or open its URL and prompt. A paused orb wakes with conversation, files, and services in place; it pauses again a few minutes after the agent finishes.",
+        "workspace_model": "selectable"
+      }
     }
   }
 }

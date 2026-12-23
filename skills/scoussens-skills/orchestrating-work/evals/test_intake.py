@@ -64,7 +64,7 @@ class RequestFixture(AmpFixture):
         keys = [a["subject"] for a in before["actions"] if a["type"] == "intake"]
         self.assertEqual(len(keys), 1)
         self.assertIn("M-original", str(before["doNow"]))
-        stop = self.run_cli("continuation-check")
+        stop = self.run_cli("stop-check")
         self.assertEqual(stop.returncode, 1, stop.stderr)
         self.assertEqual([a["subject"] for a in json.loads(stop.stdout)["refusals"] if a["type"] == "intake"], keys)
         self.assertEqual(self.query("pending", "--message-id", "M-original")["requests"], keys)
@@ -987,7 +987,7 @@ class AmpOriginals(RequestFixture):
         self.assertFalse(any(i["edited"] for i in items))
         unsigned_id, = [i["id"] for i in items if i["unverified"]]
         self.assertEqual(self.query("pending", "--recorded", "--message-id", "wake")["unverified"], [unsigned_id])
-        self.assertIn(unsigned_id, self.run_cli("continuation-check").stdout)
+        self.assertIn(unsigned_id, self.run_cli("stop-check").stdout)
         self.assertEqual(self.calls() - before, 1)
 
     def test_first_entry_skips_history_and_visible_words_define_edits(self):
@@ -1032,7 +1032,7 @@ class AmpOriginals(RequestFixture):
         self.assertIn("author unverified", brief.stdout, brief.stderr)
         before = self.calls()
         self.assertIn("dates", self.ok("next")["launchable"])
-        self.run_cli("continuation-check")
+        self.run_cli("stop-check")
         self.assertEqual(self.calls(), before)
         self.ok("reserve", "--task", "dates")
         self.publish(self.prompt("M-original", words, fromUserID="owner", version=1))
@@ -1662,7 +1662,7 @@ class AmpAuthority(CardFixture):
 
 
 class Intake(GoalRuns):
-    planner = {"role": "planner", "scope": "date conventions", "seat": "worker_judgment",
+    planner = {"role": "planner", "scope": "date conventions", "seat": "judgment",
                "contribution": "research only", "discussion": "prepare calendar questions",
                "independence": "do not approve own work", "end": "calendar agreed"}
 

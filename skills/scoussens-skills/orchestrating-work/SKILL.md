@@ -8,7 +8,7 @@ description: >-
 compatibility: Python 3.9+ for scripts/run.py and scripts/decisions.py (standard library only). Git only for repository work. A harness that can launch other agents.
 disable-model-invocation: true
 metadata:
-  needs: terms, owners.launch, owners.inspect, owners.message, owners.collect, owners.resume, owners.workspace_model, owners.close, helpers.invoke, monitoring.wait, monitoring.wake, models.select, artifacts, evidence.transfer, evidence.retain_before_close, compaction.skills, compaction.restore, compaction.nearest_event
+  needs: terms, delegates.launch, delegates.inspect, delegates.message, delegates.collect, delegates.resume, delegates.workspace_model, delegates.close, helpers.invoke, monitoring.wait, monitoring.wake, models.select, artifacts, evidence.transfer, evidence.retain_before_close, compaction.skills, compaction.restore, compaction.nearest_event
 ---
 
 # Orchestrating work
@@ -23,11 +23,11 @@ You are the lead: you own the goal, the plan and the final judgment. The owner c
 - **Run `next` before every write.** Use the current `token` for `--seen`. A write, plan edit or ledger change makes it stale. Follow [the first action](references/coordination.md) in `next.actions` and keep independent work moving. Never infer permission from `doNow`.
 - **Workers report back.** A file transfer moves the result. A message wakes you. Request both when work crosses checkouts. Never block on a child. Record each result as it arrives and dispatch what became launchable.
 - **Running means dispatched, not working.** Before reporting activity, check `next.running[].inspected` and any `workerChecks`. For seated runs, one fresh `observe` listing supplies both reconciliation and inspection. An agent that is idle with no handoff has stalled, whatever it said it would do next.
-- **Never end a turn on a guess.** Before you stop, wait or tell the owner you are waiting, run `run.py continuation-check <workspace>`. It exits 1 and says `continue` while you have work of your own or nothing certain would bring you back ([Ending a turn](#ending-a-turn)). An owner message, a status question, a worker's report and a finished local command each interrupt you; none is a place to stop.
+- **Never end a turn on a guess.** Before you stop, wait or tell the owner you are waiting, run `run.py stop-check <workspace>`. It exits 1 and says `continue` while you have work of your own or nothing certain would bring you back ([Ending a turn](#ending-a-turn)). An owner message, a status question, a worker's report and a finished local command each interrupt you; none is a place to stop.
 - **Check once, on the whole.** One independent check runs on the integrated result; a single task gets its own verifier only when a mistake there is costly or hard to see.
 - **Close workers promptly.** Confirm retention, authority and host state through [lifecycle](references/lifecycle.md). An idle worker is still open.
 - **Plan ahead, ask one at a time.** At kickoff, on resume, after each result, ruling or goal change, and before pausing, follow the [decision loop](references/decisions.md). List promised topics in `plan.decisionAreas`. Apply determination to every independent choice and record the whole ready queue through `decision-needed`. Keep dependent topics conditional. Resolve `decisionQueue.gaps` and review changed inputs and affected descendants before presenting the next choice in this turn.
-- **Give each card one presenter.** Check `owners.inspect` for the original conversation and delivery evidence. Follow [claim, reconcile and reply](references/decisions.md#one-presenter-per-revision). Publish the current page, `claim-card` before sending, and `reconcile-card` against the destination before marking delivery. Use `reply-card` for verified answers or vetoes, then continue with the next independent question. If publication or observation fails, report the gap and keep independent work moving. Never resend on an uncertain receipt.
+- **Give each card one presenter.** Check `delegates.inspect` for the original conversation and delivery evidence. Follow [claim, reconcile and reply](references/decisions.md#one-presenter-per-revision). Publish the current page, `claim-card` before sending, and `reconcile-card` against the destination before marking delivery. Use `reply-card` for verified answers or vetoes, then continue with the next independent question. If publication or observation fails, report the gap and keep independent work moving. Never resend on an uncertain receipt.
 - **On every entry, check the runtime, then run `run.py resume --root <root> --handle <you>` before acting.** Read the full relevant records and all obligation pages. If the list digest changes while paging, start again.
 
 ## 0. Restore leadership before acting
@@ -49,7 +49,7 @@ On every entry, [route each request](references/intake.md#route-the-leads-own-co
 3. Preserve the owner's original outcome, constraints, acceptance checks and source. Link amendments to their rulings. Apply [determination](references/determination.md) before asking anything. State the effective level at kickoff. Use the least delegated level across affected runs. Never silently resolve a question already put to the owner. A veto reopens dependent checks. Continue independent authorized work.
 4. Record authority in `plan.json`. Omit `closeWorkers` unless the owner wants to approve each closure. In that case set `"closeWorkers": false`. Follow [worker lifecycle](references/lifecycle.md) for evidence, restrictions and receipts. Archive authority never permits reassignment. For isolated checkouts without push authority choose the transfer route from [references/integration.md](references/integration.md). Record intent before an external effect. If a receipt is missing, check the target before retrying. Hold uncertain effects and dependent work.
    Before filling worker slots, check `next.storage.current`. Resolve storage or report the hold early. For Git work, [verify committed backups](references/integration.md) separately after integration and before yielding.
-5. Offer the adapter's resume hook for compaction. Install hooks only with the owner's agreement. After installation or upgrade, check entry and turn-end recovery separately on each host and record both with `recover.py hooks`. Disclose manual-only recovery and local-only storage when applicable. Checkpoint each transition to authorized durable storage. Do not assume another turn before expiry. For requested automatic recovery, verify the adapter's turn-end hook before using `init --watchdog` or `sync --watchdog`. Without a verified hook, keep collecting work yourself and report the gap. `limits.watchdog_continuations` counts recoveries without progress (0 disables them). Use `sync --no-watchdog` with a fresh token to disable the hook. It cannot detect a child going silent after turn end.
+5. Offer the adapter's resume hook for compaction. Install hooks only with the owner's agreement. After installation or upgrade, check entry and turn-end recovery separately on each host and record both with `recover.py hooks`. Disclose manual-only recovery and local-only storage when applicable. Checkpoint each transition to authorized durable storage. Do not assume another turn before expiry. For requested automatic recovery, verify the adapter's turn-end hook before using `init --watchdog` or `sync --watchdog`. Without a verified hook, keep collecting work yourself and report the gap. `limits.watchdog_wakes` counts recoveries without progress (0 disables them). Use `sync --no-watchdog` with a fresh token to disable the hook. It cannot detect a child going silent after turn end.
 6. When the run will outlast this session, start a record with `tracking-projects`, with you as its editor. Owner decisions stay in the repository's ledger, which the record reads too.
 
 **Done when** settings, a launch and wake mechanism, acceptance checks, authority and recovery capabilities are recorded.
@@ -63,7 +63,7 @@ Write `plan.json` in `.orchestrate/<rootSlug>/` at the authorized workspace root
 - Write each task as if you will never steer it again: the outcome, why it matters, its paths, its acceptance checks and how they will be checked.
 - Give workers that run at the same time separate paths. The recorder refuses two tasks whose `pathsAllowed` overlap when both work in one checkout, and warns when they work in separate checkouts.
 - Every task needs `seat` and `seatReason`. Use the configured model and effort the reservation prints. If the host cannot launch that seat, hold the assignment. Never substitute the lead.
-- Check `owners.message`, `owners.inspect` and `owners.collect` before launch. Budget one slot for the [standing monitor](references/coordination.md#standing-monitor) on the cheapest configured worker seat. If the host cannot confirm this wake path, arrange an authorized alternative or report the gap before dispatch.
+- Check `delegates.message`, `delegates.inspect` and `delegates.collect` before launch. Budget one slot for the [standing monitor](references/coordination.md#standing-monitor) on the cheapest configured seat, `mechanical`. If the host cannot confirm this wake path, arrange an authorized alternative or report the gap before dispatch.
 - Stay shallow: add a second-level lead only for a slice that is independently owned and larger than one context window.
 - When the goal names tickets, load `working-tickets`, read each one, and put its ID and title in the task that covers it.
 
@@ -92,7 +92,7 @@ For each eligible assignment:
 
 `next` lists `toInspect` after `limits.check_minutes` without a sighting (default 30). Refresh a missing or expired host listing with `observe`. Reuse the delivery listing when it shows the current attempt at work. For a separate check, use the tool `inspecting.how` names, then `run.py inspect <workspace> --writer <you> --seen <token> --task <name> --state working|idle|blocked|unreachable`. Include `--note` for a blocker, an unreachable worker or a monitor receipt. Report an idle, blocked or unreachable worker as stalled until you see it at work.
 
-Before you end a turn with tasks running, inspect every agent under `toInspect` first, then run `continuation-check` ([Ending a turn](#ending-a-turn)). A requested report comes only from an agent that is working, so `continuation-check` refuses until every running agent has been seen at work lately.
+Before you end a turn with tasks running, inspect every agent under `toInspect` first, then run `stop-check` ([Ending a turn](#ending-a-turn)). A requested report comes only from an agent that is working, so `stop-check` refuses until every running agent has been seen at work lately.
 
 ## 4. Collect
 
@@ -150,13 +150,13 @@ Every recorder write refreshes [the run view](references/status.md). After a rul
 
 Deliver only within verified grants. Record the receipt with `record --kind delivery` and the same source fields as a directive. Use `cancel` for an authenticated cancellation or `release-lead` for explicit release after closeout. Report accepted results, pending approvals, unarchived workers, delivery and storage health separately.
 
-When the whole orchestration finishes in a repository, load `consolidating-orchestration`. Check all contributing runs and commit the current plan and decisions before condensing them. Replace the working plan with the verified outcome and link lasting decisions to ADRs. Keep the ledger and private recovery intact. If the skill is unavailable, leave the active plan in place and report consolidation pending. Go idle without polling.
+When the whole orchestration finishes in a repository, load `consolidating-orchestration`. Check all contributing runs and commit the current plan and decisions before condensing them. Replace the working plan with the verified result and link lasting decisions to ADRs. Keep the ledger and private recovery intact. If the skill is unavailable, leave the active plan in place and report consolidation pending. Go idle without polling.
 
 ## Ending a turn
 
 Read the owner's full instruction. `watchdog.paused` suppresses automatic wakes only. Continue authorized corrections. For a real goal pause, follow [pause and release](references/coordination.md#separate-a-goal-pause-from-suspended-monitoring): record `--kind pause`, collect results safely and hold launches, delivery and wakes until an authenticated `--kind resume --pause-ref <pause-source>`. Release grants no monitoring permission. Treat a failed hook or incomplete scan as a recovery fault. Check affected work manually and preserve healthy results.
 
-`run.py continuation-check <workspace>` reads the run and says whether you may stop. It cannot keep you running; it finds the stop that would strand the run. Run it before every stop, and again after each interruption. It prints a `verdict`, `next.do`, `return` (how you come back, and by when) and `refusals`, and exits 1 for `continue`.
+`run.py stop-check <workspace>` reads the run and says whether you may stop. It cannot keep you running; it finds the stop that would strand the run. Run it before every stop, and again after each interruption. It prints a `verdict`, `next.do`, `return` (how you come back, and by when) and `refusals`, and exits 1 for `continue`.
 
 | Verdict | Means | Then |
 | --- | --- | --- |
@@ -171,7 +171,7 @@ Read the owner's full instruction. `watchdog.paused` suppresses automatic wakes 
 - **A report needs a fallback.** Confirm the monitor has the current handles and is working. Check `return.monitors` for seated workers. Older model-only runs infer reports without this check. Never rely on a deadline or an unmonitored child.
 - **Scheduled checks need the owner's request.** Record a verified `monitor` grant for this run. Set the check with the harness's scheduler and confirm it before relying on `--wake schedule --until <when it fires> --authorized-by "<their words>"`. This skill installs none.
 - **A decision holds its task, not the run.** Keep independent work moving. For `next.leadHolds`, schedule the work or name the outside party or event and release condition in [the plan](references/plan.md). Only `externalHolds` can justify waiting on that gate. Never launch held work.
-- **A status question is an interruption.** Answer from `report` and `next`, say stalled workers are stalled, then run `continuation-check` and follow it. Answering changes no worker's state.
+- **A status question is an interruption.** Answer from `report` and `next`, say stalled workers are stalled, then run `stop-check` and follow it. Answering changes no worker's state.
 - **A worker's last report is not the end.** Record it, then integrate, close, launch the final check and report; `complete` comes only after those.
 
 ## Resuming
@@ -181,7 +181,7 @@ After a restart or a compaction, follow [recovery](references/recovery.md) even 
 - When `next` refuses because `plan.json` changed, run `sync` first. While the plan is edited, `sync` takes no token.
 - Restore `next.modelProfile` and `activeSeats`. Observe all pages for this entry, then reconcile. Inspect any remaining gaps. A reservation may have launched without a record: inspect its `reuse` handle when present, otherwise look for its title. Confirm delivery or non-delivery before `dispatch` or `release`.
 - A new writer requires an authenticated, recipient-bound transfer and verified checkpoint. Follow [lifecycle](references/lifecycle.md).
-- Run `continuation-check` after `next`. On a watchdog restart, first collect outstanding results and reconcile reservations with actual launches. The restart grants no new authority or attempts.
+- Run `stop-check` after `next`. On a watchdog restart, first collect outstanding results and reconcile reservations with actual launches. The restart grants no new authority or attempts.
 - `run.py note` adds a line to the run's attention log for the next reader.
 
 ## Gotchas

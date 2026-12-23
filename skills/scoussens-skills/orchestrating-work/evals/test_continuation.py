@@ -1,6 +1,6 @@
 """Run with python3 -B -m unittest discover -s <this directory> -v.
 
-run.py continuation-check: whether a lead may end its turn. Every case is a synthetic run in a scratch repository."""
+run.py stop-check: whether a lead may end its turn. Every case is a synthetic run in a scratch repository."""
 
 from datetime import datetime, timedelta, timezone
 import json
@@ -12,8 +12,8 @@ import test_run as base
 from test_run import AMP_LIKE, OPUS, PASS, kind, task
 
 CLOSES = {"pushBranches": False, "openPullRequest": False, "offLimits": [], "closeWorkers": True}
-CRON = dict(owner=[kind("thread", workspace="selectable", completion="each"),
-                   kind("cron", workspace="selectable", completion="pull")],
+CRON = dict(delegate=[kind("thread", workspace="selectable", completion="each"),
+                      kind("cron", workspace="selectable", completion="pull")],
             helper=[kind("subagent", model=False, completion="together")])
 VERIFIED = "## Verification\nunit-test-verified\n"
 APPROVAL = {"party": "lab operator", "release": "approves the test window"}
@@ -43,8 +43,8 @@ class Checkpoint(base.Workspace):
                 "--seen", self.ok("next")["token"])
 
     def check(self, *args, safe=True):
-        """continuation-check's JSON. A safe stop exits 0; one that would strand the lead exits 1 and says so."""
-        done = self.run_cli("continuation-check", *args)
+        """stop-check's JSON. A safe stop exits 0; one that would strand the lead exits 1 and says so."""
+        done = self.run_cli("stop-check", *args)
         report = json.loads(done.stdout)
         if safe:
             self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
@@ -254,7 +254,7 @@ class Watchdog(Checkpoint):
         self.legacy_wait()
         self.seen("a")
         self.assertTrue(self.wakes())
-        self.assertIn("--no-watchdog", self.refused("continuation-check", "--wake", "schedule", "--until", later(5),
+        self.assertIn("--no-watchdog", self.refused("stop-check", "--wake", "schedule", "--until", later(5),
                                                    "--authorized-by", "check again later"))
 
     def test_unrelated_decisions_and_bad_ledgers_do_not_wake(self):
@@ -287,10 +287,18 @@ class ReadOnly(Checkpoint):
         self.check()
         self.assertEqual({path.name: path.read_bytes() for path in self.workspace.iterdir() if path.is_file()}, before)
 
+    def test_the_old_name_is_refused_with_the_new_one_and_writes_nothing(self):
+        self.start(task("a"))
+        before = {path.name: path.read_bytes() for path in self.workspace.iterdir() if path.is_file()}
+        said = self.refused("continuation-check", "--local-command", "npm test")
+        self.assertIn("continuation-check is now stop-check", said)
+        self.assertIn(f"run.py stop-check {self.workspace}", said)
+        self.assertEqual({path.name: path.read_bytes() for path in self.workspace.iterdir() if path.is_file()}, before)
+
     def test_a_plan_edited_since_the_last_sync_is_refused_like_next(self):
         self.start(task("a"))
         self.plan(task("a"), task("b"))
-        self.assertIn("run sync", self.refused("continuation-check"))
+        self.assertIn("run sync", self.refused("stop-check"))
 
 
 class LastWorker(Checkpoint):
@@ -437,14 +445,14 @@ class LegitimateWait(Checkpoint):
         self.seen("a")
         self.assertEqual(self.kinds_of(self.check(safe=False)), ["unverified-wake"])
         self.assertIn("--collect check", self.check(safe=False)["refusals"][0]["what"])
-        self.assertIn("needs --until", self.refused("continuation-check", "--wake", "wait"))
-        self.assertIn("needs --authorized-by", self.refused("continuation-check", "--wake", "schedule", "--until", later(30)))
-        self.assertIn("has passed", self.refused("continuation-check", "--wake", "wait", "--until", later(-1)))
-        self.assertIn("goes with --wake", self.refused("continuation-check", "--until", later(5)))
-        self.assertIn("goes with --wake schedule", self.refused("continuation-check", "--wake", "wait", "--until", later(5),
+        self.assertIn("needs --until", self.refused("stop-check", "--wake", "wait"))
+        self.assertIn("needs --authorized-by", self.refused("stop-check", "--wake", "schedule", "--until", later(30)))
+        self.assertIn("has passed", self.refused("stop-check", "--wake", "wait", "--until", later(-1)))
+        self.assertIn("goes with --wake", self.refused("stop-check", "--until", later(5)))
+        self.assertIn("goes with --wake schedule", self.refused("stop-check", "--wake", "wait", "--until", later(5),
                                                                "--authorized-by", "the owner"))
         until = later(30)
-        self.assertIn("monitor grant", self.refused("continuation-check", "--wake", "schedule", "--until", until,
+        self.assertIn("monitor grant", self.refused("stop-check", "--wake", "schedule", "--until", until,
                                                    "--authorized-by", "the owner asked me to monitor"))
         self.monitor("the owner asked me to monitor")
         scheduled = self.check("--wake", "schedule", "--until", until, "--authorized-by", "the owner asked me to monitor")
@@ -775,7 +783,7 @@ class SeatedRun(Checkpoint):
 
     def finish_dates(self):
         self.env["ORCHESTRATE_STORE"] = str(self.root / "store")
-        dates = {"name": "dates", "type": "worker", "scopedGoal": "Reconcile the two dates", "seat": "worker_judgment",
+        dates = {"name": "dates", "type": "worker", "scopedGoal": "Reconcile the two dates", "seat": "judgment",
                  "seatReason": "Two sources disagree"}
         review = {"name": "review", "type": "verifier", "seat": "verifier", "seatReason": "Check both sources",
                   "scopedGoal": "Review the finding", "dependsOn": ["dates"]}

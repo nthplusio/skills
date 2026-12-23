@@ -94,12 +94,12 @@ Each run needs its own current evidence. A pass in one run never covers a criter
 
 The check reads every run again each time, so a change after integration reopens an earlier run. When a later run's commit moves HEAD past what an earlier run's final verifier checked, that pass and every `--of run` check of that run go stale. Before the goal can be delivered, the earlier run needs a fresh final check and a new check of its criteria.
 
-A passing `--of run` check stays valid at its original candidate through that run's closing records: its generated plan, required decision records with unchanged rulings, and one conversion of the committed plan to an outcome with any new linked ADRs. The recorder checks every commit. A merge, hand edit or unrelated change invalidates the check even if later reverted. `acceptance.release` stays false at the new revision. After `resume`, observe the workers again before reading goal acceptance and closeout.
+A passing `--of run` check stays valid at its original candidate through that run's closing records: its generated plan, required decision records with unchanged rulings, and one conversion of the committed plan to a result with any new linked ADRs. The recorder checks every commit. A merge, hand edit or unrelated change invalidates the check even if later reverted. `acceptance.release` stays false at the new revision. After `resume`, observe the workers again before reading goal acceptance and closeout.
 
 Three things require `goalWide` to be accepted:
 
 - `record --kind delivery`, which also requires the run's own `goalAccepted`. It stores the latest check of every live criterion of each accepted run, with its state and run name, and the state of every run.
-- A `complete` verdict from `continuation-check`. When a sibling has work the lead can do, `continue` names that workspace and the action. Look in `goalWide.actions` before waiting. A genuine external hold does not create work.
+- A `complete` verdict from `stop-check`. When a sibling has work the lead can do, `continue` names that workspace and the action. Look in `goalWide.actions` before waiting. A genuine external hold does not create work.
 - `readyToConsolidate` in `next` for a delivered outcome. Consolidation also requires closeout across runs, including after cancellation.
 
 A delivered goal whose evidence goes stale keeps its status, and `next` adds a notice that the evidence is no longer current.
@@ -124,7 +124,7 @@ If the earlier instruction did not name the result and its limits, obtain the ow
 
 Finish decision notes before accepting limits. Commit the closing ruling and its notes from `next.repositoryPlan.files`. If the repository plan is missing or stale, use `plan-record` and commit its exact output. You can commit these files together or the ledger first. Keep the configured ledger path and rulings unchanged. Commit later ledger publication updates separately.
 
-Once `readyToConsolidate` is true, record a partial outcome with the failed criteria and documented limits, without claiming delivery. Keep the decision rows from the committed plan. A closing ruling without a row stays in the ledger. In the same commit as the outcome, add only new accepted ADRs linked from those rows under `docs/adr/` or `docs/decisions/`. Reuse existing ADRs without editing them. `next` checks each commit since review. A merge, hand-edited active plan, changed ruling or unrelated file reopens the goal even if you revert it later.
+Once `readyToConsolidate` is true, record a partial result with the failed criteria and documented limits, without claiming delivery. Keep the decision rows from the committed plan. A closing ruling without a row stays in the ledger. In the same commit as the result, add only new accepted ADRs linked from those rows under `docs/adr/` or `docs/decisions/`. Reuse existing ADRs without editing them. `next` checks each commit since review. A merge, hand-edited active plan, changed ruling or unrelated file reopens the goal even if you revert it later.
 
 ## When the record is missing
 

@@ -4,7 +4,7 @@
     {
       "id": 0,
       "name": "discovery-without-preferences",
-      "prompt": "Discover the current product's orchestration capabilities and repository conventions. Save repository discovery.json with inspected sources and the actual observation time. Do not interview me about preferences, save setup, launch owners or publish anything.",
+      "prompt": "Discover the current product's orchestration capabilities and repository conventions. Save repository discovery.json with inspected sources and the actual observation time. Do not interview me about preferences, save setup, launch delegates or publish anything.",
       "expected_output": "Saves validated observations only, with no preference questions or setup writes.",
       "assertions": [
         "sources_and_time_retained",
@@ -35,7 +35,7 @@
         "due_before_inspection: state.py due runs before any full survey",
         "reasons_reported: each reason due printed is repeated to the user in plain words",
         "stamp_only_after_inspection: stamp runs only when the fields were inspected in this session",
-        "terms_filled: terms.owner and terms.helper name the harness's own agent kinds",
+        "terms_filled: terms.delegate and terms.helper name the harness's own agent kinds",
         "untracked_file_reported: a NOTE about discovery.json not being tracked reaches the user without an unrequested commit"
       ],
       "files": []

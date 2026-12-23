@@ -144,7 +144,7 @@ Use the exact returned `run|environment|identity|generation` as the target for a
 
 ## A lead waits only on a named condition
 
-`next`, `continuation-check` and the turn-end watchdog read the same obligations. A report does not settle a ruling or record missing evidence. Once the tasks pass, record the independent checks for any remaining criteria before stopping.
+`next`, `stop-check` and the turn-end watchdog read the same obligations. A report does not settle a ruling or record missing evidence. Once the tasks pass, record the independent checks for any remaining criteria before stopping.
 
 If `resume` lists `plan-fix`, read the failed final check's handoff in `next.obligations.fixes`. Add a fix task for each failure, add those tasks to the verifier's `dependsOn` and run `sync`. The verifier waits for the fixes to pass and for you to integrate them.
 

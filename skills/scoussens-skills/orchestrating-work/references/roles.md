@@ -19,7 +19,7 @@ If the cause is unclear, report the evidence as inconclusive. A separate verifie
 ```json
 {
   "role": "verification-engineer",
-  "seat": "worker_judgment",
+  "seat": "judgment",
   "scope": "Build and repair the invoice rounding checks. Leave product code unchanged.",
   "contribution": "Classify each failure as product, check or environment before repairing a check.",
   "discussion": "Show the lead which invoice and expected total distinguish the causes.",
@@ -37,7 +37,7 @@ The partner acknowledges each request there and immediately forwards its referen
 ```json
 {
   "role": "design-partner",
-  "seat": "worker_judgment",
+  "seat": "judgment",
   "scope": "Discuss draft recovery with the owner in the design conversation.",
   "contribution": "Send the lead a batch with exact words, message link and revision, proposed change and conflicting rulings for each choice.",
   "discussion": "Compare restoring a draft automatically with asking first.",
@@ -55,7 +55,7 @@ Use a release operator when one worker must keep track of a restricted upload th
 ```json
 {
   "role": "release-operator",
-  "seat": "worker",
+  "seat": "general",
   "scope": "Upload the package from revision 0123456789abcdef0123456789abcdef01234567 to the beta channel only.",
   "contribution": "Match the package to the revision. Once the lead verifies the owner’s grant and checks the effect, upload once and inspect the destination.",
   "discussion": "Report the receipt ID or uncertainty to the lead. Keep secrets and logs private.",
