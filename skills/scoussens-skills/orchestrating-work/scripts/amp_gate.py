@@ -11,6 +11,7 @@ READ = {"cat", "head", "tail", "less", "ls", "pwd", "stat", "file", "wc", "du", 
 GIT = {"status", "diff", "show", "log", "rev-parse", "rev-list", "ls-files", "ls-tree", "cat-file", "blame",
        "grep", "merge-base", "show-ref", "describe", "name-rev", "shortlog", "range-diff", "fetch", "merge"}
 RECORDER = {"run.py", "quality.py", "decisions.py", "recover.py", "intake.py"}
+EXPANSION = re.compile(r"(?<!\0)[$*?\[~{]")
 
 
 def coordination_file(root, path):
@@ -31,20 +32,20 @@ def coordination_file(root, path):
 def coordination_git(args, root, cwd):
     """Explicit paths commit only those files, even with unrelated changes staged."""
     verb, *paths = args
-    if not cwd.is_relative_to(root) or any("$" in arg for arg in args):
+    if not cwd.is_relative_to(root) or any(EXPANSION.search(arg) for arg in args):
         return False
     message = False
     while paths and paths[0].startswith("-"):
         flag = paths.pop(0)
         if flag == "--":
             break
-        if flag in ("-q", "--quiet") or (verb == "add" and flag in ("-f", "--force")):
+        if flag == "--quiet" or (verb == "add" and (flag == "--force" or re.fullmatch(r"-[qf]+", flag))):
             continue
         if verb != "commit":
             return False
-        if flag in ("-o", "--only"):
+        if flag == "--only" or re.fullmatch(r"-[qo]+", flag):
             continue
-        if flag in ("-m", "--message") and paths:
+        if (flag == "--message" or re.fullmatch(r"-[qo]*m", flag)) and paths:
             paths.pop(0)
         elif not flag.startswith("--message="):
             return False
@@ -57,6 +58,18 @@ def coordination_git(args, root, cwd):
                 or not coordination_file(root, target)):
             return False
     return True
+
+
+def handoff_bundle(args, root, cwd):
+    """One literal output inside the private handoff directory, a tip and optional exclusions."""
+    if len(args) < 2 or not cwd.is_relative_to(root):
+        return False
+    output, tip, *bases = args
+    path = cwd / output
+    ref = r"[\w][\w./-]*"
+    return (re.fullmatch(r"[\w./-]+", output) is not None and root / ".amp/in" in path.parents
+            and path.resolve() == path and not path.is_dir() and re.fullmatch(ref, tip) is not None
+            and all(re.fullmatch(r"\^" + ref, base) for base in bases))
 
 
 def simple(words, root, cwd):
@@ -74,7 +87,8 @@ def simple(words, root, cwd):
     if name in READ:
         return True
     if name in ("sh", "bash", "zsh") and len(args) == 2 and args[0] in ("-c", "-lc"):
-        return shell(args[1], root, cwd)
+        # The outer shell must pass a literal script. Recheck expansions at the inner quoting level.
+        return not EXPANSION.search(args[1]) and shell(args[1].replace("\0", ""), root, cwd)
     if name == "rg":
         return not any(a.startswith("--pre") for a in args)
     if name == "find":
@@ -86,10 +100,13 @@ def simple(words, root, cwd):
                        for a in args)
     if name == "git":
         while len(args) >= 2 and args[0] == "-C":
+            git_override |= bool(EXPANSION.search(args[1]))
             cwd = (cwd / args[1]).resolve()
             args = args[2:]
         if args and args[0] in ("add", "commit"):
             return not git_override and coordination_git(args, root, cwd)
+        if args[:2] == ["bundle", "create"]:
+            return not git_override and handoff_bundle(args[2:], root, cwd)
         while args and args[0].startswith("-"):
             args = args[2 if args[0] in ("-C", "--git-dir", "--work-tree") else 1:]
         return bool(args and (args[0] in GIT or args[:2] in (["bundle", "verify"], ["bundle", "list-heads"])
@@ -121,6 +138,16 @@ def simple(words, root, cwd):
                                         or re.search(r"/orchestrating-work(?:@[^/]+)?/scripts/", program) is not None)
 
 
+def mark_literals(match):
+    """Preserve quoting through shlex with a byte that cannot occur in shell argv."""
+    word = match[0]
+    if word.startswith("'"):
+        return EXPANSION.sub(lambda m: "\0" + m[0], word)
+    if word.startswith('"'):
+        return re.sub(r"[*?\[~{]", lambda m: "\0" + m[0], word)
+    return word
+
+
 def shell(command, root, cwd):
     # Quoted owner words can themselves describe shell commands. Never treat a literal as a substitution.
     command = re.sub(r"(--(?:text|reason|question|ruling)\s+)'[^']*'", r"\1LITERAL", command)
@@ -138,7 +165,8 @@ def shell(command, root, cwd):
         command = command[:sub.start()] + "$TOKEN" + command[sub.end():]
     if "`" in command:
         return False
-    lexer = shlex.shlex(command.replace("\\\n", ""), posix=True, punctuation_chars=";|&<>()\n")
+    command = re.sub(r"""\\.|"(?:\\.|[^"\\])*"|'[^']*'""", mark_literals, command.replace("\\\n", ""))
+    lexer = shlex.shlex(command, posix=True, punctuation_chars=";|&<>()\n")
     lexer.whitespace = " \t\r"
     lexer.whitespace_split = True
     lexer.commenters = ""

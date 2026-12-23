@@ -512,8 +512,24 @@ def save(run, label, *, data=None):
     return bool(writes)
 
 
+def save_first_range(records, run, goals, before):
+    """Pin the first complete Amp projection. Never hold the writer lock across a host lookup."""
+    lead = run.lead
+    with store.records_lock(records):
+        current, path, fault = store.find_lead(records, lead["handle"])
+        if (fault or store.pending(records) or digest(current) != before
+                or store.goals_of(records, lead["id"]) != (goals, [])):
+            raise Refusal("the recorder advanced during lookup; check intake again")
+        store.require_binding(records, current)
+        store.check_members(records, current)
+        store.check_store_history(records, current, os.getenv(store.STORE_ENV))
+        lead["revision"] += 1
+        store.commit(records, "first-intake", [(path, store.file_sha(path), store.encode(lead))])
+        store.saved(run.workspace)
+
+
 def pending_state(args):
-    """Read the lead projection without loading a run, locking, checkpointing or writing a cursor."""
+    """Recorded checks and fresh looks after the initial Amp boundary are read-only."""
     import routing
 
     result = {"state": "not-lead", "requests": [], "held": [], "unverified": []}
@@ -527,22 +543,28 @@ def pending_state(args):
     goals, faults = store.goals_of(records, lead["id"])
     if faults or not goals:
         raise Refusal("restore the goal records")
-    run = routing.lead_reader(records, lead, goals)
     if args.tool is not None:
         import amp_gate
-        if run.goal["status"] != "open":
+        run = routing.open_reader(records, lead, goals)
+        if not run:
             return result
         if amp_gate.allowed(records.parent, json.loads(args.tool)):
             return {**result, "state": "clear"}
         cursor = lead.get("cursors", {}).get("lead", {})
         if args.recorded and not cursor.get("gap") and args.message_id and args.message_id != cursor.get("through"):
             return {**result, "state": "unknown", "beforeResume": True}
+    else:
+        run = routing.lead_reader(records, lead, goals)
+    first = not args.recorded and "untracked" not in lead.get("cursors", {}).get("lead", {})
+    before = digest(lead) if first else None
     if not args.recorded and not routing.capture(run):
         raise Refusal("no lead range")
     cursor = lead.get("cursors", {}).get("lead", {})
     if (cursor.get("gap", True) or cursor.get("ownershipRevision") != lead["ownershipRevision"]
             or (args.recorded and not args.message_id) or (args.message_id and args.message_id != cursor["through"])):
         raise Refusal("resume to verify the current event")
+    if first and "untracked" in cursor:
+        save_first_range(records, run, goals, before)
     todo = routing.direct_pending(records, lead, goals)
     pending = [item["id"] for item in todo if not item.get("waiting")]
     held = [item["id"] for item in todo if item.get("waiting")]
