@@ -23,12 +23,15 @@ BUTTONS = "\n<suggested-replies>\n"
 END_BUTTONS = "\n</suggested-replies>"
 DIVIDER = re.compile(r"(?:- *){3,}|(?:\* *){3,}|(?:_ *){3,}|\+{3,}")
 TABLE_RULE = re.compile(r"(?=.*\|)\|? *:?-+:? *(?:\| *:?-+:? *)*\|?")
+IMAGE = re.compile(r"!\[[^\[\]<>`\\]*\]\([^()<>`\s\\]+\)")
+GALLERIES = (":::gallery side-by-side", ":::gallery grid", ":::gallery carousel")
 CARD_LINE = re.compile(r"""(?:
     [^<>`\[\]~|\\$]                  # plain text, emphasis and list markers
     | `[^`]+`                        # inline code, including task names
-    | (?<!!)\[[^\[\]`<>\\]*\]        # literal brackets or a task box, never an image
-      (?: (?![:(])                   # no reference definition or unfinished link
-        | \([^()<>`\s]+ (?:[ ]+ (?:"[^"<>`]*"|'[^'<>`]*'|\([^()<>`]*\)))? \)
+    | (?<!!)\[                       # never an inline image
+      (?: [^\[\]`<>\\]*\](?![:(])    # literal brackets or a task box
+        | (?:[^\[\]`<>\\]|`[^`]+`(?!`))*\]\(  # link label with complete code spans
+          [^()<>`\s]+ (?:[ ]+ (?:"[^"<>`]*"|'[^'<>`]*'|\([^()<>`]*\)))? \)
       )
     | \$[0-9] | \\["\\nt\[\]]         # prices, quoted earlier answers and escaped brackets
 )*""", re.X)
@@ -74,13 +77,40 @@ def visible_card(message):
         buttons, end, rest = buttons.partition(END_BUTTONS)
         if not end or rest.strip() or HEADING.search(buttons):
             return None
-    lines = (prose + "\n" + buttons).split("\n")
+    lines = prose.split("\n")
+    button_start = len(lines)
+    if marker:
+        lines.extend(buttons.split("\n"))
     if DIVIDER.fullmatch(prose.lstrip().partition("\n")[0].rstrip()):
         return None  # An opening divider can start front matter.
-    table = False
+    table = in_card = False
+    gallery_images = None
     for i, line in enumerate(lines):
-        if line.startswith("   ") or line.lstrip().startswith(":::") or not line.isprintable():
+        if not line.isprintable():
             return None
+        # Amp may hide gallery prose and image labels. Neither may carry any part of a decision.
+        if gallery_images is not None:
+            if i >= button_start:
+                return None
+            if line == ":::" and gallery_images:
+                gallery_images = None
+            elif IMAGE.fullmatch(line):
+                gallery_images += 1
+            elif line.strip():
+                return None
+            continue
+        if line in GALLERIES or IMAGE.fullmatch(line):
+            if in_card or table or i >= button_start:
+                return None
+            if line in GALLERIES:
+                gallery_images = 0
+            continue
+        if line.startswith("   ") or line.lstrip().startswith(":::"):
+            return None
+        if HEADING.match(line):
+            in_card = True
+        elif line.startswith("- **Holding up:** "):
+            in_card = False
         # A header and its alignment row establish a table. Still check the contents of every cell.
         if "|" not in line:
             table = False
@@ -91,7 +121,7 @@ def visible_card(message):
         cells = line.split("|") if table else [line]
         if not all(CARD_LINE.fullmatch(cell) for cell in cells):
             return None
-    return body
+    return body if gallery_images is None else None
 
 
 def timeline(messages, ids, owner, thread):
