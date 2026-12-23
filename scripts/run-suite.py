@@ -3,6 +3,7 @@
 from collections import Counter, defaultdict
 from concurrent.futures import ProcessPoolExecutor, as_completed
 import json
+import os
 from pathlib import Path
 import py_compile
 import subprocess
@@ -10,6 +11,7 @@ import sys
 import tempfile
 import time
 import unittest
+import fork_cli
 
 
 class TimedResult(unittest.TextTestResult):
@@ -70,9 +72,10 @@ exec(__loader__.get_code('__main__'))
 '''
 
 
-def cache_commands(scripts, cache):
+def cache_commands(scripts, cache, commands):
     launch = subprocess.run
-    entries = {str(scripts / name) for name in ('run.py', 'quality.py', 'decisions.py')}
+    entries = {str(scripts / name) for name in ('run.py', 'quality.py', 'decisions.py', 'recover.py', 'intake.py')}
+    os.environ['PYTHONPYCACHEPREFIX'] = cache
 
     def cached(args, *pos, **kw):
         if (isinstance(args, list) and len(args) >= 3 and args[:2] == [sys.executable, '-B']
@@ -81,12 +84,15 @@ def cache_commands(scripts, cache):
         return launch(args, *pos, **kw)
 
     subprocess.run = cached
+    fork_cli.install(scripts, commands)
 
 
 def parallel(tests, scripts, workers):
     groups = defaultdict(list)
+    commands = set()
     for test in tests:
         module = sys.modules[type(test).__module__]
+        commands.update(getattr(module, 'FORK_COMMANDS', ()))
         # Never split shared setup, teardown or cleanups across processes.
         shared = hasattr(module, 'setUpModule') or hasattr(module, 'tearDownModule')
         groups[module if shared else type(test)].append(test)
@@ -98,7 +104,7 @@ def parallel(tests, scripts, workers):
         sys.pycache_prefix = cache
         for path in scripts.glob('*.py'):
             py_compile.compile(str(path), doraise=True, invalidation_mode=py_compile.PycInvalidationMode.CHECKED_HASH)
-        with ProcessPoolExecutor(workers, initializer=cache_commands, initargs=(scripts, cache)) as pool:
+        with ProcessPoolExecutor(workers, initializer=cache_commands, initargs=(scripts, cache, commands)) as pool:
             pending = [pool.submit(run, unittest.TestSuite(group)) for group in sorted(groups.values(), key=len, reverse=True)]
             for future in as_completed(pending):
                 yield future.result()

@@ -6,11 +6,11 @@ import { join } from 'node:path'
 import test from 'node:test'
 
 const skill = 'skills/scoussens-skills/orchestrating-work'
-function fixture(t, source) {
+function fixture(t, source, cli) {
   const cwd = mkdtempSync(join(tmpdir(), 'verify fixture '))
   t.after(() => rmSync(cwd, { recursive: true, force: true }))
   for (const dir of ['scripts/tests', 'scripts/lib', `${skill}/evals`, `${skill}/scripts`]) mkdirSync(join(cwd, dir), { recursive: true })
-  for (const script of ['verify.mjs', 'test-skills.mjs', 'run-suite.py', 'lib/test-results.mjs', 'lib/discover-skills.mjs']) {
+  for (const script of ['verify.mjs', 'test-skills.mjs', 'run-suite.py', 'fork_cli.py', 'lib/test-results.mjs', 'lib/discover-skills.mjs']) {
     copyFileSync(join('scripts', script), join(cwd, 'scripts', script))
   }
   const { verify } = JSON.parse(readFileSync('package.json')).scripts
@@ -18,7 +18,7 @@ function fixture(t, source) {
   writeFileSync(join(cwd, 'scripts/tests/example.test.mjs'), `import test from 'node:test'; test('example', () => {})`)
   writeFileSync(join(cwd, skill, 'SKILL.md'), 'Fixture')
   writeFileSync(join(cwd, skill, 'evals/test_one.py'), 'import os, signal, unittest\n' + source)
-  writeFileSync(join(cwd, skill, 'scripts/run.py'), `import atexit, os, sys
+  writeFileSync(join(cwd, skill, 'scripts/run.py'), cli ?? `import atexit, os, sys
 atexit.register(print, 'exit')
 print(os.getpid(), __name__, __file__, sys.argv, os.environ['TAG'], sys.stdin.read())
 `)
@@ -89,6 +89,47 @@ class Changed(unittest.TestCase):
 `)()
   assert.equal(status, 0, stderr)
   assert.equal(result.clean, false)
+})
+
+test('captured commands isolate process state, propagate signals and reread changed code', t => {
+  const { status, stderr } = fixture(t, `
+import subprocess, sys, tempfile
+from pathlib import Path
+FORK_COMMANDS = ('run.py',)
+class Isolation(unittest.TestCase):
+    def test_launch(self):
+        script = Path(__file__).parents[1] / 'scripts' / 'run.py'
+        pids = {os.getpid()}
+        def launch(arg):
+            with tempfile.TemporaryDirectory() as root:
+                result = subprocess.run([sys.executable, '-B', script, arg], cwd=root, env={**os.environ, 'TAG': arg},
+                                        capture_output=True, input=arg.encode())
+                if arg == 'kill':
+                    self.assertEqual(result.returncode, -signal.SIGKILL)
+                    return
+                self.assertEqual(result.returncode, 0, result.stderr)
+                pid, output = result.stdout.decode().split(' ', 1)
+                pids.add(pid)
+                self.assertEqual(output, f'__main__ {root} {arg} {arg} {arg}\\n')
+                self.assertEqual(result.stderr, b'done\\n' if arg == 'new' else b'exit\\n')
+        launch('first')
+        launch('kill')
+        launch('second')
+        old = script.stat()
+        script.write_text(script.read_text().replace("'exit'", "'done'"))
+        os.utime(script, ns=(old.st_atime_ns, old.st_mtime_ns))
+        launch('new')
+        self.assertEqual(len(pids), 4)
+`, `import argparse, atexit, os, signal, sys
+parser = argparse.ArgumentParser()
+parser.add_argument('arg')
+args = parser.parse_args()
+if args.arg == 'kill':
+    os.kill(os.getpid(), signal.SIGKILL)
+atexit.register(print, 'exit', file=sys.stderr)
+print(os.getpid(), __name__, os.getcwd(), args.arg, os.environ['TAG'], sys.stdin.read())
+`)()
+  assert.equal(status, 0, stderr)
 })
 
 for (const [name, body, reason] of [
