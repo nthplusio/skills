@@ -31,9 +31,10 @@ class UpgradeReplies(CardFixture):
                 source.extractall(self.old)
         self.plan(self.research, self.review, rootSlug=slug, repoUrl=None, baseBranch=None,
                   acceptanceCriteria=["Do not invent a date"])
-        self.publish(self.show(at=base.ago(3)), self.answer("D1a", createdAt=base.ago(2)))
-        self.record_answer("Use UTC", at=base.ago(1))
-        self.ledger("render")
+        with patch.object(base, "DECISIONS", self.old / "scripts/decisions.py"):
+            self.publish(self.show(at=base.ago(3)), self.answer("D1a", createdAt=base.ago(2)))
+            self.record_answer("Use UTC", at=base.ago(1))
+            self.ledger("render")
         return json.loads(subprocess.check_output([sys.executable, "-B", self.old / "scripts/run.py", "init",
                                                    self.workspace, "--root", self.root, "--writer", "lead"], env=self.env))
 
@@ -117,10 +118,10 @@ class UpgradeLaunchScope(CardFixture):
 
     def upgrade(self, *, recorded):
         options = ("Limit this goal to 5 worker starts.", "Remove the worker start limit.")
-        card = self.show(options=options, question=f"Worker start limit for goal {self.goal}?")
         words = "D1a. " + options[0] if recorded else "D1b. " + options[1]
-        self.publish(card, self.answer(words))
-        with patch.object(base, "SCRIPT", self.old / "scripts/run.py"):
+        with patch.multiple(base, SCRIPT=self.old / "scripts/run.py", DECISIONS=self.old / "scripts/decisions.py"):
+            card = self.show(options=options, question=f"Worker start limit for goal {self.goal}?")
+            self.publish(card, self.answer(words))
             self.ok("reply-card", *self.source, "--text", words, *self.writer())
             if recorded:
                 self.ok("budget", "--decision", "D1", "--ceiling", 5, *self.writer())
@@ -176,7 +177,7 @@ class Upgrade(base.Workspace):
                   decisionAreas=["Medium", "Timing"], decisionIds=["D1"],
                   outcomes=[{"outcome": "Write", "tasks": ["a"], "criteria": ["A1"]},
                             {"outcome": "Send", "tasks": ["b"], "criteria": ["A2"]}])
-        self.decision("add", "--question", "When should it ship?", *base.FIELDS)
+        self.decision("add", "--question", "When should it ship?", *base.FIELDS, skill=self.old)
         self.cli("init", self.workspace, "--writer", "lead", "--root", self.root, "--watchdog", skill=self.old)
         self.write("review-decisions", "--impact", "Record the basis", "--area", "A1", "settled", "Use the same format",
                    "--area", "A2", "decision", "D1", skill=self.old)
@@ -202,8 +203,8 @@ class Upgrade(base.Workspace):
         self.assertEqual(proc.returncode, code, f"{argv}: {proc.stderr or proc.stdout[:500]}")
         return proc.stderr if code else json.loads(proc.stdout)
 
-    def decision(self, *args):
-        done = self.cli(*args, "--ledger", self.ledger, script="decisions", code=None)
+    def decision(self, *args, skill=base.SKILL):
+        done = self.cli(*args, "--ledger", self.ledger, script="decisions", skill=skill, code=None)
         self.assertEqual(done.returncode, 0, done.stderr)
 
     def write(self, command, *argv, skill=base.SKILL, code=0):

@@ -241,9 +241,36 @@ def possible_headings(body):
             yield key
 
 
+def wordings(body, keys):
+    """Compare recognized displays only. Scheduling, notes and button labels are not choices."""
+    key = None
+    options = None
+    for line in body.partition(BUTTONS)[0].splitlines():
+        text = display_text(line)
+        title = DISPLAY.match(text)
+        end = re.match(r"\W*Holding up:", text, re.I)
+        if key in keys and (title or end):
+            if options is not None or end:
+                yield key, (question, options)
+            key = None
+        if title:
+            key = title[1].upper()
+            question = text[title.end():].lstrip(".: ")
+            if heading := HEADING.match(line):
+                question = line[heading.end():].removesuffix("**")
+            options = [] if re.search(r"\([a-d]\).*\([a-d]\)", question, re.I) else None
+        elif key in keys and re.match(r"\W*Options:", text, re.I):
+            options = [line]
+        elif key in keys and options is not None:
+            options.append(line)
+    if key in keys and options is not None:
+        yield key, (question, options)
+
+
 def timeline(messages, ids, owner, thread):
     """Snapshot the last possible display per ID at each answer. A refusal replaces evidence, too."""
     cards, replies, latest, prior, refused = [], {}, {}, {}, {}
+    first, conflicts = {}, set()
     history = hashlib.sha256()
     start = 0
     for message in messages:
@@ -264,6 +291,10 @@ def timeline(messages, ids, owner, thread):
             if role == "assistant":
                 if not body:
                     continue
+                if keys:
+                    for key, wording in wordings(body, keys):
+                        if first.setdefault(key, wording) != wording:
+                            conflicts.add(key)
                 check_card(body)
         except Refusal as error:
             if role == "assistant":
@@ -280,7 +311,8 @@ def timeline(messages, ids, owner, thread):
             card = (ref, at, body)
             cards.append(card)
             history.update(intake.digest(card).encode())
-            latest.update(dict.fromkeys(keys, card))
+            # Reprinting the original cannot make two meanings for one number unambiguous.
+            latest.update({key: None if key in conflicts else card for key in keys})
             continue
         if role == "user" and unedited(message, thread):
             words = blocks[0].get("text")
@@ -317,30 +349,48 @@ def quotes_option(entry, letter, suffix):
                                and option.startswith(words + " "))
 
 
+def reject_replaced(ledger, keys):
+    entries = {e["id"]: e for e in (ledger or {}).get("entries", [])}
+    for key in keys:
+        if key in entries and decisions.replaced_ask(entries[key]):
+            raise Refusal(decisions.replacement_hint(entries, entries[key]) + ". Point the owner to the current number.")
+
+
 def shown_before(run, timeline, reply, latest):
     """Use both export order and host timestamps, never the time an old ledger was transcribed."""
     entries = {e["id"]: e for e in (run.ledger or {}).get("entries", []) if e["kind"] == "ask"}
     # A missing display does not prove a second question was closed. Never resolve a bare letter by omission.
-    shown = {key: None for key, entry in entries.items() if entry["shown"] and entry["status"] == "open"
-             and intake.moment(entry["shown"]["at"]) <= intake.moment(reply["at"])}
+    at = intake.moment(reply["at"])
+    retired = {key: when for key, entry in entries.items() if decisions.replaced_ask(entry)
+               and (when := intake.moment(entry["supersededBy"]["at"])) < at}
+    shown = {key: None for key, entry in entries.items() if repo_plan.delivered(entry) and key not in retired
+             and (entry["status"] == "open" or decisions.replaced_ask(entry)) and intake.moment(entry["shown"]["at"]) <= at}
     batch, offers = [], set()
-    for i, (ref, _, body) in enumerate(timeline["cards"][:reply["count"]]):
+    previous = []
+    for i, (ref, stamp, body) in enumerate(timeline["cards"][:reply["count"]]):
         if body.startswith(REVIEW):
             batch.clear()
+            previous.clear()
             continue
         # An old button with a generic label cannot shadow a later, unrelated bare answer.
         if (i >= reply["start"] or BUTTON_CHOICE.match(reply["text"])) and offered(body, reply["text"]):
             offers.add(ref)
         if i >= reply["start"]:
-            batch.extend(HEADING.findall(body))
+            for key in HEADING.findall(body):
+                if key in retired and intake.moment(stamp) <= retired[key]:
+                    previous.append(key)
+                    continue
+                batch.append(key)
     for key, card in latest.items():
+        if key in retired:
+            continue
         entry = entries.get(key)
-        if (not card or not entry or not entry["shown"] or not matches(entry, card[2])
-                or intake.moment(card[1]) >= intake.moment(reply["at"])):
+        if (not card or not entry or not repo_plan.delivered(entry) or not matches(entry, card[2])
+                or intake.moment(card[1]) >= at):
             shown[key] = None
         else:
             shown[key] = (entry, card[0], card[1])
-    return shown, batch, offers
+    return shown, batch or previous, offers
 
 
 def recommended(entry):
@@ -365,7 +415,7 @@ def choices(words, shown, at, batch):
             if not item:
                 raise Refusal("Unverified card in this conversation. " + CONFIRM)
             entry = item[0]
-            closed = entry.get("ruling") or entry.get("withdrawn")
+            closed = entry.get("ruling") or entry.get("withdrawn") or entry.get("supersededBy")
             if not closed or intake.moment(closed["at"]) >= intake.moment(at):
                 opened[key] = entry
         if bare:
@@ -450,13 +500,14 @@ def scoped(run):
 
 def confirmation(run, keys, latest):
     """A confirmation repeats the complete design cards and earlier words, never a launch permission."""
+    reject_replaced(run.ledger, keys)
     entries = scoped(run)
     if not keys or len(keys) != len(set(keys)):
         raise Refusal("Name each earlier design decision once.")
     lines = [f"{REVIEW}{run.goal['id']}?"]
     for key in keys:
         entry = entries.get(key)
-        if (not entry or not entry["shown"] or entry["status"] != "answered" or entry.get("supersededBy")
+        if (not entry or not repo_plan.delivered(entry) or entry["status"] != "answered" or entry.get("supersededBy")
                 or not entry["options"] or entry["question"].startswith(LIMIT)
                 or not latest.get(key) or not matches(entry, latest[key][2])
                 or any(c["decision"] == key for c in run.lead.get("presentations", []))):
@@ -474,6 +525,8 @@ def selections(run, host, source):
     confirming = reply["text"].startswith("Confirm ")
     latest = reply["latest"]
     if confirming:
+        picks = choices(reply["text"].removeprefix("Confirm "), {}, reply["at"], [])
+        reject_replaced(run.ledger, picks)
         if reply["count"] <= reply["start"]:
             raise Refusal("Show the exact amp-confirm output first.")
         ref, stamp, prompt = timeline["cards"][reply["count"] - 1]
@@ -483,6 +536,8 @@ def selections(run, host, source):
     match = BUTTON_CHOICE.match(reply["text"])
     numbered = "D" + match[1] if match else None
     limit = shown.get(numbered) and shown[numbered][0]["question"].startswith(LIMIT)
+    if numbered:
+        reject_replaced(run.ledger, [numbered])
     if limit or offers:
         if (not match or (not limit and BUTTON_CHOICE.search(reply["text"], match.end()))
                 or re.match(r"\s*(?:/|,|&|or\b|and\b)\s*" + LETTER + r"(?!\w)", reply["text"][match.end():], re.I)):
@@ -490,8 +545,14 @@ def selections(run, host, source):
         if offers and (not shown.get(numbered) or shown[numbered][1] not in offers):
             raise Refusal("The current card did not offer this button. " + CONFIRM)
         picks = {numbered: (match[2] or match[3]).lower()}
-    else:
-        picks = choices(reply["text"].removeprefix("Confirm "), shown, reply["at"], batch)
+    elif not confirming:
+        try:
+            picks = choices(reply["text"], shown, reply["at"], batch)
+        except Refusal:
+            reject_replaced(run.ledger, batch)
+            raise
+    # Validate the entire answer before selecting a part. Never commit half of a stale combination.
+    reject_replaced(run.ledger, picks)
     for key, letter in picks.items():
         if not shown.get(key) or ord(letter) - 97 >= len(shown[key][0]["options"]):
             raise Refusal("No matching current card and option before this reply. " + CONFIRM)
@@ -511,6 +572,8 @@ def proof(run, host, source, principal, *, decision=None, part=None, words=None)
     import presentation
 
     thread, goal = run.lead["handle"], run.goal["id"]
+    if part is not None:
+        reject_replaced(run.ledger, [part])
     reply, shown, picks = selections(run, host, source)
     if principal not in host["owners"][goal] or (words is not None and words != reply["text"]):
         raise Refusal("Cannot verify an unedited owner original. Check intake.py amp-sources. " + CONFIRM)
