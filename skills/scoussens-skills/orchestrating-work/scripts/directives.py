@@ -90,15 +90,24 @@ def citations(run, task):
         return set()
     proof = route.get("observation")
     if (not proof or route["disposition"] != "attach" or route["link"] != task["name"]
-            or inbox[request]["run"] != run.workspace.name or not routing.current(run, route, intake.adapter(run))):
+            or inbox[request]["run"] != run.workspace.name
+            or not routing.current(run, route, host := intake.adapter(run))):
         raise Refusal(f"verify and attach the current request {request} before issuing a brief")
     parts.add(proof["id"])
     required = {e["id"] for e in (run.ledger or {}).get("entries", []) if e["kind"] == "ask"
                 and e["status"] == "answered" and not e.get("supersededBy") and e["ruling"]["where"] == proof["source"]}
-    for key, link in run.goal.get("rulings", {}).items():
-        if link["observation"]["id"] in parts and not quality.entry(run.ledger, key):
+    rulings = run.goal.get("rulings", {})
+    # A combined answer can be only partly recorded. Check every selection before issuing work.
+    for key in amp_cards.attached_choices(run, host, proof):
+        if key not in rulings:
+            raise Refusal(f"record the attached answer with reply-card --part {key} before issuing a brief")
+        required.add(key)
+    for key, link in rulings.items():
+        observation = link["observation"]
+        cited = observation["id"] in parts or amp_cards.same_original(proof, observation, key)
+        if cited and not quality.entry(run.ledger, key):
             raise Refusal(f"restore the linked request's missing ruling {key}")
-        if key in required and link["observation"]["id"] not in parts:
+        if key in required and not cited:
             raise Refusal(f"{key} cites a different source part; reconcile the ruling")
     return required
 

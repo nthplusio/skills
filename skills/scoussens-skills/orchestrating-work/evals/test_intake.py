@@ -450,6 +450,123 @@ class AmpCardReplies(CardFixture):
         self.link("D2")
 
 
+class AttachedCard(CardFixture):
+    def attach(self, words):
+        item, = self.ok("next")["intake"]
+        self.assertEqual((item["source"], item["part"]), ("M-original", "1"))
+        task = {**self.research, "name": "convert", "scopedGoal": "Convert both dates", "request": item["id"],
+                "seatReason": "Resolve ambiguous offsets", "acceptance": ["Both dates use the chosen offset"]}
+        self.plan(self.research, task, {**self.review, "dependsOn": ["dates", "convert"]}, rootSlug="one",
+                  repoUrl=None, baseBranch=None, acceptanceCriteria=["Do not invent a date"])
+        self.ok("sync", seen=False)
+        self.quality("freeze").check_returncode()
+        self.ok("record", "--kind", "directive", *self.source, "--text", words, *self.writer())
+        self.ok("route", "--request", item["id"], "--role", "lead", "--disposition", "attach",
+                "--link", "convert", "--reason", "Use the approved conversion", *self.writer())
+        self.observe()
+
+    def prepare(self, words):
+        card, answer = self.show(), self.answer(words)
+        self.publish(card, answer)
+        self.enter()
+        self.ok("reply-card", *self.source, "--text", words, *self.writer())
+        self.attach(words)
+        return card, answer
+
+    def reserve(self, *args):
+        brief = self.quality("brief", "--task", "convert", "--decision", "D1", *args)
+        self.assertEqual(brief.returncode, 0, brief.stderr)
+        self.ok("reserve", "--task", "convert")
+        self.assertTrue(self.row("convert")["reserved"])
+
+    def test_numbered_answer_can_also_be_the_attached_request(self):
+        self.prepare("D1a")
+        self.reserve()
+
+    def test_short_answer_still_needs_the_unedited_original(self):
+        card, answer = self.prepare("1a")
+        for change in ({"editedAt": ago(0)}, {"createdAt": ago(1)}, {"meta": {"fromUserID": "other"}},
+                       {"content": self.answer("1b")["content"]}):
+            with self.subTest(change=change):
+                self.publish(card, {**answer, **change})
+                self.assertNotEqual(self.quality("brief", "--task", "convert", "--decision", "D1").returncode, 0)
+                self.refused("reserve", "--task", "convert")
+        self.publish(card, answer)
+        self.reserve()
+
+    def test_identical_words_in_another_message_do_not_supply_the_ruling(self):
+        answer = self.answer("D1a")
+        self.publish(self.show(at=ago(1)), {**answer, "protocolMessageID": "earlier"}, answer)
+        self.enter()
+        self.ok("reply-card", "--source-ref", "earlier", "--principal", "owner", "--text", "D1a", *self.writer())
+        self.attach("D1a")
+        self.assertIn("different source", self.quality("brief", "--task", "convert", "--decision", "D1").stderr)
+        self.assertIn("different source", self.refused("reserve", "--task", "convert"))
+
+    def test_combined_answer_needs_every_ruling_and_citation(self):
+        words = "D1a D2b"
+        self.publish(self.show(), self.show("D2", question="Which second date?"), self.answer(words))
+        self.enter()
+        self.ok("reply-card", *self.source, "--text", words, "--part", "D1", *self.writer())
+        self.attach(words)
+        call = ("brief", "--task", "convert", "--decision", "D1")
+        self.assertIn("D2", self.quality(*call, "--decision", "D2").stderr)
+        self.assertIn("D2", self.refused("reserve", "--task", "convert"))
+        self.ok("reply-card", *self.source, "--text", words, "--part", "D2", *self.writer())
+        self.assertIn("--decision D2", self.quality(*call).stderr)
+        self.assertIn("--decision D1", self.quality("brief", "--task", "convert", "--decision", "D2").stderr)
+        self.reserve("--decision", "D2")
+
+
+class VoiceCalls(CardFixture):
+    def hidden(self, words, ref):
+        message = self.answer(words, protocolMessageID=ref, meta={"fromUserID": "owner", "sentAt": 123,
+                                                               "fromVoiceCall": True, "steer": True})
+        message["content"][0]["hidden"] = True
+        return message
+
+    def test_hidden_call_is_covered_without_interrupting_the_card_or_authorizing_anything(self):
+        card = self.show()
+        silent = self.hidden("D1b", "silent")
+        grant = self.hidden(self.message["content"][0]["text"], "grant")
+        self.publish(card, silent, self.answer("a"), grant)
+        self.enter()
+        result = self.lookup()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual([(r["id"], r["kind"]) for r in json.loads(result.stdout)],
+                         [("M-original", "request"), ("card-D1", "card"), ("M-original", "ruling")])
+        self.assertEqual([r["source"] for r in self.ok("next")["intake"]], ["M-original"])
+        self.query("pending", "--recorded", "--message-id", "grant")
+        self.refused("grant", "--action", "push", "--target", "feature", "--principal", "owner", "--source-ref", "grant",
+                     *self.direct, *self.writer())
+        self.refused("reply-card", "--source-ref", "silent", "--principal", "owner", "--text", "D1b", *self.writer())
+        self.ok("reply-card", *self.source, "--text", "a", *self.writer())
+        self.reserve_dates()
+
+    def test_skip_requires_an_owner_voice_marker_and_only_hidden_text(self):
+        silent = self.hidden("D1a", "silent")
+        self.publish({**silent, "meta": {"fromUserID": "owner"}})
+        self.assertNotEqual(self.lookup().returncode, 0)
+        self.publish({**silent, "meta": {"fromVoiceCall": True}})
+        self.assertNotEqual(self.lookup().returncode, 0)
+        for marker in (None, False, 1, "true"):
+            self.publish({**silent, "meta": {**silent["meta"], "fromVoiceCall": marker}})
+            self.assertNotEqual(self.lookup().returncode, 0)
+        for block in ({"type": "image"}, {"type": "image", "hidden": True}, {"type": "unknown", "hidden": True},
+                      {"type": "text", "hidden": True}, {"type": "text", "text": " "}):
+            self.publish({**silent, "content": [*silent["content"], block]})
+            self.assertNotEqual(self.lookup().returncode, 0)
+        visible = self.answer("D1a")
+        visible["meta"]["fromVoiceCall"] = True
+        for kind in ("image", "unknown"):
+            self.publish({**visible, "content": [*visible["content"], {"type": kind}]})
+            self.assertNotEqual(self.lookup().returncode, 0)
+        self.publish(self.show(at=ago(1)), visible)
+        self.enter()
+        self.assertEqual([r["source"] for r in self.ok("next")["intake"]], ["M-original"])
+        self.ok("reply-card", *self.source, "--text", "D1a", *self.writer())
+
+
 class AmpCardButtons(CardFixture):
     def offer(self, card, *lines):
         message = deepcopy(card)
