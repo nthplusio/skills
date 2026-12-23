@@ -21,11 +21,16 @@ LIMIT = "Worker start limit for goal "
 REVIEW = "Confirm these earlier design decisions for goal "
 BUTTONS = "\n<suggested-replies>\n"
 END_BUTTONS = "\n</suggested-replies>"
+DIVIDER = re.compile(r"(?:- *){3,}|(?:\* *){3,}|(?:_ *){3,}|\+{3,}")
+TABLE_RULE = re.compile(r"(?=.*\|)\|? *:?-+:? *(?:\| *:?-+:? *)*\|?")
 CARD_LINE = re.compile(r"""(?:
     [^<>`\[\]~|\\$]                  # plain text, emphasis and list markers
     | `[^`]+`                        # inline code, including task names
-    | \[[^\[\]`<>]+\]\([^()<>`\s]+\)  # Detail link
-    | \$[0-9] | \\["\\nt]             # prices and quoted earlier answers
+    | (?<!!)\[[^\[\]`<>\\]*\]        # literal brackets or a task box, never an image
+      (?: (?![:(])                   # no reference definition or unfinished link
+        | \([^()<>`\s]+ (?:[ ]+ (?:"[^"<>`]*"|'[^'<>`]*'|\([^()<>`]*\)))? \)
+      )
+    | \$[0-9] | \\["\\nt\[\]]         # prices, quoted earlier answers and escaped brackets
 )*""", re.X)
 
 
@@ -69,9 +74,22 @@ def visible_card(message):
         buttons, end, rest = buttons.partition(END_BUTTONS)
         if not end or rest.strip() or HEADING.search(buttons):
             return None
-    for line in (prose + "\n" + buttons).split("\n"):
-        if (line.startswith("   ") or line.lstrip().startswith((":::", "---"))
-                or not line.isprintable() or not CARD_LINE.fullmatch(line)):
+    lines = (prose + "\n" + buttons).split("\n")
+    if DIVIDER.fullmatch(prose.lstrip().partition("\n")[0].rstrip()):
+        return None  # An opening divider can start front matter.
+    table = False
+    for i, line in enumerate(lines):
+        if line.startswith("   ") or line.lstrip().startswith(":::") or not line.isprintable():
+            return None
+        # A header and its alignment row establish a table. Still check the contents of every cell.
+        if "|" not in line:
+            table = False
+        elif not table:
+            table = i + 1 < len(lines) and TABLE_RULE.fullmatch(lines[i + 1].strip()) is not None
+        if line.lstrip().startswith("---") and not (table or DIVIDER.fullmatch(line.strip())):
+            return None
+        cells = line.split("|") if table else [line]
+        if not all(CARD_LINE.fullmatch(cell) for cell in cells):
             return None
     return body
 
