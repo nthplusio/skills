@@ -19,6 +19,14 @@ BUTTON_CHOICE = re.compile(r"(?<!\w)" + CHOICE.pattern + r"(?!\w)", re.I)
 SEPARATOR = re.compile(r"(?:\s*[,;.]\s*(?:and\s+)?|\s+(?:and\s+)?)", re.I)
 LIMIT = "Worker start limit for goal "
 REVIEW = "Confirm these earlier design decisions for goal "
+BUTTONS = "\n<suggested-replies>\n"
+END_BUTTONS = "\n</suggested-replies>"
+CARD_LINE = re.compile(r"""(?:
+    [^<>`\[\]~|\\$]                  # plain text, emphasis and list markers
+    | `[^`]+`                        # inline code, including task names
+    | \[[^\[\]`<>]+\]\([^()<>`\s]+\)  # Detail link
+    | \$[0-9] | \\["\\nt]             # prices and quoted earlier answers
+)*""", re.X)
 
 
 def unedited(message, thread):
@@ -38,6 +46,34 @@ def unedited(message, thread):
     return (len(blocks) == 2 and hook.get("hidden") is True and hook.get("type") == "text"
             and intake.text(hook.get("text")) and hook["text"].startswith(f"You lead orchestrated work as {thread}, with ")
             and f" --handle {thread} --hook Amp" in hook["text"] and "run.py resume --root " in hook["text"])
+
+
+def visible_card(message):
+    """Return card Markdown, an empty string for silent tool turns, or None to break the batch."""
+    state = message.get("state", {})
+    if not isinstance(state, dict) or state.get("type") != "complete" or state.get("stopReason") == "cancelled":
+        return None
+    blocks = [b for b in message["content"] if b.get("type") == "text"]
+    if any(info.get("hidden") or info.get("collapsed") or info.get("visible", True) is not True
+           for info in (message, message.get("meta", {}), state, *blocks)):
+        return None
+    if any(not isinstance(b.get("text"), str) for b in blocks):
+        return None
+    body = "\n".join(b["text"] for b in blocks if intake.text(b["text"]))
+    if not body:
+        return ""
+    if not HEADING.search(body):
+        return None
+    prose, marker, buttons = body.partition(BUTTONS)
+    if marker:
+        buttons, end, rest = buttons.partition(END_BUTTONS)
+        if not end or rest.strip() or HEADING.search(buttons):
+            return None
+    for line in (prose + "\n" + buttons).split("\n"):
+        if (line.startswith("   ") or line.lstrip().startswith((":::", "---"))
+                or not line.isprintable() or not CARD_LINE.fullmatch(line)):
+            return None
+    return body
 
 
 def timeline(messages, ids, owner, thread):
@@ -66,17 +102,12 @@ def timeline(messages, ids, owner, thread):
             start = len(cards)
             continue
         if message.get("role") == "assistant":
-            state = message.get("state", {})
-            body = "\n".join(b["text"] for b in blocks if b.get("type") == "text" and not b.get("hidden")
-                             and intake.text(b.get("text")))
-            if (not isinstance(state, dict) or state.get("type") != "complete" or state.get("stopReason") == "cancelled"
-                    or "```" in body or "~~~" in body):
+            body = visible_card(message)
+            if body is None:
                 start = len(cards)
-            elif HEADING.search(body):
+            elif body:
                 cards.append((ref, at, body))
                 history.update(intake.digest(cards[-1]).encode())
-            elif body:
-                start = len(cards)
             continue
         if message.get("role") == "user" and meta.get("fromUserID") == owner and unedited(message, thread):
             words = blocks[0].get("text")
@@ -89,7 +120,7 @@ def timeline(messages, ids, owner, thread):
 
 def matches(entry, body):
     # Blocks, ranking and notes can change without changing the card revision.
-    body = body.partition("\n<suggested-replies>\n")[0]
+    body = body.partition(BUTTONS)[0]
     lines = decisions.card_lines({**entry, "status": "open"})
     expected = "\n".join(lines[:-1])
     return (not body.startswith(REVIEW) and HEADING.findall(body).count(entry["id"]) == 1
@@ -98,11 +129,18 @@ def matches(entry, body):
 
 def offered(body, words):
     """Amp sends a button's whole line without the bold label markers."""
-    _, marker, block = body.partition("\n<suggested-replies>\n")
-    lines, end, rest = block.partition("\n</suggested-replies>")
-    if not marker or not end or rest.strip() or "<suggested-replies>" in lines:
-        return False
+    lines = body.partition(BUTTONS)[2].partition(END_BUTTONS)[0]
     return any(re.sub(r"\*\*([^*]+)\*\*", r"\1", line) == words for line in lines.split("\n"))
+
+
+def quotes_option(entry, letter, suffix):
+    option = decisions.one_line(entry["options"][ord(letter) - 97])
+    match = re.fullmatch(r"[.:]? +(.+)", suffix)
+    if not match:
+        return False
+    words = match[1]
+    return words == option or (not entry["question"].startswith(LIMIT) and words.endswith((".", "?", "!"))
+                               and option.startswith(words + " "))
 
 
 def shown_before(run, timeline, reply):
@@ -238,6 +276,8 @@ def selections(run, host, source):
     for key, letter in picks.items():
         if not shown.get(key) or ord(letter) - 97 >= len(shown[key][0]["options"]):
             raise Refusal("No matching current card and option before this reply. " + CONFIRM)
+        if offers and not quotes_option(shown[key][0], letter, reply["text"][match.end():]):
+            raise Refusal("The button must quote the selected option. " + CONFIRM)
     if confirming:
         if reply["count"] <= reply["start"]:
             raise Refusal("Show the exact amp-confirm output first.")
