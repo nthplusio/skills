@@ -1309,19 +1309,10 @@ def moment_from(args):
     return moment.isoformat()
 
 
-NUMBERED_REPLY = "Offer one button listing every numbered answer, such as D7a, D8b."
-
-
-def all_recommended(text):
-    return text.strip().removesuffix(".").casefold().split() == ["all", "recommended"]
-
-
 def ruling_from(args, verb, ident):
     text = text_from(args, "ruling", "ruling")
     if text is None or not text.strip():
         raise Refusal(f"{verb} {ident} needs the owner's own words: pass them with --ruling TEXT or --ruling-file FILE")
-    if verb == "answer" and all_recommended(text):
-        raise Refusal(NUMBERED_REPLY)
     return {"text": text, "at": moment_from(args), "where": args.where}
 
 
@@ -1416,8 +1407,6 @@ def cmd_import(args):
         text = text_from(args, "ruling", "ruling")
         if text is None or not text.strip():
             raise Refusal("import needs the owner's own words: pass them with --ruling TEXT or --ruling-file FILE")
-        if args.kind == "ask" and all_recommended(text):
-            raise Refusal(NUMBERED_REPLY)
         entry.update(status="answered" if args.kind == "ask" else "vetoed", consequences=None,
                      ruling={"text": text, "at": at, "where": args.where})
     else:

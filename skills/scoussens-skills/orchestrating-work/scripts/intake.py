@@ -11,13 +11,17 @@ from pathlib import Path
 import re
 import subprocess
 
-import decisions
 import lifecycle
 import persistence as store
 from persistence import Refusal
 
 
 recorded_view = ContextVar("recorded_view", default=False)
+NUMBERED_REPLY = "Offer one button listing every numbered answer, such as D7a, D8b."
+
+
+def all_recommended(words):
+    return words.strip().removesuffix(".").casefold().split() == ["all", "recommended"]
 
 
 def digest(value):
@@ -334,10 +338,10 @@ def observe(run, source, conversation, part, principal, *, rule=False, words=Non
             or not text(permission.get("kind")) or permission.get("goal") != run.goal["id"]
             or permission.get("scope") not in ("goal", member or run.workspace.name)):
         raise Refusal("the observed source part does not authorize this goal or run")
-    if permission["kind"] == "ruling" and decisions.all_recommended(original["text"]):
+    if permission["kind"] == "ruling" and all_recommended(original["text"]):
         link = run.goal.get("rulings", {}).get(permission.get("decision"))
         if not link or link["observation"]["id"] != key:
-            raise Refusal(decisions.NUMBERED_REPLY)
+            raise Refusal(NUMBERED_REPLY)
     if rule and (original.get("active") is not True or not text(original.get("restrictions"))
                  or original.get("requiresOwner") is not False or permission.get("action") not in ("archive", "launch")):
         raise Refusal("revoked or restricted host rule; a rule cannot supply owner consent")

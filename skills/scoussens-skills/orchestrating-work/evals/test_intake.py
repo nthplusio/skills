@@ -714,6 +714,30 @@ class NamedButtons(unittest.TestCase):
 
 
 class RecordedBatches(unittest.TestCase):
+    def test_newly_readable_earlier_card_keeps_the_original_receipt(self):
+        for revision in (HistoricalCards.previous, "00f74b7d87859b01d7c63a865083058e77424952"):
+            for words in ("All recommended", "D2a"):
+                with self.subTest(revision=revision, words=words):
+                    case = HistoricalCards()
+                    case.previous = revision
+                    self.addCleanup(case.doCleanups)
+                    case.setUp()
+                    with case.previous_writer():
+                        first = case.show(question="Which units?", at=ago(5), block="one/review")
+                        first["content"][1]["text"] += "\n\n~~Done~~"
+                        mid = case.answer("Not yet", protocolMessageID="mid", createdAt=ago(4))
+                        second = case.show("D2", at=ago(3))
+                        answer = case.answer(words)
+                        case.publish(first, mid, second, answer)
+                        case.enter()
+                        case.ok("reply-card", *case.source, "--part", "D2", "--text", words, *case.writer())
+                    case.upgrade()
+                    case.observe()
+                    case.link("D2")
+                    case.refused("reply-card", *case.source, "--part", "D1", "--text", words, *case.writer())
+                    case.publish(first, mid, {**second, "protocolMessageID": "other"}, answer)
+                    case.link("D2", reject=True)
+
     def test_generated_sibling_changes_preserve_only_recorded_parts(self):
         for size, action in product((2, 3), ("keep", "replace", "supersede")):
             with self.subTest(size=size, action=action):

@@ -1260,16 +1260,6 @@ class Import(CliTest):
 
     AT = "2026-12-14T09:30:00-06:00"
 
-    def test_an_unnamed_batch_cannot_answer_or_import_a_decision(self):
-        self.add("Which date?")
-        self.ok("shown", "D1", "--where", "message 39")
-        before = self.ledger.read_bytes()
-        for args in (("answer", "D1"), ("import", "--question", "Which date?")):
-            for words in ("All recommended", " ALL  Recommended. ", "all\nrecommended"):
-                self.refused(self.run_cli(*args, "--ruling", words, "--at", self.AT, "--where", "message 40"),
-                             "one button", "D7a, D8b")
-                self.assertEqual(self.ledger.read_bytes(), before)
-
     def test_a_ruled_decision_goes_in_closed_under_the_number_the_owner_knows(self):
         self.assertEqual(self.ok("import", "--id", "d19", "--question", "Phase 2 keeps single row actions as buttons.",
                                  "--ruling", "D19a", "--at", self.AT, "--where", "message 40").out, "D19\n")

@@ -308,6 +308,9 @@ def timeline(messages, ids, owner, thread, silent_calls=()):
     cards, replies, latest, prior, refused = [], {}, {}, {}, {}
     first, conflicts = {}, set()
     history = hashlib.sha256()
+    # Older receipts counted some newly readable displays as breaks, even before unrelated answers.
+    old_history = hashlib.sha256()
+    old_count = old_start = 0
     boundaries = []
     start = 0
     for message in messages:
@@ -346,9 +349,12 @@ def timeline(messages, ids, owner, thread, silent_calls=()):
                     refused[ref] = str(error)
                 if keys:
                     latest.update(dict.fromkeys(keys))
-                    history.update(intake.digest(["unreadable", keys]).encode())
+                    unreadable = intake.digest(["unreadable", keys]).encode()
+                    history.update(unreadable)
+                    old_history.update(unreadable)
             boundaries.append((len(cards), ref, "edited or unreadable" if role == "user" else "break"))
             start = len(cards)
+            old_start = old_count
             continue
         if role == "assistant":
             if body.startswith(REVIEW):
@@ -356,7 +362,15 @@ def timeline(messages, ids, owner, thread, silent_calls=()):
                 boundaries.append((len(cards) + 1, ref, "break"))
             card = (ref, at, body)
             cards.append(card)
-            history.update(intake.digest(card).encode())
+            display = intake.digest(card).encode()
+            history.update(display)
+            if re.search(r"^   |~~|~(?=\S)[^~]*?(?<=\S)~", body, re.M):
+                old_history.update(intake.digest(["unreadable", keys]).encode())
+                old_start = old_count
+                boundaries.append((len(cards), ref, "break"))
+            else:
+                old_history.update(display)
+                old_count += 1
             # Reprinting the original cannot make two meanings for one number unambiguous.
             latest.update({key: None if key in conflicts else card for key in keys})
             continue
@@ -365,9 +379,11 @@ def timeline(messages, ids, owner, thread, silent_calls=()):
             if intake.text(words) and not words.startswith(("[orchestrating-work:watchdog]", "Orchestration watchdog:")):
                 replies[ref] = {"at": at, "text": words, "count": len(cards), "start": start,
                                 "latest": latest.copy(), "boundary": len(boundaries),
+                                "previousStamp": intake.digest([old_history.hexdigest(), old_start, owner, at, words]),
                                 "stamp": intake.digest([history.hexdigest(), start, owner, at, words])}
         boundaries.append((len(cards), ref, "owner" if ref in replies else "edited or unreadable"))
         start = len(cards)
+        old_start = old_count
     return {"cards": cards, "replies": replies, "latest": latest, "prior": prior, "refused": refused,
             "boundaries": boundaries}
 
@@ -555,7 +571,7 @@ def recorded_choice(entry, words):
     """Read an existing ruling against its own card. Never infer a target from the display order."""
     if letter := re.fullmatch(LETTER, words.strip().removesuffix(".").strip(), re.I):
         return (letter[1] or letter[2]).lower()
-    if decisions.all_recommended(words):
+    if intake.all_recommended(words):
         return recommended(entry)
 
 
@@ -567,22 +583,23 @@ def original_reply(lead, host, source):
     return reply
 
 
-def batch_evidence(lead, host, source, permission):
+def recorded_reply(lead, host, source, permission):
     """Recheck the original displays and owner turns, independent of later rulings on sibling cards."""
     reply = original_reply(lead, host, source)
-    if batch_keys(lead, host, reply) != permission["batch"] or reply["stamp"] != permission["ampStamp"]:
+    if (permission["ampStamp"] not in (reply["stamp"], reply["previousStamp"])
+            or "batch" in permission and batch_keys(lead, host, reply) != permission["batch"]):
         raise Refusal("The original batch or owner reply changed. " + CONFIRM)
-    return reply
+    return {**reply, "stamp": permission["ampStamp"]}
 
 
 def selections(run, host, source, *, recorded=None):
     timeline = host["ampTimeline"]
-    if recorded and "batch" in recorded:
-        reply = batch_evidence(run.lead, host, source, recorded)
+    if recorded:
+        reply = recorded_reply(run.lead, host, source, recorded)
     else:
         reply = original_reply(run.lead, host, source)
-    if not recorded and decisions.all_recommended(reply["text"]):
-        raise Refusal(decisions.NUMBERED_REPLY)
+    if not recorded and intake.all_recommended(reply["text"]):
+        raise Refusal(intake.NUMBERED_REPLY)
     confirming = reply["text"].startswith("Confirm ")
     latest = reply["latest"]
     if confirming:
@@ -608,8 +625,7 @@ def selections(run, host, source, *, recorded=None):
             raise Refusal("A button must start with one numbered choice. " + CONFIRM)
         picks = {numbered: (match[2] or match[3]).lower()}
     elif not confirming:
-        if (recorded and recorded["ampStamp"] == reply["stamp"]
-                and (key := recorded["decision"]) in shown
+        if (recorded and (key := recorded["decision"]) in shown
                 and (label := recorded_choice(shown[key][0], reply["text"]))):
             picks = {key: label}
         else:
