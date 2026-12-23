@@ -89,7 +89,11 @@ For **design decisions**, the owner can also write `D7a`, `7 a. 8 b.`, `7a 8b`, 
 
 **The export cannot reveal a rewrite that leaves no visible difference on first inspection.** If in doubt, ask for a fresh direct reply after the current card.
 
-Known limit: the reader can read an option such as `Send at 9 a.m. daily.` as a second numbered choice and refuse the button. Ask for a numbered reply.
+Known limits of the reader:
+
+- It misses a reworded card that has a word before its number, such as `Decision D7: …`, or that uses HTML tags or field headings without a colon. If that repeat swaps the options, a design answer still counts toward the earlier card. Print the card with `decisions.py card`. Launch limits and grants are unaffected, because they need the owner's exact words.
+- A line that starts with a decision number, followed later in the same message by a line starting `Now:` or `Example:`, rules out that decision's earlier card. Show the card again and ask for a fresh reply.
+- It can read an option such as `Send at 9 a.m. daily.` as a second numbered choice and refuse the button. Ask for a numbered reply.
 
 For a **launch limit**, use the exact question `Worker start limit for goal <goal-id>?` with options such as `Limit this goal to 5 worker starts.` and `Remove the worker start limit.` Repeat the recommended option verbatim. Offer each whole option as a button, for example `**D7b.** Remove the worker start limit.` The owner can also type `D7b. Remove the worker start limit.` Their own message must contain the number, letter and entire matching option, even when linking an earlier ruling. A letter alone, `D7b`, other words or `All recommended` cannot change the limit.
 
