@@ -24,7 +24,7 @@ def items(plan):
 
 
 def check_seats(plan, settings, lifecycle, overrides=None):
-    """Compare the active profile's assignments, including any retry models chosen at reserve."""
+    """Compare the active profile's assignments with recorded seats and due retries substituted."""
     errors, warnings = [], []
     if not any(task.get("seat") for task in plan["tasks"]):
         return errors, warnings  # Legacy model-only runs have no seat contract.
@@ -51,7 +51,7 @@ def check_seats(plan, settings, lifecycle, overrides=None):
     lead = plan.get("leadModel", seats["lead"])
     reasons = {description.casefold() for _, description in lifecycle.SEATS.values()}
     workers = sum(task["type"] == "worker" for task in plan["tasks"])
-    above = 0
+    above = []
     try:
         lead_rank, standard = rank(lead), rank(seats["worker"])
         for task in plan["tasks"]:
@@ -63,7 +63,7 @@ def check_seats(plan, settings, lifecycle, overrides=None):
             if actual > lead_rank:
                 warnings.append(f"{name}: {model} ranks above the lead {lead}")
                 if task["type"] == "worker":
-                    above += 1
+                    above.append(name)
             if actual > standard:
                 reason = " ".join(task.get("seatReason", "").casefold().split())
                 if not reason or reason in reasons:
@@ -71,8 +71,9 @@ def check_seats(plan, settings, lifecycle, overrides=None):
                 reasons.add(reason)
     except (ValueError, lifecycle.LifecycleError) as err:
         return [str(err)], warnings
-    if above * 2 > workers:
-        errors.append(f"{above} of {workers} worker tasks rank above the lead {lead}; lower worker seats or raise the lead")
+    if len(above) * 2 > workers:
+        errors.append(f"{len(above)} of {workers} worker tasks rank above the lead {lead}: {', '.join(above)}; "
+                      "lower worker seats for future attempts or raise the lead, then sync")
     return errors, warnings
 
 

@@ -745,7 +745,7 @@ def changes_files(task):
     return task.get("type") != "verifier" and bool(task.get("pathsAllowed"))
 
 
-def check_plan(plan, settings, depth, kinds=None, quality=None):
+def check_plan(plan, settings, depth, kinds=None, run=None):
     """Return (errors, warnings). An error stops init and sync; a warning does not. The shape comes
     from assets/plan.schema.json; the rules below it are the ones a schema cannot state. kinds are the
     run's agent kinds, or None when none are known yet."""
@@ -771,7 +771,8 @@ def check_plan(plan, settings, depth, kinds=None, quality=None):
         warnings.append("plan.acceptanceCriteria is empty; the final check has nothing to check against")
     if any(path[:1] in (("tasks",), ("outcomes",), ("leadModel",)) for path, _ in shape):
         return errors, warnings
-    seat_errors, seat_warnings = sibling("planning").check_seats(plan, settings, lifecycle())
+    models = run.seat_models() if run else None
+    seat_errors, seat_warnings = sibling("planning").check_seats(plan, settings, lifecycle(), models)
     errors.extend(seat_errors)
     warnings.extend(seat_warnings)
     if any(t.get("seat") for t in tasks) and (not all(t.get("seat") for t in tasks) or not plan.get("acceptanceCriteria")):
@@ -853,6 +854,7 @@ def check_plan(plan, settings, depth, kinds=None, quality=None):
                                 f"seat, because {how}; keep it to work small enough to be worth that, or remove agent "
                                 "and launch a kind that can be given the seat")
     if not shape:
+        quality = run.quality if run else None
         active_ids = {c["id"] for c in sibling("quality").active(quality, {"run"})} if quality else None
         errors += sibling("planning").check(plan, active_ids)
         errors += sibling("routing").check(plan, settings)
@@ -1043,9 +1045,7 @@ class Run:
             # Migrated seat plans predate model ranks. Keep their frozen seats, even if local settings changed.
             config = sibling("skills_config")
             self.settings["model_ranks"] = config.defaults(config.load_declaration(DECLARATION)["properties"]["model_ranks"])
-        tasks = self.plan.get("tasks")
-        self.tasks = {t["name"]: resolved_task(t, self.settings) for t in (tasks if isinstance(tasks, list) else [])
-                      if isinstance(t, dict) and isinstance(t.get("name"), str)}
+        self.tasks = self.resolved_tasks()
         self.rows = {r["name"]: r for r in self.state["tasks"]}
         self.adopted = self.state["adopted"]
         self.ledger_file, fault = ledger_path(self.meta["root"])
@@ -1084,6 +1084,11 @@ class Run:
             self.limits = sibling("findings").current_limits(self)
             if self.limits is None:
                 self.goal["status"] = "open"
+
+    def resolved_tasks(self):
+        tasks = self.plan.get("tasks")
+        return {t["name"]: resolved_task(t, self.settings) for t in (tasks if isinstance(tasks, list) else [])
+                if isinstance(t, dict) and isinstance(t.get("name"), str)}
 
     def ledger_path(self):
         """The ledger for this run's authorized workspace."""
@@ -1603,6 +1608,25 @@ class Run:
         if row["status"] == "pending":
             return self.tasks[row["name"]]["model"]
         return self.suggested_model(row) or row["model"]
+
+    def seat_models(self):
+        """Count each task once. A reservation binds its model until dispatch or release."""
+        models = {}
+        for name, task in self.tasks.items():
+            row = self.rows.get(name)
+            if not task.get("seat") or not row or row["status"] == "pruned":
+                continue
+            bound = self.slots.get(name, {}).get("assignment", {}).get("model")
+            if bound:
+                models[name] = bound
+            elif row["status"] == "pending" or row["type"] == "verifier":
+                continue  # The active profile supplies the seat.
+            elif self.retry_reason(row) and not self.superseded(name) and row["attempts"] < self.limit(row):
+                if not task.get("modelHold"):
+                    models[name] = self.launch_model(row)
+            else:
+                models[name] = row["model"]
+        return models
 
     def running(self):
         return [r for r in self.rows.values() if r["status"] == "running"]
@@ -3146,8 +3170,8 @@ def receipt_refusal(report):
 # Commands
 # --------------------------------------------------------------------------
 
-def plan_or_refuse(plan, settings, depth, kinds=None, quality=None):
-    errors, warnings = check_plan(plan, settings, depth, kinds, quality)
+def plan_or_refuse(plan, settings, depth, kinds=None, run=None):
+    errors, warnings = check_plan(plan, settings, depth, kinds, run)
     if errors:
         raise Refusal("plan.json has problems:\n  " + "\n  ".join(errors + warnings))
     return warnings
@@ -3208,11 +3232,10 @@ def cmd_check(args):
     if (workspace / "state.json").exists():
         run = Run(workspace)
         settings, depth, kinds = run.settings, run.meta["depth"], run.meta["agents"]["kinds"]
-        quality = run.quality
     else:
         settings, depth, kinds = load_settings(args.root)[0], args.depth, None
-        quality = None
-    return {"ok": True, "warnings": plan_or_refuse(plan, settings, depth, kinds, quality)}
+        run = None
+    return {"ok": True, "warnings": plan_or_refuse(plan, settings, depth, kinds, run)}
 
 
 MODEL_RECOVERY = ("Refresh approved backup_seats with sync --refresh-settings or confirm quota recovery and "
@@ -3276,7 +3299,9 @@ def cmd_sync(args):
         else:
             warning = (f"discovery.json no longer maps the agents of {run.meta['harness']}; the run keeps the kinds "
                        "it recorded earlier")
-        warnings = plan_or_refuse(run.plan, run.settings, run.meta["depth"], run.meta["agents"]["kinds"], run.quality)
+        if args.model_event or args.refresh_settings:
+            run.tasks = run.resolved_tasks()
+        warnings = plan_or_refuse(run.plan, run.settings, run.meta["depth"], run.meta["agents"]["kinds"], run)
         snapshot_policy(run.settings, run.plan, root)
         run.settings["ledgerRequired"] |= required
         run.settings["seatPlan"] = seat_plan
@@ -3284,7 +3309,6 @@ def cmd_sync(args):
             raise Refusal("every task needs a configured seat")
         if previous_policy and previous_policy != run.settings["policy"]:
             run.attention(f"Determination changed from {previous_policy} to {run.settings['policy']}; applies to new choices only")
-        run.tasks = {t["name"]: resolved_task(t, run.settings) for t in run.plan["tasks"]}
         if warning:
             warnings.append(warning)
         run.meta["root"] = str(root)
@@ -3789,10 +3813,10 @@ def cmd_reserve(args):
         run = open_run(args)
         row, task = run.row(args.task), run.tasks.get(args.task)
         assignment = launch_gate(run, row, args.reuse)
-        errors, warnings = sibling("planning").check_seats(run.plan, run.settings, lifecycle(),
-                                                            {args.task: run.launch_model(row)})
-        if errors:
+        errors, warnings = sibling("planning").check_seats(run.plan, run.settings, lifecycle(), run.seat_models())
+        if errors and not assignment.get("recovery"):
             raise Refusal("cannot reserve:\n  " + "\n  ".join(errors + warnings))
+        warnings.extend(errors)
         row["reserved"] = reservation(run, row, assignment, args.reuse)
         row["lastUpdate"] = now()
         run.save()
