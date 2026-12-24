@@ -101,6 +101,7 @@ After an upgrade, keep existing receipts for unchanged originals, including earl
 
 Known limits of the reader:
 
+- After an upgrade from an older version, a list directly before a card with no blank line between them can invalidate a later answer, even to a different card. `amp-sources` omits the ruling, `link-ruling` or `brief` reports “The original batch or owner reply changed,” and `reserve` blocks. This approves nothing. Keep the old record. Resolve any open question ahead of it, then publish, claim and show the affected question under a new number, separate from any list. Reconcile delivery and record a fresh numbered answer with `reply-card`. Use `decisions.py supersede <old> --by <new> --reason …`, refresh the page, route the reply and run `review-decisions`. Reissue the brief citing the new number before reserving.
 - The reader refuses a card message containing a blockquote, even outside the card. Keep quotes in a separate message.
 - The reader can miss a hand-typed rewrite, such as `Decision D7: …`, HTML tags or field headings without a colon. If it misses swapped options, a design answer can still count toward the earlier card. Never restate choices by hand. If that happened, use a new number. A missed repeat can also leave the wrong goal's launch card in view. Never infer the goal from the question alone.
 - A line that starts with a decision number, followed later in the same message by a line starting `Now:` or `Example:`, rules out that decision's earlier card. Check delivery and any outstanding claim before requesting a fresh answer.

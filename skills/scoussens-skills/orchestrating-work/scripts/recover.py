@@ -37,6 +37,7 @@ SCRIPTS = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPTS))
 sys.dont_write_bytecode = True
 import binding  # noqa: E402
+import intake  # noqa: E402
 import lifecycle  # noqa: E402
 import migration  # noqa: E402
 import persistence  # noqa: E402
@@ -157,6 +158,7 @@ def restore(args):
     return out
 
 
+@intake.invocation()
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     sub = parser.add_subparsers(dest="command", required=True)

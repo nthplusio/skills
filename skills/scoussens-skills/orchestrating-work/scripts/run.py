@@ -132,6 +132,7 @@ SKILL = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(SKILL / "scripts"))
 sys.dont_write_bytecode = True
 import binding  # noqa: E402
+import intake  # noqa: E402
 
 DECLARATION = SKILL / "config" / "orchestrate.section.json"
 ASSETS = SKILL / "assets"
@@ -6470,6 +6471,7 @@ def build_parser():
     return parser
 
 
+@intake.invocation()
 def main(argv=None):
     args = build_parser().parse_args(argv)
     if not args.command:
@@ -6487,7 +6489,7 @@ def main(argv=None):
         return 0
     try:
         if args.command == "next" or (args.command == "stop-check" and args.wake != "schedule"):
-            view = sibling("intake").recorded_view
+            view = intake.recorded_view
             token = view.set(True)
             try:
                 out = args.func(args)

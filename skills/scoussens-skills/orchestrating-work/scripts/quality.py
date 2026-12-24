@@ -44,6 +44,7 @@ from pathlib import Path
 import binding
 import coordination
 import findings
+import intake
 import planning
 
 RECORD = "quality.json"
@@ -1414,6 +1415,7 @@ def cmd_status(args):
             "criteria": [{k: c[k] for k in ("id", "scope", "status", "version", "text")} for c in record["criteria"]]}
 
 
+@intake.invocation()
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     sub = parser.add_subparsers(dest="command", required=True)

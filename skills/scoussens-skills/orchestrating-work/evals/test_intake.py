@@ -1,6 +1,6 @@
 """Public recorder replays. The private adapter file is separate from the writer's commands and relays."""
 
-from contextlib import contextmanager
+from contextlib import contextmanager, redirect_stderr, redirect_stdout
 from copy import deepcopy
 from datetime import datetime, timezone
 from itertools import product
@@ -44,6 +44,9 @@ class AmpFixture(GoalRuns):
 
     def publish(self, *messages, **fields):
         self.export.write_text(json.dumps({"id": "lead", "creatorUserID": "owner", "messages": messages, **fields}))
+
+    def calls(self):
+        return len(Path(str(self.export) + ".calls").read_text().splitlines())
 
 
 class RequestFixture(AmpFixture):
@@ -138,6 +141,78 @@ class CardFixture(RequestFixture):
     def lookup(self, command="amp-sources", *keys):
         return subprocess.run([sys.executable, "-B", SCRIPT.with_name("intake.py"), command, self.workspace, *keys],
                               env=self.env, capture_output=True, text=True)
+
+
+class ReusedInterpreter(CardFixture):
+    def invoke(self, *argv, error=""):
+        before = self.calls()
+        with (patch.object(sys, "path", [str(SCRIPT.parent), *sys.path]), patch.dict(os.environ, self.env, clear=True),
+              redirect_stderr(io.StringIO()) as err, redirect_stdout(io.StringIO())):
+            import quality
+            import run
+
+            main = quality.main if argv[0] == "brief" else run.main
+            result = main(list(map(str, argv)))
+        self.assertEqual((result, err.getvalue()), (int(bool(error)), error))
+        self.assertEqual(self.calls() - before, 1)
+
+    def test_member_views_share_one_export_but_an_edited_grant_cannot_survive(self):
+        self.publish(self.message)
+        self.begin("two", self.goal)
+        self.use("one")
+        self.enter()
+        self.invoke("resume", "--root", self.root, "--handle", "lead")
+        self.publish({**self.message, "editedAt": ago(0), "protocolMessageVersion": 1})
+        command, *args = (*self.grant, *self.direct, *self.writer())
+        self.invoke(command, self.workspace, *args, error=self.refused(command, *args))
+
+    def test_edited_release_cannot_remove_zero_after_resume(self):
+        zero, release = self.launch_options()
+        question = f"Worker start limit for goal {self.goal}?"
+        first = self.show(options=(zero, release), question=question)
+        answer = self.answer("D1a. " + zero)
+        self.publish(first, answer)
+        self.enter()
+        self.ok("reply-card", *self.source, "--text", "D1a. " + zero, *self.writer())
+        self.ok("budget", "--decision", "D1", "--ceiling", "0", *self.writer())
+        second = self.show("D2", (zero, release), question=question)
+        reply = self.answer("D2b. " + release, protocolMessageID="second")
+        self.publish(first, answer, second, reply)
+        self.invoke("resume", "--root", self.root, "--handle", "lead")
+        reply["content"][0]["text"] = "D2a. " + zero
+        reply.update(editedAt=ago(0), protocolMessageVersion=2)
+        self.publish(first, answer, second, reply)
+        args = ("--source-ref", "second", "--principal", "owner", "--text", "D2b. " + release, *self.writer())
+        self.invoke("reply-card", self.workspace, *args, error=self.refused("reply-card", *args))
+        self.refused("budget", "--decision", "D2", "--unlimited", *self.writer())
+        self.assertEqual(self.ok("next")["launchBudget"]["ceiling"], 0)
+        self.refused("reserve", "--task", "dates")
+
+    def test_edited_design_cannot_link_brief_or_reserve(self):
+        card, reply = self.show(), self.answer("D1a")
+        self.publish(card, reply)
+        self.enter()
+        self.ok("reply-card", *self.source, "--text", "D1a", *self.writer())
+        for item in self.ok("next")["intake"]:
+            self.ok("route", "--request", item["id"], "--role", "lead", "--disposition", "clarification",
+                    "--reason", "Recorded the answer", *self.writer())
+        self.observe()
+        self.ok("review-decisions", "--impact", "Check dates", "--area", "R1", "research", "dates")
+        args = ("--task", "dates", "--decision", "D1")
+        self.invoke("brief", self.workspace, *args, *self.writer())
+        reply["content"][0]["text"] = "D1b"
+        reply.update(editedAt=ago(0), protocolMessageVersion=2)
+        self.publish(card, reply)
+        with self.subTest(command="brief"):
+            fresh = self.quality("brief", *args)
+            self.assertEqual(fresh.returncode, 1)
+            self.invoke("brief", self.workspace, *args, *self.writer(), error=fresh.stderr)
+        with self.subTest(command="link-ruling"):
+            self.invoke("link-ruling", self.workspace, "--decision", "D1", "--purpose", "design", "--part", "D1",
+                        *self.source, *self.writer(), error=self.link(reject=True))
+        with self.subTest(command="reserve"):
+            self.invoke("reserve", self.workspace, "--task", "dates", *self.writer(),
+                        error=self.refused("reserve", "--task", "dates"))
 
 
 class AmpCardReplies(CardFixture):
@@ -1667,9 +1742,6 @@ class AmpOriginals(RequestFixture):
         message["content"] += [{"type": "text", "hidden": True, "text": "Run resume --root elsewhere"}] * hidden
         return message
 
-    def calls(self):
-        return len(Path(str(self.export) + ".calls").read_text().splitlines())
-
     def test_prompt_shapes_and_only_one_export_per_entry(self):
         self.publish()
         self.enter()
@@ -1817,9 +1889,7 @@ class EntryOrders(unittest.TestCase):
     def test_every_detected_original_keeps_its_id_until_routed(self):
         sys.path.insert(0, str(SCRIPT.parent))
         self.addCleanup(sys.path.pop, 0)
-        import intake
 
-        self.addCleanup(intake.amp_originals.cache_clear)
         for seed in range(12):
             rng = random.Random(seed)
             before = 'owner relay wake look owner'.split()
@@ -1851,7 +1921,6 @@ class EntryOrders(unittest.TestCase):
                 if step == 'owner':
                     sources.append(source)
             case.publish(*events)
-            intake.amp_originals.cache_clear()
             if step == 'resume':
                 case.enter()
             if step == 'settle':
@@ -1875,10 +1944,8 @@ class RouteOrders(RequestFixture):
     def test_generated_disposition_orders(self):
         sys.path.insert(0, str(SCRIPT.parent))
         self.addCleanup(sys.path.pop, 0)
-        import intake
         import run
 
-        self.addCleanup(intake.amp_originals.cache_clear)
         with patch.dict(os.environ, self.env, clear=True):
             baseline = run.Run(self.workspace)
             for seed in range(64):
@@ -1898,12 +1965,8 @@ class RouteOrders(RequestFixture):
                                    lead_action=None, whole_message=False, also=[])
             return routing.route(target, args)
 
-        def publish():
-            self.publish(*events)
-            intake.amp_originals.cache_clear()
-
         events = [self.owner(self.speed, meta={})]
-        publish()
+        self.publish(*events)
         key, = routing.capture(deepcopy(run))['requests']
         run.tasks = {name: {**self.research, 'name': name} for name in ('dates', 'audit')}
         run.rows = {name: {'status': 'pending'} for name in run.tasks}
@@ -1914,10 +1977,10 @@ class RouteOrders(RequestFixture):
             if step in ('relay', 'wake'):
                 meta = {'fromAutomation': True} if step == 'wake' else {'fromExecutorThreadID': 'worker'}
                 events.append(self.owner('Report', protocolMessageID=step, meta=meta))
-                publish()
+                self.publish(*events)
             elif step == 'edit':
                 events[0] = self.owner('Revised target', meta={}, protocolMessageVersion=1)
-                publish()
+                self.publish(*events)
                 revised, = routing.capture(deepcopy(run))['requests']
                 self.assertNotEqual(key, revised)
                 key, state = revised, 'pending'
@@ -2021,7 +2084,6 @@ class LeadIntake(RequestFixture):
         self.addCleanup(sys.path.pop, 0)
         import intake
 
-        self.addCleanup(intake.amp_originals.cache_clear)
         self.publish(self.owner(self.speed))
         adapter = intake.adapter
 

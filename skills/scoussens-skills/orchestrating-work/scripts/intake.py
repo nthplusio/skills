@@ -1,6 +1,7 @@
 """Lead-only intake. The trusted host adapter supplies a local snapshot, never a worker's attachment."""
 
 from collections import Counter
+from contextlib import contextmanager
 from contextvars import ContextVar
 from datetime import datetime, timezone
 from functools import lru_cache
@@ -84,9 +85,8 @@ def message_origin(message, owner=None):
     return "original"
 
 
-@lru_cache(maxsize=1)
 def amp_originals(thread, owner, since):
-    """One export per recorder invocation, shared across member views. Retain only the filtered originals."""
+    """Read the current export and retain only the filtered originals."""
     try:
         result = subprocess.run(["amp", "threads", "export", thread], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                                 check=True, timeout=30)
@@ -94,6 +94,19 @@ def amp_originals(thread, owner, since):
     except (OSError, subprocess.SubprocessError, ValueError):
         raise Refusal("cannot verify the Amp owner or full lead thread export; restore access and retry amp-sources") from None
     return classify_amp(export, thread, owner, since)
+
+
+_read_originals = ContextVar("read_originals", default=amp_originals)
+
+
+@contextmanager
+def invocation():
+    """Share one export across this command's member views. Outside a command, always read fresh."""
+    token = _read_originals.set(lru_cache(maxsize=1)(amp_originals))
+    try:
+        yield
+    finally:
+        _read_originals.reset(token)
 
 
 def classify_amp(export, thread, owner, since):
@@ -180,7 +193,7 @@ def amp_snapshot(run):
             "owners": {goal: [owner]}}
     if recorded_view.get():
         return {**host, "messages": []}
-    originals, prompts, timeline = amp_originals(thread, owner, lead["createdAt"])
+    originals, prompts, timeline = _read_originals.get()(thread, owner, lead["createdAt"])
     prior = {r["source"]: r for r in lead.get("intake", {}).values() if r.get("direct") and not r.get("replaced")
              and r["conversation"] == thread and r["host"] == "Amp"}
     messages = [m.copy() for m in originals]
@@ -624,7 +637,8 @@ def pending_state(args):
             "unverified": [item["id"] for item in todo if item["unverified"]]}
 
 
-if __name__ == "__main__":
+@invocation()
+def main(argv=None):
     import argparse
 
     parser = argparse.ArgumentParser(description="Inspect owner intake without printing the owner's words.")
@@ -639,7 +653,7 @@ if __name__ == "__main__":
     query.add_argument("--message-id", help="require coverage through this host event")
     query.add_argument("--recorded", action="store_true", help="local only after resume; requires --message-id")
     query.add_argument("--tool", help="Amp hook only: check whether pending work blocks this command or these paths")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     if args.command == "pending":
         try:
             result = pending_state(args)
@@ -661,3 +675,8 @@ if __name__ == "__main__":
     sources = [{**{key: m[key] for key in ("id", "author", "revision", "at")}, "kind": m["parts"]["1"]["kind"]}
                for m in snapshot["messages"]]
     print(json.dumps(sources + list(amp_cards.sources(run, snapshot))))
+
+
+if __name__ == "__main__":
+    import intake  # Use the same invocation context as the recorder modules that import intake.
+    intake.main()
