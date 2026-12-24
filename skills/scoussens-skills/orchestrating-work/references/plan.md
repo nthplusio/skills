@@ -94,10 +94,10 @@ If more than half the worker tasks outrank the lead, reconcile existing launches
 | Has clear acceptance checks and a bounded scope | `general` |
 | Requires judgment between alternatives within the approved outcome | `judgment` |
 | Is repetitive, high in volume, and a test or script can check every result | `mechanical` |
-| Checks another task or the integrated result | `verifier` |
+| Checks another task or the integrated result | `verifier`, or `general` or `judgment` when the verifier's model wrote the work |
 | Leads an independently owned slice larger than one context window | `sublead` |
 
-Use the `verifier` seat from another vendor's model when the settings name one and the slice is risky; a different model misses different things.
+Every change needs a check by a different model from the one that wrote it, because a model tends to miss its own mistakes. That checker uses the result the way its user would and reports what it tried. No second person is needed. `init`, `sync` and `reserve` warn when one model both wrote a change and runs every check of it. By default, `judgment` and `verifier` are the same model. To clear the warning, add a verifier with `verifies` set to that task and `seat` set to `general` or `judgment`, whichever is the other model. If every configured seat names one model, ask the owner to configure another, or report the gap with the result. Prefer another vendor's model when the slice is risky.
 
 Use `lead` for ordinary planning and `lead_hard` when decomposition is the hard part. Compare the recommendation with the actual lead. If the host requires the owner to change it, name the model and effort they need to select. A stopped lead cannot switch itself. After recovery, resume the same run and check the effective model.
 

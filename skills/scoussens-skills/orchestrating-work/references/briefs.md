@@ -95,6 +95,7 @@ A handoff the recorder cannot read waits for a resend and costs no launch: the l
 A verifier's brief adds the target task's `scopedGoal`, `acceptance` and `verify` word for word, the exact branch or commit to check, and these rules:
 
 - Run the code. Reading the diff is not a check.
+- Use the result the way the person or program it serves would. Under What I ran, list each thing you tried and what happened.
 - Do not change the target's source files. Commit only your own scripts and notes.
 - If the environment stops you, report `verifier-blocked`. Do not report a weaker pass for a check you could not run.
 

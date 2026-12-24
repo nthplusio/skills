@@ -117,6 +117,26 @@ def check_seats(plan, settings, lifecycle, run=None):
     return errors, warnings
 
 
+def self_checked(plan, settings, lifecycle, covers, run=None):
+    """Warn about each file-changing task whose every check runs on the model that wrote it."""
+    if not any(task.get("seat") for task in plan["tasks"]):
+        return []
+    models = {name: model.partition("@")[0]
+              for name, _, model, _ in effective_seats(plan, settings, lifecycle, run, []) if model}
+    live = [task for task in plan["tasks"] if not task.get("supersededBy") and task["name"] in models]
+    warnings = []
+    for task in live:
+        name = task["name"]
+        if task["type"] == "verifier" or not task.get("pathsAllowed"):
+            continue
+        checks = [t["name"] for t in live if t["type"] == "verifier"
+                  and (t["verifies"] == name if "verifies" in t else name in covers(t))]
+        if checks and all(models[check] == models[name] for check in checks):
+            warnings.append(f"{name}: {models[name]} wrote it and runs every check of it ({', '.join(checks)}); add a "
+                            "verifier of it on a seat with another model, such as general or judgment")
+    return warnings
+
+
 def assign_keys(meta, plan):
     """Bind labels at sync, never at read time. Match only exact, unique subjects across edits."""
     prior = meta.get("planKeys", {})

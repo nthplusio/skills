@@ -447,6 +447,7 @@ Findings: <JSON array>
 """
 
 VERIFIER_HANDOFF = """- Run the code or inspect the actual result. Reading a diff or a summary is not a check.
+- Use the result the way the person or program it serves would. Under What I ran, list each thing you tried and what happened.
 - Do not change the target's files. Commit only your own scripts and notes.
 - If the environment stops you, report `verifier-blocked`. Do not report a weaker pass for a check you could not run.
 - Under Findings, give each criterion id above with met or not met and its evidence. A criterion you did not check is not met.

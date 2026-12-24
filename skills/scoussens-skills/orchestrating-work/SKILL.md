@@ -134,7 +134,7 @@ A helper ends by itself and is never listed. Preserve failed and cancelled attem
 
 ## 7. Check the whole once
 
-Put one final verifier in the plan from the start: a `verifier` task with no `verifies`, whose `dependsOn` lists every producing assignment. It becomes launchable once they have passed and are integrated; point it at the integrated result and the run's acceptance checks.
+Put one final verifier in the plan from the start: a `verifier` task with no `verifies`, whose `dependsOn` lists every producing assignment. It becomes launchable once they have passed and are integrated; point it at the integrated result and the run's acceptance checks. Every change also needs a check by [a different model from the one that wrote it](references/plan.md#choosing-a-seat), using the result as its user would.
 
 If it fails, add a fix task for the owner of each failing contribution, add those tasks to the final verifier's `dependsOn`, and run `sync`. `next` holds the verifier until a fix passes and is integrated. A pass goes stale when another producer finishes after the check started. Check the revised result again. Never carry an earlier pass onto new work.
 

@@ -63,6 +63,31 @@ class Kickoff(Workspace):
         self.assertEqual(self.ok("sync", "--refresh-settings", seen=False)["limits"]["after"]["concurrent"], 2)
         self.assertEqual({r["name"]: r["model"] for r in self.state()["tasks"]}, {"dates": OPUS, "copy": OPUS})
 
+    def test_one_model_may_not_write_a_change_and_run_every_check_of_it(self):
+        final = {"name": "final", "type": "verifier", "dependsOn": ["dates", "copy"], "scopedGoal": "Check it all",
+                 "seat": "verifier", "seatReason": "Independent check"}
+        second = {"name": "use-dates", "type": "verifier", "verifies": "dates", "scopedGoal": "Use the dates",
+                  "seat": "general", "seatReason": "The other model"}
+        work = [{**t, "pathsAllowed": [f"{t['name']}/**"]} for t in self.work]
+        flagged = lambda out: [w.split(":")[0] for w in out["warnings"] if "wrote it and runs every check" in w]
+        self.configure(verifier=OPUS)
+        self.plan(*work, final)
+        self.assertEqual(flagged(self.ok("init")), ["dates"])
+        self.plan(*work, final, second)
+        self.assertEqual(flagged(self.ok("sync", seen=False)), [])
+        # The stronger answer moves all writing to one model, so another one has to do the checks.
+        self.assertIn(f"`{OPUS}` for both, checked by `vendor/top@high`", self.kickoff("questions")["message"])
+        strong = self.kickoff("apply", "--reply", "S2c")["plan"]
+        self.plan(*work, final, **strong)
+        self.assertEqual(flagged(self.ok("sync", "--refresh-settings", seen=False)), [])
+
+    def configure(self, **seats):
+        path = self.root / ".nthplusio-skills/config.json"
+        config = json.loads(path.read_text())
+        config["sections"]["orchestrate"]["seats"].update(lead_hard="vendor/top@high", **seats)
+        config["sections"]["orchestrate"]["model_ranks"].append(["vendor/top"])
+        path.write_text(json.dumps(config))
+
     def test_a_partial_reply_keeps_the_rest_and_an_unclear_one_is_refused(self):
         self.git()
         done = self.kickoff("apply", "--reply", "S2c")

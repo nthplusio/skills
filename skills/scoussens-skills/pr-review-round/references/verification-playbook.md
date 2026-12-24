@@ -32,6 +32,7 @@ List untested lanes explicitly. Preserve coverage exclusions from the repository
 11. [The author's own admissions](#11-the-authors-own-admissions)
 12. [Two branches, one merged result](#12-two-branches-one-merged-result)
 13. [Superseded, duplicate and already-landed PRs](#13-superseded-duplicate-and-already-landed-prs)
+14. [A different model uses the change](#14-a-different-model-uses-the-change)
 
 ---
 
@@ -374,3 +375,28 @@ Give the superseded PR enough review to confirm the claim, not a full trace.
 relation. Same-ticket duplicates that share no file and do not name each other
 show up only in the tracker's list of PRs linked to the ticket. Check that list
 when a tracker is configured.
+
+## 14. A different model uses the change
+
+A model tends to miss its own mistakes, and a diff cannot show what using the
+change is like. Before a PR that changes behavior is approved or landed, have a
+different AI model use it.
+
+- **Who qualifies.** Any model other than the one that wrote the change,
+  including yours. Look for the writer in the commit trailers, the PR body and
+  any linked session. If a person wrote it, any model qualifies. If nothing
+  shows which model did, use an agent that had no part in it and record the
+  writer as unknown.
+- **What it does.** It gets the reviewed head and the behavior to try, without
+  your findings. It works through the real screen, command, API or library the
+  way a user would, and tries at least one input that should fail. It changes
+  no product code.
+- **What to record.** In the PR's evidence, name both models, the head, each
+  thing it tried and what happened. The result holds for that head. After a
+  clean base merge, keep it only when the assessment itself carries over.
+- **What needs none.** Changes nobody can use, such as comments, prose or a
+  test-only edit. Say why you skipped it.
+
+If the harness offers only the model that wrote the change, or the change
+cannot run, that is missing evidence. Give it an owner and an action; never
+report a same-model check as a different one.

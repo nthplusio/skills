@@ -125,7 +125,7 @@ import subprocess
 import sys
 from datetime import datetime, timedelta, timezone
 from fnmatch import fnmatchcase
-from functools import cached_property, lru_cache
+from functools import cached_property, lru_cache, partial
 from pathlib import Path
 
 SKILL = Path(__file__).resolve().parent.parent
@@ -867,7 +867,7 @@ def check_plan(plan, settings, depth, kinds=None, run=None):
             errors.append(f"{label}: only a worker follows a playbook; remove playbook from this {task['type']}")
         if seat:
             allowed = {"worker": ("general", "judgment", "mechanical"),
-                       "verifier": ("verifier",), "subplanner": ("sublead",)}
+                       "verifier": ("verifier", "general", "judgment"), "subplanner": ("sublead",)}
             if seat not in allowed[task["type"]]:
                 errors.append(f"{label}: seat {seat} does not match {task['type']}")
             if not task.get("seatReason"):
@@ -948,12 +948,17 @@ def check_plan(plan, settings, depth, kinds=None, run=None):
             warnings.append(f"no final check: add a verifier with no verifies whose dependsOn lists {', '.join(coded)}, "
                             "so the integrated result is checked once, on the whole")
         elif coded:
-            def covered(final):  # a final that waits on a superseded task covers whatever replaces it
-                return {leaf for wanted in final.get("dependsOn") or [] for leaf in stand_in(by_name, wanted)}
-            gaps = min(([name for name in coded if name not in covered(final)], final["name"]) for final in finals)
+            gaps = min(([name for name in coded if name not in covered(by_name, final)], final["name"]) for final in finals)
             if gaps[0]:
                 warnings.append(f"no final check covers {', '.join(gaps[0])}: add them to {gaps[1]}'s dependsOn")
+        if not errors:
+            warnings += sibling("planning").self_checked(plan, settings, lifecycle(), partial(covered, by_name), run)
     return errors, warnings
+
+
+def covered(tasks, final):
+    """What a final check covers. One that waits on a superseded task covers whatever replaces it."""
+    return {leaf for wanted in final.get("dependsOn") or [] for leaf in stand_in(tasks, wanted)}
 
 
 def model_problem(model):
@@ -3936,6 +3941,8 @@ def cmd_reserve(args):
         if errors and not assignment.get("recovery"):
             raise Refusal("cannot reserve:\n  " + "\n  ".join(errors + warnings))
         warnings.extend(errors)
+        if row["type"] == "verifier" and task:  # Retries may have moved the work to this check's own model.
+            warnings += sibling("planning").self_checked(run.plan, run.settings, lifecycle(), partial(covered, run.tasks), run)
         row["reserved"] = reservation(run, row, assignment, args.reuse)
         row["lastUpdate"] = now()
         run.save()

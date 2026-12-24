@@ -13,7 +13,7 @@ Ask the owner how to run a new goal in one message, before you plan it. Their sa
 | Question | Sets |
 | --- | --- |
 | S1, decisions | `determination` for this run |
-| S2, models | `setup.models`: `economy` uses the general model for judgment work, `strong` uses the judgment model for general work |
+| S2, models | `setup.models`: `economy` uses the general model for judgment work, `strong` uses the judgment model for general work, and the `lead_hard` model for checks when the verifier would otherwise check its own model's work |
 | S3, workers | `setup.concurrent`. `S3=4` picks a number that is not listed |
 | S4, publishing | `authority.pushBranches` and `authority.openPullRequest`. Left out when the root is not in Git |
 

@@ -37,7 +37,11 @@ def model_choices(seats):
     """The saved seats, then one cheaper and one stronger mix of the same models. A mix that changes nothing is left out."""
     if seats["general"] == seats["judgment"]:
         return {"saved": {}}
-    return {"saved": {}, "economy": {"judgment": seats["general"]}, "strong": {"general": seats["judgment"]}}
+    strong = {"general": seats["judgment"]}
+    names = {seat: seats.get(seat, "").partition("@")[0] for seat in ("judgment", "verifier", "lead_hard")}
+    if names["verifier"] == names["judgment"] and names["lead_hard"] not in ("", names["judgment"]):
+        strong["verifier"] = seats["lead_hard"]  # The model that writes everything may not check it too.
+    return {"saved": {}, "economy": {"judgment": seats["general"]}, "strong": strong}
 
 
 def apply(settings, plan):
@@ -59,7 +63,9 @@ def build(settings, git=True):
     models = model_choices(seats)
     texts = {"saved": f"Saved models: `{seats['general']}` for most work, `{seats['judgment']}` for work that needs judgment.",
              "economy": f"Cheaper: `{seats['general']}` for both.",
-             "strong": f"Stronger: `{seats['judgment']}` for both. Costs more."}
+             "strong": f"Stronger: `{seats['judgment']}` for both"
+                       + (f", checked by `{models['strong']['verifier']}`" if "verifier" in models.get("strong", {}) else "")
+                       + ". Costs more."}
     counts = sorted({2, slots, 8})
     questions = [
         {"id": "S1", "title": "How much should I decide without you?",
