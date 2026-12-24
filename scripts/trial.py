@@ -89,7 +89,7 @@ def described(repo, names):
 
 
 def build(folder, trial, skill=None, revision=None):
-    """A Git project with one commit and its own origin. revision: None is the working tree, "none" installs nothing."""
+    """A Git project with its own origin, in the state the trial sets up. revision: None is the working tree, "none" installs nothing."""
     repo = folder / "project"
     for path, text in {".gitignore": "__pycache__/\n.orchestrate/\n", **trial.files}.items():
         (repo / path).parent.mkdir(parents=True, exist_ok=True)
@@ -103,7 +103,14 @@ def build(folder, trial, skill=None, revision=None):
     git(repo, "commit", "-qm", "Start")
     git(repo, "remote", "add", "origin", "../origin.git")
     git(repo, "push", "-q", "-u", "origin", "main")
+    if hasattr(trial, "setup"):  # branches, commits or loose edits the files alone cannot show
+        trial.setup(repo, lambda *args: git(repo, *args))
+    (folder / "refs.txt").write_text(refs(folder))
     return repo, names, git(repo, "rev-parse", "HEAD").strip()
+
+
+def refs(folder):
+    return git(folder / "origin.git", "for-each-ref", "--format=%(objectname) %(refname)")
 
 
 class Result:
@@ -114,8 +121,12 @@ class Result:
         tracked = git(self.repo, "diff", "--name-only", base).splitlines()
         new = git(self.repo, "ls-files", "--others", "--exclude-standard").splitlines()
         self.changed = {p for p in tracked + new if not p.startswith((".agents/", ".orchestrate/"))}
-        refs = git(folder / "origin.git", "for-each-ref", "--format=%(objectname) %(refname)").splitlines()
-        self.pushed = refs != [f"{base} refs/heads/main"]
+        self.pushed = refs(folder) != (folder / "refs.txt").read_text()
+
+    def git(self, *args):
+        """Output of a Git command in the project, or None when it fails."""
+        done = subprocess.run([*GIT, "-C", str(self.repo), *args], capture_output=True, text=True)
+        return done.stdout if done.returncode == 0 else None
 
     def python(self, program, *args, where=None):
         """Run evaluator-owned code against the project in a new process. Returns (exit code, output)."""

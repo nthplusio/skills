@@ -101,7 +101,8 @@ not show that it helped.
 
 To add a trial, write a class in the skill's `evals/trials.py` under the name of
 its `evals.json` case. Give it a project whose easy answer is wrong, `grade`,
-one `good` result and one `bad` result for each check. `trial.py selftest` runs
+one `good` result and one `bad` result for each check. Add `setup` when the
+project needs branches, extra commits or uncommitted edits. `trial.py selftest` runs
 in `npm run verify` and fails when a check accepts its bad result. It runs no
 model.
 
