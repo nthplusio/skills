@@ -12,7 +12,8 @@
       "properties": {
         "from": {"enum": ["owner", "defaults"], "description": "owner when they answered, defaults when they asked for the defaults"},
         "models": {"enum": ["saved", "economy", "strong"]},
-        "concurrent": {"type": "integer", "minimum": 1}
+        "concurrent": {"type": "integer", "minimum": 1},
+        "checker": {"enum": ["different", "saved"], "description": "different moves the verifier seat to a model that does none of the work; saved keeps the owner's choice, and the recorder stops suggesting another"}
       }
     },
     "leadModel": {"type": "string", "pattern": "^[^@\\s]+@[^@\\s]+$", "description": "Actual lead model@effort when different from the configured lead seat"},

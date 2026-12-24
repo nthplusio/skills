@@ -63,29 +63,45 @@ class Kickoff(Workspace):
         self.assertEqual(self.ok("sync", "--refresh-settings", seen=False)["limits"]["after"]["concurrent"], 2)
         self.assertEqual({r["name"]: r["model"] for r in self.state()["tasks"]}, {"dates": OPUS, "copy": OPUS})
 
-    def test_one_model_may_not_write_a_change_and_run_every_check_of_it(self):
+    def test_a_different_checker_is_suggested_and_the_same_model_is_allowed(self):
         final = {"name": "final", "type": "verifier", "dependsOn": ["dates", "copy"], "scopedGoal": "Check it all",
                  "seat": "verifier", "seatReason": "Independent check"}
-        second = {"name": "use-dates", "type": "verifier", "verifies": "dates", "scopedGoal": "Use the dates",
-                  "seat": "general", "seatReason": "The other model"}
         work = [{**t, "pathsAllowed": [f"{t['name']}/**"]} for t in self.work]
-        flagged = lambda out: [w.split(":")[0] for w in out["warnings"] if "wrote it and runs every check" in w]
+        flagged = lambda out: [w for w in out["warnings"] if "wrote it and runs every check" in w]
         self.configure(verifier=OPUS)
+        self.assertIn("(a) `vendor/top@high`, a different model from the ones doing the work. **(recommended)**",
+                      self.kickoff("questions")["message"])
         self.plan(*work, final)
-        self.assertEqual(flagged(self.ok("init")), ["dates"])
-        self.plan(*work, final, second)
-        self.assertEqual(flagged(self.ok("sync", seen=False)), [])
-        # The stronger answer moves all writing to one model, so another one has to do the checks.
-        self.assertIn(f"`{OPUS}` for both, checked by `vendor/top@high`", self.kickoff("questions")["message"])
-        strong = self.kickoff("apply", "--reply", "S2c")["plan"]
-        self.plan(*work, final, **strong)
-        self.assertEqual(flagged(self.ok("sync", "--refresh-settings", seen=False)), [])
+        said = flagged(self.ok("init"))
+        self.assertEqual([w.split(":")[0] for w in said], ["dates"])
+        self.assertIn("consider vendor/top@high", said[0])
+        for reply, checker in (("S5a", "vendor/top@high"), ("S5b", OPUS), ("S2c", "vendor/top@high"), ("S2c S5b", OPUS)):
+            with self.subTest(reply=reply):
+                self.plan(*work, final, **self.kickoff("apply", "--reply", reply)["plan"])
+                synced = self.ok("sync", "--refresh-settings", seen=False)
+                self.assertEqual(self.row("final")["model"], checker)
+                self.assertEqual(flagged(synced), [])
+                self.assertFalse([w for w in synced["warnings"] if w.startswith("final: ")])
+
+    def test_the_strongest_or_only_model_may_check_its_own_work_without_a_word(self):
+        final = {"name": "final", "type": "verifier", "dependsOn": ["dates", "copy"], "scopedGoal": "Check it all",
+                 "seat": "verifier", "seatReason": "Independent check"}
+        work = [{**t, "pathsAllowed": [f"{t['name']}/**"]} for t in self.work]
+        others = dict.fromkeys(("mechanical", "sublead", "step_up"), "vendor/small@low")
+        # The judge model is the highest configured, so the weaker general model is no better a checker.
+        self.configure(verifier=OPUS, **others)
+        self.configure(lead_hard=OPUS)
+        self.assertNotIn("**S5.", self.kickoff("questions")["message"])
+        self.kickoff("apply", "--reply", "S5a", code=1)
+        self.plan(*work, final)
+        self.assertFalse([w for w in self.ok("init")["warnings"] if "runs every check" in w])
 
     def configure(self, **seats):
         path = self.root / ".nthplusio-skills/config.json"
         config = json.loads(path.read_text())
-        config["sections"]["orchestrate"]["seats"].update(lead_hard="vendor/top@high", **seats)
-        config["sections"]["orchestrate"]["model_ranks"].append(["vendor/top"])
+        config["sections"]["orchestrate"]["seats"].update({"lead_hard": "vendor/top@high", **seats})
+        ranks = config["sections"]["orchestrate"]["model_ranks"]
+        ranks += [["vendor/top"]] if ["vendor/top"] not in ranks else []
         path.write_text(json.dumps(config))
 
     def test_a_partial_reply_keeps_the_rest_and_an_unclear_one_is_refused(self):

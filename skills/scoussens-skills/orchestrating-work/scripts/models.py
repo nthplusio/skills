@@ -137,3 +137,19 @@ def tier(model, ranks):
     if not family:
         return ranks.get("*")
     return ranks[max(family, key=lambda name: (len(parse(name)[1]), newness(name), ranks[name]))]
+
+
+def other_model(settings, seats, writers):
+    """The seat whose model is not a writer's and ranks at least as high as each of them, or None. The lowest such
+    rank wins, because it is enough."""
+    ranks = {name: rank for rank, group in enumerate(settings.get("model_ranks", [])) for name in group}
+    floor = [tier(model, ranks) for model in writers]
+    if None in floor:
+        return None
+    found = []
+    for key, value in seats.items():
+        model = value.partition("@")[0]
+        rank = tier(model, ranks)
+        if model not in writers and rank is not None and rank >= max(floor):
+            found.append((rank, key))
+    return min(found, key=lambda pair: pair[0])[1] if found else None

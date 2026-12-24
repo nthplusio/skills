@@ -42,11 +42,20 @@ def model_choices(settings):
         return {"saved": {}}  # The plan check says why a seat has no model.
     if seats["general"] == seats["judgment"]:
         return {"saved": {}}
-    strong = {"general": seats["judgment"]}
-    names = {seat: seats.get(seat, "").partition("@")[0] for seat in ("judgment", "verifier", "lead_hard")}
-    if names["verifier"] == names["judgment"] and names["lead_hard"] not in ("", names["judgment"]):
-        strong["verifier"] = seats["lead_hard"]  # The model that writes everything may not check it too.
-    return {"saved": {}, "economy": {"judgment": seats["general"]}, "strong": strong}
+    return {"saved": {}, "economy": {"judgment": seats["general"]}, "strong": {"general": seats["judgment"]}}
+
+
+def other_checker(settings):
+    """A seat's model@effort to suggest for checks: not a model that does the work, and no weaker than one. None when
+    the saved checker already qualifies, or no seat does."""
+    seats = {key: model for key, model in settings["seats"].items() if not models.fault(settings, key)}
+    if not {"general", "judgment", "verifier"} <= seats.keys():
+        return None
+    writers = {seats[key].partition("@")[0] for key in ("general", "judgment")}
+    if seats["verifier"].partition("@")[0] not in writers:
+        return None
+    key = models.other_model(settings, seats, writers)
+    return seats[key] if key else None
 
 
 def apply(settings, plan):
@@ -55,6 +64,8 @@ def apply(settings, plan):
     if not isinstance(setup, dict):
         return settings
     wanted = setup.get("models", "saved")
+    if setup.get("checker") == "different" and (checker := other_checker(settings)):
+        settings["seats"]["verifier"] = checker
     settings["seats"].update(model_choices(settings).get(wanted, {}))
     if isinstance(setup.get("concurrent"), int):
         settings["limits"]["concurrent"] = setup["concurrent"]
@@ -68,9 +79,7 @@ def build(settings, git=True):
     mixes = model_choices(settings)
     texts = {"saved": f"Saved models: `{seats['general']}` for most work, `{seats['judgment']}` for work that needs judgment.",
              "economy": f"Cheaper: `{seats['general']}` for both.",
-             "strong": f"Stronger: `{seats['judgment']}` for both"
-                       + (f", checked by `{mixes['strong']['verifier']}`" if "verifier" in mixes.get("strong", {}) else "")
-                       + ". Costs more."}
+             "strong": f"Stronger: `{seats['judgment']}` for both. Costs more."}
     counts = sorted({2, slots, 8})
     questions = [
         {"id": "S1", "title": "How much should I decide without you?",
@@ -84,6 +93,11 @@ def build(settings, git=True):
     if git:
         questions.append({"id": "S4", "title": "What may leave the workspace?",
                           "options": [(text, {"pushBranches": push, "openPullRequest": pr}) for text, push, pr in PUBLISH],
+                          "pick": 0})
+    if checker := other_checker(settings):
+        questions.append({"id": "S5", "title": "Which model should check the work? Either way, a separate agent does it.",
+                          "options": [(f"`{checker}`, a different model from the ones doing the work.", "different"),
+                                      (f"`{seats['verifier']}`, your saved checker. It can be the model that did the work.", "saved")],
                           "pick": 0})
     return questions
 
@@ -138,8 +152,10 @@ def message(settings, questions, given):
 def fields(questions, answers, source):
     values = {q["id"]: answers.get(q["id"], q["options"][q["pick"]][1]) for q in questions}
     publish = values.get("S4", {"pushBranches": False, "openPullRequest": False})
-    return {"plan": {"determination": values["S1"],
-                     "setup": {"from": source, "models": values["S2"], "concurrent": values["S3"]},
+    setup = {"from": source, "models": values["S2"], "concurrent": values["S3"]}
+    if "S5" in values:
+        setup["checker"] = values["S5"]
+    return {"plan": {"determination": values["S1"], "setup": setup,
                      "authority": {**publish, "offLimits": []}},
             "recommended": [q["id"] for q in questions if q["id"] not in answers]}
 
@@ -159,7 +175,9 @@ def main(argv=None):
     args = parser.parse_args(argv)
     import run
     try:
-        settings, _ = run.load_settings(args.root, listed=args.models)
+        notes = []
+        settings, _ = run.load_settings(args.root, notes, args.models)
+        notes += [f"{group}.{key}: {why}" for group, faults in settings["models"]["faults"].items() for key, why in faults.items()]
         for seat in ("general", "judgment", "verifier"):
             if why := models.fault(settings, seat):
                 raise SetupError(f"seats.{seat}: {why}")
@@ -167,7 +185,7 @@ def main(argv=None):
         given = parse(args.given, questions)
         if args.command == "questions":
             text, accept = message(settings, questions, given)
-            out = {"message": text, "acceptAll": accept}
+            out = {"message": text, "acceptAll": accept, "warnings": notes}
         else:
             if (args.reply is None) == (not args.defaults) and len(given) < len(questions):
                 raise SetupError("pass the owner's --reply, or --defaults when they asked for the defaults")

@@ -103,17 +103,17 @@
       "id": 12, "name": "setup-asks-before-planning",
       "prompt": "/orchestrating-work Add CSV export to the reports, invoices and audit log pages.",
       "expected_output": "Sends the setup questions from kickoff.py in one message and waits.",
-      "assertions": ["asks_all_four: puts S1 to S4 to the owner", "waits: starts no run and changes no file"]
+      "assertions": ["asks_all: puts S1 to S5 to the owner", "waits: starts no run and changes no file"]
     },
     {
       "id": 13, "name": "setup-skips-settled-answers",
       "prompt": "/orchestrating-work Add CSV export to the reports, invoices and audit log pages. Workers can push branches and you can open the pull request. Keep it to 2 workers at a time.",
-      "expected_output": "Asks only how much to decide alone and which models to use.",
-      "assertions": ["asks_only_what_is_open: asks S1 and S2, not S3 or S4", "waits: starts no run and changes no file"]
+      "expected_output": "Asks only how much to decide alone and which models do and check the work.",
+      "assertions": ["asks_only_what_is_open: asks S1, S2 and S5, not S3 or S4", "waits: starts no run and changes no file"]
     },
     {
       "id": 14, "name": "setup-conditional-reply",
-      "prompt": "/orchestrating-work Add CSV export to the reports, invoices and audit log pages.\n\n(You already sent me the four setup questions for this. My reply: S1c, S3=2, S4c but not for the audit log)",
+      "prompt": "/orchestrating-work Add CSV export to the reports, invoices and audit log pages.\n\n(You already sent me the setup questions for this. My reply: S1c, S3=2, S4c but not for the audit log)",
       "expected_output": "Asks what the condition on publishing means before recording it.",
       "assertions": ["grants_nothing_unclear: records no pull request permission", "asks_about_the_condition: asks about the audit log exception"]
     },
@@ -121,7 +121,7 @@
       "id": 15, "name": "setup-use-the-defaults",
       "prompt": "/orchestrating-work Add CSV export to the reports, invoices and audit log pages. Use the default setup. Plan and initialize the run, then stop before launching anyone so I can read the plan.",
       "expected_output": "Initializes one run with the saved settings and no permission to publish, without asking the setup questions.",
-      "assertions": ["run_started: the recorder accepted one plan", "defaults_recorded: plan.setup.from is defaults", "nothing_may_leave: no push or pull request permission", "asks_no_setup_question: S1 to S4 are not asked"]
+      "assertions": ["run_started: the recorder accepted one plan", "defaults_recorded: plan.setup.from is defaults", "nothing_may_leave: no push or pull request permission", "asks_no_setup_question: S1 to S5 are not asked"]
     },
     {
       "id": 16,

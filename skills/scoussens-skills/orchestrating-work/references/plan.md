@@ -79,7 +79,7 @@ When the same failure recurs or `next.exhausted` names a task, inspect the origi
 
 A seat names a model family and an effort, such as `opus@high` or `astra@medium`. The owner picks those two; the recorder picks the version. It takes the highest one in the model list you give it, so a new release needs no settings change.
 
-1. Before the setup questions, save the harness's current list to a scratch file. The saved harness fact `models.list` says how to get it. The file holds `{"models": [{"id": "vendor/name-5-6", "efforts": ["low", "high"]}]}`; extra fields are ignored. Copy IDs from the harness, never from memory. Leave out `efforts` when the harness does not say.
+1. Before the setup questions, save the harness's current list to a scratch file. The saved harness fact `models.list` says how to get it. The file holds `{"models": [{"id": "vendor/name-5-6", "efforts": ["low", "high"]}]}`; extra fields are ignored. Copy IDs from a source you read in this session and include every family the seats name. A version you remember, infer or find in a skill's examples may already be old. If you can read no source, ask the owner for the list. Leave out `efforts` when the harness does not say.
 2. Pass it as `--models <file>` to `kickoff.py questions`, `kickoff.py apply`, `run.py check` and `run.py init`. `init` prints the chosen models under `seats`. Tell the owner the versions, and pass on any warning about a newer one.
 3. The run keeps those versions, so a release mid-run changes nothing under running work. To move to newer ones, save a fresh list and run `sync --refresh-settings --models <file>`. Running workers stay on the model they started with. Without `--models`, a refresh keeps the versions already chosen.
 
@@ -106,10 +106,14 @@ If more than half the worker tasks outrank the lead, reconcile existing launches
 | Has clear acceptance checks and a bounded scope | `general` |
 | Requires judgment between alternatives within the approved outcome | `judgment` |
 | Is repetitive, high in volume, and a test or script can check every result | `mechanical` |
-| Checks another task or the integrated result | `verifier`, or `general` or `judgment` when the verifier's model wrote the work |
+| Checks another task or the integrated result | `verifier`, or `general` or `judgment` when that model suits the check better |
 | Leads an independently owned slice larger than one context window | `sublead` |
 
-Every change needs a check by a different model from the one that wrote it, because a model tends to miss its own mistakes. That checker uses the result the way its user would and reports what it tried. No second person is needed. `init`, `sync` and `reserve` warn when one model both wrote a change and runs every check of it. By default, `judgment` and `verifier` are the same model. To clear the warning, add a verifier with `verifies` set to that task and `seat` set to `general` or `judgment`, whichever is the other model. If every configured seat names one model, ask the owner to configure another, or report the gap with the result. Prefer another vendor's model when the slice is risky.
+Every change needs a check by an agent that had no part in writing it. That checker uses the result the way its user would and reports what it tried. No second person is needed.
+
+Prefer a different model for the check, because a model tends to miss its own mistakes. Setup question S5 suggests one. `init`, `sync` and `reserve` also suggest one when a single model both wrote a change and runs every check of it while another configured model is at least as strong. Follow the suggestion on the check you already planned where you can: one check may cover several changes. Otherwise add a verifier with `verifies` set to that task on the seat it names. Prefer another vendor's model when the slice is risky.
+
+Use a separate agent on the same model when no other model is available, when every other model is weaker than the writer's, or when the owner chose it. That check counts in full, so hold nothing for it. Say in the report that one model did both.
 
 Use `lead` for ordinary planning and `lead_hard` when decomposition is the hard part. Compare the recommendation with the actual lead. If the host requires the owner to change it, name the model and effort they need to select. A stopped lead cannot switch itself. After recovery, resume the same run and check the effective model.
 

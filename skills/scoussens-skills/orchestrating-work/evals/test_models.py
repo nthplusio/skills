@@ -133,4 +133,9 @@ class Families(Workspace):
             return subprocess.run([sys.executable, "-B", str(SCRIPT.with_name("kickoff.py")), "questions", "--root",
                                    str(self.root), *map(str, args)], capture_output=True, text=True, env=self.env)
         self.assertIn("--models", ask().stderr)
-        self.assertIn("`anthropic/claude-opus-5-9@medium` for work that needs judgment", json.loads(ask(*self.list()).stdout)["message"])
+        full = json.loads(ask(*self.list()).stdout)
+        self.assertIn("`anthropic/claude-opus-5-9@medium` for work that needs judgment", full["message"])
+        self.assertEqual(full["warnings"], [])
+        path = self.root / "short.json"
+        path.write_text(json.dumps({"models": [m for m in listing()["models"] if "fable" not in m["id"]]}))
+        self.assertEqual(json.loads(ask("--models", path).stdout)["warnings"], ["seats.lead_hard: the harness offers no fable model"])
