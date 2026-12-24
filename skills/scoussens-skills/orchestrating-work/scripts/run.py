@@ -863,6 +863,8 @@ def check_plan(plan, settings, depth, kinds=None, run=None):
         if task.get("support") and (not seat or task["type"] != "worker" or task.get("pathsAllowed")
                                     or task.get("openPR") or task.get("agent", "delegate") != "delegate"):
             errors.append(f"{label}: support needs a seated, read-only worker without publication rights")
+        if task.get("playbook") and task["type"] != "worker":
+            errors.append(f"{label}: only a worker follows a playbook; remove playbook from this {task['type']}")
         if seat:
             allowed = {"worker": ("general", "judgment", "mechanical"),
                        "verifier": ("verifier",), "subplanner": ("sublead",)}

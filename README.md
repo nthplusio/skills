@@ -195,7 +195,8 @@ It leans on other skills in the pack: `configuring-skills` for its settings,
 `harness-discovery` for how the harness launches and wakes agents,
 `tracking-projects` for the owner's record, `dashboard` for the status page,
 `decision-needed` for questions to the owner, `agent-handoff` for long briefs,
-`working-tickets` for tickets named in the goal, and `pr-review-round` for the
+`following-playbooks` for the method a worker uses on a bug fix, refactor or
+other known kind of work, `working-tickets` for tickets named in the goal, and `pr-review-round` for the
 pull request that comes out.
 
 `pstack-sync` used to install and adapt Cursor's `orchestrate` plugin as its

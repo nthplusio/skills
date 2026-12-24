@@ -18,7 +18,7 @@ When the receiver is a person or the brief is unusually long, the `agent-handoff
 8. **The working rules** below, word for word, with the path filled in.
 9. **The handoff format** below, word for word, and the file to save it in: `<workspace>/inbox/<task>.<attempt>.md` when the worker shares your disk, or a path in its own checkout that you fetch. A copy you retype or export from a transcript is not the handoff as written. Add no rule of your own about what a heading's line holds: the recorder reads each line as the format gives it.
 
-Leave out how to do the work. Give the goal, the reasons and the checks, and prescribe steps only where their order matters.
+Leave out how to do the work. Give the goal, the reasons and the checks, and prescribe steps only where their order matters. When the kind of work has a known method, name its [playbook](plan.md#choosing-a-playbook) in the plan and the generated brief points the worker to it.
 
 ## Working rules
 
