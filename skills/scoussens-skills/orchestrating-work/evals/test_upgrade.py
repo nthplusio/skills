@@ -543,31 +543,65 @@ class Upgrade(base.Workspace):
         self.assertNotIn(before["labels"]["A2"], keys["labels"].values())
         self.assertEqual(self.ok("next")["decisionQueue"]["gaps"], ["A1", "A2"])
 
-    def test_goal_without_a_membership_list_gets_it_from_the_parent_links(self):
-        sibling = self.records / "another"
-        sibling.mkdir()
-        shutil.copyfile(self.workspace / "plan.json", sibling / "plan.json")
-        self.cli("init", sibling, "--writer", "lead", "--root", self.root, "--goal", self.goal.stem, skill=self.old)
-        goal = json.loads(self.goal.read_bytes())
-        members = goal.pop("members")
-        self.assertEqual(members, sorted([self.workspace.name, "another"]))
-        for path in (self.goal, Path(f"{self.goal}.bak")):
-            path.write_text(json.dumps(goal))
+    def unlisted(self):
+        """Two goals saved before membership lists. Only the first also gets a launch question."""
+        def init(name, *flags):
+            path = self.records / name
+            path.mkdir()
+            shutil.copyfile(self.workspace / "plan.json", path / "plan.json")
+            self.cli("init", path, "--writer", "lead", "--root", self.root, *flags, skill=self.old)
+            return self.records / "goals" / (json.loads((path / "parent.json").read_bytes())["goal"] + ".json")
+
+        init("another", "--goal", self.goal.stem)
+        config = self.root / ".nthplusio-skills/config.json"
+        config.write_text(config.read_text().replace('"dispatches": 2, ', ""))
+        expected = {self.goal: ["another", self.workspace.name], init("separate"): ["separate"]}
+        for path in expected:
+            goal = json.loads(path.read_bytes())
+            del goal["members"]
+            for target in (path, Path(f"{path}.bak")):
+                target.write_text(json.dumps(goal))
         self.recover("save", skill=self.old)
+        self.owned += [path for path in expected if path != self.goal]
+        return expected
+
+    def test_goals_without_a_membership_list_get_it_from_the_parent_links(self):
+        expected = self.unlisted()
         before = self.live()
         preview = self.recover("migrate")
         self.assertTrue(preview["ok"], preview.get("fault"))
         self.assertEqual(self.live(), before)
         self.recover("migrate", *self.apply, "--source", preview["source"])
-        self.assertEqual(json.loads(self.goal.read_bytes())["members"], members)
+        for path, members in expected.items():
+            goal = json.loads(path.read_bytes())
+            self.assertEqual((goal["members"], goal["schemaVersion"], goal["revision"]),
+                             (members, 2, json.loads(before[path])["revision"] + 1))
         self.backups()
         self.recover("rollback", *self.apply)
         self.assertEqual(self.live(), before)
         self.recover("migrate", *self.apply)
         trial = self.recover("rehearse")
-        self.assertEqual(sorted(trial["runs"]), members)
         self.addCleanup(shutil.rmtree, Path(trial["root"]).parent)
+        self.assertEqual(sorted(trial["runs"]), sorted(sum(expected.values(), [])))
         self.assertEqual(self.cli("resume", *self.common)["faults"], [])
+
+    def test_a_lost_run_stops_the_migration_of_goals_without_a_membership_list(self):
+        self.unlisted()
+        before = self.live()
+        link = self.records / "another/parent.json"
+        saved = link.read_bytes()
+        link.unlink()
+        self.assertIn("another has no parent.json", self.recover("migrate", code=1))
+        self.assertIn("another has no parent.json", self.recover("migrate", *self.apply, code=1))
+        link.write_bytes(saved)
+        shutil.move(self.records / "another", self.root / "another")
+        self.assertIn("another/", self.recover("migrate")["fault"])
+        shutil.move(self.root / "another", self.records / "another")
+        shutil.move(self.records / "separate", self.root / "separate")
+        self.assertIn("no run links to goal separate-", self.recover("migrate", code=1))
+        shutil.move(self.root / "separate", self.records / "separate")
+        self.assertEqual(self.live(), before)
+        self.assertTrue(self.recover("migrate")["ok"])
 
     def test_four_rotations_cannot_evict_the_rollback_generation(self):
         self.recover("migrate", *self.apply)

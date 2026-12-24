@@ -22,7 +22,24 @@ def members(records, handle):
     runs, broken = store.runs_of(records, {g["id"] for g in goals})
     if faults or broken or not runs:
         raise store.Refusal((faults + broken or ["missing run history"])[0])
+    empty = [g["id"] for g in goals if not g["members"]]
+    if empty:
+        raise store.Refusal(f"no run links to goal {empty[0]}; restore its runs before migrating")
+    if any("members" not in json.loads(store.goal_path(records, g["id"]).read_bytes()) for g in goals):
+        # Without a saved list, only the parent links name the runs, so a lost link would drop its run.
+        for workspace in store.run_dirs(records):
+            if not store.parent_path(workspace).exists() and writer_of(workspace) in (handle, None):
+                raise store.Refusal(f"{workspace} has no parent.json; restore it, or import the run with the original "
+                                    "recorder if it never had a goal, before migrating")
     return lead, goals, runs
+
+
+def writer_of(workspace):
+    """The run's writer, or None when its state cannot be read."""
+    try:
+        return json.loads((workspace / "state.json").read_bytes())["run"]["writer"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
 
 
 def snapshot(records, handle):
@@ -72,7 +89,10 @@ def check_source(records, lead, files):
     locator, fault = store.read_locator(lead["store"], lead["id"])
     if fault or not locator or store.read_locator(lead["store"], store.lead_id(lead["handle"])) != (locator, None):
         raise store.Refusal(fault or "verify a whole-generation checkpoint with the original runtime before cutover")
-    store.checked_files(locator)
+    lost = sorted(name for name in store.checked_files(locator).keys() - files.keys()
+                  if name.startswith(".orchestrate/") and Path(name).name not in store.TRANSIENT)
+    if lost:
+        raise store.Refusal(f"the latest checkpoint holds {lost[0]}, which is missing here; restore it before migrating")
     for name in store.generation_targets(files):
         store.check_fallback(records.parent / name, json.loads(files[name]))
 
