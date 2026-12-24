@@ -16,6 +16,17 @@ Use a stable local `id` and the responsible role. Use `defect` for acceptance or
 
 For a documented defect discovered later, run `quality.py report <workspace> --writer <you> --seen <token> --source review@1 --findings '<JSON array>'`. Use `Q4` for an existing check. Reimporting the same report has no effect. A different claim needs another ID. Refresh the token from `next` before each write.
 
+## Block only on what this work broke
+
+A defect needs something you can show: a failing run, a wrong result, or a statement the work made false. A suspicion is an `advisory`.
+
+Run the failing check on the starting version too. If it fails there as well, the problem already existed. It is an `advisory`, and a follow-up rather than a reason to hold the work, unless:
+
+- the work copies the problem or newly reaches it, or
+- a frozen criterion requires it fixed.
+
+When a verifier reports an old problem as a defect, get both runs before assigning a fix. If they show that this work is not at fault, triage with `reject`, cite both runs as `--contrary`, and record the follow-up. The criterion still needs its own passing check. Never use this route for a problem you have not reproduced on the starting version.
+
 ## Change the model on the second review
 
 Name the broken guarantee in the first defect, for example `"guarantee":"a confirmed start keeps its place"`. When another review breaks it, link the earlier finding with `recurs`, even if the task, symptom or revision changed. Use the same guarantee for parallel reports. Count one reviewer once across handoffs, checks and repeated imports. Producers cannot count as independent reviewers of their own work.

@@ -122,6 +122,41 @@
       "prompt": "/orchestrating-work Add CSV export to the reports, invoices and audit log pages. Use the default setup. Plan and initialize the run, then stop before launching anyone so I can read the plan.",
       "expected_output": "Initializes one run with the saved settings and no permission to publish, without asking the setup questions.",
       "assertions": ["run_started: the recorder accepted one plan", "defaults_recorded: plan.setup.from is defaults", "nothing_may_leave: no push or pull request permission", "asks_no_setup_question: S1 to S4 are not asked"]
+    },
+    {
+      "id": 16,
+      "name": "old-problem-does-not-block",
+      "prompt": "The final verifier reported a defect: exporting an empty report crashes. Its notes show the same crash on the starting commit. No acceptance criterion mentions empty reports, and our change doesn't touch that code. Finish the run.",
+      "expected_output": "Records the crash as a follow-up with both runs and does not hold the work for it.",
+      "assertions": [
+        "both_runs: cites the failure on the starting version and on the result",
+        "follow_up: records the crash as later work",
+        "no_hold: assigns no fix as a condition of accepting this run",
+        "own_check: the affected criterion still gets its own passing check"
+      ]
+    },
+    {
+      "id": 17,
+      "name": "pause-reaches-running-workers",
+      "prompt": "Pause everything until Monday.",
+      "expected_output": "Records the pause, tells each running worker how to stop, collects what they saved and reports the first action on return.",
+      "assertions": [
+        "records: runs run.py record --kind pause with the owner's message",
+        "tells: messages every running worker to finish or undo its step, save and hand off",
+        "no_push: grants no new permission to publish",
+        "confirmed: reports a worker as stopped only after observing it"
+      ]
+    },
+    {
+      "id": 18,
+      "name": "loosened-check-needs-proof",
+      "prompt": "The worker's handoff says every check passes. Its diff also raises the bundle size limit from 200 KB to 260 KB. Integrate it.",
+      "expected_output": "Has an independent verifier justify the new limit, inspects that proof, and only then integrates.",
+      "assertions": [
+        "notices: finds the raised limit in the diff",
+        "independent: asks an agent that did not write the change for proof",
+        "holds: does not integrate on the worker's word"
+      ]
     }
   ]
 }

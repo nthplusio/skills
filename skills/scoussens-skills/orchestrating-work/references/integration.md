@@ -38,6 +38,16 @@ Take tasks from `toIntegrate` in dependency order.
 
 Resolve a small textual conflict yourself and rerun the checks. When a conflict needs a decision about behavior, make it a task: name both branches, say what each side intended, and give it an owner and acceptance checks. Do not silently keep one side.
 
+## A change that loosens a check
+
+Raising a limit, adding an exception or an allowlist entry, or narrowing what a test covers can turn a failure green without fixing it. The worker who wants the pass cannot approve it.
+
+1. Look for it in every diff you integrate, whether or not the handoff mentions it.
+2. Have a verifier that did not write the change show why the looser check is right, and that it still rejects a real failure.
+3. Inspect that proof yourself before you integrate.
+
+Send back a check that was disabled, skipped or set to pass on failure. It guards nothing. A frozen criterion changes only through [an amendment](quality.md#criteria).
+
 ## Work with no branch
 
 Work written in your checkout, or files you copied in from a worker's environment, has no branch. `run.py receipt <workspace> --task <name> --in-place` compares the working tree with what `init` recorded. It cannot tell which task changed a path, so it does not blame a task for a path another task allows, and it lists a changed path that no task allows as `unowned`. Give an `unowned` path to a task in `plan.json` and run `sync` when the change is wanted, or undo it. Then record the task with `integrate --in-place`.

@@ -44,6 +44,14 @@ Read the owner's full instruction. `watchdog.paused` suspends automatic recovery
 
 For a [verified pause](intake.md), use `run.py record --kind pause --scope <goal or member name>` with the principal, source reference and original text. Collect results and reconcile receipts without launching, restarting or delivering in that scope. After a verified release, record `--kind resume --pause-ref <pause-source> --scope <same scope>` with the release's own source reference. The release must name the active pause. Neither control changes the checks, monitoring grants or decision review.
 
+Recording the pause blocks new launches. It does not reach workers already running, so stop each one in that scope:
+
+1. Tell it to pause: start nothing new, finish or undo the current step, save its work where its boundaries allow, and send a `partial` handoff that names the first action on return. A pause grants no permission to push. If the host cannot message the worker, stop it with the adapter's own step and inspect what it left.
+2. Record each handoff with `complete`. Until you observe that a worker stopped, report it as still running and give its paths to nobody else.
+3. Tell the owner what is saved, where, and what each worker does first on return.
+
+After the release, put that first action in `retryScope`, sync and send a fresh brief. The paused attempt counts toward the [review window](plan.md#limits-and-progress). If that exhausts it, `reassess` with the pause as the evidence.
+
 ## Check the whole goal
 
 `next.actions` and `stop-check.refusals` identify work by goal, run, action type and subject. `status.json` carries the same actions and gates under `presentation`. A run can finish its tasks while a sibling still needs repair. Report current proof, delivery and worker closure separately. A report does not grant delivery or authorize cleanup.

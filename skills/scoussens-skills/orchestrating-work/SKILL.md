@@ -100,7 +100,7 @@ Before you end a turn with tasks running, inspect every agent under `toInspect` 
 
 When an agent finishes, save its final message to a file unedited and run `run.py complete <workspace> --writer <you> --seen <token> --task <name> --attempt <number> --handle-id <handle> --result finished --handoff <file>`. For an agent that died or was stopped without a message, pass `--result error` or `cancelled` with no handoff. Read its notes and follow-ups; each may become a task.
 
-Read [findings](references/findings.md) when a handoff or check reports a defect or advisory, or `next` lists `legacy-review`. Triage each report separately. A passing replay cannot resolve an earlier defect.
+Read [findings](references/findings.md) when a handoff or check reports a defect or advisory, or `next` lists `legacy-review`. Triage each report separately. A passing replay cannot resolve an earlier defect. A problem the starting version already had is [a follow-up, not a blocker](references/findings.md#block-only-on-what-this-work-broke).
 
 `complete` prints `advice` when a result falls short. Follow it:
 
@@ -117,7 +117,7 @@ For findings, documents, observations and other non-Git work, retain the exact c
 `next` lists `toIntegrate`: tasks that changed files, passed every check assigned to them, and are not yet recorded as integrated. Read [references/integration.md](references/integration.md) before the first one. Take them one at a time:
 
 1. `run.py receipt <workspace> --task <name>` confirms the work starts from the commit the task was given and changed only the paths it was allowed. A failed receipt goes back to the worker with the list it prints.
-2. Merge the task's branch into the one integration branch that only you write, and rerun the checks that cover what changed.
+2. Merge the task's branch into the one integration branch that only you write, and rerun the checks that cover what changed. A change that [loosens a check](references/integration.md#a-change-that-loosens-a-check) needs independent proof first.
 3. `run.py integrate <workspace> --writer <you> --seen <token> --task <name> --commit <merge commit>` records it.
 
 When the work is in your own checkout with no branch, pass `--in-place` to `receipt` and `integrate` instead. For a branch its handoff marks `(not pushed)` that your checkout does not hold, `doNow` gives the file-transfer steps. A task under `unlocated` reported success with no branch and did not work in your checkout: find its work and bring it over before you integrate it.
@@ -156,7 +156,7 @@ When the whole orchestration finishes in a repository, load `consolidating-orche
 
 ## Ending a turn
 
-Read the owner's full instruction. `watchdog.paused` suppresses automatic wakes only. Continue authorized corrections. For a real goal pause, follow [pause and release](references/coordination.md#separate-a-goal-pause-from-suspended-monitoring): record `--kind pause`, collect results safely and hold launches, delivery and wakes until an authenticated `--kind resume --pause-ref <pause-source>`. Release grants no monitoring permission. Treat a failed hook or incomplete scan as a recovery fault. Check affected work manually and preserve healthy results.
+Read the owner's full instruction. `watchdog.paused` suppresses automatic wakes only. Continue authorized corrections. For a real goal pause, follow [pause and release](references/coordination.md#separate-a-goal-pause-from-suspended-monitoring): record `--kind pause`, tell running workers how to stop, collect results safely and hold launches, delivery and wakes until an authenticated `--kind resume --pause-ref <pause-source>`. Release grants no monitoring permission. Treat a failed hook or incomplete scan as a recovery fault. Check affected work manually and preserve healthy results.
 
 `run.py stop-check <workspace>` reads the run and says whether you may stop. It cannot keep you running; it finds the stop that would strand the run. Run it before every stop, and again after each interruption. It prints a `verdict`, `next.do`, `return` (how you come back, and by when) and `refusals`, and exits 1 for `continue`.
 
