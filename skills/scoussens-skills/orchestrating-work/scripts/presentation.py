@@ -233,6 +233,8 @@ def verify_reply(run, entry, proof):
                                    and c["where"] == proof["permission"].get("shownIn", c["where"])
                                    and c["where"] == entry["shown"]["where"] for c in claims))):
         raise Refusal("clarify the owner's reply against the current shown options in this scope")
+    if proof["permission"].get("choice") == "command":
+        intake.require_command_grant(run, proof)
 
 
 def reply(run, args):

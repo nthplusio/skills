@@ -423,6 +423,20 @@ def current_grants(run, data):
             yield {**grant, "revoked": None}
 
 
+def require_command_grant(run, proof):
+    """A different grant for the same action cannot answer this card. All denials still apply."""
+    grants = list(current_grants(run, lifecycle.load(run.workspace)))
+    for grant in grants:
+        source = grant["source"]
+        original = source.get("observation", {})
+        if (grant["effect"] == "allow" and source["channel"] == "owner-direct"
+                and all(original[k] == proof[k] for k in ("host", "conversation", "source", "author", "at", "digest"))):
+            matching = [g for g in grants if g["effect"] == "deny" or g == grant]
+            if lifecycle.authorize(None, grant["action"], grant["target"], matching)[0]:
+                return
+    raise Refusal("The command card needs a live grant from this exact owner message.")
+
+
 def recorded_instruction(goal, proof, *, decline=False):
     """A withdrawn proposal may still be declined, but it no longer authorizes work."""
     import directives
