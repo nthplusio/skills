@@ -2203,6 +2203,100 @@ class FullPool(RequestFixture):
         self.assertNotEqual(self.quality(*call).returncode, 0)
 
 
+class CommandCards(CardFixture):
+    def command_card(self, *steps):
+        self.words = self.message["content"][0]["text"]
+        self.ledger("add", "--question", "Allow a push?", "--recommendation", "Send the command",
+                    "--why", "Share the dates", "--now", "Held", "--block", "one/dates",
+                    *(arg for step in steps or (f"Send `{self.words}`.",) for arg in ("--step", step)))
+        self.ledger("render")
+        body = self.ledger("card", "D1")
+        at = ago(0)
+        self.ledger("shown", "D1", "--where", "lead", "--at", at)
+        return {"role": "assistant", "state": {"type": "complete"}, "protocolMessageID": "action",
+                "createdAt": at, "content": [{"type": "text", "text": body}]}
+
+    def test_only_the_commands_own_live_grant_releases_the_task(self):
+        card = self.command_card()
+        answer = self.answer(self.words)
+        self.publish(card, answer)
+        self.enter()
+        self.record_answer(self.words, where="M-original", at=answer["createdAt"])
+        self.assertIn("live grant", self.link(reject=True))
+        grant = self.ok(*self.grant, *self.direct, *self.writer())["grant"]["id"]
+        self.link(purpose="amend", reject=True)
+        self.link()
+        for item in self.ok("next")["intake"]:
+            self.ok("route", "--request", item["id"], "--role", "lead", "--disposition", "clarification",
+                    "--reason", "Recorded the command", *self.writer())
+        self.observe()
+        self.ok("review-decisions", "--impact", "Check dates", "--area", "R1", "research", "dates")
+        self.quality("brief", "--task", "dates", "--decision", "D1").check_returncode()
+        self.assertIn("dates", self.ok("next")["launchable"])
+        self.publish(card, {**answer, "editedAt": ago(0)})
+        self.refused("reserve", "--task", "dates")
+        self.assertIn("live grant", self.quality("brief", "--task", "dates").stderr)
+        other = self.answer(self.words, protocolMessageID="other")
+        revoke = self.answer(f"Revoke {grant} for goal {self.goal} run one", protocolMessageID="revoke")
+        self.publish(card, answer, other, revoke)
+        self.ok(*self.grant, "--source-ref", "other", *self.direct, *self.writer())
+        self.ok("grant", "--revoke", grant, "--source-ref", "revoke", "--principal", "owner", *self.direct, *self.writer())
+        self.assertIn("live grant", self.link(reject=True))
+        self.assertIn("live grant", self.quality("brief", "--task", "dates").stderr)
+        self.assertNotIn("dates", self.ok("next")["launchable"])
+        self.refused("reserve", "--task", "dates")
+
+    def test_command_cannot_complete_a_second_step(self):
+        words = self.message["content"][0]["text"]
+        card = self.command_card(words, "Confirm publication")
+        answer = self.answer(words)
+        self.publish(card, answer)
+        self.enter()
+        self.ok(*self.grant, *self.direct, *self.writer())
+        self.assertIn("one standalone step", self.refused("reply-card", *self.source, "--text", words, *self.writer()))
+
+    def test_command_reaches_reservation_only_after_the_denial_is_revoked(self):
+        card = self.command_card()
+        answer = self.answer(self.words)
+        self.publish(card, answer)
+        self.enter()
+        self.ok(*self.grant, *self.direct, *self.writer())
+        deny = self.answer(self.words.replace("Allow", "Deny"), protocolMessageID="deny")
+        self.publish(card, answer, deny)
+        self.enter()
+        key = self.ok(*self.grant, "--source-ref", "deny", "--deny", *self.direct, *self.writer())["grant"]["id"]
+        self.assertIn("live grant", self.refused("reply-card", *self.source, "--text", self.words, *self.writer()))
+        revoke = self.answer(f"Revoke {key} for goal {self.goal} run one", protocolMessageID="revoke")
+        self.publish(card, answer, deny, revoke)
+        self.enter()
+        self.ok("grant", "--revoke", key, "--source-ref", "revoke", "--principal", "owner", *self.direct, *self.writer())
+        self.ok("reply-card", *self.source, "--text", self.words, *self.writer())
+        self.reserve_dates()
+
+    def test_command_cannot_answer_an_older_changed_or_unrelated_card(self):
+        card = self.command_card()
+        second = self.show("D2")
+        answer = self.answer(self.words)
+        self.publish(card, answer)
+        self.enter()
+        self.ok(*self.grant, *self.direct, *self.writer())
+        changed = deepcopy(card)
+        changed["protocolMessageID"] = "repeat"
+        changed["content"][0]["text"] = card["content"][0]["text"].replace("feature", "another")
+        for messages in ((answer, card), (card, second, answer), (changed, card, answer), (card, changed, answer),
+                         (card, answer, changed), ({**card, "createdAt": answer["createdAt"]}, answer)):
+            self.publish(*messages)
+            self.refused("reply-card", *self.source, "--part", "D1", "--text", self.words, *self.writer())
+        for candidate in ({**answer, "edited": True}, {**answer, "quoted": True},
+                          {**answer, "relay": True}, {**answer, "fromAutomation": True},
+                          self.answer(self.words[:-1]), self.answer(self.words + " D2a"), self.answer("> " + self.words)):
+            self.publish(card, candidate)
+            self.refused("reply-card", *self.source, "--part", "D1", "--text", candidate["content"][0]["text"], *self.writer())
+        self.publish(card, answer)
+        self.refused("reply-card", *self.source, "--part", "D2", "--text", self.words, *self.writer())
+        self.ok("reply-card", *self.source, "--part", "D1", "--text", self.words, *self.writer())
+
+
 class AmpAuthority(CardFixture):
     def deliveries(self, words):
         yield self.owner(words, meta={"fromUserID": "owner"})
@@ -3188,6 +3282,63 @@ class Intake(GoalRuns):
         self.assertIn("pause", self.deliver(self.refused))
         self.original("go", "resume", "Go", scope="one", pauseRef="hold")
         self.deliver(self.ok)
+
+    def amend_date(self, number, words):
+        source, decision = f"date-{number}", f"D{number}"
+        host = self.original(source, "directive", words, scope="one", purpose="amend", criterion="R1")
+        key = self.record("directive", source, words, "--scope", "one")["id"]
+        subprocess.run([sys.executable, "-B", test_run.DECISIONS, "import", "--ledger",
+                        self.root / ".nthplusio-skills/decisions.json", "--kind", "ask", "--question", "Which dates?",
+                        "--ruling", words, "--where", source, "--at", host["messages"][-1]["at"]],
+                       check=True, capture_output=True, env=self.env)
+        self.write("link-ruling", "--source-ref", source, "--principal", "owner", "--purpose", "amend", "--decision", decision)
+        amended = self.quality("amend", "--criterion", "R1", "--decision", decision, "--text", words)
+        self.assertEqual(amended.returncode, 0, amended.stderr)
+        return key, json.loads(amended.stdout)["amendment"]
+
+    def resolve_date(self, key, amendment, *, reject=False):
+        return self.write("resolve-directive", "--request", key, "--reason", "Check date sources",
+                          "--amendment", amendment, reject=reject)
+
+    def test_appended_directives_share_the_current_check(self):
+        self.begin("one")
+        self.enter()
+        self.observe()
+        self.quality("freeze").check_returncode()
+        text = "Do not invent a date"
+        links = []
+        for n, extra in enumerate((" before 1900", "; compare sources.", "\nList conflicts.", " Explain gaps."), 1):
+            text += extra
+            links.append(self.amend_date(n, text))
+            if n == 1:
+                self.resolve_date(*links[0])
+        self.plan(self.research, self.review, rootSlug="one", repoUrl=None, baseBranch=None, acceptanceCriteria=[text])
+        self.ok("sync", seen=False)
+        self.assertIn(links[0][0], self.ok("next")["decisionQueue"]["unresolvedDirectives"])
+        for index in (2, 0, 3, 1):
+            self.resolve_date(*links[index])
+        self.ok("review-decisions", "--impact", "Verify all four requirements", "--area", "R1", "research", "dates")
+        result = self.attempt("dates")
+        self.attempt("review")
+        self.check("--result-file", result, *(arg for key, _ in links for arg in ("--directive", key)))
+        self.assertFalse(self.ok("next")["directiveGaps"])
+
+    def test_a_rewrite_breaks_the_link_even_if_the_original_words_return(self):
+        self.begin("one")
+        self.enter()
+        self.quality("freeze").check_returncode()
+        text = "Do not invent a date before 1900"
+        link = self.amend_date(1, text)
+        longer = self.amend_date(2, text + ". List conflicts.")
+        inserted = self.amend_date(3, text + ". List all conflicts.")
+        self.resolve_date(*longer, reject=True)
+        restored = self.amend_date(4, text)
+        self.resolve_date(*inserted, reject=True)
+        self.resolve_date(*link)
+        self.amend_date(5, text + "0")
+        self.resolve_date(*restored, reject=True)
+        self.amend_date(6, text)
+        self.resolve_date(*link, reject=True)
 
     def test_changed_result_needs_a_linked_amendment_check_and_each_members_disposition(self):
         goal = self.begin("one")["goal"]

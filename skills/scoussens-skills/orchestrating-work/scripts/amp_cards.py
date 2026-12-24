@@ -583,9 +583,27 @@ def original_reply(lead, host, source):
     return reply
 
 
+def command_display(timeline, reply):
+    """An unnumbered command needs one unambiguous display, still current on replay."""
+    if reply["count"] != reply["start"] + 1:
+        raise Refusal("Send the command card alone immediately before the owner's reply.")
+    card = timeline["cards"][reply["start"]]
+    keys = HEADING.findall(card[2])
+    if (len(keys) != 1 or timeline["latest"].get(keys[0]) != card
+            or any(keys[0] in possible_headings(body) or reply["text"] in body
+                   for _, _, body in timeline["cards"][:reply["start"]])):
+        raise Refusal("The command must identify a single current card.")
+    return keys[0], card[2]
+
+
 def recorded_reply(lead, host, source, permission):
     """Recheck the original displays and owner turns, independent of later rulings on sibling cards."""
     reply = original_reply(lead, host, source)
+    if permission.get("choice") == "command":
+        key, _ = command_display(host["ampTimeline"], reply)
+        if key != permission["decision"] or reply["stamp"] != permission["ampStamp"]:
+            raise Refusal("The original command card or reply changed.")
+        return reply
     if (permission["ampStamp"] not in (reply["stamp"], reply["previousStamp"])
             or "batch" in permission and batch_keys(lead, host, reply) != permission["batch"]):
         raise Refusal("The original batch or owner reply changed. " + CONFIRM)
@@ -611,6 +629,18 @@ def selections(run, host, source, *, recorded=None):
         # The recap must not supply its own evidence, or allow a later display to rewrite history.
         latest = timeline["prior"].get(ref, {})
     shown, offers = shown_before(run, timeline, reply, latest)
+    words = reply["text"]
+    if (control := intake.amp_control(words, run.goal["id"], run.workspace.name)) and control.get("effect") == "allow":
+        key, body = command_display(timeline, reply)
+        if key not in shown or recorded_parts(run, source).keys() - {key}:
+            raise Refusal("Show the current action card before the command.")
+        entry = shown[key][0]
+        quoted = rf"(?:(?:Send|Reply with) )?`{re.escape(words)}`\.?"
+        if (entry["options"] or len(entry["steps"]) != 1 or "`" in words
+                or not (entry["steps"][0] == words or re.fullmatch(quoted, entry["steps"][0]))
+                or body != "\n".join(decisions.card_lines({**entry, "status": "open"}))):
+            raise Refusal("Use one standalone step quoting the exact owner command.")
+        return reply, shown, {key: "command"}
     match = BUTTON_CHOICE.match(reply["text"])
     numbered = "D" + match[1] if match else None
     limit = shown.get(numbered) and shown[numbered][0]["question"].startswith(LIMIT)
@@ -717,7 +747,7 @@ def proof(run, host, source, principal, *, decision=None, part=None, words=None,
     if entry.get("supersededBy") or entry["status"] not in ("open", "answered"):
         raise Refusal("Check the current decision and ask about the replacement instead.")
     label = picks[decision]
-    option = entry["options"][ord(label) - 97]
+    option = reply["text"] if label == "command" else entry["options"][ord(label) - 97]
     if entry["ruling"] and entry["ruling"]["text"] not in (reply["text"], option):
         original = entry["ruling"]["text"]
         try:

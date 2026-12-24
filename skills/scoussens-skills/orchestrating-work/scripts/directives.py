@@ -199,6 +199,27 @@ def inputs(run):
     return result
 
 
+def retained_text(run, change):
+    """Keep the original wording through every live revision, even if a later suffix changes."""
+    amendments = run.quality["amendments"]
+    original = current = change["to"]
+    for later in amendments[amendments.index(change) + 1:]:
+        if later["criterion"] != change["criterion"] or later.get("void"):
+            continue
+        if (later["action"] != "change" or later["from"] != current
+                or later["ruling"] != quality.fingerprint(run.ledger, later["decision"])):
+            return None
+        current = later["to"]
+        if not current.startswith(original):
+            return None
+        # A new clause can follow a word or number, but 1900 becoming 19000 is a rewrite.
+        suffix = current[len(original):]
+        if suffix and not suffix[0].isspace() and not (
+                suffix[0] in ",;:.!?" and (len(suffix) == 1 or suffix[1].isspace())):
+            return None
+    return current
+
+
 def resolve(run, args):
     event = next((d for d in obligations(run.goal) if d["id"] == args.request), None)
     if not event or not intake.text(args.reason):
@@ -244,7 +265,7 @@ def resolve(run, args):
         elif event["changed"]:
             raise Refusal("a changed result requires an amendment, not an original check or task link")
         item = next((c for c in quality.active(run.quality) if c["id"] == criterion), None)
-        if not item or (args.amendment and item["text"] != change["to"]):
+        if not item or (args.amendment and item["text"] != retained_text(run, change)):
             raise Refusal("link an active current criterion")
         answer.update(kind="verify", criterion=criterion, digest=item["digest"], amendment=args.amendment)
     resolutions[name] = answer
