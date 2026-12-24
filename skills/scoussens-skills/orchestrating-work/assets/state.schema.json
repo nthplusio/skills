@@ -252,6 +252,10 @@
         "retry"
       ],
       "properties": {
+        "models": {
+          "type": "object",
+          "description": "what models.py chose: the model ID for each name in the settings, each chosen model's efforts, and why a seat has no model"
+        },
         "modelLimits": {
           "type": "object", "additionalProperties": false,
           "properties": {

@@ -19,10 +19,23 @@ FORK_COMMANDS = ("run.py", "quality.py", "decisions.py", "recover.py", "intake.p
 CURRENT_SCHEMA = 10
 RENDERER = SKILL.parent / "dashboard" / "scripts" / "render_dashboard.py"
 SONNET, OPUS = "anthropic/claude-sonnet-5-5", "anthropic/claude-opus-5-5"
+# Seats pinned to one version each, so a test can name the model it expects. test_models.py covers families.
+PINNED = {"lead": f"{OPUS}@high", "lead_hard": "anthropic/claude-fable-5-2@high", "general": f"{SONNET}@high",
+          "judgment": f"{OPUS}@medium", "mechanical": "anthropic/claude-haiku-5-5@medium", "verifier": f"{OPUS}@medium",
+          "sublead": f"{OPUS}@high", "step_up": f"{OPUS}@high"}
+# The same pins under the seat names an older recorder reads, for a run it started.
+OLD_NAMES = {"worker": PINNED["general"], "worker_judgment": PINNED["judgment"], "worker_mechanical": PINNED["mechanical"]}
 PASS = "## Status\nsuccess\n## Branch\n`feature/actual`\n## Verification\nunit-test-verified\nFindings: []\n"
 DEFECT = {"id": "failure", "claim": "result is incomplete", "evidence": "expected two rows, saw one",
           "role": "worker", "criteria": ["R1"], "severity": "defect",
           "result": {"kind": "revision", "of": "run", "ref": "a" * 40}}
+
+
+
+def pinned(seats):
+    """The seats a test names, and a pinned version for each one it leaves out under its new and old name."""
+    old = {"general": "worker", "judgment": "worker_judgment", "mechanical": "worker_mechanical"}
+    return {**{seat: model for seat, model in PINNED.items() if old.get(seat) not in seats}, **seats}
 
 
 def token(workspace):
@@ -90,7 +103,7 @@ class Workspace(unittest.TestCase):
         config = self.root / ".nthplusio-skills" / "config.json"
         config.parent.mkdir()
         config.write_text(json.dumps({"schema_version": 1, "sections": {
-            "orchestrate": self.settings, "decisions": {"publication": "file"}}}))
+            "orchestrate": {**self.settings, "seats": pinned(self.settings.get("seats", {}))}, "decisions": {"publication": "file"}}}))
         # A personal settings file on this machine must not change the result.
         # Nor must the Git variables of a hook this suite runs under: they would point at another repository.
         self.env = {**{k: v for k, v in os.environ.items() if not k.startswith("GIT_")},
@@ -1699,7 +1712,7 @@ class Settings(Workspace):
     def test_a_refresh_prints_the_old_and_new_limits_and_reads_the_runs_own_root(self):
         self.start(task("a"))
         config = self.root / ".nthplusio-skills" / "config.json"
-        config.write_text(json.dumps({"schema_version": 1, "sections": {"orchestrate": {"limits": {"concurrent": 7}}}}))
+        config.write_text(json.dumps({"schema_version": 1, "sections": {"orchestrate": {"seats": PINNED, "limits": {"concurrent": 7}}}}))
         # From another directory and with no --root: the run's recorded root still applies.
         done = subprocess.run([sys.executable, "-B", str(SCRIPT), "sync", str(self.workspace), "--writer", "lead",
                                "--refresh-settings", "--seen", token(self.workspace)], capture_output=True, text=True, env=self.env, cwd=tempfile.gettempdir())

@@ -100,7 +100,7 @@
     "ask_user": "`ask_user_choice`: one question with 2 to 5 options and an optional free-text 'Other'; the thread blocks (and may sleep) until the user answers in a dialog. Amp's guidance allows it only when the user explicitly asked to be asked questions; otherwise questions go in the reply.",
     "models": {
       "select": "For a delegate: `create_thread` `model` with a provider/model ID such as anthropic/claude-sonnet-5-5, plus `effort`. A model named by the user, a skill or a guidance file counts as an explicit choice; otherwise leave `model` out. For a helper: Task takes no model and runs on the caller's model, so work that needs another model goes to a thread.",
-      "list": "`list_agent_modes` returns the models the workspace allows with each model's reasoning efforts and default effort, then plugin modes; `amp models` prints the same list in a shell."
+      "list": "`amp models --json` prints every model with its `id`, `efforts` and `available`, including models that only a provider connection serves, most of which list no efforts. `list_models` (module `amp`) returns the shorter list Amp maintains, as `key` and `reasoningEfforts`, then plugin modes."
     },
     "evidence": {
       "transfer": "`upload_thread_file` (one file up to 4 MiB into another thread's workspace), `download_thread_file` (one file from a running or paused thread), `download_thread_changes` (every file a thread changed or added against the default branch, untracked files included, from its latest Changes capture; no executor needed, no push needed, files over 16 MiB are skipped), `thread_file_url` (a signed-in download link kept until the thread is archived or deleted), or push a branch. A message or commit ID does not transfer files.",

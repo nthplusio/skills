@@ -2,13 +2,14 @@
 
 Ask the owner how to run a new goal in one message, before you plan it. Their saved settings are the recommended answers, so accepting them takes one reply.
 
-**Ask** at the start of a new goal the owner gives you directly. **Skip the message** when you resume, continue a goal, lead at depth 2, or the owner says to use the defaults. In that last case run `apply --defaults`.
+**Ask** at the start of a new goal the owner gives you directly. **Skip the message** when you resume, continue a goal, lead at depth 2, or the owner says to use the defaults. In that last case run step 1, then `apply --defaults`.
 
-1. Read the request for answers it already holds. "Push branches as you go" settles S4b. Pass those as `--given "S4b"`. Count only what the owner said, not what you infer they would like.
-2. Run `python3 -B <this skill>/scripts/kickoff.py questions --root <repository> [--given "..."]`. Send its `message` unchanged as an ordinary reply, not a dialog. Where the harness has reply buttons, offer `acceptAll` as one. If `message` is null, everything is settled.
-3. While you wait, you may read code and size the work. Do not run `init` or launch anyone.
-4. Run `kickoff.py apply --root <repository> [--given "..."] --reply "<their whole reply>"`. It refuses words it cannot read, such as a condition. Ask about that part, then pass the answers it settles.
-5. Merge the printed `plan` fields into `plan.json` and add the systems the owner named to `authority.offLimits`. Tell the owner in one line which answers apply, including any listed under `recommended`.
+1. Save the harness's model list as [naming a model](plan.md#naming-a-model) describes. Pass it as `--models <file>` to both commands below, so the owner sees the versions the run will use.
+2. Read the request for answers it already holds. "Push branches as you go" settles S4b. Pass those as `--given "S4b"`. Count only what the owner said, not what you infer they would like.
+3. Run `python3 -B <this skill>/scripts/kickoff.py questions --root <repository> --models <file> [--given "..."]`. Send its `message` unchanged as an ordinary reply, not a dialog. Where the harness has reply buttons, offer `acceptAll` as one. If `message` is null, everything is settled.
+4. While you wait, you may read code and size the work. Do not run `init` or launch anyone.
+5. Run `kickoff.py apply --root <repository> --models <file> [--given "..."] --reply "<their whole reply>"`. It refuses words it cannot read, such as a condition. Ask about that part, then pass the answers it settles.
+6. Merge the printed `plan` fields into `plan.json` and add the systems the owner named to `authority.offLimits`. Tell the owner in one line which answers apply, including any listed under `recommended`.
 
 | Question | Sets |
 | --- | --- |

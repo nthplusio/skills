@@ -599,6 +599,7 @@ class Delivery(GoalRuns):
 
 class Legacy(GoalRuns):
     long_running = True
+    settings = {**GoalRuns.settings, "seats": test_run.OLD_NAMES}
 
     def setUp(self):
         super().setUp()

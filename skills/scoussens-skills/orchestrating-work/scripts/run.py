@@ -4,7 +4,7 @@
 Usage:
   run.py init <workspace> --writer ID [--run-id ID] [--harness NAME] [--root DIR] [--depth N] [--watchdog]
   run.py check <workspace> [--root DIR] [--depth N]
-  run.py sync <workspace> --writer ID [--refresh-settings] [--root DIR] [--watchdog | --no-watchdog]
+  run.py sync <workspace> --writer ID [--refresh-settings [--models FILE]] [--root DIR] [--watchdog | --no-watchdog]
               [--model-event primary-limited|backup-limited|primary-restored|backup-restored --evidence TEXT]
   run.py next <workspace>
   run.py reassess <workspace> --writer ID --seen TOKEN --task NAME --evidence TEXT --approach TEXT [--capability-failure]
@@ -1689,9 +1689,12 @@ class Run:
         if model != step_up and name != task["model"].partition("@")[0]:
             return task["model"]
         ceiling = EFFORTS.index(self.settings["retry"]["effort_ceiling"])
-        if effort in EFFORTS and EFFORTS.index(effort) < ceiling:
-            return f"{name}@{EFFORTS[EFFORTS.index(effort) + 1]}"
-        return step_up if step_up != model else None
+        offered = self.settings.get("models", {}).get("efforts", {}).get(name) or EFFORTS
+        higher = [e for e in EFFORTS[EFFORTS.index(effort) + 1:ceiling + 1] if e in offered] if effort in EFFORTS else []
+        if higher:
+            return f"{name}@{higher[0]}"
+        group = "seats" if lifecycle().model_profile(self.settings) == "primary" else "backup_seats"
+        return step_up if step_up != model and not sibling("models").fault(self.settings, "step_up", group) else None
 
     def launch_model(self, row):
         if row["status"] == "pending":
@@ -2980,10 +2983,11 @@ def read_ledger(path):
         return None, str(err)
 
 
-def load_settings(root, notes=None):
+def load_settings(root, notes=None, listed=None, known=None):
     """(settings, revision). A key saved under its old name resolves as the new one; with `notes`, each is
-    added there as a warning naming the key to rename."""
-    skills_config = sibling("skills_config")
+    added there as a warning naming the key to rename. `listed` is the file holding the harness's model list, and
+    `known` the run's earlier model choices, which stand when there is no new list."""
+    skills_config, models = sibling("skills_config"), sibling("models")
     try:
         found = skills_config.resolve(root, "orchestrate", DECLARATION)
     except ValueError as err:
@@ -2994,7 +2998,13 @@ def load_settings(root, notes=None):
     settings = found["values"]
     for key, value in settings.get("backup_seats", {}).items():
         if not re.fullmatch(r"[^@\s]+@[^@\s]+", value) or model_problem(value.partition("@")[0]):
-            raise Refusal(f"configure backup_seats.{key} with a concrete model@effort")
+            raise Refusal(f"configure backup_seats.{key} with a model@effort")
+    try:
+        found_notes = models.resolve(settings, models.read_list(listed) if listed else None, known)
+    except models.ModelError as err:
+        raise Refusal(str(err))
+    if notes is not None:
+        notes += found_notes
     settings["determinationSource"] = found["sources"].get("determination", "default")
     settings["sources"] = found["sources"]
     settings["context"] = {"root": str(Path(root).resolve()), "layers": [item["layer"] for item in found["layers"]]}
@@ -3263,7 +3273,7 @@ def cmd_init(args):
                       "workspace held a run whose state.json is gone; do not restore state.json from state.json.bak "
                       "alone. Restore the verified generation before continuing")
     renamed = []
-    settings, revision = load_settings(args.root, renamed)
+    settings, revision = load_settings(args.root, renamed, args.models)
     sibling("kickoff").apply(settings, plan)
     root = Path(args.root).resolve()
     agents, warning = read_agents(root, args.harness)
@@ -3301,7 +3311,8 @@ def cmd_init(args):
     started.refresh_views()
     return {"ok": True, "runId": state["run"]["runId"], "lead": lead, "goal": goal, "tasks": len(state["tasks"]),
             "warnings": warnings,
-            "limits": settings["limits"], "authority": plan["authority"], "determination": settings["policy"],
+            "limits": settings["limits"], "seats": settings["seats"], "authority": plan["authority"],
+            "determination": settings["policy"],
             "handleKinds": [kind["native"] for kind in agents["kinds"]] + ["lead"],
             "baseline": baseline and baseline["head"]}
 
@@ -3313,13 +3324,14 @@ def cmd_check(args):
         run = Run(workspace)
         settings, depth, kinds = run.settings, run.meta["depth"], run.meta["agents"]["kinds"]
     else:
-        settings, depth, kinds = sibling("kickoff").apply(load_settings(args.root)[0], plan), args.depth, None
+        settings, depth, kinds = sibling("kickoff").apply(load_settings(args.root, listed=args.models)[0], plan), args.depth, None
         run = None
     return {"ok": True, "warnings": plan_or_refuse(plan, settings, depth, kinds, run)}
 
 
 MODEL_RECOVERY = ("Refresh approved backup_seats with sync --refresh-settings or confirm quota recovery and "
                   "run sync --model-event primary-restored or backup-restored with --evidence.")
+MODELS_HELP = "the harness's model list as JSON, so each seat uses the latest version of its family"
 MODEL_EVENTS = ("primary-limited", "backup-limited", "primary-restored", "backup-restored")
 
 
@@ -3367,9 +3379,17 @@ def cmd_sync(args):
         renamed = []
         if run.plan.get("setup") != run.settings.get("setup") and not args.refresh_settings:
             raise Refusal("plan.setup changed; add --refresh-settings so its models and worker count take effect")
+        if args.models and not args.refresh_settings:
+            raise Refusal("--models changes the run's seats; add --refresh-settings")
         if args.refresh_settings:
-            run.meta["settings"], run.meta["settingsRevision"] = load_settings(root, renamed)
+            seats = run.settings["seats"]
+            run.meta["settings"], run.meta["settingsRevision"] = load_settings(
+                root, renamed, args.models, run.settings.get("models"))
             run.settings = sibling("kickoff").apply(run.meta["settings"], run.plan)
+            moved = [f"{key} from {seats[key]} to {model}" for key, model in run.settings["seats"].items()
+                     if key in seats and seats[key] != model]
+            if moved:
+                run.attention(f"sync --refresh-settings: seats changed for future launches: {'; '.join(moved)}")
             limits["after"] = run.settings["limits"]
             if limits["after"] != limits["before"]:
                 run.attention(f"sync --refresh-settings: limits changed from {json.dumps(limits['before'])} to "
@@ -6282,12 +6302,14 @@ def build_parser():
     p.add_argument("--run-id")
     p.add_argument("--harness", default="unknown", help="the harness's name, as harness-discovery saved it")
     p.add_argument("--root", default=".", help="repository whose orchestrate settings, saved discovery and working tree apply")
+    p.add_argument("--models", metavar="FILE", help=MODELS_HELP)
     p.add_argument("--depth", type=int, default=1, help="1 for the lead the owner invoked, 2 for a lead it spawned")
     p.add_argument("--goal", help="an open goal of yours this run continues; without it, init records a new goal")
     p.add_argument("--store", help="a folder that survives losing this workspace, where every transition is "
                                    "checkpointed; defaults to ORCHESTRATE_STORE, else recovery is local-only")
     p = command("check", cmd_check)
     p.add_argument("--root", default=".")
+    p.add_argument("--models", metavar="FILE", help=MODELS_HELP)
     p.add_argument("--depth", type=int, default=1)
     p = command("budget", cmd_budget, writes=True)
     p.add_argument("--decision", required=True, help="answered owner decision for this goal's launch ceiling")
@@ -6297,6 +6319,7 @@ def build_parser():
     p = command("sync", cmd_sync, writes=True)
     p.add_argument("--watchdog", action=argparse.BooleanOptionalAction, help="enable or disable the turn-end hook for this run")
     p.add_argument("--refresh-settings", action="store_true")
+    p.add_argument("--models", metavar="FILE", help=MODELS_HELP + "; without it, a refresh keeps the versions already chosen")
     p.add_argument("--model-event", choices=MODEL_EVENTS, help="record a confirmed quota change for future launches")
     p.add_argument("--evidence", help="host evidence of the usage limit or recovery, without credentials")
     p.add_argument("--root", help="the repository, when it is not the one this run recorded")

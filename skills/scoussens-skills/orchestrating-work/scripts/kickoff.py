@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """The setup questions a lead asks once, before it plans a new goal. Python 3.9+, standard library only.
 
-  kickoff.py questions --root DIR [--given "S4c"]
-  kickoff.py apply --root DIR [--given "S4c"] (--reply "S1b, S3=4" | --defaults)
+  kickoff.py questions --root DIR [--models FILE] [--given "S4c"]
+  kickoff.py apply --root DIR [--models FILE] [--given "S4c"] (--reply "S1b, S3=4" | --defaults)
 
 `questions` prints the message to send, built from the resolved orchestrate settings. `apply` prints the fields to
 put in plan.json. Neither writes a file. `--given` holds answers the owner's request already settled.
@@ -17,6 +17,8 @@ import sys
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import models  # noqa: E402
 
 LEVELS = {
     "low": "Ask me about anything that changes what I'll get.",
@@ -33,8 +35,11 @@ class SetupError(ValueError):
     pass
 
 
-def model_choices(seats):
+def model_choices(settings):
     """The saved seats, then one cheaper and one stronger mix of the same models. A mix that changes nothing is left out."""
+    seats = {key: model for key, model in settings["seats"].items() if not models.fault(settings, key)}
+    if not {"general", "judgment"} <= seats.keys():
+        return {"saved": {}}  # The plan check says why a seat has no model.
     if seats["general"] == seats["judgment"]:
         return {"saved": {}}
     strong = {"general": seats["judgment"]}
@@ -50,7 +55,7 @@ def apply(settings, plan):
     if not isinstance(setup, dict):
         return settings
     wanted = setup.get("models", "saved")
-    settings["seats"].update(model_choices(settings["seats"]).get(wanted, {}))
+    settings["seats"].update(model_choices(settings).get(wanted, {}))
     if isinstance(setup.get("concurrent"), int):
         settings["limits"]["concurrent"] = setup["concurrent"]
     settings["setup"] = setup
@@ -60,11 +65,11 @@ def apply(settings, plan):
 def build(settings, git=True):
     """Every question as {id, title, options: [(text, value)], pick}. pick is the recommended option's index."""
     seats, slots = settings["seats"], settings["limits"]["concurrent"]
-    models = model_choices(seats)
+    mixes = model_choices(settings)
     texts = {"saved": f"Saved models: `{seats['general']}` for most work, `{seats['judgment']}` for work that needs judgment.",
              "economy": f"Cheaper: `{seats['general']}` for both.",
              "strong": f"Stronger: `{seats['judgment']}` for both"
-                       + (f", checked by `{models['strong']['verifier']}`" if "verifier" in models.get("strong", {}) else "")
+                       + (f", checked by `{mixes['strong']['verifier']}`" if "verifier" in mixes.get("strong", {}) else "")
                        + ". Costs more."}
     counts = sorted({2, slots, 8})
     questions = [
@@ -72,7 +77,7 @@ def build(settings, git=True):
          "options": [(text, level) for level, text in LEVELS.items()],
          "pick": list(LEVELS).index(settings["determination"])},
         {"id": "S2", "title": "Which models should workers use?",
-         "options": [(texts[name], name) for name in models], "pick": 0},
+         "options": [(texts[name], name) for name in mixes], "pick": 0},
         {"id": "S3", "title": "How many workers may be open at once? One slot goes to a low-cost monitor.",
          "options": [(f"{count}", count) for count in counts], "pick": counts.index(slots)},
     ]
@@ -147,13 +152,17 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("command", choices=("questions", "apply"))
     parser.add_argument("--root", default=".")
+    parser.add_argument("--models", metavar="FILE", help="the harness's model list as JSON")
     parser.add_argument("--given", default="", help="answers the request already settled, such as \"S4c\"")
     parser.add_argument("--reply", help="the owner's whole reply")
     parser.add_argument("--defaults", action="store_true", help="the owner asked for the defaults")
     args = parser.parse_args(argv)
     import run
     try:
-        settings, _ = run.load_settings(args.root)
+        settings, _ = run.load_settings(args.root, listed=args.models)
+        for seat in ("general", "judgment", "verifier"):
+            if why := models.fault(settings, seat):
+                raise SetupError(f"seats.{seat}: {why}")
         questions = build(settings, in_git(args.root))
         given = parse(args.given, questions)
         if args.command == "questions":

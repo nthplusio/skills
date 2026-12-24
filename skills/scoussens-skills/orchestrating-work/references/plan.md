@@ -75,13 +75,25 @@ When the same failure recurs or `next.exhausted` names a task, inspect the origi
 - Recovery: the watchdog compares accepted tasks, integrations, criterion coverage, decisions and worker closures. `watchdog_wakes` bounds recoveries at the same progress point. Reassess before automatic recovery runs out. A stopped hook does not close the goal. Honor owner pauses and host limits.
 - Integrity: keep evidence and observation freshness, effect permissions, storage expiry, host wait timeouts and resume page sizes. Refresh stale evidence, reconcile uncertain operations and read all pages. These bounds protect a particular action or view; none proves the goal is finished.
 
+## Naming a model
+
+A seat names a model family and an effort, such as `opus@high` or `astra@medium`. The owner picks those two; the recorder picks the version. It takes the highest one in the model list you give it, so a new release needs no settings change.
+
+1. Before the setup questions, save the harness's current list to a scratch file. The saved harness fact `models.list` says how to get it. The file holds `{"models": [{"id": "vendor/name-5-6", "efforts": ["low", "high"]}]}`; extra fields are ignored. Copy IDs from the harness, never from memory. Leave out `efforts` when the harness does not say.
+2. Pass it as `--models <file>` to `kickoff.py questions`, `kickoff.py apply`, `run.py check` and `run.py init`. `init` prints the chosen models under `seats`. Tell the owner the versions, and pass on any warning about a newer one.
+3. The run keeps those versions, so a release mid-run changes nothing under running work. To move to newer ones, save a fresh list and run `sync --refresh-settings --models <file>`. Running workers stay on the model they started with. Without `--models`, a refresh keeps the versions already chosen.
+
+- When two providers offer the family, or the name fits several families, the recorder refuses and lists them. Write `provider/family`, or add a word, as in `gemini-flash`.
+- A full model ID, such as `vendor/name-5-5@high`, stays on that version. `init` warns once a newer one exists. Ask the owner before changing their pin.
+- The recorder refuses an effort the chosen model does not list. Ask the owner which listed effort they want. When the harness lists none, confirm the effort at the first launch.
+
 ## Choosing a seat
 
 Give the lead the strongest seat. Workers usually run below it. Pick the cheapest suitable seat for mechanical work and monitoring, and a verifier at least as capable as the work it checks.
 
 Compare the host's actual lead with the active profile's `lead`. If they differ, record the actual `model@effort` in `plan.leadModel`. Update it and sync after a switch. If the backup omits `lead` or `general`, the corresponding primary seat remains the comparison point.
 
-Set `sections.orchestrate.model_ranks` to groups of model IDs from weakest to strongest, for example `[["vendor/small"], ["vendor/general", "other/peer"], ["vendor/expert"]]`. The group decides first, then effort within a group (`none`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`, `persistent`). The default `*` groups unlisted models with the standard Sonnet model. Replace the list when that tie would misrepresent your models. Omit `*` to refuse unlisted models.
+Set `sections.orchestrate.model_ranks` to groups of model families from weakest to strongest, for example `[["haiku"], ["sonnet", "terra"], ["opus", "astra"]]`. Every version of a family shares its rank unless you list a full model ID separately. The group decides first, then effort within a group (`none`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`, `persistent`). The default `*` groups unlisted models with Sonnet. Replace the list when that tie would misrepresent your models. Omit `*` to refuse unlisted models.
 
 For each assignment above `general`, give its own `seatReason`: name the failed approach or isolated design choice that needs escalation. A repeated reason across escalations fails even when the lead outranks them. Review each warning above the lead. Count every running or reserved assignment with its original role and model, even after a plan edit removes or renames the task. For each remaining task, count the model due for its next launch (including capability retries) or the model that finished it. Verifiers and subplanners get warnings too, but do not count toward the majority.
 

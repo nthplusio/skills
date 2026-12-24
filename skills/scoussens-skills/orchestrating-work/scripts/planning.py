@@ -69,6 +69,17 @@ def check_seats(plan, settings, lifecycle, run=None):
     errors, warnings = [], []
     if not settings.get("seatPlan") and not any(task.get("seat") for task in plan["tasks"]):
         return errors, warnings  # Legacy model-only runs have no seat contract.
+    models_of = __import__("models")
+    group = "backup_seats" if lifecycle.model_profile(settings) == "backup" else "seats"
+    named = [lifecycle.RENAMED_SEATS.get(task.get("seat"), task.get("seat")) for task in plan["tasks"]]
+    used = {"lead", "general", "step_up"} | {lifecycle.SEATS.get(seat, (seat,))[0] for seat in named}
+    reasons = {}
+    for key, why in settings.get("models", {}).get("faults", {}).get(group, {}).items():
+        reasons.setdefault((key in used, why), []).append(f"{group}.{key}")
+    for (needed, why), keys in reasons.items():
+        (errors if needed else warnings).append(f"{', '.join(keys)}: {why}")
+    if errors:
+        return errors, warnings
     ranks = {}
     for tier, models in enumerate(settings.get("model_ranks", [])):
         if not models or not all(models):
@@ -80,7 +91,7 @@ def check_seats(plan, settings, lifecycle, run=None):
 
     def rank(value):
         model, _, effort = value.partition("@")
-        tier = ranks.get(model, ranks.get("*"))
+        tier = models_of.tier(model, ranks)
         if tier is None:
             raise ValueError(f"rank {model} in model_ranks and sync --refresh-settings")
         efforts = ("none", "minimal", "low", "medium", "high", "xhigh", "max", "persistent")
