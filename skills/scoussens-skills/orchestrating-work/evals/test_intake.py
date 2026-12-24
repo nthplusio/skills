@@ -1,8 +1,10 @@
 """Public recorder replays. The private adapter file is separate from the writer's commands and relays."""
 
+from contextlib import contextmanager
 from copy import deepcopy
 from datetime import datetime, timezone
 from itertools import product
+import io
 import json
 import os
 from pathlib import Path
@@ -13,7 +15,9 @@ import sys
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
+import zipfile
 
+import test_acceptance
 from test_acceptance import GoalRuns
 import test_run
 from test_run import SCRIPT, ago
@@ -192,7 +196,7 @@ class AmpCardReplies(CardFixture):
                         "no-separator": body.replace(decision + ".", decision),
                         "inline-options": f"**{decision} (a) Keep local time or (b) Use UTC**",
                         "cut": " **" + decision, "double": body + "\n\n> " + body,
-                        "code": "```\n" + body, "strike": "~~Wait~~\n" + body, "front-matter": "---\n" + body,
+                        "code": "```\n" + body, "strike": "~~Wait\n" + body + "\nnow~~", "front-matter": "---\n" + body,
                         "unbalanced": "[Time](clock((UTC))\n" + body, "unclosed-image": "![Map](name(2)\n" + body,
                     }[event]
                 messages.append(card)
@@ -273,20 +277,20 @@ class AmpCardReplies(CardFixture):
             self.assertEqual(self.rulings(card, prompt, answer, repeat), {"D1": "a"})
             self.assertFalse(self.rulings(card, {**prompt, "hidden": True}, self.answer("D1a")))
 
-    def test_whole_numbered_replies_and_uninterrupted_batches(self):
+    def test_whole_numbered_replies(self):
         one = self.show()
         self.assertFalse(self.rulings(one, self.answer("b")))
         two = self.show("D2", question="Which second date?")
         many = {"D1": "a", "D2": "b"}
         for words, picks in (("D1a", {"D1": "a"}), ("1 b", {"D1": "b"}), ("D1: (a), D2: b", many),
                              ("1a 2b", many), ("1 a. 2 b.", many), ("D1a and 2b", many), ("1a\n2b", many),
-                             ("1 and D2 both b", {"D1": "b", "D2": "b"}), ("ALL  RECOMMENDED.", {"D1": "a", "D2": "a"}),
+                             ("1 and D2 both b", {"D1": "b", "D2": "b"}), ("ALL  RECOMMENDED.", {}),
                              ("b", {}), ("D1a, D1b", {}), ("1a 2c", {}), ("D1a only if free", {}),
                              ("1a and 2b then publish", {}), ('"1a"', {}), ("> 1a", {}), ("`1a`", {})):
             with self.subTest(words=words):
                 self.assertEqual(self.rulings(one, two, self.answer(words)), picks)
         interrupted = self.answer("Not yet", protocolMessageID="other")
-        self.assertEqual(self.rulings(one, interrupted, two, self.answer("All recommended")), {"D2": "a"})
+        self.assertFalse(self.rulings(one, interrupted, two, self.answer("All recommended")))
         self.assertFalse(self.rulings(one, interrupted, two, self.answer("a")))
         self.assertFalse(self.rulings(one, self.answer("a")))
         self.assertFalse(self.rulings(one, {**one, "protocolMessageID": "duplicate"}, self.answer("All recommended")))
@@ -400,7 +404,8 @@ class AmpCardReplies(CardFixture):
         for words in ("a", "D1a", "All recommended", "D1a. " + zero):
             with self.subTest(words=words):
                 self.publish(card, self.answer(words))
-                self.assertIn("offer the exact option as a button", self.link(purpose="budget", reject=True))
+                hint = "one button" if words == "All recommended" else "offer the exact option as a button"
+                self.assertIn(hint, self.link(purpose="budget", reject=True))
                 self.refused("budget", "--decision", "D1", "--unlimited", *self.writer())
         answer = self.answer("D1a. " + release)
         self.publish(card, answer)
@@ -531,7 +536,7 @@ class NumberedReplies(CardFixture):
                 self.ledger("replace", "D2", "--now", "Changed")
                 self.ledger("render")
             for kind, event in turns.items():
-                messages, expected = [], []
+                messages = []
                 for order, pos, words in product((("D1", "D2"), ("D2", "D1")), range(3),
                                                  ("a", "B.", "option (c)", "d please", "D1a, b", "All recommended")):
                     source = f"answer-{len(messages)}"
@@ -540,21 +545,11 @@ class NumberedReplies(CardFixture):
                     for item in group:
                         messages.append({**item, "protocolMessageID": f"event-{len(messages)}"})
                     messages.append(self.answer(words, protocolMessageID=source))
-                    if words != "All recommended":
-                        continue
-                    if kind == "visible":
-                        batch = order[pos:]
-                    elif kind == "silent" or not pos:
-                        batch = order
-                    else:
-                        batch = ()
-                    if not replaced or "D2" not in batch:
-                        expected.extend((source, key) for key in batch)
                 self.publish(*messages)
                 result = self.lookup()
                 self.assertEqual(result.returncode, 0, result.stderr)
                 rows = [(r["id"], r["part"]) for r in json.loads(result.stdout) if r["kind"] == "ruling"]
-                self.assertEqual(rows, expected, (replaced, kind))
+                self.assertFalse(rows, (replaced, kind))
 
     def test_number_required_even_with_one_card_and_an_explicit_part(self):
         card = self.show()
@@ -574,10 +569,10 @@ class NumberedReplies(CardFixture):
         first["content"][1]["text"] += "\n\n" + second["content"][1]["text"]
         self.ledger("replace", "D2", "--now", "Changed")
         self.ledger("render")
-        self.publish(first, self.answer("All recommended"))
+        self.publish(first, self.answer("D1a, D2a"))
         self.enter()
         for key in ("D1", "D2"):
-            why = self.refused("reply-card", *self.source, "--part", key, "--text", "All recommended", *self.writer())
+            why = self.refused("reply-card", *self.source, "--part", key, "--text", "D1a, D2a", *self.writer())
             self.assertIn("D2 was replaced", why)
         self.assertFalse(self.ok("next")["decisionQueue"]["pendingReplies"])
 
@@ -594,18 +589,73 @@ class NumberedReplies(CardFixture):
         self.enter()
         self.assertFalse([r for r in json.loads(self.lookup().stdout) if r["kind"] == "ruling"])
         why = self.refused("reply-card", *self.source, "--part", "D2", "--text", "All recommended", *self.writer())
-        self.assertIn("hidden after being visible", why)
+        self.assertIn("one button", why)
 
-    def test_new_batch_receipts_do_not_inherit_legacy_refresh(self):
+    def test_review_sequences_cannot_create_an_unnamed_ruling(self):
+        one = self.show(at=ago(5))
+        two = self.show("D2", question="Which units?", at=ago(3))
+        mid = self.answer("D1b", protocolMessageID="mid", createdAt=ago(4))
+        hidden = {**one, "protocolMessageID": "hidden", "content": [{"type": "text", "text": "Wait", "hidden": True}]}
+        words = "All recommended"
+        answer = self.answer(words)
+        path = self.root / ".nthplusio-skills/decisions.json"
+        self.publish(one, mid, two, answer)
+        self.enter()
+        for cards, key in (((one, two), "D1"), ((one, hidden, two), "D2"), ((two,), "D2")):
+            with self.subTest(displays=len(cards)):
+                before = path.read_bytes()
+                self.publish(*cards, answer)
+                self.enter()
+                why = self.refused("reply-card", *self.source, "--part", key, "--text", words, *self.writer())
+                self.assertIn("D7a, D8b", why)
+                self.assertEqual(path.read_bytes(), before)
+                if key == "D1":
+                    self.ledger("replace", "D1", "--now", "New information")
+                    self.ledger("render")
+                    self.enter()
+
+
+class HistoricalCards(CardFixture):
+    previous = "39ffefa13e2c2ae4aaf3484a95255cd424715b99"
+
+    def begin(self, slug):
+        self.old = Path(self.briefs.name) / "previous"
+        archive = subprocess.run(["git", "archive", "--format=zip",
+                                  self.previous + ":skills/scoussens-skills/orchestrating-work"],
+                                 cwd=test_run.SKILL.parents[2], capture_output=True)
+        if archive.returncode:
+            self.skipTest("The previous recorder is unavailable in this checkout")
+        with zipfile.ZipFile(io.BytesIO(archive.stdout)) as source:
+            source.extractall(self.old)
+        with self.previous_writer():
+            return super().begin(slug)
+
+    @contextmanager
+    def previous_writer(self):
+        script = self.old / "scripts/run.py"
+        with patch.multiple(test_run, SCRIPT=script, DECISIONS=self.old / "scripts/decisions.py"), \
+                patch.object(test_acceptance, "SCRIPT", script):
+            yield
+
+    def upgrade(self):
+        subprocess.check_output([sys.executable, "-B", SCRIPT.with_name("recover.py"), "migrate", "--root", self.root,
+                                 "--handle", "lead", "--previous-skill", self.old, "--apply", "--cutover"], env=self.env)
+        self.enter()
+
+
+class UpgradeBatches(HistoricalCards):
+    def test_numbered_era_receipts_still_check_intervening_turns(self):
         first = self.show()
         voice = self.owner("Wait", protocolMessageID="voice", meta={"fromUserID": "owner", "fromVoiceCall": True},
                            content=[{"type": "text", "hidden": True, "text": "Wait"}])
         second = self.show("D2", question="Which second date?")
         answer = self.answer("All recommended")
         self.publish(first, voice, second, answer)
-        self.enter()
-        for key in ("D1", "D2"):
-            self.ok("reply-card", *self.source, "--part", key, "--text", "All recommended", *self.writer())
+        with self.previous_writer():
+            self.enter()
+            for key in ("D1", "D2"):
+                self.ok("reply-card", *self.source, "--part", key, "--text", "All recommended", *self.writer())
+        self.upgrade()
         self.observe()
         for item in self.ok("next")["intake"]:
             self.ok("route", "--request", item["id"], "--role", "lead", "--disposition", "clarification",
@@ -622,11 +672,76 @@ class NumberedReplies(CardFixture):
         self.refused("reserve", "--task", "dates")
 
 
+class NamedButtons(unittest.TestCase):
+    def test_only_the_named_button_records_and_reserves(self):
+        for size in (1, 2, 3):
+            with self.subTest(size=size):
+                case = CardFixture()
+                self.addCleanup(case.doCleanups)
+                case.setUp()
+                keys = [f"D{i + 1}" for i in range(size)]
+                cards = [case.show(k, question=f"Which date for {k}?") for k in keys]
+                words = ", ".join(k + letter for k, letter in zip(keys, "aba"))
+                body = "\n\n".join(c["content"][1]["text"] for c in cards)
+                cards[0]["content"][1]["text"] = f"{body}\n\n<suggested-replies>\n{words}\n</suggested-replies>"
+                path = case.root / ".nthplusio-skills/decisions.json"
+                before = path.read_bytes()
+                messages = [cards[0]]
+                for index, shortcut in enumerate(("All recommended", "  ALL  RECOMMENDED. ", "aLl\nrecommended")):
+                    messages.append(case.answer(shortcut, protocolMessageID=f"shortcut-{index}"))
+                case.publish(*messages)
+                case.enter()
+                for shortcut in messages[1:]:
+                    for key in keys:
+                        why = case.refused("reply-card", "--source-ref", shortcut["protocolMessageID"], "--principal", "owner",
+                                           "--text", shortcut["content"][0]["text"], "--part", key, *case.writer())
+                        self.assertIn("one button", why)
+                        self.assertIn("D7a, D8b", why)
+                    self.assertEqual(path.read_bytes(), before)
+                case.publish(*messages, case.answer(words))
+                case.enter()
+                for key, letter in zip(keys, "aba"):
+                    receipt = case.ok("reply-card", *case.source, "--text", words, "--part", key, *case.writer())["receipt"]
+                    self.assertEqual(receipt["observation"]["permission"]["choice"], letter)
+                for item in case.ok("next")["intake"]:
+                    case.ok("route", "--request", item["id"], "--role", "lead", "--disposition", "clarification",
+                            "--reason", "Recorded only the numbered answers", *case.writer())
+                case.observe()
+                case.ok("review-decisions", "--impact", "Check dates", "--area", "R1", "research", "dates")
+                brief = case.quality("brief", "--task", "dates", *(arg for k in keys for arg in ("--decision", k)))
+                self.assertEqual(brief.returncode, 0, brief.stderr)
+                case.ok("reserve", "--task", "dates")
+
+
 class RecordedBatches(unittest.TestCase):
+    def test_newly_readable_earlier_card_keeps_the_original_receipt(self):
+        for revision in (HistoricalCards.previous, "00f74b7d87859b01d7c63a865083058e77424952"):
+            for words in ("All recommended", "D2a"):
+                with self.subTest(revision=revision, words=words):
+                    case = HistoricalCards()
+                    case.previous = revision
+                    self.addCleanup(case.doCleanups)
+                    case.setUp()
+                    with case.previous_writer():
+                        first = case.show(question="Which units?", at=ago(5), block="one/review")
+                        first["content"][1]["text"] += "\n\n~~Done~~"
+                        mid = case.answer("Not yet", protocolMessageID="mid", createdAt=ago(4))
+                        second = case.show("D2", at=ago(3))
+                        answer = case.answer(words)
+                        case.publish(first, mid, second, answer)
+                        case.enter()
+                        case.ok("reply-card", *case.source, "--part", "D2", "--text", words, *case.writer())
+                    case.upgrade()
+                    case.observe()
+                    case.link("D2")
+                    case.refused("reply-card", *case.source, "--part", "D1", "--text", words, *case.writer())
+                    case.publish(first, mid, {**second, "protocolMessageID": "other"}, answer)
+                    case.link("D2", reject=True)
+
     def test_generated_sibling_changes_preserve_only_recorded_parts(self):
         for size, action in product((2, 3), ("keep", "replace", "supersede")):
             with self.subTest(size=size, action=action):
-                case = CardFixture()
+                case = HistoricalCards()
                 self.addCleanup(case.doCleanups)
                 case.setUp()
                 self.replay(case, size, action)
@@ -643,10 +758,12 @@ class RecordedBatches(unittest.TestCase):
         answer = case.answer(words)
         messages = [cards[0], voice, *cards[1:], answer]
         case.publish(*messages)
-        case.enter()
-        for key in (keys if size == 2 else reversed(keys)):
-            if key != other or action != "replace":
-                case.ok("reply-card", *case.source, "--part", key, "--text", words, *case.writer())
+        with case.previous_writer():
+            case.enter()
+            for key in (keys if size == 2 else reversed(keys)):
+                if key != other or action != "replace":
+                    case.ok("reply-card", *case.source, "--part", key, "--text", words, *case.writer())
+        case.upgrade()
         if action == "supersede":
             new = f"D{size + 1}"
             messages.extend([case.show(new, question="Change the date?"), case.answer(new + "b", protocolMessageID="later")])
@@ -698,7 +815,7 @@ class RecordedBatches(unittest.TestCase):
             self.assertNotIn("dates", case.ok("next")["launchable"])
 
     def test_late_part_cannot_borrow_another_parts_receipt(self):
-        case = CardFixture()
+        case = HistoricalCards()
         self.addCleanup(case.doCleanups)
         case.setUp()
         cards = [case.show(key, question=f"Which date for {key}?") for key in ("D1", "D2", "D3")]
@@ -708,14 +825,17 @@ class RecordedBatches(unittest.TestCase):
         answer = case.answer("All recommended")
         messages = [cards[0], voice, *cards[1:], answer]
         case.publish(*messages)
-        case.enter()
         call = ("reply-card", *case.source, "--text", "All recommended", "--part")
-        case.ok(*call, "2", *case.writer())
+        with case.previous_writer():
+            case.enter()
+            case.ok(*call, "2", *case.writer())
+        case.upgrade()
+        self.assertIn("one button", case.refused(*call, "3", *case.writer()))
         case.ledger("replace", "D1", "--now", "Changed")
         case.ledger("render")
         case.enter()
         self.assertEqual(case.ok(*call, "2", *case.writer())["receipt"]["decision"], "D2")
-        self.assertIn("D1 was replaced", case.refused(*call, "3", *case.writer()))
+        self.assertIn("one button", case.refused(*call, "3", *case.writer()))
         voice["content"][0]["hidden"] = False
         case.publish(*messages)
         case.enter()
@@ -736,7 +856,7 @@ class VoiceCalls(CardFixture):
         card = self.show()
         silent = self.hidden("D1b", "silent")
         grant = self.hidden(self.message["content"][0]["text"], "grant")
-        self.publish(card, silent, self.answer("All recommended"), grant)
+        self.publish(card, silent, self.answer("D1a"), grant)
         self.enter()
         result = self.lookup()
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -747,7 +867,7 @@ class VoiceCalls(CardFixture):
         self.refused("grant", "--action", "push", "--target", "feature", "--principal", "owner", "--source-ref", "grant",
                      *self.direct, *self.writer())
         self.refused("reply-card", "--source-ref", "silent", "--principal", "owner", "--text", "D1b", *self.writer())
-        self.ok("reply-card", *self.source, "--text", "All recommended", *self.writer())
+        self.ok("reply-card", *self.source, "--text", "D1a", *self.writer())
         self.reserve_dates()
 
     def test_skip_requires_an_owner_voice_marker_and_only_hidden_text(self):
@@ -805,7 +925,7 @@ class AmpCardButtons(CardFixture):
         self.enter()
         path = self.root / ".nthplusio-skills/decisions.json"
         original = path.read_bytes()
-        for words in ("D1a. Use UTC", "D1a", "2 b", "All recommended", "D3b D1a", "2 and 3 both a", "Confirm D1a, D3b"):
+        for words in ("D1a. Use UTC", "D1a", "2 b", "D3b D1a", "2 and 3 both a", "Confirm D1a, D3b"):
             with self.subTest(words=words):
                 self.publish(first, second, third, self.answer(words))
                 self.assertFalse([r for r in json.loads(self.lookup().stdout) if r["kind"] == "ruling"])
@@ -1319,6 +1439,43 @@ class AmpCardButtons(CardFixture):
 
 
 class AmpCardFormats(CardFixture):
+    def test_formatting_is_scoped_to_the_display_and_buttons(self):
+        card = self.show()
+        body = card["content"][1]["text"]
+        button = "D1a. Use UTC"
+        buttons = f"\n\n<suggested-replies>\n{button}\n</suggested-replies>"
+        displays, kept = {}, set()
+        for note, before in product(("~~old~~", "~old~", "The marker is `~~~`.", "- More\n   - Nested",
+                                     "1. More\n    1. Nested", "    - Item\n      continuation"), (True, False)):
+            ref = f"outside-{len(kept)}"
+            displays[ref] = (note + "\n\n" + body if before else body + "\n\n" + note) + buttons
+            kept.add(ref)
+        displays["literal"] = body + buttons.replace(button, "Use ~~~ as the delimiter")
+        kept.add("literal")
+        for marker in ("~", "~~", "~~~", "```", "::: collapse"):
+            close = ":::" if marker.startswith(":") else marker
+            for label, part in (("card", body), ("field", "- **Options:**"), ("button", button)):
+                displays[label + marker] = (body + buttons).replace(part, f"{marker}start\n{part}\nend{close}")
+        for label, part in (("card", body), ("field", "- **Options:**"), ("button", button)):
+            displays[label + "-nested"] = (body + buttons).replace(part, "- List\n    " + part.replace("\n", "\n    "))
+        displays["lazy"] = "- Parent\n    - Child\n" + body + buttons
+        displays["lazy-buttons"] = body + "\n\n- Parent\n    - Child" + buttons[1:]
+        displays["wrapped"] = "~\n" + body + "\n~" + buttons
+        displays["fenced"] = "~~~\n" + body + "\n~~~" + buttons
+        messages = []
+        for ref, text in displays.items():
+            messages.extend([{**card, "protocolMessageID": ref, "content": [{"type": "text", "text": text}]},
+                             self.answer("D1a", protocolMessageID="reply-" + ref)])
+        self.publish(*messages)
+        rows = json.loads(self.lookup().stdout)
+        self.assertEqual({r["id"] for r in rows if r["kind"] == "card"}, kept)
+        self.assertEqual({r["shownIn"] for r in rows if r["kind"] == "ruling"}, kept)
+        for note in ("~~old~~", "- More\n    - Nested"):
+            changed = note + "\n\n" + body.replace("Use UTC", "Use GMT")
+            self.publish(card, {**card, "protocolMessageID": "changed", "content": [{"type": "text", "text": changed}]},
+                         {**card, "protocolMessageID": "again"}, self.answer("D1a"))
+            self.assertFalse([r for r in json.loads(self.lookup().stdout) if r["kind"] == "ruling"])
+
     def test_currency_in_claimed_questions_and_options(self):
         self.publish()
         self.enter()

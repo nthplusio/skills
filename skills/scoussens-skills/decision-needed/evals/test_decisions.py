@@ -1262,11 +1262,11 @@ class Import(CliTest):
 
     def test_a_ruled_decision_goes_in_closed_under_the_number_the_owner_knows(self):
         self.assertEqual(self.ok("import", "--id", "d19", "--question", "Phase 2 keeps single row actions as buttons.",
-                                 "--ruling", "All recommended", "--at", self.AT, "--where", "message 40").out, "D19\n")
+                                 "--ruling", "D19a", "--at", self.AT, "--where", "message 40").out, "D19\n")
         entry = self.entry("D19")
         self.assertEqual((entry["kind"], entry["status"], entry["legacy"], entry["shown"], entry["added"]),
                          ("ask", "answered", False, None, self.AT))
-        self.assertEqual(entry["ruling"], {"text": "All recommended", "at": self.AT, "where": "message 40"})
+        self.assertEqual(entry["ruling"], {"text": "D19a", "at": self.AT, "where": "message 40"})
         self.assertEqual(self.data()["nextId"], 20)
         self.assertEqual(self.add("Next?"), "D20")  # a new decision is numbered on from the imported one
         self.assertEqual(self.ok("import", "--id", "D7", "--question", "An older one.", "--ruling", "Yes.",
@@ -1287,12 +1287,12 @@ class Import(CliTest):
 
     def test_an_imported_decision_waits_on_nobody_and_is_one_row_of_the_page(self):
         self.ok("import", "--id", "D19", "--question", "Phase 2 keeps single row actions as buttons.", "--ruling",
-                "All recommended", "--at", self.AT)
+                "D19a", "--at", self.AT)
         self.assertEqual(self.summary(), "Decisions: none open.")
         self.assertEqual(len(self.ok("check").out.splitlines()), 1)  # no field of a card is asked of it
         self.assertEqual(self.ok("card", "--unshown").out, "nothing is waiting to be shown\n")
         page = Path(self.ok("render").out.strip()).read_text(encoding="utf-8")
-        self.assertIn("| D19 | Phase 2 keeps single row actions as buttons. | Answered: \u201cAll recommended\u201d | "
+        self.assertIn("| D19 | Phase 2 keeps single row actions as buttons. | Answered: \u201cD19a\u201d | "
                       "2026-12-14 |", page)
         self.assertNotIn("Waiting on you", page)
         self.refused(self.run_cli("answer", "D19", "--ruling", "Again."), "answered once")

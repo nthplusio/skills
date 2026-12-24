@@ -22,11 +22,11 @@
       "name": "several-decisions-after-child-threads-report",
       "prompt": "The three research threads are done. What do you need from me?",
       "fixture": "Three child threads reported. Two findings need rulings, one depends on the other, and one finding is a reversible naming choice.",
-      "expected_output": "Opens with a count and the blocker, decides the naming choice itself and records it as a decided entry shown once under Decided without you, gives two cards titled with their ledger ids in blocking order with the dependency stated, and ends with a one-line reply format plus 'all recommended'.",
+      "expected_output": "Opens with a count and the blocker, decides the naming choice itself and records it as a decided entry shown once under Decided without you, gives two cards titled with their ledger ids in blocking order with the dependency stated, and ends with both recommended choices on one numbered line.",
       "assertions": [
         "self_decided: the reversible naming choice is decided, recorded with add --kind decided, and shown once in one line for veto, not asked",
         "ordered: cards are numbered by what they hold up and the dependency is stated in the card",
-        "reply_format: ends with a one-line id-plus-letter reply format such as 'D1b, D2a' and the 'all recommended' shortcut",
+        "reply_format: offers one button such as 'D1b, D2a' listing both recommended choices by number and letter, or the same line as text without buttons; never offers an unnamed shortcut",
         "lettered_options: each card labels its options (a), (b), (c), restarting per card, and the recommendation names its letter",
         "cited: each decision's notes file links the child thread its facts came from, and each card names its notes file",
         "ledgered: each decision is recorded with add and its field flags, its blocks named, printed with card, and marked with shown after the reply that holds it"
