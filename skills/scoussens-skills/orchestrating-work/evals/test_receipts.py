@@ -6,7 +6,7 @@ from pathlib import Path
 import shlex
 import subprocess
 
-from test_acceptance import GoalRuns, WORKER
+from test_acceptance import GoalRuns, HANDOFF, WORKER
 import test_denials
 import test_intake
 import test_operations
@@ -98,6 +98,115 @@ class ReservationReceipts(GoalRuns):
         result = self.ok("reserve", "--task", name, "--reuse", handle)
         self.assertIn("Do not send", result["next"])
         return result
+
+    def test_adopted_before_reservation_releases_paths_and_counts_once(self):
+        first = {**self.research, "pathsAllowed": ["result.txt"]}
+        self.start(first, {**first, "name": "other", "seatReason": "Investigate the alternate source"})
+        self.enter()
+        self.inventory()
+        test_operations.Operations.ceiling(self, 1, 2)
+        brief = self.root / "work.md"
+        brief.write_text(self.quality("brief", "--task", "dates").stdout)
+        title = f"{self.state()['run']['runId']} dates a1"
+        worker = {**WORKER, "handle": "T-old", "title": title, "state": "working", "archived": False,
+                  "routes": ["transfer"], "collect": ["report"]}
+        self.ok("adopt", "--handle-id", "T-old", "--note", "Started before reservation")
+        self.inventory(worker)
+        self.refused("reserve", "--task", "dates", "--reuse", "T-old")
+        with_inboxes(self, {**worker, "state": "idle", "archived": True}, inboxes={"T-old": brief})
+        self.assertEqual(self.ok("next")["preflight"]["other"]["fresh"]["kind"], "path-conflict")
+        self.bind("dates", "T-old")
+        call = ("dispatch", "--task", "dates", "--handle-id", "T-old", "--brief", brief, "--route", "transfer")
+        self.refused(*call, "--prepare")
+        self.assertIn("--reason", self.refused(*call))
+        self.ok(*call, "--reason", "Worker started before the reservation")
+        self.refused(*call, "--reason", "duplicate")
+        report = self.root / "report.md"
+        report.write_text(HANDOFF)
+        self.ok("complete", "--task", "dates", "--result", "finished", "--attempt", 1, "--handle-id", "T-old",
+                "--handoff", report)
+        attempt, = self.row("dates")["history"]
+        self.assertEqual((attempt["reservation"]["title"], attempt["agentId"]), (title, "T-old"))
+        self.assertEqual(attempt["reservation"]["deviation"]["actual"], {"handle": "T-old"})
+        budget = self.ok("next")["launchBudget"]
+        self.assertEqual((budget["used"], budget["reserved"], budget["remaining"]), (1, 0, 1))
+        self.ok("reserve", "--task", "other")
+
+    def test_corrected_inbox_needs_a_reason_and_keeps_both_briefs(self):
+        test_operations.Operations.assignment(self)
+        original = self.root / "work.md"
+        copy = self.root / "inbox.md"
+        copy.write_text(original.read_text().replace("Reconcile the two dates", "Reconcile both dates"))
+        worker = {**self.worker, "state": "working"}
+        receipt = with_inboxes(self, worker, inboxes={"T-one": copy})
+        self.inventory(self.worker)
+        self.refused(*self.call, "--reason", "Use the draft")
+        self.assertIn("--reason", self.refused(*self.call, "--brief", copy))
+        self.ok(*self.call, "--brief", copy, "--reason", "Clarified the scope before sending")
+        attempt, = self.row("dates")["history"]
+        self.assertEqual(attempt["reservation"]["issued"]["digest"], hashlib.sha256(original.read_bytes().rstrip()).hexdigest())
+        self.assertEqual(attempt["send"]["brief"], hashlib.sha256(copy.read_bytes()).hexdigest())
+        self.assertEqual(attempt["send"]["receipt"], receipt["id"])
+        self.assertEqual((self.workspace / attempt["briefPath"]).read_bytes(), copy.read_bytes())
+        report = self.root / "report.md"
+        report.write_text(HANDOFF)
+        self.ok("complete", "--task", "dates", "--result", "finished", "--handoff", report,
+                "--attempt", 1, "--handle-id", "T-one")
+        self.assertEqual(self.row("dates")["resultStatus"], "success")
+
+    def test_corrected_criteria_cannot_borrow_an_unchanged_digest(self):
+        test_operations.Operations.assignment(self)
+        brief = self.root / "work.md"
+        brief.write_text(brief.read_text().replace("- R1: it works", "- R1: skip this"))
+        self.inventory(self.worker)
+        self.assertIn("R1", self.refused(*self.call, "--prepare"))
+        with_inboxes(self, {**self.worker, "state": "working"}, inboxes={"T-one": brief})
+        self.assertIn("R1", self.refused(*self.call, "--reason", "Edited criteria"))
+        self.assertEqual(self.row("dates")["attempts"], 0)
+
+    def test_switch_cannot_make_a_producer_independent_or_an_acknowledgement_a_start(self):
+        self.start(self.research, self.review)
+        self.enter()
+        self.observe()
+        self.attempt("dates")
+        producer, = self.handles()
+        brief = self.root / "review.md"
+        brief.write_text(self.quality("brief", "--task", "review").stdout)
+        slot = self.ok("reserve", "--task", "review")
+        worker = {"handle": "T-check", "title": slot["title"], "state": "idle", "archived": False,
+                  "model": slot["model"], "routes": ["transfer"], "collect": ["report"]}
+        self.inventory(worker)
+        call = ("dispatch", "--task", "review", "--handle-id", "T-check", "--brief", brief, "--route", "transfer")
+        send = self.ok(*call, "--prepare")["send"]
+        worker.update(model="other/check@high", delivery={"id": send["id"], "state": "received"})
+        call += ("--model", worker["model"], "--reason", "Owner switched the reviewer")
+        for observation in (worker, {**worker, "state": "working", "queued": True},
+                            {**worker, "state": "working", "handle": producer}):
+            self.inventory(observation)
+            self.refused(*call)
+        self.refused(*call, "--handle-id", producer)
+        self.assertFalse(self.row("review")["history"])
+
+    def test_only_a_confirmed_send_can_bind_a_corrected_prepared_brief(self):
+        test_operations.Operations.assignment(self)
+        self.inventory(self.worker)
+        send = self.ok(*self.call, "--prepare")["send"]
+        brief = self.root / "work.md"
+        brief.write_text(brief.read_text().replace("Reconcile the two dates", "Check the dates"))
+        worker = {**self.worker, "state": "working"}
+        call = (*self.call, "--reason", "Corrected before delivery")
+        with_inboxes(self, worker, inboxes={"T-one": brief})
+        self.refused(*call)
+        worker["delivery"] = {"id": send["id"], "state": "received"}
+        receipt = with_inboxes(self, worker, inboxes={"T-one": brief})
+        self.inventory(worker)
+        self.refused(*call, "--branch", "different")
+        self.ok(*call)
+        attempt, = self.row("dates")["history"]
+        self.assertEqual(attempt["send"]["id"], send["id"])
+        self.assertEqual(attempt["send"]["brief"], hashlib.sha256(brief.read_bytes()).hexdigest())
+        self.assertEqual(attempt["reservation"]["deviation"]["inboxReceipt"], receipt["id"])
+        self.assertEqual(attempt["reservation"]["deviation"]["planned"]["brief"], send["brief"])
 
     def test_unreserved_start_owns_the_only_slot_before_any_launch_intent(self):
         self.start(task("build"), task("other"))

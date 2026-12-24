@@ -596,6 +596,8 @@ def delivery_state(data, observations, send, at, active):
     gate = {"kind": "delivery", "handle": handle, "operation": key,
             "message": f"Inspect {key} on {handle} for confirmed delivery or non-delivery. Do not resend."}
     received = None
+    corrected = None
+    digest = None
     for obs in observations:
         if (obs["scope"] not in ("workers", f"handle:{handle}") or obs["id"] == send["observation"]
                 or moment(obs["at"]) < moment(send["at"])):
@@ -608,17 +610,28 @@ def delivery_state(data, observations, send, at, active):
             confirmed = delivery.get("id") == key and delivery.get("state") == "received"
             if not (confirmed or inbox):
                 continue
-            if (inbox and inbox["brief"] != send["brief"] or
-                    confirmed and delivery.get("brief", send["brief"]) != send["brief"]):
-                gate["message"] = f"Reconcile the conflicting brief digest for {key} on {handle}. Do not resend."
-                return {"state": "uncertain", "gate": gate}
+            for source in (inbox, delivery if confirmed else None):
+                if source and "brief" in source:
+                    if not source["brief"] or digest and digest != source["brief"]:
+                        gate["message"] = f"Reconcile the conflicting brief digest for {key} on {handle}. Do not resend."
+                        return {"state": "uncertain", "gate": gate}
+                    digest = source["brief"]
             active = True  # Even an incomplete receipt contradicts non-delivery.
             result = delivery.get("result") if worker.get("state") == "idle" else None
-            if (not received and obs["complete"] and worker.get("archived") is False and full_model(worker) == send["model"]
-                    and (working(worker) or result)):
-                gate["message"] = f"Record dispatch for {key} on {handle} with the prepared arguments. Do not resend."
-                received = {"state": "observed", "gate": gate, "receipt": obs["id"], "result": result}
+            if (obs["complete"] and worker.get("archived") is False and effective_model(worker)
+                    and (working(worker) or isinstance(result, str) and result.strip())):
+                if inbox and confirmed:
+                    corrected = {**inbox, "receipt": obs["id"]}
+                received = {"state": "observed", "gate": gate, "receipt": obs["id"], "result": result, "worker": worker}
+    # An inbox can substitute for a receipt only for the exact bytes prepared. To
+    # correct those bytes, the observation must tie the saved copy to this send.
+    if digest and digest != send["brief"]:
+        if not corrected:
+            gate["message"] = f"Reconcile the conflicting brief digest for {key} on {handle} with --inbox and the receipt. Do not resend."
+            return {"state": "uncertain", "gate": gate}
+        received["inbox"] = corrected
     if received:
+        gate["message"] = f"Record dispatch for {key} on {handle} with the prepared arguments. Do not resend."
         return received
     worker, obs, _ = latest_view(data, handle, at, since=send["at"])
     delivery = (worker or {}).get("delivery") or {}
@@ -629,8 +642,19 @@ def delivery_state(data, observations, send, at, active):
     return {"state": "uncertain", "gate": gate}
 
 
-def observed_seat(worker, obs, model, fit):
-    if full_model(worker) != model or not worker.get("routes") or not worker.get("collect"):
+def effective_model(worker):
+    model, _, effort = (full_model(worker) or "").partition("@")
+    return (model.strip().lower() not in ("", "default", "inherit", "unknown")
+            and effort in ("none", "minimal", "low", "medium", "high", "xhigh", "max", "persistent"))
+
+
+def allows_model_change(data, task, attempt):
+    # A dispatch exception accounts for the observed model, not a later switch.
+    return any(e["task"] == task and e["attempt"] == attempt and "observed" not in e for e in data["exceptions"])
+
+
+def observed_seat(worker, obs, fit):
+    if not effective_model(worker) or not worker.get("routes") or not worker.get("collect"):
         return False
     env = worker.get("environment")
     if fit:
@@ -638,7 +662,7 @@ def observed_seat(worker, obs, model, fit):
     return not (worker.get("scarce") or obs.get("environments", {}).get(env, {}).get("scarce"))
 
 
-def reservation_state(data, index, task, reserved, seated, at, known, model, fit):
+def reservation_state(data, index, task, reserved, seated, at, known, fit):
     """A start is historical evidence, not permission. Entry, idle and absence cannot undo it.
     A prepared message requires its own receipt, even if the title alone would otherwise match."""
     title = reserved["title"]
@@ -667,7 +691,8 @@ def reservation_state(data, index, task, reserved, seated, at, known, model, fit
             if not proof:
                 proof = {"handle": worker["handle"], "observation": obs["id"], "startedAt": obs["at"]}
             if seated and worker["handle"] == proof["handle"]:
-                seat = worker if observed_seat(worker, obs, model, fit) else None
+                seat = worker if observed_seat(worker, obs, fit) else None
+                proof["observation"] = obs["id"]
 
     state = {"state": "unstarted", "claim": claim, "handles": handles, "matches": matches, "gate": None}
     if claim and claim.get("checkedAt") and claim["status"] != "done":
@@ -859,7 +884,6 @@ def reconcile(records, data, at=None):
                             "why": "a complete observation shows no agent under the reserved title"})
 
     # Recorded attempts against the host's view: model, liveness, closure.
-    exceptions = {(e["task"], e["attempt"]) for e in data["exceptions"]}
     unverified, inspections = [], {}
     for a in records["attempts"]:
         if a["term"] == "lead" or a["term"] == "helper":
@@ -889,7 +913,7 @@ def reconcile(records, data, at=None):
             if not worker.get("model") or "@" not in full_model(worker):
                 unverified.append({"task": a["task"], "handle": a["handle"],
                                    "why": "the host did not report its model; unobserved is not compliance"})
-            elif full_model(worker) != a["model"] and (a["task"], a["attempt"]) not in exceptions:
+            elif full_model(worker) != a["model"] and not allows_model_change(data, a["task"], a["attempt"]):
                 flag("model-mismatch", task=a["task"], attempt=a["attempt"], handle=a["handle"],
                      recorded=a["model"], observed=full_model(worker))
                 actions.append({"do": "reassign-or-except", "task": a["task"], "handle": a["handle"],
@@ -1167,10 +1191,14 @@ def preflight(snapshot, assignment, handle, stage, at):
             if stage != "dispatch" or send["handle"] != handle:
                 return gate
             if state["state"] != "observed" or state["result"] and state["result"] != assignment["evidence"]:
-                return refuse("delivery", f"observe delivery of {send['id']} on {handle} running {send['model']}; "
-                              "a queued switch or idle handle is not a receipt")
+                return refuse("delivery", f"observe delivery of {send['id']} on {handle} with the effective model and effort; "
+                              "confirm activity or match --evidence to the new result. A queued switch is not proof")
             if not assignment["issued"]:
                 return refuse("brief", f"restore the original full brief terms for {send['id']} on {handle}. Do not resend")
+            if handle in assignment["excluded"]:
+                return refuse("independence", f"{handle} contributed to the work; choose an independent worker")
+            if state.get("inbox"):
+                assignment["inbox"] = state["inbox"]
             assignment["receipt"] = state["receipt"]
             return None
         if gate["kind"] == "launch-receipt" and stage == "dispatch" and gate["handle"] == handle:

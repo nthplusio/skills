@@ -562,15 +562,42 @@ def brief_text(record, plan, ledger, meta, rows, name, report, save_to, candidat
 def brief_problem(record, plan, ledger, name, text, workspace, brief=None):
     """Why this brief cannot be dispatched under the frozen criteria, or None."""
     expected = block(record, plan, ledger, name, brief)
-    if expected in text:
+    headings = re.findall(r"^## Criteria$", text, re.M)
+    carried = re.findall(rf"^{re.escape(MARKER)} (\S+)", text, re.M)
+    if len(headings) > 1 or len(carried) > 1:
+        return f"the brief for {name} contains multiple criteria blocks or digest lines"
+    if expected in text and headings:
         return None
     current = expected.rsplit(MARKER, 1)[1].split()[0]
-    carried = re.findall(rf"^{re.escape(MARKER)} (\S+)", text, re.M)
     fix = f"generate it again with `{CLI} brief {workspace} --task {name}`"
+    if carried == [current]:
+        actual = text[text.find("## Criteria"):].splitlines(keepends=True)
+        for i, line in enumerate(expected.splitlines(keepends=True)):
+            if i >= len(actual) or actual[i] != line:
+                return (f"the brief for {name} quotes the current digest but criteria block line {i + 1} differs: "
+                        f"expected {line.rstrip()!r}, got {actual[i].rstrip() if i < len(actual) else '(missing)'!r}")
     if carried:
         return (f"the brief for {name} quotes criteria digest {carried[-1]}, and the current one is {current}: a "
                 f"criterion, an amendment or a ruling changed since it was written. Send the agent a current brief; {fix}")
     return f"the brief for {name} lacks its criteria block; {fix}, or for a follow-up add its --block-only output"
+
+
+def correction_problem(run, row, issued, text):
+    """A corrected inbox cannot borrow another assignment's criteria or verification target."""
+    name = row["name"]
+    identity = (f"You are a {row['type']} in run `{run.meta['runId']}`, task `{name}`, attempt {issued['attempt']}. "
+                f"The lead is `{issued['writer']}`.")
+    if not text.startswith(identity):
+        return "the corrected brief must identify the original run, task, attempt and lead"
+    if issued.get("criteria") != sha(block(run.quality, run.plan, run.ledger, name, issued)):
+        return "the issued criteria or rulings changed; a correction cannot replace them"
+    if candidate := issued.get("candidate"):
+        if f"- Check the integrated candidate `{candidate['commit']}`." not in text.splitlines():
+            return "the corrected brief must name the original integration candidate"
+    if result := issued.get("result"):
+        for item in result.get("files", [result]):
+            if f"Check `{item['path']}` (SHA-256 `{item['digest']}`)." not in text.splitlines():
+                return f"the corrected brief must name the original file and digest for {item['path']}"
 
 
 # --------------------------------------------------------------------------
@@ -870,7 +897,7 @@ def final_inputs(run):
 def attempt_brief(record, row):
     """Generating the next brief does not replace the one the current verifier received."""
     if row["history"] and (issued := row["history"][-1].get("reservation", {}).get("issued")):
-        return issued
+        return {**issued, "digest": row["history"][-1]["reservation"]["brief"]}
     # Older dispatches kept their inputs only in the quality record.
     brief = record["briefs"].get(row["name"], {})
     if brief.get("attempt") != row["attempts"]:
