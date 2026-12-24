@@ -347,7 +347,8 @@ npm run check:installed
 ```
 
 These are deterministic metadata, archive and installed-file checks, not
-target-product acceptance. `npm run eval:agents -- --list` enumerates scenarios;
+target-product acceptance. `python3 scripts/trial.py` compares a changed skill with the last version on small
+real tasks. `npm run eval:agents -- --list` enumerates scenarios;
 the [agent evaluation adapter](distribution/agent-evaluation.md) requires actual
 runner evidence and reports missing execution honestly. `npm run test:browser`
 explicitly runs the opt-in explorer browser cases and fails without its browser.
