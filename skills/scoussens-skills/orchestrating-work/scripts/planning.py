@@ -74,8 +74,9 @@ def check_seats(plan, settings, lifecycle, run=None):
     named = [lifecycle.RENAMED_SEATS.get(task.get("seat"), task.get("seat")) for task in plan["tasks"]]
     used = {"lead", "general", "step_up"} | {lifecycle.SEATS.get(seat, (seat,))[0] for seat in named}
     reasons = {}
-    for key, why in settings.get("models", {}).get("faults", {}).get(group, {}).items():
-        reasons.setdefault((key in used, why), []).append(f"{group}.{key}")
+    for name, faults in settings.get("models", {}).get("faults", {}).items():
+        for key, why in faults.items():  # The other profile's faults matter once a usage limit switches to it.
+            reasons.setdefault((name == group and key in used, why), []).append(f"{name}.{key}")
     for (needed, why), keys in reasons.items():
         (errors if needed else warnings).append(f"{', '.join(keys)}: {why}")
     if errors:
@@ -90,14 +91,7 @@ def check_seats(plan, settings, lifecycle, run=None):
             ranks[model] = tier
 
     def rank(value):
-        model, _, effort = value.partition("@")
-        tier = models_of.tier(model, ranks)
-        if tier is None:
-            raise ValueError(f"rank {model} in model_ranks and sync --refresh-settings")
-        efforts = ("none", "minimal", "low", "medium", "high", "xhigh", "max", "persistent")
-        if effort not in efforts:
-            raise ValueError(f"cannot rank {value}; use one of {', '.join(efforts)} for effort")
-        return tier, efforts.index(effort)
+        return models_of.strength(value, ranks)
 
     seats = {**settings["seats"], **lifecycle.active_seats(settings)}
     lead = plan.get("leadModel", seats["lead"])

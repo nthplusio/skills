@@ -14,7 +14,7 @@ Ask the owner how to run a new goal in one message, before you plan it. Their sa
 | Question | Sets |
 | --- | --- |
 | S1, decisions | `determination` for this run |
-| S2, models | `setup.models`: `economy` uses the general model for judgment work, `strong` uses the judgment model for general work |
+| S2, models | `setup.models`: `economy` uses the general model for judgment work, `strong` uses the judgment model for general work. `strong` is left out when that model outranks the lead, because the plan check would refuse the run |
 | S3, workers | `setup.concurrent`. `S3=4` picks a number that is not listed |
 | S4, publishing | `authority.pushBranches` and `authority.openPullRequest`. Left out when the root is not in Git |
 | S5, checker | `setup.checker`: `different` moves the `verifier` seat to a model that does none of the work, `saved` keeps the saved one. Left out when the saved checker already differs, or no other configured model is as strong |

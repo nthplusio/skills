@@ -8,6 +8,7 @@ import json
 import re
 from pathlib import Path
 
+EFFORTS = ("none", "minimal", "low", "medium", "high", "xhigh", "max", "persistent")
 NUMBERED = re.compile(r"([a-z]*)(\d+(?:\.\d+)*)")
 
 
@@ -110,9 +111,12 @@ def resolve(settings, offered=None, known=None):
                 else:
                     model = known.get("chosen", {}).get(name, name)
                     levels = known.get("efforts", {}).get(model, [])
-                    if model == name and "/" not in name and not names_version(name) and name not in known.get("efforts", {}):
-                        raise ModelError("this names a model family; save the harness's model list and pass it with "
-                                         "--models to use the latest version")
+                    if model == name and not names_version(name) and name not in known.get("efforts", {}):
+                        if "/" not in name:
+                            raise ModelError("this names a model family; save the harness's model list and pass it with "
+                                             "--models to use the latest version")
+                        notes.append(f"{group}.{key} names {name} without a version, and nothing checked that the harness "
+                                     "offers it; pass the harness's model list with --models")
                 if levels and effort not in levels:
                     raise ModelError(f"{model} does not offer effort {effort}; use one of {', '.join(levels)}")
             except ModelError as err:
@@ -139,10 +143,25 @@ def tier(model, ranks):
     return ranks[max(family, key=lambda name: (len(parse(name)[1]), newness(name), ranks[name]))]
 
 
+def rank_table(settings):
+    return {name: rank for rank, group in enumerate(settings.get("model_ranks", [])) for name in group}
+
+
+def strength(value, ranks):
+    """(rank, effort) of a model@effort, to compare two seats."""
+    model, _, effort = value.partition("@")
+    rank = tier(model, ranks)
+    if rank is None:
+        raise ModelError(f"rank {model} in model_ranks and sync --refresh-settings")
+    if effort not in EFFORTS:
+        raise ModelError(f"cannot rank {value}; use one of {', '.join(EFFORTS)} for effort")
+    return rank, EFFORTS.index(effort)
+
+
 def other_model(settings, seats, writers):
     """The seat whose model is not a writer's and ranks at least as high as each of them, or None. The lowest such
     rank wins, because it is enough."""
-    ranks = {name: rank for rank, group in enumerate(settings.get("model_ranks", [])) for name in group}
+    ranks = rank_table(settings)
     floor = [tier(model, ranks) for model in writers]
     if None in floor:
         return None

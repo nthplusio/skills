@@ -89,6 +89,18 @@ class Families(Workspace):
         self.assertRegex(said, r"seats\.judgment names anthropic/claude-opus-5, but .*claude-opus-5-9")
         self.assertRegex(said, r"seats\.general .*claude-sonnet-5-6 is newer, but the harness lists no efforts")
 
+    def test_problems_that_would_only_show_later_are_reported_at_the_start(self):
+        config = json.loads(self.config.read_text())
+        config["sections"]["orchestrate"]["backup_seats"] = {"general": "opsu@high"}
+        self.config.write_text(json.dumps(config))
+        self.plan(*self.work)
+        said = self.ok("check", *self.list())["warnings"]
+        self.assertIn("backup_seats.general: the harness offers no opsu model", said)
+        self.seats(**{seat: "anthropic/opus@high" for seat in ("lead", "lead_hard", "general", "judgment", "mechanical",
+                                                                "verifier", "sublead", "step_up")})
+        unchecked = [w for w in self.ok("init")["warnings"] if "nothing checked that the harness offers it" in w]
+        self.assertEqual(len(unchecked), 8)
+
     def test_a_run_changes_version_only_when_given_a_new_list(self):
         self.plan(*self.work)
         self.ok("init", *self.list())

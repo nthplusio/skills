@@ -58,6 +58,15 @@ def other_checker(settings):
     return seats[key] if key else None
 
 
+def outranks_lead(settings):
+    """Whether judgment work outranks the lead, so the plan check would refuse a run that uses that model throughout."""
+    ranks, seats = models.rank_table(settings), settings["seats"]
+    try:
+        return not models.fault(settings, "lead") and models.strength(seats["judgment"], ranks) > models.strength(seats["lead"], ranks)
+    except ValueError:
+        return False  # The plan check names a model it cannot rank.
+
+
 def apply(settings, plan):
     """Put the owner's setup for this run over the resolved settings, in place."""
     setup = plan.get("setup") if isinstance(plan, dict) else None
@@ -76,7 +85,7 @@ def apply(settings, plan):
 def build(settings, git=True):
     """Every question as {id, title, options: [(text, value)], pick}. pick is the recommended option's index."""
     seats, slots = settings["seats"], settings["limits"]["concurrent"]
-    mixes = model_choices(settings)
+    mixes = [name for name in model_choices(settings) if name != "strong" or not outranks_lead(settings)]
     texts = {"saved": f"Saved models: `{seats['general']}` for most work, `{seats['judgment']}` for work that needs judgment.",
              "economy": f"Cheaper: `{seats['general']}` for both.",
              "strong": f"Stronger: `{seats['judgment']}` for both. Costs more."}

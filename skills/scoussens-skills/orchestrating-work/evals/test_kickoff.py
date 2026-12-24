@@ -96,6 +96,12 @@ class Kickoff(Workspace):
         self.plan(*work, final)
         self.assertFalse([w for w in self.ok("init")["warnings"] if "runs every check" in w])
 
+    def test_a_mix_the_plan_check_would_refuse_is_not_offered(self):
+        self.assertIn("(c) Stronger", self.kickoff("questions")["message"])
+        self.configure(lead="vendor/general@high")
+        self.assertNotIn("Stronger", self.kickoff("questions")["message"])
+        self.kickoff("apply", "--reply", "S2c", code=1)
+
     def configure(self, **seats):
         path = self.root / ".nthplusio-skills/config.json"
         config = json.loads(path.read_text())
