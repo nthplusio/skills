@@ -23,14 +23,15 @@ export async function runSkills(tests, serial) {
   if (!suites.length) throw new Error('No skill test suites found')
 
   const failed = []
-  async function lane(dirs, workers) {
+  async function lane(dirs, workers = 0) {
     const temp = mkdtempSync(join(tmpdir(), 'skill-tests-'))
     try {
-      for (const dir of dirs) {
+      while (dirs.length) {
+        const dir = dirs.shift()
         const rel = relative(ROOT, dir)
         console.log(`\n▶ ${rel}`)
         const output = join(temp, `${suites.indexOf(dir)}.json`)
-        const child = spawn('python3', ['-B', 'scripts/run-suite.py', dir, output, workers], { stdio: 'inherit' })
+        const child = spawn('python3', ['-B', 'scripts/run-suite.py', dir, output, serial ? '--serial' : workers], { stdio: 'inherit' })
         const [code, signal] = await once(child, 'close')
         if (code !== 0 || !existsSync(output)) {
           console.error(`✗ ${rel}: ${signal ?? `exit ${code}`}`)
@@ -45,13 +46,14 @@ export async function runSkills(tests, serial) {
     }
   }
 
-  // The recorder dominates the run. Keep other suites in discovery order, each
-  // in its own interpreter, while the recorder drains its queue of classes.
-  if (serial) await lane(suites, 0)
-  else await Promise.all([
-    lane(suites.filter(dir => dir === recorder), Math.min(availableParallelism(), 8)),
-    lane(suites.filter(dir => dir !== recorder), 0),
-  ])
+  if (serial) await lane([...suites])
+  else {
+    const others = suites.filter(dir => dir !== recorder)
+    await Promise.all([
+      lane(suites.filter(dir => dir === recorder), Math.min(availableParallelism(), 8)),
+      ...Array.from({ length: Math.min(availableParallelism(), 3) }, () => lane(others)),
+    ])
+  }
   if (failed.length) console.error(`\n✗ ${failed.length} of ${suites.length} suite(s) failed: ${failed.join(', ')}`)
   else console.log(`\n✓ ${suites.length} suite(s) passed`)
   return !failed.length

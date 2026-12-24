@@ -481,7 +481,18 @@ def git(root, *args):
 
 
 def top_of(root):
-    found = git(root, "rev-parse", "--show-toplevel") if root else None
+    if not root:
+        return None
+    # Outside a checkout Git can only discover a .git entry or a bare repository
+    # in the physical ancestry. Leave explicit overrides and all candidates to Git.
+    if "GIT_DIR" not in os.environ:
+        try:
+            here = Path(root).resolve(strict=True)
+            if not any((p / marker).exists() for p in (here, *here.parents) for marker in (".git", "HEAD")):
+                return None
+        except (OSError, RuntimeError):
+            pass  # Let Git handle inaccessible paths and symlink loops.
+    found = git(root, "rev-parse", "--show-toplevel")
     return found.rstrip("\n") if found else None
 
 
@@ -2917,9 +2928,7 @@ def open_run(args, plan=True):
 
 
 def sibling(name):
-    """A script beside this one, imported without leaving a compiled copy inside the skill folder."""
-    sys.path.insert(0, str(Path(__file__).resolve().parent))
-    sys.dont_write_bytecode = True  # a compiled copy inside the skill folder would ship as a binary file
+    """The module setup already put this script's directory on the import path."""
     return __import__(name)
 
 
@@ -6155,7 +6164,8 @@ def work_status(run, row, out):
     return {"state": "delivered", "summary": "Finished.", "reason": reason}, None
 
 
-def main(argv=None):
+@lru_cache(maxsize=1)
+def build_parser():
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0],
                                      epilog="See the module docstring (run.py with no arguments) for every command.")
     sub = parser.add_subparsers(dest="command")
@@ -6457,7 +6467,11 @@ def main(argv=None):
     p.add_argument("--checkpoint", required=True, help="the checkpoint reconcile printed, after you verified it")
 
     failed.choices = (*sub.choices, "freeze", "amend", "brief")
-    args = parser.parse_args(argv)
+    return parser
+
+
+def main(argv=None):
+    args = build_parser().parse_args(argv)
     if not args.command:
         print(__doc__)
         return 2

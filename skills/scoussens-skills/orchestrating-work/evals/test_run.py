@@ -14,6 +14,8 @@ from datetime import datetime, timedelta, timezone
 
 SKILL = Path(__file__).resolve().parent.parent
 SCRIPT = SKILL / "scripts" / "run.py"
+# These commands do not consult the workspace until they parse sys.argv.
+FORK_COMMANDS = ("run.py", "quality.py", "decisions.py", "recover.py", "intake.py")
 CURRENT_SCHEMA = 10
 RENDERER = SKILL.parent / "dashboard" / "scripts" / "render_dashboard.py"
 SONNET, OPUS = "anthropic/claude-sonnet-5-5", "anthropic/claude-opus-5-5"

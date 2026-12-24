@@ -328,7 +328,9 @@ match.
 
 Run `npm run verify` for the validator, distribution contracts and every skill's Python tests. Each run prints a new JSON path under `git rev-parse --git-path verification`. CI saves the same file as a workflow artifact. Check `passed`, `clean`, `commit` and the skipped tests before citing a run. A dirty tree or different commit needs a fresh run.
 
-The recorder suite runs independent test classes in parallel. Each recorder command still starts a fresh Python interpreter. Direct launches of `run.py`, `quality.py` and `decisions.py` use Python's source loader and a temporary, hash-checked bytecode cache. Use `npm run verify -- --serial` to compare with the original suite order and uncached script launches.
+Verification runs suites concurrently and distributes the recorder's independent test classes across workers. Each CLI command runs in its own process. On Linux, a suite can list scripts in `FORK_COMMANDS` if their imports and parser setup are independent of the arguments, environment and workspace. The runner forks a clean process before parsing each request. It falls back to a normal launch for changed sources, timeouts and unsupported I/O. Cold-start replay still starts new interpreters. The recorder uses a temporary, hash-checked bytecode cache.
+
+Use `npm run verify -- --serial` to compare with the original suite order and uncached script launches.
 
 ```bash
 npm ci --ignore-scripts

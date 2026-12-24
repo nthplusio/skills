@@ -27,6 +27,7 @@ EXAMPLE = EXAMPLE_PATH.read_text(encoding="utf-8")
 BEFORE = FIXTURES / "record-before-ledger.md"
 SCRIPT = SKILL / "scripts" / "record.py"
 DECISIONS = SKILL / "scripts" / "decisions.py"
+FORK_COMMANDS = ("decisions.py", "record.py")
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(SKILL / "scripts"))
 from record import overview, parse, problems  # noqa: E402
@@ -988,7 +989,7 @@ class OverviewBrowser(Scratch):
         self.standard_ledger()
         self.html_path = self.tmp / "overview.html"
         self.html_path.write_text(self.page(), encoding="utf-8")
-        self.session = f"tracker-{os.getpid()}"
+        self.session = f"tracker-{self.tmp.name}"
         self.addCleanup(subprocess.run, ["agent-browser", "--session", self.session, "close"],
                         capture_output=True, timeout=60)
         self.browser("open", self.html_path.as_uri())

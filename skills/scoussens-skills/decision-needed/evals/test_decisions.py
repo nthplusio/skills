@@ -21,6 +21,7 @@ import unittest
 
 SKILL = Path(__file__).resolve().parent.parent
 SCRIPT = SKILL / "scripts" / "decisions.py"
+FORK_COMMANDS = ("decisions.py",)
 SCHEMA = SKILL / "assets" / "decisions.schema.json"
 FIXTURE = SKILL / "evals" / "fixtures" / "ledger-all-statuses.json"
 VERSION_1 = SKILL / "evals" / "fixtures" / "ledger-version-1.json"  # the shape that held a free-form card

@@ -36,7 +36,7 @@ class QuestionnaireTests(unittest.TestCase):
 
     def start(self, handler):
         server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
-        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
         thread.start()
         self.addCleanup(server.server_close)
         self.addCleanup(thread.join)
@@ -801,6 +801,8 @@ class QuestionnaireTests(unittest.TestCase):
         browser("wait", "--text", "Saved. Pending review;")
         saved = self.store.feedback()[0]
         self.assertEqual((saved["name"], saved["kind"], saved["message"]), ("Riley", "question", "Does CSV preserve formulas?"))
+        # The POST sets the status. The submit button stays disabled until the subsequent refresh finishes.
+        browser("wait", form + " button[type=submit]:enabled")
         self.assertEqual(browser("eval", 'document.querySelector("[data-responses=export-format] h3").textContent'), "Previous feedback (1)")
         browser("select", form + " select", "person:Alex")
         browser("check", form + ' [value="agree"]')

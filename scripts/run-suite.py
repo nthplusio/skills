@@ -3,6 +3,7 @@
 from collections import Counter, defaultdict
 from concurrent.futures import ProcessPoolExecutor, as_completed
 import json
+import os
 from pathlib import Path
 import py_compile
 import subprocess
@@ -10,6 +11,7 @@ import sys
 import tempfile
 import time
 import unittest
+import fork_cli
 
 
 class TimedResult(unittest.TextTestResult):
@@ -70,9 +72,10 @@ exec(__loader__.get_code('__main__'))
 '''
 
 
-def cache_commands(scripts, cache):
+def cache_commands(scripts, cache, commands):
     launch = subprocess.run
-    entries = {str(scripts / name) for name in ('run.py', 'quality.py', 'decisions.py')}
+    entries = {str(scripts / name) for name in ('run.py', 'quality.py', 'decisions.py', 'recover.py', 'intake.py')}
+    os.environ['PYTHONPYCACHEPREFIX'] = cache
 
     def cached(args, *pos, **kw):
         if (isinstance(args, list) and len(args) >= 3 and args[:2] == [sys.executable, '-B']
@@ -81,9 +84,10 @@ def cache_commands(scripts, cache):
         return launch(args, *pos, **kw)
 
     subprocess.run = cached
+    fork_cli.install(scripts, commands)
 
 
-def parallel(tests, scripts, workers):
+def parallel(tests, scripts, workers, commands):
     groups = defaultdict(list)
     for test in tests:
         module = sys.modules[type(test).__module__]
@@ -98,8 +102,11 @@ def parallel(tests, scripts, workers):
         sys.pycache_prefix = cache
         for path in scripts.glob('*.py'):
             py_compile.compile(str(path), doraise=True, invalidation_mode=py_compile.PycInvalidationMode.CHECKED_HASH)
-        with ProcessPoolExecutor(workers, initializer=cache_commands, initargs=(scripts, cache)) as pool:
-            pending = [pool.submit(run, unittest.TestSuite(group)) for group in sorted(groups.values(), key=len, reverse=True)]
+        with ProcessPoolExecutor(workers, initializer=cache_commands, initargs=(scripts, cache, commands)) as pool:
+            def priority(group):
+                return getattr(type(group[0]), 'long_running', False), len(group)
+
+            pending = [pool.submit(run, unittest.TestSuite(group)) for group in sorted(groups.values(), key=priority, reverse=True)]
             for future in as_completed(pending):
                 yield future.result()
 
@@ -115,9 +122,13 @@ def main(directory, output, workers):
     if not expected:
         sys.exit(f'Empty discovery in {directory}')
     print(f'{directory}: discovered {len(tests)} tests', flush=True)
+    scripts = Path(directory).parent / 'scripts'
+    commands = {name for test in tests for name in getattr(sys.modules[type(test).__module__], 'FORK_COMMANDS', ())}
     if workers and not loader.errors:
-        batches = parallel(tests, Path(directory).parent / 'scripts', workers)
+        batches = parallel(tests, scripts, workers, commands)
     else:
+        if workers is not None:
+            fork_cli.install(scripts, commands)
         batches = [run(suite)]
     rows = []
     ok = True
@@ -137,4 +148,4 @@ def main(directory, output, workers):
 
 
 if __name__ == '__main__':
-    sys.exit(main(sys.argv[1], sys.argv[2], int(sys.argv[3])))
+    sys.exit(main(sys.argv[1], sys.argv[2], None if sys.argv[3] == '--serial' else int(sys.argv[3])))

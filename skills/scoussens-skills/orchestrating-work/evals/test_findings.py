@@ -598,6 +598,8 @@ class Delivery(GoalRuns):
 
 
 class Legacy(GoalRuns):
+    long_running = True
+
     def setUp(self):
         super().setUp()
         self.old = Path(self.briefs.name) / "previous"
@@ -619,6 +621,12 @@ t.setUp()
 t.root = Path(sys.argv[1])
 t.env['ORCHESTRATE_STORE'] = sys.argv[2]
 """
+        # This fixture launches the archived commands from a nested interpreter.
+        # Give it the same process isolation as this suite, rooted at its own copy.
+        if sys.pycache_prefix and "fork_cli" in sys.modules:
+            launcher = sys.modules["fork_cli"].__file__
+            setup += (f"import runpy\nrunpy.run_path({launcher!r})['install']("
+                      "Path.cwd().parent / 'scripts', ('run.py', 'quality.py', 'decisions.py'))\n")
         old = subprocess.run([sys.executable, "-B", "-c", setup + start + "\n" + finish, self.root, self.briefs.name],
                              cwd=self.old / "evals", text=True, capture_output=True, env=self.env)
         self.assertEqual(old.returncode, 0, old.stderr)

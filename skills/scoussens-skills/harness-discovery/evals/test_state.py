@@ -14,6 +14,7 @@ import unittest
 
 SKILL = Path(__file__).resolve().parent.parent
 STATE = SKILL / "scripts" / "state.py"
+FORK_COMMANDS = ("state.py",)
 
 
 EVENT_FACTS = ("context_event", "summary_event", "nearest_event")
