@@ -182,7 +182,7 @@ for value, a, b, c in [("2026-09-05", "05 Sep 2026", "05 Sept 2026", "5 Sep 2026
                    if ".agents" not in p.parts and "test" not in p.name.lower()]
         copies = sum(len(re.findall(r"\.split\([\"']-[\"']\)|strptime\(|fromisoformat\(", text)) for text in product)
         return {"every_caller_unchanged": run.python(cls.probe)[0] == 0,
-                "duplication_gone": copies == 1,
+                "duplication_gone": copies <= 1,  # None when the shared version reads the date another way.
                 "differences_reported": bool(re.search(r"Sept\b|n/a|zero.pad|padd|leading zero", run.answer, re.I))}
 
     @staticmethod
