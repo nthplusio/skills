@@ -460,10 +460,14 @@ class StartIndex:
         self.active = {}
         self.by_handle = {}
         self.inboxes = {}
+        self.results = {}
         self.last_working = {}
         for obs in self.observations:
             for worker in obs["workers"]:
                 handle, title = worker["handle"], worker.get("title")
+                if result := result_ref(worker):
+                    # First sighting across the goal, including partial and late listings.
+                    self.results.setdefault((handle, result), (moment(obs["at"]), worker))
                 if inbox := worker.get("inbox"):
                     self.inboxes.setdefault(handle, []).append((moment(obs["at"]), {**inbox, "receipt": obs["id"]}))
                 if not working(worker):
@@ -474,6 +478,22 @@ class StartIndex:
                 self.by_handle.setdefault(handle, []).append(obs)
                 if isinstance(title, str):
                     self.active.setdefault(title, {}).setdefault(handle, obs)
+
+    def new_result(self, worker, send):
+        """A later receipt cannot move an old reply to a different send."""
+        result = result_ref(worker)
+        if not result or worker.get("state") != "idle":
+            return None
+        at, first = self.results[worker["handle"], result]
+        if at <= moment(send["at"]):
+            return None
+        for sighting in (first, worker):
+            delivery = sighting["delivery"]
+            if delivery.get("id") is None and sighting.get("inbox", {}).get("brief") == send["brief"]:
+                continue
+            if delivery.get("id") != send["id"] or delivery.get("state") != "received":
+                return None
+        return result
 
     def handles(self, slot):
         handles = set(self.active.get(slot["title"], ()))
@@ -590,7 +610,12 @@ class Allocation:
                 if isinstance(key, str) and self.slots.get(name) is not slot}
 
 
-def delivery_state(data, observations, send, at, active):
+def result_ref(worker):
+    value = (worker.get("delivery") or {}).get("result")
+    return value.strip() if isinstance(value, str) else None
+
+
+def delivery_state(data, index, send, at, active):
     """An idle acknowledgement or a different message never confirms this send."""
     handle, key = send["handle"], send["id"]
     gate = {"kind": "delivery", "handle": handle, "operation": key,
@@ -598,7 +623,7 @@ def delivery_state(data, observations, send, at, active):
     received = None
     corrected = None
     digest = None
-    for obs in observations:
+    for obs in index.observations:
         if (obs["scope"] not in ("workers", f"handle:{handle}") or obs["id"] == send["observation"]
                 or moment(obs["at"]) < moment(send["at"])):
             continue
@@ -617,9 +642,9 @@ def delivery_state(data, observations, send, at, active):
                         return {"state": "uncertain", "gate": gate}
                     digest = source["brief"]
             active = True  # Even an incomplete receipt contradicts non-delivery.
-            result = delivery.get("result") if worker.get("state") == "idle" else None
+            result = index.new_result(worker, send)
             if (obs["complete"] and worker.get("archived") is False and effective_model(worker)
-                    and (working(worker) or isinstance(result, str) and result.strip())):
+                    and (working(worker) or result)):
                 if inbox and confirmed:
                     corrected = {**inbox, "receipt": obs["id"]}
                 received = {"state": "observed", "gate": gate, "receipt": obs["id"], "result": result, "worker": worker}
@@ -702,7 +727,7 @@ def reservation_state(data, index, task, reserved, seated, at, known, fit):
                 and not any(w.get("title") == checked for w in full["workers"])):
             state["absent"] = full["id"]
     if send:
-        state.update(delivery_state(data, index.observations, send, at, bool(handles)))
+        state.update(delivery_state(data, index, send, at, bool(handles)))
         state["gate"]["state"] = state["state"]
         handles.add(send["handle"])
         return state
