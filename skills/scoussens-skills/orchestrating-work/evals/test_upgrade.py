@@ -14,8 +14,69 @@ from pathlib import Path
 
 import test_acceptance
 import test_intake
+import test_operations
 import test_run as base
 from test_intake import CardFixture
+
+
+class UpgradeStart(test_intake.HistoricalCards):
+    previous = "2126327610db91f273f44a804bb5d2c06da7e201"
+    inventory = test_operations.Operations.inventory
+
+    def test_finished_reviewer_switched_after_delivery_before_upgrade(self):
+        brief, report = self.root / "review.md", self.root / "result.md"
+        call = ("dispatch", "--task", "review", "--handle-id", "T-check", "--brief", brief, "--route", "transfer")
+        finish = ("complete", "--task", "review", "--attempt", 1, "--handle-id", "T-check",
+                  "--result", "finished", "--handoff", report)
+        with self.previous_writer():
+            self.publish()
+            self.enter()
+            self.observe()
+            result = self.attempt("dates")
+            brief.write_text(self.quality("brief", "--task", "review").stdout)
+            seat = self.ok("reserve", "--task", "review")
+            worker = {"handle": "T-check", "title": seat["title"], "state": "idle", "archived": False,
+                      "model": seat["model"], "routes": ["transfer"], "collect": ["report"]}
+            self.inventory(worker)
+            send = self.ok(*call, "--prepare")["send"]
+            delivery = {"id": send["id"], "state": "received"}
+            self.inventory({**worker, "delivery": delivery})
+            actual = f"{base.SONNET}@high"
+            done = {**worker, "model": actual, "delivery": {**delivery, "result": "reply-2"}}
+            report.write_text("## Verification\nunit-test-verified\n## Target\ndates\nFindings: []\n")
+            self.inventory(done)
+            self.assertIn("observe delivery", self.refused(*call, "--evidence", "reply-2"))
+            self.refused("release", "--task", "review", "--evidence", "reply-2")
+            self.refused(*finish)
+        self.upgrade()
+        obs = self.inventory(done)
+        action, = [a for a in self.ok("reconcile")["actions"] if a["do"] == "dispatch"]
+        self.assertIn(f"--model {actual}", action["command"])
+        self.assertIn("--reason", action["command"])
+        self.assertIn("--evidence reply-2", action["command"])
+        call += ("--evidence", "reply-2")
+        self.refused(*call)
+        self.refused(*call, "--model", actual, "--reason", " ")
+        reason = "Owner switched the reviewer before work started"
+        self.refused(*call, "--model", seat["model"], "--reason", reason)
+        self.refused(*call, "--model", actual, "--reason", reason, "--evidence", "old")
+        self.ok(*call, "--model", actual, "--reason", reason)
+        self.refused(*call, "--model", actual, "--reason", reason)
+        attempt, = self.row("review")["history"]
+        self.assertEqual(attempt["reservation"]["model"], seat["model"])
+        self.assertEqual((attempt["model"], attempt["send"]["model"]), (actual, actual))
+        self.assertEqual(attempt["send"]["receipt"], obs["id"])
+        exception, = json.loads((self.workspace / "lifecycle.json").read_bytes())["exceptions"]
+        self.assertEqual((exception["task"], exception["attempt"], exception["reason"]), ("review", 1, reason))
+        self.inventory(worker)
+        self.refused(*finish)
+        self.inventory(done)
+        self.ok(*finish)
+        own = self.quality("check", "--criterion", "R1", "--reviewer", "T-check", "--producer", "T-check",
+                           "--outcome", "pass", "--method", "compare", "--expected", "none", "--observed", "none",
+                           "--result-file", result)
+        self.assertIn("no producer approves its own", own.stderr)
+        self.check("--result-file", result)
 
 
 class UpgradeAttachedCard(unittest.TestCase):

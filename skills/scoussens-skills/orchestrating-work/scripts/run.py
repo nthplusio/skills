@@ -22,7 +22,7 @@ Usage:
   run.py release <workspace> --writer ID --task NAME [--evidence TEXT]
   run.py dispatch <workspace> --writer ID --task NAME --handle-id ID [--handle-kind KIND] [--model M] [--branch B]
                   [--start-commit SHA] [--where TEXT] [--route shared|push|transfer] [--collect report|wait|check]
-                  [--brief FILE] [--candidate-ref REF] [--evidence TEXT]
+                  [--brief FILE] [--candidate-ref REF] [--evidence TEXT] [--reason TEXT]
   run.py inspect <workspace> --writer ID --task NAME... --state working|idle|blocked|unreachable [--note TEXT]
   run.py complete <workspace> --writer ID --task NAME --result finished|error|cancelled [--handoff FILE]
   run.py receipt <workspace> --task NAME [--ref REF | --in-place | --merged SHA [--after SHA]]
@@ -446,7 +446,7 @@ def read_state(workspace):
     return state, upgraded
 
 
-def write_state(workspace, state, quality=None):
+def write_state(workspace, state, quality=None, life=None):
     found = state_problems(state)
     if found:
         raise Refusal(f"nothing was saved: state.json {found[0]}, which run.py would refuse to read back; "
@@ -454,13 +454,18 @@ def write_state(workspace, state, quality=None):
     # Keeps the copy before this save as state.json.bak, for a file later edited or cut short.
     store = sibling("persistence")
     path = Path(workspace) / "state.json"
-    if quality is None:
+    if quality is None and life is None:
         return store.atomic_write(path, encode_state(state))
-    quality["revision"] += 1
-    evidence = sibling("quality").record_path(workspace)
-    store.commit(store.records_of(workspace), "findings", [
-        (evidence, store.file_sha(evidence), store.encode(quality)),
-        (path, store.file_sha(path), encode_state(state))])
+    writes = []
+    if quality is not None:
+        quality["revision"] += 1
+        evidence = sibling("quality").record_path(workspace)
+        writes.append((evidence, store.file_sha(evidence), store.encode(quality)))
+    if life is not None:
+        sidecar = Path(workspace) / lifecycle().SIDECAR
+        writes.append((sidecar, store.file_sha(sidecar), store.encode(life)))
+    writes.append((path, store.file_sha(path), encode_state(state)))
+    store.commit(store.records_of(workspace), "findings" if quality is not None else "dispatch", writes)
 
 
 def encode_state(state):
@@ -1080,9 +1085,14 @@ def inbox_issue(run, row, slot, state):
     candidates = [binding.get("issued"), *binding.get("drafts", []), issued_brief(run, row, first=True),
                   issued_brief(run, row), *history.get(inbox["digest"], [])]
     started = lifecycle().moment(state["gate"]["startedAt"])
-    matches = [b for b in candidates if b and b["digest"] == inbox["digest"] and b["title"] == slot["title"]
+    eligible = [b for b in candidates if b and b["title"] == slot["title"]
                and b["attempt"] == row["attempts"] + 1 and b["plan"] == run.meta["planDigest"]
                and b["writer"] == run.meta["writer"] and lifecycle().moment(b["at"]) <= started]
+    # A correction has no matching draft. Keep the reserved issue (or an
+    # unambiguous earlier issue), never a draft generated after the start.
+    matches = [b for b in eligible if b["digest"] == inbox["digest"]]
+    if not matches and inbox["digest"] not in history:
+        matches = [binding["issued"]] if binding.get("issued") in eligible else eligible
     # Identical text can still have different final inputs. Do not break a tie by draft order.
     terms = [{k: v for k, v in b.items() if k != "at"} for b in matches]
     return matches[0] if matches and all(t == terms[0] for t in terms) else {}
@@ -2830,12 +2840,12 @@ class Run:
                          "file-changing task integrated and a final check that passed on the candidate as it stands now.")
         return steps
 
-    def save(self, *, with_findings=False):
+    def save(self, *, with_findings=False, life=None):
         self.meta["revision"] += 1
         if self.ledger is not None:
             self.settings["ledgerRequired"] = True
         self.state["tasks"] = list(self.rows.values())
-        write_state(self.workspace, self.state, self.quality if with_findings else None)
+        write_state(self.workspace, self.state, self.quality if with_findings else None, life)
         self.write_weights()
         self.refresh_views()
         sibling("persistence").saved(self.workspace)  # after the views, so the checkpoint holds them too
@@ -3648,9 +3658,9 @@ def cmd_renamed_check(args):
 
 
 def launch_handles(run):
-    """A new launch cannot claim the writer or a worker that already belongs to a run."""
+    """Adoption alone is not an assignment. A seated receipt also needs the worker's inbox."""
     return ({run.meta["writer"]} | {e["agentId"] for row in run.rows.values() for e in row["history"]}
-            | {e["agentId"] for e in run.adopted} | sibling_handles(run))
+            | sibling_handles(run))
 
 
 def reservation_states(run, data):
@@ -3659,13 +3669,14 @@ def reservation_states(run, data):
         return {}
     known = launch_handles(run)
     seated = run.settings.get("seatPlan")
+    adopted = {e["agentId"] for e in run.adopted}
     states = {}
     for row in reserved:
         name, slot = row["name"], row["reserved"]
         fit = slot.get("claim") or run.tasks.get(name, {}).get("fit")
-        model = slot.get("assignment", {}).get("model") or (run.launch_model(row) if seated else None)
+        unavailable = known if seated else known | adopted
         states[name] = lifecycle().reservation_state(data, run.starts, name, slot, seated, run.at.isoformat(),
-                                                     known - {slot.get("reuse")}, model, fit)
+                                                     unavailable - {slot.get("reuse")}, fit)
     for name, state in states.items():
         gate = state["gate"]
         if gate and gate["kind"] in ("launch-receipt", "unbound") and any(
@@ -3804,6 +3815,12 @@ def reservation_advice(run, snapshot, name, slot):
         return {"kind": "reserved", "handle": handle, "operation": slot["title"], "prepare": True,
                 "message": f"Confirm the idle worker {handle}, then run dispatch --prepare --collect {assignment['collect']} "
                            f"for {name} before sending once."}
+    if change := assignment.get("deviation"):
+        flags = "--reason <why the start differed>"
+        if "model" in change["planned"]:
+            flags += f" --model {shell_word(change['actual']['model'])}"
+        return {**gate, "flags": flags, "message": f"Record the observed {', '.join(change['planned'])} for {name} "
+                f"on {handle} with dispatch {flags} and the received brief. Do not resend."}
     return gate
 
 
@@ -3830,6 +3847,26 @@ def checked_assignment(run, snapshot, row, handle, *, kind=None, route=None, col
     if reason:
         raise Refusal(reason["message"], {"ok": False, "task": row["name"], "handle": handle,
                                           "stage": stage, "reason": reason})
+    if stage == "dispatch" and snapshot["inventory"]:
+        state = snapshot["reservations"][row["name"]]
+        slot = assignment["row"]["reserved"]
+        inbox = assignment.get("inbox")
+        planned = {"model": send.get("model", assignment["model"])}
+        actual = {"model": lifecycle().full_model(state["worker"])}
+        if inbox:
+            planned["brief"] = send["brief"] if send else assignment["issued"]["digest"]
+            actual["brief"] = inbox["brief"] if send else inbox["digest"]
+        if (not send and (not slot.get("reuse") or slot.get("assignment", {}).get("observation"))
+                and any(e["agentId"] == handle for e in run.adopted)):
+            planned["handle"], actual["handle"] = None, handle
+        changed = [k for k in planned if planned[k] != actual[k]]
+        if changed:
+            assignment["deviation"] = {"planned": {k: planned[k] for k in changed},
+                                       "actual": {k: actual[k] for k in changed}, "receipt": assignment["receipt"]}
+            if "brief" in changed:
+                if not run.quality or run.ledger_fault:
+                    raise Refusal("restore the frozen criteria and rulings before recording a corrected brief")
+                assignment["deviation"]["inboxReceipt"] = inbox["receipt"]
     if kind and not snapshot["push"]:
         if route == "push":
             raise Refusal("--route push says the agent's starting work reached it on a pushed branch, and this run's "
@@ -3995,15 +4032,20 @@ def cmd_dispatch(args):
                           "or launch an agent kind that can be given the seat")
         # Legacy unseated dispatch can reserve and bind in the same atomic write.
         reserved = run.slots.get(args.task) or reservation(run, row, assignment)
+        change = assignment.get("deviation")
+        reason = " ".join((args.reason or "").split())
+        if args.reason is not None and not change:
+            raise Refusal("--reason records a confirmed difference at dispatch; it cannot authorize a send")
         model = args.model or task["model"]
-        if run.settings.get("seatPlan"):
-            model = assignment["model"]
+        if seated:
+            model = change["actual"].get("model", assignment["model"]) if change else assignment["model"]
             if not args.prepare and reserved.get("reuse") and args.evidence:
                 run.attention(f"Confirmed delivery of {args.task} on {args.handle_id}: {args.evidence}")
             if kind["term"] == "lead":
                 raise Refusal("delegate the assignment to its configured seat")
-            if args.model and args.model != model:
-                raise Refusal(f"expected {model}; stop the mismatched launch and reassign it")
+            if (args.model is not None or model != assignment["model"]) and args.model != model:
+                raise Refusal(f"expected {model}; record an effective switch with --model {model} and --reason. "
+                              "A queued switch is not proof")
         problem = model_problem(model)
         if problem:
             raise Refusal(f"model {problem}; pass the model the agent actually runs on")
@@ -4017,19 +4059,27 @@ def cmd_dispatch(args):
             raise Refusal("recover the worker's exact saved inbox brief. Do not send another brief")
         stale = None
         expected = assignment["brief"]
-        if expected and (launch or not seated and row["reserved"]) and digest != expected:
+        if expected and not seated and (launch or row["reserved"]) and digest != expected:
             raise Refusal("recover the exact issued brief for this attempt. Do not send another brief")
         if run.quality and brief is not None:
+            quality = sibling("quality")
+            stale = quality.brief_problem(run.quality, run.plan, run.ledger, args.task, brief, run.workspace,
+                                          assignment["issued"] or None)
+            if change and "brief" in change["planned"]:
+                if problem := stale or quality.correction_problem(run, row, assignment["issued"], brief):
+                    raise Refusal(problem)
             if seated and not (send or launch):
+                if stale:
+                    raise Refusal(stale)
                 if row["history"] and (review := row["history"][-1].get("reassessment")):
                     if review["approach"] not in brief or review["evidence"] not in brief:
                         raise Refusal("regenerate the full brief after reassessment and send the revised approach")
                 if digest != assignment["brief"]:
                     raise Refusal("generate and send the exact current brief for this attempt before dispatch")
-            stale = sibling("quality").brief_problem(run.quality, run.plan, run.ledger, args.task, brief, run.workspace,
-                                                     assignment["issued"] or None)
             if stale and not (send or launch and expected):
                 raise Refusal(f"{stale}; stop the agent you launched, send it that brief, then record the launch")
+        if change and not reason:
+            raise Refusal(f"explain the difference in {', '.join(change['planned'])} with --reason; do not resend")
         top = top_of(run.meta["root"])
         evidence = None
         if send:
@@ -4057,11 +4107,14 @@ def cmd_dispatch(args):
                                                                         assignment["observation"])}
                 run.save()
                 return {"ok": True, "send": send, "next": "Send this brief once. Observe delivery before dispatch."}
-            if inbox:
+            if not send:
                 send = {**identity, **binding, "at": launch["startedAt"], "observation": launch["observation"],
                         "id": inbox["id"]}
-            elif any(send[k] != value for k, value in binding.items()):
-                raise Refusal("dispatch must match the exact prepared assignment")
+            else:
+                if change:
+                    send = {**send, **change["actual"]}
+                if any(send[k] != value for k, value in binding.items()):
+                    raise Refusal("dispatch must match the exact prepared assignment")
         if args.start_commit:
             start = commit_of(top, args.start_commit) if top else args.start_commit
             if start is None:
@@ -4102,21 +4155,32 @@ def cmd_dispatch(args):
                                "where": args.where, "route": args.route, "collect": assignment["collect"],
                                "onLeadModel": on_lead_model(kind), "closed": None,
                                "briefPath": str(stored.relative_to(run.workspace)) if stored else None})
-        if digest and digest == assignment["issued"].get("digest"):
-            row["history"][-1]["reservation"]["issued"] = assignment["issued"]
+        attempt = row["history"][-1]
+        if digest and (digest == assignment["issued"].get("digest") or change):
+            attempt["reservation"]["issued"] = assignment["issued"]
         if stale:
-            row["history"][-1]["reservation"]["staleBrief"] = True
-        if run.settings.get("seatPlan"):
-            row["history"][-1]["reservation"].update(type=row["type"], model=model, seatReason=task.get("seatReason"))
-            row["history"][-1]["modelProfile"] = lifecycle().model_profile(run.settings)
+            attempt["reservation"]["staleBrief"] = True
+        life = None
+        if change:
+            change["reason"] = reason
+            attempt["reservation"]["deviation"] = change
+            if "model" in change["planned"]:
+                life = lifecycle_data(run)
+                life["exceptions"].append({"task": args.task, "attempt": row["attempts"], "at": now(), "reason": reason,
+                                           "recorded": change["planned"]["model"], "observed": model,
+                                           "receipt": assignment["receipt"]})
+        if seated:
+            attempt["reservation"].update(type=row["type"], model=assignment["model"], seatReason=task.get("seatReason"))
+            attempt["modelProfile"] = lifecycle().model_profile(run.settings)
             if send:
-                row["history"][-1]["send"] = {**send, "receipt": assignment["receipt"]}
+                attempt["send"] = {**send, "receipt": assignment["receipt"]}
             if "claim" in reserved:
-                row["history"][-1]["claim"] = reserved["claim"]
+                attempt["claim"] = reserved["claim"]
         if new_input:
-            row["history"][-1]["newInput"] = True
-        run.save()
+            attempt["newInput"] = True
+        run.save(life=life)
         return {"ok": True, "task": args.task, "attempt": row["attempts"], "of": run.limit(row), "model": model,
+                **({"deviation": change} if change else {}),
                 "brief": str(stored) if stored else None,
                 "handleKind": kind["native"], "term": kind["term"], "onLeadModel": on_lead_model(kind),
                 "completion": kind.get("completion"), "startCommit": row["startCommit"],
@@ -4243,8 +4307,8 @@ def cmd_complete(args):
             worker, _, why = lifecycle().latest_view(data, row["agentId"], since=row["startedAt"])
             if not worker or not lifecycle().complete_view(data)[0]:
                 raise Refusal(f"observe the current attempt before accepting it: {why or 'incomplete inventory'}")
-            if lifecycle().full_model(worker) != row["model"] and not any(
-                    e["task"] == args.task and e["attempt"] == row["attempts"] for e in data["exceptions"]):
+            if lifecycle().full_model(worker) != row["model"] and not lifecycle().allows_model_change(
+                    data, args.task, row["attempts"]):
                 raise Refusal("worker model or effort unknown or mismatched; reassign or record an explicit exception")
         if row["status"] != "running" and text is not None and last and last.exists() \
                 and last.read_text(encoding="utf-8") == text:
@@ -5473,6 +5537,8 @@ def cmd_reconcile(args):
         name = action["task"]
         command = (f"{CLI} dispatch {ws} {write} --task {name} --handle-id {shell_word(action['handle'])} "
                    "--brief <the brief you sent>")
+        if flags := snapshot["advice"][name].get("flags"):
+            command += " " + flags
         if send := run.slots[name].get("send"):
             values = {"handle-kind": send["kind"], "route": send["route"], "collect": send["collect"],
                       "candidate-ref": send["candidateRef"], "start-commit": send["start"], "branch": send["branch"],
@@ -6274,6 +6340,7 @@ def build_parser():
     p.add_argument("--prepare", action="store_true", help="check the confirmed seat and record a one-use send intent")
     p.add_argument("--task", required=True)
     p.add_argument("--evidence", help="new result reference when a reused worker has already finished")
+    p.add_argument("--reason", help="why a confirmed start differed from the plan, including any seat exception")
     p.add_argument("--handle-id", required=True, help="the handle the launch tool returned, or the writer with --handle-kind lead")
     p.add_argument("--handle-kind", help="the harness's name for the agent, as next lists under agents, or lead for the "
                                          "lead's own work; defaults to the harness's one delegate kind")

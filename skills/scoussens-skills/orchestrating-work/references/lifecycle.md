@@ -54,7 +54,7 @@ The recorder checks the proposed recovery against the same inventory and limits 
 
 Follow any `settle` action in `reconcile` first. A working title holds capacity and write paths, but cannot identify a delivered brief. For a seated start without a prepared send, retrieve the unedited file the worker saved in its inbox. Add `--inbox <handle> <file>` to `observe` with a complete listing of that worker. Repeat the option for separate workers. Never substitute a lead draft, even if only one exists.
 
-For `unbound`, the host saw the exact title before reservation. In the owning run, use `reserve --task <task> --reuse <handle>` with the handle `reconcile` names. This binds the existing worker to the issued brief, seat, routes, resource claim and proof limits. It gives no permission to send anything.
+For `unbound`, the host saw the exact title before reservation. In the owning run, use `reserve --task <task> --reuse <handle>` with the handle `reconcile` names. This also works for a worker this run adopted before reservation, even if it has since finished and been archived. Adoption alone proves no start. The recorder still needs the working observation and, for a seat, the saved inbox. This gives no permission to send anything.
 
 For `launch-receipt`, record the named handle once with `dispatch`, using the brief already sent and, for a seat, the original routes and effective model and effort. Use the original brief even if an owner veto changed a ruling. This records a start, not approval for a new send. A verifier that started under a stale ruling cannot certify the new one. Never prepare another send, start a replacement or release the slot for an observed start.
 
@@ -78,6 +78,15 @@ Include `environments` in the complete listing. Each entry names `name`, lists `
 3. Immediately before sending, run `dispatch --prepare` with the exact task, handle, brief, route, collection method and any branch or candidate arguments. Only success authorizes sending that brief once. Correlate the returned `send.id` with the host message. Do not prepare again if the response or send is uncertain.
 4. Inspect the original handle. Observe its effective seat and `delivery: {"id":"<send.id>","state":"received"}` only when the host confirms that message. If the receipt is missing, use `observe --inbox` with the worker's saved copy. Its SHA-256 must match `send.brief` byte for byte. The worker must be working, or already idle with a new `delivery.result` reference that you also pass as `--evidence`. Follow `reconcile` to record `dispatch` with the prepared arguments, without `--prepare`.
 5. After interruption, use `next.reserved` and inspect the same message before replacing anyone. Idle alone proves nothing. Only confirmed non-delivery permits `release --task <task> --evidence <reference>` after preparation: observe `delivery.state: "absent"` for the same ID. Account for unused acknowledgement workers through adoption and normal closure.
+
+### Record a start that differed from the plan
+
+Follow `reconcile` on the original handle. When it requests `dispatch --reason`, explain why the confirmed start differed. Use `--brief` with the worker’s exact copy. Never use `--prepare` or resend to repair a record.
+
+- For a model switch, observe the effective model and effort with the receipt and activity or new result. Add `--model <model>@<effort>` exactly as observed. The reason records a seat exception for this attempt only. The verifier must still be independent.
+- For a corrected brief, supply `observe --inbox <handle> <file>`. If a send was prepared, include the matching `delivery.id` and `state: "received"` in that observation. The correction must preserve the assignment identity, frozen criteria, rulings and verification target. A changed digest alone cannot identify a correction.
+
+The attempt’s `reservation.deviation` compares the plan with the observed start and names the receipt and reason. The attempt and its saved brief describe what ran. Use `complete` on that same attempt.
 
 ## Verify the original message or rule
 

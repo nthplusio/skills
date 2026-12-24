@@ -36,7 +36,7 @@ For a task with `request`, cite each current answered ask imported from its orig
 
 This prints the task's whole brief in the order `briefs.md` gives. It includes the goal, the task, its boundaries and the criteria block, followed by inputs, working rules and the handoff format. The block quotes the run criteria, the task's criteria and, for a verifier, its target's criteria verbatim. Then it lists the rulings that apply. These are the amendments behind those criteria, answered asks that held the task, and any decision you name with `--decision`. Its last line is `Criteria digest:`.
 
-Keep the exact brief you send. When the host shows a worker that started before reservation, the recorder uses the first full brief issued for that launch title. Regenerating the brief cannot change the worker’s assignment. Follow [recovery advice](lifecycle.md) with the original file, even after an owner veto or an edit to the result.
+Keep the exact brief you send. The worker’s saved inbox identifies which full brief it received, even if you issued several drafts before reservation. Regenerating the brief cannot change the worker’s assignment. If you corrected a draft before sending it, [record the observed difference](lifecycle.md#record-a-start-that-differed-from-the-plan). Never substitute a later draft, even after an owner veto or an edit to the result.
 
 An amendment, a newly answered ask or a veto of a cited decision changes the block. Start a fresh attempt with the current block to verify changed requirements. Recording the earlier start gives that verifier no credit for a new ruling, file or commit. For a short follow-up on unchanged work, include the `--block-only` output.
 
