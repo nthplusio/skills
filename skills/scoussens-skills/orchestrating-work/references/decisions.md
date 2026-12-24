@@ -13,6 +13,8 @@ Follow `decision-needed` for the decision lifecycle. Run `python3 -B <this skill
 5. Sync plan edits and freeze new checks first. When `reviewRequired`, use `resolve-directive` for `unresolvedDirectives` and reconcile any due topics. Run `run.py review-decisions <workspace> --writer <you> --seen <token> --impact 'what changed and what remains'` with the flags below. Refresh the repository plan after review and run `next` again.
 6. Claim `askNext` and disclose standing choices once for veto. After an answer, complete this loop **in the same turn**, even if unrelated integration is pending. If no card is ready, continue independent work, respect a pause or name the prerequisite. An empty ledger alone does not establish completion.
 
+When several directives extend one criterion, keep the earlier text verbatim at the start and separate additions with whitespace or clause punctuation followed by whitespace. After each change, rerun `resolve-directive` for each directive with its own `--amendment` ID. Check the whole current criterion with a fresh verifier and repeat `--directive` for every linked ID in the same `quality.py check`. If an amendment removed or rewrote earlier wording, reconcile that instruction with the owner before proceeding.
+
 ## Account for the whole plan
 
 Before the first card, inventory the topics in the owner's request, the outstanding work and your own promised next steps. Each active run criterion already has an ID such as `R1` in a seated run. Save any additional topics in order as `plan.decisionAreas`, for example `["Pickup location", "Delivery windows"]`. If you identified nine distinct topics, check that `next.decisionQueue.areas` covers all nine. Add newly discovered topics as you go.

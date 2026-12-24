@@ -3189,6 +3189,63 @@ class Intake(GoalRuns):
         self.original("go", "resume", "Go", scope="one", pauseRef="hold")
         self.deliver(self.ok)
 
+    def amend_date(self, number, words):
+        source, decision = f"date-{number}", f"D{number}"
+        host = self.original(source, "directive", words, scope="one", purpose="amend", criterion="R1")
+        key = self.record("directive", source, words, "--scope", "one")["id"]
+        subprocess.run([sys.executable, "-B", test_run.DECISIONS, "import", "--ledger",
+                        self.root / ".nthplusio-skills/decisions.json", "--kind", "ask", "--question", "Which dates?",
+                        "--ruling", words, "--where", source, "--at", host["messages"][-1]["at"]],
+                       check=True, capture_output=True, env=self.env)
+        self.write("link-ruling", "--source-ref", source, "--principal", "owner", "--purpose", "amend", "--decision", decision)
+        amended = self.quality("amend", "--criterion", "R1", "--decision", decision, "--text", words)
+        self.assertEqual(amended.returncode, 0, amended.stderr)
+        return key, json.loads(amended.stdout)["amendment"]
+
+    def resolve_date(self, key, amendment, *, reject=False):
+        return self.write("resolve-directive", "--request", key, "--reason", "Check date sources",
+                          "--amendment", amendment, reject=reject)
+
+    def test_appended_directives_share_the_current_check(self):
+        self.begin("one")
+        self.enter()
+        self.observe()
+        self.quality("freeze").check_returncode()
+        text = "Do not invent a date"
+        links = []
+        for n, extra in enumerate((" before 1900", "; compare sources.", "\nList conflicts.", " Explain gaps."), 1):
+            text += extra
+            links.append(self.amend_date(n, text))
+            if n == 1:
+                self.resolve_date(*links[0])
+        self.plan(self.research, self.review, rootSlug="one", repoUrl=None, baseBranch=None, acceptanceCriteria=[text])
+        self.ok("sync", seen=False)
+        self.assertIn(links[0][0], self.ok("next")["decisionQueue"]["unresolvedDirectives"])
+        for index in (2, 0, 3, 1):
+            self.resolve_date(*links[index])
+        self.ok("review-decisions", "--impact", "Verify all four requirements", "--area", "R1", "research", "dates")
+        result = self.attempt("dates")
+        self.attempt("review")
+        self.check("--result-file", result, *(arg for key, _ in links for arg in ("--directive", key)))
+        self.assertFalse(self.ok("next")["directiveGaps"])
+
+    def test_a_rewrite_breaks_the_link_even_if_the_original_words_return(self):
+        self.begin("one")
+        self.enter()
+        self.quality("freeze").check_returncode()
+        text = "Do not invent a date before 1900"
+        link = self.amend_date(1, text)
+        longer = self.amend_date(2, text + ". List conflicts.")
+        inserted = self.amend_date(3, text + ". List all conflicts.")
+        self.resolve_date(*longer, reject=True)
+        restored = self.amend_date(4, text)
+        self.resolve_date(*inserted, reject=True)
+        self.resolve_date(*link)
+        self.amend_date(5, text + "0")
+        self.resolve_date(*restored, reject=True)
+        self.amend_date(6, text)
+        self.resolve_date(*link, reject=True)
+
     def test_changed_result_needs_a_linked_amendment_check_and_each_members_disposition(self):
         goal = self.begin("one")["goal"]
         self.accept()
