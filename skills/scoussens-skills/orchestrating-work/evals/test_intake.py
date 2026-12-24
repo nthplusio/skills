@@ -3283,10 +3283,10 @@ class Intake(GoalRuns):
         self.original("go", "resume", "Go", scope="one", pauseRef="hold")
         self.deliver(self.ok)
 
-    def amend_date(self, number, words):
+    def amend_date(self, number, words, *, directive=True):
         source, decision = f"date-{number}", f"D{number}"
-        host = self.original(source, "directive", words, scope="one", purpose="amend", criterion="R1")
-        key = self.record("directive", source, words, "--scope", "one")["id"]
+        host = self.original(source, "directive" if directive else "ruling", words, scope="one", purpose="amend", criterion="R1")
+        key = self.record("directive", source, words, "--scope", "one")["id"] if directive else None
         subprocess.run([sys.executable, "-B", test_run.DECISIONS, "import", "--ledger",
                         self.root / ".nthplusio-skills/decisions.json", "--kind", "ask", "--question", "Which dates?",
                         "--ruling", words, "--where", source, "--at", host["messages"][-1]["at"]],
@@ -3339,6 +3339,66 @@ class Intake(GoalRuns):
         self.resolve_date(*restored, reject=True)
         self.amend_date(6, text)
         self.resolve_date(*link, reject=True)
+
+    def test_restoring_words_cannot_restore_saved_directive_links(self):
+        self.begin("one")
+        self.enter()
+        self.observe()
+        self.quality("freeze").check_returncode()
+        text = "Use only June dates; include offsets"
+        links = [self.amend_date(1, "Use only June dates"), self.amend_date(2, text)]
+        for link in links:
+            self.resolve_date(*link)
+        self.plan(self.research, self.review, rootSlug="one", repoUrl=None, baseBranch=None, acceptanceCriteria=[text])
+        self.ok("sync", seen=False)
+        self.ok("review-decisions", "--impact", "Use June dates", "--area", "R1", "research", "dates")
+        result = self.attempt("dates")
+        self.attempt("review")
+        flags = [arg for key, _ in links for arg in ("--directive", key)]
+        self.check("--result-file", result, *flags)
+        self.ok("review-decisions", "--impact", "June checked", "--area", "R1", "settled", "Verified dates and offsets")
+        self.assertTrue(self.ok("next")["goalAccepted"])
+
+        self.amend_date(3, text.replace("June", "July"), directive=False)
+        self.resolve_date(*links[0], reject=True)
+        self.amend_date(4, text, directive=False)
+        self.ok("sync")
+        for link in links:
+            self.resolve_date(*link, reject=True)
+        view = self.ok("next")
+        keys = [key for key, _ in links]
+        self.assertCountEqual(view["decisionQueue"]["unresolvedDirectives"], keys)
+        self.assertCountEqual([d["id"] for d in view["directiveGaps"] if "resolve-directive" in d["step"]], keys)
+        self.assertFalse(view["goalAccepted"])
+        self.assertIn("resolve-directive", self.refused("review-decisions", "--impact", "Dates restored"))
+        for task in ("dates", "review"):
+            self.assertIn("resolve-directive", self.quality("brief", "--task", task).stderr)
+        # A failing check needs no fresh verifier, so it reaches the directive gate even with a stale brief.
+        for outcome in ("pass", "fail"):
+            check = self.quality("check", "--criterion", "R1", "--reviewer", self.handles()[-1], "--outcome", outcome,
+                                 "--method", "compare dates", "--expected", "June", "--observed", "June",
+                                 "--result-file", result, *flags)
+            self.assertEqual(check.returncode, 1, check.stderr)
+            if outcome == "fail":
+                self.assertIn(keys[0], check.stderr)
+
+    def test_relink_during_a_suffix_rewrite_cannot_restore_the_rewritten_link(self):
+        self.begin("one")
+        self.enter()
+        self.quality("freeze").check_returncode()
+        text = "Use only June dates; include offsets"
+        first = self.amend_date(1, "Use only June dates")
+        second = self.amend_date(2, text)
+        self.resolve_date(*first)
+        self.resolve_date(*second)
+        self.amend_date(3, text.replace("offsets", "sources"), directive=False)
+        self.resolve_date(*first)
+        self.resolve_date(*second, reject=True)
+        self.amend_date(4, text, directive=False)
+        self.assertCountEqual(self.ok("next")["decisionQueue"]["unresolvedDirectives"], [first[0], second[0]])
+        self.resolve_date(*first)
+        self.resolve_date(*second, reject=True)
+        self.assertEqual(self.ok("next")["decisionQueue"]["unresolvedDirectives"], [second[0]])
 
     def test_changed_result_needs_a_linked_amendment_check_and_each_members_disposition(self):
         goal = self.begin("one")["goal"]

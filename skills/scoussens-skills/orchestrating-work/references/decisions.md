@@ -13,7 +13,9 @@ Follow `decision-needed` for the decision lifecycle. Run `python3 -B <this skill
 5. Sync plan edits and freeze new checks first. When `reviewRequired`, use `resolve-directive` for `unresolvedDirectives` and reconcile any due topics. Run `run.py review-decisions <workspace> --writer <you> --seen <token> --impact 'what changed and what remains'` with the flags below. Refresh the repository plan after review and run `next` again.
 6. Claim `askNext` and disclose standing choices once for veto. After an answer, complete this loop **in the same turn**, even if unrelated integration is pending. If no card is ready, continue independent work, respect a pause or name the prerequisite. An empty ledger alone does not establish completion.
 
-When several directives extend one criterion, keep the earlier text verbatim at the start and separate additions with whitespace or clause punctuation followed by whitespace. After each change, rerun `resolve-directive` for each directive with its own `--amendment` ID. Check the whole current criterion with a fresh verifier and repeat `--directive` for every linked ID in the same `quality.py check`. If an amendment removed or rewrote earlier wording, reconcile that instruction with the owner before proceeding.
+When several directives extend one criterion, keep the earlier text verbatim at the start and separate additions with whitespace or clause punctuation followed by whitespace. After each change, rerun `resolve-directive` for each directive with its own `--amendment` ID. Check the whole current criterion with a fresh verifier and repeat `--directive` for every linked ID in the same `quality.py check`.
+
+If an amendment removed or rewrote an instruction, reconcile it with the owner before issuing another affected brief. Restoring the words later does not restore the link. For example, changing June to July and back breaks a June requirement. Changing only a later clause about offsets leaves the June requirement intact.
 
 ## Account for the whole plan
 

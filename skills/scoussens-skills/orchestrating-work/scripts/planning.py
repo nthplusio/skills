@@ -313,13 +313,11 @@ def review(run, entries, areas, labels, proposals, directives, digest):
     for event in directives:
         if not isinstance(event, list):  # pre-observation instruction, already part of the goal digest
             continue
-        ident, revision, link = event
+        ident, _, link = event
         key = "directive:" + ident
         inputs[key] = digest([event, originals[ident]["observation"]["digest"]])
         links[ident] = link
-        if link.get("kind") != "verify" or link.get("revision") != revision or not any(
-                c["id"] == link["criterion"] and c["digest"] == link["digest"] and c["status"] == "active"
-                for c in quality.get("criteria", [])):
+        if link.get("kind") != "verify":
             unresolved.append(ident)
             edges[key].add("goal")
         else:

@@ -69,6 +69,13 @@ def design(run, decision):
 
 def citations(run, task):
     """An import names the original even before the first successful link-ruling or brief."""
+    for event in obligations(getattr(run, "goal", {})):
+        saved = disposition(run, event["id"])
+        if saved.get("kind") == "verify" and not current_disposition(run, event):
+            scopes, _ = quality.task_scopes(run.plan, task["name"])
+            criteria = (run.quality or {}).get("criteria", [])
+            if any(c["id"] == saved["criterion"] and c["scope"] in scopes for c in criteria):
+                raise Refusal(f"Reconcile {event['id']} with resolve-directive before issuing a brief.")
     request = task.get("request")
     routes = getattr(run, "goal", {}).get("routes", {})
     inbox = getattr(run, "lead", {}).get("intake", {})
@@ -180,6 +187,18 @@ def disposition(run, request):
     return run.goal.get("dispositions", {}).get(request, {}).get(run.workspace.name, {})
 
 
+def current_disposition(run, event):
+    """A stored link counts only if resolving it now would produce the same binding."""
+    saved = disposition(run, event["id"])
+    if saved.get("kind") != "verify":
+        return saved
+    try:
+        expected = verification_link(run, event, saved["criterion"], saved.get("amendment"))
+    except Refusal:
+        return {}
+    return saved if expected.items() <= saved.items() else {}
+
+
 def inputs(run):
     """Retain pre-upgrade inputs verbatim. An unaffected member keeps its original review and proof."""
     result = []
@@ -195,7 +214,7 @@ def inputs(run):
         if resolution.get("kind") in ("unaffected", "transfer"):
             continue
         if event["scope"] in ("goal", run.workspace.name) or resolution:
-            result.append([event["id"], event["revision"], resolution])
+            result.append([event["id"], event["revision"], current_disposition(run, event)])
     return result
 
 
@@ -218,6 +237,25 @@ def retained_text(run, change):
                 suffix[0] in ",;:.!?" and (len(suffix) == 1 or suffix[1].isspace())):
             return None
     return current
+
+
+def verification_link(run, event, criterion, amendment):
+    if not run.quality:
+        raise Refusal("link work only in an affected run with frozen checks")
+    if amendment:
+        change = next((a for a in run.quality["amendments"] if a["id"] == amendment), None)
+        if (not change or change.get("void") or change["action"] not in ("change", "add")
+                or change["from"] == change["to"] or change.get("source") != event["id"]
+                or change["ruling"] != quality.fingerprint(run.ledger, change["decision"])):
+            raise Refusal("link the current amendment authorized by this directive's ruling")
+        criterion = change["criterion"]
+    elif event["changed"]:
+        raise Refusal("a changed result requires an amendment, not an original check or task link")
+    item = next((c for c in quality.active(run.quality) if c["id"] == criterion), None)
+    if not item or (amendment and item["text"] != retained_text(run, change)):
+        raise Refusal("link an active current criterion")
+    return {"kind": "verify", "revision": event["revision"], "criterion": criterion,
+            "digest": item["digest"], "amendment": amendment}
 
 
 def resolve(run, args):
@@ -252,22 +290,9 @@ def resolve(run, args):
     elif args.clarify:
         answer.update(kind="clarify")
     else:
-        if not affected or not run.quality:
+        if not affected:
             raise Refusal("link work only in an affected run with frozen checks")
-        criterion = args.criterion
-        if args.amendment:
-            change = next((a for a in run.quality["amendments"] if a["id"] == args.amendment), None)
-            if (not change or change.get("void") or change["action"] not in ("change", "add")
-                    or change["from"] == change["to"] or change.get("source") != event["id"]
-                    or change["ruling"] != quality.fingerprint(run.ledger, change["decision"])):
-                raise Refusal("link the current amendment authorized by this directive's ruling")
-            criterion = change["criterion"]
-        elif event["changed"]:
-            raise Refusal("a changed result requires an amendment, not an original check or task link")
-        item = next((c for c in quality.active(run.quality) if c["id"] == criterion), None)
-        if not item or (args.amendment and item["text"] != retained_text(run, change)):
-            raise Refusal("link an active current criterion")
-        answer.update(kind="verify", criterion=criterion, digest=item["digest"], amendment=args.amendment)
+        answer.update(verification_link(run, event, args.criterion, args.amendment))
     resolutions[name] = answer
     return answer
 
@@ -277,8 +302,8 @@ def bindings(run, ids, criteria):
     active = {d["id"]: d for d in obligations(run.goal)}
     host = intake.adapter(run)
     for key in ids:
-        item = disposition(run, key)
-        if key not in active or item.get("kind") != "verify" or criteria.get(item["criterion"]) != item["digest"]:
+        item = current_disposition(run, active[key]) if key in active else {}
+        if item.get("kind") != "verify" or criteria.get(item["criterion"]) != item["digest"]:
             raise Refusal(f"{key} needs a matching current criterion and disposition before verification")
         require_current(run, active[key], host)
         links[key] = item
@@ -312,7 +337,7 @@ def pending(run, summary):
                          "step": f"{err}. Restore the original or record a fresh owner instruction with supersedes "
                                  f"{key} and the disputed sourceRevision."})
             continue
-        item = disposition(run, key)
+        item = current_disposition(run, event)
         kind = item.get("kind")
         if kind in ("unaffected", "transfer"):
             continue
@@ -320,8 +345,7 @@ def pending(run, summary):
             criterion = item["criterion"]
             latest = next((c for c in reversed((run.quality or {}).get("checks", [])) if criterion in c["criteria"]), None)
             if (latest and latest.get("directives", {}).get(key) == item and latest["outcome"] == "pass"
-                    and summary and not summary.get("fault") and criterion not in summary["gaps"]
-                    and any(c["id"] == criterion and c["digest"] == item["digest"] for c in quality.active(run.quality))):
+                    and summary and not summary.get("fault") and criterion not in summary["gaps"]):
                 continue
             step = f"Verify the current result independently with quality.py check --directive {key} --criterion {criterion}."
         elif kind == "clarify":
