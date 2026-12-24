@@ -697,6 +697,12 @@ def plan_digest(plan):
     return hashlib.sha256(json.dumps(plan, sort_keys=True).encode("utf-8")).hexdigest()
 
 
+def assignment_digest(plan):
+    """Criteria have their own issued digest. A later amendment must not change the rest of the assignment."""
+    tasks = [{k: v for k, v in task.items() if k != "acceptance"} for task in plan["tasks"]]
+    return plan_digest({**plan, "acceptanceCriteria": [], "tasks": tasks})
+
+
 def on_lead_model(kind):
     """The lead itself, or a kind the launcher cannot give a model, which runs on the lead's."""
     return kind["term"] == "lead" or kind.get("model") is False
@@ -1083,18 +1089,19 @@ def inbox_issue(run, row, slot, state):
     binding = slot.get("assignment", {})
     history = (run.quality or {}).get("issuedBriefs", {}).get(row["name"], {})
     candidates = [binding.get("issued"), *binding.get("drafts", []), issued_brief(run, row, first=True),
-                  issued_brief(run, row), *history.get(inbox["digest"], [])]
+                  issued_brief(run, row), *(b for drafts in history.values() for b in drafts)]
     started = lifecycle().moment(state["gate"]["startedAt"])
     eligible = [b for b in candidates if b and b["title"] == slot["title"]
-               and b["attempt"] == row["attempts"] + 1 and b["plan"] == run.meta["planDigest"]
+               and b["attempt"] == row["attempts"] + 1 and b["plan"] == binding.get("plan", run.meta["planDigest"])
                and b["writer"] == run.meta["writer"] and lifecycle().moment(b["at"]) <= started]
     # A correction has no matching draft. Keep the reserved issue (or an
     # unambiguous earlier issue), never a draft generated after the start.
     matches = [b for b in eligible if b["digest"] == inbox["digest"]]
     if not matches and inbox["digest"] not in history:
-        matches = [binding["issued"]] if binding.get("issued") in eligible else eligible
+        matching_terms = [b for b in eligible if b.get("criteria") == inbox.get("criteria")] or eligible
+        matches = [binding["issued"]] if binding.get("issued") in matching_terms else matching_terms
     # Identical text can still have different final inputs. Do not break a tie by draft order.
-    terms = [{k: v for k, v in b.items() if k != "at"} for b in matches]
+    terms = [{k: v for k, v in b.items() if k not in ("at", "assignmentDigest")} for b in matches]
     return matches[0] if matches and all(t == terms[0] for t in terms) else {}
 
 
@@ -3730,8 +3737,13 @@ def launch_assignment(run, snapshot, row, shared=True):
     state = snapshot["reservations"].get(name, {})
     recording = state.get("state") in ("unbound", "observed")
     binding = slot.get("assignment", {}) if slot else {}
+    plan = run.meta["planDigest"]
     if recording and snapshot["inventory"]:
         issued = binding.get("issued", {}) if slot.get("send") else inbox_issue(run, row, slot, state)
+        original = issued or binding.get("issued", {})
+        if (binding.get("plan") != plan and not snapshot["drift"]
+                and original.get("assignmentDigest") == assignment_digest(run.plan)):
+            plan = original["plan"]
     elif not snapshot["inventory"] and binding.get("issued"):
         issued = binding["issued"]
     else:
@@ -3750,7 +3762,7 @@ def launch_assignment(run, snapshot, row, shared=True):
         criteria = quality.sha(quality.block(run.quality, run.plan, run.ledger, name, issued))
     return {"row": {**row, "reserved": slot}, "task": task,
             "claimKeys": {key for key, (_, bound) in run.allocation.pending.items() if bound is slot},
-            "issued": issued, "brief": legacy or issued.get("digest"), "criteria": criteria, "plan": run.meta["planDigest"],
+            "issued": issued, "brief": legacy or issued.get("digest"), "criteria": criteria, "plan": plan,
             "title": slot["title"] if slot else lifecycle().launch_title(run.meta["runId"], row),
             "excluded": {e["agentId"] for n in independent if n in run.rows for e in run.rows[n]["history"]},
             "model": run.launch_model(row) if task and snapshot["inventory"] else None,
@@ -3891,7 +3903,7 @@ def cmd_budget(args):
 def reservation(run, row, assignment, reuse=None):
     issued = assignment["issued"]
     binding = {"run": run.meta["runId"], "task": row["name"], "attempt": row["attempts"] + 1,
-               "plan": run.meta["planDigest"], "paths": assignment["paths"],
+               "plan": assignment.get("plan", run.meta["planDigest"]), "paths": assignment["paths"],
                "type": row["type"], "seatReason": assignment["task"].get("seatReason"),
                "seat": assignment["task"].get("seat"), "model": assignment["model"], "brief": issued.get("digest")}
     if issued:
@@ -4066,7 +4078,7 @@ def cmd_dispatch(args):
             stale = quality.brief_problem(run.quality, run.plan, run.ledger, args.task, brief, run.workspace,
                                           assignment["issued"] or None)
             if change and "brief" in change["planned"]:
-                if problem := stale or quality.correction_problem(run, row, assignment["issued"], brief):
+                if problem := quality.correction_problem(run, row, assignment["issued"], brief, stale):
                     raise Refusal(problem)
             if seated and not (send or launch):
                 if stale:
@@ -5603,11 +5615,13 @@ def cmd_observe(args):
                 raise Refusal(f"supply one saved inbox brief for {handle} in a complete observation of that worker")
             try:
                 raw = Path(path).read_bytes()
-                digest = hashlib.sha256(raw.decode("utf-8").rstrip().encode()).hexdigest()
+                text = raw.decode("utf-8")
             except (OSError, UnicodeError) as err:
                 raise Refusal(f"cannot read the saved inbox brief for {handle}: {err}")
             exact = hashlib.sha256(raw).hexdigest()
-            worker["inbox"] = {"id": lifecycle().short_id("inbox", handle, exact), "brief": exact, "digest": digest}
+            worker["inbox"] = {"id": lifecycle().short_id("inbox", handle, exact), "brief": exact,
+                               "digest": hashlib.sha256(text.rstrip().encode()).hexdigest(),
+                               "criteria": sibling("quality").received_criteria(text)}
         if isinstance(given, dict):
             try:
                 sibling("resources").inventory(data, obs, given, run.meta["runId"])

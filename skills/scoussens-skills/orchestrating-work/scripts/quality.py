@@ -582,15 +582,25 @@ def brief_problem(record, plan, ledger, name, text, workspace, brief=None):
     return f"the brief for {name} lacks its criteria block; {fix}, or for a follow-up add its --block-only output"
 
 
-def correction_problem(run, row, issued, text):
+def received_criteria(text):
+    """Hash the whole block as issued, not just the digest printed in it."""
+    starts = list(re.finditer(r"^## Criteria$", text, re.M))
+    ends = list(re.finditer(rf"^{re.escape(MARKER)} .*(?:\n|$)", text, re.M))
+    if len(starts) == len(ends) == 1 and starts[0].start() < ends[0].start():
+        return sha(text[starts[0].start():ends[0].end()])
+
+
+def correction_problem(run, row, issued, text, stale):
     """A corrected inbox cannot borrow another assignment's criteria or verification target."""
     name = row["name"]
     identity = (f"You are a {row['type']} in run `{run.meta['runId']}`, task `{name}`, attempt {issued['attempt']}. "
                 f"The lead is `{issued['writer']}`.")
     if not text.startswith(identity):
         return "the corrected brief must identify the original run, task, attempt and lead"
-    if issued.get("criteria") != sha(block(run.quality, run.plan, run.ledger, name, issued)):
-        return "the issued criteria or rulings changed; a correction cannot replace them"
+    if not issued.get("criteria") or issued["criteria"] != received_criteria(text):
+        if issued.get("criteria") == sha(block(run.quality, run.plan, run.ledger, name, issued)) and stale:
+            return stale
+        return "the corrected brief must quote the originally issued criteria and rulings verbatim"
     if candidate := issued.get("candidate"):
         if f"- Check the integrated candidate `{candidate['commit']}`." not in text.splitlines():
             return "the corrected brief must name the original integration candidate"
@@ -1218,6 +1228,7 @@ def cmd_brief(args):
         brief.update(digest=sha(text.rstrip().encode()), attempt=row["attempts"] + 1,
                      plan=run.meta["planDigest"], writer=run.meta["writer"])
         if not args.block_only:
+            brief["assignmentDigest"] = recorder().assignment_digest(run.plan)
             history = record.setdefault("issuedBriefs", {}).setdefault(args.task, {})
             history.setdefault(brief["digest"], []).append({k: v for k, v in brief.items() if k not in ("first", "previous")})
         save(run.workspace, record)
