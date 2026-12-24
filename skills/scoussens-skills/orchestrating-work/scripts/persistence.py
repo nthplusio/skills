@@ -260,8 +260,8 @@ def read_record(path):
     if Path(path).parent.name == "goals" and "members" not in data:
         # Recorders before membership lists kept only the parent links. runs_of reports any it cannot read.
         links = Path(path).parent.parent.glob("*/parent.json")
-        data["members"] = sorted(link.parent.name for link in links
-                                 if (read_record(link)[0] or {}).get("goal") == Path(path).stem)
+        data["members"] = sorted(link.parent.name for link in links if link.parent.name not in RESERVED
+                                 and (read_record(link)[0] or {}).get("goal") == Path(path).stem)
     return data, None
 
 

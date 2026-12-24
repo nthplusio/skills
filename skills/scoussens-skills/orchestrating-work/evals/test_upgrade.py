@@ -593,6 +593,8 @@ class Upgrade(base.Workspace):
         link.unlink()
         self.assertIn("another has no parent.json", self.recover("migrate", code=1))
         self.assertIn("another has no parent.json", self.recover("migrate", *self.apply, code=1))
+        link.write_text(json.dumps({"schemaVersion": 1, "goal": "gone"}))
+        self.assertIn("names an existing goal", self.recover("migrate", code=1))
         link.write_bytes(saved)
         shutil.move(self.records / "another", self.root / "another")
         self.assertIn("another/", self.recover("migrate")["fault"])
@@ -602,6 +604,23 @@ class Upgrade(base.Workspace):
         shutil.move(self.root / "separate", self.records / "separate")
         self.assertEqual(self.live(), before)
         self.assertTrue(self.recover("migrate")["ok"])
+
+    def test_unrelated_and_early_runs_do_not_stop_the_migration_of_goals_without_a_membership_list(self):
+        self.unlisted()
+        pause = self.workspace / "watchdog.paused"
+        pause.write_text("paused")
+        self.recover("save", skill=self.old)
+        pause.unlink()
+        for name, writer, version in (("theirs", "other", 7), ("early", "lead", 6)):
+            state = self.state()
+            state["run"].update(writer=writer, schemaVersion=version)
+            (self.records / name).mkdir()
+            (self.records / name / "state.json").write_text(json.dumps(state))
+            shutil.copyfile(self.workspace / "plan.json", self.records / name / "plan.json")
+        preview = self.recover("migrate")
+        self.assertTrue(preview["ok"], preview.get("fault"))
+        self.recover("migrate", *self.apply)
+        self.assertEqual(self.cli("resume", *self.common)["unattached"], ["early"])
 
     def test_four_rotations_cannot_evict_the_rollback_generation(self):
         self.recover("migrate", *self.apply)

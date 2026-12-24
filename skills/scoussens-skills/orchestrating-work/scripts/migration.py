@@ -28,18 +28,20 @@ def members(records, handle):
     if any("members" not in json.loads(store.goal_path(records, g["id"]).read_bytes()) for g in goals):
         # Without a saved list, only the parent links name the runs, so a lost link would drop its run.
         for workspace in store.run_dirs(records):
-            if not store.parent_path(workspace).exists() and writer_of(workspace) in (handle, None):
-                raise store.Refusal(f"{workspace} has no parent.json; restore it, or import the run with the original "
-                                    "recorder if it never had a goal, before migrating")
+            link, _ = store.read_record(store.parent_path(workspace))
+            if (not link or not store.goal_path(records, link.get("goal")).exists()) and expects_goal(workspace, handle, link):
+                raise store.Refusal(f"{workspace} has no parent.json that names an existing goal; restore it, or import "
+                                    "the run with the original recorder if it never had a goal, before migrating")
     return lead, goals, runs
 
 
-def writer_of(workspace):
-    """The run's writer, or None when its state cannot be read."""
+def expects_goal(workspace, handle, link):
+    """Whether this may be the lead's run. Runs from before schema 7 can predate goals and stay unattached."""
     try:
-        return json.loads((workspace / "state.json").read_bytes())["run"]["writer"]
+        meta = json.loads((workspace / "state.json").read_bytes())["run"]
+        return meta["writer"] == handle and (link is not None or meta["schemaVersion"] >= 7)
     except (OSError, ValueError, KeyError, TypeError):
-        return None
+        return True
 
 
 def snapshot(records, handle):
