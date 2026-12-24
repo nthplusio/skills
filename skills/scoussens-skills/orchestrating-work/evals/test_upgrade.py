@@ -543,6 +543,32 @@ class Upgrade(base.Workspace):
         self.assertNotIn(before["labels"]["A2"], keys["labels"].values())
         self.assertEqual(self.ok("next")["decisionQueue"]["gaps"], ["A1", "A2"])
 
+    def test_goal_without_a_membership_list_gets_it_from_the_parent_links(self):
+        sibling = self.records / "another"
+        sibling.mkdir()
+        shutil.copyfile(self.workspace / "plan.json", sibling / "plan.json")
+        self.cli("init", sibling, "--writer", "lead", "--root", self.root, "--goal", self.goal.stem, skill=self.old)
+        goal = json.loads(self.goal.read_bytes())
+        members = goal.pop("members")
+        self.assertEqual(members, sorted([self.workspace.name, "another"]))
+        for path in (self.goal, Path(f"{self.goal}.bak")):
+            path.write_text(json.dumps(goal))
+        self.recover("save", skill=self.old)
+        before = self.live()
+        preview = self.recover("migrate")
+        self.assertTrue(preview["ok"], preview.get("fault"))
+        self.assertEqual(self.live(), before)
+        self.recover("migrate", *self.apply, "--source", preview["source"])
+        self.assertEqual(json.loads(self.goal.read_bytes())["members"], members)
+        self.backups()
+        self.recover("rollback", *self.apply)
+        self.assertEqual(self.live(), before)
+        self.recover("migrate", *self.apply)
+        trial = self.recover("rehearse")
+        self.assertEqual(sorted(trial["runs"]), members)
+        self.addCleanup(shutil.rmtree, Path(trial["root"]).parent)
+        self.assertEqual(self.cli("resume", *self.common)["faults"], [])
+
     def test_four_rotations_cannot_evict_the_rollback_generation(self):
         self.recover("migrate", *self.apply)
         preview = self.recover("rollback")

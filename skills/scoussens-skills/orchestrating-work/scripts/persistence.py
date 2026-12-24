@@ -257,6 +257,11 @@ def read_record(path):
         return None, f"{path} cannot be read ({err.__class__.__name__}: {err})"
     if not isinstance(data, dict) or type(data.get("schemaVersion")) is not int or data["schemaVersion"] not in (1, 2):
         return None, f"{path} has an unsupported version; use the matching runtime and whole-generation recovery"
+    if data.get("kind") == "goal" and "members" not in data:
+        # Recorders before membership lists kept only the parent links. runs_of reports any it cannot read.
+        links = Path(path).parent.parent.glob("*/parent.json")
+        data["members"] = sorted(link.parent.name for link in links
+                                 if (read_record(link)[0] or {}).get("goal") == data["id"])
     return data, None
 
 

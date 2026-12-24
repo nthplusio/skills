@@ -190,12 +190,16 @@ def upgraded(files, lead, goals, runs):
             data["epoch"] = {"id": data["epoch"]["id"] + 1, "needsEntry": True, "by": None, "startedAt": None}
             result[name] = store.encode(data)
     for goal in goals:
-        if goal["id"] in changes and not goal.get("launchPolicy"):
+        name = f".orchestrate/goals/{goal['id']}.json"
+        unlisted = "members" not in json.loads(files[name])  # the reader filled the list from the parent links
+        clarify = goal["id"] in changes and not goal.get("launchPolicy")
+        if clarify:
             goal["launchPolicy"] = [{"scope": goal["id"], "source": "legacy", "ceiling": None,
                                      "clarify": changes[goal["id"]]}]
+        if clarify or unlisted:
             goal["schemaVersion"] = store.SCHEMA_VERSION
             goal["revision"] += 1
-            result[f".orchestrate/goals/{goal['id']}.json"] = store.encode(goal)
+            result[name] = store.encode(goal)
     lead["schemaVersion"] = store.SCHEMA_VERSION
     lead["revision"] += 1
     lead["binding"] = binding.fingerprint(binding.SKILL)
