@@ -15,6 +15,7 @@ In a fresh checkout, read the committed working plan, ledger, notes and referenc
 - `goal` (required): the owner's goal, in their words. Every brief quotes it.
 - `summary`: one plain line for a status page.
 - `rootSlug` (required): lower-case words joined by hyphens. It names the workspace and prefixes branch names.
+- `setup`: the owner's [setup answers](kickoff.md) for this run. `init` applies its models and worker count over the saved settings.
 - `determination`: optional owner override for this run only (`low`, `balanced` or `high`). Read `determination` in `next` for the effective level, source and policy version.
 - `ledgerRequired`: set true when the workspace must already have a decision ledger. Losing an expected ledger holds launches.
 - `decisionIds`: shared ledger IDs such as `["D3", "D8"]` for choices without a task block, including autonomous decisions. The recorder also includes this slug's blocks and IDs cited by amendments, briefs and checks. Retain IDs after vetoes and withdrawals so the outcome can explain them.

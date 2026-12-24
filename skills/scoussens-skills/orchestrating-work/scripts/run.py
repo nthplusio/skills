@@ -3259,6 +3259,7 @@ def cmd_init(args):
                       "alone. Restore the verified generation before continuing")
     renamed = []
     settings, revision = load_settings(args.root, renamed)
+    sibling("kickoff").apply(settings, plan)
     root = Path(args.root).resolve()
     agents, warning = read_agents(root, args.harness)
     warnings = plan_or_refuse(plan, settings, args.depth, agents["kinds"]) + renamed
@@ -3266,6 +3267,9 @@ def cmd_init(args):
     settings["seatPlan"] = any(t.get("seat") for t in plan["tasks"])
     if warning:
         warnings.append(warning)
+    if settings["seatPlan"] and args.depth == 1 and not args.goal and not plan.get("setup"):
+        warnings.append("plan.setup is missing: a new goal starts with the setup questions; run kickoff.py questions "
+                        "and record what apply prints")
     baseline = take_baseline(root, workspace)
     if baseline is None:
         warnings.append(f"{root} is not a Git repository with a commit, so no baseline of the working tree was "
@@ -3304,7 +3308,7 @@ def cmd_check(args):
         run = Run(workspace)
         settings, depth, kinds = run.settings, run.meta["depth"], run.meta["agents"]["kinds"]
     else:
-        settings, depth, kinds = load_settings(args.root)[0], args.depth, None
+        settings, depth, kinds = sibling("kickoff").apply(load_settings(args.root)[0], plan), args.depth, None
         run = None
     return {"ok": True, "warnings": plan_or_refuse(plan, settings, depth, kinds, run)}
 
@@ -3356,9 +3360,11 @@ def cmd_sync(args):
                 del limited[profile]
             run.attention(f"Model profile {args.model_event}: {args.evidence.strip()}")
         renamed = []
+        if run.plan.get("setup") != run.settings.get("setup") and not args.refresh_settings:
+            raise Refusal("plan.setup changed; add --refresh-settings so its models and worker count take effect")
         if args.refresh_settings:
             run.meta["settings"], run.meta["settingsRevision"] = load_settings(root, renamed)
-            run.settings = run.meta["settings"]
+            run.settings = sibling("kickoff").apply(run.meta["settings"], run.plan)
             limits["after"] = run.settings["limits"]
             if limits["after"] != limits["before"]:
                 run.attention(f"sync --refresh-settings: limits changed from {json.dumps(limits['before'])} to "

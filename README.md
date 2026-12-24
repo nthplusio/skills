@@ -187,7 +187,10 @@ the lead closes it, which the lead does on its own unless the plan says to ask
 the owner first. It launches nothing itself, so a task it shows
 as running is one the lead dispatched: the lead inspects each running agent
 and records what it saw, and an agent found idle with no handoff is listed as
-stalled. The skill loads only when invoked by name. Its design
+stalled. The skill loads only when invoked by name. A new goal starts with one message of
+setup questions: how much the lead decides alone, which models workers use, how
+many may be open at once, and what may leave the workspace. Saved settings are
+the recommended answers, and answers change that run only. Its design
 and the evidence behind it are in
 [docs/plans/orchestrator-skill-design.md](docs/plans/orchestrator-skill-design.md).
 
