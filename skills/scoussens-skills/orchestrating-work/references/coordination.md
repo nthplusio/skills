@@ -47,7 +47,7 @@ For a [verified pause](intake.md), use `run.py record --kind pause --scope <goal
 Recording the pause blocks new launches. It does not reach workers already running, so stop each one in that scope:
 
 1. Tell it to pause: start nothing new, finish or undo the current step, save its work where its boundaries allow, and send a `partial` handoff that names the first action on return. A pause grants no permission to push. If the host cannot message the worker, stop it with the adapter's own step and inspect what it left.
-2. Record each handoff with `complete`. Until you observe that a worker stopped, report it as still running and give its paths to nobody else.
+2. Record each handoff with `complete`. A `partial` one needs no retry while the pause lasts. Until you observe that a worker stopped, report it as still running and give its paths to nobody else.
 3. Tell the owner what is saved, where, and what each worker does first on return.
 
 After the release, put that first action in `retryScope`, sync and send a fresh brief. The paused attempt counts toward the [review window](plan.md#limits-and-progress). If that exhausts it, `reassess` with the pause as the evidence.

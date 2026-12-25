@@ -124,6 +124,27 @@ class GoalRuns(Workspace):
         return json.loads(done.stdout)
 
 
+class Paused(GoalRuns):
+    def test_a_handoff_collected_during_a_pause_is_not_sent_back(self):
+        self.begin("one")
+        self.enter()
+        self.observe()
+        brief = self.root / "dates.md"
+        brief.write_text(self.quality("brief", "--task", "dates").stdout)
+        self.ok("reserve", "--task", "dates")
+        self.send_assignment("dates", "T-1", "--brief", brief, "--route", "transfer", "--collect", "report")
+        self.original("msg-7", "pause", "Pause until Monday", release="Monday")
+        self.ok("record", "--kind", "pause", "--scope", "goal", "--principal", "owner", "--source-ref", "msg-7",
+                "--authenticated", "--text", "Pause until Monday", *self.writer())
+        report = self.root / "partial.md"
+        report.write_text(HANDOFF.replace("success", "partial"))
+        advice, = self.ok("complete", "--task", "dates", "--result", "finished", "--handoff", report,
+                          "--attempt", 1, "--handle-id", "T-1")["advice"]
+        self.assertIn("Launch nothing", advice)
+        self.assertIn("retryScope", advice)
+        self.assertNotIn("dispatch it again", advice)
+
+
 class Contributing(GoalRuns):
     def test_model_only_sibling_needs_independent_verification_even_after_freeze(self):
         goal = self.begin("first")["goal"]
