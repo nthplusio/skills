@@ -102,6 +102,19 @@ class Kickoff(Workspace):
         self.assertNotIn("Stronger", self.kickoff("questions")["message"])
         self.kickoff("apply", "--reply", "S2c", code=1)
 
+    def test_the_lead_that_is_really_running_decides_whether_the_stronger_mix_is_offered(self):
+        weaker = ("--lead", "vendor/general@high")
+        self.assertNotIn("Stronger", self.kickoff("questions", *weaker)["message"])
+        self.kickoff("apply", *weaker, "--reply", "S2c", code=1)
+        # What the plan check says about the same run, had the mix been accepted.
+        strong = self.kickoff("apply", "--reply", "S2c")["plan"]
+        self.plan(*self.work, **strong, leadModel=weaker[1])
+        self.assertIn("rank above the lead vendor/general@high", self.refused("init"))
+        # A stronger lead than the configured one lifts the limit.
+        self.configure(lead="vendor/general@high")
+        self.assertIn("Stronger", self.kickoff("questions", "--lead", "vendor/top@high")["message"])
+        self.assertIn("effort", self.kickoff("questions", "--lead", "vendor/top", code=1))
+
     def configure(self, **seats):
         path = self.root / ".nthplusio-skills/config.json"
         config = json.loads(path.read_text())

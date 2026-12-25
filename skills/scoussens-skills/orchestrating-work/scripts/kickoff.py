@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """The setup questions a lead asks once, before it plans a new goal. Python 3.9+, standard library only.
 
-  kickoff.py questions --root DIR [--models FILE] [--given "S4c"]
-  kickoff.py apply --root DIR [--models FILE] [--given "S4c"] (--reply "S1b, S3=4" | --defaults)
+  kickoff.py questions --root DIR [--models FILE] [--lead MODEL@EFFORT] [--given "S4c"]
+  kickoff.py apply --root DIR [--models FILE] [--lead MODEL@EFFORT] [--given "S4c"] (--reply "S1b, S3=4" | --defaults)
 
 `questions` prints the message to send, built from the resolved orchestrate settings. `apply` prints the fields to
 put in plan.json. Neither writes a file. `--given` holds answers the owner's request already settled.
@@ -58,11 +58,14 @@ def other_checker(settings):
     return seats[key] if key else None
 
 
-def outranks_lead(settings):
-    """Whether judgment work outranks the lead, so the plan check would refuse a run that uses that model throughout."""
+def outranks_lead(settings, lead=None):
+    """Whether judgment work outranks the lead, so the plan check would refuse a run that uses that model throughout.
+    `lead` is the model the lead really runs on, as plan.leadModel records it; without one, the lead seat counts."""
     ranks, seats = models.rank_table(settings), settings["seats"]
     try:
-        return not models.fault(settings, "lead") and models.strength(seats["judgment"], ranks) > models.strength(seats["lead"], ranks)
+        if not lead and models.fault(settings, "lead"):
+            return False
+        return models.strength(seats["judgment"], ranks) > models.strength(lead or seats["lead"], ranks)
     except ValueError:
         return False  # The plan check names a model it cannot rank.
 
@@ -82,10 +85,10 @@ def apply(settings, plan):
     return settings
 
 
-def build(settings, git=True):
+def build(settings, git=True, lead=None):
     """Every question as {id, title, options: [(text, value)], pick}. pick is the recommended option's index."""
     seats, slots = settings["seats"], settings["limits"]["concurrent"]
-    mixes = [name for name in model_choices(settings) if name != "strong" or not outranks_lead(settings)]
+    mixes = [name for name in model_choices(settings) if name != "strong" or not outranks_lead(settings, lead)]
     texts = {"saved": f"Saved models: `{seats['general']}` for most work, `{seats['judgment']}` for work that needs judgment.",
              "economy": f"Cheaper: `{seats['general']}` for both.",
              "strong": f"Stronger: `{seats['judgment']}` for both. Costs more."}
@@ -178,6 +181,7 @@ def main(argv=None):
     parser.add_argument("command", choices=("questions", "apply"))
     parser.add_argument("--root", default=".")
     parser.add_argument("--models", metavar="FILE", help="the harness's model list as JSON")
+    parser.add_argument("--lead", metavar="MODEL@EFFORT", help="the lead's actual model, when it is not the configured lead seat")
     parser.add_argument("--given", default="", help="answers the request already settled, such as \"S4c\"")
     parser.add_argument("--reply", help="the owner's whole reply")
     parser.add_argument("--defaults", action="store_true", help="the owner asked for the defaults")
@@ -190,7 +194,9 @@ def main(argv=None):
         for seat in ("general", "judgment", "verifier"):
             if why := models.fault(settings, seat):
                 raise SetupError(f"seats.{seat}: {why}")
-        questions = build(settings, in_git(args.root))
+        if args.lead:
+            models.strength(args.lead, models.rank_table(settings))  # Refuses a value the plan check could not rank.
+        questions = build(settings, in_git(args.root), args.lead)
         given = parse(args.given, questions)
         if args.command == "questions":
             text, accept = message(settings, questions, given)
@@ -202,7 +208,7 @@ def main(argv=None):
             if args.reply is not None and not reply:
                 raise SetupError("the reply answers no question")
             out = fields(questions, {**given, **reply}, "defaults" if args.defaults else "owner")
-    except (SetupError, run.Refusal) as err:
+    except (SetupError, models.ModelError, run.Refusal) as err:
         print(f"error: {err}", file=sys.stderr)
         return 1
     print(json.dumps(out, indent=2, ensure_ascii=False))

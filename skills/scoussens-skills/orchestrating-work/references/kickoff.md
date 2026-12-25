@@ -4,7 +4,7 @@ Ask the owner how to run a new goal in one message, before you plan it. Their sa
 
 **Ask** at the start of a new goal the owner gives you directly. **Skip the message** when you resume, continue a goal, lead at depth 2, or the owner says to use the defaults. In that last case run step 1, then `apply --defaults`.
 
-1. Save the harness's model list as [naming a model](plan.md#naming-a-model) describes. Pass it as `--models <file>` to both commands below, so the owner sees the versions the run will use.
+1. Save the harness's model list as [naming a model](plan.md#naming-a-model) describes. Pass it as `--models <file>` to both commands below, so the owner sees the versions the run will use. When you run on another model or effort than the `lead` seat, also pass yours as `--lead <model>@<effort>` to both, and record it in [`plan.leadModel`](plan.md#choosing-a-seat).
 2. Read the request for answers it already holds. "Push branches as you go" settles S4b. Pass those as `--given "S4b"`. Count only what the owner said, not what you infer they would like.
 3. Run `python3 -B <this skill>/scripts/kickoff.py questions --root <repository> --models <file> [--given "..."]`. When `warnings` says the harness offers no model of a family, the list is probably incomplete: complete it from its source and run the command again. Tell the owner about any warning that remains. Send its `message` unchanged as an ordinary reply, not a dialog. Where the harness has reply buttons, offer `acceptAll` as one. If `message` is null, everything is settled.
 4. While you wait, you may read code and size the work. Do not run `init` or launch anyone.
