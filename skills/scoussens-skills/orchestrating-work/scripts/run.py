@@ -2777,10 +2777,8 @@ class Run:
         for name in out["launchable"]:
             if name in out["heldChecks"]:
                 continue
-            if any(item["check"] == name and item["advice"] != "run" for item in out["verification"]):
-                steps.extend(a["do"] for a in actions if a["type"] == "launch" and a["subject"] == name
-                             and a["run"] == self.workspace.name)
-                continue
+            said = next((f"Advice: {item['advice']}, because {item['reason']}. To run it anyway: "
+                         for item in out["verification"] if item["check"] == name and item["advice"] != "run"), "")
             seat = f" --model {shell_word(seats[name])}" if seats.get(name) else ""
             # One write per step: the reserve changes the token, so the dispatch comes from the next that follows.
             pin = ""
@@ -2789,11 +2787,11 @@ class Run:
                        "--candidate-ref names) into its brief, and tell it to put `<branch> at <that commit>` under "
                        "## Target; dispatch refuses a brief that does not name it.")
             if self.settings.get("seatPlan"):
-                steps.append(f"Reserve {name}: save its brief to a file, `{cli('reserve', '--task', name)}`. "
+                steps.append(f"{said}Reserve {name}: save its brief to a file, `{cli('reserve', '--task', name)}`. "
                              "Use the reserved title for an acknowledgement without task work. Observe the effective "
                              "seat before dispatch --prepare --collect report. Send only after that check." + pin)
                 continue
-            steps.append(f"Launch {name}: save its brief with a report-back request to a file, `{cli('reserve', '--task', name)}`, "
+            steps.append(f"{said}Launch {name}: save its brief with a report-back request to a file, `{cli('reserve', '--task', name)}`, "
                          f"start the agent with that brief under the title it prints, then run `{cli('next', writes=False)}` and record the launch with the dispatch "
                          f"command its doNow prints" + (f", adding{seat}" if seat else "") + "." + pin)
         for name in out["toIntegrate"]:

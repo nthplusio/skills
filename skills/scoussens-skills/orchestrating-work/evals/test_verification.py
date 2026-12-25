@@ -143,6 +143,9 @@ class PassedChecks(Repository):
         steps = [step for step in self.ok("next")["doNow"] if "check-cart" in step]
         self.assertTrue(steps)
         self.assertTrue(all("Set supersededBy" in step for step in steps), steps)
+        # The lead may run it anyway, so the step keeps what dispatch will demand.
+        self.assertIn("dispatch refuses a brief that does not name it", steps[0])
+        self.assertIn("--model ", steps[0])
         plan = json.loads((self.workspace / "plan.json").read_text())
         next(t for t in plan["tasks"] if t["name"] == "check-cart")["supersededBy"] = ["final"]
         (self.workspace / "plan.json").write_text(json.dumps(plan))
