@@ -250,6 +250,42 @@ class Overruled(Quality):
         self.assertEqual(self.ok("next")["toIntegrate"], [])
 
 
+class PausedChecks(GoalRuns, Quality):
+    """A check that ends during the owner's pause keeps its own advice, held until the release."""
+
+    def finish_paused(self, body):
+        self.begin("one")
+        self.enter()
+        self.observe()
+        self.attempt("dates")
+        brief = self.root / ".orchestrate/review.md"
+        brief.write_text(self.quality("brief", "--task", "review").stdout)
+        self.ok("reserve", "--task", "review")
+        self.send_assignment("review", "T-review", "--brief", brief, "--route", "transfer", "--collect", "report")
+        self.original("msg-7", "pause", "Pause until Monday", release="Monday")
+        self.ok("record", "--kind", "pause", "--scope", "goal", "--principal", "owner", "--source-ref", "msg-7",
+                "--authenticated", "--text", "Pause until Monday", *self.writer())
+        report = self.root / ".orchestrate/final.md"
+        report.write_text(body)
+        advice, = self.ok("complete", "--task", "review", "--result", "finished", "--handoff", report,
+                          "--attempt", 1, "--handle-id", "T-review")["advice"]
+        self.assertIn("Launch nothing", advice)
+        return advice
+
+    def head(self):
+        return subprocess.run(["git", "rev-parse", "HEAD"], cwd=self.root, capture_output=True, text=True, check=True).stdout.strip()
+
+    def test_a_failed_check_still_asks_for_triage_or_a_fix(self):
+        advice = self.finish_paused(f"## Verification\nverifier-failed\n## Target\n`main` at `{self.head()}`\nFindings: "
+                                    + json.dumps([{**DEFECT, "role": "worker"}]) + "\n")
+        self.assertIn("add a fix task", advice)
+        self.assertNotIn("retryScope", advice)
+
+    def test_a_pass_on_the_wrong_commit_is_not_rerun_during_the_pause(self):
+        advice = self.finish_paused(f"## Verification\nunit-test-verified\n## Target\n`main` at `{'b' * 40}`\nFindings: []\n")
+        self.assertIn("names the candidate", advice)
+
+
 class StopRules(GoalRuns, Quality):
     git = test_run.Repository.git
 
