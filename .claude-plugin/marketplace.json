@@ -125,6 +125,15 @@
       "homepage": "https://github.com/nthplusio/skills/tree/main/skills/scoussens-skills/explain-to"
     },
     {
+      "name": "following-playbooks",
+      "source": "./skills/scoussens-skills/following-playbooks",
+      "description": "Gives a step-by-step method for one piece of work, covering bug fixes, refactors, performance work, investigations, prototypes, features and visual matching. Use when fixing a bug, restructuring code without changing behavior, making something faster, finding out why something happens, comparing approaches with a throwaway build, adding a feature, or matching a design or existing screen exactly. Also use when a brief names a playbook, or to add or improve one.",
+      "version": "0.0.0",
+      "category": "productivity",
+      "strict": false,
+      "homepage": "https://github.com/nthplusio/skills/tree/main/skills/scoussens-skills/following-playbooks"
+    },
+    {
       "name": "good-color-and-type",
       "source": "./skills/scoussens-skills/good-color-and-type",
       "description": "Design rules for color and typography in interfaces — one brand color plus neutrals, 60-30-10, a 50–900 scale, role-named tokens, states, dark mode, contrast, then type anatomy, spacing, a ratio type scale, weights, pairing and fine details, with one cheatsheet.",

@@ -122,6 +122,7 @@
         "type": {"enum": ["worker", "subplanner", "verifier"]},
         "scopedGoal": {"$ref": "#/$defs/text", "description": "the outcome this task owns, written to stand alone"},
         "brief": {"type": "string"},
+        "playbook": {"$ref": "#/$defs/name", "description": "worker only: the following-playbooks method for this kind of work, such as bug-fix"},
         "retryScope": {"$ref": "#/$defs/text", "description": "Current instructions and verification recipe for retries, replacing scopedGoal, brief and verify without changing criteria or boundaries."},
         "pathsAllowed": {"$ref": "#/$defs/strings", "description": "globs the task may change: ** crosses directories, * stays within one"},
         "pathsForbidden": {"$ref": "#/$defs/strings", "description": "globs the task must leave alone"},

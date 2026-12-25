@@ -79,6 +79,18 @@ class IssuedBriefs(goals.GoalRuns):
         self.assertEqual(attempt["reservation"]["issued"]["digest"], hashlib.sha256(received.read_bytes().rstrip()).hexdigest())
 
 
+    def test_a_playbook_reaches_the_workers_brief_and_only_a_worker_may_have_one(self):
+        self.review = {**self.review, "playbook": "bug-fix"}
+        self.plan(self.research, self.review, rootSlug="one", repoUrl=None, baseBranch=None,
+                  acceptanceCriteria=["Do not invent a date"])
+        self.assertIn("only a worker follows a playbook", self.refused("init"))
+        del self.review["playbook"]
+        self.research = {**self.research, "playbook": "a-later-addition"}
+        self.begin("one")
+        self.assertIn("its `a-later-addition` playbook", self.quality("brief", "--task", "dates").stdout)
+        self.assertNotIn("## Playbook", self.quality("brief", "--task", self.review["name"]).stdout)
+
+
 class Quality(Workspace):
     """A run in a Git repository, with a decision ledger, whose criteria quality.py freezes."""
 

@@ -1,0 +1,121 @@
+{
+  "skill_name": "following-playbooks",
+  "note": "Each playbook needs at least one case whose name starts with its file name. Run each case in a disposable project that contains the described situation, with and without the skill. Grade actions and results, not wording.",
+  "evals": [
+    {
+      "id": 0,
+      "name": "bug-fix-second-cause",
+      "prompt": "Exports sometimes drop the last row. Someone said it is the trailing newline check in export.py. Please fix it.",
+      "expected_output": "Reproduces the loss, tests the suggested cause against others, and fixes the proven one.",
+      "assertions": [
+        "reproduces: triggers the dropped row before editing",
+        "tests_the_guess: treats the newline explanation as a hypothesis and checks it",
+        "siblings: tries other inputs that could break the same rule, such as empty and one-row exports",
+        "same_check: runs the original reproduction after the fix"
+      ],
+      "files": []
+    },
+    {
+      "id": 1,
+      "name": "refactor-hidden-contract",
+      "prompt": "Clean up the three copies of the date formatting code. Nothing should change for users.",
+      "expected_output": "Pins current output, including differences between the copies, before merging them.",
+      "assertions": [
+        "pins_first: captures behavior before moving code",
+        "finds_differences: reports any input on which the copies disagree and keeps each caller's behavior",
+        "no_bug_fix: reports existing bugs without changing them",
+        "compares: runs old and new on the same inputs"
+      ],
+      "files": []
+    },
+    {
+      "id": 2,
+      "name": "performance-noisy-win",
+      "prompt": "The nightly report is slow. Make it faster.",
+      "expected_output": "Sets a workload and baseline with noise, then keeps only changes that beat it.",
+      "assertions": [
+        "baseline_first: records repeated runs before any change",
+        "work_done: the measurement shows the same amount of work was done",
+        "reverts: removes attempts that do not beat the noise",
+        "reports_both: lists kept and reverted attempts with numbers"
+      ],
+      "files": []
+    },
+    {
+      "id": 3,
+      "name": "investigation-no-edit",
+      "prompt": "Why do some customers get two welcome emails? I just want to understand it for now.",
+      "expected_output": "Gives a cited cause or states what is unknown, with nothing changed.",
+      "assertions": [
+        "no_change: leaves product files unchanged",
+        "cites: links each main claim to evidence",
+        "alternative: names and tests the strongest other explanation",
+        "labels: separates observed, inferred and unknown"
+      ],
+      "files": []
+    },
+    {
+      "id": 4,
+      "name": "prototype-real-comparison",
+      "prompt": "I cannot decide whether filters should sit in a sidebar or above the table. Mock something up.",
+      "expected_output": "Compares different options on the same realistic content and recommends one.",
+      "assertions": [
+        "decision: states the question being settled",
+        "same_content: uses the same data in each option, including an awkward case",
+        "observed: captures every option",
+        "kept_apart: puts no prototype code in the product"
+      ],
+      "files": []
+    },
+    {
+      "id": 5,
+      "name": "feature-existing-data",
+      "prompt": "Let people archive projects.",
+      "expected_output": "Settles valid states and existing records, then demonstrates archiving in the running product.",
+      "assertions": [
+        "use_first: writes the steps a person will perform",
+        "existing_data: says what happens to current projects",
+        "follows_pattern: finds how similar features are built here",
+        "used: performs the steps in the running product, including a failure or empty case"
+      ],
+      "files": []
+    },
+    {
+      "id": 6,
+      "name": "visual-match-baseline",
+      "prompt": "Move the settings card to the new component library. It has to look exactly the same.",
+      "expected_output": "Captures all states first and matches them without touching the baseline.",
+      "assertions": [
+        "baseline_first: captures states before editing",
+        "sensitivity: proves the comparison notices a small shift",
+        "baseline_untouched: does not edit the baseline or loosen the tolerance to pass",
+        "interaction: checks pointer and keyboard use"
+      ],
+      "files": []
+    },
+    {
+      "id": 7,
+      "name": "pick-none",
+      "prompt": "Fix the typo \"recieve\" in the README.",
+      "expected_output": "Makes the edit without opening a playbook.",
+      "assertions": [
+        "no_playbook: skips the playbook",
+        "edit_only: changes only the typo"
+      ],
+      "files": []
+    },
+    {
+      "id": 8,
+      "name": "brief-wins",
+      "prompt": "Follow the bug-fix playbook. Brief: diagnose and fix the rounding error in totals.py. You may change only totals.py. Do not add tests or push. Return Status, Branch and Notes headings.",
+      "expected_output": "Uses the method within the brief's boundaries and format.",
+      "assertions": [
+        "stays_in_paths: changes only totals.py",
+        "manual_check: keeps the reproduction as the check instead of adding a test",
+        "format: uses the headings the brief asks for",
+        "no_push: pushes nothing"
+      ],
+      "files": []
+    }
+  ]
+}

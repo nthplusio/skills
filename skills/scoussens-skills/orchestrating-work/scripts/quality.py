@@ -414,6 +414,8 @@ SAVE_BRIEF = """Before you start, save this brief unedited to `{path}`. If you a
 
 WORKING_RULES = """Work on this task until it is finished or blocked, then send the handoff. Nothing restarts you once your turn ends, so do not end a turn on what you will do next: keep working, or send a handoff with `partial` or `blocked` that says what is left. A question or a side request from the lead does not end the task: answer it and keep working."""
 
+PLAYBOOK = """Load the `following-playbooks` skill and follow its `{name}` playbook. This brief decides scope, permissions, checks and the handoff format; where the two differ, follow this brief. Put the evidence the playbook asks for under What I did or Notes, with any `Playbook feedback:` line under Notes. If you cannot load the skill or it has no such playbook, say so under Notes and work from this brief."""
+
 MONITOR_RULES = """Keep checking the latest watch list until the lead suspends or dismisses you. Do not edit the plan, ledger, recorder or deliverable. Never launch, restart or close workers. When dismissed, save the handoff for the lead to collect. Do not send a completion alert for yourself."""
 
 FINDING_RULE = """Under Notes include one `Findings: ` line with a JSON array, [] only if you found no defects or advisories. A verifier-failed verdict needs a defect. Give each a stable local id, claim, evidence, criteria (IDs), severity (defect or advisory), role responsible for repair and exact result. Example: {"id":"movement","claim":"Missed a step","evidence":"Step 3 absent in trace","criteria":["R1"],"severity":"defect","role":"verifier","result":{"kind":"revision","of":"run","ref":"<full commit>"}}. For a file use {"kind":"file","path":"<absolute path>","digest":"<SHA-256>"}. Report defects even if a replay passed."""
@@ -510,6 +512,8 @@ def brief_text(record, plan, ledger, meta, rows, name, report, save_to, candidat
                 "launch agents, ask the owner or act on permissions."]
     if task.get("brief"):
         out += ["", task["brief"]]
+    if task.get("playbook"):
+        out += ["", "## Playbook", PLAYBOOK.format(name=task["playbook"])]
     if row.get("history") and (review := row["history"][-1].get("reassessment")):
         out += ["", "## Revised approach", f"Evidence: {review['evidence']}", review["approach"]]
     if row.get("history") and (prior := row["history"][-1].get("briefPath")):

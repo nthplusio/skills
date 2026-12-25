@@ -39,6 +39,7 @@ In a fresh checkout, read the committed working plan, ledger, notes and referenc
 - `acceptance`: checks for this task, each one observable.
 - `verify`: how those checks will be run. The worker reads it as the target; a verifier of this task reads it as its recipe.
 - `brief`: extra context that belongs to this task alone, such as a ticket ID and title or a design decision already made.
+- `playbook` (worker only): the method for this kind of work, by its file name in `following-playbooks`, such as `bug-fix`. The generated brief tells the worker to load it. See [choosing a playbook](#choosing-a-playbook).
 - `dependsOn`: tasks that must finish and pass first.
 - `startingRef`: the branch or commit to start from, when not `baseBranch`.
 - `verifies` (verifier only): the one task it checks. A verifier waits for its target without listing it in `dependsOn`, and its verdict decides whether that task passed. Leave it out for the final verifier, which checks the integrated result and lists every code task in `dependsOn`.
@@ -98,6 +99,15 @@ If more than half the worker tasks outrank the lead, reconcile existing launches
 Use the `verifier` seat from another vendor's model when the settings name one and the slice is risky; a different model misses different things.
 
 Use `lead` for ordinary planning and `lead_hard` when decomposition is the hard part. Compare the recommendation with the actual lead. If the host requires the owner to change it, name the model and effort they need to select. A stopped lead cannot switch itself. After recovery, resume the same run and check the effective model.
+
+## Choosing a playbook
+
+A brief gives the outcome and the checks. A playbook adds a method for the kind of work, such as reproducing a bug before fixing it. Load `following-playbooks` when planning and read its table for the current names. Set `playbook` on a worker task when one matches the result the task owns. Leave it out when none fits or the work is mechanical.
+
+- Split a task that needs two methods, such as a refactor and a bug fix, so each result is checked on its own.
+- Confirm the worker's host can load the skill before you rely on it. A worker without it says so and works from the brief.
+- A verifier follows its own brief. Give it the evidence to demand through the target's `acceptance`, such as the reproduction failing before the fix.
+- When a handoff carries a `Playbook feedback:` line, treat it like any follow-up. Change the playbook only as its own authorized task.
 
 ## Switching model profiles
 
