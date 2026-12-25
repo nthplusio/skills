@@ -386,13 +386,25 @@ def evaluate(snapshot, now):
     for name in out["unlocated"]:
         need("locate", name, f"{name} passed with no branch outside your checkout",
              "Find its work and bring it over, then integrate it.", kind="pending-integration")
+    # A check advised to wait is offered only when nothing else can move the run.
+    advice = {item["check"]: item for item in out.get("verification", []) if item["advice"] != "run"}
+    postponed = []
+
+    def offer(operation, name, what, do, inputs, **fields):
+        if item := advice.get(name):
+            do = f"Advice: {item['advice']}, because {item['reason']}. To run it anyway: {do}"
+            if item["advice"] == "wait":
+                postponed.append((operation, name, what, do, inputs, fields))
+                return
+        need(operation, name, what, do, inputs, **fields)
+
     for name in sorted(out["launchable"], key=lambda name: not is_monitor(snapshot["tasks"][name][0])):
         if name not in held:
-            need("launch", name, f"{name} can launch now",
-                 f"With a current brief, run `{snapshot['reserve']} --task {name}`. Refresh next after any write. "
-                 + ("Confirm the seat without task work before dispatch --prepare --collect report." if snapshot["seated"] else
-                    "Launch under the reserved title and record dispatch --collect report."),
-                 [snapshot["tasks"][name], quality.get("criteriaDigest"), out["free"], out.get("activeSeats")])
+            offer("launch", name, f"{name} can launch now",
+                  f"With a current brief, run `{snapshot['reserve']} --task {name}`. Refresh next after any write. "
+                  + ("Confirm the seat without task work before dispatch --prepare --collect report." if snapshot["seated"] else
+                     "Launch under the reserved title and record dispatch --collect report."),
+                  [snapshot["tasks"][name], quality.get("criteriaDigest"), out["free"], out.get("activeSeats")])
     candidates = out["ready"] + [item["task"] for item in out["retry"]]
     for name in candidates:
         preflight = out.get("preflight", {}).get(name)
@@ -402,10 +414,10 @@ def evaluate(snapshot, now):
         kind, why = reason["kind"], reason["message"]
         reuse = [h for h, refusal in preflight["reuse"].items() if refusal is None]
         if reuse:
-            need("reuse", name, f"{name} can reuse {', '.join(reuse)}",
-                 f"Before closing it, reserve `{snapshot['reserve']} --task {name} --reuse {shlex.quote(reuse[0])}` "
-                 "and observe the seat again before dispatch --prepare --collect report. Do not launch another.",
-                 [snapshot["tasks"][name], quality.get("criteriaDigest"), reuse], handles=reuse)
+            offer("reuse", name, f"{name} can reuse {', '.join(reuse)}",
+                  f"Before closing it, reserve `{snapshot['reserve']} --task {name} --reuse {shlex.quote(reuse[0])}` "
+                  "and observe the seat again before dispatch --prepare --collect report. Do not launch another.",
+                  [snapshot["tasks"][name], quality.get("criteriaDigest"), reuse], handles=reuse)
         elif kind == "still-working":
             need("reconcile", name, f"{name} still has an active worker", why, reason)
         elif kind == "matching-title":
@@ -502,6 +514,11 @@ def evaluate(snapshot, now):
     if obligations.get("evidence") and not (issues or broken):
         need("evidence", "checks", "independent evidence is still missing", obligations["evidence"],
              [quality["criteriaDigest"], quality["gaps"], obligations["evidenceCriteria"]], criteria=obligations["evidenceCriteria"])
+    if postponed and not (actions or workers):
+        for operation, name, what, do, inputs, fields in postponed:
+            need(operation, name, what, do, inputs, **fields)
+        postponed = []
+    notes += [f"{name} is not needed yet: {advice[name]['reason']}." for _, name, *_ in postponed]
     paused = out.get("pause")
     retired = out.get("withdrawn") or out.get("delivery") in ("cancelled", "accepted-with-limits")
     if paused or retired:
@@ -542,6 +559,7 @@ def evaluate(snapshot, now):
         actions, blocked = snapshot["suppress"](actions, snapshot["faults"])
         gates.extend(blocked)
     return {**status, "scope": scope, "actions": rank(actions), "gates": gates,
+            "heldChecks": [name for operation, name, *_ in postponed if operation == "launch"],
             "collection": {"workers": workers, "watch": watch, "deadline": deadline, "notes": notes, "referrals": referrals,
                            "next": snapshot["next"], "holdRecovery": snapshot["holdRecovery"]}}
 

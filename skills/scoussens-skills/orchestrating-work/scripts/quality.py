@@ -418,7 +418,7 @@ If the lead tells you to pause, start nothing new. Finish or undo the step you a
 
 If you loosen a check to make it pass, such as raising a limit, adding an exception or skipping a test, say so and why under Notes. It needs independent proof."""
 
-PLAYBOOK = """Load the `following-playbooks` skill and follow its `{name}` playbook. This brief decides scope, permissions, checks and the handoff format; where the two differ, follow this brief. Put the evidence the playbook asks for under What I did or Notes, with any `Playbook feedback:` line under Notes. If you cannot load the skill or it has no such playbook, say so under Notes and work from this brief."""
+PLAYBOOK = """Load the `following-playbooks` skill and follow its `{name}` playbook. This brief decides scope, permissions, checks and the handoff format; where the two differ, follow this brief. Put the evidence the playbook asks for under {evidence} or Notes, with any `Playbook feedback:` line under Notes. If you cannot load the skill or it has no such playbook, say so under Notes and work from this brief."""
 
 MONITOR_RULES = """Keep checking the latest watch list until the lead suspends or dismisses you. Do not edit the plan, ledger, recorder or deliverable. Never launch, restart or close workers. When dismissed, save the handoff for the lead to collect. Do not send a completion alert for yourself."""
 
@@ -518,7 +518,8 @@ def brief_text(record, plan, ledger, meta, rows, name, report, save_to, candidat
     if task.get("brief"):
         out += ["", task["brief"]]
     if task.get("playbook"):
-        out += ["", "## Playbook", PLAYBOOK.format(name=task["playbook"])]
+        out += ["", "## Playbook", PLAYBOOK.format(
+            name=task["playbook"], evidence="What I ran" if task["type"] == "verifier" else "What I did")]
     if row.get("history") and (review := row["history"][-1].get("reassessment")):
         out += ["", "## Revised approach", f"Evidence: {review['evidence']}", review["approach"]]
     if row.get("history") and (prior := row["history"][-1].get("briefPath")):

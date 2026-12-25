@@ -1,6 +1,6 @@
 # Integrating results
 
-Workers produce branches. You bring them together in one integration branch that only you write. A finished task is not part of the result until it is merged there, the affected checks pass, and `run.py integrate` has recorded it. The final check cannot launch before that.
+Workers produce branches. You bring them together in one integration branch that only you write. A finished task is not part of the result until it is merged there, the checks after its merge pass, and `run.py integrate` has recorded it. The final check cannot launch before that.
 
 ## Set up
 
@@ -32,7 +32,7 @@ Take tasks from `toIntegrate` in dependency order.
 1. Fetch the task's branch.
 2. Run `run.py receipt <workspace> --task <name>`, with `--ref` when the work is not on the task's branch. It confirms the ref descends from the commit the task started from, and that every changed path is inside `pathsAllowed` and outside `pathsForbidden`. A failed receipt goes back to the worker with the list it prints.
 3. Merge into the integration branch, keeping the worker's commits. `integrate` refuses a commit that does not contain the task's branch, so do not squash.
-4. Run the checks that cover what changed. Checks that passed on a worker's branch say nothing about the merged result.
+4. Run a build or type check and the tests of files both sides changed. Checks that passed on a worker's branch say nothing about the merged result, so run the full suite once after the last merge of the [group](verification.md#who-runs-what).
 5. Record it: run `next` for a current token, then `run.py integrate <workspace> --writer <you> --seen <token> --task <name> --commit <merge commit>`.
 6. Start dependent tasks from the new integration commit, and pass it to `dispatch` as `--start-commit`.
 

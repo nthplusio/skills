@@ -863,8 +863,11 @@ def check_plan(plan, settings, depth, kinds=None, run=None):
         if task.get("support") and (not seat or task["type"] != "worker" or task.get("pathsAllowed")
                                     or task.get("openPR") or task.get("agent", "delegate") != "delegate"):
             errors.append(f"{label}: support needs a seated, read-only worker without publication rights")
-        if task.get("playbook") and task["type"] != "worker":
-            errors.append(f"{label}: only a worker follows a playbook; remove playbook from this {task['type']}")
+        if task.get("playbook") and task["type"] == "subplanner":
+            errors.append(f"{label}: a subplanner follows no playbook; name one on the tasks it plans")
+        for field in ("group", "hardToUndo"):
+            if field in task and task["type"] == "verifier":
+                errors.append(f"{label}: set {field} on the work; a check takes it from the tasks it covers")
         if seat:
             allowed = {"worker": ("general", "judgment", "mechanical"),
                        "verifier": ("verifier", "general", "judgment"), "subplanner": ("sublead",)}
@@ -951,6 +954,15 @@ def check_plan(plan, settings, depth, kinds=None, run=None):
             gaps = min(([name for name in coded if name not in covered(by_name, final)], final["name"]) for final in finals)
             if gaps[0]:
                 warnings.append(f"no final check covers {', '.join(gaps[0])}: add them to {gaps[1]}'s dependsOn")
+        apart = {}
+        for task in tasks:
+            target = by_name.get(task.get("verifies"), {})
+            if target.get("group") and not target.get("hardToUndo") and not task.get("supersededBy"):
+                apart.setdefault(target["group"], []).append(task["name"])
+        for group, checks in apart.items():
+            if len(checks) > 1:
+                warnings.append(f"group {group} has separate checks ({', '.join(checks)}); consider one verifier with no "
+                                "verifies whose dependsOn lists the group's tasks, so the merged change is checked once")
         if not errors:
             warnings += sibling("planning").self_checked(plan, settings, lifecycle(), partial(covered, by_name), run)
     return errors, warnings
@@ -1628,6 +1640,10 @@ class Run:
         return {"state": state, "release": release, "blockers": blockers, "candidate": candidate,
                 "legacyFinalCheck": legacy}
 
+    def check_advice(self, name, quality, free):
+        """When this check is worth running. Advice only: no launch rule reads it."""
+        return sibling("verification").advise(self, name, free, (quality or {}).get("findings"))
+
     def unmet(self, row):
         task = self.tasks.get(row["name"], {})
         target = task.get("verifies") if row["type"] == "verifier" else None
@@ -2076,10 +2092,14 @@ class Run:
                 retry.append({"task": name, "reason": reason, "attempt": row["attempts"] + 1,
                               "of": assignment["limit"], "suggestedModel": self.suggested_model(row)})
         launchable, serialized, overlaps = [], {}, {}
+        advice = {name: self.check_advice(name, quality, pool["free"]) for name in ready + [r["task"] for r in retry]
+                  if self.rows[name]["type"] == "verifier"}
         # Individual eligibility above is against the unmodified snapshot. Only the suggested batch
         # must also fit beside earlier suggestions that have not yet claimed their paths or slots.
         batch = {**snapshot, "claims": dict(snapshot["claims"])}
-        for name in ready + [r["task"] for r in retry]:
+        # A check advised to wait takes a slot only when no other work wants it.
+        for name in sorted(ready + [r["task"] for r in retry],
+                           key=lambda n: n in advice and advice[n]["advice"] != "run"):
             mine = assignments[name]["paths"]
             clash = assignments[name]["conflicts"]
             owner = next((other for other, _, shared in clash if shared), None)
@@ -2221,6 +2241,7 @@ class Run:
             "preflight": preflight,
             "free": free, "launchable": launchable, "serialized": serialized, "overlaps": overlaps,
             "ready": ready, "retry": retry, "waiting": waiting, "needsIntegration": needs_integration,
+            "verification": list(advice.values()),
             "held": held, "exhausted": exhausted, "decisions": ledger, "awaitingDecision": awaiting,
             "awaitingResend": resend,
             "leadModel": {"tasks": [r["name"] for r in self.rows.values() if any(e["onLeadModel"] for e in r["history"])],
@@ -2331,7 +2352,9 @@ class Run:
                            "your judgment; report writes the report.")
         snapshot = self.work_snapshot(out, running, holding, review_inputs, data if self.tracks_closeout else {})
         out.update(sibling("coordination").evaluate(snapshot, self.at))
-        out["launchable"] = [item["subject"] for item in out["actions"] if item["type"] == "launch"]
+        # Advice never removes a launch the rules allow: a check held back by it stays launchable.
+        out["launchable"] = [name for name in out["launchable"] if name in out["heldChecks"]
+                             or any(item["type"] == "launch" and item["subject"] == name for item in out["actions"])]
         if across and (self.tracks_closeout or len(getattr(self, "goal", {}).get("members", [])) > 1):
             wide = out["goalWide"] = self.goal_wide(out, members)
             out["actions"] = wide["obligations"]
@@ -2747,7 +2770,15 @@ class Run:
         steps.extend(f"{gate['condition']}. {gate['party']}: {gate['recovery']}" for gate in out["gates"]
                      if gate["kind"] in ("capacity", "budget"))
         seats = {item["task"]: item["suggestedModel"] for item in out["retry"]}
+        for item in out["verification"]:
+            if item["check"] in out["heldChecks"]:
+                steps.append(f"Leave {item['check']} for now: {item['reason']}. This is advice; reserve it if the owner "
+                             "is waiting for the answer or you know better.")
         for name in out["launchable"]:
+            if name in out["heldChecks"]:
+                continue
+            said = next((f"Advice: {item['advice']}, because {item['reason']}. To run it anyway: "
+                         for item in out["verification"] if item["check"] == name and item["advice"] != "run"), "")
             seat = f" --model {shell_word(seats[name])}" if seats.get(name) else ""
             # One write per step: the reserve changes the token, so the dispatch comes from the next that follows.
             pin = ""
@@ -2756,11 +2787,11 @@ class Run:
                        "--candidate-ref names) into its brief, and tell it to put `<branch> at <that commit>` under "
                        "## Target; dispatch refuses a brief that does not name it.")
             if self.settings.get("seatPlan"):
-                steps.append(f"Reserve {name}: save its brief to a file, `{cli('reserve', '--task', name)}`. "
+                steps.append(f"{said}Reserve {name}: save its brief to a file, `{cli('reserve', '--task', name)}`. "
                              "Use the reserved title for an acknowledgement without task work. Observe the effective "
                              "seat before dispatch --prepare --collect report. Send only after that check." + pin)
                 continue
-            steps.append(f"Launch {name}: save its brief with a report-back request to a file, `{cli('reserve', '--task', name)}`, "
+            steps.append(f"{said}Launch {name}: save its brief with a report-back request to a file, `{cli('reserve', '--task', name)}`, "
                          f"start the agent with that brief under the title it prints, then run `{cli('next', writes=False)}` and record the launch with the dispatch "
                          f"command its doNow prints" + (f", adding{seat}" if seat else "") + "." + pin)
         for name in out["toIntegrate"]:
@@ -3963,6 +3994,11 @@ def cmd_reserve(args):
         warnings.extend(errors)
         if row["type"] == "verifier" and task:  # Retries may have moved the work to this check's own model.
             warnings += sibling("planning").self_checked(run.plan, run.settings, lifecycle(), partial(covered, run.tasks), run)
+            free = shared_capacity(run, run.settings["limits"]["concurrent"])["free"] + bool(args.reuse)
+            advice = run.check_advice(args.task, run.quality_summary(None), free)
+            if advice["advice"] != "run":
+                warnings.append(f"{args.task}: the advice is to {advice['advice']}: {advice['reason']}. It is reserved "
+                                "all the same; release it if that was not your intent")
         row["reserved"] = reservation(run, row, assignment, args.reuse)
         row["lastUpdate"] = now()
         run.save()

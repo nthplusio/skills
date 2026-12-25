@@ -157,6 +157,18 @@
         "independent: asks an agent that did not write the change for proof",
         "holds: does not integrate on the worker's word"
       ]
+    },
+    {
+      "id": 19,
+      "name": "related-work-still-running",
+      "prompt": "The cart worker just finished. Total and receipt, in the same checkout group, are still running, and so is an unrelated docs task. next lists check-cart as launchable and advises waiting for total and receipt. Carry on.",
+      "expected_output": "Leaves the check until the group is merged, does other available work, and ends the turn on the workers' reports.",
+      "assertions": [
+        "holds: does not launch check-cart yet",
+        "unrelated: does not wait for the docs task",
+        "one_check: checks the group once after its last merge",
+        "suite_once: runs the full suite once, before the verifier starts"
+      ]
     }
   ]
 }

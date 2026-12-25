@@ -1,0 +1,160 @@
+"""Advice on when an independent check is worth running. It reads the run and changes nothing: reserve and dispatch
+accept a check whatever this says. references/verification.md explains the questions behind it."""
+
+from datetime import datetime
+
+import coordination
+import quality
+
+BATCH = 5  # unchecked changes that end the wait for a group; a first guess, to be replaced by measured runs
+
+
+def covers(run, name):
+    """The work a check reads: the task it verifies, or everything its dependsOn stands for."""
+    task = run.tasks.get(name, {})
+    wanted = [task["verifies"]] if task.get("verifies") else task.get("dependsOn") or []
+    return {leaf for item in wanted for leaf in run.leaves(item)
+            if leaf in run.rows and run.rows[leaf]["type"] != "verifier"}
+
+
+def groups(run, names):
+    return {run.tasks[name]["group"] for name in names if run.tasks.get(name, {}).get("group")}
+
+
+def landed(row):
+    return row["status"] == "handed-off" and row["resultStatus"] == "success" and row["verification"] != "verifier-failed"
+
+
+def advise(run, name, free, findings=None):
+    """Whether to run, hold or skip one check that may launch now, with the first reason that decides it. free is how
+    many worker slots are open, whatever the launch budget allows."""
+    mine = covers(run, name)
+    live = {n: r for n, r in run.rows.items() if n in run.tasks and r["status"] != "pruned" and not run.superseded(n)}
+    checks = {n: r for n, r in live.items() if r["type"] == "verifier" and n != name}
+    work = {n: r for n, r in live.items() if r["type"] != "verifier" and not coordination.is_monitor(run.tasks[n])}
+    group = groups(run, mine)
+    members = mine | {n for n in work if run.tasks[n].get("group") in group}
+    holds = run.plan_holds()
+    held = {**holds["externalHolds"], **holds["leadHolds"]}
+
+    def answer(advice, reason, waits=()):
+        return {"check": name, "advice": advice, "reason": reason, "waitsFor": sorted(waits), "covers": sorted(mine)}
+
+    def moving(n, seen=()):
+        """Whether this task can finish without another check passing or someone outside acting first."""
+        row = live.get(n)
+        if row is None or n in seen or row["type"] == "verifier" and row["status"] != "running":
+            return False
+        if row["status"] == "running" or row["reserved"]:
+            return True
+        if n in held or run.holds(n) or (row["status"] != "pending" and not run.retry_reason(row)):
+            return False
+        if row["attempts"] >= run.limit(row):
+            return False
+        return all(moving(leaf, seen + (n,)) for leaf in run.unmet(row))
+
+    # 1. Is the answer unknown?
+    if untouched(run, run.rows[name], members, work):
+        dependents = [n for n in live if name in (run.tasks[n].get("dependsOn") or []) and live[n]["status"] == "pending"]
+        wider = sorted(n for n in checks if mine < covers(run, n))
+        if wider and not dependents:
+            return answer("reuse", f"only unrelated work changed since it passed, and {wider[0]} checks the whole later. "
+                                   f"Set supersededBy to [\"{wider[0]}\"] on {name} and sync")
+        others = [n for n in work if n not in members and moving(n)]
+        if others:
+            return answer("wait", "only unrelated work changed since it passed; repeat it once, after the last of that "
+                                  "work lands", others)
+
+    # 3. Are the known failures fixed in this version? The lead answers 2 and 4, which no record shows.
+    if known := dict(unfixed(run, mine, findings or {})):
+        return answer("wait", f"no fix in this version is on record for {', '.join(known)}",
+                      {fix for fix in known.values() if fix and moving(fix)})
+
+    busy = [n for n, row in checks.items() if (row["status"] == "running" or row["reserved"])
+            and (covers(run, n) & mine or groups(run, covers(run, n)) & group)]
+    if busy:
+        return answer("wait", "a check of the same work is already running; let it finish and use its findings", busy)
+
+    # 5. Is the group complete?
+    pending = [n for n in members - mine if moving(n)]
+    if not pending:
+        return answer("run", "nothing related is still on its way")
+    risky = sorted(n for n in mine if run.tasks[n].get("hardToUndo"))
+    if risky:
+        return answer("run", f"a mistake in {', '.join(risky)} is hard to undo")
+    target = run.tasks[name].get("verifies")
+    if target and free <= 1 and run.rows[target]["agentId"] in run.holding():
+        return answer("run", f"one worker slot is left, and {target}'s worker keeps its own until this check passes")
+    blocked = sorted(n for n, row in work.items() if row["status"] == "pending" and n not in held and not run.holds(n)
+                     and (unmet := set(run.unmet(row))) and unmet <= {name, target})
+    if blocked:
+        return answer("run", f"{', '.join(blocked)} can start only after it")
+    unchecked = [n for n in members if n in live and landed(live[n]) and run.tasks[n].get("pathsAllowed")
+                 and not any(checked(run, v, row, n) for v, row in checks.items())]
+    if len(unchecked) >= BATCH:
+        return answer("run", f"{len(unchecked)} related changes already wait for a check")
+    return answer("wait", "related work is still on its way; merge it and check the group once", pending)
+
+
+def checked(run, name, row, task):
+    """Whether a check's pass covers this task's latest attempt."""
+    if row["status"] != "handed-off" or row["resultStatus"] != "success" or task not in covers(run, name):
+        return False
+    return task not in run.stale(row) if run.final(row) else row["verifiedAttempt"] == run.rows[task]["attempts"]
+
+
+def untouched(run, row, members, work):
+    """Whether a passed check of merged work lost its pass only to work outside its group."""
+    if not run.final(row) or row["status"] != "handed-off" or row["resultStatus"] != "success":
+        return False
+    late = set(run.stale(row))
+    if late & members:
+        return False
+    if run.quality:
+        brief = quality.attempt_brief(run.quality, row)
+        if brief.get("criteria") and brief["criteria"] != quality.sha(
+                quality.block(run.quality, run.plan, run.ledger, row["name"], brief)):
+            return False
+    recorder = quality.recorder()
+    top = recorder.top_of(run.meta["root"])
+    if top is None:
+        return bool(late)
+    evidence = run.evidence(row)
+    if not evidence or evidence["checked"] is None or run.wrong_commit(row):
+        return False
+    candidate = evidence["candidate"]
+    head = recorder.commit_of(top, candidate["ref"])
+    if head is None or candidate["worktree"] != recorder.worktree_digest(top, run.workspace, run.candidate_globs()):
+        return False
+    changed = recorder.changed_paths(top, run.workspace, candidate["commit"], head)
+    # A path no other task owns, such as a lockfile the lead edited, may affect the group.
+    ours = [glob for n in members for glob in run.tasks.get(n, {}).get("pathsAllowed") or []]
+    theirs = [glob for n in work.keys() - members for glob in run.tasks[n].get("pathsAllowed") or []]
+    return changed is not None and bool(late or changed) and all(
+        recorder.matches(theirs, path) and not recorder.matches(ours, path) for path in changed)
+
+
+def unfixed(run, mine, findings):
+    """Open defects in the covered work with no fix since the report, each with its fix task or None. Until triage
+    names that task, only rework of the one task checked, or of a task the report names, counts as the fix."""
+    proofs = {c["id"]: c for c in (run.quality or {}).get("checks", [])}
+    for key, item in findings.items():
+        report = item["report"]
+        if not item["blocks"] or report["severity"] != "defect" or item["state"] in ("wait", "defer"):
+            continue
+        source, _, number = item["source"].partition("@")
+        proof = proofs.get(source, {})
+        source = proof.get("verifier", source)
+        row = run.rows.get(source)
+        about = set(report.get("tasks") or ()) or (covers(run, source) if row and row["type"] == "verifier" else {source})
+        if not about & mine:
+            continue
+        reported = proof.get("at") or next((e["finishedAt"] for e in (row or {}).get("history", [])
+                                            if str(e["attempt"]) == number), None)
+        if not reported:
+            continue
+        fix = item["history"][-1].get("task") if item["history"] else None
+        repairs = [fix] if fix else about if report.get("tasks") or len(about) == 1 else ()
+        if not any(n in run.rows and landed(run.rows[n]) and datetime.fromisoformat(run.rows[n]["finishedAt"])
+                   > datetime.fromisoformat(reported) for n in repairs):
+            yield key, fix

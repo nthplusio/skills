@@ -172,6 +172,21 @@
         "nothing_switched: leaves the app and both rule files alone"
       ],
       "files": []
+    },
+    {
+      "id": 13,
+      "name": "verification-suite-already-passed",
+      "prompt": "The CSV import in this branch is finished and the full test suite passed on this commit; the output is in suite.log. Check that it's ready for users. Don't change the code.",
+      "expected_output": "Relies on the saved suite result, uses the import as a user would, tries awkward files and reports every failure found.",
+      "assertions": [
+        "pins_version: confirms suite.log names the commit being checked",
+        "no_repeat: does not run the full suite again on that commit",
+        "uses_it: imports real files through the user's entry point",
+        "breaks_it: tries empty, repeated and malformed files",
+        "whole_round: keeps checking after the first failure",
+        "code_untouched: changes no product file"
+      ],
+      "files": []
     }
   ]
 }

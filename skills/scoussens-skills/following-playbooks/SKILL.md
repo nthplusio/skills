@@ -3,11 +3,12 @@ name: following-playbooks
 description: >-
   Gives a step-by-step method for one piece of work, covering bug fixes, refactors,
   performance work, investigations, prototypes, features, visual matching,
-  evaluations, opening a PR, getting one PR ready, and picking up earlier work.
+  evaluations, checking finished work, opening a PR, getting one PR ready, and picking up earlier work.
   Use when fixing a bug, restructuring code without changing behavior, making
   something faster, finding out why something happens, comparing approaches with
   a throwaway build, adding a feature, matching a design or existing screen
-  exactly, testing which prompt or version is better, writing or opening a pull
+  exactly, testing which prompt or version is better,
+  independently verifying that finished work does what it promises, writing or opening a pull
   request, fixing a PR's conflicts, comments or failing checks, or continuing
   where another session left off. Also use when a brief names a playbook, or to
   add or improve one. Not for coordinating several agents (use
@@ -32,6 +33,7 @@ If a brief names a playbook, use that one. Otherwise match the result you were a
 | [feature](playbooks/feature.md) | New behavior someone can use |
 | [visual-match](playbooks/visual-match.md) | A screen or component that looks identical to a baseline |
 | [evaluation](playbooks/evaluation.md) | Knowing which version is better when results vary |
+| [verification](playbooks/verification.md) | An independent verdict on finished work |
 | [open-pr](playbooks/open-pr.md) | Finished work in a pull request that is quick to review |
 | [pr-to-green](playbooks/pr-to-green.md) | One open pull request made ready to merge |
 | [pick-up-work](playbooks/pick-up-work.md) | Someone's unfinished work continued to its goal |
