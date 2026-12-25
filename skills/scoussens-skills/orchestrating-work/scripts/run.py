@@ -4528,6 +4528,10 @@ def cmd_complete(args):
                                   "your checkout, so nobody knows where its work is. Ask the agent or look in its "
                                   "workspace, bring the work over, then record it with integrate --commit or "
                                   "--in-place. Until then it stays out of toIntegrate.")
+        if run.pause and row["resultStatus"] not in (None, "success"):
+            advice = [f"The owner paused this scope in {run.pause['source']}. Launch nothing and send nothing back. Keep the "
+                      f"handoff; after the owner's release is recorded, put the first action on return in {args.task}'s "
+                      "retryScope, sync, and send a fresh brief."]
         run.save(with_findings=bool(new))
         return completion_result(row, advice)
 
