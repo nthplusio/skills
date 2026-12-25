@@ -5,6 +5,7 @@ Run with python3 -B -m unittest discover -s <this directory>.
 
 import json
 
+import test_operations
 from test_acceptance import GoalRuns
 from test_quality import Quality
 from test_run import DEFECT, PASS, Repository, Workspace, task
@@ -139,6 +140,9 @@ class PassedChecks(Repository):
         self.pass_group()
         self.merge("b", "packages/b/keep.py")
         self.assertEqual(self.advice()["advice"], "reuse")
+        steps = [step for step in self.ok("next")["doNow"] if "check-cart" in step]
+        self.assertTrue(steps)
+        self.assertTrue(all("Set supersededBy" in step for step in steps), steps)
         plan = json.loads((self.workspace / "plan.json").read_text())
         next(t for t in plan["tasks"] if t["name"] == "check-cart")["supersededBy"] = ["final"]
         (self.workspace / "plan.json").write_text(json.dumps(plan))
@@ -156,6 +160,48 @@ class PassedChecks(Repository):
 
 
 class KnownFailures(Quality):
+    def advice(self, name):
+        return next(i for i in self.ok("next")["verification"] if i["check"] == name)
+
+    def report(self, *reports):
+        """A check of a that reports these defects."""
+        self.launch("look")
+        self.finish("look", f"## Verification\nunit-test-verified\nFindings: {json.dumps(list(reports))}\n")
+
+    def test_a_check_is_not_offered_while_a_known_failure_still_needs_triage(self):
+        self.start(task("a"), task("look", "verifier", verifies="a"), task("again", "verifier", verifies="a"))
+        self.q_ok("freeze")
+        self.launch("a")
+        self.finish("a")
+        self.report(DEFECT)
+        found = self.ok("next")
+        self.assertEqual((found["launchable"], found["heldChecks"]), (["again"], ["again"]))
+        self.assertNotIn("Launch again", " ".join(found["doNow"]))
+
+    def test_a_check_waits_for_every_fix_on_its_way(self):
+        self.start(task("a"), task("fix", pathsAllowed=["packages/a/**"], acceptance=["Two rows"]),
+                   task("look", "verifier", verifies="a"), task("again", "verifier", verifies="a"))
+        self.q_ok("freeze")
+        self.launch("a")
+        self.finish("a")
+        self.report(DEFECT, {**DEFECT, "id": "second"})
+        self.q_ok("triage", "--finding", "look@1:second", "--disposition", "fix", "--task", "fix")
+        self.assertEqual(self.advice("again")["waitsFor"], ["fix"])
+
+    def test_other_work_that_lands_does_not_count_as_the_fix(self):
+        (self.root / ".git/info/exclude").write_text("handoff.md\n")
+        self.start(task("a"), task("b"), task("look", "verifier", verifies="a"),
+                   task("both", "verifier", dependsOn=["a", "b"]))
+        self.q_ok("freeze")
+        self.launch("a")
+        self.finish("a")
+        self.report(DEFECT)
+        self.integrate("a")
+        self.launch("b")
+        self.finish("b")
+        self.integrate("b")
+        self.assertEqual(self.advice("both")["advice"], "wait")
+
     def test_a_check_waits_for_the_fix_of_a_known_failure_and_runs_once_it_lands(self):
         self.start(task("a"), task("b"), task("fix", pathsAllowed=["packages/a/**"], acceptance=["Two rows"]),
                    task("look", "verifier", verifies="a"), task("again", "verifier", verifies="a"),
@@ -194,6 +240,22 @@ class SeatedRuns(GoalRuns):
         found, = self.ok("next")["verification"]
         self.assertEqual(found["advice"], "run", found)
         self.assertIn("keeps its own until this check passes", found["reason"])
+
+    def test_a_nearly_spent_launch_budget_is_not_a_shortage_of_slots(self):
+        self.settings = {"limits": {"concurrent": 6}}
+        self.setUp()
+        self.use("one")
+        self.plan({**self.research, "group": "sources"}, {**self.research, "name": "names", "seat": "general", "group": "sources"},
+                  {**{k: v for k, v in self.review.items() if k != "dependsOn"}, "verifies": "dates"},
+                  rootSlug="one", repoUrl=None, baseBranch=None, acceptanceCriteria=["Do not invent a date"])
+        self.ok("init")
+        self.enter()
+        self.observe()
+        self.attempt("dates")
+        self.observe()
+        test_operations.Operations.ceiling(self, 1, 2)
+        found = self.ok("next")
+        self.assertEqual((found["free"], found["verification"][0]["advice"]), (1, "wait"))
 
     def test_a_verifier_can_follow_the_verification_playbook(self):
         self.review = {**self.review, "playbook": "verification"}

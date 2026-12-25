@@ -2092,7 +2092,7 @@ class Run:
                 retry.append({"task": name, "reason": reason, "attempt": row["attempts"] + 1,
                               "of": assignment["limit"], "suggestedModel": self.suggested_model(row)})
         launchable, serialized, overlaps = [], {}, {}
-        advice = {name: self.check_advice(name, quality, free) for name in ready + [r["task"] for r in retry]
+        advice = {name: self.check_advice(name, quality, pool["free"]) for name in ready + [r["task"] for r in retry]
                   if self.rows[name]["type"] == "verifier"}
         # Individual eligibility above is against the unmodified snapshot. Only the suggested batch
         # must also fit beside earlier suggestions that have not yet claimed their paths or slots.
@@ -2776,6 +2776,10 @@ class Run:
                              "is waiting for the answer or you know better.")
         for name in out["launchable"]:
             if name in out["heldChecks"]:
+                continue
+            if any(item["check"] == name and item["advice"] != "run" for item in out["verification"]):
+                steps.extend(a["do"] for a in actions if a["type"] == "launch" and a["subject"] == name
+                             and a["run"] == self.workspace.name)
                 continue
             seat = f" --model {shell_word(seats[name])}" if seats.get(name) else ""
             # One write per step: the reserve changes the token, so the dispatch comes from the next that follows.
@@ -3992,7 +3996,7 @@ def cmd_reserve(args):
         warnings.extend(errors)
         if row["type"] == "verifier" and task:  # Retries may have moved the work to this check's own model.
             warnings += sibling("planning").self_checked(run.plan, run.settings, lifecycle(), partial(covered, run.tasks), run)
-            free = run.settings["limits"]["concurrent"] - len(run.busy()) - len(run.holding(args.reuse))
+            free = shared_capacity(run, run.settings["limits"]["concurrent"])["free"] + bool(args.reuse)
             advice = run.check_advice(args.task, run.quality_summary(None), free)
             if advice["advice"] != "run":
                 warnings.append(f"{args.task}: the advice is to {advice['advice']}: {advice['reason']}. It is reserved "

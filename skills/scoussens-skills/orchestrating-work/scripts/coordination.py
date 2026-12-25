@@ -386,14 +386,14 @@ def evaluate(snapshot, now):
     for name in out["unlocated"]:
         need("locate", name, f"{name} passed with no branch outside your checkout",
              "Find its work and bring it over, then integrate it.", kind="pending-integration")
-    # A check advised to wait is offered as work only once what it waits for has stopped moving.
+    # A check advised to wait is offered only when nothing else can move the run.
     advice = {item["check"]: item for item in out.get("verification", []) if item["advice"] != "run"}
     postponed = []
 
     def offer(operation, name, what, do, inputs, **fields):
         if item := advice.get(name):
             do = f"Advice: {item['advice']}, because {item['reason']}. To run it anyway: {do}"
-            if item["waitsFor"]:
+            if item["advice"] == "wait":
                 postponed.append((operation, name, what, do, inputs, fields))
                 return
         need(operation, name, what, do, inputs, **fields)

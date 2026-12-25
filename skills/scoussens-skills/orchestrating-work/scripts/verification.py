@@ -27,7 +27,7 @@ def landed(row):
 
 def advise(run, name, free, findings=None):
     """Whether to run, hold or skip one check that may launch now, with the first reason that decides it. free is how
-    many more workers can start."""
+    many worker slots are open, whatever the launch budget allows."""
     mine = covers(run, name)
     live = {n: r for n, r in run.rows.items() if n in run.tasks and r["status"] != "pruned" and not run.superseded(n)}
     checks = {n: r for n, r in live.items() if r["type"] == "verifier" and n != name}
@@ -66,8 +66,9 @@ def advise(run, name, free, findings=None):
                                   "work lands", others)
 
     # 3. Are the known failures fixed in this version? The lead answers 2 and 4, which no record shows.
-    for key, fix in unfixed(run, mine, findings or {}):
-        return answer("wait", f"{key} is a known failure with no fix in this version", [fix] if fix and moving(fix) else [])
+    if known := dict(unfixed(run, mine, findings or {})):
+        return answer("wait", f"no fix in this version is on record for {', '.join(known)}",
+                      {fix for fix in known.values() if fix and moving(fix)})
 
     busy = [n for n, row in checks.items() if (row["status"] == "running" or row["reserved"])
             and (covers(run, n) & mine or groups(run, covers(run, n)) & group)]
@@ -134,7 +135,8 @@ def untouched(run, row, members, work):
 
 
 def unfixed(run, mine, findings):
-    """Open defects in the covered work with no successful attempt since the report, each with its fix task or None."""
+    """Open defects in the covered work with no fix since the report, each with its fix task or None. Until triage
+    names that task, only rework of the one task checked, or of a task the report names, counts as the fix."""
     proofs = {c["id"]: c for c in (run.quality or {}).get("checks", [])}
     for key, item in findings.items():
         report = item["report"]
@@ -152,6 +154,7 @@ def unfixed(run, mine, findings):
         if not reported:
             continue
         fix = item["history"][-1].get("task") if item["history"] else None
+        repairs = [fix] if fix else about if report.get("tasks") or len(about) == 1 else ()
         if not any(n in run.rows and landed(run.rows[n]) and datetime.fromisoformat(run.rows[n]["finishedAt"])
-                   > datetime.fromisoformat(reported) for n in ([fix] if fix else about | mine)):
+                   > datetime.fromisoformat(reported) for n in repairs):
             yield key, fix

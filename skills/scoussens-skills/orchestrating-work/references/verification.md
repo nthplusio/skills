@@ -2,7 +2,7 @@
 
 An independent check costs about as much as the work it reads, so run one when its answer is unknown and someone will act on it. `next.verification` gives advice for each check that may launch now: `run`, `wait` or `reuse`, with the reason and the tasks it waits for.
 
-This is advice. It never refuses a launch, and the check stays in `launchable`. While the work it waits for is moving, the check is listed in `heldChecks` and does not stop you ending a turn. Run it anyway when the owner is waiting for the answer or you know something the plan does not. `reserve` then prints the advice as a warning and reserves it.
+This is advice. It never refuses a launch, and the check stays in `launchable`. While you have other work to do or workers running, a check advised to wait is listed in `heldChecks` and does not stop you ending a turn. Run it anyway when the owner is waiting for the answer or you know something the plan does not. `reserve` then prints the advice as a warning and reserves it.
 
 ## Group related changes
 
@@ -18,7 +18,7 @@ The first "no" decides.
 
 1. **Is the answer unknown?** The recorder never offers the same check twice on unchanged work. When only unrelated work landed after a group's check passed, the advice is `reuse`: set `supersededBy` on that check to the final check, which covers the group again on the finished result.
 2. **Will someone act on it?** Name the merge, release, waiting task or owner decision that needs the answer. If nothing does, leave the check until something will. You judge this one.
-3. **Are the known failures fixed in this version?** Fix every finding of a round before the next check.
+3. **Are the known failures fixed in this version?** Fix every finding of a round before the next check. Triage each one to its fix task, because the advice cannot tell which later change repaired a defect found in several tasks.
 4. **Can it run properly?** Confirm the environment, the test data and the script before launch. You judge this one. A check that ends `verifier-blocked` spends a launch and tells you nothing about the work.
 5. **Is the group complete?** If not, wait. The advice is still `run` when a mistake is hard to undo, when a task can start only after this check, when five related changes already wait, or when one worker slot is left and the finished worker keeps its own until the check passes.
 
