@@ -97,7 +97,7 @@ For **design decisions**, offer one button listing each recommended choice by nu
 
 The reader also accepts typed replies such as `7 a. 8 b.`, `7a 8b`, `7a and 8b` and `7 and 8 both a`. If the owner accepts recommendations without naming the choices, omits a number or adds instructions, honor any restriction, record nothing and ask for a fresh numbered reply.
 
-After an upgrade, keep existing receipts for unchanged originals, including earlier single letters and `All recommended`. If an earlier ruling or work directive cites its message by link, `resume` finds the original by the message ID in its recorded revision. The ruling counts only while the export shows the same unedited owner message. Earlier grants need a fresh original. Use the exact decision ID as `--part` when rechecking one. A later replacement or supersession of a sibling leaves it intact. Never use an old receipt to record another answer.
+After an upgrade, keep existing receipts for unchanged originals, including earlier single letters and `All recommended`. If an earlier ruling, work directive, pause release, deferral, route or permission for parallel questions cites its message by link, `resume` finds the original by the message ID in its recorded revision. The record counts only while the export shows the same unedited owner message. Earlier grants need a fresh original. Use the exact decision ID as `--part` when rechecking one. A later replacement or supersession of a sibling leaves it intact. Never use an old receipt to record another answer.
 
 **The export cannot reveal a rewrite that leaves no visible difference on first inspection.** If in doubt, ask for a fresh direct reply after the current card.
 

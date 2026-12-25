@@ -307,11 +307,12 @@ def identity(host, conversation, source, part):
 
 
 def earlier_observations(goal):
-    """Rulings and work directives recorded before intake cited message IDs. Their revision holds the ID."""
-    import directives
-
-    links = [*goal.get("rulings", {}).values(), *directives.instructions(goal).values()]
-    for old in {link["observation"]["id"]: link["observation"] for link in links}.values():
+    """Owner messages recorded before intake cited message IDs. Their revision holds the ID."""
+    routes = goal.get("routes", {}).values()
+    links = [*goal.get("rulings", {}).values(), *goal.get("directives", []), *routes]
+    found = [*(link.get("observation") for link in links), *(r.get("answer") for r in routes),
+             *goal.get("deferrals", {}).values(), goal.get("parallel")]
+    for old in {proof["id"]: proof for proof in found if proof}.values():
         if (old["host"] == "Amp" and re.fullmatch(r"M-\w+:\d+", old["revision"])
                 and old["permission"]["kind"] not in ("grant", "revoke", "cancel")):
             yield old

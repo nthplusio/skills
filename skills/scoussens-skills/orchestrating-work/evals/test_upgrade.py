@@ -375,6 +375,49 @@ class UpgradeEarlierReferences(test_intake.HistoricalCards):
         self.assertEqual(launchable, ["dates"])
         self.ok("reserve", "--task", "dates")
 
+    def test_other_owner_messages_survive_only_while_unedited(self):
+        def say(number, kind, words, **permission):
+            source, at = f"{self.link_to}{number}", base.ago(0)
+            host = self.original(source, kind, words, at=at, revision=f"M-{number}:0", **permission)
+            self.host_file.write_text(json.dumps({**host, "host": "Amp"}))
+            messages.append(self.owner(words, protocolMessageID=f"M-{number}", createdAt=at))
+            return "--source-ref", source, "--principal", "owner"
+
+        def view():
+            state = self.ok("next")
+            queue = state["decisionQueue"]
+            return (bool(state.get("pause")), queue["deferred"], queue["parallel"],
+                    any("changed or unavailable" in item["what"] for item in state["intake"]))
+
+        messages = []
+        with self.previous_writer():
+            self.env["ORCHESTRATE_OBSERVATIONS"] = str(self.host_file)
+            self.publish()
+            self.ledger("add", "--question", "Which date?", *base.FIELDS, "--block", "one/dates")
+            self.ledger("render")
+            self.ledger("shown", "D1", "--where", "lead", "--at", base.ago(0))
+            pause = say(1, "pause", "Pause work", release="Owner says go")
+            self.ok("record", "--kind", "pause", *pause, "--text", "Pause work", *self.writer())
+            release = say(2, "resume", "Go again", pauseRef=pause[1])
+            self.ok("record", "--kind", "resume", *release, "--text", "Go again", "--pause-ref", pause[1], *self.writer())
+            card = self.ok("next")["decisionQueue"]["cardDigests"]["D1"]
+            self.ok("reply-card", *say(3, "defer", "Later", decision="D1", card=card), "--text", "Later", *self.writer())
+            self.ok("reply-card", *say(4, "parallel", "Ask several", enabled=True), "--text", "Ask several", *self.writer())
+            source = say(5, "request", "Compare calendars", intent="design", outcome="A comparison")
+            request = self.ok("intake", "--host", "Amp", "--conversation", "lead", *source[:2], "--revision", "M-5:0",
+                              "--scope", "goal", "--intent", "design", "--outcome", "A comparison", *self.writer())["receipt"]["id"]
+            self.ok("route", "--request", request, "--role", "lead", "--disposition", "attach", "--link", "dates",
+                    "--reason", "Compare", "--principal", "owner", *self.writer())
+            kept = view()
+        self.assertEqual(kept, (False, ["D1"], True, False))
+        self.env.pop("ORCHESTRATE_OBSERVATIONS")
+        self.publish(*messages)
+        self.upgrade()
+        self.assertEqual(view(), kept)
+        self.publish(*({**message, "editedAt": base.ago(0)} for message in messages))
+        self.enter()
+        self.assertEqual(view(), (True, [], False, True))
+
     def test_saved_launch_release_needs_the_owners_exact_words(self):
         with self.previous_writer():
             self.env["ORCHESTRATE_OBSERVATIONS"] = str(self.host_file)
