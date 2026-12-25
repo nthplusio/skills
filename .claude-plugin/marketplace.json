@@ -127,7 +127,7 @@
     {
       "name": "following-playbooks",
       "source": "./skills/scoussens-skills/following-playbooks",
-      "description": "Gives a step-by-step method for one piece of work, covering bug fixes, refactors, performance work, investigations, prototypes, features, visual matching, evaluations, opening a PR, getting one PR ready, and picking up earlier work.",
+      "description": "Gives a step-by-step method for one piece of work, covering bug fixes, refactors, performance work, investigations, prototypes, features, visual matching, evaluations, checking finished work, opening a PR, getting one PR ready, and picking up earlier work.",
       "version": "0.0.0",
       "category": "productivity",
       "strict": false,
