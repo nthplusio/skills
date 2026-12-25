@@ -33,6 +33,8 @@ def refresh(run, proof):
             return proof
         return amp_cards.proof(run, intake.amp_snapshot(run), proof["source"], proof["author"], decision=key,
                                recorded=permission)
+    if proof["host"] == "Amp" and permission.get("purpose") == "budget":
+        raise Refusal(intake.LAUNCH_CARD)
     return intake.observe(run, proof["source"], proof["conversation"], proof["part"], proof["author"],
                           member=permission["scope"])
 

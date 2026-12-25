@@ -19,6 +19,7 @@ from persistence import Refusal
 
 recorded_view = ContextVar("recorded_view", default=False)
 NUMBERED_REPLY = "Offer one button listing every numbered answer, such as D7a, D8b."
+LAUNCH_CARD = "In the lead thread, show a new launch card and offer the exact option as a button with its goal ID."
 
 
 def all_recommended(words):
@@ -305,6 +306,32 @@ def identity(host, conversation, source, part):
     return digest([host, conversation, source, part])[:24]
 
 
+def earlier_observations(goal):
+    """Rulings and work directives recorded before intake cited message IDs. Their revision holds the ID."""
+    import directives
+
+    links = [*goal.get("rulings", {}).values(), *directives.instructions(goal).values()]
+    for old in {link["observation"]["id"]: link["observation"] for link in links}.values():
+        if (old["host"] == "Amp" and re.fullmatch(r"M-\w+:\d+", old["revision"])
+                and old["permission"]["kind"] not in ("grant", "revoke", "cancel")):
+            yield old
+
+
+def earlier_original(run, host, key):
+    """Return the unedited message behind an earlier reference, with the terms its receipt recorded."""
+    old = next((o for o in earlier_observations(run.goal) if o["id"] == key), None)
+    if not old:
+        return []
+    receipt = run.lead.get("originals", {}).get(digest([old[k] for k in ("host", "conversation", "source")]), {})
+    if (any(receipt.get(k) != old[k] for k in ("author", "revision", "digest", "at"))
+            or receipt["parts"].get(old["part"]) != digest([old["permission"], old["restrictions"]])):
+        return []
+    return [{**m, "id": old["source"], "revision": old["revision"], "parts": {old["part"]: old["permission"]}}
+            for m in host.get("messages", []) if m.get("id") == old["revision"].split(":")[0]
+            and m.get("conversation") == old["conversation"] and m.get("edited") is False and m["at"] == old["at"]
+            and hashlib.sha256(m["text"].encode()).hexdigest() == old["digest"]]
+
+
 def observe(run, source, conversation, part, principal, *, rule=False, words=None, host=None, member=None):
     if host is None:
         host = adapter(run)
@@ -318,9 +345,17 @@ def observe(run, source, conversation, part, principal, *, rule=False, words=Non
                         and proof["permission"].get("purpose") != "budget"
                         and proof["ownershipRevision"] == run.lead["ownershipRevision"] and words is None):
                     return proof
+            for proof in run.lead.get("earlierProofs", []):
+                if (proof["id"] == key and proof["author"] == principal and words is None
+                        and proof["permission"]["goal"] == run.goal["id"]
+                        and proof["permission"]["scope"] in ("goal", member or run.workspace.name)
+                        and proof["ownershipRevision"] == run.lead["ownershipRevision"]):
+                    return proof
         raise Refusal("refresh the lead's original observations with resume")
     matches = [m for m in host.get("rules" if rule else "messages", []) if m.get("id") == source
                and (rule or m.get("conversation") == conversation)]
+    if not matches and not rule and host["host"] == "Amp" and conversation == run.lead["handle"]:
+        matches = earlier_original(run, host, key)
     if len(matches) != 1:
         if host["host"] == "Amp":
             raise Refusal("run intake.py amp-sources <workspace> in the lead thread; use --source-ref with the "
@@ -344,7 +379,7 @@ def observe(run, source, conversation, part, principal, *, rule=False, words=Non
     parts = original.get("parts")
     permission = parts.get(part) if isinstance(parts, dict) else None
     if host["host"] == "Amp" and isinstance(permission, dict) and permission.get("purpose") == "budget":
-        raise Refusal("In the lead thread, show a new launch card and offer the exact option as a button with its goal ID.")
+        raise Refusal(LAUNCH_CARD)
     if member and member != "goal" and member not in run.goal["members"]:
         raise Refusal("the observed source belongs to another goal")
     if (not isinstance(permission, dict) or "ampStamp" in permission
