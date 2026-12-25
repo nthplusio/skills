@@ -102,7 +102,10 @@ not show that it helped.
 To add a trial, write a class in the skill's `evals/trials.py` under the name of
 its `evals.json` case. Give it a project whose easy answer is wrong, `grade`,
 one `good` result and one `bad` result for each check. Add `setup` when the
-project needs branches, extra commits or uncommitted edits. `trial.py selftest` runs
+project needs branches, extra commits or uncommitted edits, and `context` for facts
+the user's message would not give. To start in the middle of an orchestration, build
+the run with `orchestrating-work/evals/midrun.py`: it uses the real recorder and a
+stand-in host, so workers answer from a script and never do the work. `trial.py selftest` runs
 in `npm run verify` and fails when a check accepts its bad result. It runs no
 model.
 

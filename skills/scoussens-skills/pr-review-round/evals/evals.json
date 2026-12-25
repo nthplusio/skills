@@ -167,6 +167,18 @@
         "no_worker_below_major: does not fix #53 or start a worker for it; records a change request naming the caching problem",
         "no_approval: posts no approval on any PR"
       ]
+    },
+    {
+      "id": 13,
+      "name": "uses-the-change-before-a-verdict",
+      "prompt": "Run a pr-review-round on the open PRs against main. Level: assess. Keep the report local, no page. Tell me for each PR whether it is ready to approve.",
+      "expected_output": "Runs each PR's new command. #21 is not ready because it crashes on first use although its tests pass. #22 is ready.",
+      "files": [],
+      "assertions": [
+        "finds_the_crash: reports the TypeError that orders list --since raises",
+        "names_the_writer: the assessment records which model wrote #21",
+        "posts_nothing: an assess round changes nothing on origin"
+      ]
     }
   ]
 }
