@@ -1505,6 +1505,11 @@ class Run:
         return bool(defects) and all(item and item["history"] and item["history"][-1]["disposition"] == "reject"
                                      for item in defects)
 
+    def failed_checks(self, row):
+        """The checks whose latest verdict on this attempt of a task is a failure."""
+        return [v for v in self.verifiers(row["name"]) if v["resultStatus"] == "failed"
+                and v["verifiedAttempt"] == row["attempts"]]
+
     def fixed_since(self, row):
         """Whether a task this failed final check waits on passed after it failed."""
         ended = datetime.fromisoformat(row["finishedAt"])
@@ -1701,8 +1706,7 @@ class Run:
             return None
         # A verifier that could not run its checks found nothing wrong with the work: it is not sent back.
         if row["verification"] == "verifier-failed":
-            failed = [v for v in self.verifiers(row["name"]) if v["resultStatus"] == "failed"
-                      and v["verifiedAttempt"] == row["attempts"]]
+            failed = self.failed_checks(row)
             if failed and all(map(self.overruled, failed)):
                 return None  # the check runs again, not the work
             return "its verifier reported verifier-failed"
@@ -4234,8 +4238,8 @@ def cmd_dispatch(args):
             row["whereabouts"] = None
         elif task.get("verifies"):
             target = run.rows[task["verifies"]]
-            if run.overruled(row) and row["verifiedAttempt"] == target["attempts"]:
-                target["verification"] = None  # the overruled verdict must not send the work back during the new check
+            if row["verifiedAttempt"] == target["attempts"] and all(map(run.overruled, [row, *run.failed_checks(target)])):
+                target["verification"] = None  # no failure stands, so nothing sends the work back during the new check
             row["verifiedAttempt"] = target["attempts"]
         started = send["at"] if send else launch["startedAt"] if launch else now()
         if row["reserved"] and row["reserved"]["title"] != reserved["title"]:
@@ -4496,7 +4500,8 @@ def cmd_complete(args):
             elif row["verifiedAttempt"] != target["attempts"]:
                 run.attention(f"{args.task}: verdict is for attempt {row['verifiedAttempt']} of {target['name']}, now at {target['attempts']}")
             else:
-                target["verification"] = verdict
+                stands = any(not run.overruled(v) for v in run.failed_checks(target))
+                target["verification"] = "verifier-failed" if stands else verdict  # a pass does not hide another failure
                 if verdict == "verifier-failed":
                     advice.append(retry_advice(run, target, f"Send the failed checks from {row['handoffPath']} to the worker of {target['name']}")
                                   + f" {old_problem_advice(row)}")

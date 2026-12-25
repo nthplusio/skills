@@ -235,6 +235,20 @@ class Overruled(Quality):
         self.verdict("check", "unit-test-verified")
         self.assertEqual((self.row("check")["resultStatus"], self.ok("next")["retry"]), ("success", []))
 
+    def test_rerunning_one_rejected_check_does_not_hide_another_failure(self):
+        self.open(task("old", "verifier", verifies="a"), task("real", "verifier", verifies="a"))
+        for name in ("old", "real"):
+            self.launch(name)
+            self.fail(name, "crash")
+        self.reject("old@1:crash")
+        sent_back = lambda: "a" in [r["task"] for r in self.ok("next")["retry"]]
+        self.assertTrue(sent_back())
+        self.launch("old")
+        self.assertTrue(sent_back())
+        self.verdict("old", "unit-test-verified")
+        self.assertTrue(sent_back())
+        self.assertEqual(self.ok("next")["toIntegrate"], [])
+
 
 class StopRules(GoalRuns, Quality):
     git = test_run.Repository.git
