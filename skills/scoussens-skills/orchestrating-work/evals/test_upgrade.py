@@ -172,6 +172,8 @@ class UpgradeNumbered(test_intake.HistoricalCards):
 
 
 class UpgradeReplies(CardFixture):
+    settings = {**CardFixture.settings, "seats": base.OLD_NAMES}
+
     def begin(self, slug):
         self.use(slug)
         self.old = Path(self.briefs.name) / "previous"
@@ -300,7 +302,7 @@ class UpgradeLaunchScope(CardFixture):
 
 class Upgrade(base.Workspace):
     long_running = True
-    settings = {"limits": {"dispatches": 2, "concurrent": 4}}
+    settings = {"limits": {"dispatches": 2, "concurrent": 4}, "seats": base.OLD_NAMES}
 
     @classmethod
     def setUpClass(cls):

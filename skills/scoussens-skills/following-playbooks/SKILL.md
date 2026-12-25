@@ -2,13 +2,16 @@
 name: following-playbooks
 description: >-
   Gives a step-by-step method for one piece of work, covering bug fixes, refactors,
-  performance work, investigations, prototypes, features and visual matching.
+  performance work, investigations, prototypes, features, visual matching,
+  evaluations, opening a PR, getting one PR ready, and picking up earlier work.
   Use when fixing a bug, restructuring code without changing behavior, making
   something faster, finding out why something happens, comparing approaches with
-  a throwaway build, adding a feature, or matching a design or existing screen
-  exactly. Also use when a brief names a playbook, or to add or improve one.
-  Not for coordinating several agents (use orchestrating-work), reviewing pull
-  requests, or edits too small to need a method.
+  a throwaway build, adding a feature, matching a design or existing screen
+  exactly, testing which prompt or version is better, writing or opening a pull
+  request, fixing a PR's conflicts, comments or failing checks, or continuing
+  where another session left off. Also use when a brief names a playbook, or to
+  add or improve one. Not for coordinating several agents (use
+  orchestrating-work), reviewing pull requests, or edits too small to need a method.
 ---
 
 # Following playbooks
@@ -28,6 +31,10 @@ If a brief names a playbook, use that one. Otherwise match the result you were a
 | [prototype](playbooks/prototype.md) | A decision, reached by building something disposable |
 | [feature](playbooks/feature.md) | New behavior someone can use |
 | [visual-match](playbooks/visual-match.md) | A screen or component that looks identical to a baseline |
+| [evaluation](playbooks/evaluation.md) | Knowing which version is better when results vary |
+| [open-pr](playbooks/open-pr.md) | Finished work in a pull request that is quick to review |
+| [pr-to-green](playbooks/pr-to-green.md) | One open pull request made ready to merge |
+| [pick-up-work](playbooks/pick-up-work.md) | Someone's unfinished work continued to its goal |
 
 If none fits, work without one. For an edit whose correctness is obvious from the diff, skip the playbook.
 

@@ -71,7 +71,8 @@ def snapshot(records, handle):
                                  "rulings": run.plan_digest(current.ledger), "evidence": store.file_sha(workspace / "quality.json")}
         out = current.overview(across=False)
         views.append((workspace.name, out))
-        settings, revision = run.load_settings(meta["root"])
+        settings, revision = run.load_settings(meta["root"], known=current.settings.get("models"))
+        run.sibling("kickoff").apply(settings, current.plan)
         changed = {k: {"frozen": current.settings.get(k), "resolved": v} for k, v in settings.items()
                    if k not in ("sources", "context") and current.settings.get(k) != v}
         question = launch_policy.legacy_question(meta, current.state["attention"]) if version == 7 else None

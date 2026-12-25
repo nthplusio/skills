@@ -4,7 +4,7 @@ Determination decides who answers an unresolved choice in a run: the worker, you
 
 ## Set the level once at kickoff
 
-The `orchestrate` settings hold `determination`: `low`, `balanced` (the default) or `high`. An owner's explicit level for this run overrides it. Resolve it without an interview:
+The `orchestrate` settings hold `determination`: `low`, `balanced` (the default) or `high`. An owner's explicit level for this run overrides it. The [setup questions](kickoff.md) ask for it on a new goal and put the answer in `plan.determination`. To read the level at any other time:
 
 ```
 python3 -B <this skill>/scripts/determination.py level --root <run root> [--override <level the owner gave>]

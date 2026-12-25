@@ -77,6 +77,35 @@ record, and 2 means missing execution or an inconclusive result. Never report
 enumeration, a prepared request, or a synthetic validator fixture as execution.
 Keep evidence outside `dist/`: the package builder replaces that directory.
 
+## Trials: run these after changing a skill
+
+A trial gives a worker a small real project, then checks the files and reply it
+leaves behind. `python3 scripts/trial.py list` shows which cases have one. The
+rest need a person or an independent grader to read the result.
+
+1. After editing a skill, run `python3 scripts/trial.py prepare --out /tmp/trial --skill <name>`.
+   Add `--case <case>` for only the cases your edit could affect. It builds two
+   projects per case: one with your working copy, one with `origin/main`. Use
+   `--baseline none` to compare with no skill, such as for a new one.
+2. Give each printed `prompt.md` to its own fresh worker. Use one model for both
+   sides, and the weakest one that will use the skill, because a strong model
+   can succeed without it. Do not mention the checks or the comparison.
+3. Run `python3 scripts/trial.py grade --out /tmp/trial`. It names each failed
+   check, writes `results.json`, and exits 1 when your version fails a check or
+   has no reply. Read the replies too: checks cover outcomes, not every step.
+
+A failed check in your version that `origin/main` passes needs a second look
+before you ship. Workers vary, so repeat it with `--runs 3` before blaming the
+edit. Equal scores mean that the edit broke nothing these cases cover. They do
+not show that it helped.
+
+To add a trial, write a class in the skill's `evals/trials.py` under the name of
+its `evals.json` case. Give it a project whose easy answer is wrong, `grade`,
+one `good` result and one `bad` result for each check. Add `setup` when the
+project needs branches, extra commits or uncommitted edits. `trial.py selftest` runs
+in `npm run verify` and fails when a check accepts its bad result. It runs no
+model.
+
 ## Continuous coordination: replay first
 
 Run `python3 -B -m unittest discover -s skills/scoussens-skills/orchestrating-work/evals`

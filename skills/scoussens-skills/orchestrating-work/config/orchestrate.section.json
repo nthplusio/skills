@@ -14,59 +14,59 @@
     },
     "seats": {
       "type": "object",
-      "question": "Which model and effort should each seat use, written the way this harness selects a model, such as provider/name@effort?",
+      "question": "Which model family and effort should each seat use, such as opus@high or astra@medium? A family always uses the latest version this harness offers. Write provider/family when two providers offer it, or a full model ID to stay on one version.",
       "properties": {
         "lead": {
           "type": "string",
-          "default": "anthropic/claude-opus-5-5@high"
+          "default": "opus@high"
         },
         "lead_hard": {
           "type": "string",
-          "default": "anthropic/claude-fable-5-2@high"
+          "default": "fable@high"
         },
         "general": {
           "type": "string",
-          "default": "anthropic/claude-sonnet-5-5@high",
+          "default": "sonnet@high",
           "renamedFrom": "worker"
         },
         "judgment": {
           "type": "string",
-          "default": "anthropic/claude-opus-5-5@medium",
+          "default": "opus@medium",
           "renamedFrom": "worker_judgment"
         },
         "mechanical": {
           "type": "string",
-          "default": "anthropic/claude-haiku-5-5@medium",
+          "default": "haiku@medium",
           "renamedFrom": "worker_mechanical"
         },
         "verifier": {
           "type": "string",
-          "default": "anthropic/claude-opus-5-5@medium"
+          "default": "opus@medium"
         },
         "sublead": {
           "type": "string",
-          "default": "anthropic/claude-opus-5-5@high"
+          "default": "opus@high"
         },
         "step_up": {
           "type": "string",
-          "default": "anthropic/claude-opus-5-5@high"
+          "default": "opus@high"
         }
       }
     },
     "model_ranks": {
       "type": "array",
-      "question": "Which models share a rank, from weakest group to strongest? Use * for unlisted models or omit it to require explicit entries.",
+      "question": "Which model families share a rank, from weakest group to strongest? Use * for unlisted models or omit it to require explicit entries.",
       "items": {"type": "array", "items": {"type": "string"}},
       "default": [
-        ["anthropic/claude-haiku-5-5"],
-        ["anthropic/claude-sonnet-5-5", "*"],
-        ["anthropic/claude-opus-5-5"],
-        ["anthropic/claude-fable-5-2"]
+        ["haiku"],
+        ["sonnet", "*"],
+        ["opus"],
+        ["fable"]
       ]
     },
     "backup_seats": {
       "type": "object",
-      "question": "Which model@effort may each seat use when its primary hits a confirmed usage limit? Omit a seat to hold that work until the primary recovers.",
+      "question": "Which family@effort may each seat use when its primary hits a confirmed usage limit? Omit a seat to hold that work until the primary recovers.",
       "properties": {
         "lead": {"type": "string"},
         "lead_hard": {"type": "string"},

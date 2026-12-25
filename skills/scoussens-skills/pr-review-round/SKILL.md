@@ -346,6 +346,8 @@ Apply the selected action with `ledger.py decide <key> --decision-id <ID> --answ
 
 After changes, check `decisions.py publication`. Follow its action. When publication is required, publish the current page through the artifact capability from `harness-discovery` and record the receipt with `decisions.py publish <URL> --revision <HASH>` for the revision actually published. A URL alone is not a receipt. Before waiting or reporting completion, require `decisions.py publication --check` when decisions exist. If stale, follow the action and retry `ledger.py waiting` or `ledger.py end`; do not claim closure.
 
+**Have a separate agent use it first.** Before you approve or land a PR that changes how something behaves, an agent that had no part in writing it uses the change the way its user would, at the reviewed head, and reports what it tried and what happened. Prefer a different AI model from the writer's. The same model is fine when no other is available or the writer's is already the strongest. No second person is needed. [Technique 14](references/verification-playbook.md#14-a-separate-agent-uses-the-change) says who qualifies and what to record. If it cannot run, record missing evidence with its owner instead of `ready`.
+
 For each PR clear at its saved head, with approvals on, approve it with `review_write.py approve` and continue as below. If the live head moved, review or carry it first. Every ordinary guard still applies: authority, head, freshness, own-PR and last-push holds. Name remaining gates for blocked PRs.
 
 Land related PRs in the order their relations give: a `depends-on` PR after the one it needs, and one side of a `conflicts` pair, then a fresh check of the other at its rebased head. Never land both sides of a duplicate pair.

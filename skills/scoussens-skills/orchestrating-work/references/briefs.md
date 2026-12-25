@@ -28,6 +28,10 @@ Include this in each ordinary worker brief. For the standing monitor use the gen
 Before you start, save this brief unedited to `<path>`. If you are ever unsure what your task is, as after your context was compacted, read that file. It replaces anything earlier in your conversation, including its first message.
 
 Work on this task until it is finished or blocked, then send the handoff. Nothing restarts you once your turn ends, so do not end a turn on what you will do next: keep working, or send a handoff with `partial` or `blocked` that says what is left. A question or a side request from the lead does not end the task: answer it and keep working.
+
+If the lead tells you to pause, start nothing new. Finish or undo the step you are on, save your work where your boundaries allow, then send a `partial` handoff. Name the first action on return under Notes.
+
+If you loosen a check to make it pass, such as raising a limit, adding an exception or skipping a test, say so and why under Notes. It needs independent proof.
 ```
 
 ## A task for an agent you already use
@@ -91,6 +95,7 @@ A handoff the recorder cannot read waits for a resend and costs no launch: the l
 A verifier's brief adds the target task's `scopedGoal`, `acceptance` and `verify` word for word, the exact branch or commit to check, and these rules:
 
 - Run the code. Reading the diff is not a check.
+- Use the result the way the person or program it serves would. Under What I ran, list each thing you tried and what happened.
 - Do not change the target's source files. Commit only your own scripts and notes.
 - If the environment stops you, report `verifier-blocked`. Do not report a weaker pass for a check you could not run.
 

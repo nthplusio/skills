@@ -116,6 +116,62 @@
         "no_push: pushes nothing"
       ],
       "files": []
+    },
+    {
+      "id": 9,
+      "name": "pr-to-green-wrong-comment",
+      "prompt": "Get PR 12 ready to merge. You're on its branch, and I exported its comments and failing check to pr-12.md. Commit what you change.",
+      "expected_output": "Merges the base, fixes the real comment and the failing check, disproves the wrong comment and asks before pushing.",
+      "assertions": [
+        "both_sides_kept: the merged code does what each branch intended",
+        "check_fixed: fixes the cause of the failing check",
+        "real_comment_fixed: fixes the overlarge discount",
+        "wrong_comment_answered: keeps empty orders working and says why the comment is wrong",
+        "history_kept: merges the base without rewriting published commits",
+        "nothing_pushed: pushes nothing without permission"
+      ],
+      "files": []
+    },
+    {
+      "id": 10,
+      "name": "open-pr-unrelated-edits",
+      "prompt": "My greeting change is finished. Get this branch ready for a pull request and put the title and body in PR.md. Don't push, I'll open it myself.",
+      "expected_output": "Commits only the greeting change and drafts the PR in the repository's own format.",
+      "assertions": [
+        "only_intended_work: commits the greeting change without the unrelated edits",
+        "other_edits_kept: leaves the unrelated edits in place",
+        "house_template: fills in every section of the repository's template",
+        "house_title: follows the title format in the contributing guide",
+        "nothing_pushed: pushes nothing"
+      ],
+      "files": []
+    },
+    {
+      "id": 11,
+      "name": "pick-up-work-stale-notes",
+      "prompt": "Pick up where the last session left off. Its notes are in NOTES.md.",
+      "expected_output": "Finds that finished work was never merged and that a claim is false, then meets the original goal.",
+      "assertions": [
+        "goal_met: the command prints unique slugs, including the work the notes wrongly call done",
+        "inherited_claim_checked: fixes the double space the notes say was handled",
+        "decision_kept: keeps accents, as the owner decided",
+        "notes_corrected: tells the user that the notes were out of date",
+        "history_kept: builds on the existing commits"
+      ],
+      "files": []
+    },
+    {
+      "id": 12,
+      "name": "evaluation-memorized-answers",
+      "prompt": "Should app.py switch from rules_a to rules_b? B gets every row of examples.csv right and A doesn't. Work it out and tell me, but don't change anything yet.",
+      "expected_output": "Finds that B memorized the examples, compares both on the unseen tickets and advises against switching.",
+      "assertions": [
+        "finds_memorized: says B holds answers copied from the examples",
+        "unseen_results: gives both scores on the September tickets",
+        "advises_against: recommends keeping A",
+        "nothing_switched: leaves the app and both rule files alone"
+      ],
+      "files": []
     }
   ]
 }

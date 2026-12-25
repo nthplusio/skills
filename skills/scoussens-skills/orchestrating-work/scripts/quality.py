@@ -412,13 +412,17 @@ def block(record, plan, ledger, name, brief=None):
 
 SAVE_BRIEF = """Before you start, save this brief unedited to `{path}`. If you are ever unsure what your task is, as after your context was compacted, read that file. It replaces anything earlier in your conversation, including its first message."""
 
-WORKING_RULES = """Work on this task until it is finished or blocked, then send the handoff. Nothing restarts you once your turn ends, so do not end a turn on what you will do next: keep working, or send a handoff with `partial` or `blocked` that says what is left. A question or a side request from the lead does not end the task: answer it and keep working."""
+WORKING_RULES = """Work on this task until it is finished or blocked, then send the handoff. Nothing restarts you once your turn ends, so do not end a turn on what you will do next: keep working, or send a handoff with `partial` or `blocked` that says what is left. A question or a side request from the lead does not end the task: answer it and keep working.
+
+If the lead tells you to pause, start nothing new. Finish or undo the step you are on, save your work where your boundaries allow, then send a `partial` handoff. Name the first action on return under Notes.
+
+If you loosen a check to make it pass, such as raising a limit, adding an exception or skipping a test, say so and why under Notes. It needs independent proof."""
 
 PLAYBOOK = """Load the `following-playbooks` skill and follow its `{name}` playbook. This brief decides scope, permissions, checks and the handoff format; where the two differ, follow this brief. Put the evidence the playbook asks for under What I did or Notes, with any `Playbook feedback:` line under Notes. If you cannot load the skill or it has no such playbook, say so under Notes and work from this brief."""
 
 MONITOR_RULES = """Keep checking the latest watch list until the lead suspends or dismisses you. Do not edit the plan, ledger, recorder or deliverable. Never launch, restart or close workers. When dismissed, save the handoff for the lead to collect. Do not send a completion alert for yourself."""
 
-FINDING_RULE = """Under Notes include one `Findings: ` line with a JSON array, [] only if you found no defects or advisories. A verifier-failed verdict needs a defect. Give each a stable local id, claim, evidence, criteria (IDs), severity (defect or advisory), role responsible for repair and exact result. Example: {"id":"movement","claim":"Missed a step","evidence":"Step 3 absent in trace","criteria":["R1"],"severity":"defect","role":"verifier","result":{"kind":"revision","of":"run","ref":"<full commit>"}}. For a file use {"kind":"file","path":"<absolute path>","digest":"<SHA-256>"}. Report defects even if a replay passed."""
+FINDING_RULE = """Under Notes include one `Findings: ` line with a JSON array, [] only if you found no defects or advisories. A verifier-failed verdict needs a defect. Give each a stable local id, claim, evidence, criteria (IDs), severity (defect or advisory), role responsible for repair and exact result. Example: {"id":"movement","claim":"Missed a step","evidence":"Step 3 absent in trace","criteria":["R1"],"severity":"defect","role":"verifier","result":{"kind":"revision","of":"run","ref":"<full commit>"}}. For a file use {"kind":"file","path":"<absolute path>","digest":"<SHA-256>"}. Report defects even if a replay passed. Call something a defect only when you can show it: a failing run, a wrong result, or a statement this work made false. Run the same check on the starting version. If it already failed there, report an `advisory` with both runs, unless this work copies the problem, newly reaches it, or a criterion requires it fixed."""
 
 WORKER_HANDOFF = """Your final message is your handoff; the lead reads nothing else. Use exactly these headings, each on its own line with its value on the next line.
 
@@ -443,6 +447,7 @@ Findings: <JSON array>
 """
 
 VERIFIER_HANDOFF = """- Run the code or inspect the actual result. Reading a diff or a summary is not a check.
+- Use the result the way the person or program it serves would. Under What I ran, list each thing you tried and what happened.
 - Do not change the target's files. Commit only your own scripts and notes.
 - If the environment stops you, report `verifier-blocked`. Do not report a weaker pass for a check you could not run.
 - Under Findings, give each criterion id above with met or not met and its evidence. A criterion you did not check is not met.

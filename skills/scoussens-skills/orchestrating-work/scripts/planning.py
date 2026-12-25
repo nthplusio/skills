@@ -69,6 +69,18 @@ def check_seats(plan, settings, lifecycle, run=None):
     errors, warnings = [], []
     if not settings.get("seatPlan") and not any(task.get("seat") for task in plan["tasks"]):
         return errors, warnings  # Legacy model-only runs have no seat contract.
+    models_of = __import__("models")
+    group = "backup_seats" if lifecycle.model_profile(settings) == "backup" else "seats"
+    named = [lifecycle.RENAMED_SEATS.get(task.get("seat"), task.get("seat")) for task in plan["tasks"]]
+    used = {"lead", "general", "step_up"} | {lifecycle.SEATS.get(seat, (seat,))[0] for seat in named}
+    reasons = {}
+    for name, faults in settings.get("models", {}).get("faults", {}).items():
+        for key, why in faults.items():  # The other profile's faults matter once a usage limit switches to it.
+            reasons.setdefault((name == group and key in used, why), []).append(f"{name}.{key}")
+    for (needed, why), keys in reasons.items():
+        (errors if needed else warnings).append(f"{', '.join(keys)}: {why}")
+    if errors:
+        return errors, warnings
     ranks = {}
     for tier, models in enumerate(settings.get("model_ranks", [])):
         if not models or not all(models):
@@ -79,14 +91,7 @@ def check_seats(plan, settings, lifecycle, run=None):
             ranks[model] = tier
 
     def rank(value):
-        model, _, effort = value.partition("@")
-        tier = ranks.get(model, ranks.get("*"))
-        if tier is None:
-            raise ValueError(f"rank {model} in model_ranks and sync --refresh-settings")
-        efforts = ("none", "minimal", "low", "medium", "high", "xhigh", "max", "persistent")
-        if effort not in efforts:
-            raise ValueError(f"cannot rank {value}; use one of {', '.join(efforts)} for effort")
-        return tier, efforts.index(effort)
+        return models_of.strength(value, ranks)
 
     seats = {**settings["seats"], **lifecycle.active_seats(settings)}
     lead = plan.get("leadModel", seats["lead"])
@@ -100,7 +105,8 @@ def check_seats(plan, settings, lifecycle, run=None):
             if not model:  # No backup mapping: the task cannot launch on this profile.
                 continue
             actual = rank(model)
-            if actual > lead_rank:
+            chosen = role == "verifier" and (plan.get("setup") or {}).get("checker") == "different"
+            if actual > lead_rank and not chosen:  # The owner picked this checker, however strong.
                 warnings.append(f"{name}: {model} ranks above the lead {lead}")
                 if role == "worker":
                     above.append(name)
@@ -115,6 +121,36 @@ def check_seats(plan, settings, lifecycle, run=None):
         errors.append(f"{len(above)} of {workers} worker tasks rank above the lead {lead}: {', '.join(above)}; "
                       "lower their seats for future attempts or raise the lead, then sync")
     return errors, warnings
+
+
+def self_checked(plan, settings, lifecycle, covers, run=None):
+    """Suggest another model for each file-changing task whose every check runs on the model that wrote it. Silent when
+    no configured model is as strong, or the owner chose the saved checker: a separate agent is enough then."""
+    setup = plan.get("setup") or {}
+    if not any(task.get("seat") for task in plan["tasks"]) or setup.get("checker") == "saved":
+        return []
+    models_of = __import__("models")
+    primary = lifecycle.model_profile(settings) == "primary"
+    seats = {key: model for key, model in lifecycle.active_seats(settings).items()
+             if not models_of.fault(settings, key, "seats" if primary else "backup_seats")}
+    allowed = {key: model for key, model in seats.items() if key in ("verifier", "general", "judgment")}
+    models = {name: model.partition("@")[0]
+              for name, _, model, _ in effective_seats(plan, settings, lifecycle, run, []) if model}
+    live = [task for task in plan["tasks"] if not task.get("supersededBy") and task["name"] in models]
+    warnings = []
+    for task in live:
+        name = task["name"]
+        if task["type"] == "verifier" or not task.get("pathsAllowed"):
+            continue
+        checks = [t["name"] for t in live if t["type"] == "verifier"
+                  and (t["verifies"] == name if "verifies" in t else name in covers(t))]
+        if checks and all(models[check] == models[name] for check in checks):
+            said = f"{name}: {models[name]} wrote it and runs every check of it ({', '.join(checks)}); consider "
+            if key := models_of.other_model(settings, allowed, {models[name]}):
+                warnings.append(f"{said}a verifier of it on the {key} seat, {allowed[key]}")
+            elif primary and (key := models_of.other_model(settings, seats, {models[name]})):
+                warnings.append(f"{said}{seats[key]}, by asking the owner setup question S5")
+    return warnings
 
 
 def assign_keys(meta, plan):
