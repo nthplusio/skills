@@ -25,7 +25,7 @@ Run the failing check on the starting version too. If it fails there as well, th
 - the work copies the problem or newly reaches it, or
 - a frozen criterion requires it fixed.
 
-When a verifier reports an old problem as a defect, get both runs before assigning a fix. If they show that this work is not at fault, triage with `reject`, cite both runs as `--contrary`, and record the follow-up. The criterion still needs its own passing check. Never use this route for a problem you have not reproduced on the starting version.
+When a verifier reports an old problem as a defect, get both runs before assigning a fix. If they show that this work is not at fault, triage with `reject`, cite both runs as `--contrary`, and record the follow-up. This is your call, not a question for the owner. Once every defect in that verdict is rejected, `next` offers the same check again on the unchanged work: name the rejected problem in its `retryScope`, sync and dispatch it. A fresh pass is still required, and each rerun counts toward the check's attempts. Never use this route for a problem you have not reproduced on the starting version.
 
 ## Change the model on the second review
 

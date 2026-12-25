@@ -1433,6 +1433,7 @@ def cmd_triage(args):
             require("decision", "basis")
             decision.update(limitation_authority(run, args.finding, args.decision))
         elif action == "reject":
+            args.contrary = "\n".join(args.contrary or [])
             require("contrary")
         elif action == "resolve":
             require("proof")
@@ -1526,8 +1527,9 @@ def main(argv=None):
     p.add_argument("--finding", required=True)
     p.add_argument("--disposition", required=True,
                    choices=("fix", "investigate", "wait", "defer", "limitation", "reject", "resolve"))
-    for name in ("dependency", "party", "trigger", "task", "basis", "decision", "contrary", "proof"):
+    for name in ("dependency", "party", "trigger", "task", "basis", "decision", "proof"):
         p.add_argument(f"--{name}")
+    p.add_argument("--contrary", action="append", help="evidence against the claim; repeat it for each run")
     p = sub.add_parser("status")
     p.add_argument("workspace")
     args = parser.parse_args(argv)

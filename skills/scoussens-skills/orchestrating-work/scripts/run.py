@@ -1444,7 +1444,7 @@ class Run:
             return False
         if self.final(row):
             if row["resultStatus"] == "failed":
-                return not self.final_hold(row) and not self.unintegrated(row)
+                return self.fixed_since(row) and not self.unintegrated(row)
             if row["resultStatus"] == "success":
                 ev = self.evidence(row)
                 checked = (ev and ev["checked"] and not self.wrong_commit(row)) or (not ev and self.tracks_closeout)
@@ -1494,16 +1494,31 @@ class Run:
                 and not self.superseded(r["name"]) and not coordination.is_monitor(self.tasks.get(r["name"]))
                 and r["finishedAt"] and datetime.fromisoformat(r["finishedAt"]) > began]
 
+    def overruled(self, row):
+        """Whether a failed check reported defects and the lead rejected every one with evidence. Nothing is left to
+        fix, but the verdict stays failed: only another check can pass the work."""
+        if row["type"] != "verifier" or row["status"] != "handed-off" or row["resultStatus"] != "failed":
+            return False
+        known = (self.quality or {}).get("findings", {})
+        found = [known.get(key) for key in row["history"][-1].get("findingIds", [])]
+        defects = [item for item in found if item is None or item["report"]["severity"] == "defect"]
+        return bool(defects) and all(item and item["history"] and item["history"][-1]["disposition"] == "reject"
+                                     for item in defects)
+
+    def fixed_since(self, row):
+        """Whether a task this failed final check waits on passed after it failed."""
+        ended = datetime.fromisoformat(row["finishedAt"])
+        deps = (self.rows.get(leaf) for wanted in row["dependsOn"] for leaf in self.leaves(wanted))
+        return any(dep and self.passed(dep) and dep["finishedAt"] and datetime.fromisoformat(dep["finishedAt"]) > ended
+                   for dep in deps)
+
     def final_hold(self, row):
-        """Why a failed final check may not run again yet, or None. It waits for a fix: a task it
-        waits on that passed after it failed."""
+        """Why a failed final check may not run again yet, or None. It waits for a fix, unless every defect it
+        reported was rejected."""
         if not self.final(row) or row["status"] != "handed-off" or row["resultStatus"] != "failed":
             return None
-        ended = datetime.fromisoformat(row["finishedAt"])
-        for name in dict.fromkeys(leaf for wanted in row["dependsOn"] for leaf in self.leaves(wanted)):
-            dep = self.rows.get(name)
-            if dep and self.passed(dep) and dep["finishedAt"] and datetime.fromisoformat(dep["finishedAt"]) > ended:
-                return None
+        if self.fixed_since(row) or self.overruled(row):
+            return None
         return ("failed, and no task it waits on has passed since; add a fix task to its dependsOn, run sync, and it "
                 "runs again once the fix passes and is integrated")
 
@@ -1673,6 +1688,8 @@ class Run:
                 return f"{target['name']} was reworked after this verdict"
             if row["verification"] in ("verifier-blocked", "not-verified"):
                 return "the verifier could not run its checks"
+            if self.overruled(row):
+                return "every defect it reported was rejected with evidence; check the same work again"
             if self.final(row) and row["resultStatus"] != "success":
                 return "the integrated result did not pass; run it again once the fixes are integrated"
             moved = self.moved(row)
@@ -1684,6 +1701,10 @@ class Run:
             return None
         # A verifier that could not run its checks found nothing wrong with the work: it is not sent back.
         if row["verification"] == "verifier-failed":
+            failed = [v for v in self.verifiers(row["name"]) if v["resultStatus"] == "failed"
+                      and v["verifiedAttempt"] == row["attempts"]]
+            if failed and all(map(self.overruled, failed)):
+                return None  # the check runs again, not the work
             return "its verifier reported verifier-failed"
         if row["resultStatus"] != "success":
             return f"its handoff reported {row['resultStatus']}"
@@ -4212,7 +4233,10 @@ def cmd_dispatch(args):
             row["integration"] = None  # rework: what was integrated is no longer this task's latest attempt
             row["whereabouts"] = None
         elif task.get("verifies"):
-            row["verifiedAttempt"] = run.rows[task["verifies"]]["attempts"]
+            target = run.rows[task["verifies"]]
+            if run.overruled(row) and row["verifiedAttempt"] == target["attempts"]:
+                target["verification"] = None  # the overruled verdict must not send the work back during the new check
+            row["verifiedAttempt"] = target["attempts"]
         started = send["at"] if send else launch["startedAt"] if launch else now()
         if row["reserved"] and row["reserved"]["title"] != reserved["title"]:
             row.setdefault("releases", []).append({**row["reserved"], "releasedAt": now()})
@@ -4363,10 +4387,15 @@ def completion_result(row, advice, **extra):
             "whereabouts": row["whereabouts"], "advice": advice, **extra}
 
 
+def old_problem_advice(row):
+    return (f"If the starting version fails the same way, triage that defect with reject and both runs as --contrary "
+            f"instead of assigning a fix. Once every defect is rejected, {row['name']} may run again on the same work.")
+
+
 def final_fix_advice(row):
     return (f"The integrated result failed. For each failed check in {row['handoffPath']}, add a fix task "
             f"for the code's owner, add those tasks to {row['name']}'s dependsOn, and run sync. "
-            f"{row['name']} runs again once they pass and you have integrated them.")
+            f"{row['name']} runs again once they pass and you have integrated them. {old_problem_advice(row)}")
 
 
 def cmd_complete(args):
@@ -4469,7 +4498,8 @@ def cmd_complete(args):
             else:
                 target["verification"] = verdict
                 if verdict == "verifier-failed":
-                    advice.append(retry_advice(run, target, f"Send the failed checks from {row['handoffPath']} to the worker of {target['name']}"))
+                    advice.append(retry_advice(run, target, f"Send the failed checks from {row['handoffPath']} to the worker of {target['name']}")
+                                  + f" {old_problem_advice(row)}")
             evidence = run.evidence(row)
             if evidence is not None:
                 evidence["checked"] = found["checked"] if args.result == "finished" and not unreadable else None
@@ -6282,6 +6312,10 @@ def work_status(run, row, out):
         if row["resultStatus"] == "blocked":
             return ({"state": "blocked", "summary": "Stopped on a blocker.", "reason": f"{reason}; {retry}"},
                     "The lead clears the blocker, then sends it back.")
+        if run.overruled(row) or (row["type"] != "verifier" and row["verification"] == "verifier-failed"
+                                  and not run.retry_reason(row)):
+            return ({"state": "waiting", "summary": "The check's objections were rejected with evidence; the check runs again.",
+                     "reason": f"{reason}; every defect rejected with evidence"}, "The lead dispatches the check again.")
         if run.final(row) and run.final_hold(row):
             return ({"state": "waiting", "summary": "Failed the check of the whole result; it runs again after a fix.",
                      "reason": f"{reason}; {run.final_hold(row)}"}, "A fix task passes and is integrated first.")

@@ -155,7 +155,7 @@ Use the exact returned `run|environment|identity|generation` as the target for a
 
 `next`, `stop-check` and the turn-end watchdog read the same obligations. A report does not settle a ruling or record missing evidence. Once the tasks pass, record the independent checks for any remaining criteria before stopping.
 
-If `resume` lists `plan-fix`, read the failed final check's handoff in `next.obligations.fixes`. Add a fix task for each failure, add those tasks to the verifier's `dependsOn` and run `sync`. The verifier waits for the fixes to pass and for you to integrate them.
+If `resume` lists `plan-fix`, read the failed final check's handoff in `next.obligations.fixes`. [Reject a defect the starting version already had](findings.md#block-only-on-what-this-work-broke). Add a fix task for each other failure, add those tasks to the verifier's `dependsOn` and run `sync`. The verifier waits for the fixes to pass and for you to integrate them. If you rejected every defect, it can run again at once.
 
 ### Check what a ruling still requires
 

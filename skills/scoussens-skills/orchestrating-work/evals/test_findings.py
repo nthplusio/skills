@@ -172,6 +172,70 @@ class Reports(Quality):
         self.assertEqual(self.q_ok("status")["findings"][self.key]["state"], "reopened")
 
 
+class Overruled(Quality):
+    """A failed check whose defects the lead rejected, because the starting version had them too."""
+
+    settings = {"retry": {"rounds": 1}}
+
+    def open(self, *checks):
+        self.start(task("a", pathsAllowed=[]), *checks)
+        self.q_ok("freeze")
+        self.launch("a")
+        self.finish("a")
+
+    def fail(self, name, *ids):
+        reports = [{**DEFECT, "id": ident, "role": "worker"} for ident in ids]
+        return self.verdict(name, "verifier-failed", reports)
+
+    def verdict(self, name, label, reports=()):
+        head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=self.root, capture_output=True, text=True, check=True).stdout
+        target = "`main` at" if name == "final" else "`a` at"
+        return self.finish(name, f"## Verification\n{label}\n## Target\n{target} `{head.strip()}`\n"
+                                 f"Findings: {json.dumps(list(reports))}\n")
+
+    def reject(self, *keys):
+        for key in keys:
+            self.q_ok("triage", "--finding", key, "--disposition", "reject", "--contrary", "The start fails",
+                      "--contrary", "The result fails the same way")
+
+    def test_a_final_check_runs_again_only_when_every_defect_was_rejected(self):
+        self.open(task("final", "verifier", dependsOn=["a"]))
+        self.launch("final")
+        self.assertIn("triage that defect with reject", self.fail("final", "old", "other")["advice"][0])
+        self.reject("final@1:old")
+        self.assertEqual(json.loads((self.workspace / "quality.json").read_text())["findings"]["final@1:old"]["history"][-1]["contrary"],
+                         "The start fails\nThe result fails the same way")
+        self.assertEqual(list(self.ok("next")["held"]), ["final"])
+        self.reject("final@1:other")
+        found = self.ok("next")
+        self.assertEqual((found["launchable"], found["held"], found["allPassed"]), (["final"], {}, False))
+        self.assertEqual(found["obligations"]["fixes"], {})
+        self.launch("final")
+        self.verdict("final", "unit-test-verified")
+        self.assertEqual((self.row("final")["resultStatus"], self.ok("next")["launchable"]), ("success", []))
+
+    def test_rejecting_defects_does_not_buy_unlimited_checks(self):
+        self.open(task("final", "verifier", dependsOn=["a"]))
+        for attempt in (1, 2):
+            self.launch("final")
+            self.fail("final", "old")
+            self.reject(f"final@{attempt}:old")
+        found = self.ok("next")
+        self.assertEqual((found["launchable"], [e["task"] for e in found["exhausted"]]), ([], ["final"]))
+
+    def test_a_check_of_one_task_runs_again_without_sending_the_work_back(self):
+        self.open(task("check", "verifier", verifies="a"))
+        self.launch("check")
+        self.fail("check", "old")
+        self.assertEqual([r["task"] for r in self.ok("next")["retry"]], ["a"])
+        self.reject("check@1:old")
+        self.assertEqual([r["task"] for r in self.ok("next")["retry"]], ["check"])
+        self.launch("check")
+        self.assertEqual(self.ok("next")["retry"], [])
+        self.verdict("check", "unit-test-verified")
+        self.assertEqual((self.row("check")["resultStatus"], self.ok("next")["retry"]), ("success", []))
+
+
 class StopRules(GoalRuns, Quality):
     git = test_run.Repository.git
 
