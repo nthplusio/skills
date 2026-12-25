@@ -79,12 +79,13 @@ class IssuedBriefs(goals.GoalRuns):
         self.assertEqual(attempt["reservation"]["issued"]["digest"], hashlib.sha256(received.read_bytes().rstrip()).hexdigest())
 
 
-    def test_a_playbook_reaches_the_workers_brief_and_only_a_worker_may_have_one(self):
-        self.review = {**self.review, "playbook": "bug-fix"}
-        self.plan(self.research, self.review, rootSlug="one", repoUrl=None, baseBranch=None,
+    def test_a_playbook_reaches_the_workers_brief_and_a_second_level_lead_may_not_have_one(self):
+        self.use("one")
+        lead = {"name": "slice", "type": "subplanner", "scopedGoal": "Lead a slice", "seat": "sublead",
+                "seatReason": "Independent slice", "playbook": "bug-fix"}
+        self.plan(self.research, self.review, lead, rootSlug="one", repoUrl=None, baseBranch=None,
                   acceptanceCriteria=["Do not invent a date"])
-        self.assertIn("only a worker follows a playbook", self.refused("init"))
-        del self.review["playbook"]
+        self.assertIn("a subplanner follows no playbook", self.refused("init"))
         self.research = {**self.research, "playbook": "a-later-addition"}
         self.begin("one")
         self.assertIn("its `a-later-addition` playbook", self.quality("brief", "--task", "dates").stdout)

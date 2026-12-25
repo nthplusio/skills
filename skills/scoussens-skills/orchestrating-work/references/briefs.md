@@ -101,6 +101,8 @@ A verifier's brief adds the target task's `scopedGoal`, `acceptance` and `verify
 
 A final check's brief also names the integration candidate: the full commit it must check, and the instruction to run against exactly that commit and write it under `## Target`. Its `--candidate COMMIT` option makes `handoff check --verifier` refuse a handoff that names another commit.
 
+When you already ran the full suite on that commit, name the commit, the command and the saved output in the check's `brief`, so the verifier [reads it instead of running it again](verification.md#who-runs-what).
+
 Do not tell a verifier what you expect it to find. Its handoff:
 
 ```markdown
