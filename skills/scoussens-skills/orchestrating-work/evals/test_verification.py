@@ -4,6 +4,7 @@ Run with python3 -B -m unittest discover -s <this directory>.
 """
 
 import json
+import subprocess
 
 import test_operations
 from test_acceptance import GoalRuns
@@ -160,6 +161,141 @@ class PassedChecks(Repository):
                 self.write(path, "edited by the lead\n")
                 self.commit("edit")
                 self.assertEqual(self.advice()["advice"], "run")
+
+
+class GroupCandidates(Quality):
+    """A group merged on its own branch, which lacks unrelated work already on main."""
+
+    def git(self, *args):
+        return subprocess.run(["git", *args], cwd=self.root, check=True, env=self.env, capture_output=True,
+                              text=True).stdout.strip()
+
+    def merge(self, name, branch):
+        self.git("switch", "-q", branch)
+        base = self.git("rev-parse", "HEAD")
+        self.git("switch", "-q", "-c", f"work-{name}")
+        (self.root / f"packages/{name}").mkdir(parents=True)
+        (self.root / f"packages/{name}/new.py").write_text("new\n")
+        self.commit(name)
+        self.git("switch", "-q", branch)
+        self.git("merge", "-q", "--no-ff", "-m", f"merge {name}", f"work-{name}")
+        self.dispatch(name, "--brief", self.brief_file(name), "--start-commit", base)
+        self.finish(name, PASS.replace("feature/actual", f"work-{name}"))
+        return self.ok("integrate", "--task", name, "--commit", "HEAD", "--ref", f"work-{name}")["integration"]["commit"]
+
+    def begin(self, *finals):
+        (self.root / ".git/info/exclude").write_text("handoff.md\n.nthplusio-skills/\n")
+        self.start(task("parked", pathsAllowed=["packages/parked/**", "packages/shared.py"]),
+                   task("cart", group="checkout"), task("total", group="checkout"), *finals,
+                   task("check-checkout", "verifier", dependsOn=["cart", "total"]))
+        self.q_ok("freeze")
+        self.git("branch", "trial")
+        self.merge("parked", "main")
+        self.merge("cart", "trial")
+        merged = self.merge("total", "trial")
+        self.git("switch", "-q", "main")
+        return merged
+
+    def test_a_group_check_reads_its_own_branch_and_leaves_other_work_to_the_final_check(self):
+        merged = self.begin(task("final", "verifier", dependsOn=["parked", "cart", "total"]))
+        # The checkout is on main, which lacks the group.
+        self.assertIn("cart, total", self.q_refused("brief", "--task", "check-checkout"))
+        brief = self.brief_file("check-checkout", "--candidate-ref", "trial")
+        self.assertIn(f"Check the integrated candidate `{merged}`", brief.read_text())
+        sent = self.dispatch("check-checkout", "--brief", brief)
+        self.assertEqual(sent["candidate"], merged)
+        self.finish("check-checkout", CHECKED + f"## Target\n`trial` at {merged}\n")
+        self.assertEqual(self.row("check-checkout")["resultStatus"], "success")
+        # The group's pass never stands in for the check of the whole.
+        self.assertIn("the final check final has not passed", self.ok("next")["acceptance"]["blockers"])
+        self.assertIn("does not contain", self.q_refused("brief", "--task", "final", "--candidate-ref", "trial"))
+        self.git("merge", "-q", "--no-ff", "-m", "merge the group", "trial")
+        whole = self.git("rev-parse", "HEAD")
+        self.launch("final")
+        self.finish("final", CHECKED + f"## Target\n`main` at {whole}\n")
+        accepted = self.ok("next")["acceptance"]
+        self.assertEqual((accepted["blockers"], accepted["candidate"]["commit"]), ([], whole))
+
+    def pass_group(self, *finals):
+        merged = self.begin(*finals)
+        self.dispatch("check-checkout", "--brief", self.brief_file("check-checkout", "--candidate-ref", "trial"))
+        self.finish("check-checkout", CHECKED + f"## Target\n`trial` at {merged}\n")
+
+    def replan(self, change):
+        path = self.workspace / "plan.json"
+        plan = json.loads(path.read_text())
+        change(plan["tasks"])
+        path.write_text(json.dumps(plan))
+        self.ok("sync")
+
+    def test_a_group_pass_stops_counting_when_no_wider_check_covers_the_rest(self):
+        self.pass_group(task("final", "verifier", dependsOn=["parked", "cart", "total"]))
+        self.assertEqual(self.ok("next")["retry"], [])
+        self.replan(lambda tasks: tasks.remove(next(t for t in tasks if t["name"] == "final")))
+        found = self.ok("next")
+        self.assertEqual(found["acceptance"]["state"], "not-accepted")
+        self.assertIn("parked", " ".join(found["acceptance"]["blockers"]))
+
+    def test_edits_in_a_checkout_the_group_check_did_not_read_leave_its_pass_alone(self):
+        self.pass_group(task("final", "verifier", dependsOn=["parked", "cart", "total"]))
+        (self.root / "packages/parked/new.py").write_text("edited on main\n")
+        self.assertEqual(self.ok("next")["retry"], [])
+        self.git("restore", ".")
+        self.git("switch", "-q", "trial")
+        self.assertEqual(self.ok("next")["retry"], [])
+        (self.root / "packages/cart/new.py").write_text("edited on the group's branch\n")
+        self.assertIn("check-checkout", str(self.ok("next")["retry"]))
+
+    def test_edits_made_before_a_group_check_was_sent_do_not_count_as_later_ones(self):
+        final = task("final", "verifier", dependsOn=["parked", "cart", "total"])
+        # The edit sits in a file both branches hold alike, so it follows the checkout between them.
+        for sent_from, other in (("trial", "main"), ("main", "trial")):
+            for afterwards in ("kept", "undone"):
+                with self.subTest(sent_from=sent_from, afterwards=afterwards):
+                    self.setUp()
+                    edited = self.root / "packages/shared.py"
+                    edited.parent.mkdir(exist_ok=True)
+                    edited.write_text("shared\n")
+                    self.commit("a shared file")
+                    merged = self.begin(final)
+                    self.git("switch", "-q", sent_from)
+                    edited.write_text("edited before the check\n")
+                    self.dispatch("check-checkout", "--brief",
+                                  self.brief_file("check-checkout", "--candidate-ref", "trial"))
+                    self.finish("check-checkout", CHECKED + f"## Target\n`trial` at {merged}\n")
+                    self.assertEqual(self.ok("next")["retry"], [])
+                    if afterwards == "undone":
+                        self.git("restore", ".")
+                    self.git("switch", "-q", other)
+                    self.assertEqual(self.ok("next")["retry"], [])
+                    self.git("switch", "-q", "trial")
+                    edited.write_text("edited after the check\n")
+                    self.assertIn("check-checkout", str(self.ok("next")["retry"]))
+
+    def test_a_wider_check_covers_replaced_work_through_its_replacement(self):
+        self.begin(task("final", "verifier", dependsOn=["parked", "cart", "total"]))
+        def replace(tasks):
+            next(t for t in tasks if t["name"] == "parked")["supersededBy"] = ["parked-again"]
+            tasks.append(task("parked-again", pathsAllowed=["packages/parked/**"], acceptance=["It loads"]))
+        self.replan(replace)
+        self.q_ok("freeze")
+        self.brief_file("check-checkout", "--candidate-ref", "trial")
+        said = self.q_refused("brief", "--task", "final", "--candidate-ref", "trial")
+        self.assertIn("parked", said)
+
+    def test_work_that_no_wider_check_covers_still_blocks_a_group_check(self):
+        for finals in ((), (task("check-parked", "verifier", dependsOn=["parked"]),)):
+            with self.subTest(finals=[t["name"] for t in finals]):
+                self.setUp()
+                self.begin(*finals)
+                said = self.q_refused("brief", "--task", "check-checkout", "--candidate-ref", "trial")
+                self.assertIn("parked", said)
+                self.assertIn("final check", said)
+
+    def test_only_a_final_check_takes_a_candidate(self):
+        self.start(task("a"), task("look", "verifier", verifies="a"))
+        self.q_ok("freeze")
+        self.assertIn("no verifies", self.q_refused("brief", "--task", "look", "--candidate-ref", "main"))
 
 
 class KnownFailures(Quality):

@@ -85,6 +85,7 @@ Follow `reconcile` on the original handle. When it requests `dispatch --reason`,
 
 - For a model switch, observe the effective model and effort with the receipt and activity or new result. Add `--model <model>@<effort>` exactly as observed. The reason records a seat exception for this attempt only. The verifier must still be independent.
 - For a corrected brief, supply `observe --inbox <handle> <file>`. If a send was prepared, include the matching `delivery.id` and `state: "received"` in that observation. Preserve the assignment identity, verification target and entire criteria block as issued. After a veto or amendment, record the earlier start with that copy and verify the changed requirements on a fresh attempt.
+- In a run without seats there is no inbox. Observe the worker at work, then `dispatch` with the exact brief it received. The recorder matches it to the brief issued before the start. Add `--reason` when you corrected that brief before sending it. The identity line and criteria block must be as issued.
 
 The attempt’s `reservation.deviation` compares the plan with the observed start and names the receipt and reason. The attempt and its saved brief describe what ran. Use `complete` on that same attempt.
 

@@ -978,7 +978,7 @@
                 "string",
                 "null"
               ],
-              "description": "a digest of the uncommitted files in the checkout when the check was dispatched, so that a later edit to work done in place is seen; null when the checkout was clean"
+              "description": "a digest of the uncommitted files in the checkout when the check was dispatched, so that a later edit to work done in place is seen; null when the checkout was clean, and prefixed with elsewhere: when the checkout was not on the candidate"
             },
             "at": {
               "$ref": "#/$defs/moment"

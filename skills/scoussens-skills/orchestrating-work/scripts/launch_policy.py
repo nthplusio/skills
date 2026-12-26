@@ -61,6 +61,8 @@ def current_policy(run, goal):
             return policy, f"Reconcile the missing or replaced launch ruling {key} for goal {goal['id']}."
         try:
             authorization(run, key, policy["ceiling"], policy)
+        except intake.LeadGap as err:
+            return policy, str(err)
         except persistence.Refusal as err:
             return policy, f"Reconcile launch ruling {key} for goal {goal['id']}: {err}"
     if latest in pending:

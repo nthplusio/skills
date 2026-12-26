@@ -132,6 +132,21 @@ class ReservationReceipts(GoalRuns):
         self.assertEqual((budget["used"], budget["reserved"], budget["remaining"]), (1, 0, 1))
         self.ok("reserve", "--task", "other")
 
+    def test_an_unseated_worker_adopted_before_reservation_can_be_recorded(self):
+        run = self.start(task("build", pathsAllowed=["reports/**"]), task("other", pathsAllowed=["reports/day.md"]))
+        self.entry()
+        self.inventory()
+        self.ok("adopt", "--handle-id", "T-build", "--note", "Started before its reservation")
+        observation = self.inventory({"handle": "T-build", "title": f"{run['runId']} build a1", "state": "working",
+                                      "archived": False})
+        self.bind("build", "T-build")
+        self.dispatch("build")
+        attempt, = self.row("build")["history"]
+        self.assertEqual((attempt["agentId"], attempt["startedAt"]), ("T-build", observation["at"]))
+        self.finish("build")
+        self.assertEqual(self.row("build")["resultStatus"], "success")
+        self.assertIn("other", self.ok("next")["launchable"])
+
     def test_corrected_inbox_needs_a_reason_and_keeps_both_briefs(self):
         test_operations.Operations.assignment(self)
         original = self.root / "work.md"

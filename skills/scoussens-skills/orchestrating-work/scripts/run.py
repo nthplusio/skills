@@ -595,6 +595,9 @@ def changed_paths(top, workspace, old, new):
     return sorted(path for path in found.split("\0") if path and not record_file(top, workspace, path))
 
 
+ELSEWHERE = "elsewhere:"  # marks edits in a checkout that was not on the candidate when its check was sent
+
+
 def worktree_digest(top, workspace, globs):
     """A digest of the uncommitted files a task may change, so an edit made after a check was sent shows; None
     when there are none. Files no task owns are nobody's work and do not count."""
@@ -1596,8 +1599,10 @@ class Run:
         if changed:
             return (f"{cand['ref']} moved from the candidate {short} to {head[:12]} after this check was sent, and "
                     f"{len(changed)} path(s) changed ({', '.join(changed[:3])}{', ...' if len(changed) > 3 else ''})")
-        if cand["worktree"] != worktree_digest(top, self.workspace, self.candidate_globs()):
+        if self.edited_since(top, cand):
             return f"files a task may change were edited in the checkout after the check of {short} was sent"
+        if row["name"] in self.tasks and (behind := self.lacking(top, cand["commit"], self.unanswered(row["name"]))):
+            return f"candidate {short} lacks {', '.join(behind)}, and no wider final check covers that work"
         return None
 
     def candidate_globs(self):
@@ -1605,7 +1610,7 @@ class Run:
 
     def candidate_for(self, top, name, ref, brief):
         """What a final check is sent to check, as dispatch records it. Refuses a candidate the brief does not
-        name, and one that lacks work recorded as integrated."""
+        name, and one that lacks work recorded as integrated, unless a wider final check answers for that work."""
         ref = ref or "HEAD"
         commit = commit_of(top, ref)
         if commit is None:
@@ -1616,15 +1621,42 @@ class Run:
                           "pass belongs to the commit it checked; send it a brief that names the full commit (its "
                           "first 12 characters are enough here), have it write that commit under ## Target as "
                           "`<integration branch> at <commit>`, and pass the brief with --brief")
-        behind = [other for other, row in self.rows.items() if self.integrated(row) and row["integration"]["commit"]
-                  and commit_of(top, row["integration"]["commit"])
-                  and git(top, "merge-base", "--is-ancestor", row["integration"]["commit"], commit) is None]
+        mine = covered(self.tasks, self.tasks[name])
+        behind = self.lacking(top, commit, [n for n in self.rows if n in mine] + self.unanswered(name))
         if behind:
             raise Refusal(f"candidate {commit[:12]} ({ref}) does not contain the integration commit of "
                           f"{', '.join(behind)}, so a pass would not cover that work; pass the integration branch "
-                          "with --candidate-ref")
-        return {"commit": commit, "ref": ref, "worktree": worktree_digest(top, self.workspace, self.candidate_globs()),
-                "at": now()}
+                          "with --candidate-ref" + ("" if mine.issuperset(behind) else
+                          ", or, for a check of one group, keep a final check whose dependsOn lists the group's tasks "
+                          "and the rest"))
+        worktree = worktree_digest(top, self.workspace, self.candidate_globs())
+        if worktree and commit != commit_of(top, "HEAD"):
+            worktree = ELSEWHERE + worktree
+        return {"commit": commit, "ref": ref, "worktree": worktree, "at": now()}
+
+    def unanswered(self, name):
+        """Tasks outside this final check's reach that no wider final check covers, so its candidate must hold their
+        work. A superseded task is covered through the tasks that replace it."""
+        mine = covered(self.tasks, self.tasks[name])
+        wider = [reach for row in self.rows.values() if self.final(row) and row["name"] in self.tasks
+                 and not self.superseded(row["name"]) and mine < (reach := covered(self.tasks, self.tasks[row["name"]]))]
+        return [other for other in self.rows if other not in mine and (
+                mine.intersection(leaves := self.leaves(other)) or not any(reach.issuperset(leaves) for reach in wider))]
+
+    def lacking(self, top, commit, names):
+        """Which of these tasks were integrated at a commit that this one does not contain."""
+        return [n for n in names if self.integrated(self.rows[n]) and (landed := self.rows[n]["integration"]["commit"])
+                and commit_of(top, landed) and git(top, "merge-base", "--is-ancestor", landed, commit) is None]
+
+    def edited_since(self, top, candidate):
+        """Whether files a task may change were edited after the check was sent. Edits count only while the checkout is
+        on the candidate. Those already there while it was elsewhere were never the check's, so undoing them is no edit."""
+        if commit_of(top, candidate["ref"]) != commit_of(top, "HEAD"):
+            return False
+        before, current = candidate["worktree"], worktree_digest(top, self.workspace, self.candidate_globs())
+        if before and before.startswith(ELSEWHERE):
+            return current not in (None, before.removeprefix(ELSEWHERE))
+        return current != before
 
     def acceptance(self, quality, observed):
         """Closing records preserve acceptance of the original result, never release of a new candidate."""
@@ -1651,7 +1683,7 @@ class Run:
                 blockers.append(f"the final check {r['name']} no longer covers the candidate: {self.moved(r)}")
             legacy = legacy or (ev is None and r["resultStatus"] == "success")
         candidate = None
-        for r in finals:
+        for r in sorted(finals, key=lambda r: len(covered(self.tasks, self.tasks.get(r["name"], {})))):  # the widest wins
             if r.get("evidence"):
                 candidate = {"commit": r["evidence"]["candidate"]["commit"], "ref": r["evidence"]["candidate"]["ref"],
                              "checked": r["evidence"]["checked"], "task": r["name"]}
@@ -3754,7 +3786,8 @@ def cmd_renamed_check(args):
 
 
 def launch_handles(run):
-    """Adoption alone is not an assignment. A seated receipt also needs the worker's inbox."""
+    """Handles whose work is already on record. Adoption alone is not an assignment, so an adopted worker seen at
+    work under a task's title still proves that task started. A seated receipt also needs the worker's inbox."""
     return ({run.meta["writer"]} | {e["agentId"] for row in run.rows.values() for e in row["history"]}
             | sibling_handles(run))
 
@@ -3765,14 +3798,12 @@ def reservation_states(run, data):
         return {}
     known = launch_handles(run)
     seated = run.settings.get("seatPlan")
-    adopted = {e["agentId"] for e in run.adopted}
     states = {}
     for row in reserved:
         name, slot = row["name"], row["reserved"]
         fit = slot.get("claim") or run.tasks.get(name, {}).get("fit")
-        unavailable = known if seated else known | adopted
         states[name] = lifecycle().reservation_state(data, run.starts, name, slot, seated, run.at.isoformat(),
-                                                     unavailable - {slot.get("reuse")}, fit)
+                                                     known - {slot.get("reuse")}, fit)
     for name, state in states.items():
         gate = state["gate"]
         if gate and gate["kind"] in ("launch-receipt", "unbound") and any(
@@ -4142,8 +4173,9 @@ def cmd_dispatch(args):
         reserved = run.slots.get(args.task) or reservation(run, row, assignment)
         change = assignment.get("deviation")
         reason = " ".join((args.reason or "").split())
-        if args.reason is not None and not change:
-            raise Refusal("--reason records a confirmed difference at dispatch; it cannot authorize a send")
+        unexplained = "--reason records a confirmed difference at dispatch; it cannot authorize a send"
+        if args.reason is not None and not change and (seated or not assignment.get("launchReceipt")):
+            raise Refusal(unexplained)
         model = args.model or task["model"]
         if seated:
             model = change["actual"].get("model", assignment["model"]) if change else assignment["model"]
@@ -4166,8 +4198,12 @@ def cmd_dispatch(args):
         if inbox and exact != inbox["brief"]:
             raise Refusal("recover the worker's exact saved inbox brief. Do not send another brief")
         stale = None
+        if launch and not seated and brief is not None and digest != assignment["brief"]:
+            change = received_brief(run, row, reserved, assignment, launch, brief)
+        if args.reason is not None and not change:
+            raise Refusal(unexplained)
         expected = assignment["brief"]
-        if expected and not seated and (launch or row["reserved"]) and digest != expected:
+        if expected and not seated and not change and (launch or row["reserved"]) and digest != expected:
             raise Refusal("recover the exact issued brief for this attempt. Do not send another brief")
         if run.quality and brief is not None:
             quality = sibling("quality")
@@ -4195,7 +4231,8 @@ def cmd_dispatch(args):
         elif launch and (original := assignment["issued"].get("candidate")):
             evidence = {"candidate": original, "checked": None}
         elif run.final(row) and top:  # a final check is bound to the candidate commit it was sent to check
-            evidence = {"candidate": run.candidate_for(top, args.task, args.candidate_ref, brief), "checked": None}
+            ref = args.candidate_ref or assignment["issued"].get("candidate", {}).get("ref")
+            evidence = {"candidate": run.candidate_for(top, args.task, ref, brief), "checked": None}
         elif args.candidate_ref:
             raise Refusal("--candidate-ref goes with a final check (a verifier with no verifies) in a Git repository; "
                           f"{args.task} is not one")
@@ -4298,6 +4335,24 @@ def cmd_dispatch(args):
                 "candidate": evidence["candidate"]["commit"] if evidence else None,
                 "running": len(run.running()),
                 "warnings": warnings}
+
+
+def received_brief(run, row, slot, assignment, launch, text):
+    """Without seats no inbox shows what an observed worker received, so the lead supplies it. Match it to the brief
+    issued before the start and use that one's terms. Returns the deviation to explain when the text was corrected."""
+    quality = sibling("quality")
+    if not run.quality or run.ledger_fault:
+        return None
+    inbox = {"digest": quality.sha(text.rstrip().encode()), "criteria": quality.received_criteria(text)}
+    issued = inbox_issue(run, row, slot, {"inbox": inbox, "gate": launch})
+    if not issued or not (assignment["brief"] or quality.brief_problem(
+            run.quality, run.plan, run.ledger, row["name"], text, run.workspace)):
+        return None
+    assignment.update(issued=issued, brief=issued["digest"])
+    if inbox["digest"] == issued["digest"]:
+        return None
+    return {"planned": {"brief": issued["digest"]}, "actual": {"brief": inbox["digest"]},
+            "receipt": launch["observation"]}
 
 
 def read_brief(run, row, task, path, kind, recording=False):

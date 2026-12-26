@@ -352,6 +352,10 @@ def earlier_original(run, host, key):
             and hashlib.sha256(m["text"].encode()).hexdigest() == old["digest"]]
 
 
+class LeadGap(Refusal):
+    """The lead's own messages are incomplete, so no answer in them can be rechecked yet."""
+
+
 def observe(run, source, conversation, part, principal, *, rule=False, words=None, host=None, member=None):
     if host is None:
         host = adapter(run)
