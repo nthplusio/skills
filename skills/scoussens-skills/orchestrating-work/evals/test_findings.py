@@ -148,6 +148,16 @@ class Reports(Quality):
         self.assertEqual(reopened["acceptance"]["state"], "not-accepted")
         self.assertIn(self.key, " ".join(reopened["doNow"]))
 
+    def test_advice_may_concern_no_criterion_but_a_defect_must_name_one(self):
+        advice = {**self.report, "severity": "advisory", "criteria": []}
+        self.assertFalse(self.submit({**self.report, "criteria": []})["handoffAccepted"])
+        without = {k: v for k, v in advice.items() if k != "criteria"}
+        self.assertTrue(self.submit(advice, {**without, "id": "nearby"})["handoffAccepted"])
+        self.assertEqual(self.next()["quality"]["findingBlockers"], [self.key, "a@1:nearby"])
+        for key in (self.key, "a@1:nearby"):
+            self.triage("reject", "--contrary", "Outside this work", key=key)
+        self.assertEqual(self.next()["quality"]["findingBlockers"], [])
+
     def test_wait_and_defer_expose_dependency_and_limitations_never_supply_proof(self):
         self.submit(self.report)
         wait = ("--dependency", "roster data", "--party", "organizer", "--trigger", "roster published")
