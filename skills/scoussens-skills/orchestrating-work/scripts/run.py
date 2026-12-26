@@ -966,9 +966,32 @@ def check_plan(plan, settings, depth, kinds=None, run=None):
             if len(checks) > 1:
                 warnings.append(f"group {group} has separate checks ({', '.join(checks)}); consider one verifier with no "
                                 "verifies whose dependsOn lists the group's tasks, so the merged change is checked once")
+        for check, loose in ungrouped(by_name, run):
+            warnings.append(f"{check} covers {loose}, which have no group, so its advice cannot wait for related work "
+                            f"it does not list; {GROUPING}")
         if not errors:
             warnings += sibling("planning").self_checked(plan, settings, lifecycle(), partial(covered, by_name), run)
     return errors, warnings
+
+
+GROUPING = "in plan.json, give those that ship together the same group and the rest a group of their own"
+
+
+def ungrouped(tasks, run=None):
+    """Each check still to finish that covers several unfinished tasks with no group, with their names. The check of the
+    whole run joins unrelated work on purpose, so it is left out."""
+    rows = run.rows if run else {}
+    finals = [covered(tasks, t) for t in tasks.values() if t["type"] == "verifier" and "verifies" not in t]
+    for name, task in tasks.items():
+        if task["type"] != "verifier" or task.get("supersededBy") or rows.get(name, {}).get("resultStatus"):
+            continue
+        reads = covered(tasks, task) | ({task["verifies"]} if "verifies" in task else set())
+        if "verifies" not in task and not any(reads < final for final in finals):
+            continue
+        loose = [n for n, t in tasks.items() if n in reads and changes_files(t) and not t.get("group")
+                 and not (n in rows and run.passed(rows[n]))]
+        if len(loose) > 1:
+            yield name, ", ".join(loose[:6]) + (f" and {len(loose) - 6} more" if len(loose) > 6 else "")
 
 
 def covered(tasks, final):
@@ -2943,6 +2966,10 @@ class Run:
                     "not accepted for release: " + "; ".join(accept["blockers"]))
             steps.append(f"Report this run as {what}. A task passing is not release acceptance, which needs every "
                          "file-changing task integrated and a final check that passed on the candidate as it stands now.")
+        # Last, so it never stands for what blocks a task or replaces the guidance on ending a turn.
+        for check, loose in ungrouped(self.tasks, self):
+            steps.append(f"{check} covers {loose}, which have no group: {GROUPING}, then `{cli('sync')}`. Without one, "
+                         "advice on that check cannot wait for related work.")
         return steps
 
     def save(self, *, with_findings=False, life=None):

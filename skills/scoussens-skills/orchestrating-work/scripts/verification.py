@@ -10,9 +10,9 @@ BATCH = 5  # unchecked changes that end the wait for a group; a first guess, to 
 
 
 def covers(run, name):
-    """The work a check reads: the task it verifies, or everything its dependsOn stands for."""
+    """The work a check reads: the task it verifies and everything its dependsOn stands for."""
     task = run.tasks.get(name, {})
-    wanted = [task["verifies"]] if task.get("verifies") else task.get("dependsOn") or []
+    wanted = ([task["verifies"]] if task.get("verifies") else []) + (task.get("dependsOn") or [])
     return {leaf for item in wanted for leaf in run.leaves(item)
             if leaf in run.rows and run.rows[leaf]["type"] != "verifier"}
 
@@ -100,7 +100,11 @@ def checked(run, name, row, task):
     """Whether a check's pass covers this task's latest attempt."""
     if row["status"] != "handed-off" or row["resultStatus"] != "success" or task not in covers(run, name):
         return False
-    return task not in run.stale(row) if run.final(row) else row["verifiedAttempt"] == run.rows[task]["attempts"]
+    if run.final(row):
+        return task not in run.stale(row)
+    if task == run.tasks[name]["verifies"]:
+        return row["verifiedAttempt"] == run.rows[task]["attempts"]
+    return datetime.fromisoformat(run.rows[task]["finishedAt"]) <= datetime.fromisoformat(row["startedAt"])
 
 
 def untouched(run, row, members, work):

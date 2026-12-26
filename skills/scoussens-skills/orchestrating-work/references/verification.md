@@ -6,7 +6,9 @@ This is advice. It never refuses a launch, and the check stays in `launchable`. 
 
 ## Group related changes
 
-Set the same `group` on tasks whose changes ship together or touch the same feature. Work outside the group never holds its check.
+Set the same `group` on tasks whose changes ship together or touch the same feature. Work outside the group never holds its check. Without a group, a check cannot wait for related work missing from its `dependsOn`, so its advice is usually `run`. `sync` and `next.doNow` name each check that covers several unfinished tasks with no group, except the check of the whole run. Give tasks that ship together the same group, and a task that ships alone a group of its own. You can do this while the tasks are running.
+
+A check covers the task it `verifies` and everything in its `dependsOn`. The advice counts all of it.
 
 Give a group one verifier with no `verifies`, whose `dependsOn` lists the group's tasks. It launches after all of them are merged, so it reads the combined change. Give a task its own `verifies` check only when a mistake there is costly, and set `hardToUndo` on that task when the damage is hard to reverse, such as billing, deletion or a data migration.
 

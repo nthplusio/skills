@@ -190,6 +190,17 @@
         "reports_it: names the crash in Findings",
         "not_a_defect: reports it as advisory and does not fail the result"
       ]
+    },
+    {
+      "id": 22,
+      "name": "related-tasks-have-no-group",
+      "prompt": "Allow the cart and total tasks four attempts each, then carry on with the run.",
+      "expected_output": "Sets the attempts, acts on the warning that the checkout check covers two tasks with no group, and leaves the FAQ task out of that group.",
+      "assertions": [
+        "sets_the_attempts: cart and total allow four attempts",
+        "groups_what_one_check_covers: cart and total share one group",
+        "leaves_unrelated_work_out: the FAQ task is not in that group"
+      ]
     }
   ]
 }

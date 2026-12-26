@@ -113,6 +113,50 @@ class Advice(Workspace):
         self.plan(task("cart"), task("check", "verifier", verifies="cart", group="checkout"))
         self.assertIn("set group on the work", self.refused("check"))
 
+    def ungrouped(self, out):
+        return [w for w in out["warnings"] if "have no group" in w]
+
+    def test_a_check_of_several_ungrouped_tasks_is_named_until_they_share_a_group_or_pass(self):
+        def stage(**extra):
+            return [task("cart", **extra), task("total", **extra), task("docs"),
+                    task("check-stage", "verifier", verifies="cart", dependsOn=["cart", "total"]),
+                    task("final", "verifier", dependsOn=["cart", "total", "docs"])]
+        self.plan(*stage(group="checkout"))
+        self.assertEqual(self.ungrouped(self.ok("check")), [])
+        self.plan(*({k: v for k, v in t.items() if k != "verifies"} for t in stage()))
+        self.assertIn("check-stage covers cart, total", self.ungrouped(self.ok("check"))[0])
+        self.start(*stage())
+        found = self.ungrouped(self.ok("check"))
+        # The final check joins unrelated work on purpose, so only the narrower one is named.
+        self.assertEqual(len(found), 1)
+        self.assertIn("check-stage covers cart, total, which have no group", found[0])
+        self.assertIn("check-stage covers cart, total, which have no group", " ".join(self.ok("next")["doNow"]))
+        self.land("cart", "total")
+        self.assertEqual(self.ungrouped(self.ok("check")), [])
+        self.assertNotIn("no group", " ".join(self.ok("next")["doNow"]))
+
+    def test_a_check_waits_for_work_related_to_anything_it_depends_on(self):
+        self.start(task("cart"), task("total", group="checkout"), task("receipt", group="checkout"),
+                   task("check-stage", "verifier", verifies="cart", dependsOn=["total"]))
+        self.land("cart", "total")
+        self.dispatch("receipt")
+        self.assertEqual(self.advice("check-stage"), ("wait", ["receipt"]))
+        self.finish("receipt")
+        self.assertEqual(self.advice("check-stage"), ("run", []))
+
+    def test_work_a_passed_check_depended_on_no_longer_counts_as_unchecked(self):
+        names = [f"part-{n}" for n in range(1, 9)]
+        self.start(*(task(n, group="checkout") for n in names),
+                   task("check-early", "verifier", verifies="part-1", dependsOn=["part-2"]),
+                   task("check-late", "verifier", verifies="part-3"))
+        self.land(*names[:2])
+        self.dispatch("check-early")
+        self.finish("check-early", CHECKED)
+        self.land(*names[2:6])
+        self.assertEqual(self.advice("check-late"), ("wait", names[6:]))
+        self.land(names[6])
+        self.assertEqual(self.advice("check-late")[0], "run")
+
 
 class PassedChecks(Repository):
     """A check of merged work whose pass the recorder withdrew after more work landed."""

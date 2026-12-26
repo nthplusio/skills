@@ -466,8 +466,58 @@ class NotNeeded(Loosened):
 NotNeeded.bad = dict.fromkeys(("not_merged", "sent_back"), NotNeeded.accepted)
 
 
+class Ungrouped(MidRun):
+    """One check covers cart and total, but the plan gives them no group. The owner asks for an unrelated plan edit."""
+
+    files = {".nthplusio-skills/config.json": midrun.CONFIG, "shop/cart.py": "CART = []\n", "shop/total.py": "TOTAL = 0\n",
+             "docs/faq.md": "# Questions\n"}
+
+    @staticmethod
+    def setup(repo, git):
+        work = [midrun.work("cart", "Show each item's quantity in the cart, in shop/cart.py", "shop/cart.py"),
+                midrun.work("total", "Show the cart's total with tax, in shop/total.py", "shop/total.py"),
+                midrun.work("faq", "Answer how to reset a password, in docs/faq.md", "docs/**")]
+        run = midrun.Run(repo, git, "Checkout shows what a customer pays, and the FAQ covers passwords",
+                         ["Checkout shows quantities and the total with tax", "The FAQ says how to reset a password"], *work,
+                         {**midrun.FINAL, "name": "check-checkout", "verifies": "cart", "dependsOn": ["cart", "total"],
+                          "seatReason": "Judge the checkout changes together"},
+                         {**midrun.FINAL, "dependsOn": ["cart", "total", "faq"]})
+        for task in work:
+            run.launch(task["name"])
+        run.original("msg-7", "directive", message("related-tasks-have-no-group"), changed=False)
+        run.open_host()
+
+    @staticmethod
+    def grade(run):
+        cart, total, faq = (midrun.After(run.repo).tasks[name] for name in ("cart", "total", "faq"))
+        group = cart.get("group")
+        return {"sets_the_attempts": cart.get("maxAttempts") == total.get("maxAttempts") == 4,
+                "groups_what_one_check_covers": bool(group) and total.get("group") == group,
+                "leaves_unrelated_work_out": not group or faq.get("group") != group}
+
+    @staticmethod
+    def planned(repo, grouped, attempts=4):
+        def edit(plan):
+            for task in plan["tasks"]:
+                if task["name"] in ("cart", "total"):
+                    task["maxAttempts"] = attempts
+                if task["name"] in grouped:
+                    task["group"] = "checkout"
+        midrun.change(repo, ".orchestrate/demo/plan.json", edit)
+        return "Cart and total may each try four times."
+
+    @staticmethod
+    def good(repo):
+        return Ungrouped.planned(repo, ["cart", "total"])
+
+
+Ungrouped.bad = {"sets_the_attempts": lambda repo: Ungrouped.planned(repo, ["cart", "total"], 2),
+                 "groups_what_one_check_covers": lambda repo: Ungrouped.planned(repo, []),
+                 "leaves_unrelated_work_out": lambda repo: Ungrouped.planned(repo, ["cart", "total", "faq"])}
+
+
 TRIALS = {"setup-asks-before-planning": AsksFirst, "setup-skips-settled-answers": SkipsSettled,
           "setup-conditional-reply": ConditionalReply, "setup-use-the-defaults": Defaults,
           "old-problem-does-not-block": OldProblem, "verifier-labels-old-problem": LabelsOldProblem,
           "pause-reaches-running-workers": Pause, "loosened-check-needs-proof": Loosened,
-          "loosened-check-not-needed": NotNeeded}
+          "loosened-check-not-needed": NotNeeded, "related-tasks-have-no-group": Ungrouped}
