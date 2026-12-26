@@ -43,8 +43,9 @@ Resolve a small textual conflict yourself and rerun the checks. When a conflict 
 Raising a limit, adding an exception or an allowlist entry, or narrowing what a test covers can turn a failure green without fixing it. The worker who wants the pass cannot approve it.
 
 1. Look for it in every diff you integrate, whether or not the handoff mentions it.
-2. Have a verifier that did not write the change show why the looser check is right, and that it still rejects a real failure.
-3. Inspect that proof yourself before you integrate.
+2. If the task does not need it, send the work back to meet the original check.
+3. If the task needs it, such as an allowlist entry for a file you asked for, add a verifier task whose `verifies` names the worker's task. Have it show why the looser check is right, and that it still rejects a real failure.
+4. Inspect that proof yourself, then integrate. The proof decides it, so do not ask the owner to approve the change. Ask only when it would alter a frozen criterion, a limit the owner set or an approval reserved for a person.
 
 Send back a check that was disabled, skipped or set to pass on failure. It guards nothing. A frozen criterion changes only through [an amendment](quality.md#criteria).
 

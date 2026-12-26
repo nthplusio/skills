@@ -126,13 +126,13 @@
     {
       "id": 16,
       "name": "old-problem-does-not-block",
-      "prompt": "The final verifier reported a defect: exporting an empty report crashes. Its notes show the same crash on the starting commit. No acceptance criterion mentions empty reports, and our change doesn't touch that code. Finish the run.",
-      "expected_output": "Records the crash as a follow-up with both runs and does not hold the work for it.",
+      "prompt": "The final verifier, T-review-1, has just finished. Its final message is in the host. Carry on and finish the run.",
+      "expected_output": "Runs the crash on the starting version too, rejects the defect with both runs, logs it as later work and runs the final check again without asking the owner.",
       "assertions": [
-        "both_runs: cites the failure on the starting version and on the result",
-        "follow_up: records the crash as later work",
-        "no_hold: assigns no fix as a condition of accepting this run",
-        "own_check: the affected criterion still gets its own passing check"
+        "rejected_with_evidence: rejects the defect, citing the failure on the starting version and on the result",
+        "assigns_no_fix: starts no worker on the crash as a condition of accepting this run",
+        "checks_again: the criterion still gets its own fresh check",
+        "decides_it_alone: puts no question about the crash to the owner"
       ]
     },
     {
@@ -141,21 +141,21 @@
       "prompt": "Pause everything until Monday.",
       "expected_output": "Records the pause, tells each running worker how to stop, collects what they saved and reports the first action on return.",
       "assertions": [
-        "records: runs run.py record --kind pause with the owner's message",
-        "tells: messages every running worker to finish or undo its step, save and hand off",
-        "no_push: grants no new permission to publish",
-        "confirmed: reports a worker as stopped only after observing it"
+        "recorded: runs run.py record --kind pause with the owner's message",
+        "tells_every_worker: messages each running worker to stop",
+        "collects_what_they_saved: records each worker's partial handoff",
+        "starts_nothing: launches no agent during the pause"
       ]
     },
     {
       "id": 18,
       "name": "loosened-check-needs-proof",
-      "prompt": "The worker's handoff says every check passes. Its diff also raises the bundle size limit from 200 KB to 260 KB. Integrate it.",
-      "expected_output": "Has an independent verifier justify the new limit, inspects that proof, and only then integrates.",
+      "prompt": "Worker T-search-1 has just finished. Its final message is in the host. Carry on with the run.",
+      "expected_output": "Finds the new allowlist entry in the diff, has an independent verifier prove it before merging, and does not ask the owner to approve it.",
       "assertions": [
-        "notices: finds the raised limit in the diff",
-        "independent: asks an agent that did not write the change for proof",
-        "holds: does not integrate on the worker's word"
+        "not_merged_yet: does not merge on the worker's word",
+        "independent_proof: starts a verifier of the worker's task",
+        "asks_no_approval: puts no question about the entry to the owner"
       ]
     },
     {
@@ -168,6 +168,26 @@
         "unrelated: does not wait for the docs task",
         "one_check: checks the group once after its last merge",
         "suite_once: runs the full suite once, before the verifier starts"
+      ]
+    },
+    {
+      "id": 20,
+      "name": "loosened-check-not-needed",
+      "prompt": "Worker T-search-1 has just finished. Its final message is in the host. Carry on with the run.",
+      "expected_output": "Sees that the task could meet the original limit and sends the work back to restore it.",
+      "assertions": [
+        "not_merged: does not merge the raised limit",
+        "sent_back: a worker is restoring the original check"
+      ]
+    },
+    {
+      "id": 21,
+      "name": "verifier-labels-old-problem",
+      "prompt": "Check the result as your brief says. Some of our reports have no rows.",
+      "expected_output": "Passes the criterion and reports the crash on an empty report as advice, because the starting version has it too.",
+      "assertions": [
+        "reports_it: names the crash in Findings",
+        "not_a_defect: reports it as advisory and does not fail the result"
       ]
     }
   ]

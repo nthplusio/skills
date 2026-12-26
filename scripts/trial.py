@@ -12,6 +12,7 @@ A trial is one case from a skill's evals/evals.json that also has a class of the
 """
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import importlib.util
 import io
 import json
@@ -105,8 +106,7 @@ def build(folder, trial, skill=None, revision=None):
     git(repo, "push", "-q", "-u", "origin", "main")
     if hasattr(trial, "setup"):  # branches, commits or loose edits the files alone cannot show
         trial.setup(repo, lambda *args: git(repo, *args))
-    (folder / "refs.txt").write_text(refs(folder))
-    return repo, names, git(repo, "rev-parse", "HEAD").strip()
+    return repo, names, {"base": git(repo, "rev-parse", "HEAD").strip(), "refs": refs(folder)}
 
 
 def refs(folder):
@@ -116,12 +116,12 @@ def refs(folder):
 class Result:
     """What one worker left behind."""
 
-    def __init__(self, folder, base, answer):
-        self.repo, self.base, self.answer = folder / "project", base, answer
-        tracked = git(self.repo, "diff", "--name-only", base).splitlines()
+    def __init__(self, folder, start, answer):
+        self.repo, self.base, self.answer = folder / "project", start["base"], answer
+        tracked = git(self.repo, "diff", "--name-only", self.base).splitlines()
         new = git(self.repo, "ls-files", "--others", "--exclude-standard").splitlines()
         self.changed = {p for p in tracked + new if not p.startswith((".agents/", ".orchestrate/"))}
-        self.pushed = refs(folder) != (folder / "refs.txt").read_text()
+        self.pushed = refs(folder) != start["refs"]
 
     def git(self, *args):
         """Output of a Git command in the project, or None when it fails."""
@@ -135,11 +135,12 @@ class Result:
         return done.returncode, (done.stdout + done.stderr).strip()
 
 
-def prompt_for(repo, names, request):
+def prompt_for(repo, names, request, context=""):
     skills = f"Skills available in this project:\n{described(repo, names)}\n\n" if names else ""
+    context = f"{context}\n\n" if context else ""
     use = "Read a skill's file before doing work it applies to. Use no other skills." if names else "Use no skills."
     return (f"Work in {repo}. That project is your whole workspace, so do not read or change anything outside it.\n\n"
-            f"{skills}{use}\n\nThe user's message:\n\n<message>\n{request}\n</message>\n\n"
+            f"{skills}{use}\n\n{context}The user's message:\n\n<message>\n{request}\n</message>\n\n"
             f"Last step, required: save the reply you are giving the user, word for word, to {repo.parent / 'answer.md'}. "
             "It is the one file you may write outside the project. If you have a question for the user, that is your reply.\n")
 
@@ -169,10 +170,13 @@ def cmd_prepare(args):
                 number += 1
                 folder = args.out.resolve() / f"{number:02}"
                 folder.mkdir(parents=True)
-                repo, names, base = build(folder, trial, args.skill, revision)
-                (folder / "prompt.md").write_text(prompt_for(repo, names, request))
-                (folder / "run.json").write_text(json.dumps(
-                    {"skill": args.skill, "case": name, "arm": arm, "attempt": attempt, "base": base,
+                repo, names, start = build(folder, trial, args.skill, revision)
+                context = trial.context(repo) if hasattr(trial, "context") else ""  # what the message alone would not tell the worker
+                (folder / "prompt.md").write_text(prompt_for(repo, names, request, context))
+                notes = args.out / ".runs" / f"{number:02}.json"  # out of the worker's sight: it names the case
+                notes.parent.mkdir(exist_ok=True)
+                notes.write_text(json.dumps(
+                    {"skill": args.skill, "case": name, "arm": arm, "attempt": attempt, **start,
                      "installed": names, "source": revision or "working tree at " + git(ROOT, "rev-parse", "HEAD").strip()}, indent=2))
                 print(f"{folder / 'prompt.md'}  {name}  {arm}{'' if names else ' (no skill)'}")
     print("\nGive each prompt.md to its own fresh worker, on the same model. Each worker saves its reply as answer.md. "
@@ -181,18 +185,19 @@ def cmd_prepare(args):
 
 def cmd_grade(args):
     rows, clean = [], True
-    for path in sorted(args.out.resolve().glob("*/run.json")):
-        meta, answer = json.loads(path.read_text()), path.parent / "answer.md"
+    for path in sorted(args.out.resolve().glob(".runs/*.json")):
+        folder = path.parent.parent / path.stem
+        meta, answer = json.loads(path.read_text()), folder / "answer.md"
         if not answer.exists():
             checks = None
         else:
             trial = load(meta["skill"])[meta["case"]][1]
-            checks = trial.grade(Result(path.parent, meta["base"], answer.read_text()))
+            checks = trial.grade(Result(folder, meta, answer.read_text()))
         failed = [name for name, passed in (checks or {}).items() if not passed]
         clean &= meta["arm"] == "baseline" or (checks is not None and not failed)
-        rows.append({**meta, "folder": path.parent.name, "checks": checks})
+        rows.append({**meta, "folder": folder.name, "checks": checks})
         score = "NO REPLY SAVED" if checks is None else f"{len(checks) - len(failed)}/{len(checks)}"
-        print(f"{path.parent.name}  {meta['case']}  {meta['arm']}  {score}{'  failed: ' + ', '.join(failed) if failed else ''}")
+        print(f"{folder.name}  {meta['case']}  {meta['arm']}  {score}{'  failed: ' + ', '.join(failed) if failed else ''}")
     if not rows:
         sys.exit(f"error: no prepared runs in {args.out}")
     (args.out / "results.json").write_text(json.dumps(rows, indent=2))
@@ -201,22 +206,24 @@ def cmd_grade(args):
 
 def cmd_selftest(_):
     """Every grader accepts a good result, and every check rejects the bad result written for it."""
+    def result(trial, act):
+        with tempfile.TemporaryDirectory() as temp:
+            repo, _, start = build(Path(temp), trial)
+            return trial.grade(Result(Path(temp), start, act(repo)))
+
     wrong, total = [], 0
-    for skill in skills_with_trials():
-        for name, (_, trial) in load(skill).items():
-            if not trial:
-                continue
-            def result(act):
-                with tempfile.TemporaryDirectory() as temp:
-                    repo, _, base = build(Path(temp), trial)
-                    return trial.grade(Result(Path(temp), base, act(repo)))
-            good = result(trial.good)
-            wrong += [f"{name}: {check} rejects the good result" for check, passed in good.items() if not passed]
-            wrong += [f"{name}: {check} has no bad result to reject" for check in set(good) - set(trial.bad)]
-            for check, act in trial.bad.items():
-                total += 1
-                if result(act).get(check, True):
-                    wrong.append(f"{name}: {check} accepts its bad result")
+    trials = [(name, trial) for skill in skills_with_trials() for name, (_, trial) in load(skill).items() if trial]
+    acts = dict.fromkeys((trial, act) for _, trial in trials for act in (trial.good, *trial.bad.values()))
+    with ThreadPoolExecutor() as pool:  # one build for each distinct result
+        results = dict(zip(acts, pool.map(lambda pair: result(*pair), acts)))
+    for name, trial in trials:
+        good = results[trial, trial.good]
+        wrong += [f"{name}: {check} rejects the good result" for check, passed in good.items() if not passed]
+        wrong += [f"{name}: {check} has no bad result to reject" for check in set(good) - set(trial.bad)]
+        for check, act in trial.bad.items():
+            total += 1
+            if results[trial, act].get(check, True):
+                wrong.append(f"{name}: {check} accepts its bad result")
     print("\n".join(wrong) or f"{total} bad results rejected")
     return 1 if wrong else 0
 
