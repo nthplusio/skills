@@ -166,6 +166,16 @@ class ReusedInterpreter(CardFixture):
         command, *args = (*self.grant, *self.direct, *self.writer())
         self.invoke(command, self.workspace, *args, error=self.refused(command, *args))
 
+    def test_a_failed_export_is_not_repeated_for_each_grant(self):
+        second = {**self.message, "protocolMessageID": "M-second",
+                  "content": [{"type": "text", "text": f"Allow push on release for goal {self.goal} run one"}]}
+        self.publish(self.message, second)
+        self.ok(*self.grant, *self.direct, *self.writer())
+        self.ok("grant", "--action", "push", "--target", "release", "--principal", "owner", "--source-ref", "M-second",
+                *self.direct, *self.writer())
+        self.publish(self.message, second, truncated=True)
+        self.invoke("reconcile", self.workspace)
+
     def test_edited_release_cannot_remove_zero_after_resume(self):
         zero, release = self.launch_options()
         question = f"Worker start limit for goal {self.goal}?"

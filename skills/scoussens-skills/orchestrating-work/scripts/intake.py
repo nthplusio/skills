@@ -108,8 +108,21 @@ _read_originals = ContextVar("read_originals", default=amp_originals)
 
 @contextmanager
 def invocation():
-    """Share one export across this command's member views. Outside a command, always read fresh."""
-    token = _read_originals.set(lru_cache(maxsize=1)(amp_originals))
+    """Share one export, or its failure, across this command's member views. Outside a command, always read fresh."""
+    @lru_cache(maxsize=1)
+    def attempt(*key):
+        try:
+            return amp_originals(*key), None
+        except Refusal as err:
+            return None, str(err)
+
+    def read(*key):
+        found, fault = attempt(*key)
+        if fault:
+            raise Refusal(fault)
+        return found
+
+    token = _read_originals.set(read)
     try:
         yield
     finally:
