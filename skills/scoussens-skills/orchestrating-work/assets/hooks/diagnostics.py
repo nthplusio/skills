@@ -124,13 +124,14 @@ def configured(root):
     project, personal = Path(root) / ".claude", Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude")
     for path in (project / "settings.json", project / "settings.local.json", personal / "settings.json"):
         try:
-            entries = [(event, hook.get("command") or "") for event, groups in json.loads(path.read_text())["hooks"].items()
+            entries = [(event, " ".join([hook.get("command") or "", *(f'"{arg}"' for arg in hook.get("args") or [])]))
+                       for event, groups in json.loads(path.read_text())["hooks"].items()
                        for group in groups for hook in group["hooks"]]
         except (*ERRORS, AttributeError):
             continue
         for event, command in entries:
             command = re.sub(r"\$\{?CLAUDE_PROJECT_DIR\}?", lambda _: str(root), command)
-            ours = r"assets/hooks/(?:stop|claude-code/orchestrate-resume)\.py"
+            ours = r"/(?:assets/hooks/stop|orchestrate-resume)\.py"  # the resume hook may be copied out of the skill
             named = re.search(rf"\"([^\"]*{ours})\"|'([^']*{ours})'|(\S*{ours})", command)
             if named:
                 yield path, event, Path(named[1] or named[2] or named[3])

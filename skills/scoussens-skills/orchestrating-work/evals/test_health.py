@@ -70,6 +70,17 @@ class HookHealth(base.Workspace):
                 (self.root / "copy").symlink_to(SKILL)
                 configured("$CLAUDE_PROJECT_DIR/copy")
                 self.assertEqual(fire(event), "")
+                script = "stop.py" if event == "Stop" else "claude-code/orchestrate-resume.py"
+                for path, runs in ((f"{SKILL}/assets/hooks/{script}", False), (f"/removed/assets/hooks/{script}", True)):
+                    settings.write_text(json.dumps({"hooks": {event: [{"hooks": [
+                        {"type": "command", "command": "python3", "args": ["-B", path, "claude", "${CLAUDE_PROJECT_DIR}"]}]}]}}))
+                    self.assertEqual(bool(fire(event)), runs, path)
+        copied = self.root / "my hooks/orchestrate-resume.py"
+        copied.parent.mkdir()
+        shutil.copy(SKILL / "assets/hooks/claude-code/orchestrate-resume.py", copied)
+        settings.write_text(json.dumps({"hooks": {"SessionStart": [{"hooks": [{"type": "command", "command": f'python3 "{copied}"'}]}]}}))
+        self.assertEqual(fire("SessionStart"), "")
+        configured(SKILL)
         self.assertTrue(self.invoke("stop.py", self.stop, "claude", self.root), "the settings entry itself still runs")
         for source in ("startup", "resume"):
             self.assertEqual(fire("SessionStart", source), "")
