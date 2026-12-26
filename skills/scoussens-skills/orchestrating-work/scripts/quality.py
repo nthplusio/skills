@@ -1192,6 +1192,10 @@ def cmd_brief(args):
         if problems:
             raise Refusal("the plan and the frozen criteria disagree: " + "; ".join(problems))
         _, task = task_scopes(run.plan, args.task)
+        if args.candidate_ref and (args.block_only or not run.final(run.rows[args.task])
+                                   or not recorder().top_of(run.meta["root"])):
+            raise Refusal("--candidate-ref goes with the full brief of a final check (a verifier with no verifies) in a "
+                          f"Git repository; {args.task} is not one")
         for ident in args.decision or []:
             if entry(run.ledger, ident) is None:
                 raise Refusal(f"{ident} is not in the decision ledger")
@@ -1230,8 +1234,10 @@ def cmd_brief(args):
         else:
             save_to = args.save_to or str(run.workspace / "inbox" / f"{args.task}.brief.md")
             candidate = None
-            if run.final(row) and (top := recorder().top_of(run.meta["root"])) and recorder().commit_of(top, "HEAD"):
-                brief["candidate"] = run.candidate_for(top, args.task, "HEAD", None)
+            ref = args.candidate_ref or "HEAD"
+            if run.final(row) and (top := recorder().top_of(run.meta["root"])) and (
+                    args.candidate_ref or recorder().commit_of(top, ref)):
+                brief["candidate"] = run.candidate_for(top, args.task, ref, None)
                 candidate = brief["candidate"]["commit"]
             text = brief_text(record, run.plan, run.ledger, run.meta, run.rows, args.task,
                               args.report, save_to, candidate)
@@ -1490,6 +1496,8 @@ def main(argv=None):
     p.add_argument("--report", help="adapter instructions for saving the handoff and reporting back")
     p.add_argument("--save-to", metavar="PATH", help="Tell the worker where to save the brief. This command "
                    "prints to stdout; redirect it to write a file.")
+    p.add_argument("--candidate-ref", metavar="REF", help="a final check only: the branch that holds the merged work it "
+                   "checks; defaults to HEAD. dispatch then uses the same ref")
     p.add_argument("--block-only", action="store_true")
     p = sub.add_parser("check")
     p.add_argument("workspace")

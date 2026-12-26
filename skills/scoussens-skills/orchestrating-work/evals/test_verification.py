@@ -4,6 +4,7 @@ Run with python3 -B -m unittest discover -s <this directory>.
 """
 
 import json
+import subprocess
 
 import test_operations
 from test_acceptance import GoalRuns
@@ -160,6 +161,73 @@ class PassedChecks(Repository):
                 self.write(path, "edited by the lead\n")
                 self.commit("edit")
                 self.assertEqual(self.advice()["advice"], "run")
+
+
+class GroupCandidates(Quality):
+    """A group merged on its own branch, which lacks unrelated work already on main."""
+
+    def git(self, *args):
+        return subprocess.run(["git", *args], cwd=self.root, check=True, env=self.env, capture_output=True,
+                              text=True).stdout.strip()
+
+    def merge(self, name, branch):
+        self.git("switch", "-q", branch)
+        base = self.git("rev-parse", "HEAD")
+        self.git("switch", "-q", "-c", f"work-{name}")
+        (self.root / f"packages/{name}").mkdir(parents=True)
+        (self.root / f"packages/{name}/new.py").write_text("new\n")
+        self.commit(name)
+        self.git("switch", "-q", branch)
+        self.git("merge", "-q", "--no-ff", "-m", f"merge {name}", f"work-{name}")
+        self.dispatch(name, "--brief", self.brief_file(name), "--start-commit", base)
+        self.finish(name, PASS.replace("feature/actual", f"work-{name}"))
+        return self.ok("integrate", "--task", name, "--commit", "HEAD", "--ref", f"work-{name}")["integration"]["commit"]
+
+    def begin(self, *finals):
+        (self.root / ".git/info/exclude").write_text("handoff.md\n.nthplusio-skills/\n")
+        self.start(task("parked"), task("cart", group="checkout"), task("total", group="checkout"), *finals,
+                   task("check-checkout", "verifier", dependsOn=["cart", "total"]))
+        self.q_ok("freeze")
+        self.git("branch", "trial")
+        self.merge("parked", "main")
+        self.merge("cart", "trial")
+        merged = self.merge("total", "trial")
+        self.git("switch", "-q", "main")
+        return merged
+
+    def test_a_group_check_reads_its_own_branch_and_leaves_other_work_to_the_final_check(self):
+        merged = self.begin(task("final", "verifier", dependsOn=["parked", "cart", "total"]))
+        # The checkout is on main, which lacks the group.
+        self.assertIn("cart, total", self.q_refused("brief", "--task", "check-checkout"))
+        brief = self.brief_file("check-checkout", "--candidate-ref", "trial")
+        self.assertIn(f"Check the integrated candidate `{merged}`", brief.read_text())
+        sent = self.dispatch("check-checkout", "--brief", brief)
+        self.assertEqual(sent["candidate"], merged)
+        self.finish("check-checkout", CHECKED + f"## Target\n`trial` at {merged}\n")
+        self.assertEqual(self.row("check-checkout")["resultStatus"], "success")
+        # The group's pass never stands in for the check of the whole.
+        self.assertIn("the final check final has not passed", self.ok("next")["acceptance"]["blockers"])
+        self.assertIn("does not contain", self.q_refused("brief", "--task", "final", "--candidate-ref", "trial"))
+        self.git("merge", "-q", "--no-ff", "-m", "merge the group", "trial")
+        whole = self.git("rev-parse", "HEAD")
+        self.launch("final")
+        self.finish("final", CHECKED + f"## Target\n`main` at {whole}\n")
+        accepted = self.ok("next")["acceptance"]
+        self.assertEqual((accepted["blockers"], accepted["candidate"]["commit"]), ([], whole))
+
+    def test_work_that_no_wider_check_covers_still_blocks_a_group_check(self):
+        for finals in ((), (task("check-parked", "verifier", dependsOn=["parked"]),)):
+            with self.subTest(finals=[t["name"] for t in finals]):
+                self.setUp()
+                self.begin(*finals)
+                said = self.q_refused("brief", "--task", "check-checkout", "--candidate-ref", "trial")
+                self.assertIn("parked", said)
+                self.assertIn("final check", said)
+
+    def test_only_a_final_check_takes_a_candidate(self):
+        self.start(task("a"), task("look", "verifier", verifies="a"))
+        self.q_ok("freeze")
+        self.assertIn("no verifies", self.q_refused("brief", "--task", "look", "--candidate-ref", "main"))
 
 
 class KnownFailures(Quality):

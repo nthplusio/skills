@@ -1605,7 +1605,7 @@ class Run:
 
     def candidate_for(self, top, name, ref, brief):
         """What a final check is sent to check, as dispatch records it. Refuses a candidate the brief does not
-        name, and one that lacks work recorded as integrated."""
+        name, and one that lacks work recorded as integrated, unless a wider final check answers for that work."""
         ref = ref or "HEAD"
         commit = commit_of(top, ref)
         if commit is None:
@@ -1616,13 +1616,19 @@ class Run:
                           "pass belongs to the commit it checked; send it a brief that names the full commit (its "
                           "first 12 characters are enough here), have it write that commit under ## Target as "
                           "`<integration branch> at <commit>`, and pass the brief with --brief")
+        mine = covered(self.tasks, self.tasks[name])
+        wider = [reach for row in self.rows.values() if self.final(row) and row["name"] in self.tasks
+                 and not self.superseded(row["name"]) and mine < (reach := covered(self.tasks, self.tasks[row["name"]]))]
         behind = [other for other, row in self.rows.items() if self.integrated(row) and row["integration"]["commit"]
+                  and (other in mine or not any(other in reach for reach in wider))
                   and commit_of(top, row["integration"]["commit"])
                   and git(top, "merge-base", "--is-ancestor", row["integration"]["commit"], commit) is None]
         if behind:
             raise Refusal(f"candidate {commit[:12]} ({ref}) does not contain the integration commit of "
                           f"{', '.join(behind)}, so a pass would not cover that work; pass the integration branch "
-                          "with --candidate-ref")
+                          "with --candidate-ref" + ("" if mine.issuperset(behind) else
+                          ", or, for a check of one group, keep a final check whose dependsOn lists the group's tasks "
+                          "and the rest"))
         return {"commit": commit, "ref": ref, "worktree": worktree_digest(top, self.workspace, self.candidate_globs()),
                 "at": now()}
 
@@ -1651,7 +1657,7 @@ class Run:
                 blockers.append(f"the final check {r['name']} no longer covers the candidate: {self.moved(r)}")
             legacy = legacy or (ev is None and r["resultStatus"] == "success")
         candidate = None
-        for r in finals:
+        for r in sorted(finals, key=lambda r: len(covered(self.tasks, self.tasks.get(r["name"], {})))):  # the widest wins
             if r.get("evidence"):
                 candidate = {"commit": r["evidence"]["candidate"]["commit"], "ref": r["evidence"]["candidate"]["ref"],
                              "checked": r["evidence"]["checked"], "task": r["name"]}
@@ -4194,7 +4200,8 @@ def cmd_dispatch(args):
         elif launch and (original := assignment["issued"].get("candidate")):
             evidence = {"candidate": original, "checked": None}
         elif run.final(row) and top:  # a final check is bound to the candidate commit it was sent to check
-            evidence = {"candidate": run.candidate_for(top, args.task, args.candidate_ref, brief), "checked": None}
+            ref = args.candidate_ref or assignment["issued"].get("candidate", {}).get("ref")
+            evidence = {"candidate": run.candidate_for(top, args.task, ref, brief), "checked": None}
         elif args.candidate_ref:
             raise Refusal("--candidate-ref goes with a final check (a verifier with no verifies) in a Git repository; "
                           f"{args.task} is not one")
