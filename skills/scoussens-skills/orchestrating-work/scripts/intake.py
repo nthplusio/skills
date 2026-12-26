@@ -86,12 +86,18 @@ def message_origin(message, owner=None):
     return "original"
 
 
+EXPORT_SECONDS = 180  # A long lead thread can take over 30 seconds to export beside another command.
+
+
 def amp_originals(thread, owner, since):
     """Read the current export and retain only the filtered originals."""
     try:
         result = subprocess.run(["amp", "threads", "export", thread], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                                check=True, timeout=30)
+                                check=True, timeout=EXPORT_SECONDS)
         export = json.loads(result.stdout)
+    except subprocess.TimeoutExpired:
+        raise Refusal(f"amp threads export did not finish in {EXPORT_SECONDS} seconds; nothing was verified. "
+                      "Wait for other exports of this thread to finish, then retry") from None
     except (OSError, subprocess.SubprocessError, ValueError):
         raise Refusal("cannot verify the Amp owner or full lead thread export; restore access and retry amp-sources") from None
     return classify_amp(export, thread, owner, since)
