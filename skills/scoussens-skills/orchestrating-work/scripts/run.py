@@ -4147,8 +4147,9 @@ def cmd_dispatch(args):
         reserved = run.slots.get(args.task) or reservation(run, row, assignment)
         change = assignment.get("deviation")
         reason = " ".join((args.reason or "").split())
-        if args.reason is not None and not change:
-            raise Refusal("--reason records a confirmed difference at dispatch; it cannot authorize a send")
+        unexplained = "--reason records a confirmed difference at dispatch; it cannot authorize a send"
+        if args.reason is not None and not change and (seated or not assignment.get("launchReceipt")):
+            raise Refusal(unexplained)
         model = args.model or task["model"]
         if seated:
             model = change["actual"].get("model", assignment["model"]) if change else assignment["model"]
@@ -4171,8 +4172,12 @@ def cmd_dispatch(args):
         if inbox and exact != inbox["brief"]:
             raise Refusal("recover the worker's exact saved inbox brief. Do not send another brief")
         stale = None
+        if launch and not seated and brief is not None and digest != assignment["brief"]:
+            change = received_brief(run, row, reserved, assignment, launch, brief)
+        if args.reason is not None and not change:
+            raise Refusal(unexplained)
         expected = assignment["brief"]
-        if expected and not seated and (launch or row["reserved"]) and digest != expected:
+        if expected and not seated and not change and (launch or row["reserved"]) and digest != expected:
             raise Refusal("recover the exact issued brief for this attempt. Do not send another brief")
         if run.quality and brief is not None:
             quality = sibling("quality")
@@ -4304,6 +4309,24 @@ def cmd_dispatch(args):
                 "candidate": evidence["candidate"]["commit"] if evidence else None,
                 "running": len(run.running()),
                 "warnings": warnings}
+
+
+def received_brief(run, row, slot, assignment, launch, text):
+    """Without seats no inbox shows what an observed worker received, so the lead supplies it. Match it to the brief
+    issued before the start and use that one's terms. Returns the deviation to explain when the text was corrected."""
+    quality = sibling("quality")
+    if not run.quality or run.ledger_fault:
+        return None
+    inbox = {"digest": quality.sha(text.rstrip().encode()), "criteria": quality.received_criteria(text)}
+    issued = inbox_issue(run, row, slot, {"inbox": inbox, "gate": launch})
+    if not issued or not (assignment["brief"] or quality.brief_problem(
+            run.quality, run.plan, run.ledger, row["name"], text, run.workspace)):
+        return None
+    assignment.update(issued=issued, brief=issued["digest"])
+    if inbox["digest"] == issued["digest"]:
+        return None
+    return {"planned": {"brief": issued["digest"]}, "actual": {"brief": inbox["digest"]},
+            "receipt": launch["observation"]}
 
 
 def read_brief(run, row, task, path, kind, recording=False):

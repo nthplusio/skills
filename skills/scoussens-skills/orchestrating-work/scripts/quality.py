@@ -576,7 +576,12 @@ def brief_problem(record, plan, ledger, name, text, workspace, brief=None):
     carried = re.findall(rf"^{re.escape(MARKER)} (\S+)", text, re.M)
     if len(headings) > 1 or len(carried) > 1:
         return f"the brief for {name} contains multiple criteria blocks or digest lines"
-    if expected in text and headings:
+    _, task = task_scopes(plan, name)
+    if task["type"] == "verifier" and not task.get("verifies"):
+        same = expected in text
+    else:  # Its own criteria and rulings decide. The run-wide digest also moves when another task gains criteria.
+        same = expected.rsplit(" (criteria ", 1)[0] + " (criteria " in text
+    if same and headings:
         return None
     current = expected.rsplit(MARKER, 1)[1].split()[0]
     fix = f"generate it again with `{CLI} brief {workspace} --task {name}`"
