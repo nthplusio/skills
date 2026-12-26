@@ -49,7 +49,7 @@ quality.py check <workspace> --writer <you> --seen <token> --criterion R1 fix-lo
   [--fresh-until <time>] [--depends-on Q3] [--decision D#]...
 ```
 
-In Git, commit the integrated work before generating the final brief. The full brief names HEAD and puts its commit in the handoff template. If you dispatch with a different `--candidate-ref`, prepare the brief against that checkout. A change outside the run records can invalidate the overall verdict even when an individual file still passes.
+In Git, commit the integrated work before generating the final brief. The full brief names HEAD, or the branch you pass as `--candidate-ref`, and puts its commit in the handoff template. `dispatch` uses the brief's ref unless you pass another. A change outside the run records can invalidate the overall verdict even when an individual file still passes.
 
 For work integrated in place, the final verifier's full brief lists each literal file in its dependencies' `pathsAllowed` and the digest of its bytes. If any listed file changes or disappears, send a fresh verifier attempt before recording a pass or delivering the goal. This applies even before the first `check`, after `resume`, and when the check names a different file, folder or revision.
 

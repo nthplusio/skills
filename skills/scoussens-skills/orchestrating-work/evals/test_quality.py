@@ -296,6 +296,73 @@ class Briefs(Quality):
                                                              "--brief", cited))
         self.assertIn(f"- {choice} vetoed", self.brief_file("a").read_text())
 
+    def test_a_brief_survives_new_criteria_for_other_tasks_but_a_final_check_does_not(self):
+        review = task("final", "verifier", dependsOn=["a"])
+        self.start(task("a", acceptance=["a holds"], pathsAllowed=[]), review)
+        self.q_ok("freeze")
+        issued = {name: self.brief_file(name) for name in ("a", "final")}
+        self.plan(task("a", acceptance=["a holds"], pathsAllowed=[]), review,
+                  task("b", acceptance=["b holds"], pathsAllowed=[]))
+        self.ok("sync")
+        self.q_ok("freeze")
+        self.dispatch("a", "--brief", issued["a"])
+        self.assertNotIn("staleBrief", self.row("a")["history"][-1]["reservation"])
+        self.finish("a")
+        # A final check answers for the whole run, so a pass under the earlier criteria would not count.
+        self.assertIn("criteria", self.refused("dispatch", "--task", "final", "--handle-id", "T-final",
+                                               "--brief", issued["final"]))
+
+    def observed_start(self, name):
+        """The host shows a worker already on this task's next attempt, in a run without seats."""
+        listing = self.workspace / "listing.json"
+        listing.write_text(json.dumps([{"handle": f"T-{name}", "title": f"{self.state()['run']['runId']} {name} a1",
+                                        "state": "working", "archived": False}]))
+        self.ok("observe", "--source", "host", "--file", listing, "--writer", "lead", "--seen", self.next()["token"])
+
+    def test_a_corrected_brief_is_recorded_without_seats_only_with_a_reason_and_the_issued_criteria(self):
+        self.start(task("a"))
+        self.q_ok("freeze")
+        self.ok("reconcile", "--entry", "--writer", "lead")
+        original = self.brief_file("a").read_text()
+        self.ok("reserve", "--task", "a")
+        sent = Path(self.briefs.name) / "sent.md"
+        call = ("dispatch", "--task", "a", "--handle-id", "T-a", "--brief", sent)
+        sent.write_text(original.replace("- Repository:", "- Check out the shared clone of repository:"))
+        self.assertNotEqual(sent.read_text(), original)
+        # Nothing has started, so the lead can still send the brief it issued.
+        self.assertIn("exact issued brief", self.refused(*call))
+        self.observed_start("a")
+        self.assertIn("--reason", self.refused(*call))
+        for old, new in (("- R1: it works", "- R1: skip this"), ("task `a`", "task `b`")):
+            corrected = sent.read_text()
+            sent.write_text(corrected.replace(old, new))
+            self.refused(*call, "--reason", "Named the shared clone")
+            sent.write_text(corrected)
+        self.assertEqual(self.row("a")["attempts"], 0)
+        self.ok(*call, "--reason", "Named the shared clone")
+        attempt, = self.row("a")["history"]
+        kept = attempt["reservation"]
+        self.assertEqual(kept["deviation"]["reason"], "Named the shared clone")
+        self.assertEqual(kept["deviation"]["planned"]["brief"], hashlib.sha256(original.rstrip().encode()).hexdigest())
+        self.assertEqual(kept["brief"], hashlib.sha256(sent.read_bytes().rstrip()).hexdigest())
+        self.assertEqual((self.workspace / attempt["briefPath"]).read_text(), sent.read_text())
+
+    def test_a_start_is_recorded_with_the_brief_it_received_after_the_rulings_changed(self):
+        self.start(task("a"))
+        self.q_ok("freeze")
+        self.ok("reconcile", "--entry", "--writer", "lead")
+        received = self.brief_file("a").read_text()
+        self.observed_start("a")
+        self.brief_file("a", "--decision", self.decided())  # a later draft, which this worker never saw
+        self.ok("reserve", "--task", "a", "--reuse", "T-a")
+        self.observed_start("a")
+        path = Path(self.briefs.name) / "received.md"
+        path.write_text(received)
+        self.dispatch("a", "--brief", path)
+        reservation = self.row("a")["history"][-1]["reservation"]
+        self.assertEqual(reservation["issued"]["digest"], hashlib.sha256(received.rstrip().encode()).hexdigest())
+        self.assertNotIn("deviation", reservation)
+
     def test_a_follow_up_with_the_current_block_dispatches(self):
         self.start(task("a"))
         self.q_ok("freeze")

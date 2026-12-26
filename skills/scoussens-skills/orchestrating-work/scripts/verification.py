@@ -124,7 +124,7 @@ def untouched(run, row, members, work):
         return False
     candidate = evidence["candidate"]
     head = recorder.commit_of(top, candidate["ref"])
-    if head is None or candidate["worktree"] != recorder.worktree_digest(top, run.workspace, run.candidate_globs()):
+    if head is None or run.edited_since(top, candidate):
         return False
     changed = recorder.changed_paths(top, run.workspace, candidate["commit"], head)
     # A path no other task owns, such as a lockfile the lead edited, may affect the group.

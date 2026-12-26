@@ -10,7 +10,9 @@ Set the same `group` on tasks whose changes ship together or touch the same feat
 
 Give a group one verifier with no `verifies`, whose `dependsOn` lists the group's tasks. It launches after all of them are merged, so it reads the combined change. Give a task its own `verifies` check only when a mistake there is costly, and set `hardToUndo` on that task when the damage is hard to reverse, such as billing, deletion or a data migration.
 
-Keep the whole-run final check as well when the run has several groups.
+When the group is merged on a branch other than your checkout's, pass that branch to `quality.py brief` as `--candidate-ref`. `dispatch` then uses the same one.
+
+Keep a whole-run final check as well when the run holds any work outside the group. Its `dependsOn` lists the group's tasks and the rest. The group's check may then read a branch that lacks the other work. Without a wider final check, the recorder refuses that branch, because no check would cover what it lacks. Keep that wider check in the plan: if you remove it, the group's pass stops counting. The group's pass never accepts the run.
 
 ## Five questions
 
