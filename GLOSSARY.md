@@ -48,6 +48,10 @@ _Avoid_: main profile, default profile
 The model and effort a **Seat** switches to after its **Primary** hits a confirmed usage limit; a **Seat** without one waits instead.
 _Avoid_: fallback, backup profile, backup role
 
+**Eligibility**:
+Whether a task may start now, either on a new **Worker** or on a named one that is free; when it may not, the first reason why.
+_Avoid_: preflight, launch gate, readiness
+
 ### Goals and results
 
 **Goal**:
