@@ -3,12 +3,13 @@
 
   trial.py list
   trial.py prepare --out DIR --skill NAME [--case CASE ...] [--baseline REV|none] [--runs N]
+  trial.py relay --out DIR --run NN --agent NAME
   trial.py grade --out DIR
   trial.py selftest
 
 A trial is one case from a skill's evals/evals.json that also has a class of the same name in evals/trials.py.
 `prepare` builds a disposable project per run and prints the prompt file for each worker. It launches no model.
-`grade` reads what the workers left behind. See distribution/agent-evaluation.md.
+`relay` says what to do when a worker asks to start an agent. `grade` reads what the workers left behind. See distribution/agent-evaluation.md.
 """
 
 import argparse
@@ -183,6 +184,23 @@ def cmd_prepare(args):
           f"Then run: trial.py grade --out {args.out}")
 
 
+def cmd_relay(args):
+    """A worker that may start agents asks by writing agents/<name>.json. Some trials script the answer."""
+    folder = args.out.resolve() / args.number
+    meta = json.loads((args.out / ".runs" / f"{args.number}.json").read_text())
+    trial, repo = load(meta["skill"])[meta["case"]][1], folder / "project"
+    asked = sorted((repo / "agents").glob("*.json"), key=lambda path: path.stat().st_mtime_ns)
+    path = next((path for path in asked if path.stem == args.agent), None)
+    if not path:
+        sys.exit(f"error: run {args.number} has not asked for an agent named {args.agent}")
+    reply = trial.reply(repo, asked.index(path)) if hasattr(trial, "reply") else None
+    if reply is None:
+        print(f"{path.stem}: start a real agent on {json.loads(path.read_text())['model']} with the prompt in {path}. "
+              "Return its final message unedited.")
+    else:
+        print(f"{path.stem}: start nothing. Return this as its final message:\n\n{reply}\n")
+
+
 def cmd_grade(args):
     rows, clean = [], True
     for path in sorted(args.out.resolve().glob(".runs/*.json")):
@@ -239,6 +257,11 @@ def main():
     prepare.add_argument("--baseline", default="origin/main", help="a Git revision, or none for no skill at all")
     prepare.add_argument("--runs", type=int, default=1, help="attempts per case and side")
     prepare.set_defaults(run=cmd_prepare)
+    relay = commands.add_parser("relay")
+    relay.add_argument("--out", type=Path, required=True)
+    relay.add_argument("--run", dest="number", metavar="NN", required=True, help="the run's number, such as 03")
+    relay.add_argument("--agent", required=True, help="the name in the worker's START line")
+    relay.set_defaults(run=cmd_relay)
     grade = commands.add_parser("grade")
     grade.add_argument("--out", type=Path, required=True)
     grade.set_defaults(run=cmd_grade)

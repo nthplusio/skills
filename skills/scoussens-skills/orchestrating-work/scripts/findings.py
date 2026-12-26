@@ -54,8 +54,10 @@ def parse(raw, *, check=None, failed=False):
             item.setdefault("criteria", list(check["criteria"]))
         if not exact(item.get("result")):
             raise Invalid("a finding needs an exact result: file path and digest, revision of a scope or dated receipt")
-        if not item.get("criteria"):
-            raise Invalid("a finding needs affected criteria")
+        if item["severity"] == "advisory":
+            item.setdefault("criteria", [])  # advice may concern none of them
+        elif not item.get("criteria"):
+            raise Invalid("a defect needs affected criteria")
         for field in ("criteria", "tasks"):
             values = item.get(field, [])
             if not isinstance(values, list) or not all(map(text, values)):

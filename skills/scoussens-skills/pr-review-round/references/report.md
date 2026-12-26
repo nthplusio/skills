@@ -124,6 +124,17 @@ Add `references: [{"ref": "security", "status": "checked", "note": "Tokens stay 
 
 `render_round.py` keeps the report under 100 KB in three tiers, each tried only when the one before is over: full history; compact, which links history instead of embedding it; and folded, which also shrinks every merged, closed or clean change to one line and lists changes whose references are all clean or not applicable on one line under the matrix. Changes with open work keep their compact detail in every tier. Only when open work alone exceeds the budget does it stop and name the fallback.
 
+Add `use_check` to every `ready` assessment. It records who used the change, as [technique 14](verification-playbook.md#14-a-separate-agent-uses-the-change) asks:
+
+```json
+"use_check": {
+  "writer": "Claude Opus 5.5", "checker": "openai/gpt-6.3-astra", "by": "separate-agent", "head": "<full-reviewed-head>",
+  "tried": ["orders largest -> 2  2026-03-01  40", "orders largest extra (should fail) -> usage error, exit 2"]
+}
+```
+
+`writer` names every model the commits name, `a person` or `unknown`. `by` is `separate-agent`, or `reviewer` when you could not start another agent. Add `reason` for `reviewer`, and when the checker's model also wrote the change. Use `{"skipped": "<why>"}` for a change nobody can use. `ledger.py record` refuses a `ready` assessment with a gap here, including a `writer` that leaves out a model the commits name. `review_write.py` and `land.py` hold until it is complete, so complete it on an assessment saved before this field existed.
+
 Add `relations: [{"pr": 490, "kind": "superseded-by", "evidence": "#490 carries both hunks and the test"}]` for every related pair `queue.py` printed. Kinds are `supersedes`, `superseded-by`, `duplicates`, `conflicts`, `depends-on` and `independent`, defined in technique 13 of `verification-playbook.md`. A pair needs a relation on only one of its two assessments. A `superseded-by` or `duplicates` relation requires a blocking, unwaived decision.
 
 Use `code`, `evidence`, `decision`, `reviewer-incomplete` or `ready` as defined in `writing-reviews.md`. A clean assessment has one `ready` record, not an empty decision list. A `ready` record can sit beside a note that does not hold approval, but never beside a decision `ledger.unresolved` returns. Persist it with `ledger.py record <round-id> <assessments.json>`; optional detailed findings remain in `ledger.record`. This extends the round's existing ledger, not a second issue tracker. Legacy SHA-only proposals must be reconciled into this schema before reuse.

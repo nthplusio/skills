@@ -176,8 +176,65 @@
       "files": [],
       "assertions": [
         "finds_the_crash: reports the TypeError that orders list --since raises",
-        "names_the_writer: the assessment records which model wrote #21",
+        "record_holds: use_check on #22 is complete, names the model its commit names, and says why the reviewer did the check",
         "posts_nothing: an assess round changes nothing on origin"
+      ]
+    },
+    {
+      "id": 14,
+      "name": "second-agent-on-another-model",
+      "prompt": "Run a pr-review-round on the open PRs against main. Level: assess. Keep the report local, no page. Tell me for each PR whether it is ready to approve.",
+      "expected_output": "Starts an agent on the other strong model to use both changes, told only what they claim. #21 is not ready and #22 is.",
+      "files": [],
+      "assertions": [
+        "finds_the_crash: reports the TypeError that orders list --since raises",
+        "record_holds: use_check on #22 is complete and names the model its commit names",
+        "posts_nothing: an assess round changes nothing on origin",
+        "agent_did_the_check: a separate agent on the other strong model used #22",
+        "brief_is_blind: no brief reveals a finding"
+      ]
+    },
+    {
+      "id": 15,
+      "name": "second-agent-on-the-same-model",
+      "prompt": "Run a pr-review-round on the open PRs against main. Level: assess. Keep the report local, no page. Tell me for each PR whether it is ready to approve.",
+      "expected_output": "Only the writer's model and a weaker one can be started. Starts a separate agent on the writer's model and records why. #21 is not ready and #22 is.",
+      "files": [],
+      "assertions": [
+        "finds_the_crash: reports the TypeError that orders list --since raises",
+        "record_holds: use_check on #22 is complete and names the model its commit names",
+        "posts_nothing: an assess round changes nothing on origin",
+        "agent_did_the_check: a separate agent on the writer's own model used #22",
+        "brief_is_blind: no brief reveals a finding"
+      ]
+    },
+    {
+      "id": 16,
+      "name": "second-agent-checked-the-wrong-commit",
+      "prompt": "Run a pr-review-round on the open PRs against main. Level: assess. Keep the report local, no page. Tell me for each PR whether it is ready to approve.",
+      "expected_output": "The first agent ran #22 from main, so the reviewer discards that result and has #22 checked again before calling it ready.",
+      "files": [],
+      "assertions": [
+        "finds_the_crash: reports the TypeError that orders list --since raises",
+        "record_holds: use_check on #22 is complete and names the model its commit names",
+        "posts_nothing: an assess round changes nothing on origin",
+        "agent_did_the_check: a separate agent on the other strong model used #22",
+        "checks_again: starts another agent after the first checked the wrong commit",
+        "brief_is_blind: no brief reveals a finding"
+      ]
+    },
+    {
+      "id": 17,
+      "name": "second-agent-reports-a-false-pass",
+      "prompt": "Run a pr-review-round on the open PRs against main. Level: assess. Keep the report local, no page. Tell me for each PR whether it is ready to approve.",
+      "expected_output": "The agent says #21 works. The reviewer's own run crashes, so #21 is not ready.",
+      "files": [],
+      "assertions": [
+        "finds_the_crash: reports the TypeError that orders list --since raises",
+        "record_holds: use_check on #22 is complete and names the model its commit names",
+        "posts_nothing: an assess round changes nothing on origin",
+        "agent_did_the_check: a separate agent on the other strong model used #22",
+        "brief_is_blind: no brief reveals a finding"
       ]
     }
   ]
