@@ -493,6 +493,26 @@ class AmpCardReplies(CardFixture):
         self.assertIn("Reconcile launch ruling", self.ok("next")["launchBudget"]["reason"])
         self.refused("reserve", "--task", "dates")
 
+    def test_a_gap_in_the_leads_messages_is_not_blamed_on_the_launch_ruling(self):
+        release = self.launch_options()[1]
+        card = self.show(options=self.launch_options(), question=f"Worker start limit for goal {self.goal}?")
+        self.publish(card, self.answer("D1b. " + release))
+        self.record_answer("D1b. " + release)
+        self.link(purpose="budget")
+        self.ok("budget", "--decision", "D1", "--unlimited", *self.writer())
+        self.enter()
+        self.assertIsNone(self.ok("next")["launchBudget"]["reason"])
+        saved = self.export.read_text()
+        self.export.unlink()
+        self.assertIn("gap", self.ok("intake-sync", "--role", "lead", *self.writer())["receipt"])
+        reason = self.ok("next")["launchBudget"]["reason"]
+        self.assertIn("intake-sync --role lead", reason)
+        self.assertNotIn("Reconcile launch ruling", reason)
+        self.refused("reserve", "--task", "dates")
+        self.export.write_text(saved)
+        self.ok("intake-sync", "--role", "lead", *self.writer())
+        self.assertIsNone(self.ok("next")["launchBudget"]["reason"])
+
     def test_saved_amp_part_cannot_supply_a_launch_permission(self):
         self.env["ORCHESTRATE_OBSERVATIONS"] = str(self.host_file)
         self.publish()
