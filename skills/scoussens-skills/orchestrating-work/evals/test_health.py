@@ -37,6 +37,58 @@ class HookHealth(base.Workspace):
         script.write_text(code)
         return script
 
+    def test_the_plugin_ships_every_hook_and_yields_to_a_working_settings_entry(self):
+        shipped = json.loads((SKILL / "hooks/hooks.json").read_text())["hooks"]
+        self.assertEqual(set(shipped), {"SessionStart", "Stop", "UserPromptSubmit", "Interrupt"})
+        self.plan(task("a"))
+        self.ok("init", "--watchdog")
+        settings = self.root / ".claude/settings.json"
+        settings.parent.mkdir()
+        env = {**self.env, "CLAUDE_PLUGIN_ROOT": str(SKILL), "CLAUDE_PROJECT_DIR": str(self.root),
+               "CLAUDE_CONFIG_DIR": str(self.root / "personal")}
+
+        def fire(event, source="compact"):
+            command = shipped[event][0]["hooks"][0]["command"]
+            sent = {**self.stop, "hook_event_name": event, "source": source}
+            return subprocess.check_output(command, shell=True, input=json.dumps(sent), text=True, env=env, timeout=10)
+
+        def configured(path):
+            hooks = [{"type": "http", "url": "https://example.test"}, {"type": "command", "command": "echo \"it's"}]
+            settings.write_text(json.dumps({"hooks": {event: [{"hooks": [*hooks, {"type": "command", "command": command}]}] for event, command in (
+                ("Stop", f'python3 -B "{path}/assets/hooks/stop.py" claude "$CLAUDE_PROJECT_DIR"'),
+                ("SessionStart", f"/usr/bin/python3 -B {path}/assets/hooks/claude-code/orchestrate-resume.py"))}}))
+
+        for event in ("Stop", "SessionStart"):
+            with self.subTest(event=event):
+                settings.unlink(missing_ok=True)
+                self.assertIn(str(self.workspace if event == "Stop" else self.root), fire(event))
+                configured("/removed/by/an/update")
+                self.assertTrue(fire(event))
+                configured(SKILL)
+                self.assertEqual(fire(event), "")
+                (self.root / "copy").unlink(missing_ok=True)
+                (self.root / "copy").symlink_to(SKILL)
+                configured("$CLAUDE_PROJECT_DIR/copy")
+                self.assertEqual(fire(event), "")
+                script = "stop.py" if event == "Stop" else "claude-code/orchestrate-resume.py"
+                for path, runs in ((f"{SKILL}/assets/hooks/{script}", False), (f"/removed/assets/hooks/{script}", True)):
+                    settings.write_text(json.dumps({"hooks": {event: [{"hooks": [
+                        {"type": "command", "command": "python3", "args": ["-B", path, "claude", "${CLAUDE_PROJECT_DIR}"]}]}]}}))
+                    self.assertEqual(bool(fire(event)), runs, path)
+        copied = self.root / "my hooks/orchestrate-resume.py"
+        copied.parent.mkdir()
+        shutil.copy(SKILL / "assets/hooks/claude-code/orchestrate-resume.py", copied)
+        settings.write_text(json.dumps({"hooks": {"SessionStart": [{"hooks": [{"type": "command", "command": f'python3 "{copied}"'}]}]}}))
+        self.assertEqual(fire("SessionStart"), "")
+        configured(SKILL)
+        self.assertTrue(self.invoke("stop.py", self.stop, "claude", self.root), "the settings entry itself still runs")
+        for source in ("startup", "resume"):
+            self.assertEqual(fire("SessionStart", source), "")
+            configured("/home/dev/.claude/plugins/cache/market/orchestrating-work/0.0.0")
+            self.assertIn(str(settings), json.loads(fire("SessionStart", source))["systemMessage"])
+            configured(SKILL)
+        self.assertEqual(self.faults(), [])
+
     def test_twenty_full_stops_with_ten_thousand_unrelated_notes(self):
         self.plan(task("a"))
         self.ok("init", "--watchdog")

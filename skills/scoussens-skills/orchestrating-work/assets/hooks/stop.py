@@ -33,6 +33,8 @@ def main():
         root = Path(directory)
         if client not in ("claude", "codex") or not (root / ".orchestrate").is_dir():
             return
+        if diagnostics.duplicate(hook, root):
+            return
         if hook == "UserPromptSubmit" and not pause:
             alerts = diagnostics.notices(root / ".orchestrate", writer)
             if alerts:

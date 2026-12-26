@@ -32,7 +32,6 @@
       "name": "agent-handoff",
       "source": "./skills/scoussens-skills/agent-handoff",
       "description": "Writes actionable handoffs with a state-checking preflight, essential context, and dependency-ordered actions with completion criteria. Use only when explicitly asked to write a handoff, brief the next session, or package work for a subagent or person. Not for conversation summaries, status or standup updates, plans for unstarted work, commit messages, or PR descriptions.",
-      "version": "0.0.0",
       "category": "productivity",
       "strict": false,
       "homepage": "https://github.com/nthplusio/skills/tree/main/skills/scoussens-skills/agent-handoff"
@@ -41,7 +40,6 @@
       "name": "auditing-business-rules",
       "source": "./skills/scoussens-skills/auditing-business-rules",
       "description": "Audits business-rule consistency, code conformance, and proposed changes against a versioned policy registry, with evidence and explicit gaps. Use when asked to audit business rules, assess a specification's policy impact, or review a code change against approved rules. Does not approve policy or claim unexamined code conforms.",
-      "version": "0.0.0",
       "category": "productivity",
       "strict": false,
       "dependencies": [
@@ -53,7 +51,6 @@
       "name": "business-rules-catalogue",
       "source": "./skills/scoussens-skills/business-rules-catalogue",
       "description": "Derives code-enforced business rules, has a second reader check them, and builds an explorer for business owners to review and export corrections. Use only when explicitly asked to catalogue business logic, find where it lives, or refresh the rules explorer. Not for explaining one function, reviewing a PR, or documenting an API.",
-      "version": "0.0.0",
       "category": "productivity",
       "strict": false,
       "homepage": "https://github.com/nthplusio/skills/tree/main/skills/scoussens-skills/business-rules-catalogue"
@@ -62,7 +59,6 @@
       "name": "chrome-extensions",
       "source": "./skills/scoussens-skills/chrome-extensions",
       "description": "Builds, debugs, and publishes Chrome extensions with Manifest V3 patterns, rules for the most common broken builds, chrome.* API references, and Chrome Web Store listing, permission-justification, and privacy-policy guidance.",
-      "version": "0.0.0",
       "category": "productivity",
       "strict": false,
       "homepage": "https://github.com/nthplusio/skills/tree/main/skills/scoussens-skills/chrome-extensions"
@@ -71,7 +67,6 @@
       "name": "configuring-skills",
       "source": "./skills/scoussens-skills/configuring-skills",
       "description": "Sets and checks the settings that skills in this pack read, such as PR review references, round defaults and ticket-policy pointers, in one committed repository file and one personal file that can target a repository. Use when setting up skills or code reviews for a repository, changing a skill's defaults, seeing where a setting comes from, or adding a settings section to a new skill. Not for running the skill being configured or for storing secrets.",
-      "version": "0.0.0",
       "category": "productivity",
       "strict": false,
       "homepage": "https://github.com/nthplusio/skills/tree/main/skills/scoussens-skills/configuring-skills"
@@ -80,7 +75,6 @@
       "name": "consolidating-orchestration",
       "source": "./skills/scoussens-skills/consolidating-orchestration",
       "description": "Cleans up the repository when orchestration finishes. Use to condense a finished plan in place, record what shipped and what remains, and turn lasting decisions into linked architecture decision records (ADRs). Not for live progress reports, deciding open questions or deleting run state.",
-      "version": "0.0.0",
       "category": "productivity",
       "strict": false,
       "homepage": "https://github.com/nthplusio/skills/tree/main/skills/scoussens-skills/consolidating-orchestration"
@@ -89,7 +83,6 @@
       "name": "dashboard",
       "source": "./skills/scoussens-skills/dashboard",
       "description": "Renders a producer-owned status file as a self-contained HTML page for non-technical readers and refreshes it at the user's chosen destination. Use for a run dashboard, thread status page, subagent progress view, or a coordinating skill's report. The producer determines status; this skill renders the record rather than judging it.",
-      "version": "0.0.0",
       "category": "productivity",
       "strict": false,
       "dependencies": [
@@ -101,7 +94,6 @@
       "name": "decision-needed",
       "source": "./skills/scoussens-skills/decision-needed",
       "description": "Turns every question put to the user into a short decision card, ask and recommendation first, then why it is asked and options traced through an example, with evidence in a linked notes file. Records each in a ledger, shows it once, then counts open and blocking ones in one line.",
-      "version": "0.0.0",
       "category": "productivity",
       "strict": false,
       "homepage": "https://github.com/nthplusio/skills/tree/main/skills/scoussens-skills/decision-needed"
@@ -110,7 +102,6 @@
       "name": "designing-questionnaires",
       "source": "./skills/scoussens-skills/designing-questionnaires",
       "description": "Researches requirements, coordinates category research when needed, and reviews feedback through a concise questionnaire with a JSONL planning handoff. Can post owner-approved asks to a team chat channel (Microsoft Teams, Slack or another) and watch it for answers. Use when asked to collect team feedback on requirements, create a design questionnaire, apply responses and republish the same questionnaire, or post questionnaire asks to a channel and check it for replies.",
-      "version": "0.0.0",
       "category": "productivity",
       "strict": false,
       "homepage": "https://github.com/nthplusio/skills/tree/main/skills/scoussens-skills/designing-questionnaires"
@@ -119,7 +110,6 @@
       "name": "explain-to",
       "source": "./skills/scoussens-skills/explain-to",
       "description": "Fits explanations to a named reader and resolves audience/output settings for caller skills, reusing known choices. Use to explain to a PM or customer, teach a concept, write an overview for someone outside the code, or revise an explanation that is too technical or vague. Not for one-line facts, commit messages, or change summaries for the developer who made the change.",
-      "version": "0.0.0",
       "category": "productivity",
       "strict": false,
       "homepage": "https://github.com/nthplusio/skills/tree/main/skills/scoussens-skills/explain-to"
@@ -128,7 +118,6 @@
       "name": "following-playbooks",
       "source": "./skills/scoussens-skills/following-playbooks",
       "description": "Gives a step-by-step method for one piece of work, covering bug fixes, refactors, performance work, investigations, prototypes, features, visual matching, evaluations, checking finished work, opening a PR, getting one PR ready, and picking up earlier work.",
-      "version": "0.0.0",
       "category": "productivity",
       "strict": false,
       "homepage": "https://github.com/nthplusio/skills/tree/main/skills/scoussens-skills/following-playbooks"
@@ -137,7 +126,6 @@
       "name": "good-color-and-type",
       "source": "./skills/scoussens-skills/good-color-and-type",
       "description": "Design rules for color and typography in interfaces — one brand color plus neutrals, 60-30-10, a 50–900 scale, role-named tokens, states, dark mode, contrast, then type anatomy, spacing, a ratio type scale, weights, pairing and fine details, with one cheatsheet.",
-      "version": "0.0.0",
       "category": "productivity",
       "strict": false,
       "homepage": "https://github.com/nthplusio/skills/tree/main/skills/scoussens-skills/good-color-and-type"
@@ -146,7 +134,6 @@
       "name": "harness-discovery",
       "source": "./skills/scoussens-skills/harness-discovery",
       "description": "Discovers agent capabilities and repository ticket conventions, saving sourced facts by harness and mapping each harness's own agents onto the pack's delegate and helper terms. Covers sessions, subagents, wake-ups, skills, instructions, questions, models, and HTML destinations. Use when pstack-sync, dashboard, or another caller needs discovery, when a saved evaluation is due, or for /harness-discovery. For one saved fact, read that field instead of starting a full survey.",
-      "version": "0.0.0",
       "category": "productivity",
       "strict": false,
       "homepage": "https://github.com/nthplusio/skills/tree/main/skills/scoussens-skills/harness-discovery"
@@ -155,7 +142,6 @@
       "name": "maintaining-business-rules",
       "source": "./skills/scoussens-skills/maintaining-business-rules",
       "description": "Captures business decisions from conversations and documents into a versioned, owner-approved rule registry, preserving proposals, sources, and history. Use when explicitly asked to capture or maintain business rules, or when a project's enabled specification workflow calls for it. Do not monitor ordinary conversations, treat discovered code as approval, or execute rules at runtime.",
-      "version": "0.0.0",
       "category": "productivity",
       "strict": false,
       "homepage": "https://github.com/nthplusio/skills/tree/main/skills/scoussens-skills/maintaining-business-rules"
@@ -164,7 +150,6 @@
       "name": "maintaining-ui-standards",
       "source": "./skills/scoussens-skills/maintaining-ui-standards",
       "description": "Finds or creates a product's UI standards document, audits every page and shared component against it in the rendered UI and the code, finds the unwritten standards most of the UI already follows and proposes them in the document's own wording, then ends with a phased fix plan and the owner's decisions.",
-      "version": "0.0.0",
       "category": "productivity",
       "strict": false,
       "homepage": "https://github.com/nthplusio/skills/tree/main/skills/scoussens-skills/maintaining-ui-standards"
@@ -173,7 +158,6 @@
       "name": "making-repos-agent-ready",
       "source": "./skills/scoussens-skills/making-repos-agent-ready",
       "description": "Assesses how well a repository supports AI coding agents, plans ranked fixes, and implements them with proven agent-neutral guardrails, one verify command, a lean AGENTS.md, a one-command setup and an evidence bundle for the owner to approve. Runs in Plan (report only), Assisted (owner picks fixes) or Auto mode.",
-      "version": "0.0.0",
       "category": "productivity",
       "strict": false,
       "homepage": "https://github.com/nthplusio/skills/tree/main/skills/scoussens-skills/making-repos-agent-ready"
@@ -182,7 +166,6 @@
       "name": "meeting-index",
       "source": "./skills/scoussens-skills/meeting-index",
       "description": "Indexes recorded meetings across a period into shared themes, a searchable ledger, decisions, owners, and risks. Reads Plaud or another recordings-and-notes source. Use only when explicitly asked to index meetings, recap recordings, or digest calls across a period or topic. Not for a single-meeting summary, one factual lookup, live note-taking, or minutes.",
-      "version": "0.0.0",
       "category": "productivity",
       "strict": false,
       "dependencies": [
@@ -194,7 +177,6 @@
       "name": "modern-web-guidance",
       "source": "./skills/scoussens-skills/modern-web-guidance",
       "description": "Searches Google Chrome's Modern Web Guidance for current HTML, CSS, and client-side JavaScript patterns, Baseline browser support, and fallbacks through a pinned offline CLI.",
-      "version": "0.0.0",
       "category": "productivity",
       "strict": false,
       "homepage": "https://github.com/nthplusio/skills/tree/main/skills/scoussens-skills/modern-web-guidance"
@@ -203,7 +185,6 @@
       "name": "optimize-ci",
       "source": "./skills/scoussens-skills/optimize-ci",
       "description": "Evaluates, designs, and improves a repository's CI architecture for trustworthy feedback, runner cost, and maintainability while preserving merge and release contracts. Use when the user asks to audit or speed up CI, reduce CI cost, redesign a pipeline, or design CI for a repository without an existing pipeline. Supports GitHub Actions, GitLab CI, and other providers. Do not load for one failing build, one flaky test, or a narrow workflow syntax question.",
-      "version": "0.0.0",
       "category": "productivity",
       "strict": false,
       "homepage": "https://github.com/nthplusio/skills/tree/main/skills/scoussens-skills/optimize-ci"
@@ -212,7 +193,6 @@
       "name": "orchestrating-work",
       "source": "./skills/scoussens-skills/orchestrating-work",
       "description": "Coordinates any assignment as a persistent lead, from one worker to many runs. Records goals, decisions, configured seats, evidence and worker closure across context resets. Use when explicitly asked to orchestrate work, fan out across agents or threads, or resume an existing orchestration.",
-      "version": "0.0.0",
       "category": "productivity",
       "strict": false,
       "homepage": "https://github.com/nthplusio/skills/tree/main/skills/scoussens-skills/orchestrating-work"
@@ -221,7 +201,6 @@
       "name": "pr-detail",
       "source": "./skills/scoussens-skills/pr-detail",
       "description": "Produces an HTML retrospective on one PR with its timeline, reviewer feedback and outcomes, and an evidence-based execution score. Use only for explicit requests about how a PR went, its review process, or why it took so long. Not for teaching the code, judging an open PR's merge readiness, or recapping a period of merged work.",
-      "version": "0.0.0",
       "category": "productivity",
       "strict": false,
       "dependencies": [
@@ -233,7 +212,6 @@
       "name": "pr-digest",
       "source": "./skills/scoussens-skills/pr-digest",
       "description": "Builds a themed HTML recap of PRs merged to a branch over a period, optionally including ready-for-review PRs, or an open-PR inventory including drafts with no time window. Use only for explicit requests for what shipped this week, a merged-PR digest, or what's open or in the backlog. Not for one-PR explanations or reviews, commit messages, or review-queue assessments or mutations.",
-      "version": "0.0.0",
       "category": "productivity",
       "strict": false,
       "dependencies": [
@@ -245,7 +223,6 @@
       "name": "pr-review-round",
       "source": "./skills/scoussens-skills/pr-review-round",
       "description": "Reviews every non-draft PR against a base branch, oldest first, with risk-scaled depth and findings verified at the current head. Judges each PR against the others too: supersession, duplicates, conflicts and work the base already landed. Asks for a work level: assess, review with or without approvals, minor fixes and base merges, or workers that bring failing PRs to approval. Writes, merges and dismissals stay within explicit authority.",
-      "version": "0.0.0",
       "category": "productivity",
       "strict": false,
       "dependencies": [
@@ -257,7 +234,6 @@
       "name": "pr-teacher",
       "source": "./skills/scoussens-skills/pr-teacher",
       "description": "Teaches one PR through an interactive HTML artifact with the problem, mechanism, changed-file map, operable example, and grounded self-check. Use only when asked to explain a specific PR, walk through its change, or quiz the reader on it. Not for a merged-period recap, a review verdict, or one narrow factual question about a diff.",
-      "version": "0.0.0",
       "category": "productivity",
       "strict": false,
       "dependencies": [
@@ -269,7 +245,6 @@
       "name": "pstack-sync",
       "source": "./skills/scoussens-skills/pstack-sync",
       "description": "Syncs pstack or another configured set from upstream, including skill and subagent dependencies, and replays harness adaptations. Use only when explicitly asked to sync, update, or install a managed set for this harness. Not for an unrelated single skill, a repository without a set file, or upstream content edits. Sync does not authorize publication or contribution.",
-      "version": "0.0.0",
       "category": "productivity",
       "strict": false,
       "homepage": "https://github.com/nthplusio/skills/tree/main/skills/scoussens-skills/pstack-sync"
@@ -278,7 +253,6 @@
       "name": "release-brief",
       "source": "./skills/scoussens-skills/release-brief",
       "description": "Writes non-technical release briefs from verified production evidence, grouped by consequence and linked to tickets and PRs, as HTML or Markdown. Use only for explicit release-brief, board-update, or client/stakeholder shipped-work requests. Not for general recent-change recaps, changelogs, technical release notes, single-PR summaries, or commit messages.",
-      "version": "0.0.0",
       "category": "productivity",
       "strict": false,
       "dependencies": [
@@ -290,7 +264,6 @@
       "name": "speak-clearly",
       "source": "./skills/scoussens-skills/speak-clearly",
       "description": "Write human-facing prose in Google developer style — named actors, condition-first sentences, timeless tense, no filler. Use when drafting docs, READMEs, comments, commit messages, PR descriptions, error messages, or UI copy; when editing existing prose; or when asked to make writing clearer, tighten wording, or fix tone.",
-      "version": "0.0.0",
       "category": "productivity",
       "strict": false,
       "homepage": "https://github.com/nthplusio/skills/tree/main/skills/scoussens-skills/speak-clearly"
@@ -299,7 +272,6 @@
       "name": "tracking-projects",
       "source": "./skills/scoussens-skills/tracking-projects",
       "description": "Keeps a project's running record of work done and remaining, with lanes, a Done table with checks and CI, and an overview visual that shows the owner decision queue from the repository's decisions ledger. Each decision gives the owner the question, recommendation, why it is asked, options, and what it holds up.",
-      "version": "0.0.0",
       "category": "productivity",
       "strict": false,
       "homepage": "https://github.com/nthplusio/skills/tree/main/skills/scoussens-skills/tracking-projects"
@@ -308,7 +280,6 @@
       "name": "triaging-meetings",
       "source": "./skills/scoussens-skills/triaging-meetings",
       "description": "Turns one meeting's action items, defects, requests, decisions and open questions into a researched, placed and deduplicated ticket plan, checked against existing tickets and the code, then files the approved plan in the repository's configured tracker and reads every write back. Use when asked to triage a meeting, file tickets or action items from a call, or turn meeting notes into work.",
-      "version": "0.0.0",
       "category": "productivity",
       "strict": false,
       "homepage": "https://github.com/nthplusio/skills/tree/main/skills/scoussens-skills/triaging-meetings"
@@ -317,7 +288,6 @@
       "name": "triaging-test-feedback",
       "source": "./skills/scoussens-skills/triaging-test-feedback",
       "description": "Turns testing recordings and tester feedback into a prioritized, placed and deduplicated ticket plan, checked against existing tickets and the code the tester actually ran, then files the approved plan in the repository's configured tracker and reads every write back. Use when asked to triage a test session, audit tickets from a recording, or file tickets from tester feedback. Not for a meeting summary or for working a ticket.",
-      "version": "0.0.0",
       "category": "productivity",
       "strict": false,
       "homepage": "https://github.com/nthplusio/skills/tree/main/skills/scoussens-skills/triaging-test-feedback"
@@ -326,7 +296,6 @@
       "name": "visualize-spec",
       "source": "./skills/scoussens-skills/visualize-spec",
       "description": "Turn a spec into a throwaway HTML page — problem, outcome, workflow, pieces and seams, data layer, file layout, tests, and validation plan — themed to the repository and opened locally or published wherever the agent can, so a developer can check it delivers what they want.",
-      "version": "0.0.0",
       "category": "productivity",
       "strict": false,
       "dependencies": [
@@ -338,7 +307,6 @@
       "name": "work-proposal",
       "source": "./skills/scoussens-skills/work-proposal",
       "description": "Drafts client proposals with code-grounded effort, agreed commercial terms, and explicit unknowns, as HTML, PDF, or email-ready Markdown. Use when asked to scope and price work, quote a phase or epic, or write a proposal or SOW. Not for estimating one ticket, internal sprint planning, or timing a single change. Drafting does not authorize tracker edits, sending, or publication.",
-      "version": "0.0.0",
       "category": "productivity",
       "strict": false,
       "dependencies": [
@@ -350,7 +318,6 @@
       "name": "working-tickets",
       "source": "./skills/scoussens-skills/working-tickets",
       "description": "Maintains hosted or file-based tickets under repository policy throughout execution, including comments, status, title, body, and tags. Use when assigned a ticket, resuming one, or creating or picking one up to work on. For a parent or epic, plans and works every in-scope child in dependency order. Not for read-only lookups or drafting tickets the agent is not taking on.",
-      "version": "0.0.0",
       "category": "productivity",
       "strict": false,
       "homepage": "https://github.com/nthplusio/skills/tree/main/skills/scoussens-skills/working-tickets"
@@ -359,7 +326,6 @@
       "name": "writing-in-voice",
       "source": "./skills/scoussens-skills/writing-in-voice",
       "description": "Drafts and revises writing using a personal or project voice profile, learns from corrections, and formats for the destination. Use when asked to write in my voice, learn my writing style, remember a writing preference, or adapt a voice-led draft for email, Teams, Slack, text messages, documents, or public posts. Not a source of facts or permission to send.",
-      "version": "0.0.0",
       "category": "productivity",
       "strict": false,
       "homepage": "https://github.com/nthplusio/skills/tree/main/skills/scoussens-skills/writing-in-voice"
