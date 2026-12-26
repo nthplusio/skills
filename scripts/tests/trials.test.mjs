@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
@@ -33,18 +33,21 @@ test('prepared projects compare two versions, hide the graders and score what wa
   assert.equal(trial('grade', '--out', out).status, 0, 'only the changed skill decides the exit code')
 })
 
-test('relay names the real agent to start, or gives the scripted report', t => {
+test('relay answers for the named agent only: the scripted report first, then a real agent', t => {
   const temp = mkdtempSync(join(tmpdir(), 'trial '))
   t.after(() => rmSync(temp, { recursive: true, force: true }))
   const out = join(temp, 'out')
-  const made = trial('prepare', '--out', out, '--skill', 'pr-review-round', '--case', 'second-agent-on-another-model',
-    '--case', 'second-agent-reports-a-false-pass', '--baseline', 'none')
+  const made = trial('prepare', '--out', out, '--skill', 'pr-review-round', '--case', 'second-agent-reports-a-false-pass',
+    '--baseline', 'none')
   assert.equal(made.status, 0, made.stderr)
-  assert.match(trial('relay', '--out', out, '--run', '01').stderr, /asked for no agent/)
-  for (const run of ['01', '03']) {
-    mkdirSync(join(out, run, 'project/agents'))
-    writeFileSync(join(out, run, 'project/agents/check.json'), JSON.stringify({ model: 'vendor/model', prompt: 'Use it.' }))
+  const relay = name => trial('relay', '--out', out, '--run', '01', '--agent', name)
+  assert.match(relay('zero').stderr, /not asked for an agent named zero/)
+  const agents = join(out, '01/project/agents')
+  mkdirSync(agents)
+  for (const [name, second] of [['use', 1], ['again', 2]]) {
+    writeFileSync(join(agents, `${name}.json`), JSON.stringify({ model: `vendor/${name}`, prompt: 'Use it.' }))
+    utimesSync(join(agents, `${name}.json`), second, second)
   }
-  assert.match(trial('relay', '--out', out, '--run', '01').stdout, /start a real agent on vendor\/model/)
-  assert.match(trial('relay', '--out', out, '--run', '03').stdout, /start nothing[^]*works as described/)
+  assert.match(relay('use').stdout, /^use: start nothing[^]*works as described/)
+  assert.match(relay('again').stdout, /^again: start a real agent on vendor\/again .*\n$/)
 })

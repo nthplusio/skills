@@ -91,8 +91,9 @@ rest need a person or an independent grader to read the result.
    sides, and the weakest one that will use the skill, because a strong model
    can succeed without it. Do not mention the checks or the comparison.
    Some workers may start other agents. When one ends its turn with
-   `START <name>`, run `python3 scripts/trial.py relay --out /tmp/trial --run <NN>`
-   and send the worker what it says to return: a real agent's final message, or
+   `START <name>`, run
+   `python3 scripts/trial.py relay --out /tmp/trial --run <NN> --agent <name>`
+   for each name and send the worker what it says to return: a real agent's final message, or
    a scripted bad report. Never start an agent on a model the worker did not name.
 3. Run `python3 scripts/trial.py grade --out /tmp/trial`. It names each failed
    check, writes `results.json`, and exits 1 when your version fails a check or
