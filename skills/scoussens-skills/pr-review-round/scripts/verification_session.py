@@ -17,7 +17,8 @@ import subprocess
 
 def source(base):
     def git(*args):
-        return subprocess.check_output(["git", *args], text=True).strip()
+        # Polling must not take the index lock: the watched command's own Git calls would fail on it.
+        return subprocess.check_output(["git", "--no-optional-locks", *args], text=True).strip()
     return {"head": git("rev-parse", "HEAD"), "base": git("rev-parse", base),
             "tracked_changes": git("status", "--porcelain", "--untracked-files=no")}
 
