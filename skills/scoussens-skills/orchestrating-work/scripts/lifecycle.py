@@ -1397,7 +1397,11 @@ def preflight(snapshot, assignment, handle, stage, at):
                 return refuse("brief", "recover the current issued brief for this reservation before sending")
         if fit:
             claims = [c for key, c in snapshot["claims"].items() if key not in assignment["claimKeys"]]
-            return resources.fit(full, assignment, claims, snapshot["disposals"])
+            if reason := resources.fit(full, assignment, claims, snapshot["disposals"]):
+                return reason
+    if not dispatch and not reserved and snapshot["seatFaults"]:  # A dispatch records work that already started.
+        return refuse("seat-balance", "no new work starts until the run's seats pass their check: "
+                      + "; ".join(snapshot["seatFaults"]))
     return None
 
 

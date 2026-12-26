@@ -176,6 +176,50 @@ class SeatBalance(goals.GoalRuns):
         self.fail_worker("part2")
         self.escalate("part1")
 
+    def test_every_launch_command_holds_new_work_past_the_seat_limit(self):
+        self.two_failures()  # part0 and part1 now need the stronger model; escalating part2 makes three of four.
+        brief = self.root / "part0.md"
+        brief.write_text(self.quality("brief", "--task", "part0").stdout)
+        self.ok("reserve", "--task", "part0")
+        for name in ("part2", "part3"):
+            test_operations.Operations.grant(self, f"allow-{name}", "launch", name)
+        op = self.ok("effect", "--intend", "launch", "--target", "part3", *self.writer())["operation"]["id"]
+        self.escalate("part2")
+
+        view = self.ok("next")
+        reason = view["preflight"]["part2"]["fresh"]
+        self.assertEqual(reason["kind"], "seat-balance")
+        self.assertIn("3 of 4 worker tasks", reason["message"])
+        self.assertEqual(view["launchable"], [])
+        steps = [a for a in view["actions"] if "3 of 4" in a["what"] + a["do"]]
+        self.assertEqual([(a["type"], a["subject"]) for a in steps], [("diagnose", "seats")])
+        self.assertIn("lead's own model is the owner's decision", steps[0]["do"])
+        self.assertEqual(sum(steps[0]["do"] in step for step in view["doNow"]), 1)
+        stop = self.run_cli("stop-check", writer=None, seen=False)
+        self.assertEqual((stop.returncode, json.loads(stop.stdout)["verdict"]), (1, "continue"))
+
+        before = (self.workspace / "lifecycle.json").read_bytes()
+        for call in (("reserve", "--task", "part2"),
+                     ("effect", "--intend", "launch", "--target", "part2", *self.writer()),
+                     ("effect", "--check", op, *self.writer())):
+            with self.subTest(call=call[:2]):
+                self.assertIn(reason["message"], self.refused(*call))
+        self.assertEqual((self.workspace / "lifecycle.json").read_bytes(), before)
+        self.assertIsNone(self.row("part3")["reserved"])
+
+        # The limit holds new work only: the worker already reserved gets its brief and is recorded.
+        self.send_assignment("part0", "T-part0", "--brief", brief, "--route", "transfer", "--collect", "report")
+        self.assertEqual(self.row("part0")["status"], "running")
+
+        self.ok("effect", "--settle", op, "--outcome", "absent", "--evidence", "never launched", *self.writer())
+        revised = self.workers(1, 4)
+        revised[2]["seat"] = "mechanical"
+        self.plan(*revised)
+        self.ok("sync", seen=False)
+        self.observe()
+        self.assertIsNone(self.ok("next")["preflight"]["part2"]["fresh"])
+        self.ok("reserve", "--task", "part2")
+
     def test_generated_live_membership_across_plan_edits(self):
         for first, second in permutations(("start", "fail")):
             with self.subTest(order=(first, second)):

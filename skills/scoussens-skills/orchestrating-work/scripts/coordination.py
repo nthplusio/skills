@@ -426,6 +426,11 @@ def evaluate(snapshot, now):
             need("observe", "inventory", why, "Observe all worker pages and reconcile before reserving.")
         elif kind == "capacity-unknown":
             need("member-fault", "capacity", why, "Recover the unreadable run before allocating a shared slot.")
+        elif kind == "seat-balance":
+            if not any(item["type"] == "diagnose" and item["subject"] == "seats" for item in actions):  # Holds the whole run.
+                need("diagnose", "seats", "the seats in plan.json hold every new launch",
+                     f"{why}. Lower or correct the seats of tasks still to launch in plan.json, then sync. Raising the "
+                     "lead's own model is the owner's decision.", why)
         elif kind == "authority":
             gates.append({"kind": "external", "what": why, "party": "the owner or host", "recovery": why})
         elif kind in ("environment", "provider") or (kind == "storage" and reason["candidates"]):
