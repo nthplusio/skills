@@ -135,6 +135,26 @@ class Advice(Workspace):
         self.assertEqual(self.ungrouped(self.ok("check")), [])
         self.assertNotIn("no group", " ".join(self.ok("next")["doNow"]))
 
+    def test_a_failed_check_is_named_again_when_its_fixes_have_no_group(self):
+        stage = [task("cart"), task("total"), task("check-stage", "verifier", verifies="cart", dependsOn=["total"])]
+        self.start(*stage)
+        self.land("cart", "total")
+        self.dispatch("check-stage")
+        self.finish("check-stage", "## Verification\nverifier-failed\n")
+        stage[2]["dependsOn"] += ["fix-tax", "fix-count"]
+        self.plan(*stage, task("fix-tax"), task("fix-count"))
+        self.assertIn("fix-tax, fix-count", self.ungrouped(self.ok("sync"))[0])
+
+    def test_only_the_work_a_check_covers_decides_which_check_is_the_whole_runs(self):
+        work = [task("cart"), task("total"), task("docs")]
+        early = task("check-early", "verifier", verifies="docs")
+        final = task("final", "verifier", dependsOn=["cart", "total", "docs"])
+        self.plan(*work, early, task("check-stage", "verifier", dependsOn=["cart", "total", "check-early"]), final)
+        self.assertEqual([w.split()[0] for w in self.ungrouped(self.ok("check"))], ["check-stage"])
+        self.plan(*work, early, final, task("spike"),
+                  task("old-final", "verifier", dependsOn=["cart", "total", "docs", "spike"], supersededBy=["final"]))
+        self.assertEqual(self.ungrouped(self.ok("check")), [])
+
     def test_a_check_waits_for_work_related_to_anything_it_depends_on(self):
         self.start(task("cart"), task("total", group="checkout"), task("receipt", group="checkout"),
                    task("check-stage", "verifier", verifies="cart", dependsOn=["total"]))
@@ -196,6 +216,12 @@ class PassedChecks(Repository):
         (self.workspace / "plan.json").write_text(json.dumps(plan))
         self.ok("sync")
         self.assertEqual(self.ok("next")["launchable"], ["final"])
+
+    def test_only_the_final_check_can_stand_in_for_a_group_check(self):
+        self.pass_group(task("c"), task("audit", "verifier", verifies="c", dependsOn=["a"]))
+        self.merge("b", "packages/b/keep.py")
+        self.assertEqual(self.advice()["advice"], "reuse")
+        self.assertIn("final checks the whole later", self.advice()["reason"])
 
     def test_a_change_inside_the_group_or_in_a_file_nobody_owns_needs_the_check_again(self):
         for path in ("packages/a/keep.py", "packages/shared.lock"):

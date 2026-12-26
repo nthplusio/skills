@@ -978,18 +978,16 @@ GROUPING = "in plan.json, give those that ship together the same group and the r
 
 
 def ungrouped(tasks, run=None):
-    """Each check still to finish that covers several unfinished tasks with no group, with their names. The check of the
-    whole run joins unrelated work on purpose, so it is left out."""
-    rows = run.rows if run else {}
-    finals = [covered(tasks, t) for t in tasks.values() if t["type"] == "verifier" and "verifies" not in t]
-    for name, task in tasks.items():
-        if task["type"] != "verifier" or task.get("supersededBy") or rows.get(name, {}).get("resultStatus"):
+    """Each check that covers several unfinished tasks with no group, with their names. The check of the whole run joins
+    unrelated work on purpose, so it is left out."""
+    checks = {name: task for name, task in tasks.items() if task["type"] == "verifier" and not task.get("supersededBy")}
+    reads = {name: {n for n in covered(tasks, task) | {task.get("verifies")} if changes_files(tasks.get(n, {}))}
+             for name, task in checks.items()}
+    for name, task in checks.items():
+        if "verifies" not in task and not any(reads[name] < reads[n] for n, t in checks.items() if "verifies" not in t):
             continue
-        reads = covered(tasks, task) | ({task["verifies"]} if "verifies" in task else set())
-        if "verifies" not in task and not any(reads < final for final in finals):
-            continue
-        loose = [n for n, t in tasks.items() if n in reads and changes_files(t) and not t.get("group")
-                 and not (n in rows and run.passed(rows[n]))]
+        loose = [n for n in tasks if n in reads[name] and not tasks[n].get("group")
+                 and not (run and n in run.rows and run.passed(run.rows[n]))]
         if len(loose) > 1:
             yield name, ", ".join(loose[:6]) + (f" and {len(loose) - 6} more" if len(loose) > 6 else "")
 

@@ -56,7 +56,7 @@ def advise(run, name, free, findings=None):
     # 1. Is the answer unknown?
     if untouched(run, run.rows[name], members, work):
         dependents = [n for n in live if name in (run.tasks[n].get("dependsOn") or []) and live[n]["status"] == "pending"]
-        wider = sorted(n for n in checks if mine < covers(run, n))
+        wider = sorted(n for n, r in checks.items() if run.final(r) and mine < covers(run, n))
         if wider and not dependents:
             return answer("reuse", f"only unrelated work changed since it passed, and {wider[0]} checks the whole later. "
                                    f"Set supersededBy to [\"{wider[0]}\"] on {name} and sync")
