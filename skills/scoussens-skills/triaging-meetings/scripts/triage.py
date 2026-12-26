@@ -25,7 +25,7 @@ import sys
 PRIORITIES = ("urgent", "high", "medium", "low")
 # Each verdict carries only the fields it needs. A finding has exactly one.
 VERDICTS = {
-    "new": ("team", "parent", "priority", "title", "body"),
+    "new": ("team", "priority", "title", "body"),
     "fold_into": ("ticket", "comment"),
     "fixed_not_deployed": ("pr", "commit"),
     "tracker_lags": ("ticket", "pr", "comment"),
@@ -39,7 +39,8 @@ VERDICTS = {
     "decided": ("decision",),
     "no_ticket": ("reason",),
 }
-OPTIONAL = {"new": ("assignee", "owner", "status", "labels", "related")}
+# A new ticket with no parent files at the top of the project; not every tracker or team uses umbrella tickets.
+OPTIONAL = {"new": ("parent", "assignee", "owner", "status", "labels", "related")}
 # A finding also needs `at`, a recording offset, or `link`, where it was said when the source has no offsets.
 FINDING = ("id", "quote", "speaker", "area", "kind", "verdict", "confidence")
 KINDS = ("bug", "feature", "task", "decision", "observation")
@@ -177,7 +178,8 @@ def plan(ledger, tracker, settings=None):
             # An owner named in the source becomes the assignee through the ledger's attendees map; a name with
             # no tracker user stays open, so approval sees the gap instead of a guess.
             assignee = verdict.get("assignee") or (ledger.get("attendees") or {}).get(verdict.get("owner"))
-            defaulted = [k for k, v in (("assignee", assignee), ("status", verdict.get("status"))) if not v]
+            defaulted = [k for k, v in (("parent", verdict.get("parent")), ("assignee", assignee), ("status", verdict.get("status")))
+                         if not v]
             # Statuses often belong to a team, so a team's own default wins over the tracker-wide one.
             team = {**defaults, **(defaults.get("teams") or {}).get(verdict["team"], {})}
             fields.update(assignee=assignee or team.get("assignee"), status=verdict.get("status") or team.get("status"))
@@ -295,6 +297,9 @@ def compare(frozen, write_id, readback):
                 normalize(got).lower() == normalize(wanted).lower()
             if not same:
                 problems.append(f"{field}: planned {wanted!r}, read back {got!r}")
+        # A top-level ticket must read back without a parent, so a wrong default parent is caught.
+        if "parent" not in write["fields"] and readback.get("parent"):
+            problems.append(f"parent: planned none, read back {readback['parent']!r}")
         if not same_text(write["fields"]["body"], readback.get("body")):
             problems.append("body: read back differs from the planned body")
     else:

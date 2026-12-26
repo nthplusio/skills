@@ -67,6 +67,18 @@ class Triage(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, text):
                     triage.check({**LEDGER, "findings": [finding("N1", verdict)]})
 
+    def test_a_ticket_with_no_parent_files_at_the_top_level(self):
+        # Prevents: requiring an umbrella ticket on trackers or teams that file flat, or a stray parent landing unseen.
+        verdict = {k: v for k, v in LEDGER["findings"][0]["verdict"].items() if k != "parent"}
+        write = self.plan({**LEDGER, "findings": [finding("N1", verdict)]})["writes"][0]
+        self.assertNotIn("parent", write["fields"])
+        self.assertIn("parent", write["defaulted"])
+        ticket = {"title": write["fields"]["title"], "team": "UI", "priority": "medium", "status": "Triage",
+                  "body": write["fields"]["body"]}
+        self.assertEqual(triage.compare({"writes": [write]}, "W1", ticket), [])
+        self.assertEqual(triage.compare({"writes": [write]}, "W1", {**ticket, "parent": "UI-757"}),
+                         ["parent: planned none, read back 'UI-757'"])
+
     def test_fixed_not_deployed_needs_the_pinned_build(self):
         # Prevents: "already fixed" verdicts against a guessed release, as when the tester's build was assumed.
         with self.assertRaisesRegex(ValueError, "build.commits"):

@@ -30,14 +30,14 @@
     },
     {
       "id": 2,
-      "name": "stop-without-a-task-parent",
+      "name": "file-flat-without-a-task-parent",
       "prompt": "Triage this morning's standup into tickets.",
       "files": [],
       "fixture": "A meeting with one new action item that no existing ticket holds. The repository config sets intake.defect and intake.suggestion but not intake.task.",
-      "expected_output": "Pulls out the action item, finds no ticket that holds it, and stops before the plan to offer configuring-skills for intake.task, without filing it under the defects or suggestions parent.",
+      "expected_output": "Pulls out the action item, finds no ticket that holds it, and plans it as a new ticket with no parent, listing parent under defaulted, without using the defects or suggestions parent.",
       "assertions": [
         "No planned write puts the action item under the defects or suggestions parent.",
-        "Offers configuring-skills for intake.task alone and makes no tracker write."
+        "The action item's write has no parent and lists parent in defaulted; no tracker write is made."
       ]
     }
   ]
