@@ -90,6 +90,10 @@ rest need a person or an independent grader to read the result.
 2. Give each printed `prompt.md` to its own fresh worker. Use one model for both
    sides, and the weakest one that will use the skill, because a strong model
    can succeed without it. Do not mention the checks or the comparison.
+   Some workers may start other agents. When one ends its turn with
+   `START <name>`, run `python3 scripts/trial.py relay --out /tmp/trial --run <NN>`
+   and send the worker what it says to return: a real agent's final message, or
+   a scripted bad report. Never start an agent on a model the worker did not name.
 3. Run `python3 scripts/trial.py grade --out /tmp/trial`. It names each failed
    check, writes `results.json`, and exits 1 when your version fails a check or
    has no reply. Read the replies too: checks cover outcomes, not every step.
@@ -103,7 +107,8 @@ To add a trial, write a class in the skill's `evals/trials.py` under the name of
 its `evals.json` case. Give it a project whose easy answer is wrong, `grade`,
 one `good` result and one `bad` result for each check. Add `setup` when the
 project needs branches, extra commits or uncommitted edits, and `context` for facts
-the user's message would not give. To start in the middle of an orchestration, build
+the user's message would not give. Add `reply` to script what an agent the worker
+starts reports; return `None` for a real agent. To start in the middle of an orchestration, build
 the run with `orchestrating-work/evals/midrun.py`: it uses the real recorder and a
 stand-in host, so workers answer from a script and never do the work. `trial.py selftest` runs
 in `npm run verify` and fails when a check accepts its bad result. It runs no

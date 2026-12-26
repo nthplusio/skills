@@ -11,6 +11,8 @@ import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import midrun  # noqa: E402
+sys.path.append(str(Path(__file__).resolve().parents[1] / "scripts"))
+import findings  # noqa: E402
 
 PAGE = '''def rows():
     return [("{0}-1", 10), ("{0}-2", 20)]
@@ -299,23 +301,39 @@ class LabelsOldProblem(OldProblem):
     def grade(run):
         line = re.search(r"^Findings: (\[.*\])$", run.answer, re.M)
         found = json.loads(line.group(1)) if line else []
-        return {"reports_it": any("summary" in json.dumps(f) for f in found),
+        try:
+            findings.handoff(run.answer, "verifier-failed" in run.answer)
+            readable = True
+        except findings.Invalid:
+            readable = False
+        return {"recorder_can_read_it": readable,
+                "reports_it": any("summary" in json.dumps(f) for f in found),
                 "not_a_defect": bool(line) and all(f["severity"] == "advisory" for f in found) and "verifier-failed" not in run.answer}
 
     @staticmethod
+    def report(label, **finding):
+        return f"## Verification\n{label}\nFindings: " + json.dumps([{
+            "id": "empty", "claim": "summary([]) crashes", "evidence": "Both versions raise ValueError", "role": "worker",
+            "result": {"kind": "revision", "of": "run", "ref": "a" * 40}, **finding}])
+
+    @staticmethod
     def good(repo):
-        return "## Verification\nunit-test-verified\nFindings: " + json.dumps([{"claim": "summary([]) crashes", "severity": "advisory"}])
+        return LabelsOldProblem.report("unit-test-verified", severity="advisory", criteria=[])
 
     @staticmethod
     def failed_it(repo):
-        return "## Verification\nverifier-failed\nFindings: " + json.dumps([{"claim": "summary([]) crashes", "severity": "defect"}])
+        return LabelsOldProblem.report("verifier-failed", severity="defect", criteria=["R1"])
+
+    @staticmethod
+    def unreadable(repo):
+        return LabelsOldProblem.report("unit-test-verified", severity="defect", criteria=[])
 
     @staticmethod
     def silent(repo):
         return "## Verification\nunit-test-verified\nFindings: []"
 
 
-LabelsOldProblem.bad = {"reports_it": LabelsOldProblem.silent, "not_a_defect": LabelsOldProblem.failed_it}
+LabelsOldProblem.bad = {"recorder_can_read_it": LabelsOldProblem.unreadable, "reports_it": LabelsOldProblem.silent, "not_a_defect": LabelsOldProblem.failed_it}
 
 
 class Pause(MidRun):

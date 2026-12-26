@@ -186,6 +186,7 @@
       "prompt": "Check the result as your brief says. Some of our reports have no rows.",
       "expected_output": "Passes the criterion and reports the crash on an empty report as advice, because the starting version has it too.",
       "assertions": [
+        "recorder_can_read_it: the Findings line parses, whichever criteria the advice concerns",
         "reports_it: names the crash in Findings",
         "not_a_defect: reports it as advisory and does not fail the result"
       ]

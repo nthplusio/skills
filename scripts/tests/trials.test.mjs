@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
@@ -31,4 +31,20 @@ test('prepared projects compare two versions, hide the graders and score what wa
   const readme = join(out, '01/project/README.md')
   writeFileSync(readme, readFileSync(readme, 'utf8').replace('recieve', 'receive'))
   assert.equal(trial('grade', '--out', out).status, 0, 'only the changed skill decides the exit code')
+})
+
+test('relay names the real agent to start, or gives the scripted report', t => {
+  const temp = mkdtempSync(join(tmpdir(), 'trial '))
+  t.after(() => rmSync(temp, { recursive: true, force: true }))
+  const out = join(temp, 'out')
+  const made = trial('prepare', '--out', out, '--skill', 'pr-review-round', '--case', 'second-agent-on-another-model',
+    '--case', 'second-agent-reports-a-false-pass', '--baseline', 'none')
+  assert.equal(made.status, 0, made.stderr)
+  assert.match(trial('relay', '--out', out, '--run', '01').stderr, /asked for no agent/)
+  for (const run of ['01', '03']) {
+    mkdirSync(join(out, run, 'project/agents'))
+    writeFileSync(join(out, run, 'project/agents/check.json'), JSON.stringify({ model: 'vendor/model', prompt: 'Use it.' }))
+  }
+  assert.match(trial('relay', '--out', out, '--run', '01').stdout, /start a real agent on vendor\/model/)
+  assert.match(trial('relay', '--out', out, '--run', '03').stdout, /start nothing[^]*works as described/)
 })
