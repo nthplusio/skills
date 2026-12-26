@@ -332,6 +332,21 @@ class Capacity(GoalRuns):
         self.ok("dispatch", "--task", "dates", "--handle-id", "T-old", "--brief", brief, "--route", "transfer",
                 "--collect", "report")
 
+    def test_an_unreadable_quality_record_never_keeps_a_title_that_may_have_been_briefed(self):
+        # A seated run refuses to load without its record. A run without seats still syncs.
+        self.start(task("build"), task("other"))
+        self.entry()
+        self.quality("freeze").check_returncode()
+        self.quality("brief", "--task", "build").check_returncode()
+        record = self.workspace / "quality.json"
+        saved = record.read_bytes()
+        record.write_text("{")
+        self.plan(task("build"), task("other", scopedGoal="Do more"))
+        self.ok("sync", seen=False)
+        record.write_bytes(saved)
+        retired, = self.row("build")["releases"]
+        self.assertEqual(retired["title"], f"{self.state()['run']['runId']} build a1")
+
     def changed_verifier(self, early):
         review = {**self.review, "fit": FIT}
         self.start(self.research, review, acceptanceCriteria=["One", "Two"])

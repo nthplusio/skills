@@ -3554,7 +3554,9 @@ def cmd_sync(args):
                 if row["reserved"] or row["status"] in ("running", "pruned"):
                     continue
                 title, task = lifecycle().launch_title(run.meta["runId"], row), run.tasks.get(row["name"])
-                briefed = (run.quality or {}).get("briefs", {}).get(row["name"], {}).get("title") == title
+                # An unreadable record may hold a brief for this title.
+                briefed = run.quality_fault or (
+                    (run.quality or {}).get("briefs", {}).get(row["name"], {}).get("title") == title)
                 if task and not briefed and row.get("offer") == launch_terms(task):
                     continue
                 terms = row.get("offer", {"model": row["model"]})
