@@ -300,6 +300,148 @@ class UpgradeLaunchScope(CardFixture):
         self.refused("reserve", "--task", "dates")
 
 
+class UpgradeEarlierReferences(test_intake.HistoricalCards):
+    """Schema 8 let the lead's saved file name an owner message by link and keep its ID in the revision."""
+    previous = "461be1f1e6fc360416681c5b5e81ee9917ed8b2a"
+    settings = {**CardFixture.settings, "seats": base.OLD_NAMES}
+    link_to = "https://example.test/threads/lead#message-"
+
+    def recorded(self, number, kind, words, **permission):
+        """Record one answered decision from a saved observation, as the schema 8 lead did."""
+        source, at = f"{self.link_to}{number}", base.ago(0)
+        host = self.original(source, kind, words, at=at, revision=f"M-{number}:0", **permission)
+        self.host_file.write_text(json.dumps({**host, "host": "Amp"}))
+        if kind == "directive":
+            self.ok("record", "--kind", kind, "--source-ref", source, "--principal", "owner", "--text", words, *self.writer())
+        key = f"D{number}"
+        self.ledger("add", "--at", at, "--question", f"What did message {number} settle?", *base.FIELDS,
+                    "--block", "one/dates" if kind == "directive" else "Launches")
+        self.ledger("render")
+        self.ledger("shown", key, "--where", "lead", "--at", at)
+        self.record_answer(words, key, where=source, at=at)
+        self.ledger("render")
+        self.ok("link-ruling", "--decision", key, "--source-ref", source, "--principal", "owner",
+                "--purpose", permission["purpose"], *self.writer())
+        return self.owner(words, protocolMessageID=f"M-{number}", createdAt=at)
+
+    def migrate(self, *messages):
+        self.env.pop("ORCHESTRATE_OBSERVATIONS")
+        self.latest = self.owner("Status?", protocolMessageID="M-latest")
+        self.publish(*messages, self.latest)
+        self.upgrade()
+        self.observe()
+        for gap in self.ok("next")["directiveGaps"]:
+            self.ok("resolve-directive", "--request", gap["id"], "--criterion", "R1", "--reason", "Covers it", *self.writer())
+        self.ok("review-decisions", "--impact", "Keep the basis", "--area", "R1", "research", "dates")
+
+    def test_work_ruling_survives_only_while_its_message_does(self):
+        with self.previous_writer():
+            self.env["ORCHESTRATE_OBSERVATIONS"] = str(self.host_file)
+            self.publish()
+            message = self.recorded(1, "directive", "Check three sources.", purpose="design", changed=False)
+        self.migrate(message)
+        meta = message["meta"]
+        changed = {
+            "words": {**message, "content": [{"type": "text", "text": "Check two sources."}]},
+            "edit mark": {**message, "editedAt": base.ago(0)},
+            "revision": {**message, "protocolMessageVersion": 1},
+            "time": {**message, "createdAt": base.ago(0)},
+            "relay": {**message, "meta": {**meta, "fromExecutorThreadID": "worker"}},
+            "author": {**message, "meta": {**meta, "fromUserID": "other"}},
+            "no author": {**message, "meta": {}},
+            "another message": {**message, "protocolMessageID": "M-2"},
+        }
+        for item in self.ok("next")["intake"]:
+            self.ok("route", "--request", item["id"], "--role", "lead", "--disposition", "status", "--reason", "Asked",
+                    *self.writer())
+        brief = self.quality("brief", "--task", "dates", "--decision", "D1")
+        self.assertEqual(brief.returncode, 0, brief.stderr)
+
+        def view(*messages):
+            self.publish(*messages, self.latest)
+            self.enter()
+            self.observe()
+            state = self.ok("next")
+            return state["directiveGaps"][0]["step"], state["launchable"]
+
+        for name, original in [*changed.items(), ("deleted", None)]:
+            with self.subTest(changed=name):
+                step, launchable = view(*filter(None, [original]))
+                self.assertIn("original observations", step)
+                self.assertEqual(launchable, [])
+                self.refused("reserve", "--task", "dates")
+        step, launchable = view(message)
+        self.assertNotIn("original", step)
+        self.assertEqual(launchable, ["dates"])
+        self.ok("reserve", "--task", "dates")
+
+    def test_other_owner_messages_survive_only_while_unedited(self):
+        def say(number, kind, words, **permission):
+            source, at = f"{self.link_to}{number}", base.ago(0)
+            host = self.original(source, kind, words, at=at, revision=f"M-{number}:0", **permission)
+            self.host_file.write_text(json.dumps({**host, "host": "Amp"}))
+            messages.append(self.owner(words, protocolMessageID=f"M-{number}", createdAt=at))
+            return "--source-ref", source, "--principal", "owner"
+
+        def view():
+            state = self.ok("next")
+            queue = state["decisionQueue"]
+            return (bool(state.get("pause")), queue["deferred"], queue["parallel"],
+                    any("changed or unavailable" in item["what"] for item in state["intake"]))
+
+        messages = []
+        with self.previous_writer():
+            self.env["ORCHESTRATE_OBSERVATIONS"] = str(self.host_file)
+            self.publish()
+            self.ledger("add", "--question", "Which date?", *base.FIELDS, "--block", "one/dates")
+            self.ledger("render")
+            self.ledger("shown", "D1", "--where", "lead", "--at", base.ago(0))
+            pause = say(1, "pause", "Pause work", release="Owner says go")
+            self.ok("record", "--kind", "pause", *pause, "--text", "Pause work", *self.writer())
+            release = say(2, "resume", "Go again", pauseRef=pause[1])
+            self.ok("record", "--kind", "resume", *release, "--text", "Go again", "--pause-ref", pause[1], *self.writer())
+            card = self.ok("next")["decisionQueue"]["cardDigests"]["D1"]
+            self.ok("reply-card", *say(3, "defer", "Later", decision="D1", card=card), "--text", "Later", *self.writer())
+            self.ok("reply-card", *say(4, "parallel", "Ask several", enabled=True), "--text", "Ask several", *self.writer())
+            source = say(5, "request", "Compare calendars", intent="design", outcome="A comparison")
+            request = self.ok("intake", "--host", "Amp", "--conversation", "lead", *source[:2], "--revision", "M-5:0",
+                              "--scope", "goal", "--intent", "design", "--outcome", "A comparison", *self.writer())["receipt"]["id"]
+            self.ok("route", "--request", request, "--role", "lead", "--disposition", "attach", "--link", "dates",
+                    "--reason", "Compare", "--principal", "owner", *self.writer())
+            kept = view()
+        self.assertEqual(kept, (False, ["D1"], True, False))
+        self.env.pop("ORCHESTRATE_OBSERVATIONS")
+        self.publish(*messages)
+        self.upgrade()
+        self.assertEqual(view(), kept)
+        self.publish(*({**message, "editedAt": base.ago(0)} for message in messages))
+        self.enter()
+        self.assertEqual(view(), (True, [], False, True))
+
+    def test_saved_launch_release_needs_the_owners_exact_words(self):
+        with self.previous_writer():
+            self.env["ORCHESTRATE_OBSERVATIONS"] = str(self.host_file)
+            self.publish()
+            limit = self.recorded(1, "ruling", "Stop at five", purpose="budget", ceiling=5)
+            self.ok("budget", "--decision", "D1", "--ceiling", 5, *self.writer())
+            release = self.recorded(2, "ruling", "2a and remove the limit", purpose="budget", ceiling=None)
+            self.ok("budget", "--decision", "D2", "--unlimited", *self.writer())
+        self.migrate(limit, release)
+        budget = self.ok("next")["launchBudget"]
+        self.assertEqual((budget["decision"], budget["remaining"]), ("D2", 0))
+        self.assertIn("show a new launch card", budget["reason"])
+        self.assertIn("show a new launch card", self.refused("reserve", "--task", "dates"))
+        five, remove = self.launch_options(5)
+        card = self.show("D3", (remove, five), question=f"Worker start limit for goal {self.goal}?")
+        words = "D3a. " + remove
+        self.publish(limit, release, self.latest, card, self.answer(words, protocolMessageID="M-3"))
+        self.ok("reply-card", "--part", "D3", "--source-ref", "M-3", "--principal", "owner", "--text", words, *self.writer())
+        self.ok("budget", "--decision", "D3", "--unlimited", *self.writer())
+        self.enter()
+        budget = self.ok("next")["launchBudget"]
+        self.assertEqual((budget["decision"], budget["ceiling"], budget["reason"]), ("D3", None, None))
+
+
 class Upgrade(base.Workspace):
     long_running = True
     settings = {"limits": {"dispatches": 2, "concurrent": 4}, "seats": base.OLD_NAMES}

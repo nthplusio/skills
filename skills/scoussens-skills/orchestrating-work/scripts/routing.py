@@ -146,6 +146,30 @@ def lead_range(run, host):
     return {"through": host["through"], "parts": parts}
 
 
+def earlier_proofs(run):
+    """Recheck each goal's earlier references, so next can rely on them without another export."""
+    records = store.records_of(run.workspace)
+    goals, _ = store.goals_of(records, run.lead["id"])
+    proofs = []
+    for goal in goals:
+        if not (earlier := list(intake.earlier_observations(goal))):
+            continue
+        target = lead_reader(records, run.lead, [goal])
+        try:
+            host = intake.amp_snapshot(target)
+        except Refusal:
+            continue
+        for old in earlier:
+            try:
+                fresh = intake.observe(target, old["source"], old["conversation"], old["part"], old["author"],
+                                       host=host, member=old["permission"]["scope"])
+            except Refusal:
+                continue
+            if intake.same(old, fresh):
+                proofs.append(old)
+    return proofs
+
+
 def capture(run):
     """Merge the complete lead projection into the existing intake, retaining earlier revisions for audit."""
     lead = run.lead
@@ -211,6 +235,8 @@ def capture(run):
     if missing:
         cursor["gap"] = True
         return {"gap": "Restore the missing lead originals and run intake-sync --role lead.", "missing": missing}
+    if host["host"] == "Amp" and ((proofs := earlier_proofs(run)) or "earlierProofs" in lead):
+        lead["earlierProofs"] = proofs
     cursor.update(through=page["through"], gap=False, ownershipRevision=lead["ownershipRevision"])
     return {"through": page["through"], "requests": [p["id"] for p in page["parts"]],
             "untracked": cursor.get("untracked", 0)}
