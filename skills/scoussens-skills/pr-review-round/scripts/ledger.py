@@ -8,8 +8,8 @@ Run a round:
     python3 ledger.py end <round-id> --scope <scope.json> --report <round.json>
 
 `record` refuses a round id that `start` did not print, and an assessment
-without a result for every enabled review reference or with a finding no
-reference links. `end` closes the round only when every scoped PR is in the
+without a result for every enabled review reference, with a finding no
+reference links, or that says `ready` without a complete `use_check`. `end` closes the round only when every scoped PR is in the
 report with complete request coverage and no unhandled request, every open PR's
 latest assessment is at its head with no reference left `open`, and every
 related pair in `<scope>.related.json` has a relation on an assessment from
@@ -76,6 +76,7 @@ import subprocess
 import sys
 from datetime import datetime, timezone
 import decisions
+import use_check
 from review_config import KINDS, MODES, resolve as review_config, supports
 
 STATUSES = ("open", "fixed", "overstated", "pre-existing", "withdrawn")
@@ -586,6 +587,9 @@ def require_resolved(assessment):
     blockers = unresolved(assessment)
     if blockers:
         raise ValueError("unresolved decisions: " + "; ".join(f'{d["owner"]}: {d["unblock"]}' for d in blockers))
+    gaps = use_check.gaps(assessment)
+    if gaps:
+        raise ValueError("; ".join(gaps))
 
 
 def check_clearance(bundle, repo, number, live):
@@ -886,6 +890,8 @@ def main():
             try:
                 validate_assessment(item)
                 gaps = reference_gaps(item, enabled)
+                if any(d["kind"] == "ready" for d in item["decisions"]):
+                    gaps += use_check.gaps(item)
             except (ValueError, KeyError, TypeError, AttributeError) as error:
                 number = item.get("number") if isinstance(item, dict) else "?"
                 sys.exit(f"PR #{number}: {error}; nothing recorded")

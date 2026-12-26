@@ -17,6 +17,8 @@ def references():
 
 def assessment(number=17, kind="ready", owner="Reviewer", **changes):
     changes.setdefault("references", references())
+    changes.setdefault("use_check", {"writer": "a person", "checker": "Example Model 1", "by": "separate-agent",
+                                     "head": changes.get("head", HEAD), "tried": ["ran the workflow -> it finished"]})
     return {"number": number, "head": HEAD, "base": BASE, "assessed_at": REVISION,
             "evidence_inputs": {"forge": REVISION, "issues": "issue-revision-1", "policy": resolve(".")["revision"], "target": TARGET},
             "decisions": [{"id": "criterion-1", "kind": kind, "axis": "Spec", "severity": "blocking", "reference": "verification",

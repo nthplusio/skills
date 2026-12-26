@@ -81,7 +81,7 @@ Record an owned decision, not a "hold". Decision kind, severity, axis and GitHub
 - `evidence`: name the person able to run the missing workflow and the criterion; clear it with evidence or an authorized owner's criterion-scoped acceptance of the gap.
 - `decision`: the product, architecture or operator owner owes a specific scope, rollout or risk choice.
 - `reviewer-incomplete`: the reviewer owes unfinished review work. This is not an author defect and cannot be waived into completed review.
-- `ready`: independent review is complete; mutable forge gates still apply. A rebase belongs to the author as a forge next action, not a code defect.
+- `ready`: independent review and its `use_check` are complete; mutable forge gates still apply. A rebase belongs to the author as a forge next action, not a code defect.
 
 Save every assessment, including clean ones, with `ledger.py record <round-id> <assessments.json>`. Use the schema in `report.md`: head/base, original assessment time and scope, input revisions, and decisions with criterion/rule, source/time/observation, severity, axis, owner, smallest unblock, effort and proposed action. Record an actual posted action/URL/time only after readback. An accepted gap keeps its actor, source, time, exact criterion and scope; it does not clear unrelated requirements.
 
