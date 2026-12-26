@@ -1401,7 +1401,7 @@ def preflight(snapshot, assignment, handle, stage, at):
                 return reason
     if not dispatch and not reserved and snapshot["seatFaults"]:  # A dispatch records work that already started.
         return refuse("seat-balance", "no new work starts until the run's seats pass their check: "
-                      + "; ".join(snapshot["seatFaults"]))
+                      + "; ".join(snapshot["seatFaults"]), **({"party": "the owner"} if snapshot["seatsStuck"] else {}))
     return None
 
 

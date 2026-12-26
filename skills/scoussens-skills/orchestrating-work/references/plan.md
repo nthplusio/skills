@@ -102,7 +102,7 @@ For each assignment above `general`, give its own `seatReason`: name the failed 
 
 When adding seats to a model-only run, leave finished launches as recorded. If a finished launch lacks effort and no retry is due, the recorder names it in a warning and excludes it from both sides of the majority check. Never guess its effort. Pending, reserved, running and retry launches still need a rankable `model@effort`.
 
-If more than half the worker tasks outrank the lead, reconcile existing launches and collect their results. Lower seats for future attempts, then sync before reserving more work. Switching the lead's model is the owner's decision. Editing a seat cannot change the model that already did the work.
+If more than half the worker tasks outrank the lead, reconcile existing launches and collect their results. Lower seats for future attempts, then sync before reserving more work. When reserved, running or finished work breaks the limit alone, lowering seats cannot clear it and `next` reports a gate for the owner. Switching the lead's model is the owner's decision. After a switch, record the actual model in `plan.leadModel` and sync. Editing a seat cannot change the model that already did the work.
 
 | The task (see [specialist roles and scarce machines](roles.md)) | Seat |
 | --- | --- |

@@ -843,7 +843,7 @@ def check_plan(plan, settings, depth, kinds=None, run=None):
         warnings.append("plan.acceptanceCriteria is empty; the final check has nothing to check against")
     if any(path[:1] in (("tasks",), ("outcomes",), ("leadModel",)) for path, _ in shape):
         return errors, warnings
-    seat_errors, seat_warnings = sibling("planning").check_seats(plan, settings, lifecycle(), run)
+    seat_errors, seat_warnings, _ = sibling("planning").check_seats(plan, settings, lifecycle(), run)
     errors.extend(seat_errors)
     warnings.extend(seat_warnings)
     if any(t.get("seat") for t in tasks) and (not all(t.get("seat") for t in tasks) or not plan.get("acceptanceCriteria")):
@@ -3857,7 +3857,7 @@ def launch_snapshot(run, queue, drift, controls):
     claims, disposals, paths = {}, [], run.busy()
     pool = shared_capacity(run, limits["concurrent"], claims, disposals, paths)
     # Reconcile also reads an edited plan, which launches nothing until sync has checked its seats.
-    errors, warnings = ([], []) if run.plan_edited() else \
+    errors, warnings, stuck = ([], [], False) if run.plan_edited() else \
         sibling("planning").check_seats(run.plan, run.settings, lifecycle(), run)
     snapshot = {**controls, "here": here, "pool": pool,
             "environmentFacts": next((o for o in reversed(run.starts.observations) if o.get("environments")), {}),
@@ -3866,7 +3866,7 @@ def launch_snapshot(run, queue, drift, controls):
             "retained": {h for h, r in run.retention().items() if r["pending"]},
             "elsewhere": pool["used"] - pool["byRun"].get(here, 0),
             "limits": limits, "hoursLeft": run.hours_left(),
-            "seatFaults": errors + warnings if errors else [],
+            "seatFaults": errors + warnings if errors else [], "seatsStuck": stuck,
             "busy": len(run.allocation.active.keys() | run.allocation.pending.keys()),
             "holding": run.holding(), "paths": paths,
             "running": {h: name for h, (name, _) in run.allocation.active.items()}, "closed": run.closed_handles(),
@@ -4073,7 +4073,7 @@ def cmd_reserve(args):
         run = open_run(args)
         row, task = run.row(args.task), run.tasks.get(args.task)
         assignment = launch_gate(run, row, args.reuse)
-        errors, warnings = sibling("planning").check_seats(run.plan, run.settings, lifecycle(), run)
+        errors, warnings, _ = sibling("planning").check_seats(run.plan, run.settings, lifecycle(), run)
         warnings.extend(errors)  # The gate refused new work already; what is left records a worker that started.
         if row["type"] == "verifier" and task:  # Retries may have moved the work to this check's own model.
             warnings += sibling("planning").self_checked(run.plan, run.settings, lifecycle(), partial(covered, run.tasks), run)

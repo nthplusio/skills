@@ -44,7 +44,7 @@ The sketch shows the shape. Names may change during the work; these properties m
 The smallest fix in the current code. It changes behavior.
 
 - The seat limit applies wherever a new reservation could be made: `next`, `reserve`, and `effect --intend` and `--check`. It is the last rule applied, as in `reserve` today. It holds the whole run and leaves existing reservations alone.
-- `next` reports it under a new refusal kind, `seat-balance`, with one step for the lead: lower seats and sync. The step says that raising the lead's own model is the owner's decision.
+- `next` reports it under a new refusal kind, `seat-balance`, with one step for the lead: lower seats and sync. The step says that raising the lead's own model is the owner's decision. When work already reserved, running or finished breaks the limit alone, lowering seats cannot help, so `next` reports a gate for the owner instead.
 - `effect --intend launch` applies every launch rule and records nothing when one fails. `--check` applies them again. Repeating an open intent still returns the first operation.
 - `references/lifecycle.md` and `references/plan.md` describe the result.
 
@@ -60,6 +60,7 @@ Pull request 1:
 
 - [x] After an escalation puts most workers above the lead, `next.launchable` is empty, and `next`, `reserve`, `effect --intend` and `effect --check` give the same `seat-balance` refusal.
 - [x] In that state `next` gives the lead exactly one step to clear it, `stop-check` says `continue`, and the lead can launch again after lowering seats and running `sync`.
+- [x] When committed work alone breaks the limit, `next` names the owner as the one who can clear it and gives the lead no step that cannot work. Raising the lead's model and syncing reopens launches.
 - [x] A worker reserved before the limit was crossed can still be prepared, sent its brief and recorded.
 - [x] An `effect --intend launch` that fails any launch rule leaves `lifecycle.json` unchanged.
 - [x] The agreement tests in `test_preflight.py` compare `effect` as well as `next` and `reserve` for every new reservation.
@@ -93,7 +94,7 @@ The owner agreed to all of these on 26 December 2026.
 | --- | --- |
 | Refuse at `--intend`, and check again at `--check` | A light check at intent, which leaves an intent that blocks its own task |
 | Rules about who may take a task move into the module | Leaving them in `dispatch`, which keeps launch rules in two places |
-| The lead clears a seat-limit hold | Waiting on the owner, although the lead can lower seats alone |
+| The lead clears a seat-limit hold where lowering seats can | Waiting on the owner, although the lead can lower seats alone |
 | Fix first, then restructure | One pull request, which delays the fix and mixes behavior with structure |
 | A new file named for the glossary term | Growing `lifecycle.py`, already 1,418 lines |
 | One view, many checks | A standalone function, which rereads other runs' files for every question |

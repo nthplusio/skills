@@ -427,7 +427,13 @@ def evaluate(snapshot, now):
         elif kind == "capacity-unknown":
             need("member-fault", "capacity", why, "Recover the unreadable run before allocating a shared slot.")
         elif kind == "seat-balance":
-            if not any(item["type"] == "diagnose" and item["subject"] == "seats" for item in actions):  # Holds the whole run.
+            if any(item.get("subject") == "seats" for item in actions + gates):  # One hold covers the whole run.
+                continue
+            if "party" in reason:
+                gates.append({"kind": "external", "subject": "seats", "what": why, "party": reason["party"],
+                              "recovery": "Ask the owner whether to raise the lead's own model. Once the lead has switched, "
+                                          "record its actual model in plan.leadModel and sync."})
+            else:
                 need("diagnose", "seats", "the seats in plan.json hold every new launch",
                      f"{why}. Lower or correct the seats of tasks still to launch in plan.json, then sync. Raising the "
                      "lead's own model is the owner's decision.", why)
