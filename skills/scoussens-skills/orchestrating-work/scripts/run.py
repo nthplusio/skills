@@ -3754,7 +3754,8 @@ def cmd_renamed_check(args):
 
 
 def launch_handles(run):
-    """Adoption alone is not an assignment. A seated receipt also needs the worker's inbox."""
+    """Handles whose work is already on record. Adoption alone is not an assignment, so an adopted worker seen at
+    work under a task's title still proves that task started. A seated receipt also needs the worker's inbox."""
     return ({run.meta["writer"]} | {e["agentId"] for row in run.rows.values() for e in row["history"]}
             | sibling_handles(run))
 
@@ -3765,14 +3766,12 @@ def reservation_states(run, data):
         return {}
     known = launch_handles(run)
     seated = run.settings.get("seatPlan")
-    adopted = {e["agentId"] for e in run.adopted}
     states = {}
     for row in reserved:
         name, slot = row["name"], row["reserved"]
         fit = slot.get("claim") or run.tasks.get(name, {}).get("fit")
-        unavailable = known if seated else known | adopted
         states[name] = lifecycle().reservation_state(data, run.starts, name, slot, seated, run.at.isoformat(),
-                                                     unavailable - {slot.get("reuse")}, fit)
+                                                     known - {slot.get("reuse")}, fit)
     for name, state in states.items():
         gate = state["gate"]
         if gate and gate["kind"] in ("launch-receipt", "unbound") and any(
