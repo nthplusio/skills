@@ -595,6 +595,9 @@ def changed_paths(top, workspace, old, new):
     return sorted(path for path in found.split("\0") if path and not record_file(top, workspace, path))
 
 
+ELSEWHERE = "elsewhere:"  # marks edits in a checkout that was not on the candidate when its check was sent
+
+
 def worktree_digest(top, workspace, globs):
     """A digest of the uncommitted files a task may change, so an edit made after a check was sent shows; None
     when there are none. Files no task owns are nobody's work and do not count."""
@@ -1596,7 +1599,7 @@ class Run:
         if changed:
             return (f"{cand['ref']} moved from the candidate {short} to {head[:12]} after this check was sent, and "
                     f"{len(changed)} path(s) changed ({', '.join(changed[:3])}{', ...' if len(changed) > 3 else ''})")
-        if cand["worktree"] != self.candidate_worktree(top, cand["ref"]):
+        if self.edited_since(top, cand):
             return f"files a task may change were edited in the checkout after the check of {short} was sent"
         if row["name"] in self.tasks and (behind := self.lacking(top, cand["commit"], self.unanswered(row["name"]))):
             return f"candidate {short} lacks {', '.join(behind)}, and no wider final check covers that work"
@@ -1626,7 +1629,10 @@ class Run:
                           "with --candidate-ref" + ("" if mine.issuperset(behind) else
                           ", or, for a check of one group, keep a final check whose dependsOn lists the group's tasks "
                           "and the rest"))
-        return {"commit": commit, "ref": ref, "worktree": self.candidate_worktree(top, ref), "at": now()}
+        worktree = worktree_digest(top, self.workspace, self.candidate_globs())
+        if worktree and commit != commit_of(top, "HEAD"):
+            worktree = ELSEWHERE + worktree
+        return {"commit": commit, "ref": ref, "worktree": worktree, "at": now()}
 
     def unanswered(self, name):
         """Tasks outside this final check's reach that no wider final check covers, so its candidate must hold their
@@ -1642,11 +1648,15 @@ class Run:
         return [n for n in names if self.integrated(self.rows[n]) and (landed := self.rows[n]["integration"]["commit"])
                 and commit_of(top, landed) and git(top, "merge-base", "--is-ancestor", landed, commit) is None]
 
-    def candidate_worktree(self, top, ref):
-        """Uncommitted edits count against a candidate only while the checkout is on it."""
-        if commit_of(top, ref) != commit_of(top, "HEAD"):
-            return None
-        return worktree_digest(top, self.workspace, self.candidate_globs())
+    def edited_since(self, top, candidate):
+        """Whether files a task may change were edited after the check was sent. Edits count only while the checkout is
+        on the candidate. Those already there while it was elsewhere were never the check's, so undoing them is no edit."""
+        if commit_of(top, candidate["ref"]) != commit_of(top, "HEAD"):
+            return False
+        before, current = candidate["worktree"], worktree_digest(top, self.workspace, self.candidate_globs())
+        if before and before.startswith(ELSEWHERE):
+            return current not in (None, before.removeprefix(ELSEWHERE))
+        return current != before
 
     def acceptance(self, quality, observed):
         """Closing records preserve acceptance of the original result, never release of a new candidate."""

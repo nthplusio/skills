@@ -185,7 +185,8 @@ class GroupCandidates(Quality):
 
     def begin(self, *finals):
         (self.root / ".git/info/exclude").write_text("handoff.md\n.nthplusio-skills/\n")
-        self.start(task("parked"), task("cart", group="checkout"), task("total", group="checkout"), *finals,
+        self.start(task("parked", pathsAllowed=["packages/parked/**", "packages/shared.py"]),
+                   task("cart", group="checkout"), task("total", group="checkout"), *finals,
                    task("check-checkout", "verifier", dependsOn=["cart", "total"]))
         self.q_ok("freeze")
         self.git("branch", "trial")
@@ -244,6 +245,32 @@ class GroupCandidates(Quality):
         self.assertEqual(self.ok("next")["retry"], [])
         (self.root / "packages/cart/new.py").write_text("edited on the group's branch\n")
         self.assertIn("check-checkout", str(self.ok("next")["retry"]))
+
+    def test_edits_made_before_a_group_check_was_sent_do_not_count_as_later_ones(self):
+        final = task("final", "verifier", dependsOn=["parked", "cart", "total"])
+        # The edit sits in a file both branches hold alike, so it follows the checkout between them.
+        for sent_from, other in (("trial", "main"), ("main", "trial")):
+            for afterwards in ("kept", "undone"):
+                with self.subTest(sent_from=sent_from, afterwards=afterwards):
+                    self.setUp()
+                    edited = self.root / "packages/shared.py"
+                    edited.parent.mkdir(exist_ok=True)
+                    edited.write_text("shared\n")
+                    self.commit("a shared file")
+                    merged = self.begin(final)
+                    self.git("switch", "-q", sent_from)
+                    edited.write_text("edited before the check\n")
+                    self.dispatch("check-checkout", "--brief",
+                                  self.brief_file("check-checkout", "--candidate-ref", "trial"))
+                    self.finish("check-checkout", CHECKED + f"## Target\n`trial` at {merged}\n")
+                    self.assertEqual(self.ok("next")["retry"], [])
+                    if afterwards == "undone":
+                        self.git("restore", ".")
+                    self.git("switch", "-q", other)
+                    self.assertEqual(self.ok("next")["retry"], [])
+                    self.git("switch", "-q", "trial")
+                    edited.write_text("edited after the check\n")
+                    self.assertIn("check-checkout", str(self.ok("next")["retry"]))
 
     def test_a_wider_check_covers_replaced_work_through_its_replacement(self):
         self.begin(task("final", "verifier", dependsOn=["parked", "cart", "total"]))
