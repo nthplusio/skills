@@ -1596,8 +1596,10 @@ class Run:
         if changed:
             return (f"{cand['ref']} moved from the candidate {short} to {head[:12]} after this check was sent, and "
                     f"{len(changed)} path(s) changed ({', '.join(changed[:3])}{', ...' if len(changed) > 3 else ''})")
-        if cand["worktree"] != worktree_digest(top, self.workspace, self.candidate_globs()):
+        if cand["worktree"] != self.candidate_worktree(top, cand["ref"]):
             return f"files a task may change were edited in the checkout after the check of {short} was sent"
+        if row["name"] in self.tasks and (behind := self.lacking(top, cand["commit"], self.unanswered(row["name"]))):
+            return f"candidate {short} lacks {', '.join(behind)}, and no wider final check covers that work"
         return None
 
     def candidate_globs(self):
@@ -1617,20 +1619,34 @@ class Run:
                           "first 12 characters are enough here), have it write that commit under ## Target as "
                           "`<integration branch> at <commit>`, and pass the brief with --brief")
         mine = covered(self.tasks, self.tasks[name])
-        wider = [reach for row in self.rows.values() if self.final(row) and row["name"] in self.tasks
-                 and not self.superseded(row["name"]) and mine < (reach := covered(self.tasks, self.tasks[row["name"]]))]
-        behind = [other for other, row in self.rows.items() if self.integrated(row) and row["integration"]["commit"]
-                  and (other in mine or not any(other in reach for reach in wider))
-                  and commit_of(top, row["integration"]["commit"])
-                  and git(top, "merge-base", "--is-ancestor", row["integration"]["commit"], commit) is None]
+        behind = self.lacking(top, commit, [n for n in self.rows if n in mine] + self.unanswered(name))
         if behind:
             raise Refusal(f"candidate {commit[:12]} ({ref}) does not contain the integration commit of "
                           f"{', '.join(behind)}, so a pass would not cover that work; pass the integration branch "
                           "with --candidate-ref" + ("" if mine.issuperset(behind) else
                           ", or, for a check of one group, keep a final check whose dependsOn lists the group's tasks "
                           "and the rest"))
-        return {"commit": commit, "ref": ref, "worktree": worktree_digest(top, self.workspace, self.candidate_globs()),
-                "at": now()}
+        return {"commit": commit, "ref": ref, "worktree": self.candidate_worktree(top, ref), "at": now()}
+
+    def unanswered(self, name):
+        """Tasks outside this final check's reach that no wider final check covers, so its candidate must hold their
+        work. A superseded task is covered through the tasks that replace it."""
+        mine = covered(self.tasks, self.tasks[name])
+        wider = [reach for row in self.rows.values() if self.final(row) and row["name"] in self.tasks
+                 and not self.superseded(row["name"]) and mine < (reach := covered(self.tasks, self.tasks[row["name"]]))]
+        return [other for other in self.rows if other not in mine and (
+                mine.intersection(leaves := self.leaves(other)) or not any(reach.issuperset(leaves) for reach in wider))]
+
+    def lacking(self, top, commit, names):
+        """Which of these tasks were integrated at a commit that this one does not contain."""
+        return [n for n in names if self.integrated(self.rows[n]) and (landed := self.rows[n]["integration"]["commit"])
+                and commit_of(top, landed) and git(top, "merge-base", "--is-ancestor", landed, commit) is None]
+
+    def candidate_worktree(self, top, ref):
+        """Uncommitted edits count against a candidate only while the checkout is on it."""
+        if commit_of(top, ref) != commit_of(top, "HEAD"):
+            return None
+        return worktree_digest(top, self.workspace, self.candidate_globs())
 
     def acceptance(self, quality, observed):
         """Closing records preserve acceptance of the original result, never release of a new candidate."""

@@ -384,7 +384,7 @@ def stop_receipt(run, decision, *, revalidating=False):
     if (not exact(result) or not head or not evidence
             or evidence["candidate"]["commit"] != revision or evidence["checked"] != revision
             or parsed["checked"] != revision
-            or evidence["candidate"]["worktree"] != recorder.worktree_digest(top, run.workspace, run.candidate_globs())
+            or evidence["candidate"]["worktree"] != run.candidate_worktree(top, evidence["candidate"]["ref"])
             or review["reservation"].get("staleBrief") or quality.verifier_change(run, final)
             or (not revalidating and head != revision)):
         raise Refusal("the stop rule must name the full current revision checked by the final verifier")

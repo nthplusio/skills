@@ -12,7 +12,7 @@ Give a group one verifier with no `verifies`, whose `dependsOn` lists the group'
 
 When the group is merged on a branch other than your checkout's, pass that branch to `quality.py brief` as `--candidate-ref`. `dispatch` then uses the same one.
 
-Keep a whole-run final check as well when the run holds any work outside the group. Its `dependsOn` lists the group's tasks and the rest. The group's check may then read a branch that lacks the other work. Without a wider final check, the recorder refuses that branch, because no check would cover what it lacks. The group's pass never accepts the run.
+Keep a whole-run final check as well when the run holds any work outside the group. Its `dependsOn` lists the group's tasks and the rest. The group's check may then read a branch that lacks the other work. Without a wider final check, the recorder refuses that branch, because no check would cover what it lacks. Keep that wider check in the plan: if you remove it, the group's pass stops counting. The group's pass never accepts the run.
 
 ## Five questions
 

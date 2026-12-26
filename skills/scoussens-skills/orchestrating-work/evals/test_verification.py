@@ -215,6 +215,47 @@ class GroupCandidates(Quality):
         accepted = self.ok("next")["acceptance"]
         self.assertEqual((accepted["blockers"], accepted["candidate"]["commit"]), ([], whole))
 
+    def pass_group(self, *finals):
+        merged = self.begin(*finals)
+        self.dispatch("check-checkout", "--brief", self.brief_file("check-checkout", "--candidate-ref", "trial"))
+        self.finish("check-checkout", CHECKED + f"## Target\n`trial` at {merged}\n")
+
+    def replan(self, change):
+        path = self.workspace / "plan.json"
+        plan = json.loads(path.read_text())
+        change(plan["tasks"])
+        path.write_text(json.dumps(plan))
+        self.ok("sync")
+
+    def test_a_group_pass_stops_counting_when_no_wider_check_covers_the_rest(self):
+        self.pass_group(task("final", "verifier", dependsOn=["parked", "cart", "total"]))
+        self.assertEqual(self.ok("next")["retry"], [])
+        self.replan(lambda tasks: tasks.remove(next(t for t in tasks if t["name"] == "final")))
+        found = self.ok("next")
+        self.assertEqual(found["acceptance"]["state"], "not-accepted")
+        self.assertIn("parked", " ".join(found["acceptance"]["blockers"]))
+
+    def test_edits_in_a_checkout_the_group_check_did_not_read_leave_its_pass_alone(self):
+        self.pass_group(task("final", "verifier", dependsOn=["parked", "cart", "total"]))
+        (self.root / "packages/parked/new.py").write_text("edited on main\n")
+        self.assertEqual(self.ok("next")["retry"], [])
+        self.git("restore", ".")
+        self.git("switch", "-q", "trial")
+        self.assertEqual(self.ok("next")["retry"], [])
+        (self.root / "packages/cart/new.py").write_text("edited on the group's branch\n")
+        self.assertIn("check-checkout", str(self.ok("next")["retry"]))
+
+    def test_a_wider_check_covers_replaced_work_through_its_replacement(self):
+        self.begin(task("final", "verifier", dependsOn=["parked", "cart", "total"]))
+        def replace(tasks):
+            next(t for t in tasks if t["name"] == "parked")["supersededBy"] = ["parked-again"]
+            tasks.append(task("parked-again", pathsAllowed=["packages/parked/**"], acceptance=["It loads"]))
+        self.replan(replace)
+        self.q_ok("freeze")
+        self.brief_file("check-checkout", "--candidate-ref", "trial")
+        said = self.q_refused("brief", "--task", "final", "--candidate-ref", "trial")
+        self.assertIn("parked", said)
+
     def test_work_that_no_wider_check_covers_still_blocks_a_group_check(self):
         for finals in ((), (task("check-parked", "verifier", dependsOn=["parked"]),)):
             with self.subTest(finals=[t["name"] for t in finals]):
