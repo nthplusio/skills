@@ -125,6 +125,7 @@ test('generated metadata excludes native mods and preserves native Claude entrie
     const entry = catalog.entries.find((e) => e.name === plugin.name)
     assert.equal(plugin.source, `./${entry.path}`)
     assert.equal(plugin.strict, false)
+    assert.equal(plugin.version, undefined, 'a fixed version keeps Claude Code users from getting updates')
     assert(plugin.description.length <= 500, `${plugin.name} description over claude.ai's 500-character limit`)
     assert(entry.description.replace(/\s+/g, ' ').trim().startsWith(plugin.description), `${plugin.name} description must be a leading part of SKILL.md`)
     assert.deepEqual(plugin.dependencies ?? [], entry.required)
