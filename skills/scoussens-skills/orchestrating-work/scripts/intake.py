@@ -96,8 +96,9 @@ def amp_originals(thread, owner, since):
                                 check=True, timeout=EXPORT_SECONDS)
         export = json.loads(result.stdout)
     except subprocess.TimeoutExpired:
-        raise Refusal(f"amp threads export did not finish in {EXPORT_SECONDS} seconds; nothing was verified. "
-                      "Wait for other exports of this thread to finish, then retry") from None
+        raise Refusal(f"amp threads export did not finish in {EXPORT_SECONDS} seconds; nothing was verified. A long "
+                      "thread needs about 2 GB of free memory to export. Stop heavy jobs or move large files out of "
+                      "/tmp, which an orb keeps in memory, then retry") from None
     except (OSError, subprocess.SubprocessError, ValueError):
         raise Refusal("cannot verify the Amp owner or full lead thread export; restore access and retry amp-sources") from None
     return classify_amp(export, thread, owner, since)
