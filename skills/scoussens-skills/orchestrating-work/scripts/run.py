@@ -1102,7 +1102,8 @@ def new_row(task, plan):
 
 
 def launch_terms(task):
-    return {k: task[k] for k in ("seat", "model", "fit", "pathsAllowed", "pathsForbidden") if k in task}
+    return {**{k: task[k] for k in ("seat", "model", "fit", "pathsAllowed", "pathsForbidden") if k in task},
+            "definition": plan_digest(task)}
 
 
 def issued_brief(run, row, first=False):
@@ -3547,13 +3548,18 @@ def cmd_sync(args):
         added, pruned, kept, restored = [], [], [], []
         # Host listings can arrive after a sync. Retire the old title with its original
         # terms before replacing the offer, even if the worker started before reserve.
+        # An unchanged task that nobody was briefed on keeps its title: a late start gets the same terms.
         if run.plan_edited():
             for row in run.rows.values():
                 if row["reserved"] or row["status"] in ("running", "pruned"):
                     continue
+                title, task = lifecycle().launch_title(run.meta["runId"], row), run.tasks.get(row["name"])
+                briefed = (run.quality or {}).get("briefs", {}).get(row["name"], {}).get("title") == title
+                if task and not briefed and row.get("offer") == launch_terms(task):
+                    continue
                 terms = row.get("offer", {"model": row["model"]})
                 model = terms["model"] if row["status"] == "pending" else run.suggested_model(row, terms) or row["model"]
-                offer = {"title": lifecycle().launch_title(run.meta["runId"], row), "task": terms,
+                offer = {"title": title, "task": terms,
                          "model": model, "paths": task_paths(terms), "issued": issued_brief(run, row, first=True)}
                 if "fit" in terms:
                     offer["claim"] = terms["fit"]
