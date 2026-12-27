@@ -41,7 +41,7 @@ After `init` or `sync`, use `run.py assign-role <workspace> --role planner --han
 
 ## The adapter supplies originals outside the checkout
 
-Use the lead's trusted host adapter for original messages. Follow its lookup instructions before recording a cancellation or grant. An adapter built into the recorder can refresh the private snapshot in memory. For a separate adapter, only that adapter sets `ORCHESTRATE_OBSERVATIONS` to an absolute path outside the project, inaccessible to workers. It refreshes the snapshot from direct events or original lookups before each use. The JSON below describes the adapter contract. Never assemble it by hand or accept a worker's file, path, environment or credentials.
+Use the lead's trusted host adapter for original messages. Follow its lookup instructions before recording a cancellation or grant. An adapter built into the recorder, as for [Amp](amp.md#verify-original-messages) and [Claude Code](claude-code.md#verify-what-the-owner-typed), refreshes the private snapshot in memory. For a separate adapter, only that adapter sets `ORCHESTRATE_OBSERVATIONS` to an absolute path outside the project, inaccessible to workers. It refreshes the snapshot from direct events or original lookups before each use. The JSON below describes the adapter contract. Never assemble it by hand or accept a worker's file, path, environment or credentials.
 
 Derive the goal's owners from authenticated ownership. Bind the snapshot to the current lead, lineage and ownership revision. The recorder checks linkage and detects changes. It cannot authenticate a dishonest adapter. Without a trusted channel, retain the proposal and ask once for the specific missing confirmation through a verifiable channel. Hold only dependent work.
 

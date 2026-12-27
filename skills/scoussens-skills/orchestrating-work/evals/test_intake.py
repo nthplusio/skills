@@ -2544,6 +2544,23 @@ class AmpAuthority(CardFixture):
         self.refused(*cancel, "--text", "Cancel another goal", *self.writer())
         self.assertEqual(self.ok(*cancel, "--text", words, *self.writer())["status"], "cancelled")
 
+    def test_a_pause_and_its_release_come_from_the_owners_exact_message(self):
+        words, release = f"Pause goal {self.goal} until I approve the budget", f"Resume goal {self.goal}"
+        pause = {**self.message, "content": [{"type": "text", "text": words}]}
+        resume = {**self.message, "protocolMessageID": "M-resume", "content": [{"type": "text", "text": release}]}
+        source = ("--principal", "owner", "--source-ref")
+        self.publish(pause)
+        self.ok("record", "--kind", "pause", *source, "M-original", "--text", words, *self.writer())
+        self.publish(pause, resume)
+        self.assertIn("I approve the budget", json.dumps(self.ok("next")))
+        again = ("record", "--kind", "resume", "--pause-ref", "M-original", *source, "M-resume", "--text", release)
+        self.publish(pause, {**resume, "meta": {**resume["meta"], "fromExecutorThreadID": "worker"}})
+        self.refused(*again, *self.writer())
+        self.publish(pause, resume)
+        self.enter()
+        self.ok(*again, *self.writer())
+        self.assertNotIn("I approve the budget", json.dumps(self.ok("next")))
+
     def test_quoted_grant_records_nothing_before_a_verified_retry(self):
         self.publish(self.message)
         before = (self.workspace / "lifecycle.json").read_bytes()

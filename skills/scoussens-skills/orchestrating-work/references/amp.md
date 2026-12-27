@@ -47,7 +47,7 @@ For a read-only host check use `python3 -B <skill>/scripts/intake.py pending --r
 
 The event ID checks coverage, never authorship. The local cursor cannot detect a new edit by itself. JSON includes `state`, `requests` (pending IDs), `held` (IDs with a recorded reason) and `unverified` (IDs from either list without an author). Exit 0 means `clear` or `not-lead`, 1 `pending` even for unverified requests, 2 `unknown` for a failed or incomplete lookup. Treat unknown, timeout or malformed output as an inspection gap. A clear result gives no authority to execute held work.
 
-For grants, denials, revocations, cancellations and card replies, use a unique, unedited original from the owner in the lead thread with one visible text block. The owner must be the thread creator and authenticated Amp user. The reader needs no `fromDeviceID`. If `fromWebOrApp` is present it must be `true`. Amp does not document these export fields. A tool posting as the owner without any marker would be indistinguishable from the owner.
+For grants, denials, revocations, cancellations, pauses and card replies, use a unique, unedited original from the owner in the lead thread with one visible text block. The owner must be the thread creator and authenticated Amp user. The reader needs no `fromDeviceID`. If `fromWebOrApp` is present it must be `true`. Amp does not document these export fields. A tool posting as the owner without any marker would be indistinguishable from the owner.
 
 Version 0 needs just the visible block and the owner's `fromUserID`, even when both `fromWebOrApp` and `sentAt` are absent. Version 1 needs `sentAt` and either this lead's hidden resume pointer or all four queued delivery flags (`quickReply`, `steer`, `quickReplyPending`, `quickReplyAfterDelivery`). A pointer never authenticates a relay. The reader refuses other hidden blocks, marked edits, unexplained revisions and changed originals.
 
@@ -58,12 +58,15 @@ Cancel goal <goal-id>
 Allow <action> on <target> for goal <goal-id> [run <workspace-name>] [to <recipient>] [until <ISO-time-with-offset>]
 Deny <action> on <target> for goal <goal-id> [run <workspace-name>] [to <recipient>] [until <ISO-time-with-offset>]
 Revoke <grant-id> for goal <goal-id> [run <workspace-name>]
+Pause goal <goal-id> [run <workspace-name>] until <release condition>
+Resume goal <goal-id> [run <workspace-name>]
 ```
 
 Use one word per placeholder. Include `to` only for a transfer, where it is required. Match `id` to `--source-ref` and `author` to `--principal`. Pass `--writer "$AMP_CURRENT_THREAD_ID" --seen <fresh-token>` on each write:
 
 - Run `run.py record <workspace> --kind cancel --scope goal --text 'Cancel goal <goal-id>'` with the exact original words and source flags. Stop affected work immediately even if verification is pending.
 - Run `run.py grant <workspace> --source-channel owner-direct --authenticated --action <action> --target <target>` with the source flags and any matching `--deny`, `--recipient` and `--until`. For revocation replace the action and target with `--revoke <grant-id>`. Require a grant or revocation receipt. A quotation gives no permission.
+- Record a pause or its release as [coordination](coordination.md#separate-a-goal-pause-from-suspended-monitoring) says. A `Resume` message releases the latest pause recorded for its scope before it was sent, so record the pause first.
 
 For other [specialist intake](intake.md), use a trusted host adapter with the required evidence. A lookup proves no complete range or delivery. If the export is incomplete or the original is ambiguous, retain the proposal and hold only dependent work. Recheck acknowledgements in their destinations before recording delivery.
 
