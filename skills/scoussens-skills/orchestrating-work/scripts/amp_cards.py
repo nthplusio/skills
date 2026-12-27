@@ -2,7 +2,7 @@
 
 Amp's export and Claude Code's session file both arrive as Amp-shaped messages. Saved receipts keep the Amp field names."""
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import hashlib
 from html import unescape
 import json
@@ -35,6 +35,8 @@ FORMATTING = str.maketrans("", "", "*_#`[]\\")
 LETTER = r"(?:option\s+)?(?:\(([a-d])\)|([a-d]))"
 CHOICE = re.compile(r"D?([1-9][0-9]*)\s*(?:[:=.-]\s*)?" + LETTER, re.I)
 BUTTON_CHOICE = re.compile(r"(?<!\w)" + CHOICE.pattern + r"(?!\w)", re.I)
+DONE = re.compile(r"D([1-9][0-9]*) (?:is )?done\.?", re.I)
+COMMAND = re.compile(r"\b(?:(?:Allow|Deny) \S+ on \S+ for goal|Revoke \S+ for goal|(?:Pause|Resume|Cancel) goal) ")
 SEPARATOR = re.compile(r"(?:\s*[,;.]\s*(?:and\s+)?|\s+(?:and\s+)?)", re.I)
 LIMIT = "Worker start limit for goal "
 REQUIREMENT = re.compile(r"(?:Change requirement (\S+) in|Add a requirement to(?: task (\S+) in)?) run (\S+) for goal (\S+)\?")
@@ -482,6 +484,37 @@ def recommended(entry):
     raise Refusal("The recommendation does not name one option. " + CONFIRM)
 
 
+def replies(entry):
+    """The shortest replies that answer this card. A card quoting a command accepts only that command."""
+    key = entry["id"]
+    if entry["options"]:
+        whole = entry["question"].startswith(LIMIT)
+        return [f"{key}{chr(97 + i)}" + (f". {decisions.one_line(option)}" if whole else "")
+                for i, option in enumerate(entry["options"])]
+    return [] if any(COMMAND.search(step) for step in entry["steps"]) else [f"{key} done"]
+
+
+def refused_buttons(run, host, ref):
+    """Try each button that names a decision, as if the owner tapped it right after this message."""
+    timeline = host["ampTimeline"]
+    place, card = next(((i, c) for i, c in enumerate(timeline["cards"]) if c[0] == ref), (0, (ref, None, "")))
+    claimed = {c["decision"] for c in run.lead.get("presentations", []) if c["state"] == "claimed"}
+    result = []
+    for line in card[2].partition(BUTTONS)[2].partition(END_BUTTONS)[0].split("\n"):
+        words = re.sub(r"\*\*([^*]+)\*\*", r"\1", line).strip()
+        named = {key.upper() for key in re.findall(r"\bD[1-9][0-9]*(?=[a-d]?\b)", words, re.I)}
+        # A card in the same message still needs its own receipt. Its reconcile-card checks the shared button.
+        if not (named or intake.all_recommended(words)) or named & claimed:
+            continue
+        tap = {"at": (intake.moment(card[1]) + timedelta(microseconds=1)).isoformat(), "text": words, "count": place + 1,
+               "start": place, "latest": timeline["latest"], "boundary": 0, "stamp": None}
+        try:
+            selections(run, {**host, "ampTimeline": {**timeline, "replies": {"tap": tap}}}, "tap")
+        except Refusal as error:
+            result.append({"button": words, "why": str(error)})
+    return result
+
+
 def choices(words):
     """Parse the whole reply. No substring, trailing qualifier or caller-supplied decision can resolve ambiguity."""
     words = words.strip().removesuffix(".").strip()
@@ -740,13 +773,16 @@ def selections(run, host, source, *, recorded=None):
                 or body != "\n".join(decisions.card_lines({**entry, "status": "open"}))):
             raise Refusal("Use one standalone step quoting the exact owner command.")
         return reply, shown, {key: "command"}
+    done = DONE.fullmatch(words.strip())
     match = BUTTON_CHOICE.match(reply["text"])
     numbered = "D" + match[1] if match else None
     limit = shown.get(numbered) and shown[numbered][0]["question"].startswith(LIMIT)
     if numbered:
         reject_replaced(run.ledger, [numbered])
     named_button = offers and re.fullmatch(r"D[1-9][0-9]*[a-d](?:, D[1-9][0-9]*[a-d])*", reply["text"], re.I)
-    if named_button:
+    if done:
+        picks = {"D" + done[1]: "done"}
+    elif named_button:
         picks = choices(reply["text"])
     elif limit or offers:
         if (not match or (not limit and BUTTON_CHOICE.search(reply["text"], match.end()))
@@ -762,9 +798,13 @@ def selections(run, host, source, *, recorded=None):
     # Validate the entire answer before selecting a part. Never commit half of a stale combination.
     reject_replaced(run.ledger, picks)
     for key, letter in picks.items():
-        if not shown.get(key) or ord(letter) - 97 >= len(shown[key][0]["options"]):
+        if not shown.get(key) or not done and ord(letter) - 97 >= len(shown[key][0]["options"]):
             raise Refusal("No matching current card and option before this reply. " + CONFIRM)
         entry = shown[key][0]
+        if done:
+            if entry["options"] or not replies(entry):
+                raise Refusal(f"{key} asks for " + ("a lettered option." if entry["options"] else "the exact command on its card."))
+            continue
         if offers and shown[key][1] not in offers:
             raise Refusal("The current card did not offer this button. " + CONFIRM)
         if (offers and not named_button) or entry["question"].startswith(LIMIT):
@@ -846,7 +886,7 @@ def proof(run, host, source, principal, *, decision=None, part=None, words=None,
     if entry.get("supersededBy") or entry["status"] not in ("open", "answered"):
         raise Refusal("Check the current decision and ask about the replacement instead.")
     label = picks[decision]
-    option = reply["text"] if label == "command" else entry["options"][ord(label) - 97]
+    option = reply["text"] if label in ("command", "done") else entry["options"][ord(label) - 97]
     if entry["ruling"] and entry["ruling"]["text"] not in (reply["text"], option):
         original = entry["ruling"]["text"]
         try:
@@ -859,7 +899,7 @@ def proof(run, host, source, principal, *, decision=None, part=None, words=None,
     permission = {"kind": "ruling", "scope": "goal", "goal": goal, "decision": decision, "choice": label,
                   "card": presentation.revision(entry), "shownIn": ref, "shownAt": at,
                   "ampStamp": reply["stamp"], **purpose(entry, reply["text"], run.goal, source if part is None else None,
-                                                        0 if label == "command" else ord(label) - 97)}
+                                                        0 if label in ("command", "done") else ord(label) - 97)}
     if recorded and "batch" in recorded:
         permission["batch"] = recorded["batch"]
     # A multi-answer reply can have one request part and several distinct decision receipts.

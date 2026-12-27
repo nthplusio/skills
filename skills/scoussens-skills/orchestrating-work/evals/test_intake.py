@@ -2331,6 +2331,96 @@ class CommandCards(CardFixture):
         self.ok("reply-card", *self.source, "--part", "D1", "--text", self.words, *self.writer())
 
 
+class CardGaps(CardFixture):
+    offer, accept = AmpCardButtons.offer, AmpCardButtons.accept
+
+    def steps(self, *steps, key="D1"):
+        self.ledger("add", "--question", "Can the check read the branch?", "--recommendation", "Grant read access",
+                    "--why", "The check needs it", "--now", "Refused", "--block", "one/dates",
+                    *(arg for step in steps for arg in ("--step", step)))
+        self.ledger("render")
+        at = ago(0)
+        body = self.ledger("card", key)
+        self.ledger("shown", key, "--where", "card-" + key, "--at", at)
+        return {"role": "assistant", "state": {"type": "complete"}, "protocolMessageID": "card-" + key,
+                "createdAt": at, "content": [{"type": "thinking"}, {"type": "text", "text": body}]}
+
+    def test_done_closes_only_the_step_card_it_names(self):
+        card, choice = self.steps("Open the settings page", "Grant read access"), self.show("D2")
+        card = self.offer(card, "**D1 done**", "D1 is done, rerun the check")
+        self.publish(card, choice)
+        self.enter()
+        for words in ("Done", "D1 done, rerun the check", "D1 is done, rerun the check", "D1 not done", "D1 done?", "D1a", "D2 done",
+                      "D3 done", "Confirm D1 done"):
+            with self.subTest(words):
+                self.publish(card, choice, self.answer(words))
+                self.refused("reply-card", *self.source, "--part", "D1", "--text", words, *self.writer())
+        for change in ({"editedAt": ago(0)}, {"relay": True}, {"meta": {**self.answer("")["meta"], "fromUserID": "other"}}):
+            with self.subTest(change):
+                self.publish(card, choice, self.answer("D1 done", **change))
+                self.refused("reply-card", *self.source, "--part", "D1", "--text", "D1 done", *self.writer())
+        self.publish(self.answer("D1 done", createdAt=ago(5)), card, choice)
+        self.refused("reply-card", *self.source, "--part", "D1", "--text", "D1 done", *self.writer())
+        self.assertEqual(self.accept(card, self.answer("D1 done"))["choice"], "done")
+        self.ledger("withdraw", "D2", "--reason", "Settled by the first card")
+        self.ledger("render")
+        self.reserve_dates()
+
+    def test_done_never_replaces_an_exact_command(self):
+        command = self.message["content"][0]["text"]
+        card = self.steps("Open the settings page", f"Send `{command}`.")
+        self.publish(card, self.answer("D1 done"))
+        self.enter()
+        why = self.refused("reply-card", *self.source, "--part", "D1", "--text", "D1 done", *self.writer())
+        self.assertIn("exact command", why)
+
+    def test_reconciling_names_each_button_the_recorder_would_refuse(self):
+        card = self.show(claim=True)
+        delivered = self.offer(card, "**D1a**", "D1b. Keep local time", "D1a, both teams agree", "D1c", "All recommended", "Pause the work")
+        self.publish(delivered)
+        receipt = self.ok("reconcile-card", "--claim", self.claim, "--receipt", "card-D1", *self.writer())["receipt"]
+        self.assertEqual(receipt["replies"], ["D1a", "D1b"])
+        self.assertEqual([b["button"] for b in receipt["refusedButtons"]], ["D1a, both teams agree", "D1c", "All recommended"])
+        for words in ("D1a, both teams agree", "D1b. Keep local time"):
+            self.publish(delivered, self.answer(words))
+            (self.ok if words.startswith("D1b") else self.refused)("reply-card", *self.source, "--text", words, *self.writer())
+
+    def test_a_refused_claim_names_what_it_waits_for(self):
+        card = self.show(claim=True)
+        self.ledger("add", "--question", "Which calendar?", "--recommendation", "Solar", "--why", "Dates differ", "--now", "Unsettled",
+                    "--option", "Solar", "--option", "Lunar", "--block", "one/dates")
+        self.ledger("render")
+        self.publish(card)
+        self.ok("review-decisions", "--impact", "Check the dates", "--area", "R1", "research", "dates")
+
+        def why(key):
+            return self.refused("claim-card", "--decision", key, *self.writer())
+
+        self.assertIn("reconcile-card is still due for D1", why("D2"))
+        self.assertIn("already claimed or shown: D1", why("D1"))
+        self.ok("reconcile-card", "--claim", self.claim, "--receipt", "card-D1", *self.writer())
+        self.assertIn("still waiting for a reply to D1", why("D2"))
+        self.publish(card, self.answer("D1a"))
+        self.enter()
+        self.ok("reply-card", *self.source, "--text", "D1a", *self.writer())
+        self.ok("review-decisions", "--impact", "Check the dates", "--area", "R1", "research", "dates")
+        self.ok("claim-card", "--decision", "D2", *self.writer())
+
+    def test_a_card_shown_before_its_claim_is_recorded_or_sent_once_more(self):
+        early = self.show(claim=True)
+        early["createdAt"] = ago(5)
+        late = {**early, "protocolMessageID": "late", "createdAt": ago(0)}
+        reconcile = ("reconcile-card", "--claim", self.claim, "--receipt")
+        self.publish(early)
+        self.assertIn("Send the exact card once", self.refused(*reconcile, "card-D1", *self.writer()))
+        self.publish(early, late)
+        self.ok(*reconcile, "late", *self.writer())
+        self.publish(early, self.answer("D1a", createdAt=ago(3)), late)
+        self.refused("reply-card", *self.source, "--text", "D1a", *self.writer())
+        self.publish(early, late, self.answer("D1a"))
+        self.ok("reply-card", *self.source, "--text", "D1a", *self.writer())
+
+
 class RequirementCards(CardFixture):
     first, second, third = "Do not invent a date.", "Cite two sources.", "Use local time."
     new = "Cite three sources."
