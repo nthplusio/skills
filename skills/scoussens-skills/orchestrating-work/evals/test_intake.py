@@ -389,7 +389,8 @@ class AmpCardReplies(CardFixture):
         card = self.show()
         answer = self.answer("1a")
         meta, blocks = answer["meta"], answer["content"]
-        quick = {**meta, "quickReply": True, "steer": True, "quickReplyPending": True, "quickReplyAfterDelivery": True}
+        quick = {**meta, "quickReply": "I'll record that next.", "steer": True, "quickReplyPending": True,
+                 "quickReplyAfterDelivery": True}
         delivered = {**answer, "meta": quick, "content": blocks[:1]}
         self.assertEqual(self.rulings(card, delivered), {"D1": "a"})
         self.assertEqual(self.rulings(card, self.owner("D1a", createdAt=ago(0))), {"D1": "a"})
@@ -399,7 +400,9 @@ class AmpCardReplies(CardFixture):
         cases += [{**answer, "meta": {"sentAt": 123}}, {**answer, "protocolMessageVersion": 2},
                   {**answer, "content": blocks[:1]}, {**answer, "content": [blocks[0], {**blocks[1], "text": "other"}]},
                   {**answer, "createdAt": card["createdAt"]}, {**answer, "editedAt": ago(0)},
-                  {**delivered, "meta": {**quick, "steer": False}}, {**delivered, "protocolMessageVersion": 2},
+                  *({**delivered, "meta": {**quick, k: v}} for k in ("quickReply", "steer", "quickReplyPending",
+                    "quickReplyAfterDelivery") for v in (None, False, "")),
+                  {**delivered, "meta": {**quick, "quickReply": True}}, {**delivered, "protocolMessageVersion": 2},
                   {**delivered, "meta": {**quick, "editedAt": ago(0)}}, {**delivered, "fromExecutorThreadID": "child"},
                   self.answer("[orchestrating-work:watchdog] 1a"), self.answer("1a if approved"), self.answer("> 1a")]
         for candidate in cases:
@@ -2334,8 +2337,8 @@ class AmpAuthority(CardFixture):
             meta = {"fromUserID": "owner", "sentAt": 123, **client}
             yield self.owner(words, meta=meta)
             yield self.answer(words, meta=meta)
-            yield self.owner(words, protocolMessageVersion=1, meta={**meta, "quickReply": True, "steer": True,
-                             "quickReplyPending": True, "quickReplyAfterDelivery": True})
+            yield self.owner(words, protocolMessageVersion=1, meta={**meta, "quickReply": "I'll record that next.",
+                             "steer": True, "quickReplyPending": True, "quickReplyAfterDelivery": True})
 
     def test_owner_controls_bind_to_the_same_scope_across_deliveries(self):
         for i, message in enumerate(self.deliveries("")):
