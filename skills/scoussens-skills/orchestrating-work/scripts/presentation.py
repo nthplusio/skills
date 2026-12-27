@@ -110,7 +110,10 @@ def claim(run, args):
         if key in view["heldCards"]:
             raise Refusal(f"{key} waits for review-decisions on {', '.join(view['heldCards'][key])}")
         if key not in view["cardDigests"]:
-            raise Refusal(f"{key} is not an active decision of this run; add it to plan.decisionIds and sync first")
+            entry = quality.entry(run.ledger, key)
+            if not entry or entry["status"] not in decisions.ACTIVE:
+                raise Refusal(f"{key} is {entry['status'] if entry else 'not in the ledger'}, so it has no card to claim")
+            raise Refusal(f"{key} is not linked to this run; add it to plan.decisionIds and sync first")
     allowed = set(view["disclose"]) | {view["askNext"]}
     if len(set(args.decision)) != len(args.decision) or set(args.decision) - allowed:
         raise Refusal("claim only the next unclaimed question and unseen disclosures; inspect existing claims before resending")

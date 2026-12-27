@@ -2253,9 +2253,10 @@ class Run:
                                "owner answers is your call.")
         ledger = self.decisions()
         linked = set(queue.get("decisions", []))
-        loose = [a["id"] for a in self.asks if a["id"] not in linked and not any("/" in b for b in a["blocks"])
-                 and any(e["id"] == a["id"] and e["added"] and e["added"] >= self.meta["startedAt"]
-                         for e in self.ledger["entries"])]
+        moment = sibling("decisions").parse_moment
+        recent = {e["id"] for e in (self.ledger or {}).get("entries", [])
+                  if e["added"] and moment(e["added"]) >= moment(self.meta["startedAt"])}
+        loose = [a["id"] for a in self.asks if a["id"] in recent - linked and not any("/" in b for b in a["blocks"])]
         if loose and not queue.get("fault"):
             notices.append(f"Open {', '.join(loose)} is not linked to this run, so claim-card refuses it and no review "
                            "covers it. If it belongs here, add it to plan.decisionIds or block a task with it, then sync.")

@@ -1,6 +1,6 @@
 """Separate recorder processes share only the durable records and the host's observations."""
 
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 import json
 import shutil
 import subprocess
@@ -653,10 +653,23 @@ class Reviews(checkpoint.Checkpoint):
         self.seated_review(task("report"))
         self.decide("add", "--question", "Which printer?", *FIELDS)
         self.decide("add", "--question", "Which venue?", *FIELDS, "--block", "elsewhere/venue")
+        start = datetime.fromisoformat(self.state()["run"]["startedAt"])
+        west, east = timezone(timedelta(hours=-9)), timezone(timedelta(hours=9))
+        ledger = json.loads(self.ledger.read_bytes())
+        ledger["entries"][0]["added"] = (start + timedelta(milliseconds=1)).astimezone(west).isoformat()
+        self.ledger.write_text(json.dumps(ledger))
+        self.decide("add", "--question", "Which font?", *FIELDS)
+        ledger = json.loads(self.ledger.read_bytes())
+        ledger["entries"][2]["added"] = (start - timedelta(hours=1)).astimezone(east).isoformat()  # before the run
+        self.ledger.write_text(json.dumps(ledger))
         notices = " ".join(self.ok("next")["notices"])
         self.assertIn("Open D1 is not linked to this run", notices)
         self.assertNotIn("D2", notices)
+        self.assertNotIn("D3", notices)
         self.assertIn("plan.decisionIds", self.claim("D1", reject=True))
+        self.decide("withdraw", "D1", "--reason", "The office has one printer")
+        self.assertIn("D1 is withdrawn", self.claim("D1", reject=True))
+        self.assertIn("D9 is not in the ledger", self.claim("D9", reject=True))
 
     def test_merged_cycle_is_a_fault_even_when_one_parent_is_outside_the_run(self):
         self.ask("report")
