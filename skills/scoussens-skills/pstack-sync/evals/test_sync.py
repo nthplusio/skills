@@ -1,7 +1,6 @@
 """Run with python3 -B -m unittest discover -s <this directory> -v."""
 
 import datetime
-import importlib.util
 import json
 import os
 from pathlib import Path
@@ -58,7 +57,7 @@ class DiscoveryTests(unittest.TestCase):
         self.save({"Amp": amp_entry()})
 
     def save(self, harnesses):
-        self.discovery.write_text(json.dumps({"schema_version": 1, "harnesses": harnesses}))
+        self.discovery.write_text(json.dumps({"schema_version": 2, "harnesses": harnesses}))
 
     def state(self, harness="amp"):
         return sync.State(str(self.root), harness)
@@ -119,14 +118,6 @@ class DiscoveryTests(unittest.TestCase):
         shutil.copytree(self.discovery.parent, elsewhere / ".nthplusio-skills")
         self.discovery.unlink()
         self.assertEqual(sync.State(str(self.root), "amp", str(elsewhere)).discovery_key, "Amp")
-
-    def test_slug_matches_harness_discovery(self):
-        spec = importlib.util.spec_from_file_location("state", DISCOVERY_SKILL / "scripts" / "state.py")
-        state = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(state)
-        for name in ("Amp", "Claude Code", "Codex CLI", " Cursor ", "GPT-5 Agent"):
-            with self.subTest(name=name):
-                self.assertEqual(sync.slug(name), state.slug(name))
 
 
 def skill(name, body):

@@ -131,6 +131,7 @@ SKILL = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(SKILL / "scripts"))
 sys.dont_write_bytecode = True
 import binding  # noqa: E402
+import harness_facts  # noqa: E402
 import intake  # noqa: E402
 
 DECLARATION = SKILL / "config" / "orchestrate.section.json"
@@ -652,42 +653,24 @@ def lead_bound(task):
     return task.get("type") == "subplanner" or (task.get("type") != "verifier" and bool(task.get("pathsAllowed")))
 
 
-def slug(name):
-    return re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")
-
-
 def fallback_kinds():
     return [{"native": native, "term": term, "tool": None, "model": None, "effort": None, "workspace": "unknown",
              "completion": None, "follow_up": None, "launch": None} for native, term in FALLBACK_KINDS.items()]
 
 
-def harness_entry(saved, harness):
-    """(key, entry) of the harness in saved discovery, matched by the slug of its key or of an alias."""
-    harnesses = saved.get("harnesses") if isinstance(saved, dict) else None
-    harnesses = harnesses if isinstance(harnesses, dict) else {}
-
-    def names(name):  # the entry's key and every alias it lists
-        aliases = harnesses[name].get("aliases") if isinstance(harnesses[name], dict) else None
-        return [name] + [alias for alias in (aliases if isinstance(aliases, list) else []) if isinstance(alias, str)]
-
-    matches = [name for name in harnesses if slug(harness) in map(slug, names(name))]
-    if harness in harnesses:
-        key = harness
-    elif len(matches) == 1:
-        key = matches[0]
-    else:
-        return None, None
-    entry = harnesses[key]
-    return key, entry if isinstance(entry, dict) else None
+def discovered(root):
+    """What harness-discovery saved in the repository, or None. A file this recorder cannot read is refused."""
+    try:
+        return harness_facts.load(root)
+    except ValueError as err:
+        raise Refusal(f"{root}: {err}, then sync")
 
 
 def saved_facts(root, harness):
     """Snapshot the delegate operations from one harness-discovery entry."""
-    try:
-        saved = json.loads((Path(root) / ".nthplusio-skills" / "discovery.json").read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        saved = None
-    entry = harness_entry(saved, harness)[1] or {}
+    harnesses = (discovered(root) or {}).get("harnesses", {})
+    entry = harnesses.get(harness_facts.find(harnesses, harness))
+    entry = entry if isinstance(entry, dict) else {}
 
     def fact(group, name):
         value = entry.get(group, {}).get(name) if isinstance(entry.get(group), dict) else None
@@ -699,18 +682,16 @@ def saved_facts(root, harness):
 
 def read_agents(root, harness):
     """(the run's agent kinds, a warning or None), from what harness-discovery saved in the repository."""
-    path = Path(root) / ".nthplusio-skills" / "discovery.json"
+    path = Path(root) / harness_facts.SAVED
     fallback = {"source": "default", "kinds": fallback_kinds()}
     accepted = ("so --handle-kind accepts thread and subagent and no rule about their model or workspace applies; "
                 "run harness-discovery, then sync")
-    if not path.exists():
+    saved = discovered(root)
+    if saved is None:
         return fallback, f"harness-discovery has not been run: {path} does not exist, {accepted}"
-    saved = read_json(path, "discovery.json")
-    if isinstance(saved, dict) and saved.get("schema_version") == 1:
-        raise Refusal(f"{path} is discovery schema 1, which named delegates `owner`; run harness-discovery's "
-                      "`state.py migrate`, then sync")
-    key, entry = harness_entry(saved, harness)
-    terms = entry.get("terms") if entry is not None else None
+    key = harness_facts.find(saved["harnesses"], harness)
+    entry = saved["harnesses"].get(key)
+    terms = entry.get("terms") if isinstance(entry, dict) else None
     if not isinstance(terms, dict) or not any(terms.get(term) for term in TERMS):
         return fallback, f"harness-discovery has not been run for {harness}: {path} maps none of its agents, {accepted}"
     kinds = []

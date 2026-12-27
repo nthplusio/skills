@@ -55,9 +55,11 @@ from datetime import datetime, timezone
 import json
 import os
 from pathlib import Path
-import re
 import subprocess
 import sys
+
+sys.dont_write_bytecode = True
+from harness_facts import SCHEMA_VERSION, check_version, find, names, slug  # noqa: E402
 
 
 STATE_DIR = ".nthplusio-skills"
@@ -82,7 +84,7 @@ EVENT_FACTS = ("context_event", "summary_event", "nearest_event")
 # Folders in which a skill keeps one file or folder per harness, named by the harness slug.
 ADAPTER_DIRS = ("adapters", "dialects", "harness", "references")
 FILES = {"discovery": "discovery.json"}
-CURRENT = {"discovery": 2}
+CURRENT = {"discovery": SCHEMA_VERSION}
 OWNER = "harness-discovery"
 # A failure that already says what to run must not gain a second skill name.
 HINTS = ("run harness-discovery", "run state.py migrate")
@@ -118,36 +120,6 @@ def texts(value, label):
         raise ValueError(f"{label} must be a list of text")
     for item in value:
         text(item, label)
-
-
-def slug(name):
-    """`Claude Code` -> `claude-code`: the name callers use for files and flags."""
-    return re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")
-
-
-def names(key, facts):
-    """Every slug a harness answers to: its key and each name under `aliases`."""
-    aliases = facts.get("aliases") if isinstance(facts, dict) else None
-    return {slug(key), *(slug(alias) for alias in aliases or [] if isinstance(alias, str))}
-
-
-def find(harnesses, name):
-    """The saved key that `name` means, by key, slug or alias, or None."""
-    if not isinstance(harnesses, dict):
-        return None
-    if name in harnesses:
-        return name
-    found = [key for key, facts in harnesses.items() if slug(name) in names(key, facts)]
-    return found[0] if len(found) == 1 else None
-
-
-def check_version(document, kind):
-    found = document["schema_version"]
-    if found == CURRENT[kind]:
-        return
-    if type(found) is int and found < CURRENT[kind]:
-        raise ValueError(f"{kind} schema_version {found} is older than {CURRENT[kind]}; run state.py migrate")
-    raise ValueError(f"unsupported {kind} schema_version {found!r}; update these skills")
 
 
 def our_terms():
@@ -237,7 +209,7 @@ def unrecorded(facts):
 
 
 def check_discovery(discovery):
-    check_version(discovery, "discovery")
+    check_version(discovery["schema_version"])
     repository = discovery["repository"]
     for field in ("guidance", "ticket_sources", "notes"):
         texts(repository[field], f"repository.{field}")

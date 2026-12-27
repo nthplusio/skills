@@ -34,6 +34,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 import binding
+import harness_facts
 
 SCHEMA_VERSION = 2
 RESERVED = ("leads", "goals", "journal", "migrations")
@@ -48,7 +49,6 @@ RUN_DIRS = ("handoffs", "briefs")
 TRANSIENT = ("watchdog.paused",)  # removed on purpose when the run resumes, so a later checkpoint may lack it
 MONITORING_PAUSED = ("watchdog.paused suspends automatic monitoring only. Read the owner's full instruction. "
                      "Use sync --watchdog only if continued monitoring is confirmed.")
-DISCOVERY = Path(".nthplusio-skills") / "discovery.json"
 CREDENTIAL = re.compile(
     rb"-----BEGIN [A-Z ]*PRIVATE KEY-----|\b(?:gh[pousr]_|github_pat_)[A-Za-z0-9_]{30,}|"
     rb"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b|\bxox[abprs]-[A-Za-z0-9-]{10,}|\bsk-[A-Za-z0-9_-]{20,}|"
@@ -1377,7 +1377,7 @@ def resume(root, handle, overview, cli, skill_text, store=None, hook=None, page=
     else:
         next_step = "Idle: no open run or obligation. Wait for the owner's next request; classify it as " \
                     "clarification, continuation, new goal or information request before attaching it to a goal."
-    harness_hooks = hook_coverage(root, lead)
+    harness_hooks, hook_gap = hook_coverage(root, lead)
     card = {
         "card": 1,
         "role": f"You are orchestrating lead {lead['id']} ({handle}) and keep the role until the owner releases or "
@@ -1404,6 +1404,8 @@ def resume(root, handle, overview, cli, skill_text, store=None, hook=None, page=
                         "pageCommand": f"{resume_cmd} --page N" if items else None},
         "next": next_step,
     }
+    if hook_gap:
+        card["hookFacts"] = hook_gap
     if "untracked" in (cursor := lead.get("cursors", {}).get("lead", {})):
         card["intake"] = {"through": cursor.get("through"), "untracked": cursor["untracked"], "gap": cursor["gap"]}
     if any((run / "watchdog.paused").exists() for run in runs):
@@ -1430,44 +1432,39 @@ def shrink(card):
         card["goals"] = {"open": len(card["goals"]), "see": "goals/ under .orchestrate"}
     if not fits(card) and isinstance(card["hooks"], dict):
         card["hooks"] = {"exercised": sorted(k for k, v in card["hooks"].items() if v == "exercised"),
-                         "see": str(DISCOVERY)}
+                         "see": harness_facts.SAVED}
     for key in ("recovered", "pending", "unattached", "faults"):
         if not fits(card) and len(card[key]) > 1:
             card[key] = {"count": len(card[key]), "first": card[key][0]}
     return card
 
 
-def slug(name):
-    return re.sub(r"[^a-z0-9]+", "-", str(name).lower()).strip("-")
-
-
 def hook_coverage(root, lead):
-    """{harness: how a hook brings this lead back there}, for every harness harness-discovery saved in the
-    repository and every host whose hook has run: "exercised"; "untested: <event>", the compaction or nearest
-    event discovery found, which no hook has proved yet; or "none", where the lead must offer explicit resume."""
+    """({harness: how a hook brings this lead back there}, why the saved facts cannot be read or None), for every
+    harness harness-discovery saved in the repository and every host whose hook has run: "exercised"; "untested:
+    <event>", the compaction or nearest event discovery found, which no hook has proved yet; or "none", where the
+    lead must offer explicit resume. Unreadable facts are reported, never refused: a lead needs its card to resume."""
     try:
-        saved = json.loads((Path(root) / DISCOVERY).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        saved = {}
-    harnesses = saved.get("harnesses") if isinstance(saved, dict) else None
-    exercised = {slug(name): name for name, value in lead.get("hosts", {}).items()
+        saved, gap = harness_facts.load(root) or {}, None
+    except ValueError as err:
+        saved, gap = {}, str(err)
+    exercised = {harness_facts.slug(name): name for name, value in lead.get("hosts", {}).items()
                  if isinstance(value, dict) and value.get("hook") == "exercised"}
     out = {}
-    for name, entry in (harnesses if isinstance(harnesses, dict) else {}).items():
-        entry = entry if isinstance(entry, dict) else {}
-        aliases = entry.get("aliases") if isinstance(entry.get("aliases"), list) else []
-        known = {slug(name), *map(slug, aliases)} & exercised.keys()
+    for name, entry in saved.get("harnesses", {}).items():
+        known = harness_facts.names(name, entry) & exercised.keys()
         if known:
             out[name] = "exercised"
             for key in known:
                 exercised.pop(key)
             continue
-        compaction = entry.get("compaction") if isinstance(entry.get("compaction"), dict) else {}
+        compaction = entry.get("compaction") if isinstance(entry, dict) else None
+        compaction = compaction if isinstance(compaction, dict) else {}
         events = [compaction.get(key) for key in ("context_event", "nearest_event")]
         event = next((fact["name"] for fact in events if isinstance(fact, dict) and fact.get("name")), None)
         out[name] = f"untested: {event}" if event else "none"
     out.update({name: "exercised" for name in exercised.values()})
-    return out
+    return out, gap
 
 
 def check_store_history(records, lead, store):

@@ -150,6 +150,8 @@ The pointer's command carries `--hook <harness>`, so running it records that har
 - **`untested: <event>`**: discovery found the event to hook, but no hook has brought the lead back yet.
 - **`none`**: discovery found no event. Offer the owner explicit resume there: run `resume` at the start of each session.
 
+If the card has `hookFacts`, the saved file could not be read, so `hooks` lists only the hosts whose hook has run. Do what `hookFacts` says, then resume again.
+
 A harness that discovery has not saved, such as Codex before you run harness-discovery for it, is not listed. Run harness-discovery for it.
 
 An installed hook calls `run.py` at a path. `recover.py restore` reports the installed Amp hook as `hooks.amp.ok`. When it is `false`, disable the stale adapter and check both its protocol and its target against `recover.py binding`. Restore never edits a hook. Record the actual coverage on each host with `recover.py hooks --root <root> --handle <lead> --host <host> --entry installed --turn-end disabled --reason 'manual recovery'`. Each stage accepts `installed`, `exercised`, `disabled` with a reason, or `unavailable`. Only record `exercised` after observing that stage on this host.

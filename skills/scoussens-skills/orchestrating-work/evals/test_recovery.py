@@ -263,6 +263,16 @@ class HookCoverage(test_run.Workspace):
                          {"Amp": "untested: agent.start", "OpenAI Codex": "exercised", "Cursor": "none",
                           "Grok Build": "exercised"})
 
+    def test_facts_that_cannot_be_read_leave_the_card_and_say_why(self):
+        path = self.root / ".nthplusio-skills" / "discovery.json"
+        self.start(task("a"))
+        self.assertNotIn("hookFacts", self.resume("--hook", "Amp"))
+        path.write_text(json.dumps({"schema_version": 1, "harnesses": {"Amp": {}}}))
+        card = self.resume()
+        self.assertEqual(card["hooks"], {"Amp": "exercised"})
+        self.assertIn("state.py migrate", card["hookFacts"])
+        self.assertEqual(card["faults"], [])
+
 
 if __name__ == "__main__":
     unittest.main()

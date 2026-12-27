@@ -154,7 +154,10 @@ def restore(args):
             exclude.parent.mkdir(parents=True, exist_ok=True)
             with exclude.open("a") as handle:
                 handle.write(".orchestrate/\n")
-    out["hooks"] = {"coverage": persistence.hook_coverage(root, lead or {}), "amp": top and binding.installed_amp(top)}
+    coverage, gap = persistence.hook_coverage(root, lead or {})
+    out["hooks"] = {"coverage": coverage, "amp": top and binding.installed_amp(top)}
+    if gap:
+        out["hooks"]["facts"] = gap
     return out
 
 
