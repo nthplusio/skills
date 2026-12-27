@@ -1378,6 +1378,17 @@ class Run:
         except ValueError as err:
             return {"fault": str(err)}
         ids = {c["id"] for c in changes}
+        due, recorded, fresh = [], {}, set()
+        for change in changes:
+            if change.pop("routine"):
+                kind = change["id"].partition(":")[0]
+                recorded[kind] = recorded.get(kind, 0) + 1
+                if change["before"] is None:
+                    fresh.add(change["id"])
+            else:
+                due.append(change)
+        due_ids = {c["id"] for c in due}
+        reached = {key for c in due for key in c["affected"]} if prior else set()
         moved = sorted(key[len(planning.PROGRESS):] for key in ids if key.startswith(planning.PROGRESS) and prior)
         unread = {name: path for name, path in proposals.items() if "proposal:" + name in ids}
         display = {value: key for key, value in labels.items()}
@@ -1402,8 +1413,15 @@ class Run:
         ready = [e["id"] for e in pending if not waiting[e["id"]]]
         repo_plan = sibling("repo_plan")
         shown = [e["id"] for e in pending if repo_plan.delivered(e)]
-        review = bool(changes or gaps or revisit or unresolved)
-        review_ids = sorted(i for i in affected if planning.DECISION.fullmatch(i))
+        review = bool(due or gaps or revisit or unresolved)
+        # A card waits for the first review, then only for a change to something it rests on.
+        held_cards = {}
+        for key, entry in scoped.items():
+            if entry["status"] in ("open", "standing") and not repo_plan.delivered(entry):
+                causes = [c["id"] for c in due if key in c["affected"]] if prior else ["the first review"] if review else []
+                if causes:
+                    held_cards[key] = causes
+        review_ids = sorted(i for i in due_ids | reached if planning.DECISION.fullmatch(i))
         goal_ids = set(scoped)
         if ready and hasattr(self, "goal"):
             if members is None:
@@ -1424,9 +1442,10 @@ class Run:
                     # goal_wide diagnoses the member. A broken sibling cannot authorize another send.
                     ready = []
                     break
-        held = sorted({b[len(self.prefix):] for e in entries if e["id"] in affected and e["status"] != "open"
+        held = sorted({b[len(self.prefix):] for e in entries if e["id"] in due_ids | reached and e["status"] != "open"
                        for b in e["blocks"] if self.prefix and b.startswith(self.prefix)}) if prior else []
-        return {"snapshot": snapshot, "changes": changes, "reconsider": sorted(affected - ids),
+        return {"snapshot": snapshot, "changes": due, "reconsider": sorted(reached - due_ids - fresh),
+                "recorded": recorded, "heldCards": held_cards,
                 "directiveLinks": snapshot["links"], "unresolvedDirectives": unresolved,
                 "reviewRequired": review, "proposals": unread,
                 "areas": areas, "areaKeys": {k: labels.get(k, k) for k in areas},
@@ -1440,7 +1459,7 @@ class Run:
                 "lastImpact": prior.get("impact"), "routes": routes, "revisit": revisit,
                 "open": list(waiting), "waitingOn": {i: ids for i, ids in waiting.items() if ids},
                 "awaitingReply": shown, "ready": ready,
-                **sibling("presentation").queue(self, scoped, goal_ids, ready, review)}
+                **sibling("presentation").queue(self, scoped, goal_ids, ready, held_cards)}
 
     def plan_edited(self):
         """Whether plan.json changed after init or the last sync."""
@@ -2234,6 +2253,14 @@ class Run:
                                "recorder lets it run and holds only its next launch; whether to stop it until the "
                                "owner answers is your call.")
         ledger = self.decisions()
+        linked = set(queue.get("decisions", []))
+        moment = sibling("decisions").parse_moment
+        recent = {e["id"] for e in (self.ledger or {}).get("entries", [])
+                  if e["added"] and moment(e["added"]) >= moment(self.meta["startedAt"])}
+        loose = [a["id"] for a in self.asks if a["id"] in recent - linked and not any("/" in b for b in a["blocks"])]
+        if loose and not queue.get("fault"):
+            notices.append(f"Open {', '.join(loose)} is not linked to this run, so claim-card refuses it and no review "
+                           "covers it. If it belongs here, add it to plan.decisionIds or block a task with it, then sync.")
         for name, ids in (ledger or {}).get("outsidePlan", {}).items():
             notices.append(f"Open decision {', '.join(ids)} blocks {name}, which starts with this run's "
                            f"{self.prefix} but names no task in plan.json, so it holds nothing: probably a "
@@ -2913,8 +2940,9 @@ class Run:
                              "with --area ID KIND DETAIL only for decisionQueue.gaps (keep existing coverage), "
                              "--change ID DIGEST ACTION REASON per change "
                              "and --reconsider ID ACTION REASON per affected descendant in decisionQueue.reconsider. "
+                             "A later review can take the changes in batches, with the reconsider items no waiting change still affects. "
                              "Run next and ask the next question in this reply.")
-            elif not queue.get("fault") and not queue["reviewRequired"]:
+            if not queue.get("fault") and ("present" in local or not queue["reviewRequired"]):
                 if "present" in local:
                     steps.extend(item["do"] for item in actions if item["type"] == "present" and item["run"] == self.workspace.name)
                 elif queue["presentedAt"]:
@@ -3695,18 +3723,21 @@ def cmd_review_decisions(args):
         if missing_design:
             raise Refusal(f"{', '.join(missing_design)}: a decision alone cannot plan a criterion; in plan.outcomes "
                           "describe each criterion's remaining work or why its design waits, then sync and review")
-        missing = [key for key in queue["gaps"] if key not in coverage]
-        if missing:
-            raise Refusal("review each planning area with --area ID KIND DETAIL: " + ", ".join(missing))
         if not queue["reviewRequired"] and "decisionReview" in run.meta:
             raise Refusal("the review is current; run next instead of repeating it")
-        dispositions = sibling("planning").dispositions(queue, args.change, args.reconsider)
-        run.meta["decisionReview"] = {**queue["snapshot"], "impact": impact,
-                                      "changes": queue["changes"], "dispositions": dispositions,
+        prior = run.meta.get("decisionReview", {})
+        batch = prior and args.change and {c["id"] for c in queue["changes"]} - {c[0] for c in args.change}
+        missing = [key for key in queue["gaps"] if key not in coverage]
+        if missing and not batch:
+            raise Refusal("review each planning area with --area ID KIND DETAIL: " + ", ".join(missing))
+        dispositions, waiting = sibling("planning").dispositions(queue, args.change, args.reconsider, not prior)
+        run.meta["decisionReview"] = {**sibling("planning").reviewed(queue, prior, waiting), "impact": impact,
+                                      "changes": [c for c in queue["changes"] if c["id"] in dispositions],
+                                      "dispositions": dispositions,
                                       "coverage": {queue["areaKeys"][k]: v for k, v in coverage.items()}}
         run.attention(f"Decision review ({', '.join(queue['changed']) or 'plan'}): {impact}")
         run.save()
-        return {"ok": True}
+        return {"ok": True, **({"stillToReview": len(waiting)} if waiting else {})}
 
 
 def cmd_plan_record(args):

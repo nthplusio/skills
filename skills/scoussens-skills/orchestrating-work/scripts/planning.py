@@ -250,11 +250,15 @@ def progress(run, digest):
     return result
 
 
-def descendants(edges, roots):
+def descendants(edges, roots, stop=()):
+    """Everything the roots reach. A node in stop is reached but passes nothing on, unless it is a root."""
     found = set(roots)
     todo = list(found)
     while todo:
-        for child in edges.get(todo.pop(), []):
+        at = todo.pop()
+        if at in stop and at not in roots:
+            continue
+        for child in edges.get(at, []):
             if child not in found:
                 found.add(child)
                 todo.append(child)
@@ -275,8 +279,19 @@ def prerequisites(run, entries):
     return [e for key, e in ledger.items() if key in ids]
 
 
+def routine(key, before, after, moved, additions):
+    """Whether a change only records work as it happens, so the next review saves it without a written reason."""
+    kind, _, name = key.partition(":")
+    if after is None or after == "missing":
+        return False
+    if kind == "result":  # a handoff edited in place, with no progress to explain it, still needs a reason
+        return before is None or PROGRESS + name in moved
+    return key.startswith(PROGRESS) or key in additions or (kind in ("work", "finding") and before is None)
+
+
 def review(run, entries, areas, labels, proposals, directives, digest):
-    """Compare exact inputs, following both old and current links so removing a link cannot hide its impact."""
+    """Compare exact inputs, following both old and current links so removing a link cannot hide its impact.
+    A change marked routine reopens the areas it bears on but needs no reason and holds no card or task."""
     prior = run.meta.get("decisionReview", {})
     quality = run.quality or {}
     amendments = quality.get("amendments", [])
@@ -407,16 +422,26 @@ def review(run, entries, areas, labels, proposals, directives, digest):
         changed.add("plan")
     changes, affected = [], set()
     area_keys = {labels.get(label, label) for label in areas}
+    moved = {key for key in changed if key.startswith(PROGRESS)}
+    additions = {"amendment:" + a["id"] for a in amendments if a["action"] == "add" and not a.get("decision")} - old.keys()
+    # Work bears on a run-wide criterion without changing the other work under it. Only what redefines the
+    # criterion spreads further: the goal, an owner instruction, an amendment or the ruling behind one.
+    redefines = {a["decision"] for a in amendments if a.get("decision")} | {"goal"}
     for key in sorted(changed):
-        targets = descendants(edges, [key]) if prior else {key}
+        spreads = key in redefines or key.startswith(("directive:", "request:", "amendment:")) and key not in additions
+        targets = descendants(edges, [key], () if spreads else area_keys) if prior else {key}
         affected.update(targets)
         change = {"id": key, "before": old.get(key), "content": inputs.get(key),
                   "areas": sorted(targets & area_keys), "affected": sorted(targets - {key})}
-        changes.append({**change, "digest": digest(change)})
+        changes.append({**change, "digest": digest(change),
+                        "routine": routine(key, old.get(key), inputs.get(key), moved, additions)})
+    snapshot["trail"] = {k: sorted(v) for k, v in edges.items()}
     return snapshot, changes, affected, unresolved
 
 
-def dispositions(queue, changes, reconsider):
+def dispositions(queue, changes, reconsider, first):
+    """The reasons given, and the changes still waiting for one. Later reviews can take the changes in batches.
+    An affected item is explained once, with the last change that reaches it. The first review covers everything."""
     from persistence import Refusal
 
     wanted = {item["id"]: item["digest"] for item in queue["changes"]}
@@ -428,11 +453,30 @@ def dispositions(queue, changes, reconsider):
         if action not in ("retain", "revise", "supersede", "retire") or len(reason.split()) < 3:
             raise Refusal(f"{key}: explain why to retain, revise, supersede or retire it")
         result[key] = {"action": action, "reason": reason.strip()}
-    missing = sorted(wanted.keys() - result.keys())
+    waiting = {item["id"] for item in queue["changes"]} - result.keys()
+    given = [item for item in queue["changes"] if item["id"] in result]
+    if first or not given:
+        missing = sorted(wanted.keys() - result.keys())
+    else:
+        later = {key for item in queue["changes"] if item["id"] in waiting for key in item["affected"]}
+        missing = sorted({key for item in given for key in item["affected"]}.intersection(queue["reconsider"])
+                         - later - result.keys())
     if missing:
         raise Refusal("supply --change ID DIGEST ACTION REASON for each changed input and --reconsider ID ACTION REASON "
                       "for each affected descendant: " + ", ".join(missing))
-    return result
+    return result, waiting
+
+
+def reviewed(queue, prior, waiting):
+    """The snapshot to save. A batch saves only the changes it settles and keeps every link, so the rest stay due
+    and routine work waits for the last batch."""
+    snapshot = queue["snapshot"]
+    trail = snapshot.pop("trail")
+    if not waiting:
+        return snapshot
+    settled = {item["id"]: item["content"] for item in queue["changes"] if item["id"] not in waiting}
+    inputs = {key: content for key, content in {**prior["inputs"], **settled}.items() if content is not None}
+    return {**snapshot, "goal": prior["goal"], "inputs": inputs, "edges": trail}
 
 
 def unbroken(plan, areas, coverage):
