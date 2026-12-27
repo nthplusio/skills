@@ -383,7 +383,7 @@ class StatusInterruption(Checkpoint):
         report = self.check(safe=False)
         self.assertEqual(self.kinds_of(report), ["stalled-worker"])
         self.assertIn("b: its thread T-b was idle", report["refusals"][0]["what"])
-        self.assertIn("say stalled, not running", report["refusals"][0]["do"])
+        self.assertIn("b is stalled, not running", report["refusals"][0]["do"])
         self.assertEqual([w["task"] for w in report["workers"]], ["a"])  # b is not counted as waiting on
         self.seen("b")  # sent it the task again and saw it at work
         self.assertEqual(self.check()["verdict"], "awaiting_event")
