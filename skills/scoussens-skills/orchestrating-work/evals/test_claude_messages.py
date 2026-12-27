@@ -367,6 +367,18 @@ class ClaudeCards(ClaudeSession):
         self.grant(ref)
         self.reply(ref, words)
 
+    def test_done_answers_a_card_of_steps(self):
+        self.ledger("add", "--question", "Can the check read the branch?", "--recommendation", "Grant access", "--why",
+                    "The check needs it", "--now", "Refused", "--step", "Grant read access", "--block", "one/dates")
+        self.ledger("render")
+        self.ok("review-decisions", "--impact", "Check the dates", "--area", "R1", "research", "dates")
+        claim = self.ok("claim-card", "--decision", "D1", *self.writer())["receipt"][0]
+        self.claim = claim["id"]
+        self.assertEqual(claim["replies"], ["D1 done"])
+        self.deliver(self.show(self.ledger("card", "D1")))
+        self.reply(self.say("D1 done but check it"), "D1 done but check it", call=self.refused)
+        self.reply(self.say("D1 done"), "D1 done")
+
 
 if __name__ == "__main__":
     unittest.main()
