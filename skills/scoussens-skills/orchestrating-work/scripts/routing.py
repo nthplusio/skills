@@ -82,7 +82,9 @@ def open_reader(records, lead, goals):
 
 
 def direct_items(lead):
-    return [r for r in lead.get("intake", {}).values() if r.get("direct") and not r.get("replaced")]
+    """The current lead's own conversation. After a transfer, the new lead cannot read the old one's originals."""
+    return [r for r in lead.get("intake", {}).values() if r.get("direct") and not r.get("replaced")
+            and r["conversation"] == lead["handle"]]
 
 
 def lead_range(run, host):
@@ -92,7 +94,9 @@ def lead_range(run, host):
     if "through" not in host:
         return None
     messages = [m for m in host.get("messages", []) if m.get("conversation") == conversation]
-    if host["host"] == "Amp":
+    if "prompts" in host:
+        if len(set(host["prompts"])) != len(host["prompts"]):
+            raise intake.IncompleteRange("ambiguous prompt identity")
         cursor = lead.setdefault("cursors", {}).setdefault("lead", {})
         known = {r["source"] for r in direct_items(lead)}
         if "untracked" not in cursor:
@@ -116,7 +120,7 @@ def lead_range(run, host):
             owners = host["owners"].get(spec["goal"])
             if not isinstance(owners, list):
                 raise Refusal("missing owner lookup")
-            unverified = host["host"] == "Amp" and message["author"] is None
+            unverified = "prompts" in host and message["author"] is None
             if not unverified and message.get("author") not in owners:
                 continue
             target = run
@@ -127,7 +131,7 @@ def lead_range(run, host):
                     continue
                 target = lead_reader(store.records_of(run.workspace), lead, matching)
             if unverified:
-                fields = {"host": "Amp", "conversation": conversation, "source": message["id"], "part": part,
+                fields = {"host": host["host"], "conversation": conversation, "source": message["id"], "part": part,
                           "author": None, "revision": message["revision"], "at": message["at"],
                           "digest": hashlib.sha256(message["text"].encode()).hexdigest(),
                           "ownershipRevision": lead["ownershipRevision"]}
@@ -170,6 +174,11 @@ def earlier_proofs(run):
     return proofs
 
 
+def builtin_lead(run):
+    """Whether this command runs in the lead's own conversation on a host the recorder reads itself."""
+    return intake.builtin_claude(run) or (intake.builtin_amp() and os.getenv("AMP_CURRENT_THREAD_ID") == run.lead["handle"])
+
+
 def capture(run):
     """Merge the complete lead projection into the existing intake, retaining earlier revisions for audit."""
     lead = run.lead
@@ -180,8 +189,7 @@ def capture(run):
         host = intake.adapter(run)
         page = lead_range(run, host)
     except Refusal as err:
-        amp = os.getenv("AMP_CURRENT_THREAD_ID") == lead["handle"] and "ORCHESTRATE_OBSERVATIONS" not in os.environ
-        if not (host or lead.get("cursors", {}).get("lead") or amp or isinstance(err, intake.IncompleteRange)):
+        if not (host or lead.get("cursors", {}).get("lead") or builtin_lead(run) or isinstance(err, intake.IncompleteRange)):
             return None
         lead.setdefault("cursors", {}).setdefault("lead", {})["gap"] = True
         return {"gap": "Restore the complete lead range and run intake-sync --role lead."}
@@ -214,10 +222,17 @@ def capture(run):
     current = {item["id"] for item in page["parts"]}
     sources = {(item["host"], item["conversation"], item["source"]) for item in page["parts"]}
     missing = []
+    rewound = set(host.get("rewound", ()))
+    for item in page["parts"]:
+        if inbox.get(item["id"], {}).pop("rewound", None):
+            del inbox[item["id"]]["replaced"]
     for old in direct_items(lead):
         if old["id"] not in current:
             if (old["host"], old["conversation"], old["source"]) in sources:
                 old["replaced"] = True
+            elif old["host"] == host["host"] and old["source"] in rewound:
+                # The owner took the message back. It is not a gap, and it asks for nothing now.
+                old.update(replaced=True, rewound=True)
             else:
                 missing.append(old["id"])
     for item in page["parts"]:
@@ -463,8 +478,8 @@ def ranges(run, data=None):
     goals, _ = store.goals_of(records, run.lead["id"])
     if goals and lead_reader(records, run.lead, goals).workspace == run.workspace.resolve():
         cursor = run.lead.get("cursors", {}).get("lead", {})
-        if "untracked" in cursor or (os.getenv("AMP_CURRENT_THREAD_ID") == run.lead["handle"]
-                                    and "ORCHESTRATE_OBSERVATIONS" not in os.environ):
+        # Claude Code's session file is cheap to read, so a message typed since resume shows up at once.
+        if not intake.builtin_claude(run) and ("untracked" in cursor or builtin_lead(run)):
             page = {"through": cursor.get("through"), "untracked": cursor.get("untracked", 0),
                     "pending": direct_pending(records, run.lead, goals)}
             if cursor.get("gap", True):
@@ -584,7 +599,7 @@ def internal_current(run, route):
     if (item.get("replaced") or route["ownershipRevision"] != run.lead["ownershipRevision"]
             or item["run"] != run.workspace.name):
         return False
-    if intake.recorded_view.get():
+    if intake.recorded_view.get() and not intake.builtin_claude(run):
         return not run.lead["cursors"]["lead"]["gap"]
     try:
         page = lead_range(run, intake.adapter(run))

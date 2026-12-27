@@ -231,23 +231,30 @@ def leads(run, handle):
             and lead["ownershipRevision"] >= 1)
 
 
+def request_parts(goal, words, edited, whole=False):
+    """Delimit parts, never infer a disposition or permission from the words."""
+    starts = [0] if whole else [0, *(m.end() for m in re.finditer(r"(?<=[?;.!])\s+(?=\S)|\n+\s*(?=\S)", words.rstrip()))]
+    return {str(i): {"kind": "request", "goal": goal, "scope": "goal", "offset": offset, "purpose": "design",
+                     "changed": False, "edited": edited} for i, offset in enumerate(starts, 1)}
+
+
 def claude_snapshot(run):
-    """Supply the person's typed messages as evidence for controls and card answers. It opens no request inbox."""
+    """Read the lead's whole session file. Only a lone message that a person typed can supply a control."""
     import claude_messages
 
     session = os.getenv("CLAUDE_CODE_SESSION_ID")
     if not leads(run, session):
         raise Refusal("original host observation requires the active lead in its own Claude Code session")
     lead, goal = run.lead, run.goal["id"]
-    originals, timeline = _read_originals.get()(claude_messages.conversation, session, TYPIST)
-    messages = [m.copy() for m in originals]
+    originals, prompts, rewound, timeline = _read_originals.get()(claude_messages.conversation, session, TYPIST)
+    messages = [m.copy() for m in originals if moment(m["at"]) >= moment(lead["createdAt"])]
     for message in messages:
         control = (control_part(run, message["text"], message["at"])
-                   if moment(message["at"]) >= moment(run.goal["createdAt"]) else None)
-        message["parts"] = {"1": control or {"kind": "request", "goal": goal, "scope": "goal"}}
+                   if message["control"] and moment(message["at"]) >= moment(run.goal["createdAt"]) else None)
+        message["parts"] = {"1": control} if control else request_parts(goal, message["text"], False, message["whole"])
     return {"host": CLAUDE, "lead": lead["id"], "lineage": lead["lineage"],
             "ownershipRevision": lead["ownershipRevision"], "owners": {goal: [TYPIST]}, "messages": messages,
-            "ampTimeline": timeline}
+            "prompts": prompts, "through": prompts[-1] if prompts else None, "rewound": rewound, "ampTimeline": timeline}
 
 
 def amp_snapshot(run):
@@ -282,11 +289,7 @@ def amp_snapshot(run):
         if control:
             message["parts"] = {"1": control}
         else:
-            # Delimit parts, never infer a disposition or permission from the words.
-            starts = [0, *(m.end() for m in re.finditer(r"(?<=[?;.!])\s+(?=\S)|\n+\s*(?=\S)", words.rstrip()))]
-            message["parts"] = {str(i): {"kind": "request", "goal": goal, "scope": "goal", "offset": offset,
-                                         "purpose": "design", "changed": False,
-                                         "edited": message["edited"]} for i, offset in enumerate(starts, 1)}
+            message["parts"] = request_parts(goal, words, message["edited"])
     return {**host, "messages": messages, "prompts": prompts, "through": prompts[-1] if prompts else None,
             "ampTimeline": timeline}
 
@@ -323,8 +326,8 @@ def builtin_claude(run):
             and session == run.lead["handle"])
 
 
-def shows_cards(run):
-    """Whether the recorder itself reads the lead's cards back from this host."""
+def reads_lead(run):
+    """Whether the recorder itself reads the lead conversation, its requests and its cards on this host."""
     return builtin_claude(run) or builtin_amp()
 
 
@@ -340,7 +343,8 @@ def adapter(run):
             raise ValueError
         host = json.loads(path.read_bytes())
         if isinstance(host, dict):
-            host.pop("ampTimeline", None)  # Only a built-in reader can supply what the lead showed.
+            for key in ("ampTimeline", "prompts", "rewound"):  # Only a built-in reader can supply these.
+                host.pop(key, None)
         if (not isinstance(host, dict) or not text(host.get("host")) or host.get("lead") != run.lead["id"]
                 or host.get("lineage") != run.lead["lineage"]
                 or host.get("ownershipRevision") != run.lead["ownershipRevision"]
@@ -645,7 +649,7 @@ def pauses(run):
 
 def event_for(run, args, host):
     proof = observe(run, args.source_ref, args.conversation, args.part, args.principal, words=args.text, host=host)
-    if proof["permission"]["kind"] == "request" and args.kind == "directive" and host["host"] == "Amp":
+    if proof["permission"]["kind"] == "request" and args.kind == "directive" and host["host"] in LOOKUP:
         require(proof, edited=False, scope=args.scope)
     else:
         require(proof, kind=args.kind, scope=args.scope)
