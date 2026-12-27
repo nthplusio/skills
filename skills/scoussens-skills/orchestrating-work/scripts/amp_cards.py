@@ -116,7 +116,9 @@ def unedited(message, thread):
     if version != 1 or not meta.get("sentAt"):
         return False
     if len(blocks) == 1:
-        return all(meta.get(k) is True for k in ("quickReply", "steer", "quickReplyPending", "quickReplyAfterDelivery"))
+        # quickReply holds the words Amp showed the owner while the lead was busy, not a flag.
+        return (intake.text(meta.get("quickReply"))
+                and all(meta.get(k) is True for k in ("steer", "quickReplyPending", "quickReplyAfterDelivery")))
     hook = blocks[1]
     return (len(blocks) == 2 and hook.get("hidden") is True and hook.get("type") == "text"
             and intake.text(hook.get("text")) and hook["text"].startswith(f"You lead orchestrated work as {thread}, with ")
