@@ -117,7 +117,7 @@
     {
       "name": "following-playbooks",
       "source": "./skills/scoussens-skills/following-playbooks",
-      "description": "Gives a step-by-step method for one piece of work, covering bug fixes, refactors, performance work, investigations, prototypes, features, visual matching, evaluations, checking finished work, opening a PR, getting one PR ready, and picking up earlier work.",
+      "description": "The first step when asked to fix a bug (even with a suspected cause given), explain why something happens (even if nothing should change), refactor or remove duplication, make something faster, add a feature, prototype, match a design exactly or compare versions. That includes reports such as \"it's broken\", \"rows go missing\", \"any idea why\" and \"what happened\".",
       "category": "productivity",
       "strict": false,
       "homepage": "https://github.com/nthplusio/skills/tree/main/skills/scoussens-skills/following-playbooks"

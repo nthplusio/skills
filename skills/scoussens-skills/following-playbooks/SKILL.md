@@ -1,18 +1,18 @@
 ---
 name: following-playbooks
 description: >-
-  Gives a step-by-step method for one piece of work, covering bug fixes, refactors,
-  performance work, investigations, prototypes, features, visual matching,
-  evaluations, checking finished work, opening a PR, getting one PR ready, and picking up earlier work.
-  Use when fixing a bug, restructuring code without changing behavior, making
-  something faster, finding out why something happens, comparing approaches with
-  a throwaway build, adding a feature, matching a design or existing screen
-  exactly, testing which prompt or version is better,
-  independently verifying that finished work does what it promises, writing or opening a pull
-  request, fixing a PR's conflicts, comments or failing checks, or continuing
-  where another session left off. Also use when a brief names a playbook, or to
-  add or improve one. Not for coordinating several agents (use
-  orchestrating-work), reviewing pull requests, or edits too small to need a method.
+  The first step when asked to fix a bug (even with a suspected cause given), explain why
+  something happens (even if nothing should change), refactor or remove duplication, make
+  something faster, add a feature, prototype, match a design exactly or compare versions.
+  That includes reports such as "it's broken", "rows go missing", "any idea why" and "what
+  happened". Load it before reading the code, however small the task looks, because its
+  checks catch wrong first guesses, missed sibling bugs and unproven results. Each
+  playbook is one short page. Also use when independently verifying finished work, writing
+  or opening a pull request, fixing a PR's conflicts, comments or failing checks,
+  continuing where another session left off, when a brief names a playbook, or to add or
+  improve one. Not for coordinating several agents (use orchestrating-work), reviewing
+  pull requests, questions about what code does, or edits whose correctness is plain from
+  the diff, such as a typo.
 ---
 
 # Following playbooks
