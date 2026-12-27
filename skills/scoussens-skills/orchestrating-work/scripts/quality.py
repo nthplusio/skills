@@ -1129,6 +1129,8 @@ def cmd_amend(args):
         if ruling["kind"] == "ask":
             proof = recorder().sibling("directives").authority(run, args.decision, "amend",
                                                               criterion=args.criterion or args.add_to)
+            if proof["host"] in intake.LOOKUP:
+                recorder().sibling("amp_cards").check_amendment(run, proof, args.text)
             source = proof["id"]
         if run.settings.get("seatPlan") and ruling["kind"] == "decided":
             policy = ruling.get("determination")

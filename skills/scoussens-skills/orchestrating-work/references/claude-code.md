@@ -71,6 +71,7 @@ The recorder reads back the card you showed and the answer typed after it. Follo
 An answer must name every number and letter, such as `D7a`, `7 a. 8 b.` or `7a and 8b`, and nothing else. When no `ruling` row appears for an answer, record nothing and ask for a numbered reply. An answer typed before its card appeared does not count, even if it reached you afterwards.
 
 - **Launch limit:** use the question and options in [Amp's launch card](amp.md#link-a-card-reply). The owner types the number, letter and whole option, such as `D7a. Limit goal <goal-id> to 5 worker starts.` Then run `budget`.
+- **Requirement change:** use a [requirement card](amp.md#change-a-requirement). The owner types `D7a`. Then run `quality.py amend`.
 - **One exact command:** show a card with a single `--step` quoting the line, with no other text in the message. Record the control first, then `reply-card` with the same source.
 
 Rewinding past the card or its answer withdraws the ruling, and dependent work stops until the owner answers again.

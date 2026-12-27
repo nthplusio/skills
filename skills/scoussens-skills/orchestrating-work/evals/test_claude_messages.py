@@ -338,6 +338,22 @@ class ClaudeCards(ClaudeSession):
         self.ok("budget", "--decision", "D1", "--ceiling", "0", *self.writer())
         self.assertEqual(self.ok("next")["launchBudget"]["ceiling"], 0)
 
+    def test_a_requirement_card_changes_only_its_own_words_once(self):
+        old, new = "Do not invent a date", "Cite both sources"
+        body = self.ask(f"Change requirement R1 in run one for goal {self.goal}?", (f"Change to: {new}", f"Keep: {old}"))
+        self.deliver(self.show(body))
+        self.reply(self.say("D1a"), "D1a")
+        amend = ("amend", "--decision", "D1", "--criterion", "R1")
+        for flags in (("--text", "Cite one source"), ("--retire",)):
+            self.assertIn(new, self.quality(*amend, *flags).stderr)
+        done = self.quality(*amend, "--text", new)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn("already made its change", self.quality(*amend, "--text", new).stderr)
+        self.ledger("add", "--question", "Change requirement R1?", "--recommendation", "Yes", "--why", "Sources differ", "--now",
+                    "Unsettled", "--option", f"Change to: {old}", "--option", f"Keep: {new}", "--block", "one/dates")
+        self.ledger("render")
+        self.assertIn("run <workspace>", self.refused("claim-card", "--decision", "D2", *self.writer()))
+
     def test_a_card_can_ask_for_one_exact_command(self):
         words = f"Allow push on feature for goal {self.goal} run one"
         self.ledger("add", "--question", "Allow the push?", "--recommendation", "Allow it", "--why", "The branch is ready",
