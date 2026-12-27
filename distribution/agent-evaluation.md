@@ -4,7 +4,7 @@
 `npm run eval:agents -- --case settings/known-chat-no-runtime` emits a request
 and exits 2 because no runner is bundled. This route includes all existing
 `evals/evals.json` cases, the nine shared-settings scenarios, high-risk authority
-cases, and negative host-invocation cases for the five manual-only workflows.
+cases, and negative host-invocation cases for the four manual-only workflows.
 
 Use an authorized client/runner to execute one request in isolation. The adapter
 must provision only the stated skills, fixtures, and actual tools, deny external

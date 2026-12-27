@@ -32,10 +32,10 @@ with zipfile.ZipFile(sys.argv[1]) as z:
  print(json.dumps({i.filename: {"sha256": hashlib.sha256(z.read(i)).hexdigest(), "mode": i.external_attr >> 16, "text": z.read(i).decode() if i.filename.endswith(("SKILL.md", "README.md", "openai.yaml", "plugin.json", "LICENSE")) else None} for i in z.infolist()}))`, path], { encoding: 'utf8', maxBuffer: 8 * 1024 * 1024 }))
 }
 
-test('catalog covers 35 sources, six host-enforced policies and nine explain-to requirements', () => {
+test('catalog covers 35 sources, four host-enforced policies and nine explain-to requirements', () => {
   const catalog = loadCatalog()
   assert.equal(catalog.entries.length, 35)
-  assert.equal(catalog.entries.filter((e) => e.activation === 'manual-only').length, 6)
+  assert.equal(catalog.entries.filter((e) => e.activation === 'manual-only').length, 4)
   assert.equal(catalog.entries.filter((e) => e.required.includes('explain-to')).length, 9)
   assert.deepEqual(closure(catalog, ['pr-teacher']).map((e) => e.name), ['explain-to', 'pr-teacher'])
   assert.deepEqual(closure(catalog, ['designing-questionnaires']).map((e) => e.name), ['designing-questionnaires'])

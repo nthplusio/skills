@@ -9,7 +9,6 @@ description: >-
   approval. Writes, merges and dismissals stay within explicit authority. Use only when
   asked for a review round, queue triage, or to clear the review queue. Not for
   a single-PR review, a merged-work recap, or explaining a change.
-disable-model-invocation: true
 metadata:
   needs: artifacts, helpers.invoke, monitoring.wait, monitoring.wake
 ---

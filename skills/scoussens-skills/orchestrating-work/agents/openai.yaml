@@ -1,4 +1,4 @@
 interface:
   display_name: orchestrating-work
 policy:
-  allow_implicit_invocation: false
+  allow_implicit_invocation: true
