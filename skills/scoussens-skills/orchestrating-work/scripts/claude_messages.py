@@ -59,6 +59,34 @@ def typed(row):
     return content if isinstance(content, str) and content.strip() else None
 
 
+def prompt(row, author):
+    """One request in the owner's conversation, or None. Only a lone message a person typed can carry a control."""
+    if (words := typed(row)) is not None:
+        # A slash command arrives as one tagged block, not as sentences.
+        return {"text": words, "author": author, "control": True, "whole": words.startswith("<command-")}
+    if row.get("isMeta") or row.get("isCompactSummary") or row.get("userType") != "external":
+        return None
+    human = {"kind": "human"}
+    if row.get("type") == "user" and isinstance(row.get("message"), dict):
+        origin, content = row.get("origin"), row["message"].get("content")
+        person = origin == human and row.get("turnOrigin", "human") == "human"
+        # `claude -p` and the Agent SDK carry someone's prompt, but nothing shows who wrote it.
+        if not person and (origin is not None or row.get("promptSource") != "sdk"):
+            return None
+    elif row.get("type") == "attachment" and isinstance(row.get("attachment"), dict):
+        queued = row["attachment"]
+        person, content = queued.get("origin") == human and queued.get("humanTurn") is True, queued.get("prompt")
+        if not person or (queued.get("type"), queued.get("commandMode")) != ("queued_command", "prompt"):
+            return None
+    else:
+        return None
+    blocks = [b for b in content if isinstance(b, dict)] if isinstance(content, list) else [{"type": "text", "text": content}]
+    if any(b.get("type") == "tool_result" for b in blocks):
+        return None
+    words = "\n".join(b["text"] for b in blocks if b.get("type") == "text" and isinstance(b.get("text"), str) and b["text"].strip())
+    return {"text": words or "[Message without text]", "author": author if person else None, "control": False, "whole": False}
+
+
 def display(row, author):
     """One row in the message shape amp_cards.timeline reads, or None when the row is not part of the conversation."""
     message = row.get("message") if isinstance(row.get("message"), dict) else {}
@@ -77,14 +105,17 @@ def display(row, author):
 
 
 def conversation(session, author):
-    """The person's messages, and the timeline that ties each answer to the cards shown before it."""
+    """The owner's prompts, every prompt ID in order, the rewound ones, and the timeline of cards and answers."""
     import amp_cards
 
     rows = transcript(session)
     current, seen, observed = active(rows), Counter(row["uuid"] for row in rows), datetime.now(timezone.utc).isoformat()
-    rows = [row for row in rows if row["uuid"] in current and row.get("sessionId") == session]
-    originals = [{"conversation": session, "id": row["uuid"], "author": author, "revision": "0", "at": row.get("timestamp"),
-                  "observedAt": observed, "text": words, "edited": False}
-                 for row in rows if seen[row["uuid"]] == 1 and (words := typed(row)) is not None]
-    shown = [message for row in rows if (message := display(row, author))]
-    return originals, amp_cards.timeline(shown, seen, author, session)
+    asked = [(row, found) for row in rows if row.get("sessionId") == session and (found := prompt(row, author))]
+    prompts = [row["uuid"] for row, _ in asked]
+    originals = [{"conversation": session, "id": row["uuid"], "revision": "0", "at": row.get("timestamp"),
+                  "observedAt": observed, "edited": False, **found}
+                 for row, found in asked if row["uuid"] in current and seen[row["uuid"]] == 1]
+    shown = [message for row in rows if row["uuid"] in current and row.get("sessionId") == session
+             and (message := display(row, author))]
+    return (originals, prompts, [ref for ref in prompts if ref not in current],
+            amp_cards.timeline(shown, seen, author, session))
