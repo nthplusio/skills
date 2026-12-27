@@ -63,8 +63,8 @@ class Repairs(Entry, GoalRuns):
                   repoUrl=None, baseBranch=None, acceptanceCriteria=["Do not invent a date"], **extra)
         self.ok("sync", "--watchdog", seen=False)
 
-    def review_plan(self):
-        self.ok("review-decisions", "--impact", "Checked the new sources", "--area", "R1", "research", "alpha")
+    def review_plan(self, task="alpha"):
+        self.ok("review-decisions", "--impact", "Checked the new sources", "--area", "R1", "research", task)
 
     def assert_repair(self, kind, hold=True):
         view = self.ok("next")
@@ -175,6 +175,18 @@ class Repairs(Entry, GoalRuns):
         self.assertEqual(steps[:3], ["freeze", "review-decisions", "present"])
         self.assertEqual(steps.count("review-decisions"), 1)
         self.assertEqual(steps.count("launch"), 2)
+
+    def test_a_returning_lead_observes_the_workers_before_settling_a_reservation(self):
+        self.begin("dates")
+        self.enter()
+        self.observe()
+        self.assertEqual(self.quality("freeze").returncode, 0)
+        self.review_plan("dates")
+        self.ok("reserve", "--task", "dates")
+        self.enter()
+        view = self.ok("next")
+        self.assertEqual([item["type"] for item in view["actions"][:2]], ["observe", "reservation"])
+        self.assertEqual(view["doNow"][:2], [item["do"] for item in view["actions"][:2]])
 
     def test_repair_the_whole_batch_before_freezing(self):
         self.begin("dates")

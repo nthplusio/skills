@@ -2134,7 +2134,8 @@ class Slots(Workspace):
         self.assertEqual((found["workers"], found["free"], found["launchable"]),
                          ({"atOnce": 2, "running": 1, "reserved": 0, "finishedStillOpen": 1}, 0, []))
         self.assertIn("(T-a) and hold 1 of the run's 2 worker slots", " ".join(found["notices"]))
-        self.assertEqual(" ".join(found["doNow"][0].split()[:2]), "Close T-a")
+        self.assertTrue(found["doNow"][0].startswith("b: nobody has seen"), found["doNow"])
+        self.assertTrue(any(step.startswith("Close T-a") for step in found["doNow"]), found["doNow"])
         self.assertIn("T-a finished and is still open, which holds a slot", self.refused("reserve", "--task", "c"))
         said = self.refused("dispatch", "--task", "c", "--handle-id", "T-c", "--handle-kind", "thread")
         self.assertIn("stop the agent you launched and close each agent next lists under toClose", said)
@@ -2317,6 +2318,27 @@ class StandingRules(Workspace):
 
 
 class DoNow(Workspace):
+    def test_workers_nobody_inspected_come_first_in_both_lists(self):
+        self.start(task("a"), task("b"), task("c"))
+        self.dispatch("a")
+        self.dispatch("b")
+        found = self.ok("next")
+        self.assertEqual([(item["type"], item["subject"]) for item in found["actions"]],
+                         [("uninspected-worker", "a"), ("uninspected-worker", "b"), ("unverified-wake", "a"),
+                          ("unverified-wake", "b"), ("launch", "c")])
+        self.assertEqual(found["toInspect"], [])  # neither is overdue, so no other list names them
+        for name, handle, step in zip("ab", ("T-a", "T-b"), found["doNow"]):
+            self.assertTrue(step.startswith(f"{name}: nobody has seen"), step)
+            self.assertIn(handle, step)
+        self.assertTrue(found["doNow"][4].startswith("Launch c:"), found["doNow"])
+
+    def test_reminders_come_after_the_steps(self):
+        self.plan(task("a"), task("b"))
+        self.ok("init", "--watchdog")
+        self.ok("reserve", "--task", "a")
+        self.assertEqual([" ".join(step.split()[:2]) for step in self.ok("next")["doNow"]],
+                         ["Find the", "Launch b:", "Request --collect", "Then run"])
+
     def test_next_spells_out_the_commands_in_order_and_they_work(self):
         self.start(task("a"), task("b", dependsOn=["a"]), task("look", pathsAllowed=[]), authority=CLOSES)
         self.dispatch("a", "--route", "shared")
@@ -2330,11 +2352,11 @@ class DoNow(Workspace):
             self.assertLessEqual(len(writes), 1, step)
             for command in writes:
                 self.assertIn(f"--seen {found['token']}", command)
-        # Closing a finished agent comes before any launch. b depends on a, which has passed, so it may launch
-        # while a is being integrated.
-        self.assertEqual([" ".join(step.split()[:2]) for step in steps], ["Close T-look", "Launch b:", "Integrate a:",
+        # Closing a finished agent and integrating a come before any launch. b depends on a, which has passed, so it
+        # may launch while a is being integrated.
+        self.assertEqual([" ".join(step.split()[:2]) for step in steps], ["Close T-look", "Integrate a:", "Launch b:",
                                                                           "Then run"])
-        integrate = re.findall(r"`([^`]+)`", steps[2])
+        integrate = re.findall(r"`([^`]+)`", steps[1])
         self.assertEqual(integrate[1].split()[3:], ["integrate", str(self.workspace.resolve()), "--writer", "lead",
                                                     "--seen", token(self.workspace), "--task", "a", "--in-place"])
         for command in integrate[1:]:
@@ -2562,7 +2584,7 @@ class Hooks(Workspace):
         self.ok("init", "--watchdog")
         view = self.ok("next")
         self.assertEqual(view["monitoring"]["wait"], wait)
-        advice = view["doNow"][0]
+        advice = view["doNow"][1]  # after the launch it is about
         self.assertIn("--collect report", advice)
         self.assertIn("--route transfer", advice)
         self.assertNotIn("--collect wait", advice)
@@ -2572,7 +2594,7 @@ class Hooks(Workspace):
         self.ok("sync")
         view = self.ok("next")
         self.assertIsNone(view["monitoring"]["wait"])
-        self.assertEqual(view["doNow"][0], advice)
+        self.assertEqual(view["doNow"][1], advice)
 
     @unittest.skipUnless(shutil.which("bun"), "bun is not installed to load the Amp plugin")
     def test_watchdog_limit_is_pinned_until_refresh_and_zero_disables_all_hooks(self):
@@ -3087,7 +3109,8 @@ class Decisions(Workspace):
                 "--writer", "lead", "--seen", self.ok("next")["token"])
         self.assertEqual(self.ok("next")["decisionQueue"]["changed"], ["D3"])
         steps = self.ok("next")["doNow"]
-        self.assertTrue(steps[0].startswith("Launch a:"))
+        # The changed ruling and the unseen card come before the launch, as in actions.
+        self.assertEqual([" ".join(step.split()[:2]) for step in steps[:3]], ["Before asking", "Claim D2", "Launch a:"])
         self.assertFalse(any(step.startswith("Nothing else can start") for step in steps))
 
     def test_a_reserved_task_a_new_decision_holds_is_released(self):

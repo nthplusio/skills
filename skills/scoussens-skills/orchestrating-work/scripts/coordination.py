@@ -85,13 +85,15 @@ def action(scope, operation, subject, what, do, inputs, *, kind="actionable-work
 
 
 def rank(actions):
-    first = {"effect", "observe", "reconcile", "reservation", "classify", "resend", "unverified-worker",
+    first = {"effect", "reconcile", "reservation", "classify", "resend", "unverified-worker",
              "stalled-worker", "uninspected-worker", "stale-worker", "ledger-fault", "quality-fault", "member-fault"}
     repairs = {"add-checks", "restore-checks", "freeze", "publication", "review-decisions", "queue-fault"}
     last = {"launch", "reuse", "report"}
 
     def priority(item):
         op = item["type"]
+        if op == "observe":  # settling a reservation or a worker needs current host facts
+            return -1
         if op in first:
             return 0
         if item.get("repairsChecks"):
