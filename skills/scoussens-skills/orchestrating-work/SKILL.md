@@ -6,7 +6,6 @@ description: >-
   across context resets. Use when explicitly asked to orchestrate work, fan
   out across agents or threads, or resume an existing orchestration.
 compatibility: Python 3.9+ for scripts/run.py and scripts/decisions.py (standard library only). Git only for repository work. A harness that can launch other agents.
-disable-model-invocation: true
 metadata:
   needs: terms, delegates.launch, delegates.inspect, delegates.message, delegates.collect, delegates.resume, delegates.workspace_model, delegates.close, helpers.invoke, monitoring.wait, monitoring.wake, models.select, artifacts, evidence.transfer, evidence.retain_before_close, compaction.skills, compaction.restore, compaction.nearest_event
 ---
