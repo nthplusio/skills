@@ -266,8 +266,8 @@ python3 <skill>/scripts/state.py check
 python3 <skill>/scripts/state.py resolve --harness amp
 ```
 
-A harness is named by its discovered key, such as `Claude Code`, or by that
-key's slug, `claude-code`.
+A harness is named by its discovered key, such as `Claude Code`, by that key's
+slug, `claude-code`, or by a name its entry lists under `aliases`.
 
 Earlier versions kept this state in `.orchestration/`. `harness-discovery`
 runs `state.py migrate` before it reads anything. It moves `discovery.json`,
@@ -275,8 +275,13 @@ upgrades it when its schema is older, refuses to overwrite a conflicting file,
 and leaves the retired skills' `config.json` and run folders where they are,
 listed in its summary under `left`, for you to delete.
 
-To change a saved file's shape, bump its `schema_version`, add one upgrade step
-to `UPGRADES` in `state.py`, and add a fixture of the old shape under
+Skills read the file through `harness_facts.py`, which refuses a version it does
+not know and finds a harness by key, slug or alias. `harness-discovery` owns it;
+`orchestrating-work` and `pstack-sync` carry copies that its tests compare.
+
+To change a saved file's shape, bump `SCHEMA_VERSION` in `harness_facts.py` and
+the template's `schema_version`, copy `harness_facts.py` over its copies, add one
+upgrade step to `UPGRADES` in `state.py`, and add a fixture of the old shape under
 `harness-discovery/evals/fixtures/<legacy folder without its dot>/`. To move
 the files, add the old folder to `LEGACY_DIRS`. The migration test migrates
 every fixture and checks the result.
