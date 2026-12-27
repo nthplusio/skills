@@ -110,6 +110,47 @@ class Cards(goals.GoalRuns):
         self.reply(lead, "choice", "Use the solar calendar", conversation="specialist")
         self.assertEqual(json.loads(self.ledger.read_bytes())["entries"][0]["ruling"]["text"], "Use the solar calendar")
 
+    def test_a_reworded_criterion_lists_finished_work_once_and_stays_unproven_until_checked(self):
+        def plan(criterion):
+            others = [{**self.research, "name": n, "seatReason": f"The {n} disagree"} for n in ("notes", "index")]
+            self.plan(self.research, *others, {**self.review, "dependsOn": ["dates", "notes"]}, rootSlug="one", repoUrl=None,
+                      baseBranch=None, acceptanceCriteria=[criterion],
+                      outcomes=[{"outcome": "Dates", "criteria": ["R1"], "tasks": ["dates", "notes", "index"]}])
+
+        self.use("one")
+        plan("Do not invent a date")
+        self.ok("init")
+        self.enter()
+        self.observe()
+        finding = self.attempt("dates")
+        self.attempt("notes")
+        self.attempt("review")
+        self.check("--result-file", finding)
+        self.decide("add", "--question", "Reword R1?", *FIELDS, "--block", "one/notes")
+        self.ok("review-decisions", "--impact", "Compared the dates", "--area", "R1", "settled", "The sources fix the date")
+        self.decide("shown", "D1", "--where", "reply 1")
+        self.decide("answer", "D1", "--source", "owner", "--where", "message", "--ruling", "Reword it")
+        self.link_answer("D1", criterion="R1")
+        self.quality("amend", "--decision", "D1", "--criterion", "R1", "--text", "Never invent a date").check_returncode()
+        plan("Never invent a date")
+        self.ok("sync", seen=False)
+        queue = self.ok("next")["decisionQueue"]
+        changes = {c["id"]: c for c in queue["changes"]}
+        self.assertEqual(changes["amendment:A1"]["finished"], ["Q1", "task:dates", "task:notes", "task:review"])
+        self.assertIn("task:index", changes["amendment:A1"]["affected"])
+        # The ruling also names notes directly, so notes and what depends on it still need their own reasons.
+        self.assertEqual(changes["D1"]["finished"], ["task:dates"])
+        self.assertLessEqual({"task:index", "task:notes", "task:review"}, set(queue["reconsider"]))
+        self.assertNotIn("task:dates", queue["reconsider"])
+        self.ok("review-decisions", "--impact", "Same dates, firmer wording", "--area", "R1", "settled", "The sources fix the date")
+        out = self.ok("next")
+        self.assertFalse(out["decisionQueue"]["reviewRequired"])
+        self.assertIn("changed after the check", out["quality"]["gaps"]["R1"])
+        self.observe()
+        self.attempt("review")
+        self.check("--result-file", finding)
+        self.assertEqual(self.ok("next")["quality"]["gaps"], {})
+
     def sibling_cards(self, names=("one", "two")):
         goal = self.begin(names[0])["goal"]
         for name in names[1:]:
