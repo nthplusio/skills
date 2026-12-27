@@ -100,7 +100,7 @@ def queue(run, scoped, ids, ready, held):
     return {"cardDigests": cards, "reconcileCards": reconcile, "pendingReplies": replies, "deferred": deferred,
             "activeQuestions": sorted(set(active)), "parallel": permitted,
             "askNext": candidate if can_ask and candidate in ready else None,
-            "disclose": [i for i, e in scoped.items() if e["status"] == "standing" and not decisions.delivered(e) and i not in occupied
+            "disclose": [i for i, e in scoped.items() if decisions.in_force(e) == "choice" and not decisions.delivered(e) and i not in occupied
                          and i not in held],
             "presentedAt": presented}
 

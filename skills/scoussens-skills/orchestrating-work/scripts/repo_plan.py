@@ -4,7 +4,7 @@ from hashlib import sha256
 from pathlib import Path
 import re
 
-from decisions import LEDGER_NAME, delivered, notes_path
+from decisions import LEDGER_NAME, delivered, in_force, notes_path
 import persistence
 import planning
 
@@ -124,8 +124,9 @@ def result_links(text, marker, heading, entries, ledger, *, cancelled=False):
         if disposition == "local":
             continue
         link = re.fullmatch(r"ADR \[[^\]]+\]\(\.\./((?:adr|decisions)/[^/()\s]+\.md)\)", disposition)
-        answered = status == "answered" and (entry.get("ruling") or {}).get("text", "").strip()
-        if not link or entry.get("supersededBy") or not (answered or status == "standing" and delivered(entry)):
+        force = in_force(entry)
+        answered = force == "ruling" and (entry.get("ruling") or {}).get("text", "").strip()
+        if not link or not (answered or force == "choice" and delivered(entry)):
             raise ValueError("only a current answer or shown standing choice can support a linked ADR")
         links.add(f"docs/{link[1]}")
     if pending or not entries:

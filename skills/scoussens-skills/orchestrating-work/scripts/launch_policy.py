@@ -2,6 +2,7 @@
 
 import json
 
+import decisions
 import directives
 import intake
 import lifecycle
@@ -128,7 +129,7 @@ def record(run, decision, ceiling):
         raise persistence.Refusal("import this run into its goal before setting a goal-wide ceiling")
     goal = run.goal
     entry = quality.entry(run.ledger, decision)
-    if not entry or entry["status"] != "answered" or entry.get("supersededBy") or not entry.get("ruling"):
+    if not entry or decisions.in_force(entry) != "ruling" or not entry.get("ruling"):
         raise persistence.Refusal("cite a current answered owner decision with the explicit ceiling or release")
     if ceiling is not None and ceiling < 0:
         raise persistence.Refusal("the ceiling cannot be negative")

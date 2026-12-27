@@ -1386,8 +1386,8 @@ class Run:
                 "areas": areas, "areaKeys": {k: labels.get(k, k) for k in areas},
                 "coverage": coverage, "gaps": gaps, "researchTasks": research,
                 "progressed": moved, "unbroken": unbroken,
-                "decisions": [i for i, entry in scoped.items() if not entry.get("supersededBy")
-                              and entry["status"] in ("open", "answered", "standing")],
+                "decisions": [i for i, entry in scoped.items()
+                              if entry["status"] == "open" or decisions.in_force(entry)],
                 "heldForReview": held,
                 "planChanged": snapshot["goal"] != prior.get("goal"),
                 "changed": sorted(i for i in ids if planning.DECISION.fullmatch(i)), "reviewIds": review_ids,
@@ -4822,7 +4822,7 @@ def decisions_section(run, out):
     order = [ask["id"] for ask in run.asks]
     opened = sorted((e for e in entries if e["kind"] == "ask" and e["status"] == "open"),
                     key=lambda e: order.index(e["id"]))
-    standing = [e for e in entries if e["kind"] == "decided" and e["status"] == "standing"]
+    standing = [e for e in entries if sibling("decisions").in_force(e) == "choice"]
     ruled = [e for e in entries if e["ruling"] is not None]
     def held(entry):
         names = [name for name in run.tasks if any(ask["id"] == entry["id"] for ask in run.holds(name))]

@@ -41,6 +41,13 @@ This changes behavior.
 
 No behavior changes. Checks that rebuild "in force" from status fields call `decisions.in_force`. Existing tests pass unedited.
 
+Checks that ask something else still read the fields:
+
+- `quality.apply_vetoes` and `quality.Rulings` also follow vetoes and replacements.
+- `quality.ruling_gap` tests for a veto first, and its callers report a replacement by name.
+- `launch_policy` compares the ruling's words with the recorded policy.
+- `run.py` looks for disputed originals, vetoes included.
+
 ## Acceptance criteria
 
 Pull request 1:
@@ -52,9 +59,9 @@ Pull request 1:
 
 Pull request 2:
 
-- [ ] A direct test covers `in_force` for every kind and status, superseded entries included.
-- [ ] No script outside `decisions.py` rebuilds that answer from status fields.
-- [ ] The existing evals pass unedited.
+- [x] A direct test covers `in_force` for every kind and status, superseded entries included.
+- [x] No script outside `decisions.py` rebuilds that answer from status fields.
+- [x] The existing evals pass unedited.
 
 ## How to verify
 
