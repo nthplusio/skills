@@ -49,7 +49,7 @@ The event ID checks coverage, never authorship. The local cursor cannot detect a
 
 For grants, denials, revocations, cancellations and card replies, use a unique, unedited original from the owner in the lead thread with one visible text block. The owner must be the thread creator and authenticated Amp user. The reader needs no `fromDeviceID`. If `fromWebOrApp` is present it must be `true`. Amp does not document these export fields. A tool posting as the owner without any marker would be indistinguishable from the owner.
 
-Version 0 needs just the visible block and the owner's `fromUserID`, even when both `fromWebOrApp` and `sentAt` are absent. Version 1 needs `sentAt` and either this lead's hidden resume pointer or all four queued delivery flags (`quickReply`, `steer`, `quickReplyPending`, `quickReplyAfterDelivery`). A pointer never authenticates a relay. The reader refuses other hidden blocks, marked edits, unexplained revisions and changed originals.
+Version 0 needs just the visible block and the owner's `fromUserID`, even when both `fromWebOrApp` and `sentAt` are absent. Version 1 needs `sentAt` and either this lead's hidden resume pointer or the marks of a reply queued while the lead was working: `steer`, `quickReplyPending` and `quickReplyAfterDelivery` are `true`, and `quickReply` holds the acknowledgement Amp showed the owner. A pointer never authenticates a relay. The reader refuses other hidden blocks, marked edits, unexplained revisions and changed originals.
 
 The adapter takes scope from the whole message, never from the command flags. Use the goal ID from `parent.json`. If `amp-sources` does not show the expected control, check the source and scope, then ask once for a fresh direct confirmation in one of these forms:
 
