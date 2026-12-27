@@ -451,8 +451,6 @@ def wrong_worker(run, recorder, name, kind, handle):
     if lead and handle != run.meta["writer"]:
         return (f"--handle-kind lead records work the lead does itself, so --handle-id must be the "
                 f"run's writer, {run.meta['writer']}; for an agent you launched, pass its own kind")
-    if lead and run.settings.get("seatPlan"):
-        return "delegate the assignment to its configured seat"
     return None
 
 

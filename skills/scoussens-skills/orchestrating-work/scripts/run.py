@@ -3869,6 +3869,8 @@ def cmd_dispatch(args):
             model = change["actual"].get("model", assignment["model"]) if change else assignment["model"]
             if not args.prepare and reserved.get("reuse") and args.evidence:
                 run.attention(f"Confirmed delivery of {args.task} on {args.handle_id}: {args.evidence}")
+            if kind["term"] == "lead":
+                raise Refusal("delegate the assignment to its configured seat")
             if (args.model is not None or model != assignment["model"]) and args.model != model:
                 raise Refusal(f"expected {model}; record an effective switch with --model {model} and --reason. "
                               "A queued switch is not proof")

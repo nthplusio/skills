@@ -69,7 +69,7 @@ Pull request 1:
 
 Pull request 2:
 
-- [x] `run.py` and `lifecycle.py` hold no launch rule and build no input for one.
+- [x] `run.py` and `lifecycle.py` hold no launch rule and build no input for one, with one exception. `dispatch` itself refuses a lead that records a seated assignment as its own work, because that refusal comes after its checks of `--model` and `--reason`. Moving it would change which refusal the lead sees first.
 - [x] A check leaves its view unchanged: asking twice, or in another order, gives the same answers.
 - [x] The existing evals pass unedited in the commit that moves the code.
 - [x] Each refusal kind has a direct test in the new module's evals.
