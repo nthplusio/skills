@@ -168,7 +168,7 @@ def barrier(snapshot, name, reserved, handle=None, effect=None):
             return {**pending, "message": f"Before settling {op['id']}: {gate['message']}"}
         if op["id"] != effect:
             return {"kind": "pending-effect", "operation": op["id"],
-                    "message": "resolve the outstanding effect on this assignment before launching: "
+                    "message": f"resolve the outstanding effect on {name} before launching: "
                                f"reconcile {op['id']} against the host"}
     if gate:
         return gate

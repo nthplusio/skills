@@ -2038,7 +2038,8 @@ class Closing(Workspace):
         said = self.refused("close", "--handle-id", "T-a")
         self.assertIn("this run's authority says to ask before you close a worker. Ask the owner through "
                       "decision-needed", said)
-        ask, close = self.ok("next")["doNow"][:2]  # asking comes first, once, and the close waits for the answer
+        ask, *rest = self.ok("next")["doNow"]  # asking comes first, once, and the close waits for the answer
+        close = next(step for step in rest if "T-a" in step)
         self.assertTrue(ask.startswith("Ask the owner, in one decision-needed card, whether you may close T-a: "
                                        "authority says to ask"), ask)
         self.assertTrue(close.startswith("Once the owner has agreed, close T-a (a)") and "--owner-agreed" in close, close)
@@ -2134,7 +2135,7 @@ class Slots(Workspace):
         self.assertEqual((found["workers"], found["free"], found["launchable"]),
                          ({"atOnce": 2, "running": 1, "reserved": 0, "finishedStillOpen": 1}, 0, []))
         self.assertIn("(T-a) and hold 1 of the run's 2 worker slots", " ".join(found["notices"]))
-        self.assertTrue(found["doNow"][0].startswith("b: nobody has seen"), found["doNow"])
+        self.assertTrue(found["doNow"][0].startswith("Inspect b:"), found["doNow"])
         self.assertTrue(any(step.startswith("Close T-a") for step in found["doNow"]), found["doNow"])
         self.assertIn("T-a finished and is still open, which holds a slot", self.refused("reserve", "--task", "c"))
         said = self.refused("dispatch", "--task", "c", "--handle-id", "T-c", "--handle-kind", "thread")
@@ -2328,9 +2329,21 @@ class DoNow(Workspace):
                           ("unverified-wake", "b"), ("launch", "c")])
         self.assertEqual(found["toInspect"], [])  # neither is overdue, so no other list names them
         for name, handle, step in zip("ab", ("T-a", "T-b"), found["doNow"]):
-            self.assertTrue(step.startswith(f"{name}: nobody has seen"), step)
-            self.assertIn(handle, step)
+            self.assertTrue(step.startswith(f"Inspect {name}: nothing has shown its thread {handle} at work yet"), step)
         self.assertTrue(found["doNow"][4].startswith("Launch c:"), found["doNow"])
+
+    def test_stop_check_gives_the_command_next_gives_and_it_works(self):
+        self.start(task("a"), task("b"))
+        for start in ("Launch a:", "Find the agent titled"):
+            stop = json.loads(self.run_cli("stop-check").stdout)
+            found = self.ok("next")
+            self.assertTrue(stop["next"]["do"].startswith(start), stop["next"])
+            self.assertEqual([item["do"] for item in stop["refusals"]], found["doNow"][:len(stop["refusals"])])
+            if start == "Launch a:":
+                command = re.findall(r"`([^`]+)`", stop["next"]["do"])[0]
+                done = subprocess.run(command, shell=True, capture_output=True, text=True, env=self.env)
+                self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIsNotNone(self.row("a")["reserved"])
 
     def test_reminders_come_after_the_steps(self):
         self.plan(task("a"), task("b"))
