@@ -139,7 +139,7 @@ def rehearse(args):
     files[store.lead_path(records, lead["id"]).relative_to(root).as_posix()] = store.encode(lead)
     for workspace in runs:
         path = (workspace / "state.json").relative_to(root).as_posix()
-        state = json.loads(files[path])
+        state = lifecycle.unpack_releases(json.loads(files[path]))
         state["run"]["root"] = str(copy)
         files[path] = run.encode_state(state)
     for name, content in files.items():
@@ -185,7 +185,7 @@ def upgraded(files, lead, goals, runs):
     for ws in runs:
         prefix = f".orchestrate/{ws.name}/"
         plan = json.loads(files[prefix + "plan.json"])
-        state = json.loads(files[prefix + "state.json"])
+        state = lifecycle.unpack_releases(json.loads(files[prefix + "state.json"]))
         meta = state["run"]
         if meta["schemaVersion"] == 7:
             question = launch_policy.legacy_question(meta, state["attention"])

@@ -89,7 +89,7 @@ def budget(run):
     pending = set()
     for workspace in runs:
         try:
-            state = json.loads((workspace / "state.json").read_bytes())
+            state = lifecycle.unpack_releases(json.loads((workspace / "state.json").read_bytes()))
             allocation = lifecycle.Allocation(run.starts, workspace.name, state["run"]["runId"], state["tasks"])
             pending.update(allocation.pending)
             used += len(allocation.past)

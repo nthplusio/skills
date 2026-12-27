@@ -68,7 +68,7 @@
       "additionalProperties": false,
       "properties": {
         "schemaVersion": {
-          "const": 10
+          "const": 11
         },
         "policyRevision": {"type": "string"},
         "policyHistory": {"type": "array", "items": {"type": "object"}},
@@ -652,7 +652,19 @@
           }
         },
         "offer": {"type": "object", "description": "seat, model, fit, allowed and forbidden write paths of the synced task before a reservation, with a digest of its whole plan entry"},
-        "releases": {"type": "array", "items": {"type": "object"}, "description": "retired titles, including unbound offers replaced at sync"},
+        "releases": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {"syncs": {"type": "array", "minItems": 1, "items": {"type": "string", "pattern": "^\\S+ \\S+$"}}},
+            "if": {"required": ["syncs"]},
+            "then": {
+              "required": ["assignment"],
+              "properties": {"assignment": {"type": "object", "required": ["attempt"]}}
+            }
+          },
+          "description": "retired titles, oldest first. An entry with `syncs` stands for one title per item, each `<when sync retired it> <the plan digest it had>`, that shared the entry's other terms. The recorder rebuilds their titles from their places in the list"
+        },
         "reserved": {
           "anyOf": [
             {

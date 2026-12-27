@@ -437,15 +437,61 @@ def working(worker):
     return worker.get("state") == "working" and not archived_in(worker)
 
 
+def slot_title(run_id, name, attempt, retired):
+    """retired counts the titles this task gave up before this one, on any attempt."""
+    return f"{run_id} {name} a{attempt}" + (f" r{retired + 1}" if retired else "")
+
+
 def attempt_title(run_id, row):
-    return f"{run_id} {row['name']} a{row['attempts'] + 1}"
+    return slot_title(run_id, row["name"], row["attempts"] + 1, 0)
 
 
 def launch_title(run_id, row):
-    title = attempt_title(run_id, row)
-    if row.get("releases"):
-        title += f" r{len(row['releases']) + 1}"
-    return title
+    return slot_title(run_id, row["name"], row["attempts"] + 1, len(row.get("releases", [])))
+
+
+def pack_releases(state):
+    """The state as state.json holds it. Successive titles that sync retired on the same terms share one entry, whose
+    `syncs` gives each one's retirement time and plan digest. Their titles follow from their places in the list."""
+    rows = []
+    for row in state["tasks"]:
+        packed, last = [], None
+        for count, slot in enumerate(row.get("releases", [])):
+            binding = slot.get("assignment", {})
+            if (slot.keys() - {"claim"} != {"title", "at", "releasedAt", "unbound", "assignment"}
+                    or slot["at"] != slot["releasedAt"] or binding.keys() & {"issued", "drafts"}
+                    or not isinstance(binding.get("plan"), str)
+                    or slot["title"] != slot_title(state["run"]["runId"], row["name"], binding.get("attempt"), count)):
+                packed.append(slot)
+                last = None
+                continue
+            terms = {k: v for k, v in slot.items() if k not in ("title", "at", "releasedAt")}
+            terms["assignment"] = {k: v for k, v in binding.items() if k != "plan"}
+            if terms != last:
+                packed.append({**terms, "syncs": []})
+                last = terms
+            packed[-1]["syncs"].append(f"{slot['at']} {binding['plan']}")
+        rows.append({**row, "releases": packed} if packed else row)
+    return {**state, "tasks": rows}
+
+
+def unpack_releases(state):
+    """Restore, in place, every retired title that pack_releases saved. Whoever reads state.json itself needs this
+    before counting titles or matching workers to them."""
+    for row in state["tasks"]:
+        slots = []
+        for entry in row.get("releases", []):
+            if "syncs" not in entry:
+                slots.append(entry)
+                continue
+            terms = {k: v for k, v in entry.items() if k != "syncs"}
+            binding = terms["assignment"]
+            for at, plan in map(str.split, entry["syncs"]):
+                title = slot_title(state["run"]["runId"], row["name"], binding["attempt"], len(slots))
+                slots.append({**terms, "title": title, "at": at, "releasedAt": at, "assignment": {**binding, "plan": plan}})
+        if slots:
+            row["releases"] = slots
+    return state
 
 
 class StartIndex:
