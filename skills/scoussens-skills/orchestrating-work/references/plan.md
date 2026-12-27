@@ -54,12 +54,13 @@ In a fresh checkout, read the committed working plan, ledger, notes and referenc
 
 ## Eligibility
 
-A task launches only when all of these hold. `next`, `reserve` and `dispatch` apply the same rules.
+A task launches only when all of these hold. `next`, `reserve`, `dispatch` and `effect` for a launch apply the same rules.
 
 1. It is new or has a reason to run again and no outstanding reassessment.
 2. It is not superseded, and plan.json sets no `hold` on it.
 3. No open decision in the ledger names it, and everything it waits on has passed. A task that waits on a superseded task waits on that task's replacements, passed and integrated.
 4. A final check that failed waits for a fix; nothing else keeps it from running again.
+5. The run's seats pass their check, including [the limit on workers above the lead](#choosing-a-seat). A failure holds every new launch in the run as `seat-balance`. Work already reserved carries on.
 
 Decision weights follow the same rules: a held task is not ready, and a task that waits on a superseded one is ordered behind its replacements.
 
@@ -101,7 +102,7 @@ For each assignment above `general`, give its own `seatReason`: name the failed 
 
 When adding seats to a model-only run, leave finished launches as recorded. If a finished launch lacks effort and no retry is due, the recorder names it in a warning and excludes it from both sides of the majority check. Never guess its effort. Pending, reserved, running and retry launches still need a rankable `model@effort`.
 
-If more than half the worker tasks outrank the lead, reconcile existing launches and collect their results. Lower seats for future attempts or switch the lead, then sync before reserving more work. Editing a seat cannot change the model that already did the work.
+If more than half the worker tasks outrank the lead, reconcile existing launches and collect their results. Lower seats for future attempts, then sync before reserving more work. When reserved, running or finished work breaks the limit alone, lowering seats cannot clear it and `next` reports a gate for the owner. Switching the lead's model is the owner's decision. After a switch, record the actual model in `plan.leadModel` and sync. Editing a seat cannot change the model that already did the work.
 
 | The task (see [specialist roles and scarce machines](roles.md)) | Seat |
 | --- | --- |

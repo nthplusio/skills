@@ -64,6 +64,11 @@ class Preflight(GoalRuns):
         with tempfile.TemporaryDirectory() as tmp:
             original = shutil.copytree(self.root, Path(tmp) / "snapshot")
             store = shutil.copytree(self.briefs.name, Path(tmp) / "store")
+
+            def restore():
+                for source, target in ((original, self.root), (store, self.briefs.name)):
+                    shutil.rmtree(target)
+                    shutil.copytree(source, target)
             for name, options in out["preflight"].items():
                 self.assertEqual(set(options["reuse"]), set(reuse or {}))
                 for handle, reason in [(None, options["fresh"]), *options["reuse"].items()]:
@@ -81,9 +86,29 @@ class Preflight(GoalRuns):
                             self.assertEqual(error.strip(), "error: " + reason["message"])
                             self.assertEqual((self.workspace / "state.json").read_bytes(),
                                              (original / ".orchestrate" / self.workspace.name / "state.json").read_bytes())
-                    for source, target in ((original, self.root), (store, self.briefs.name)):
-                        shutil.rmtree(target)
-                        shutil.copytree(source, target)
+                    restore()
+                # A granted launch effect refuses a new reservation for the same reason, and then records no intent.
+                # It can still use a slot already reserved, and repeating an open intent returns the first one.
+                if (not (self.workspace / "lifecycle.json").exists() or self.row(name)["reserved"]
+                        or options["fresh"] and options["fresh"]["kind"] == "pending-effect"):
+                    continue
+                with self.subTest(task=name, effect="launch"):
+                    self.permission("allow-launch", "launch", name)
+                    write = ("--writer", "lead", "--seen")
+                    rc, _, error = self.command(at, "grant", self.workspace, "--action", "launch", "--target", name,
+                                                "--principal", "owner", "--authenticated", "--source-channel",
+                                                "owner-direct", "--source-ref", "allow-launch", *write, out["token"])
+                    self.assertEqual((rc, error), (0, ""))
+                    token = self.command(at, "next", self.workspace)[1]["token"]
+                    before = (self.workspace / "lifecycle.json").read_bytes()
+                    rc, result, error = self.command(at, "effect", self.workspace, "--intend", "launch",
+                                                     "--target", name, *write, token)
+                    if options["fresh"] is None:
+                        self.assertEqual((rc, result["operation"]["target"]), (0, name))
+                    else:
+                        self.assertEqual((rc, result["reason"]), (1, options["fresh"]))
+                        self.assertEqual((self.workspace / "lifecycle.json").read_bytes(), before)
+                restore()
         return out
 
     def test_inventory_and_attempt_title_at_the_freshness_boundary(self):
@@ -125,6 +150,7 @@ class Preflight(GoalRuns):
         self.permission("msg-1", "launch", "dates")
         self.ok("grant", "--action", "launch", "--target", "dates", "--principal", "owner", "--authenticated",
                 "--source-channel", "owner-direct", "--source-ref", "msg-1", *self.writer())
+        self.observe()
         operation = self.ok("effect", "--intend", "launch", "--target", "dates", *self.writer())["operation"]
         self.enter()
         self.observe()

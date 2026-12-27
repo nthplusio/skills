@@ -843,7 +843,7 @@ def check_plan(plan, settings, depth, kinds=None, run=None):
         warnings.append("plan.acceptanceCriteria is empty; the final check has nothing to check against")
     if any(path[:1] in (("tasks",), ("outcomes",), ("leadModel",)) for path, _ in shape):
         return errors, warnings
-    seat_errors, seat_warnings = sibling("planning").check_seats(plan, settings, lifecycle(), run)
+    seat_errors, seat_warnings, _ = sibling("planning").check_seats(plan, settings, lifecycle(), run)
     errors.extend(seat_errors)
     warnings.extend(seat_warnings)
     if any(t.get("seat") for t in tasks) and (not all(t.get("seat") for t in tasks) or not plan.get("acceptanceCriteria")):
@@ -3856,6 +3856,9 @@ def launch_snapshot(run, queue, drift, controls):
     here = str(run.workspace.resolve())
     claims, disposals, paths = {}, [], run.busy()
     pool = shared_capacity(run, limits["concurrent"], claims, disposals, paths)
+    # Reconcile also reads an edited plan, which launches nothing until sync has checked its seats.
+    errors, warnings, stuck = ([], [], False) if run.plan_edited() else \
+        sibling("planning").check_seats(run.plan, run.settings, lifecycle(), run)
     snapshot = {**controls, "here": here, "pool": pool,
             "environmentFacts": next((o for o in reversed(run.starts.observations) if o.get("environments")), {}),
             "profile": lifecycle().model_profile(run.settings), "writer": run.meta["writer"],
@@ -3863,6 +3866,7 @@ def launch_snapshot(run, queue, drift, controls):
             "retained": {h for h, r in run.retention().items() if r["pending"]},
             "elsewhere": pool["used"] - pool["byRun"].get(here, 0),
             "limits": limits, "hoursLeft": run.hours_left(),
+            "seatFaults": errors + warnings if errors else [], "seatsStuck": stuck,
             "busy": len(run.allocation.active.keys() | run.allocation.pending.keys()),
             "holding": run.holding(), "paths": paths,
             "running": {h: name for h, (name, _) in run.allocation.active.items()}, "closed": run.closed_handles(),
@@ -4069,10 +4073,8 @@ def cmd_reserve(args):
         run = open_run(args)
         row, task = run.row(args.task), run.tasks.get(args.task)
         assignment = launch_gate(run, row, args.reuse)
-        errors, warnings = sibling("planning").check_seats(run.plan, run.settings, lifecycle(), run)
-        if errors and not assignment.get("recovery"):
-            raise Refusal("cannot reserve:\n  " + "\n  ".join(errors + warnings))
-        warnings.extend(errors)
+        errors, warnings, _ = sibling("planning").check_seats(run.plan, run.settings, lifecycle(), run)
+        warnings.extend(errors)  # The gate refused new work already; what is left records a worker that started.
         if row["type"] == "verifier" and task:  # Retries may have moved the work to this check's own model.
             warnings += sibling("planning").self_checked(run.plan, run.settings, lifecycle(), partial(covered, run.tasks), run)
             free = shared_capacity(run, run.settings["limits"]["concurrent"])["free"] + bool(args.reuse)
@@ -6032,13 +6034,7 @@ def cmd_effect(args):
                     title = lifecycle().launch_title(run.meta["runId"], row)
             op, new = lc.intend(data, action, target, grant, detail=args.detail, commit=args.commit, title=title)
             if new and action == "launch":
-                if target in run.slots and (gate := reservation_states(run, data)[target]["gate"]):
-                    raise Refusal(gate["message"])
-                if target in run.still_working or row["status"] == "running":
-                    raise Refusal(f"{target} is still running; reconcile the original handle before retrying")
-                budget = sibling("launch_policy").budget(run)
-                if budget and (why := budget["reservationHold" if row["reserved"] else "reason"]):
-                    raise Refusal(why)
+                launch_gate(run, row, None, effect=op["id"])
             if new and action == "delete":
                 op["location"] = full["resources"][target]["location"]
             if not new:
