@@ -478,7 +478,9 @@ class Cards(goals.GoalRuns):
         claim = self.claim("D1")
         receipt = self.delivery(claim)
         at = json.loads(self.host_file.read_text())["deliveries"][-1]["at"]
-        self.decide("shown", "D1", "--where", "reply 3", "--at", at)
+        saved = json.loads(self.ledger.read_bytes())  # an older copy of decisions.py marks a claimed card by hand
+        saved["entries"][0]["shown"] = {"at": at, "where": "reply 3"}
+        self.ledger.write_text(json.dumps(saved))
         self.decide("answer", "D1", "--source", "owner", "--where", "deadline", "--at", at, "--ruling", "Today")
         self.original("deadline", "ruling", "Today", decision="D1", card=claim["card"], at=at, purpose="design")
         link = ("link-ruling", "--decision", "D1", "--purpose", "design", "--source-ref", "deadline", "--principal", "owner")

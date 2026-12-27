@@ -53,7 +53,7 @@ A flag value that starts with `-` needs the `--flag=VALUE` form. Ids are `D1`, `
   - A decision still open, or a choice that still stands, is recorded with `add`.
 - `card (ID... | --unshown)` prints the card of each entry, built from its fields, with the open asks in [priority order](#priority-order) whatever order the ids come in; put that text in the reply unchanged. With more than one ask open, each open ask's card has a **Priority** line, such as `2 of 3. Holds up 1 thing.`, and an **Answer first** line when its `--after` names an ask that is still open. `--unshown` prints every open ask and standing choice not yet shown. Asks come first, then choices made without asking, one line each under **Decided without you**. It leaves out claimed cards and names each in a `note:` line on standard error. A card whose entry has a notes file ends with a **Detail** line naming it.
 - `notes ID` creates the entry's notes file with the headings Evidence, Ruled out, and What each answer sets in motion, and prints its path. A file that exists is left as it is. It does not change the ledger, so the card stays shown.
-- `shown (ID... | --all) --where TEXT [--at TIME]` marks cards as put in front of the owner, now or at `--at`. `--where` is required and names the place: a link to the reply, the thread's link or id, or the published page's address. `--all` marks every open ask and standing choice not yet shown or claimed.
+- `shown (ID... | --all) --where TEXT [--at TIME]` marks cards as put in front of the owner, now or at `--at`. `--where` is required and names the place: a link to the reply, the thread's link or id, or the published page's address. `--all` marks every open ask and standing choice not yet shown or claimed. It refuses a card that a run still open has claimed.
 - `shown ID... --claim [--at TIME]` fixes the wording of cards you are about to send, so that nobody sends them twice. `orchestrating-work` runs it for you. See [Claimed cards](#claimed-cards).
 - `refer ID --party TEXT --where TEXT` records where the owner asked for advice or evidence. The ask stays open and still blocks its work. A `consequence --kind referral` instead tracks work after a ruling.
 - `answer ID --source owner --where TEXT (--ruling TEXT | --ruling-file FILE) [--at TIME]` records the owner's words and the message that authorized them. After `refer`, cite a distinct owner message by permalink, `message 42` or `message-id:<id>`. Verify the author yourself. The CLI cannot prove who wrote the words. The command refuses an ask whose current card is not recorded as shown, or is only claimed. `--at` must carry an offset, such as `2026-12-14T09:30:00-06:00`; the default is now.
@@ -106,7 +106,7 @@ Either of the first two can be `dropped` from `open` or `implemented`. A `--task
 
 A claimed card is held for sending, and nothing yet confirms that it arrived. It still counts as not yet shown, its wording cannot change, and `answer` refuses it. Never send it again before you check:
 
-1. While the run that claimed it is open, confirm the delivery with that run's `reconcile-card`. The run keeps its own record of the claim.
+1. While the run that claimed it is open, confirm the delivery with that run's `reconcile-card`. The run keeps its own record of the claim, so `shown D4 --where` refuses until that run is gone.
 2. When that run is gone, look where the card was meant to go. If the card is there, record the place with `shown D4 --where`.
 3. If it is not there, send what `card D4` prints, then record where with `shown D4 --where`.
 

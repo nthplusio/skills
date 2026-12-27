@@ -189,8 +189,9 @@ def claim(run, args):
     return result
 
 
-def write(run, *argv):
+def write(run, *argv, **checked):
     args = decisions.build_parser().parse_args([*argv, "--ledger", str(run.ledger_file)])
+    vars(args).update(checked)
     try:
         if decisions.load(run.ledger_file) != run.ledger:
             raise Refusal("the ledger changed; reconcile the original before retrying")
@@ -255,7 +256,7 @@ def reconcile(run, args):
             item.update(ledger=intake.digest(run.ledger), observedReceipt=intake.digest(receipt), host=host["host"],
                         receipt=args.receipt)
             intake.save(run, "intend-shown")
-            write(run, "shown", item["decision"], "--where", where, "--at", receipt["at"])
+            write(run, "shown", item["decision"], "--where", where, "--at", receipt["at"], reconciled=True)
     item.update(state=receipt["state"], receipt=args.receipt, host=host["host"], observedAt=receipt["at"],
                 where=receipt.get("where"))
     if "ampTimeline" in host and receipt["state"] == "delivered" and entry and entry["kind"] == "ask":

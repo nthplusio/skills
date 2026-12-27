@@ -2406,6 +2406,28 @@ class CardGaps(CardFixture):
         self.ok("review-decisions", "--impact", "Check the dates", "--area", "R1", "research", "dates")
         self.ok("claim-card", "--decision", "D2", *self.writer())
 
+    def test_only_reconciling_marks_a_card_an_open_run_claimed(self):
+        card = self.show(claim=True)
+        self.publish(card)
+        ledger = self.root / ".nthplusio-skills/decisions.json"
+        goal = self.workspace.parent / "goals" / f"{self.goal}.json"
+        mark = [sys.executable, "-B", test_run.DECISIONS, "shown", "D1", "--where", "the report", "--ledger", ledger]
+        before, opened = ledger.read_bytes(), goal.read_text()
+        done = subprocess.run(mark, env=self.env, capture_output=True, text=True)
+        self.assertEqual(done.returncode, 1, done.stdout)
+        self.assertIn(f"reconcile-card --claim {self.claim}", done.stderr)
+        self.assertEqual(ledger.read_bytes(), before)
+        # Once the goal closes, nobody can reconcile, so the place can be recorded by hand.
+        goal.write_text(json.dumps({**json.loads(opened), "status": "cancelled"}))
+        subprocess.run(mark, env=self.env, check=True, capture_output=True)
+        goal.write_text(opened)
+        # A card an older version marked by hand can still be corrected, then reconciled and answered.
+        self.ledger("shown", "D1", "--where", "card-D1", "--at", card["createdAt"])
+        self.ok("reconcile-card", "--claim", self.claim, "--receipt", "card-D1", *self.writer())
+        self.publish(card, self.answer("D1a"))
+        self.enter()
+        self.ok("reply-card", *self.source, "--text", "D1a", *self.writer())
+
     def test_a_card_shown_before_its_claim_is_recorded_or_sent_once_more(self):
         early = self.show(claim=True)
         early["createdAt"] = ago(5)
