@@ -480,7 +480,7 @@ def evaluate(snapshot, now):
             need("review-decisions", "review", "decision planning needs review",
                  "Follow decisionQueue in next, then review-decisions before pausing.", snapshot["review"],
                  repairsChecks=snapshot["repairAsk"])
-    elif active and cards and not stale and not queue.get("reviewRequired"):
+    if active and cards and not stale and not queue.get("fault"):
         need("present", cards[0], f"the owner has not seen {', '.join(cards)}",
              f"Claim {', '.join(cards)} with `{snapshot['claimCard']}` before sending `{snapshot['card']}` once. "
              "After delivery, use reconcile-card with each host receipt.", [cards, snapshot["review"]],
