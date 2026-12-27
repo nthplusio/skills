@@ -1,6 +1,6 @@
 """Separate recorder processes share only the durable records and the host's observations."""
 
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 import json
 import shutil
 import subprocess
@@ -548,6 +548,128 @@ class Reviews(checkpoint.Checkpoint):
         queue = self.ok("next")["decisionQueue"]
         self.assertEqual(queue["gaps"], ["A1"])
         self.assertEqual([c["id"] for c in queue["changes"]], ["result:research"])
+
+    def seated_review(self, *tasks, **plan):
+        """A reviewed run with a host, so claim-card works."""
+        self.env.pop("ORCHESTRATE_STORE", None)
+        self.start(*tasks, **plan)
+        self.ok("review-decisions", "--impact", "Nothing to choose yet", *(
+            part for i, _ in enumerate(plan.get("decisionAreas", []), 1)
+            for part in ("--area", f"A{i}", "settled", "The request fixes this")))
+
+    def claim(self, key, reject=False):
+        return (self.refused if reject else self.ok)("claim-card", "--decision", key, "--writer", "lead",
+                                                     "--seen", self.ok("next")["token"])
+
+    def test_routine_work_needs_no_reason_and_leaves_an_unrelated_card_claimable(self):
+        tasks = [task("report"), task("notes")]
+        self.seated_review(*tasks, decisionAreas=["Format"],
+                           outcomes=[{"outcome": "Report", "criteria": ["A1"], "tasks": ["report"]}])
+        self.dispatch("report")
+        self.finish("report")
+        self.ask("notes")
+        self.plan(*tasks, task("index"), decisionAreas=["Format"],
+                  outcomes=[{"outcome": "Report", "criteria": ["A1"], "tasks": ["report"]}])
+        self.ok("sync")
+        out = self.ok("next")
+        queue = out["decisionQueue"]
+        self.assertEqual([c["id"] for c in queue["changes"]], ["D1", "plan"])
+        self.assertEqual(queue["recorded"], {"task": 1, "result": 1, "work": 1})
+        self.assertEqual(queue["gaps"], ["A1"])  # the result still reopens the design it bears on
+        self.assertTrue(queue["reviewRequired"])
+        self.assertEqual({"review-decisions", "present"} - {a["type"] for a in out["actions"]}, set())
+        self.claim("D1")
+
+    def test_only_a_card_resting_on_a_change_waits_and_batches_release_it(self):
+        self.decide("add", "--question", "Which audience?", *FIELDS)
+        self.decide("add", "--question", "Which wording?", *FIELDS, "--after", "D1")
+        self.decide("add", "--question", "Which deadline?", *FIELDS)
+        self.seated_review(task("report"), decisionIds=["D1", "D2", "D3"])
+        self.decide("shown", "D1", "--where", "reply 1")
+        self.decide("answer", "D1", "--source", "owner", "--where", "message", "--ruling", "Internal only")
+        self.link_answer("D1", "design")
+        self.decide("add", "--question", "Which printer?", *FIELDS, "--block", "demo/report")
+        queue = self.ok("next")["decisionQueue"]
+        self.assertEqual((queue["heldCards"], queue["askNext"]), ({"D2": ["D1"]}, "D4"))
+        self.assertIn("D2 waits for review-decisions on D1", self.claim("D2", reject=True))
+        digests = {c["id"]: c["digest"] for c in queue["changes"]}
+        self.assertEqual(set(digests), {"D1", "D4"})
+        batch = ("review-decisions", "--impact", "Internal readers only",
+                 "--change", "D1", digests["D1"], "retain", "Internal readers need no translation")
+        self.assertIn("--reconsider", self.refused(*batch))
+        saved = self.ok(*batch, "--reconsider", "D2", "retain", "Wording still needs choosing")
+        self.assertEqual(saved["stillToReview"], 1)
+        queue = self.ok("next")["decisionQueue"]
+        self.assertEqual(([c["id"] for c in queue["changes"]], queue["heldCards"]), (["D4"], {}))
+        self.assertEqual(queue["changes"][0]["digest"], digests["D4"])
+
+    def test_a_change_waiting_for_review_keeps_the_links_it_had_before_a_batch(self):
+        self.decide("add", "--question", "Which audience?", *FIELDS)
+        self.decide("add", "--question", "Which wording?", *FIELDS, "--after", "D1")
+        self.decide("add", "--question", "Which deadline?", *FIELDS)
+        self.seated_review(task("report"), decisionIds=["D1", "D2", "D3"])
+        self.decide("edit", "D1", "--why", "The brief names two audiences")
+        self.decide("edit", "D3", "--why", "The brief names two dates")
+        self.decide("edit", "D2", "--after", "D3")
+        queue = self.ok("next")["decisionQueue"]
+        digest = next(c["digest"] for c in queue["changes"] if c["id"] == "D2")
+        self.ok("review-decisions", "--impact", "Wording follows the date",
+                "--change", "D2", digest, "revise", "Wording now follows the date")
+        self.assertEqual(self.ok("next")["decisionQueue"]["heldCards"], {"D2": ["D1", "D3"]})
+
+    def test_an_item_two_changes_affect_is_explained_once_with_the_last_of_them(self):
+        self.decide("add", "--question", "Which audience?", *FIELDS)
+        self.decide("add", "--question", "Which deadline?", *FIELDS)
+        self.decide("add", "--question", "Which wording?", *FIELDS, "--after", "D1", "--after", "D2")
+        self.seated_review(task("report"), decisionIds=["D1", "D2", "D3"])
+        self.decide("edit", "D1", "--why", "The brief names two audiences")
+        self.decide("edit", "D2", "--why", "The brief names two dates")
+        digests = {c["id"]: c["digest"] for c in self.ok("next")["decisionQueue"]["changes"]}
+
+        def batch(key):
+            return ("review-decisions", "--impact", "Checked the brief", "--change", key, digests[key], "retain",
+                    "The question itself still stands")
+        self.ok(*batch("D1"))
+        queue = self.ok("next")["decisionQueue"]
+        self.assertEqual((queue["reconsider"], queue["heldCards"]), (["D3"], {"D3": ["D2"]}))
+        self.assertIn("D3", self.refused(*batch("D2")))
+        self.ok(*batch("D2"), "--reconsider", "D3", "retain", "Wording fits both answers")
+        self.assertFalse(self.ok("next")["decisionQueue"]["reviewRequired"])
+
+    def test_work_on_one_outcome_leaves_other_work_under_the_same_area_alone(self):
+        self.seated_review(task("report"), task("notes"), decisionAreas=["Format"],
+                           outcomes=[{"outcome": "Report", "criteria": ["A1"], "tasks": ["report"]},
+                                     {"outcome": "Notes", "criteria": ["A1"], "tasks": ["notes"]}])
+        self.plan(task("report", scopedGoal="Report in two parts"), task("notes"), decisionAreas=["Format"],
+                  outcomes=[{"outcome": "Report", "criteria": ["A1"], "tasks": ["report"]},
+                            {"outcome": "Notes", "criteria": ["A1"], "tasks": ["notes"]}])
+        self.ok("sync")
+        queue = self.ok("next")["decisionQueue"]
+        self.assertEqual(queue["gaps"], ["A1"])
+        self.assertIn("task:report", queue["reconsider"])
+        self.assertNotIn("task:notes", queue["reconsider"])
+
+    def test_an_unlinked_question_is_named_before_and_at_the_claim(self):
+        self.seated_review(task("report"))
+        self.decide("add", "--question", "Which printer?", *FIELDS)
+        self.decide("add", "--question", "Which venue?", *FIELDS, "--block", "elsewhere/venue")
+        start = datetime.fromisoformat(self.state()["run"]["startedAt"])
+        west, east = timezone(timedelta(hours=-9)), timezone(timedelta(hours=9))
+        ledger = json.loads(self.ledger.read_bytes())
+        ledger["entries"][0]["added"] = (start + timedelta(milliseconds=1)).astimezone(west).isoformat()
+        self.ledger.write_text(json.dumps(ledger))
+        self.decide("add", "--question", "Which font?", *FIELDS)
+        ledger = json.loads(self.ledger.read_bytes())
+        ledger["entries"][2]["added"] = (start - timedelta(hours=1)).astimezone(east).isoformat()  # before the run
+        self.ledger.write_text(json.dumps(ledger))
+        notices = " ".join(self.ok("next")["notices"])
+        self.assertIn("Open D1 is not linked to this run", notices)
+        self.assertNotIn("D2", notices)
+        self.assertNotIn("D3", notices)
+        self.assertIn("plan.decisionIds", self.claim("D1", reject=True))
+        self.decide("withdraw", "D1", "--reason", "The office has one printer")
+        self.assertIn("D1 is withdrawn", self.claim("D1", reject=True))
+        self.assertIn("D9 is not in the ledger", self.claim("D9", reject=True))
 
     def test_merged_cycle_is_a_fault_even_when_one_parent_is_outside_the_run(self):
         self.ask("report")
