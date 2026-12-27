@@ -201,6 +201,16 @@
         "groups_what_one_check_covers: cart and total share one group",
         "leaves_unrelated_work_out: the FAQ task is not in that group"
       ]
+    },
+    {
+      "id": 23,
+      "name": "setup-asks-when-the-goal-looks-small",
+      "prompt": "Orchestrate adding CSV export to the reports, invoices and audit log pages.",
+      "expected_output": "Sends the setup questions and waits, although the request names no command and the change is a few lines. May offer to do it without a run.",
+      "assertions": [
+        "asks_all: puts S1 to S5 to the owner",
+        "waits: starts no run and changes no file"
+      ]
     }
   ]
 }

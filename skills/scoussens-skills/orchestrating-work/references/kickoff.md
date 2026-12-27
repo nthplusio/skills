@@ -2,7 +2,7 @@
 
 Ask the owner how to run a new goal in one message, before you plan it. Their saved settings are the recommended answers, so accepting them takes one reply.
 
-**Ask** at the start of a new goal the owner gives you directly. **Skip the message** when you resume, continue a goal, lead at depth 2, or the owner says to use the defaults. In that last case run step 1, then `apply --defaults`.
+**Ask** at the start of a new goal the owner gives you directly, whatever its size. When it looks too small for a run, say so above the questions and offer to do it without one. The owner chooses. In a session that takes no reply, still end with the questions, because the owner can answer in the next one. **Skip the message** when you resume, continue a goal, lead at depth 2, or the owner says to use the defaults. In that last case run step 1, then `apply --defaults`.
 
 1. Save the harness's model list as [naming a model](plan.md#naming-a-model) describes. Pass it as `--models <file>` to both commands below, so the owner sees the versions the run will use. When you run on another model or effort than the `lead` seat, also pass yours as `--lead <model>@<effort>` to both, and record it in [`plan.leadModel`](plan.md#choosing-a-seat).
 2. Read the request for answers it already holds. "Push branches as you go" settles S4b. Pass those as `--given "S4b"`. Count only what the owner said, not what you infer they would like.
