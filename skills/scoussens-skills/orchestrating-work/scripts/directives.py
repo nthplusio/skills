@@ -45,8 +45,11 @@ def link(run, args):
 def authority(run, decision, purpose, **fields):
     link = getattr(run, "goal", {}).get("rulings", {}).get(decision)
     if not link or link["ruling"] != quality.fingerprint(run.ledger, decision):
-        raise Refusal(f"{decision} needs a current original observation; use link-ruling --purpose {purpose}")
+        card = f". {amp_cards.REQUIREMENT_FORM}" if purpose == "amend" and intake.builtin_amp() else ""
+        raise Refusal(f"{decision} needs a current original observation; use link-ruling --purpose {purpose}{card}")
     old = link["observation"]
+    if purpose == "amend" and "ampStamp" in old["permission"] and old["permission"].get("purpose") != purpose:
+        raise Refusal(f"{decision} does not approve a change to a requirement. {amp_cards.REQUIREMENT_FORM}")
     fresh = presentation.refresh(run, old)
     if not intake.same(old, fresh):
         raise Refusal("the ruling's source changed; reconcile before acting")
@@ -60,6 +63,12 @@ def design(run, decision):
     if entry and entry["kind"] == "ask" and entry["status"] == "answered" and not entry.get("supersededBy"):
         applied = any(a.get("decision") == decision and not a.get("void")
                       for a in (run.quality or {}).get("amendments", []))
+        terms = getattr(run, "goal", {}).get("rulings", {}).get(decision, {}).get("observation", {}).get("permission", {})
+        if not applied and "ampStamp" in terms and terms.get("purpose") == "amend":
+            if terms["scope"] == run.workspace.name:
+                raise Refusal(f"apply the change {decision} approved with quality.py amend, update plan.json and sync")
+            authority(run, decision, "amend")
+            return
         for policy in getattr(run, "goal", {}).get("launchPolicy", []):
             if not applied and policy.get("decision") == decision and (policy.get("observation") or {}).get("host") == "Amp":
                 authority(run, decision, "budget", scope="goal", ceiling=policy["ceiling"])

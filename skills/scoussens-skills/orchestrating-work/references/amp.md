@@ -141,3 +141,21 @@ After a normal turn ends, `leads --watchdog` checks this thread's runs for actio
 The lowest `limits.watchdog_wakes` among actionable runs caps automatic recoveries without progress. The hook carries the recorder's `progress` fingerprint and counts in the follow-up message. A change such as accepting a task starts a fresh count; notes, routine inspections and changes to the recovery message do not. Amp counts the whole chain, so `maxContinuations` includes recoveries before the last progress change. A new owner message starts a new chain. With an older recorder that omits `progress`, the hook stops on a repeated recovery message.
 
 This hook runs at turn end. It cannot detect a worker going silent afterward, restart an already idle thread without a new event, or see a local command known only to the lead.
+
+## Change a requirement
+
+Only an answer to a requirement card in the lead thread changes a run criterion on Amp. A ruling from another thread, an imported ruling or an ordinary card cannot, however clear its words. Never mark an original as an amendment yourself. Show a card for the change the owner already described and cite the earlier decision in **Why it's asked**.
+
+| Change | Question | Options |
+| --- | --- | --- |
+| Reword | `Change requirement R1 in run <workspace-name> for goal <goal-id>?` | `Change to: <new sentences>` and `Keep: <current sentences>` |
+| Retire | the same | `Retire all of R1.` and `Keep: <current sentences>` |
+| Add | `Add a requirement to run <workspace-name> for goal <goal-id>?` | `Add: <new requirement>` and `Add nothing.` |
+
+For a task's criterion, use its ID, such as `fix-login.1`, or `Add a requirement to task <name> in run …`. Offer no other options.
+
+1. Quote only the sentences that change, whole and exactly as `quality.json` has them. The other sentences stay as they are. If a neighboring sentence affects the meaning, quote both. For a retirement, say under **Now** what else the requirement covers.
+2. Add, claim and show the card like any other. `claim-card` refuses one that does not fit the current wording. An option holds 30 words, so split a longer addition over several cards. A single sentence of more than 28 words cannot be changed this way; tell the owner.
+3. After the answer, run `reply-card`, then `quality.py amend` with the same decision. Pass the complete new requirement as `--text`; if it differs from what the owner approved, the refusal prints the exact text. Update `plan.json` and sync. Work that cites the decision waits until then.
+
+Each answer makes one change. If a later answer covers any of the same sentences, the earlier one no longer applies. A choice of `Keep` or `Add nothing` changes nothing.

@@ -15,6 +15,9 @@ from persistence import Refusal
 CONFIRM = ("Show the current card and ask for a fresh direct reply without other instructions. "
            "Ask for the card number and letter, such as D7a. For a launch limit, show a new launch card "
            "and offer the exact option as a button, including its number, letter and goal ID.")
+REQUIREMENT_FORM = ("Ask 'Change requirement R1 in run <workspace> for goal <goal-id>?' with the options 'Keep: ' and the current "
+                    "sentences, then 'Change to: ' and the new ones or 'Retire all of R1.' To add one, ask 'Add a requirement "
+                    "to run <workspace> for goal <goal-id>?' with 'Add: ' and its text, and 'Add nothing.'")
 HEADING = re.compile(r"^\*\*(D[1-9][0-9]*)\. ", re.M)
 FIELD = re.compile(r"\W*(?:Recommendation|Options|Holding up|Why it's asked|Now|Example):", re.I)
 DISPLAY = re.compile(r"\W*(D[1-9][0-9]*)(?![a-z0-9])", re.I)
@@ -32,6 +35,8 @@ CHOICE = re.compile(r"D?([1-9][0-9]*)\s*(?:[:=.-]\s*)?" + LETTER, re.I)
 BUTTON_CHOICE = re.compile(r"(?<!\w)" + CHOICE.pattern + r"(?!\w)", re.I)
 SEPARATOR = re.compile(r"(?:\s*[,;.]\s*(?:and\s+)?|\s+(?:and\s+)?)", re.I)
 LIMIT = "Worker start limit for goal "
+REQUIREMENT = re.compile(r"(?:Change requirement (\S+) in|Add a requirement to(?: task (\S+) in)?) run (\S+) for goal (\S+)\?")
+SENTENCE = re.compile(r"(?<=[.!?])\s+(?![a-z])")
 REVIEW = "Confirm these earlier design decisions for goal "
 BUTTONS = "\n<suggested-replies>\n"
 END_BUTTONS = "\n</suggested-replies>"
@@ -527,9 +532,98 @@ def launch_choice(words):
         return {**choice, "ceiling": int(old[1]) if old[1] else None}
 
 
-def purpose(entry, words, goal, recorded_source):
+def requirement(entry):
+    """Read what each option of a requirement card approves. Nothing comes from the lead's later commands."""
+    match = REQUIREMENT.fullmatch(decisions.one_line(entry["question"]))
+    if not match:
+        return None
+    changed, task, member, goal = match.groups()
+    options = [decisions.one_line(o) for o in entry["options"]]
+    keep = "Keep: " if changed else "Add nothing."
+    kept = [o for o in options if o.startswith(keep) and (changed or o == keep)]
+    old = kept[0].removeprefix(keep) if changed and kept else None
+    terms = {"scope": member, "criterion": changed or task or "run", "from": old}
+    effects = []
+    for option in options:
+        verb, _, text = option.partition(": ")
+        if option in kept:
+            effects.append({**terms, "purpose": "design"})
+        elif verb == ("Change to" if changed else "Add") and text and text != old:
+            effects.append({**terms, "purpose": "amend", "to": text})
+        elif changed and option == f"Retire all of {changed}.":
+            effects.append({**terms, "purpose": "amend", "to": None})
+    if len(kept) != 1 or len(effects) != len(options) or len(options) < 2:
+        raise Refusal(f"{entry['id']}: {REQUIREMENT_FORM}")
+    return goal, effects
+
+
+def amended(run, terms):
+    """Apply the approved words to the requirement as it stands now. None retires it."""
+    record = run.quality or {"criteria": [], "scopes": []}
+    target, old = terms["criterion"], terms["from"]
+    if old is None:
+        if target not in record["scopes"]:
+            raise Refusal(f"{target} is not a frozen scope; use run or a task name freeze recorded")
+        return terms["to"]
+    item = next((c for c in record["criteria"] if c["id"] == target and c["status"] == "active"), None)
+    if not item:
+        raise Refusal(f"{target} is not an active criterion")
+    text = item["text"]
+    starts = {0, *(m.end() for m in SENTENCE.finditer(text))}
+    ends = {len(text), *(m.start() for m in SENTENCE.finditer(text))}
+    found = [i for i in starts if text.startswith(old, i) and i + len(old) in ends]
+    if len(found) != 1:
+        raise Refusal(f"{target} does not contain the card's Keep text once as whole sentences. Show a new requirement "
+                      "card that quotes the current wording.")
+    return None if terms["to"] is None else text[:found[0]] + terms["to"] + text[found[0] + len(old):]
+
+
+def check_requirement_card(run, entry):
+    """Refuse a card whose answer could not be applied, before the owner sees it."""
+    if not entry or not entry["question"].startswith(("Change requirement ", "Add a requirement ")):
+        return
+    goal, effects = requirement(entry) or (None, [])
+    if goal != run.goal["id"] or effects[0]["scope"] != run.workspace.name:
+        raise Refusal(f"{entry['id']}: {REQUIREMENT_FORM} This is run {run.workspace.name} for goal {run.goal['id']}.")
+    for terms in effects:
+        if terms["purpose"] == "amend":
+            amended(run, terms)
+
+
+def check_amendment(run, proof, words):
+    """One answer makes one change, in the owner's words, unless a newer answer covers the same sentences."""
+    terms = proof["permission"]
+    if "ampStamp" not in terms:
+        raise Refusal(f"A saved label cannot say what the owner's words change. {REQUIREMENT_FORM}")
+    key = terms["decision"]
+    if terms["scope"] != run.workspace.name:
+        raise Refusal(f"{key} changes a requirement in run {terms['scope']}, not this one")
+    if any(a["decision"] == key for a in run.quality["amendments"]):
+        raise Refusal(f"{key} already made its change. Show a new requirement card for another one.")
+    if terms["from"] is not None:
+        old = set(SENTENCE.split(terms["from"]))
+        for other, link in run.goal["rulings"].items():
+            later = link["observation"]
+            if (other != key and later["permission"].get("from") is not None
+                    and all(later["permission"][k] == terms[k] for k in ("scope", "criterion"))
+                    and old.intersection(SENTENCE.split(later["permission"]["from"]))
+                    and intake.moment(later["at"]) >= intake.moment(proof["at"])):
+                raise Refusal(f"{other} answers the same part of {terms['criterion']} at the same time or later, so {key} no longer "
+                              "applies. Supersede it in the ledger, or show a new requirement card.")
+    text = amended(run, terms)
+    if words != text:
+        raise Refusal(f"{key} approves only the change on its card. Pass "
+                      + ("--retire" if text is None else "--text with exactly: " + text))
+
+
+def purpose(entry, words, goal, recorded_source, index):
     if not entry["question"].startswith(LIMIT):
-        return {"purpose": "design"}
+        named, effects = requirement(entry) or (None, None)
+        if not effects:
+            return {"purpose": "design"}
+        if named != goal["id"] or effects[index]["scope"] not in goal["members"]:
+            raise Refusal(f"{entry['id']} names another goal or run. Show a new requirement card for this one.")
+        return effects[index]
     choice = launch_choice(words)
     # Recheck an old policy against its original source. A link alone never qualifies.
     if choice and "goal" not in choice and recorded_source and entry["question"] == f"{LIMIT}{goal['id']}?":
@@ -562,6 +656,7 @@ def confirmation(run, keys, latest):
         entry = entries.get(key)
         if (not entry or not repo_plan.delivered(entry) or entry["status"] != "answered" or entry.get("supersededBy")
                 or not entry["options"] or entry["question"].startswith(LIMIT)
+                or REQUIREMENT.fullmatch(decisions.one_line(entry["question"]))
                 or not latest.get(key) or not matches(entry, latest[key][2])
                 or any(c["decision"] == key for c in run.lead.get("presentations", []))):
             raise Refusal(f"{key}: confirm only earlier shown, answered design cards without claims.")
@@ -761,7 +856,8 @@ def proof(run, host, source, principal, *, decision=None, part=None, words=None,
             raise Refusal("Reconcile the ledger's conflicting option without overwriting it. " + CONFIRM)
     permission = {"kind": "ruling", "scope": "goal", "goal": goal, "decision": decision, "choice": label,
                   "card": presentation.revision(entry), "shownIn": ref, "shownAt": at,
-                  "ampStamp": reply["stamp"], **purpose(entry, reply["text"], run.goal, source if part is None else None)}
+                  "ampStamp": reply["stamp"], **purpose(entry, reply["text"], run.goal, source if part is None else None,
+                                                        0 if label == "command" else ord(label) - 97)}
     if recorded and "batch" in recorded:
         permission["batch"] = recorded["batch"]
     # A multi-answer reply can have one request part and several distinct decision receipts.

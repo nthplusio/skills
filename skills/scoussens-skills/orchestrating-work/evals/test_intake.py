@@ -9,6 +9,7 @@ import json
 import os
 from pathlib import Path
 import random
+import re
 import shutil
 import subprocess
 import sys
@@ -2328,6 +2329,131 @@ class CommandCards(CardFixture):
         self.publish(card, answer)
         self.refused("reply-card", *self.source, "--part", "D2", "--text", self.words, *self.writer())
         self.ok("reply-card", *self.source, "--part", "D1", "--text", self.words, *self.writer())
+
+
+class RequirementCards(CardFixture):
+    first, second, third = "Do not invent a date.", "Cite two sources.", "Use local time."
+    new = "Cite three sources."
+
+    def begin(self, slug, goal=None):
+        self.use(slug)
+        self.state_plan(" ".join((self.first, self.second, self.third)))
+        return self.ok("init", *(("--goal", goal) if goal else ()))
+
+    def state_plan(self, *criteria):
+        self.plan(self.research, self.review, rootSlug=self.workspace.name, repoUrl=None, baseBranch=None,
+                  acceptanceCriteria=list(criteria))
+
+    def ask(self, *options, key="D1", target="Change requirement R1 in", run="one", goal=None, **fields):
+        return self.show(key, options, question=f"{target} run {run} for goal {goal or self.goal}?", **fields)
+
+    def tap(self, words, *messages, ref="M-original"):
+        """Publish the owner's reply after the earlier messages and record every decision it names."""
+        reply = self.answer(words, protocolMessageID=ref)
+        self.publish(*messages, reply)
+        self.enter()
+        for part in re.findall(r"D\d+", words):
+            self.ok("reply-card", "--source-ref", ref, "--principal", "owner", "--part", part, "--text", words, *self.writer())
+        return reply
+
+    def amend(self, *flags, key="D1", target=("--criterion", "R1"), refused=None):
+        done = self.quality("amend", "--decision", key, *target, *flags)
+        self.assertEqual(done.returncode, int(bool(refused)), done.stdout + done.stderr)
+        if refused:
+            self.assertIn(refused, done.stderr)
+
+    def requirements(self):
+        record = json.loads((self.workspace / "quality.json").read_text())
+        return {c["id"]: c["text"] for c in record["criteria"] if c["status"] == "active" and c["scope"] == "run"}
+
+    def test_one_tap_changes_only_the_sentence_on_the_card(self):
+        card = self.ask(f"Change to: {self.new}", f"Keep: {self.second}", claim=True)
+        self.publish(card)
+        self.ok("reconcile-card", "--claim", self.claim, "--receipt", "card-D1", *self.writer())
+        text = " ".join((self.first, self.new, self.third))
+        self.amend("--text", text, refused="only an answered ask")
+        reply = self.tap("D1a", card)
+        self.assertIn("quality.py amend", self.quality("brief", "--task", "dates", "--decision", "D1").stderr)
+        for words in (self.new, text.replace("invent", "guess"), text + " Skip the check."):
+            self.amend("--text", words, refused=text)
+        self.amend("--retire", refused=text)
+        self.amend("--text", self.new, target=("--add-to", "run"), refused="does not authorize")
+        for change in ({"content": [{"type": "text", "text": "D1b"}]}, {"editedAt": ago(0)},
+                       {"meta": {**reply["meta"], "fromExecutorThreadID": "worker"}},
+                       {"meta": {**reply["meta"], "fromUserID": "other"}}):
+            self.publish(card, {**reply, **change})
+            self.assertEqual(self.quality("amend", "--decision", "D1", "--criterion", "R1", "--text", text).returncode, 1)
+        self.publish(card)
+        self.assertEqual(self.quality("amend", "--decision", "D1", "--criterion", "R1", "--text", text).returncode, 1)
+        self.publish(card, reply)
+        self.amend("--text", text)
+        self.assertEqual(self.requirements(), {"R1": text})
+        self.amend("--text", text, refused="already made its change")
+        self.state_plan(text)
+        self.ok("sync", seen=False)
+        self.enter()
+        self.reserve_dates()
+
+    def test_a_later_answer_about_the_same_sentence_wins(self):
+        cards = [self.ask(f"Change to: {self.new}", f"Keep: {self.second}"),
+                 self.ask("Change to: Use UTC.", f"Keep: {self.third}", key="D2"),
+                 self.ask("Change to: Cite one source.", f"Keep: {self.first} {self.second}", key="D3")]
+        early = self.tap("D1a, D2a", *cards)
+        self.tap("D3b", *cards, early, ref="later")
+        self.amend("--text", " ".join((self.first, self.new, self.third)), refused="D3 answers the same part")
+        self.amend("--text", " ".join((self.first, "Cite one source.", self.third)), key="D3", refused="does not approve")
+        text = " ".join((self.first, self.second, "Use UTC."))
+        self.amend("--text", text, key="D2")
+        self.assertEqual(self.requirements(), {"R1": text})
+
+    def test_an_answer_adds_or_retires_only_in_the_run_it_names(self):
+        self.begin("two", self.goal)
+        self.use("one")
+        cards = [self.ask("Add: Name each source.", "Add nothing.", target="Add a requirement to"),
+                 self.ask("Retire all of R1.", f"Keep: {self.first}", key="D2")]
+        self.ledger("edit", "D2", "--block", "one/dates", "--block", "two/dates")
+        self.tap("D1a, D2a", *cards)
+        self.use("two")
+        self.amend("--retire", key="D2", refused="in run one")
+        brief = self.quality("brief", "--task", "dates", "--decision", "D2")
+        self.assertEqual(brief.returncode, 0, brief.stderr)
+        self.use("one")
+        self.amend("--text", "Name every source.", target=("--add-to", "run"), refused="Name each source.")
+        self.amend("--text", "Name each source.", target=("--add-to", "run"))
+        self.amend("--text", "Name each source.", target=("--add-to", "run"), refused="already made its change")
+        self.amend("--retire", key="D2")
+        self.assertEqual(self.requirements(), {"R2": "Name each source."})
+        self.ledger("import", "--kind", "ask", "--question", "Drop R2?", "--ruling", "Drop it", "--where", "T-other", "--at", ago(0))
+        self.amend("--retire", key="D3", target=("--criterion", "R2"), refused="Change requirement R1")
+
+    def test_a_label_in_a_saved_file_cannot_change_a_requirement(self):
+        self.env["ORCHESTRATE_OBSERVATIONS"] = str(self.host_file)
+        self.publish()
+        at = ago(0)
+        self.ledger("import", "--kind", "ask", "--question", "Drop R1?", "--ruling", "Drop it", "--where", "M-original", "--at", at)
+        host = self.original("M-original", "ruling", "Drop it", at=at, conversation="planner", purpose="amend", criterion="R1")
+        self.host_file.write_text(json.dumps({**host, "host": "Amp"}))
+        self.ok("link-ruling", "--decision", "D1", "--purpose", "amend", "--conversation", "planner", *self.source, *self.writer())
+        self.amend("--retire", refused="Change requirement R1")
+
+    def test_a_card_that_could_not_be_applied_is_refused_before_it_is_shown(self):
+        self.publish()
+        self.enter()
+        change, keep = f"Change to: {self.new}", f"Keep: {self.second}"
+        ask, add = f"Change requirement R1 in run one for goal {self.goal}?", f"Add a requirement to run one for goal {self.goal}?"
+        self.ledger("add", "--question", ask, "--recommendation", change, "--why", "Sources differ", "--now", "Unsettled",
+                    "--option", change, "--option", keep, "--block", "one/dates")
+        for question, *options in (("Change requirement R1?", change, keep), (ask.replace("run one", "run two"), change, keep),
+                                   (ask.replace(self.goal, self.goal + "-extra"), change, keep), (ask.replace("R1", "R9"), change, keep),
+                                   (ask, change, "Leave it."), (ask, change, keep, "Decide later."), (ask, change, "Keep: Cite two"),
+                                   (ask, change, "Keep: Cite four sources."), (ask, f"Change to: {self.second}", keep),
+                                   (ask, "Retire all of R2.", keep), (add, "Add: Name each source.", "Skip it."), (ask, change, keep)):
+            with self.subTest(question=question, options=options):
+                self.ledger("edit", "D1", "--question", question, *(arg for option in options for arg in ("--option", option)))
+                self.ledger("render")
+                self.ok("review-decisions", "--impact", "Review sources", "--area", "R1", "research", "dates")
+                claim = self.ok if (question, options) == (ask, [change, keep]) else self.refused
+                claim("claim-card", "--decision", "D1", *self.writer())
 
 
 class AmpAuthority(CardFixture):
