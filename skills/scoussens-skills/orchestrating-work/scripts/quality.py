@@ -43,6 +43,7 @@ from pathlib import Path
 
 import binding
 import coordination
+import decisions
 import findings
 import intake
 import planning
@@ -278,7 +279,7 @@ def ruling_line(ledger, ident):
     if found.get("supersededBy"):
         return f"- {ident} superseded by {found['supersededBy']['by']}; do not rely on it"
     said = found["ruling"]["text"] if found.get("ruling") else found["question"]
-    note = "" if found["status"] in ("answered", "standing") else "; do not rely on it"
+    note = "" if decisions.in_force(found) else "; do not rely on it"
     return f"- {ident} {found['status']} [{fingerprint(ledger, ident)}]: {one_line(said)}{note}"
 
 
@@ -311,11 +312,11 @@ def authorize_amendment(ledger, ident, scope):
         raise Refusal(f"{ident} is not in the decision ledger; an amendment needs a recorded ruling")
     if found.get("supersededBy"):
         raise Refusal(f"{ident} was superseded by {found['supersededBy']['by']}")
-    owner = found["kind"] == "ask" and found["status"] == "answered"
-    if scope == "run" and not owner:
+    force = decisions.in_force(found)
+    if scope == "run" and force != "ruling":
         raise Refusal(f"{ident} is a {found['kind']} entry with status {found['status']}; a run criterion is the "
                       "owner's, so only an answered ask changes it")
-    if not owner and not (found["kind"] == "decided" and found["status"] == "standing"):
+    if not force:
         raise Refusal(f"{ident} has status {found['status']}; only an answered ask or a standing decision "
                       "changes a task criterion")
 

@@ -337,6 +337,7 @@ def record_history(run, top, revision, head, records, generated):
 
 def stop_receipt(run, decision, *, revalidating=False):
     """Rebuild the owner's exception from the original, never from a standing ledger note or a prior receipt."""
+    import decisions
     import directives
     import quality
     import repo_plan
@@ -347,7 +348,7 @@ def stop_receipt(run, decision, *, revalidating=False):
     if active != {member} or run.plan_edited() or run.quality_fault or not run.quality or run.ledger_fault:
         raise Refusal("a stop rule needs one current contributing run and its frozen criteria and ledger")
     entry = quality.entry(run.ledger, decision)
-    if not entry or entry["kind"] != "ask" or entry["status"] != "answered" or entry.get("supersededBy"):
+    if not entry or decisions.in_force(entry) != "ruling":
         raise Refusal("link a current answered owner ruling for this goal's stop condition")
     proof = directives.authority(run, decision, "limitation", scope="goal")
     rule = proof["permission"]

@@ -1,6 +1,7 @@
 """Goal obligations. Keep source links private and leave the shared decision ledger to its writer."""
 
 import amp_cards
+import decisions
 import intake
 import presentation
 import quality
@@ -16,7 +17,7 @@ def require_active(goal, proof):
 def link(run, args):
     amp_cards.reject_replaced(run.ledger, [args.decision])
     entry = quality.entry(run.ledger, args.decision)
-    if not entry or entry["status"] != "answered" or entry.get("supersededBy"):
+    if not entry or decisions.in_force(entry) != "ruling":
         raise Refusal("link a current answered ask; import an unsolicited ruling with its original time and words")
     ruling = entry["ruling"]
     host = intake.adapter(run)
@@ -60,7 +61,7 @@ def authority(run, decision, purpose, **fields):
 
 def design(run, decision):
     entry = quality.entry(run.ledger, decision)
-    if entry and entry["kind"] == "ask" and entry["status"] == "answered" and not entry.get("supersededBy"):
+    if entry and decisions.in_force(entry) == "ruling":
         applied = any(a.get("decision") == decision and not a.get("void")
                       for a in (run.quality or {}).get("amendments", []))
         terms = getattr(run, "goal", {}).get("rulings", {}).get(decision, {}).get("observation", {}).get("permission", {})
@@ -110,8 +111,8 @@ def citations(run, task):
             or not routing.current(run, route, host := intake.adapter(run))):
         raise Refusal(f"verify and attach the current request {request} before issuing a brief")
     parts.add(proof["id"])
-    required = {e["id"] for e in (run.ledger or {}).get("entries", []) if e["kind"] == "ask"
-                and e["status"] == "answered" and not e.get("supersededBy") and e["ruling"]["where"] == proof["source"]}
+    required = {e["id"] for e in (run.ledger or {}).get("entries", [])
+                if decisions.in_force(e) == "ruling" and e["ruling"]["where"] == proof["source"]}
     rulings = run.goal.get("rulings", {})
     # A combined answer can be only partly recorded. Check every selection before issuing work.
     for key in amp_cards.attached_choices(run, host, proof):
@@ -141,7 +142,7 @@ def design_holds(run):
         except Refusal as err:
             held[task["name"]] = str(err)
     for entry in (run.ledger or {}).get("entries", []):
-        if entry["status"] != "answered" or entry.get("supersededBy"):
+        if decisions.in_force(entry) != "ruling":
             continue
         tasks = [block[len(run.prefix):] for block in entry["blocks"] if run.prefix and block.startswith(run.prefix)]
         if tasks:

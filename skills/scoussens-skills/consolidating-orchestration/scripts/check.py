@@ -111,8 +111,9 @@ def check(plan, directory):
         require(link, f'{ident}: use local or ADR with a relative link')
         ruling = entry.get('ruling')
         words = ruling.get('text') if isinstance(ruling, dict) else None
-        answered = status == 'answered' and isinstance(words, str) and words.strip()
-        require(not entry.get('supersededBy') and (answered or (status == 'standing' and decision_ledger.delivered(entry))),
+        force = decision_ledger.in_force(entry)
+        answered = force == 'ruling' and isinstance(words, str) and words.strip()
+        require(answered or (force == 'choice' and decision_ledger.delivered(entry)),
                 f'{ident}: not eligible for an ADR; it needs a current ruling, or a standing choice whose card was delivered')
         check_adr(plan, directory, link[2])
 

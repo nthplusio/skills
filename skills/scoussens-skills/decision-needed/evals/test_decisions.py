@@ -2291,6 +2291,28 @@ class FollowUps(CliTest):
         for old, new in (("D1", "D3"), ("D2", "D1")):
             self.refused(self.run_cli("supersede", old, "--by", new), "D1 was superseded by D2")
 
+    def test_only_an_unreplaced_answer_or_standing_choice_is_in_force(self):
+        self.add("Open?")  # D1
+        self.add("Withdrawn?")  # D2
+        self.ok("withdraw", "D2", "--reason", "moot")
+        self.add("Reworded?")  # D3, replaced by D4 before any ruling
+        self.ok("replace", "D3", "--question", "Clearer?")
+        for question in ("Stands.", "Vetoed.", "Overtaken."):  # D5 to D7
+            self.add(question, kind="decided", at="2026-12-14T10:00:00-06:00")
+        self.ok("veto", "D6", "--ruling", "No.")
+        self.ruled("Older?", blocks=())  # D8, ruled 12-15
+        self.ruled("Later?", blocks=(), at="2026-12-16T09:00:00-06:00")  # D9
+        self.ok("supersede", "D7", "--by", "D9")
+        self.ok("supersede", "D8", "--by", "D9")
+        spec = importlib.util.spec_from_file_location("decisions_under_test", SCRIPT)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        self.assertEqual({e["id"]: (e["kind"], e["status"], module.in_force(e)) for e in self.data()["entries"]}, {
+            "D1": ("ask", "open", None), "D2": ("ask", "withdrawn", None), "D3": ("ask", "superseded", None),
+            "D4": ("ask", "open", None), "D5": ("decided", "standing", "choice"), "D6": ("decided", "vetoed", None),
+            "D7": ("decided", "superseded", None), "D8": ("ask", "answered", None),
+            "D9": ("ask", "answered", "ruling")})
+
     def test_a_superseded_ruling_is_not_flagged_for_lacking_a_follow_up(self):
         self.ruled()  # D1 holds work up and records nothing
         self.ruled("Replace it?", blocks=(), at="2026-12-16T09:00:00-06:00")

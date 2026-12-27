@@ -689,7 +689,7 @@ def confirmation(run, keys, latest):
     lines = [f"{REVIEW}{run.goal['id']}?"]
     for key in keys:
         entry = entries.get(key)
-        if (not entry or not decisions.delivered(entry) or entry["status"] != "answered" or entry.get("supersededBy")
+        if (not entry or not decisions.delivered(entry) or decisions.in_force(entry) != "ruling"
                 or not entry["options"] or entry["question"].startswith(LIMIT)
                 or REQUIREMENT.fullmatch(decisions.one_line(entry["question"]))
                 or not latest.get(key) or not matches(entry, latest[key][2])
@@ -883,7 +883,7 @@ def proof(run, host, source, principal, *, decision=None, part=None, words=None,
     if part is not None and decision not in scoped(run):
         raise Refusal("Check the decision's task blocks or plan.decisionIds in the correct run.")
     entry, ref, at = shown[decision]
-    if entry.get("supersededBy") or entry["status"] not in ("open", "answered"):
+    if entry["status"] != "open" and decisions.in_force(entry) != "ruling":
         raise Refusal("Check the current decision and ask about the replacement instead.")
     label = picks[decision]
     option = reply["text"] if label in ("command", "done") else entry["options"][ord(label) - 97]

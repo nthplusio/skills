@@ -349,6 +349,13 @@ def message_reference(value):
     return None
 
 
+def in_force(entry):
+    """Whose decision work may rest on: the owner's "ruling", the lead's standing "choice", or None."""
+    if entry.get("supersededBy"):
+        return None
+    return {"answered": "ruling", "standing": "choice"}.get(entry["status"])
+
+
 def claimed(entry):
     """Whether the card is held for sending and nothing yet confirms that it arrived."""
     return bool(entry.get("shown")) and entry["shown"]["where"] == CLAIMED
@@ -804,8 +811,7 @@ def follow_ups(ledger):
                 missing.append({"decision": entry["id"], "consequence": item["id"], "question": entry["question"],
                                 "blocks": list(entry["blocks"]),
                                 "reason": "approved work names no task, ticket or pull request"})
-        if (entry["status"] == "answered" and entry["blocks"] and entry["consequences"] == []
-                and not entry["supersededBy"]):
+        if in_force(entry) == "ruling" and entry["blocks"] and entry["consequences"] == []:
             missing.append({"decision": entry["id"], "consequence": None, "question": entry["question"],
                             "blocks": list(entry["blocks"]),
                             "reason": "answered while holding up work, and no follow-up is recorded"})
