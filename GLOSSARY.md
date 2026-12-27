@@ -100,6 +100,14 @@ _Avoid_: answer, resolution, owner decision
 A **Ruling** that overturns a **Decided** choice.
 _Avoid_: override, rejection
 
+**In force**:
+Said of a **Decision** that work may rest on: an **Ask** with a **Ruling**, or a **Decided** choice that still stands, until another **Decision** **Supersedes** it.
+_Avoid_: current, active, valid
+
+**Claimed**:
+Said of a **Decision** whose card is held for sending, with its wording fixed and its delivery to the **Owner** not yet confirmed.
+_Avoid_: shown, sent, pending
+
 **Supersede**:
 To replace an earlier **Decision** with a new one when the **Owner** changes their mind; the earlier **Decision** and its **Ruling** stay in the ledger as history.
 _Avoid_: amend, overwrite, reopen, revise

@@ -112,8 +112,8 @@ def check(plan, directory):
         ruling = entry.get('ruling')
         words = ruling.get('text') if isinstance(ruling, dict) else None
         answered = status == 'answered' and isinstance(words, str) and words.strip()
-        require(not entry.get('supersededBy') and (answered or (status == 'standing' and entry.get('shown'))),
-                f'{ident}: not eligible for an ADR')
+        require(not entry.get('supersededBy') and (answered or (status == 'standing' and decision_ledger.delivered(entry))),
+                f'{ident}: not eligible for an ADR; it needs a current ruling, or a standing choice whose card was delivered')
         check_adr(plan, directory, link[2])
 
 

@@ -149,6 +149,14 @@ class OutcomeCLI(unittest.TestCase):
                                      ROWS.replace('answered', status))
                 self.check('not eligible')
 
+    def test_a_standing_choice_supports_an_adr_only_once_its_card_arrived(self):
+        self.plan.write_text(RESULT + ROWS.replace('answered', 'standing'))
+        for where, error in (('Claimed for delivery; no receipt yet', 'not eligible'), ('reply 1', None)):
+            with self.subTest(where=where):
+                self.entries[0] = dict(id='D1', status='standing', shown={'at': '2026-12-01T10:00:00+00:00', 'where': where})
+                self.ledger.write_text(json.dumps({'entries': self.entries}))
+                self.check(error)
+
     def test_open_question_only_local_on_cancellation(self):
         self.entries[1]['status'] = 'open'
         self.ledger.write_text(json.dumps({'entries': self.entries}))

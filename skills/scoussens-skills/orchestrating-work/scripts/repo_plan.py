@@ -4,17 +4,9 @@ from hashlib import sha256
 from pathlib import Path
 import re
 
-from decisions import LEDGER_NAME, notes_path
+from decisions import LEDGER_NAME, delivered, notes_path
 import persistence
 import planning
-
-
-CLAIMED = "Claimed for delivery; no receipt yet"
-
-
-def delivered(entry):
-    """A claim locks the shared ledger's wording, but only a receipt proves delivery."""
-    return entry["shown"] is not None and entry["shown"]["where"] != CLAIMED
 
 
 def decisions(run):

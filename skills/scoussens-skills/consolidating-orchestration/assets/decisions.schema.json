@@ -373,7 +373,7 @@
             "object",
             "null"
           ],
-          "description": "when and where the card was last put in front of the owner; null until shown",
+          "description": "when and where the card was last put in front of the owner, or a claim that it is about to be sent; null before either",
           "required": [
             "at",
             "where"
