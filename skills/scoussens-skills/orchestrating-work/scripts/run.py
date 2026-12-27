@@ -136,7 +136,7 @@ import intake  # noqa: E402
 
 DECLARATION = SKILL / "config" / "orchestrate.section.json"
 ASSETS = SKILL / "assets"
-SCHEMA_VERSION = 10
+SCHEMA_VERSION = 11
 EFFORTS = ["low", "medium", "high", "xhigh", "max"]
 PASSED = ("live-ui-verified", "unit-test-verified", "type-check-only")
 VERDICTS = PASSED + ("verifier-blocked", "verifier-failed", "not-verified")
@@ -384,6 +384,7 @@ def upgrade(state):
     # check's evidence. Every field either added is optional, so a file from either reads as it is.
     delegate_terms(state)  # version 8 to 9
     seat_keys(state)  # version 9 to 10
+    # Version 10 to 11 fills in nothing: retired titles are packed when saved, which an older recorder would miscount.
     return version
 
 
@@ -443,7 +444,7 @@ def read_state(workspace):
         more = f" (and {len(found) - 1} more)" if len(found) > 1 else ""
         raise Refusal(f"state.json {found[0]}{more}; {path} is not as run.py wrote it, so restore the copy "
                       "from before it was edited")
-    return state, upgraded
+    return lifecycle().unpack_releases(state), upgraded
 
 
 def write_state(workspace, state, quality=None, life=None):
@@ -469,7 +470,7 @@ def write_state(workspace, state, quality=None, life=None):
 
 
 def encode_state(state):
-    return (json.dumps(state, indent=2) + "\n").encode("utf-8")
+    return (json.dumps(lifecycle().pack_releases(state), indent=2) + "\n").encode("utf-8")
 
 
 # --------------------------------------------------------------------------
@@ -5658,7 +5659,7 @@ def sibling_handles(run, reserved_only=False):
     handles = set()
     for ws in sibling("persistence").run_dirs(run.workspace.resolve().parent):
         if ws != run.workspace.resolve():
-            other = read_json(ws / "state.json", "state.json")
+            other = lifecycle().unpack_releases(read_json(ws / "state.json", "state.json"))
             member = ws.name in getattr(run, "goal", {}).get("members", [])
             index = run.starts if member else lifecycle().StartIndex({ws.name: lifecycle().load(ws)})
             handles.update(lifecycle().Allocation(index, ws.name, other["run"]["runId"], other["tasks"]).handles)
