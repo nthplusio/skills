@@ -19,6 +19,10 @@ from persistence import Refusal
 
 recorded_view = ContextVar("recorded_view", default=False)
 NUMBERED_REPLY = "Offer one button listing every numbered answer, such as D7a, D8b."
+CLAUDE = "Claude Code"
+TYPIST = "local-user"  # Claude Code records that a person typed a message, not which person.
+# Where a lead looks up its originals, and the reference that lists the exact forms.
+LOOKUP = {"Amp": ("amp-sources", "references/amp.md"), CLAUDE: ("claude-sources", "references/claude-code.md")}
 LAUNCH_CARD = "In the lead thread, show a new launch card and offer the exact option as a button with its goal ID."
 
 
@@ -44,10 +48,16 @@ def moment(value):
     raise Refusal("host observation needs an original timestamp with offset, not in the future")
 
 
-def amp_control(words, goal, member):
+def owner_control(words, goal, member):
     """The whole owner message supplies the scope. Recorder arguments never fill in missing terms."""
     if words == f"Cancel goal {goal}":
         return {"kind": "cancel", "goal": goal, "scope": "goal"}
+    if match := re.fullmatch(r"(?:Pause goal (\S+)(?: run (\S+))? until (\S.*)|Resume goal (\S+)(?: run (\S+))?)", words):
+        paused, paused_run, release, resumed, resumed_run = match.groups()
+        if (paused or resumed) != goal:
+            return None
+        scope = {"goal": goal, "scope": paused_run or resumed_run or "goal"}
+        return {"kind": "pause", **scope, "release": release} if paused else {"kind": "resume", **scope}
     match = re.fullmatch(r"(?:(Allow|Deny) (\S+) on (\S+)|Revoke (\S+)) for goal (\S+)"
                          r"(?: run (\S+))?(?: to (\S+))?(?: until (\S+))?", words)
     if not match:
@@ -69,6 +79,20 @@ def amp_control(words, goal, member):
             return None
     return {"kind": "grant", "goal": goal, "scope": scope or "goal", "effect": effect.lower(),
             "action": action, "target": target, "recipient": recipient, "until": until}
+
+
+def control_part(run, words, at):
+    """A resume names no message ID. It releases the latest pause recorded for its scope before it was sent."""
+    control = owner_control(words, run.goal["id"], run.workspace.name)
+    if not control or control["kind"] not in ("pause", "resume"):
+        return control
+    if control["scope"] not in ("goal", *run.goal["members"]):
+        return None
+    if control["kind"] == "pause":
+        return control
+    held = [e for e in run.goal.get("directives", []) if e["kind"] == "pause"
+            and e.get("scope", "goal") == control["scope"] and control_time(e) <= moment(at)]
+    return {**control, "pauseRef": max(held, key=control_time)["source"]} if held else None
 
 
 def message_origin(message, owner=None):
@@ -104,16 +128,16 @@ def amp_originals(thread, owner, since):
     return classify_amp(export, thread, owner, since)
 
 
-_read_originals = ContextVar("read_originals", default=amp_originals)
+_read_originals = ContextVar("read_originals", default=lambda reader, *key: reader(*key))
 
 
 @contextmanager
 def invocation():
-    """Share one export, or its failure, across this command's member views. Outside a command, always read fresh."""
+    """Share one lead lookup, or its failure, across this command's member views. Outside a command, always read fresh."""
     @lru_cache(maxsize=1)
-    def attempt(*key):
+    def attempt(reader, *key):
         try:
-            return amp_originals(*key), None
+            return reader(*key), None
         except Refusal as err:
             return None, str(err)
 
@@ -196,17 +220,40 @@ def classify_amp(export, thread, owner, since):
     return messages, prompts, amp_cards.timeline(export["messages"], ids, owner, thread, silent_calls)
 
 
-def amp_snapshot(run):
-    """Ordinary requests carry no permission. Only a whole, unedited message can supply a control."""
+def leads(run, handle):
+    """Whether this conversation is the active lead of the run's goal, under a known ownership revision."""
     if not hasattr(run, "lead"):
         raise Refusal("restore the lead and goal before looking up owner messages")
+    lead = run.lead
+    return (text(handle) and handle == lead["handle"] and handle == run.meta["writer"] and lead["status"] == "active"
+            and run.goal["lead"] == lead["id"] and run.workspace.name in run.goal["members"]
+            and text(lead.get("lineage")) and type(lead.get("ownershipRevision")) is int
+            and lead["ownershipRevision"] >= 1)
+
+
+def claude_snapshot(run):
+    """Supply the person's typed messages as evidence for controls. It proves no complete range, so it opens no inbox."""
+    import claude_messages
+
+    session = os.getenv("CLAUDE_CODE_SESSION_ID")
+    if not leads(run, session):
+        raise Refusal("original host observation requires the active lead in its own Claude Code session")
     lead, goal = run.lead, run.goal["id"]
+    messages = [m.copy() for m in _read_originals.get()(claude_messages.originals, session, TYPIST)]
+    for message in messages:
+        control = (control_part(run, message["text"], message["at"])
+                   if moment(message["at"]) >= moment(run.goal["createdAt"]) else None)
+        message["parts"] = {"1": control or {"kind": "request", "goal": goal, "scope": "goal"}}
+    return {"host": CLAUDE, "lead": lead["id"], "lineage": lead["lineage"],
+            "ownershipRevision": lead["ownershipRevision"], "owners": {goal: [TYPIST]}, "messages": messages}
+
+
+def amp_snapshot(run):
+    """Ordinary requests carry no permission. Only a whole, unedited message can supply a control."""
     thread, owner = os.getenv("AMP_CURRENT_THREAD_ID"), os.getenv("AMP_USER_ID")
-    if (not text(owner) or not text(thread) or thread != lead["handle"] or thread != run.meta["writer"]
-            or lead["status"] != "active" or run.goal["lead"] != lead["id"] or run.workspace.name not in run.goal["members"]
-            or not text(lead.get("lineage")) or type(lead.get("ownershipRevision")) is not int
-            or lead["ownershipRevision"] < 1):
+    if not leads(run, thread) or not text(owner):
         raise Refusal("original host observation requires the active lead in its own authenticated Amp thread")
+    lead, goal = run.lead, run.goal["id"]
     owners = {p["principal"] for p in lead["principals"] if p["host"] == "Amp" and p["goal"] == goal}
     if owners and owner not in owners:
         raise Refusal("the current Amp account does not own this goal")
@@ -214,7 +261,7 @@ def amp_snapshot(run):
             "owners": {goal: [owner]}}
     if recorded_view.get():
         return {**host, "messages": []}
-    originals, prompts, timeline = _read_originals.get()(thread, owner, lead["createdAt"])
+    originals, prompts, timeline = _read_originals.get()(amp_originals, thread, owner, lead["createdAt"])
     prior = {r["source"]: r for r in lead.get("intake", {}).values() if r.get("direct") and not r.get("replaced")
              and r["conversation"] == thread and r["host"] == "Amp"}
     messages = [m.copy() for m in originals]
@@ -229,7 +276,7 @@ def amp_snapshot(run):
                 message.update(edited=False, revision=old["revision"])
         control = None
         if message["control"] and moment(message["at"]) >= moment(run.goal["createdAt"]):
-            control = amp_control(words, goal, run.workspace.name)
+            control = control_part(run, words, message["at"])
         if control:
             message["parts"] = {"1": control}
         else:
@@ -268,8 +315,16 @@ def builtin_amp():
     return "ORCHESTRATE_OBSERVATIONS" not in os.environ and bool(os.getenv("AMP_CURRENT_THREAD_ID"))
 
 
+def builtin_claude(run):
+    session = os.getenv("CLAUDE_CODE_SESSION_ID")
+    return ("ORCHESTRATE_OBSERVATIONS" not in os.environ and text(session) and hasattr(run, "lead")
+            and session == run.lead["handle"])
+
+
 def adapter(run):
     """Only the lead's adapter sets this environment. No command accepts a path or a claim of authorship."""
+    if builtin_claude(run):
+        return claude_snapshot(run)
     if builtin_amp():
         return amp_snapshot(run)
     path = Path(os.getenv("ORCHESTRATE_OBSERVATIONS", ""))
@@ -382,10 +437,11 @@ def observe(run, source, conversation, part, principal, *, rule=False, words=Non
     if not matches and not rule and host["host"] == "Amp" and conversation == run.lead["handle"]:
         matches = earlier_original(run, host, key)
     if len(matches) != 1:
-        if host["host"] == "Amp":
-            raise Refusal("run intake.py amp-sources <workspace> in the lead thread; use --source-ref with the "
+        if host["host"] in LOOKUP:
+            command, forms = LOOKUP[host["host"]]
+            raise Refusal(f"run intake.py {command} <workspace> in the lead thread; use --source-ref with the "
                           "unedited owner's message ID and --principal with its author. For missing scope, ask for "
-                          "one direct confirmation in the form in references/amp.md")
+                          f"one direct confirmation in the form in {forms}")
         raise Refusal("need one matching original host observation; reconcile missing or conflicting sources")
     original = matches[0]
     if message_origin(original) != "original" or original.get("truncated") or original.get("deleted"):
@@ -432,9 +488,10 @@ def same(left, right):
 def require(proof, **fields):
     if any(proof["permission"].get(key) != value for key, value in fields.items()):
         why = "the original observation does not authorize this action, target or scope"
-        if proof["host"] == "Amp" and fields.get("kind") in ("grant", "revoke", "cancel"):
-            why += ("; run intake.py amp-sources <workspace> to check the original and scope. If missing, "
-                    "ask for a fresh direct message in the exact form in references/amp.md")
+        if proof["host"] in LOOKUP and fields.get("kind") in ("grant", "revoke", "cancel", "pause", "resume"):
+            command, forms = LOOKUP[proof["host"]]
+            why += (f"; run intake.py {command} <workspace> to check the original and scope. If missing, "
+                    f"ask for a fresh direct message in the exact form in {forms}")
         raise Refusal(why)
 
 
@@ -718,6 +775,8 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description="Inspect owner intake without printing the owner's words.")
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("amp-sources").add_argument("workspace", type=Path)
+    commands.add_parser("claude-sources", help="list the messages typed in this Claude Code session"
+                        ).add_argument("workspace", type=Path)
     confirm = commands.add_parser("amp-confirm", help="render earlier design cards and rulings for the owner")
     confirm.add_argument("workspace", type=Path)
     confirm.add_argument("decisions", nargs="+")
@@ -740,7 +799,7 @@ def main(argv=None):
     import run as recorder
     try:
         run = recorder.Run(args.workspace)
-        snapshot = amp_snapshot(run)
+        snapshot = claude_snapshot(run) if args.command == "claude-sources" else amp_snapshot(run)
         if args.command == "amp-confirm":
             print(amp_cards.confirmation(run, args.decisions, snapshot["ampTimeline"]["latest"]))
             parser.exit()
@@ -748,7 +807,8 @@ def main(argv=None):
         parser.error(str(error))
     sources = [{**{key: m[key] for key in ("id", "author", "revision", "at")}, "kind": m["parts"]["1"]["kind"]}
                for m in snapshot["messages"]]
-    print(json.dumps(sources + list(amp_cards.sources(run, snapshot))))
+    cards = [] if args.command == "claude-sources" else list(amp_cards.sources(run, snapshot))
+    print(json.dumps(sources + cards))
 
 
 if __name__ == "__main__":

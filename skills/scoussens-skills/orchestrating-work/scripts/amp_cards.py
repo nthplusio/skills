@@ -632,7 +632,7 @@ def selections(run, host, source, *, recorded=None):
         latest = timeline["prior"].get(ref, {})
     shown, offers = shown_before(run, timeline, reply, latest)
     words = reply["text"]
-    if (control := intake.amp_control(words, run.goal["id"], run.workspace.name)) and control.get("effect") == "allow":
+    if (control := intake.owner_control(words, run.goal["id"], run.workspace.name)) and control.get("effect") == "allow":
         key, body = command_display(timeline, reply)
         if key not in shown or recorded_parts(run, source).keys() - {key}:
             raise Refusal("Show the current action card before the command.")
