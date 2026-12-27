@@ -70,7 +70,7 @@ Pull request 2:
 ## Risks
 
 - A ledger saved earlier may hold an answer to a card that was only claimed. PR review now refuses it until someone records where the card was shown. `shown --where` works on an answered ask.
-- `decisions.py` cannot tell whether the run that claimed a card is still open. Its messages say to use that run's `reconcile-card` first.
+- `decisions.py` reads the lead's record beside the ledger to tell whether the run that claimed a card is still open. When that record is missing or unreadable, it treats the claim as abandoned.
 
 ## Decisions
 
@@ -84,3 +84,4 @@ The owner agreed to all of these on 27 December 2026.
 | Fix first, then restructure | One pull request, which mixes behavior with structure |
 | Two kinds of decision in force | One yes or no, which hides whose decision it is |
 | Clear an abandoned claim with `shown --where` | A separate release command |
+| Refuse `shown --where` while the run that claimed the card is open | Accept it, which leaves the owner's answer impossible to record |

@@ -98,6 +98,7 @@ card is not recorded as shown: the owner would be ruling on a card they did not 
 
 `shown --claim` fixes a card's wording just before it is sent, so nobody sends it twice. It proves no delivery: a
 claimed card still counts as not yet shown, and `answer` refuses it until `shown --where` records where it arrived.
+While the run that claimed it is open, `shown --where` refuses it too: only that run's `reconcile-card` can confirm it.
 
 `render` writes the owner's page: each open ask's card in priority order, one line per standing choice, and one
 table row per ruling. The page published for the owner is that file and nothing else: it is replaced whole after each change and
@@ -371,6 +372,25 @@ def unconfirmed(ident):
     return (f"{ident} is claimed for sending and its delivery is unconfirmed. While the run that claimed it is open, use "
             "its reconcile-card. Otherwise look where the card was meant to go: if it is there, record that place with "
             f"shown {ident} --where; if it is not, send what card {ident} prints, then record where")
+
+
+def open_claim(path, ident):
+    """The claim that a run still open holds on this card, from the lead records beside the ledger's directory, or
+    None. A record that cannot be read holds nothing here, as a run that is gone holds nothing."""
+    runs = Path(path).resolve().parent.parent / RUNS_DIR
+    for file in sorted(runs.glob("leads/*.json")):
+        try:
+            lead = json.loads(file.read_text(encoding="utf-8"))
+            if lead["status"] != "active":
+                continue
+            for claim in lead.get("presentations", []):
+                if claim["decision"] == ident and claim["state"] == "claimed" and (runs / claim["run"]).is_dir():
+                    goal = json.loads((runs / "goals" / f"{claim['goal']}.json").read_text(encoding="utf-8"))
+                    if goal["status"] == "open":
+                        return claim
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            continue
+    return None
 
 
 def replaced_ask(entry):
@@ -1524,6 +1544,11 @@ def cmd_shown(args):
     settled = [e["id"] for e in chosen if args.claim and (delivered(e) or e["status"] not in ACTIVE)]
     if settled:
         raise Refusal(f"nothing to claim on {', '.join(settled)}: the card was shown or the decision is closed")
+    for entry in chosen if not args.claim and not args.reconciled else []:
+        if claimed(entry) and (claim := open_claim(path, entry["id"])):
+            raise Refusal(f"nothing was marked: run {claim['run']} claimed {entry['id']} and is still open, so only its "
+                          f"reconcile-card --claim {claim['id']} --receipt <the message's ID> can confirm the delivery. "
+                          "Marked by hand, the owner's answer could not be recorded")
     if chosen:
         require_publication(ledger, path)
     for entry in chosen:
@@ -2250,6 +2275,7 @@ def build_parser():
     p = command("notes", cmd_notes)
     p.add_argument("id")
     p = command("shown", cmd_shown)
+    p.set_defaults(reconciled=False)  # no flag: only the recorder sets it, once it has checked the delivery
     p.add_argument("ids", nargs="*", metavar="ID")
     p.add_argument("--all", action="store_true")
     p.add_argument("--claim", action="store_true", help="fix the wording of cards about to be sent, in place of --where")
