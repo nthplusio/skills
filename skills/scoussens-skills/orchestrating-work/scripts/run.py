@@ -5186,7 +5186,7 @@ def cmd_intake(args):
             for key in args.decision:
                 entry = sibling("quality").entry(run.ledger, key)
                 sibling("amp_cards").check_launch_card(entry, run.goal["id"])
-                if intake.builtin_amp():
+                if intake.shows_cards(run):
                     sibling("amp_cards").check_requirement_card(run, entry)
         data = lifecycle_data(run) if args.command == "assign-role" else None
         result = args.transition(run, args, data) if data else args.transition(run, args)

@@ -144,7 +144,7 @@ This hook runs at turn end. It cannot detect a worker going silent afterward, re
 
 ## Change a requirement
 
-Only an answer to a requirement card in the lead thread changes a run criterion on Amp. A ruling from another thread, an imported ruling or an ordinary card cannot, however clear its words. Never mark an original as an amendment yourself. Show a card for the change the owner already described and cite the earlier decision in **Why it's asked**.
+Only an answer to a requirement card in the lead thread changes a run criterion on Amp or in Claude Code. A ruling from another thread, an imported ruling or an ordinary card cannot, however clear its words. Never mark an original as an amendment yourself. Show a card for the change the owner already described and cite the earlier decision in **Why it's asked**.
 
 | Change | Question | Options |
 | --- | --- | --- |

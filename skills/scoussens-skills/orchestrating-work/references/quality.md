@@ -14,7 +14,7 @@
 
 Give every new task a non-empty `acceptance` list in `plan.json`, then run `sync` and `freeze`. If any new task lacks checks, `freeze` names it and adds nothing. It never rewrites a frozen criterion. Edits to frozen criteria show up as drift and stop launches until the plan matches the record again.
 
-To change a criterion, record a ruling in the decision ledger. For an owner ruling, [link the original](intake.md) with `run.py link-ruling --purpose amend` first. On Amp, only an answer to a [requirement card](amp.md#change-a-requirement) can do this. Then use:
+To change a criterion, record a ruling in the decision ledger. For an owner ruling, [link the original](intake.md) with `run.py link-ruling --purpose amend` first. On Amp and in Claude Code, only an answer to a [requirement card](amp.md#change-a-requirement) can do this. Then use:
 
 ```bash
 quality.py amend <workspace> --writer <you> --seen <token> --decision D7 --criterion R2 --text "<new wording>"
