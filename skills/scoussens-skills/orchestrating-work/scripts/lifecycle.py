@@ -437,15 +437,61 @@ def working(worker):
     return worker.get("state") == "working" and not archived_in(worker)
 
 
+def slot_title(run_id, name, attempt, retired):
+    """retired counts the titles this task gave up before this one, on any attempt."""
+    return f"{run_id} {name} a{attempt}" + (f" r{retired + 1}" if retired else "")
+
+
 def attempt_title(run_id, row):
-    return f"{run_id} {row['name']} a{row['attempts'] + 1}"
+    return slot_title(run_id, row["name"], row["attempts"] + 1, 0)
 
 
 def launch_title(run_id, row):
-    title = attempt_title(run_id, row)
-    if row.get("releases"):
-        title += f" r{len(row['releases']) + 1}"
-    return title
+    return slot_title(run_id, row["name"], row["attempts"] + 1, len(row.get("releases", [])))
+
+
+def pack_releases(state):
+    """The state as state.json holds it. Successive titles that sync retired on the same terms share one entry, whose
+    `syncs` gives each one's retirement time and plan digest. Their titles follow from their places in the list."""
+    rows = []
+    for row in state["tasks"]:
+        packed, last = [], None
+        for count, slot in enumerate(row.get("releases", [])):
+            binding = slot.get("assignment", {})
+            if (slot.keys() - {"claim"} != {"title", "at", "releasedAt", "unbound", "assignment"}
+                    or slot["at"] != slot["releasedAt"] or binding.keys() & {"issued", "drafts"}
+                    or not isinstance(binding.get("plan"), str)
+                    or slot["title"] != slot_title(state["run"]["runId"], row["name"], binding.get("attempt"), count)):
+                packed.append(slot)
+                last = None
+                continue
+            terms = {k: v for k, v in slot.items() if k not in ("title", "at", "releasedAt")}
+            terms["assignment"] = {k: v for k, v in binding.items() if k != "plan"}
+            if terms != last:
+                packed.append({**terms, "syncs": []})
+                last = terms
+            packed[-1]["syncs"].append(f"{slot['at']} {binding['plan']}")
+        rows.append({**row, "releases": packed} if packed else row)
+    return {**state, "tasks": rows}
+
+
+def unpack_releases(state):
+    """Restore, in place, every retired title that pack_releases saved. Whoever reads state.json itself needs this
+    before counting titles or matching workers to them."""
+    for row in state["tasks"]:
+        slots = []
+        for entry in row.get("releases", []):
+            if "syncs" not in entry:
+                slots.append(entry)
+                continue
+            terms = {k: v for k, v in entry.items() if k != "syncs"}
+            binding = terms["assignment"]
+            for at, plan in map(str.split, entry["syncs"]):
+                title = slot_title(state["run"]["runId"], row["name"], binding["attempt"], len(slots))
+                slots.append({**terms, "title": title, "at": at, "releasedAt": at, "assignment": {**binding, "plan": plan}})
+        if slots:
+            row["releases"] = slots
+    return state
 
 
 class StartIndex:
@@ -1067,342 +1113,6 @@ def full_model(worker):
                                 model.partition("@")[2] != worker["effort"]):
         return ""
     return f"{model}@{worker['effort']}" if model and worker.get("effort") and "@" not in model else model
-
-
-# --------------------------------------------------------------------------
-# Launch eligibility
-# --------------------------------------------------------------------------
-
-def launch_slots(snapshot, handle=None, row=None, stop=""):
-    """Return the batch size or the gate that prevents even one launch. A reservation already
-    consumes a slot and a start against an explicit launch ceiling. Reuse saves only the slot."""
-    def blocked(kind, message):
-        return 0, {"kind": kind, "message": message}
-
-    reserved = row and row["reserved"]
-    budget = snapshot.get("launchBudget")
-    remaining = budget.get("remaining") if budget else None
-    if budget:
-        if why := budget["reservationHold" if reserved else "reason"]:
-            return blocked("launch-budget", why)
-        if reserved and remaining is not None:
-            remaining += 1
-    limit, pool = snapshot["limits"]["concurrent"], snapshot["pool"]
-    busy = snapshot["busy"] - int(bool(reserved))
-    if busy >= limit:
-        return blocked("concurrent", f"{limit} tasks are already running or reserved, the configured limit; "
-                       f"{stop}run next first")
-    if snapshot["inventory"] and pool["unreadable"]:
-        return blocked("capacity-unknown", "cannot confirm capacity; restore unreadable runs before launching")
-    holding = [h for h in snapshot["holding"] if h != handle]
-    elsewhere = snapshot["elsewhere"]
-    free = limit - busy - len(holding) - elsewhere
-    if free <= 0 and elsewhere:
-        others = ", ".join(f"{where} ({n})" for where, n in pool["byRun"].items() if where != snapshot["here"] and n)
-        return blocked("shared-capacity", f"runs under this root share one pool of {limit} worker slots, and other "
-                       f"runs hold {elsewhere} of them ({others}) besides this run's {busy + len(holding)}; "
-                       f"{stop}close finished workers there, or wait for their tasks to finish")
-    if free <= 0:
-        name = row["name"] if row else "this task"
-        return blocked("open-workers", f"the run may have {limit} workers open at once: {busy} task(s) are running "
-                       f"or reserved, and {', '.join(holding)} finished and is still open, which holds a slot; {stop}"
-                       "close each agent next lists under toClose and record it with close, or, to give "
-                       f"{name} to one of them, reserve it with --reuse <that handle>")
-    if snapshot["hoursLeft"] == 0:
-        return blocked("hours", f"the run has used its {snapshot['limits']['hours']}-hour budget; {stop}ask the "
-                       "owner before raising limits.hours and running sync --refresh-settings")
-    return (min(free, remaining) if remaining is not None else free), None
-
-
-def launch_barrier(snapshot, name, reserved, handle=None, effect=None):
-    """Both reconciliation and preflight must distinguish accounting from permission to start."""
-    state = snapshot["reservations"][name] if reserved else None
-    gate = state and state["gate"]
-    for op in snapshot["operations"]:
-        if op["status"] not in ("uncertain", "intended") or op["target"] not in (name, snapshot["runId"], handle):
-            continue
-        if gate and op["action"] == "launch" and op["target"] == name:
-            pending = {"kind": "pending-effect", "operation": op["id"]}
-            if not op.get("checkedAt"):
-                return {**pending, "outcome": "failed", "evidence": "unchecked",
-                        "message": f"Settle unchecked intent {op['id']} as failed, then reconcile {name}. Do not launch again."}
-            if evidence := state.get("absent"):
-                return {**pending, "outcome": "absent", "evidence": evidence,
-                        "message": f"Run effect --settle {op['id']} --outcome absent --evidence {evidence} for "
-                                   f"`{op['title']}`. Reconcile the earlier worker. Do not launch again."}
-            if proof := state.get("settlement"):
-                return {**pending, "outcome": "done", "evidence": proof["observation"], "handle": proof["handle"],
-                        "message": f"Run effect --settle {op['id']} --outcome done --evidence {proof['observation']}, "
-                                   f"then reconcile {proof['handle']}. Do not launch again."}
-            if gate["kind"] == "launch-receipt":
-                return {**pending, "message": f"Observe all workers for this entry and reconcile `{op['title']}` "
-                                             f"before settling {op['id']}. Do not launch again."}
-            return {**pending, "message": f"Before settling {op['id']}: {gate['message']}"}
-        if op["id"] != effect:
-            return {"kind": "pending-effect", "operation": op["id"],
-                    "message": "resolve the outstanding effect on this assignment before launching: "
-                               f"reconcile {op['id']} against the host"}
-    if gate:
-        return gate
-    if active := snapshot.get("stillWorking", {}).get(name):
-        return {"kind": "still-working", "handle": active, "message": f"{active} still works on {name}. "
-                "Observe that handle inactive before retrying. Do not send work or launch again."}
-    if snapshot["ended"]:
-        return {"kind": "ended", "message": "this goal, this run or leadership has ended; no new launch belongs here"}
-    if snapshot["pause"]:
-        return {"kind": "pause", "message": snapshot["pause"]}
-    if reserved:
-        if authority := snapshot["authorityHolds"].get(name):
-            return {"kind": "authority", "message": authority}
-        if hold := (snapshot["launchBudget"] or {}).get("reservationHold"):
-            return {"kind": "launch-budget", "message": hold}
-    return None
-
-
-def preflight(snapshot, assignment, handle, stage, at):
-    """First refusal for this attempt, or None. A launch effect starts a new worker under
-    the reserved title. A seated dispatch instead needs that worker to be present."""
-    if stage not in ("reserve", "launch", "prepare", "dispatch"):
-        raise ValueError(f"unknown launch stage: {stage}")
-    dispatch = stage in ("prepare", "dispatch")
-    stop = "stop the agent you launched and " if dispatch else ""
-    row, task = assignment["row"], assignment["task"]
-    name, reserved = row["name"], row["reserved"]
-    data = snapshot["inventory"]  # None for plans without seats
-
-    def refuse(kind, message, **details):
-        return {"kind": kind, "message": message, **details}
-
-    if reserved and stage == "reserve" and handle is None and snapshot["advice"][name]:
-        return snapshot["advice"][name]
-    if gate := launch_barrier(snapshot, name, reserved, handle, assignment.get("launchEffect")):
-        if data and gate["kind"] in ("unbound", "launch-receipt") and gate["handle"] == handle:
-            binding = reserved.get("assignment", {})
-            if binding:
-                claim = {k: v for k, v in (reserved.get("claim") or {}).items() if k != "location"}
-                if (binding.get("plan") != assignment["plan"] or binding.get("seat") != task.get("seat")
-                        or binding.get("model") != assignment["model"] or claim != task.get("fit", {})):
-                    return refuse("assignment", "restore the original plan, seat, proof limits and issued brief for "
-                                  f"{name}. Do not send work or launch again")
-            state = snapshot["reservations"][name]
-            if state.get("conflict"):
-                return refuse("brief", f"reconcile conflicting inbox copies for {handle}. Do not send work again")
-            if not (inbox := state.get("inbox")):
-                return refuse("brief", f"retrieve {handle}'s saved brief and observe --inbox {shlex.quote(handle)} FILE "
-                              "with a complete listing. Do not send work again")
-            if not assignment["issued"]:
-                return refuse("brief", f"restore the original full brief terms for {reserved['title']} with digest "
-                              f"{inbox['digest']} issued by {gate['startedAt']}. Do not send work again")
-            if handle in assignment["excluded"]:
-                return refuse("independence", f"{handle} contributed to the work; choose an independent worker")
-            assignment.update(inbox=inbox, receipt=inbox["receipt"])
-        if gate["kind"] == "unbound" and stage == "reserve" and gate["handle"] == handle:
-            # Account for the observed worker, never authorize a launch or a message.
-            if fit := task.get("fit"):
-                import resources
-                if fit["route"] == "push" and not snapshot["push"]:
-                    return refuse("worker-fit", "the authorized routes must match the task's fit")
-                if snapshot["pool"]["unreadable"]:
-                    return refuse("capacity-unknown", "restore unreadable runs before assigning resources")
-                claims = [c for key, c in snapshot["claims"].items() if key not in assignment["claimKeys"]]
-                if reason := resources.fit(snapshot["environmentFacts"], assignment, claims, snapshot["disposals"]):
-                    return reason
-            assignment["recovery"] = gate
-            return None
-        if gate["kind"] == "delivery":
-            send, state = reserved["send"], snapshot["reservations"][name]
-            if stage == "prepare" and state["state"] == "uncertain":
-                return refuse("delivery", f"inspect delivery of {send['id']} on {send['handle']}; never resend an uncertain brief")
-            if stage != "dispatch" or send["handle"] != handle:
-                return gate
-            if state["state"] != "observed" or state["result"] and state["result"] != assignment["evidence"]:
-                return refuse("delivery", f"observe delivery of {send['id']} on {handle} with the effective model and effort; "
-                              "confirm activity or match --evidence to the new result. A queued switch is not proof")
-            if not assignment["issued"]:
-                return refuse("brief", f"restore the original full brief terms for {send['id']} on {handle}. Do not resend")
-            if handle in assignment["excluded"]:
-                return refuse("independence", f"{handle} contributed to the work; choose an independent worker")
-            if state.get("inbox"):
-                assignment["inbox"] = state["inbox"]
-            assignment["receipt"] = state["receipt"]
-            return None
-        if gate["kind"] == "launch-receipt" and stage == "dispatch" and gate["handle"] == handle:
-            if data:
-                worker = snapshot["reservations"][name]["worker"]
-                fit = task.get("fit")
-                if (assignment["route"] not in worker["routes"] or assignment["collect"] not in worker["collect"]
-                        or fit and (fit["route"], fit["collect"]) != (assignment["route"], assignment["collect"])):
-                    return refuse("worker-fit", "record only the observed seat and routes for the existing assignment")
-            assignment["launchReceipt"] = gate
-            return None
-        return gate
-    if data and reserved and stage == "dispatch":
-        return refuse("delivery", "use dispatch --prepare before sending work; reconcile the original handle")
-    if reserved and stage == "reserve":
-        return refuse("reserved", f"{name} was reserved at {reserved['at']} as `{reserved['title']}`; "
-                      "record its launch with dispatch, or release it when nothing was launched")
-    if reserved and stage == "launch" and (reserved.get("send") or reserved.get("reuse")):
-        return refuse("delivery", "reconcile the assigned worker instead of launching another one")
-    if task is None:
-        return refuse("missing-task", f"{name} is no longer in plan.json; run sync")
-    if row["status"] == "running":
-        return refuse("running", f"{name} is already running as {row['agentId']}; record its result with complete first")
-    if assignment["unread"]:
-        return refuse("resend", f"{name}'s handoff could not be read, and its agent can resend it without a launch: "
-                      f"{stop}ask it to check the file with `{snapshot['cli']} handoff check <file>` and resend it, "
-                      "then record the resend with complete. If its agent is gone, record complete --result error, "
-                      "and the task can be run again")
-    if assignment["reason"] is None:
-        return refuse("passed", f"{name} finished and passed; add a new task for follow-up work")
-    if row["attempts"] >= assignment["limit"]:
-        return refuse("attempts", f"{name} has used its {assignment['limit']} attempts before review; "
-                      "run reassess with evidence and a changed approach")
-    if snapshot["qualityFault"]:
-        return refuse("quality-fault", "no task starts while the run's frozen criteria cannot be read: "
-                      f"{snapshot['qualityFault']}; {stop}then run next")
-    if snapshot["drift"]:
-        return refuse("quality-drift", "no task starts while plan.json and the frozen criteria disagree: "
-                      f"{'; '.join(snapshot['drift'])}; {stop}then run next")
-    if snapshot["ledgerFault"]:
-        return refuse("ledger-fault", "no task starts while the decision ledger cannot be read, since it may hold "
-                      f"this one: {snapshot['ledgerFault']}; {stop}repair it until `{snapshot['checkLedger']}` "
-                      "prints ok, then run next")
-    if task.get("supersededBy"):
-        return refuse("superseded", f"{name} is superseded by {', '.join(task['supersededBy'])} in plan.json "
-                      f"and never launches again; {stop}launch a replacement instead")
-    if why := assignment["hold"]:
-        if task.get("modelHold"):
-            return refuse("model-hold", f"{name}: {why}. {snapshot['modelRecovery']}")
-        return refuse("plan-hold", f"{name} is on hold in plan.json: {why}; {stop}once the gate clears, "
-                      "delete its hold, run sync and then next")
-    if asks := assignment["asks"]:
-        which = "; ".join(f"{ask['id']} ({' '.join(ask['question'].split())})" for ask in asks)
-        return refuse("decision", f"{name} waits on decision {which}, which the owner has to answer first; "
-                      f"{stop}see it with `{snapshot['listDecisions']}`, and once the owner has answered it, run next",
-                      decisions=[ask["id"] for ask in asks])
-    if name in snapshot["heldForReview"]:
-        return refuse("decision-review", f"{name} depends on a changed decision; {stop}review-decisions before launching")
-    if authority := snapshot["authorityHolds"].get(name):
-        return refuse("authority", authority)
-    held = assignment["integration"]
-    unmet = [other for other in assignment["unmet"] if other not in held]
-    if unmet:
-        return refuse("dependency", f"{name} waits on {', '.join(unmet)}; {stop}run next first", tasks=unmet)
-    if held:
-        return refuse("integration", f"{name} checks the integrated result, and {', '.join(held)} passed but is not "
-                      f"recorded as integrated; {stop.replace(' and ', ', ')}bring each into the result, record it "
-                      "with integrate, then dispatch again", tasks=held)
-    if hold := assignment["finalHold"]:
-        return refuse("final-hold", f"{name} {hold}; {stop}run next first")
-
-    # Receipt recovery above records the original method. Only new work needs a nonblocking route.
-    fit = task.get("fit")
-    if fit and fit["collect"] == "wait":
-        return refuse("worker-fit", "change fit.collect to report and sync before reserving; use --collect report "
-                      "for workers, including --route transfer")
-    if dispatch and not assignment["lead"] and assignment["collect"] == "wait":
-        return refuse("worker-fit", "use --collect report for workers, including --route transfer; --collect wait "
-                      "is only for short local commands the lead runs")
-
-    _, gate = launch_slots(snapshot, handle, row, stop)
-    if gate:
-        return gate
-
-    if handle and handle in snapshot.get("stillWorking", {}).values():
-        return refuse("busy-handle", f"{handle} is still working; observe it inactive before reuse")
-    if stage == "reserve" and handle and not data and handle not in snapshot["holding"]:
-        return refuse("reuse", "reuse requires a known, open, inactive worker with no other reservation")
-    if data and not dispatch:
-        full, why = complete_view(data, at)
-        if not full or not data["epoch"]["id"] or data["epoch"]["needsEntry"]:
-            return refuse("inventory", f"resume and observe all workers before reserving: {why or 'entry required'}")
-        title = assignment["title"]
-        if any(w.get("title") == title for w in full["workers"]):
-            return refuse("matching-title", f"the host already shows {title}; reconcile instead of launching again")
-        if handle:
-            worker, _, _ = latest_view(data, handle, at)
-            if (handle not in snapshot["holding"] or not worker or archived_in(worker)
-                    or worker.get("state") != "idle"):
-                return refuse("reuse", "reuse requires a known, open, inactive worker with no other reservation")
-    if dispatch:
-        if data and not reserved:
-            return refuse("reservation-required", "reserve this attempt before launching it")
-        if handle in snapshot["siblings"]:
-            return refuse("sibling-handle", "another run owns this handle")
-        if handle in snapshot["bound"] and (not reserved or reserved.get("reuse") != handle):
-            return refuse("busy-handle", f"record the confirmed launch on {handle} before reassigning it")
-        if handle in snapshot["closed"]:
-            return refuse("closed", f"{handle} is recorded as closed, so it cannot work on {name}; stop the agent "
-                          "you launched if that handle is not new, and record the handle of an open agent")
-        if not assignment["lead"] and handle in snapshot["running"]:
-            return refuse("busy-handle", f"{handle} is already recorded for running task {snapshot['running'][handle]}, "
-                          f"and one agent works on one task; pass the handle of the agent you launched for {name}")
-    for other, glob, shared in assignment["conflicts"]:
-        if shared:
-            return refuse("path-conflict", f"{name} may write {glob}, which running task {other} also owns, in the "
-                          f"same checkout; {stop}run them one after the other or narrow pathsAllowed", task=other)
-    if dispatch and reserved:
-        reuse = reserved.get("reuse")
-        if reuse and reuse != handle:
-            return refuse("wrong-handle", f"reserved for {reuse}; reconcile that handle before launching another")
-        if data and not reuse and handle in snapshot["holding"]:
-            return refuse("reuse-required", "reserve with --reuse before sending another assignment to this worker")
-    if data:
-        import resources
-        full, why = complete_view(data, at)
-        if not full or data["epoch"]["needsEntry"] or (dispatch and moment(full["at"]) < moment(reserved["at"])):
-            return refuse("inventory", f"refresh all workers and environments after reserving: {why or 'stale inventory'}")
-        profile = snapshot["profile"]
-        # A later worker listing may omit provider data. It cannot clear a reported limit.
-        last = max((o for o in reversed(data["observations"]) if profile in o.get("profiles", {})),
-                   key=lambda o: moment(o["at"]), default=None)
-        if last and last["profiles"][profile]["state"] == "limited":
-            return refuse("provider", f"record the observed {profile} usage limit with sync --model-event before sending")
-        if handle:
-            worker, obs, why = latest_view(data, handle, at, since=reserved["at"] if dispatch else None)
-            if (not worker or not obs["complete"] or worker.get("state") != "idle" or worker.get("archived") is not False
-                    or handle in snapshot["retained"] or handle == snapshot["writer"]):
-                return refuse("reuse", f"confirm an idle, unarchived and available worker: {why or handle}")
-            if dispatch and not reuse and [w["handle"] for w in full["workers"] if w.get("title") == reserved["title"]] != [handle]:
-                return refuse("matching-title", "observe exactly one new worker with the reserved title")
-            if full_model(worker) != assignment["model"]:
-                return refuse("model", f"confirm {assignment['model']} on {handle} before sending work; "
-                              "a queued switch is not proof. Use only an authorized acknowledgement or another worker")
-            if handle in assignment["excluded"]:
-                return refuse("independence", f"{handle} contributed to the work; choose an independent worker")
-            env = worker.get("environment")
-            if fit:
-                if env != fit["environment"]:
-                    return refuse("worker-fit", "observe the worker in the required environment")
-            elif worker.get("scarce") or full.get("environments", {}).get(env, {}).get("scarce"):
-                return refuse("worker-fit", "reserve scarce environments only for tasks that explicitly need them")
-            routes = {"transfer", "shared"} | ({"push"} if snapshot["push"] else set())
-            collection = {"report", "check"}
-            if fit:
-                routes, collection = {fit["route"]}, {fit["collect"]}
-            if dispatch:
-                routes, collection = {assignment["route"]}, {assignment["collect"]}
-                assignment["observation"] = obs["id"]
-            if not routes.intersection(worker.get("routes") or []) or not collection.intersection(worker.get("collect") or []):
-                return refuse("worker-fit", "confirm the input and collection routes on the worker")
-        if fit and (fit["route"] == "push" and not snapshot["push"] or dispatch and
-                    (fit["route"], fit["collect"]) != (assignment["route"], assignment["collect"])):
-            return refuse("worker-fit", "the authorized routes must match the task's fit")
-        if stage == "prepare":
-            original = reserved.get("assignment", {})
-            criteria = original.get("criteria") or assignment["issued"].get("criteria")
-            if criteria and criteria != assignment["criteria"]:
-                return refuse("brief", "criteria or rulings changed; confirm non-delivery and release before rebriefing")
-            if not assignment["brief"] or original.get("brief") and original["brief"] != assignment["brief"]:
-                return refuse("brief", "recover the current issued brief for this reservation before sending")
-        if fit:
-            claims = [c for key, c in snapshot["claims"].items() if key not in assignment["claimKeys"]]
-            if reason := resources.fit(full, assignment, claims, snapshot["disposals"]):
-                return reason
-    if not dispatch and not reserved and snapshot["seatFaults"]:  # A dispatch records work that already started.
-        return refuse("seat-balance", "no new work starts until the run's seats pass their check: "
-                      + "; ".join(snapshot["seatFaults"]), **({"party": "the owner"} if snapshot["seatsStuck"] else {}))
-    return None
 
 
 # --------------------------------------------------------------------------

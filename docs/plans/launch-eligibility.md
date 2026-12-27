@@ -19,11 +19,13 @@ A new module, `scripts/eligibility.py`, answers one question: may this task star
 
 ```python
 view = eligibility.read(run)                         # reads shared facts once
-view.check("part0", stage="reserve")                 # a new worker
+view.check("part0", stage="reserve")                 # a new worker: (refusal, terms)
 view.check("part0", stage="reserve", handle="T-12")  # reuse a worker
+view.sort()                                          # every task by what it waits on, for next
+view.batch(["part0", "part1"])                       # which of these can start together
 ```
 
-The sketch shows the shape. Names may change during the work; these properties may not:
+These properties matter more than the names:
 
 - A view reads the shared facts once, including other runs' files. `next` asks it about every task and every reusable worker. `reserve`, `dispatch` and `effect` open a fresh view while holding the lock.
 - A check returns a refusal or the terms to launch under, such as title, model, paths and brief. It changes nothing it was given.
@@ -67,10 +69,10 @@ Pull request 1:
 
 Pull request 2:
 
-- [ ] `run.py` and `lifecycle.py` hold no launch rule and build no input for one.
-- [ ] A check leaves its view unchanged: asking twice, or in another order, gives the same answers.
-- [ ] The existing evals pass unedited in the commit that moves the code.
-- [ ] Each refusal kind has a direct test in the new module's evals.
+- [x] `run.py` and `lifecycle.py` hold no launch rule and build no input for one, with one exception. `dispatch` itself refuses a lead that records a seated assignment as its own work, because that refusal comes after its checks of `--model` and `--reason`. Moving it would change which refusal the lead sees first.
+- [x] A check leaves its view unchanged: asking twice, or in another order, gives the same answers.
+- [x] The existing evals pass unedited in the commit that moves the code.
+- [x] Each refusal kind has a direct test in the new module's evals.
 
 Both: `npm run verify` passes, and the skill's trials run where its instructions changed.
 
