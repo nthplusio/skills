@@ -24,7 +24,8 @@ def items(plan):
 
 
 def effective_seats(plan, settings, lifecycle, run, warnings):
-    """Count live assignments first. A plan supplies only the tasks they don't cover."""
+    """Count live assignments first. A plan supplies only the tasks they don't cover. The last value says whether the
+    model is already committed: that work is reserved, running or finished with no retry due."""
     live = defaultdict(list)
     if run:
         allocation = run.allocation
@@ -45,10 +46,10 @@ def effective_seats(plan, settings, lifecycle, run, warnings):
                     model = terms["model"] if row["status"] == "pending" else run.suggested_model(row, terms) or row["model"]
                 if not model:
                     model = run.launch_model(row) if task else row["model"]
-                yield name, bound.get("type", row["type"]), model, bound.get("seatReason", task.get("seatReason"))
+                yield name, bound.get("type", row["type"]), model, bound.get("seatReason", task.get("seatReason")), True
             continue
         model = lifecycle.resolve_seat(task, settings)["model"]
-        role = task["type"]
+        role, committed = task["type"], False
         if row and row["status"] not in ("pending", "pruned"):
             role = row["type"]
             retry = run.retry_reason(row) and not run.superseded(name) and row["attempts"] < run.limit(row)
@@ -56,19 +57,21 @@ def effective_seats(plan, settings, lifecycle, run, warnings):
                 warnings.append(f"{name}: finished attempt {row['attempts']} on {row['model']} recorded no effort; "
                                 "excluded from seat ranking and the worker count")
                 continue
+            committed = not run.retry_reason(row) or run.superseded(name)  # An exhausted task can still be reassessed.
             if role != "verifier":
                 if not retry:
                     model = row["model"]
                 elif model:
                     model = run.launch_model(row)
-        yield name, role, model, task.get("seatReason", "")
+        yield name, role, model, task.get("seatReason", ""), committed
 
 
 def check_seats(plan, settings, lifecycle, run=None):
-    """Use the same population for the worker total and for the seats above the lead."""
+    """Use the same population for the worker total and for the seats above the lead. The third value says whether
+    work already committed breaks the limit alone, so lowering seats cannot clear it."""
     errors, warnings = [], []
     if not settings.get("seatPlan") and not any(task.get("seat") for task in plan["tasks"]):
-        return errors, warnings  # Legacy model-only runs have no seat contract.
+        return errors, warnings, False  # Legacy model-only runs have no seat contract.
     models_of = __import__("models")
     group = "backup_seats" if lifecycle.model_profile(settings) == "backup" else "seats"
     named = [lifecycle.RENAMED_SEATS.get(task.get("seat"), task.get("seat")) for task in plan["tasks"]]
@@ -80,14 +83,14 @@ def check_seats(plan, settings, lifecycle, run=None):
     for (needed, why), keys in reasons.items():
         (errors if needed else warnings).append(f"{', '.join(keys)}: {why}")
     if errors:
-        return errors, warnings
+        return errors, warnings, False
     ranks = {}
     for tier, models in enumerate(settings.get("model_ranks", [])):
         if not models or not all(models):
-            return ["model_ranks needs a nonempty list of model IDs at each rank"], warnings
+            return ["model_ranks needs a nonempty list of model IDs at each rank"], warnings, False
         for model in models:
             if model in ranks:
-                return [f"model_ranks lists {model} twice; give each model one rank"], warnings
+                return [f"model_ranks lists {model} twice; give each model one rank"], warnings, False
             ranks[model] = tier
 
     def rank(value):
@@ -96,11 +99,11 @@ def check_seats(plan, settings, lifecycle, run=None):
     seats = {**settings["seats"], **lifecycle.active_seats(settings)}
     lead = plan.get("leadModel", seats["lead"])
     reasons = {description.casefold(): None for _, description in lifecycle.SEATS.values()}
-    workers = 0
+    workers = fixed = 0
     above = []
     try:
         lead_rank, standard = rank(lead), rank(seats["general"])
-        for name, role, model, reason in effective_seats(plan, settings, lifecycle, run, warnings):
+        for name, role, model, reason, committed in effective_seats(plan, settings, lifecycle, run, warnings):
             workers += role == "worker"
             if not model:  # No backup mapping: the task cannot launch on this profile.
                 continue
@@ -110,17 +113,20 @@ def check_seats(plan, settings, lifecycle, run=None):
                 warnings.append(f"{name}: {model} ranks above the lead {lead}")
                 if role == "worker":
                     above.append(name)
+                    fixed += committed
             if actual > standard and reason is not None:  # Older launches stored no reason outside the plan.
                 reason = " ".join(reason.casefold().split())
                 if not reason or reasons.get(reason, name) != name:
                     errors.append(f"{name}: give a task-specific seatReason for escalation above {seats['general']}")
                 reasons[reason] = name
     except (ValueError, lifecycle.LifecycleError) as err:
-        return [str(err)], warnings
+        return [str(err)], warnings, False
+    stuck = fixed * 2 > workers and not errors
     if len(above) * 2 > workers:
         errors.append(f"{len(above)} of {workers} worker tasks rank above the lead {lead}: {', '.join(above)}; "
-                      "lower their seats for future attempts or raise the lead, then sync")
-    return errors, warnings
+                      + ("lowering seats cannot clear this, because enough of that work is reserved, running or finished"
+                         if stuck else "lower their seats for future attempts or raise the lead, then sync"))
+    return errors, warnings, stuck
 
 
 def self_checked(plan, settings, lifecycle, covers, run=None):
@@ -135,7 +141,7 @@ def self_checked(plan, settings, lifecycle, covers, run=None):
              if not models_of.fault(settings, key, "seats" if primary else "backup_seats")}
     allowed = {key: model for key, model in seats.items() if key in ("verifier", "general", "judgment")}
     models = {name: model.partition("@")[0]
-              for name, _, model, _ in effective_seats(plan, settings, lifecycle, run, []) if model}
+              for name, _, model, *_ in effective_seats(plan, settings, lifecycle, run, []) if model}
     live = [task for task in plan["tasks"] if not task.get("supersededBy") and task["name"] in models]
     warnings = []
     for task in live:
