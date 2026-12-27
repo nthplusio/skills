@@ -1346,13 +1346,13 @@ class Run:
                 del coverage[key]
         gaps = [key for key in areas if key not in coverage]
         ready = [e["id"] for e in pending if not waiting[e["id"]]]
-        repo_plan = sibling("repo_plan")
-        shown = [e["id"] for e in pending if repo_plan.delivered(e)]
+        repo_plan, decisions = sibling("repo_plan"), sibling("decisions")
+        shown = [e["id"] for e in pending if decisions.delivered(e)]
         review = bool(due or gaps or revisit or unresolved)
         # A card waits for the first review, then only for a change to something it rests on.
         held_cards = {}
         for key, entry in scoped.items():
-            if entry["status"] in ("open", "standing") and not repo_plan.delivered(entry):
+            if entry["status"] in ("open", "standing") and not decisions.delivered(entry):
                 causes = [c["id"] for c in due if key in c["affected"]] if prior else ["the first review"] if review else []
                 if causes:
                     held_cards[key] = causes
@@ -1372,7 +1372,7 @@ class Run:
                     other.plan_current()
                     if other.ledger_fault or other.quality_fault:
                         raise Refusal(other.ledger_fault or other.quality_fault)
-                    goal_ids.update(e["id"] for e in repo_plan.decisions(other) if not other.pause or repo_plan.delivered(e))
+                    goal_ids.update(e["id"] for e in repo_plan.decisions(other) if not other.pause or decisions.delivered(e))
                 except (ValueError, OSError, Refusal, sibling("persistence").Refusal):
                     # goal_wide diagnoses the member. A broken sibling cannot authorize another send.
                     ready = []
@@ -2244,7 +2244,7 @@ class Run:
             if self.tracks_closeout or item["askOwner"]:
                 block = item["closureBlock"] = self.closure_block(item)
                 item["closureAsks"] = [e["id"] for e in (self.ledger or {}).get("entries", [])
-                                       if e["status"] == "open" and sibling("repo_plan").delivered(e) and block in e["blocks"]]
+                                       if e["status"] == "open" and sibling("decisions").delivered(e) and block in e["blocks"]]
         if quality is not None:
             out["quality"] = quality
         waiting_on = {criterion for key in (quality or {}).get("findingBlockers", [])
@@ -4803,7 +4803,7 @@ def decisions_section(run, out):
 
     def shown(entry):
         seen = entry["shown"]
-        if not sibling("repo_plan").delivered(entry):
+        if not sibling("decisions").delivered(entry):
             return "not yet shown to the owner"
         return f"shown to the owner {seen['at']}" + (f" in {seen['where']}" if seen["where"] else "")
 

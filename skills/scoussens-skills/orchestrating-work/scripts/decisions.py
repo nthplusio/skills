@@ -12,6 +12,7 @@ Usage:
   decisions.py card (ID... | --unshown) [--ledger PATH]
   decisions.py notes ID [--ledger PATH]
   decisions.py shown (ID... | --all) --where TEXT [--at TIME] [--ledger PATH]
+  decisions.py shown ID... --claim [--at TIME] [--ledger PATH]
   decisions.py refer ID --party TEXT --where TEXT [--ledger PATH]
   decisions.py answer ID --source owner --where TEXT (--ruling TEXT | --ruling-file FILE) [--at TIME] [--ledger PATH]
   decisions.py veto ID (--ruling TEXT | --ruling-file FILE) [--at TIME] [--where TEXT] [--ledger PATH]
@@ -95,6 +96,9 @@ card may have been shown in another one; a card last shown on the page that is s
 not kept, since that page is the owner's document in every thread. `answer` refuses an ask whose current
 card is not recorded as shown: the owner would be ruling on a card they did not see.
 
+`shown --claim` fixes a card's wording just before it is sent, so nobody sends it twice. It proves no delivery: a
+claimed card still counts as not yet shown, and `answer` refuses it until `shown --where` records where it arrived.
+
 `render` writes the owner's page: each open ask's card in priority order, one line per standing choice, and one
 table row per ruling. The page published for the owner is that file and nothing else: it is replaced whole after each change and
 never edited, and its last line says so; with an address published, `render` names it in one `note:` line on
@@ -111,7 +115,7 @@ A ledger written before cards had fields (schemaVersion 1) is still read. Its en
 and the first save rewrites the file in today's shape and moves each earlier card, as the owner saw it, into that
 entry's notes file. `check` names the open legacy asks; give each its fields with `edit` if unseen, otherwise `replace`.
 
-Another script imports the functions load, counts, summary_line, open_asks, ranked, invalidated, follow_ups,
+Another script imports the functions load, delivered, claimed, counts, summary_line, open_asks, ranked, invalidated, follow_ups,
 default_path, card_lines, notes_path, shown_from_root, notes_shown, linked, one_line, render and Refusal. Importing this file does nothing else. A refusal prints one line starting `error: ` on stderr, says
 what to do next and exits 1. Only the Python standard library is used.
 """
@@ -144,6 +148,7 @@ WEIGHTS_NAME = "decision-weights.json"  # in a run's workspace: what its recorde
 LINKS_MOST, LINK_WORDS = 5, 8  # how many named links the page carries, and the most words in a label
 NAMED = 3  # how many blocked names the summary line spells out before it counts the rest
 NAME_WIDTH = 40
+CLAIMED = "Claimed for delivery; no receipt yet"  # the `shown.where` of a claimed card; no other file repeats it
 ACTIVE = ("open", "standing")  # the statuses that still wait on the owner or may still be vetoed
 STATUSES = ("open", "answered", "withdrawn", "standing", "vetoed", "superseded")
 TEXT_FIELDS = ("question", "recommendation", "why", "now", "example", "tradeoff", "ifWait")
@@ -342,6 +347,23 @@ def message_reference(value):
     if re.fullmatch(r"https?://\S+|message-id:\S+", text):
         return text.rstrip("/")
     return None
+
+
+def claimed(entry):
+    """Whether the card is held for sending and nothing yet confirms that it arrived."""
+    return bool(entry.get("shown")) and entry["shown"]["where"] == CLAIMED
+
+
+def delivered(entry):
+    """Whether the card was put in front of the owner. A claim fixes its wording, but proves no delivery."""
+    return bool(entry.get("shown")) and not claimed(entry)
+
+
+def unconfirmed(ident):
+    """What to do about a claimed card. The recorder that claimed it holds the matching private record."""
+    return (f"{ident} is claimed for sending and its delivery is unconfirmed. While the run that claimed it is open, use "
+            "its reconcile-card. Otherwise look where the card was meant to go: if it is there, record that place with "
+            f"shown {ident} --where; if it is not, send what card {ident} prints, then record where")
 
 
 def replaced_ask(entry):
@@ -701,7 +723,8 @@ def workspace_path(root):
 
 def counts(ledger):
     """How many entries are in each state. `blocking` counts open asks that hold something up; `decided` counts
-    the standing choices; `unshown` counts the open asks and standing choices whose card the owner has not seen.
+    the standing choices; `unshown` counts the open asks and standing choices whose card the owner has not seen,
+    and `claimed` those among them that are claimed for sending.
     The owner's counts (open, answered, decided, unshown) never include a follow-up: an ask the owner answered stays
     answered while its work or referral is owed. `followUps` counts what is still owed after a ruling, split into
     `toDo`, `awaitingProof` and `referred`, and `missingLinks` counts the rulings and follow-ups that lack an action
@@ -719,7 +742,8 @@ def counts(ledger):
     return {"total": len(entries), "open": of("open"), "answered": of("answered"), "withdrawn": of("withdrawn"),
             "decided": of("standing"), "vetoed": of("vetoed"), "superseded": sum(1 for e in entries if e["supersededBy"]),
             "blocking": sum(1 for entry in entries if entry["status"] == "open" and entry["blocks"]),
-            "unshown": sum(1 for entry in entries if entry["status"] in ACTIVE and entry["shown"] is None),
+            "unshown": sum(1 for entry in entries if entry["status"] in ACTIVE and not delivered(entry)),
+            "claimed": sum(1 for entry in entries if entry["status"] in ACTIVE and claimed(entry)),
             "followUps": len(owed), "toDo": stage("to-do"), "awaitingProof": stage("awaiting-proof"),
             "referred": stage("referred"), "missingLinks": len(missing)}
 
@@ -914,9 +938,10 @@ def summary_line(ledger, path):
         head = f"{c['open']} open, {c['blocking']} blocking{what}"
     else:
         head = "none open"
+    held = f" ({c['claimed']} claimed, delivery unconfirmed)" if c["claimed"] else ""
     publication = publication_status(ledger, path)
     where = one_line(publication["url"] if publication["ready"] and publication["url"] else publication["path"])
-    return (f"Decisions: {head}; {c['decided']} decided without you, {c['unshown']} not yet shown{owed_phrase(c)}{history}. "
+    return (f"Decisions: {head}; {c['decided']} decided without you, {c['unshown']} not yet shown{held}{owed_phrase(c)}{history}. "
             f"Details: {where}")
 
 
@@ -1452,6 +1477,9 @@ def cmd_card(args):
         print(f"note: {', '.join(legacy)} {'was' if len(legacy) == 1 else 'were'} recorded before cards had fields, "
               "so the card above is incomplete; use replace if shown, otherwise edit (--recommendation, --why, --now, "
               "--option or --step, --tradeoff) before you show it", file=sys.stderr)
+    for entry in ledger["entries"] if args.unshown else []:
+        if entry["status"] in ACTIVE and claimed(entry):
+            print(f"note: {unconfirmed(entry['id'])}", file=sys.stderr)
 
 
 def cmd_notes(args):
@@ -1474,20 +1502,29 @@ def cmd_shown(args):
     if args.all == bool(args.ids):
         raise Refusal("shown needs the ids of the cards you put in front of the owner, or --all for every open ask "
                       "and standing choice not yet shown, not both and not neither")
-    if args.where is None or not args.where.strip():
+    if args.claim and (args.all or args.where is not None):
+        raise Refusal("shown --claim names each card about to be sent and takes neither --all nor --where; record the "
+                      "place with shown --where once it arrives")
+    if not args.claim and (args.where is None or not args.where.strip()):
         raise Refusal("shown needs --where with the place the owner saw the cards: a link to the reply, the "
                       "thread's link or id, or the published page's address, so list --not-shown-in can tell one "
                       "thread from another")
+    if not args.claim and args.where.strip() == CLAIMED:
+        raise Refusal("--where names the place the owner saw the card, and this text marks a claim; pass --claim to "
+                      "claim a card you are about to send")
     chosen = [e for e in ledger["entries"] if e["status"] in ACTIVE and e["shown"] is None] if args.all else \
         [find(ledger, ident, path) for ident in args.ids]
     stamp = moment_from(args)
+    settled = [e["id"] for e in chosen if args.claim and (delivered(e) or e["status"] not in ACTIVE)]
+    if settled:
+        raise Refusal(f"nothing to claim on {', '.join(settled)}: the card was shown or the decision is closed")
     if chosen:
         require_publication(ledger, path)
     for entry in chosen:
-        entry["shown"] = {"at": stamp, "where": args.where}
+        entry["shown"] = {"at": stamp, "where": CLAIMED if args.claim else args.where}
     if chosen:
         save(path, ledger)
-    print("marked shown: " + (", ".join(e["id"] for e in chosen) or "nothing was waiting"))
+    print(("claimed: " if args.claim else "marked shown: ") + (", ".join(e["id"] for e in chosen) or "nothing was waiting"))
 
 
 def cmd_refer(args):
@@ -1521,6 +1558,8 @@ def cmd_answer(args):
         raise Refusal(f"{entry['id']}'s current card is not recorded as shown, so the owner has not seen what they "
                       f"would be answering; show them the card, record it with shown {entry['id']} --where <a link to "
                       f"your reply, or this thread's link or id>, then answer")
+    if claimed(entry):
+        raise Refusal(f"{unconfirmed(entry['id'])}, then answer")
     entry["ruling"] = ruling_from(args, "answer", entry["id"])
     if args.source != "owner" or not (args.where or "").strip():
         raise Refusal("answer needs --source owner and --where naming the owner's message; use refer for advice")
@@ -2055,10 +2094,10 @@ def cmd_list(args):
         the page that is still the ledger's published address: that page is the owner's document in any thread."""
         where = (e["shown"] or {}).get("where") or ""
         on_page = bool(ledger["published"]) and where == ledger["published"]
-        return e["status"] in ACTIVE and (e["shown"] is None or not (args.not_shown_in in where or on_page))
+        return e["status"] in ACTIVE and (not delivered(e) or not (args.not_shown_in in where or on_page))
 
     entries = [e for e in ledger["entries"]
-               if (not args.status or e["status"] in args.status) and (not args.unshown or (e["status"] in ACTIVE and e["shown"] is None))
+               if (not args.status or e["status"] in args.status) and (not args.unshown or (e["status"] in ACTIVE and not delivered(e)))
                and (args.not_shown_in is None or elsewhere(e))]
     places = {item["id"]: item for item in ranked(ledger, path)}
     # The open asks come first, in priority order; the rest keep the order they were recorded in.
@@ -2070,7 +2109,8 @@ def cmd_list(args):
         place = places.get(e["id"])
         priority = f" priority {place['rank']} of {place['of']};" if place and place["of"] > 1 else ""
         blocks = f" blocks {', '.join(one_line(b, NAME_WIDTH) for b in e['blocks'])};" if e["blocks"] else ""
-        shown = "" if e["shown"] or e["status"] not in ACTIVE else " not yet shown;"
+        shown = "" if delivered(e) or e["status"] not in ACTIVE else \
+            " claimed, delivery unconfirmed;" if claimed(e) else " not yet shown;"
         owing = sum(1 for item in e["consequences"] or [] if item["state"] in OPEN_STATES)
         owed = f" {several(owing, 'follow-up')} owed;" if owing else ""
         replaced_by = f" superseded by {e['supersededBy']['by']};" if e["supersededBy"] else ""
@@ -2206,7 +2246,8 @@ def build_parser():
     p = command("shown", cmd_shown)
     p.add_argument("ids", nargs="*", metavar="ID")
     p.add_argument("--all", action="store_true")
-    p.add_argument("--where", help="required: where the owner saw the cards, such as a link to the reply, the "
+    p.add_argument("--claim", action="store_true", help="fix the wording of cards about to be sent, in place of --where")
+    p.add_argument("--where", help="required without --claim: where the owner saw the cards, such as a link to the reply, the "
                    "thread's link or id, or the published page's address")
     p.add_argument("--at", help=at_help)
     p = command("refer", cmd_refer)

@@ -406,8 +406,10 @@ def publication_blocker():
 def owner_answer(ident, key, answer, scope):
     path = decisions.default_path(os.getcwd())
     entry = decisions.find(decisions.load(path), ident, path)
+    if decisions.claimed(entry):
+        raise ValueError(decisions.unconfirmed(entry["id"]))
     if (entry["kind"] != "ask" or entry["status"] != "answered" or entry["supersededBy"]
-            or not entry["shown"] or not entry["ruling"] or not (entry["ruling"]["where"] or "").strip()):
+            or not decisions.delivered(entry) or not entry["ruling"] or not (entry["ruling"]["where"] or "").strip()):
         raise ValueError(f"{ident} must be a current, shown and answered ask with the owner's message in decision-needed")
     if [b for b in entry["blocks"] if b.startswith("review:")] != [f"review:{key}"]:
         raise ValueError(f"{ident} must name exactly one review gate with --block review:{key}")

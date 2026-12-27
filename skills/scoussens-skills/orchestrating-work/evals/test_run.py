@@ -3055,7 +3055,9 @@ class Decisions(Workspace):
         claim, card = re.findall(r"`([^`]+)`", show)
         claims = json.loads(self.shell(claim).stdout)["receipt"]
         claimed = self.ok("next")
-        self.assertEqual(claimed["decisions"]["counts"]["unshown"], 2)
+        counts = claimed["decisions"]["counts"]
+        self.assertEqual((counts["unshown"], counts["claimed"]), (4, 2))
+        self.assertIn("4 not yet shown (2 claimed, delivery unconfirmed)", claimed["decisions"]["summary"])
         self.assertEqual(claimed["decisions"]["summary"], self.decide("summary"))
         self.assertFalse(claimed["decisionQueue"]["presentedAt"])
         self.assertIn(f"{DECISIONS} card D1 D3", card)

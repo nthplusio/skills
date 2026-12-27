@@ -109,6 +109,21 @@ class OwnerDecisionTests(unittest.TestCase):
                 self.assertEqual(path.read_bytes(), before)
                 self.assertEqual(len(ledger.assessment_history("owner/repo")), 1)
 
+    def test_an_answer_to_a_card_with_no_confirmed_delivery_clears_nothing(self):
+        self.save(adr_gated(17))
+        ident = self.ask(WORDS)
+        path = ledger.decisions.default_path()
+        shared = json.loads(path.read_text())
+        shared["entries"][0]["shown"]["where"] = "Claimed for delivery; no receipt yet"  # as ledgers saved before the check
+        path.write_text(json.dumps(shared))
+        argv = ("decide", "adr:183", "--answer", "accept", "--decision-id", ident)
+        out, code = self.cli(*argv)
+        self.assertNotEqual(code, 0)
+        self.assertIn("delivery is unconfirmed", out)
+        self.publish()
+        self.shared("shown", ident, "--where", "thread-1")
+        self.assertEqual(self.cli(*argv)[1], 0)
+
     def test_consultation_cannot_authorize_a_pr_until_a_distinct_owner_reply(self):
         self.save(adr_gated(17))
         ident = self.ask()

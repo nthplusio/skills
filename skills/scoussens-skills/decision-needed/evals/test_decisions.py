@@ -741,11 +741,13 @@ class Where(CliTest):
         self.refused(self.run_cli("publication", "--file", ledger=False, cwd=repo), "harness-discovery")
         discovery = directory / "discovery.json"
         original = discovery.read_bytes()
-        for version in (3, 1, 2):
+        template = Path(__file__).resolve().parents[2] / "harness-discovery/assets/discovery.template.json"
+        current = json.loads(template.read_text())["schema_version"]
+        for version in (current + 1, *range(1, current + 1)):  # a later version fails here until someone reads its shape
             discovery.write_text(json.dumps({"schema_version": version, "harnesses": {
                 "Example": {"artifacts": []}, "Desktop": {"artifacts": [{"id": "local-file"}]}}}))
             result = self.run_cli("publication", "--file", "--check", ledger=False, cwd=repo)
-            self.assertEqual(result.code, int(version == 3), version)
+            self.assertEqual(result.code, int(version > current), version)
         discovery.write_bytes(original)
         self.refused(self.run_cli("card", "D1", ledger=False, cwd=repo), "harness-discovery")
         values["publication"] = "document"
@@ -1979,6 +1981,45 @@ class ShowAndAnswer(CliTest):
         self.ok("answer", "D2", "--ruling", "yes")
         self.add("B", kind="decided")  # a veto needs no showing
         self.ok("veto", "D3", "--ruling", "no")
+
+    def test_a_claimed_card_is_neither_shown_nor_sent_twice(self):
+        self.add("A?")
+        self.add("B", kind="decided")
+        self.add("C?")
+        self.assertEqual(self.ok("shown", "D1", "D2", "--claim").out, "claimed: D1, D2\n")
+        self.assertIn("1 decided without you, 3 not yet shown (2 claimed, delivery unconfirmed). Details", self.summary())
+        cards = self.run_cli("card", "--unshown")
+        self.assertIn("C?", cards.out)
+        self.assertNotIn("A?", cards.out)
+        self.assertEqual(cards.err.count("reconcile-card"), 2)
+        for flags in (("--unshown",), ("--not-shown-in", "receipt")):  # no place matches a claim, whatever its text
+            listed = self.ok("list", *flags).out
+            self.assertEqual((listed.count("claimed, delivery unconfirmed;"), listed.count("not yet shown;")), (2, 1))
+        before = self.ledger.read_bytes()
+        self.refused(self.run_cli("answer", "D1", "--ruling", "yes", "--source", "owner", "--where", "message 4"),
+                     "unconfirmed", "shown D1 --where", "card D1")
+        self.refused(self.run_cli("edit", "D1", "--question", "A, reworded?"), "replace D1")
+        self.assertEqual(self.ledger.read_bytes(), before)
+        self.assertEqual(self.ok("shown", "--all", "--where", "reply 1").out, "marked shown: D3\n")
+        self.ok("shown", "D1", "--where", "reply 2")
+        self.ok("answer", "D1", "--ruling", "yes")
+        self.ok("veto", "D2", "--ruling", "no")  # a veto needs no showing
+        self.assertNotIn("claimed", self.summary())
+
+    def test_a_claim_is_made_only_by_its_flag_and_never_over_a_delivery(self):
+        for kind in ("ask", "ask", "decided"):
+            self.add("Card?", kind=kind)
+        self.ok("shown", "D1", "--where", "reply 1")
+        self.ok("veto", "D3", "--ruling", "no")
+        self.ok("shown", "D2", "--claim")
+        phrase = self.entry("D2")["shown"]["where"]
+        before = self.ledger.read_bytes()
+        for args in (("D2", "--claim", "--where", "reply 2"), ("--all", "--claim"), ("D2", "--where", phrase),
+                     ("D1", "D2", "--claim"), ("D3", "--claim")):
+            with self.subTest(args=args):
+                self.refused(self.run_cli("shown", *args), "claim")
+                self.assertEqual(self.ledger.read_bytes(), before)
+        self.ok("shown", "D2", "--claim")  # a sender that confirmed the card never left claims it again
 
     def test_in_a_new_thread_not_shown_in_returns_the_cards_shown_only_in_another(self):
         self.add("A?")  # shown in the old thread

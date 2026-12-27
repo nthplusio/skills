@@ -71,7 +71,7 @@ def queue(run, scoped, ids, ready, held):
         occupied.add(key)
         if c["goal"] == goal.get("id"):
             delivered.add(key)
-            if not repo_plan.delivered(entry) and c["run"] == run.workspace.name:
+            if not decisions.delivered(entry) and c["run"] == run.workspace.name:
                 reconcile.append(c)
     replies = [p for p in goal.get("pendingReplies", {}).values() if p["run"] == run.workspace.name]
     opened = {e["id"] for e in run.asks}
@@ -82,7 +82,7 @@ def queue(run, scoped, ids, ready, held):
         if key not in ids and key not in delivered:
             continue
         ask = entries[key]
-        if repo_plan.delivered(ask):
+        if decisions.delivered(ask):
             presented[key] = ask["shown"]["where"]
             proof = goal.get("deferrals", {}).get(key)
             if proof and proof["permission"].get("card") == revision(ask) and current_permission(run, proof):
@@ -100,7 +100,7 @@ def queue(run, scoped, ids, ready, held):
     return {"cardDigests": cards, "reconcileCards": reconcile, "pendingReplies": replies, "deferred": deferred,
             "activeQuestions": sorted(set(active)), "parallel": permitted,
             "askNext": candidate if can_ask and candidate in ready else None,
-            "disclose": [i for i, e in scoped.items() if e["status"] == "standing" and not repo_plan.delivered(e) and i not in occupied
+            "disclose": [i for i, e in scoped.items() if e["status"] == "standing" and not decisions.delivered(e) and i not in occupied
                          and i not in held],
             "presentedAt": presented}
 
@@ -108,7 +108,7 @@ def queue(run, scoped, ids, ready, held):
 def obstacles(run, view, keys):
     """Name what each refused card waits for, so the lead does not have to work it out from next."""
     claimed = {c["decision"] for c in run.lead.get("presentations", []) if c["state"] == "claimed"}
-    sent = [key for key in keys if key in claimed or repo_plan.delivered(quality.entry(run.ledger, key))]
+    sent = [key for key in keys if key in claimed or decisions.delivered(quality.entry(run.ledger, key))]
     reasons = [f"already claimed or shown: {', '.join(sent)}"] if sent else []
     if len(sent) == len(keys):
         return reasons
@@ -185,7 +185,7 @@ def claim(run, args):
         claims.append(receipt)
         result.append(receipt)
     # Lock the entire batch before committing a claim. A crash here leaves the same wording claimable.
-    write(run, "shown", *args.decision, "--where", repo_plan.CLAIMED, "--at", result[0]["at"])
+    write(run, "shown", *args.decision, "--claim", "--at", result[0]["at"])
     return result
 
 
@@ -210,7 +210,7 @@ def reconcile(run, args):
     entry = quality.entry(run.ledger, item["decision"])
     if item["state"] != "claimed" and item["receipt"] != args.receipt:
         raise Refusal("this claim already has a receipt")
-    if item["state"] == "absent" or (item["state"] == "delivered" and entry and repo_plan.delivered(entry)):
+    if item["state"] == "absent" or (item["state"] == "delivered" and entry and decisions.delivered(entry)):
         return item
     host = intake.adapter(run)
     matches = [r for r in host.get("deliveries", []) if r.get("id") == args.receipt]
@@ -248,10 +248,10 @@ def reconcile(run, args):
     elif entry and revision(entry) == item["card"] and not decisions.replaced_ask(entry):
         # A crash after the ledger write leaves a claim, never permission to send again.
         where = receipt.get("where")
-        if (not intake.text(where) or where == repo_plan.CLAIMED or repo_plan.delivered(entry) and
+        if (not intake.text(where) or where == decisions.CLAIMED or decisions.delivered(entry) and
                 (entry["shown"]["where"] != where or intake.moment(entry["shown"]["at"]) != intake.moment(receipt["at"]))):
             raise Refusal("reconcile the actual message link with the existing ledger receipt")
-        if not repo_plan.delivered(entry):
+        if not decisions.delivered(entry):
             item.update(ledger=intake.digest(run.ledger), observedReceipt=intake.digest(receipt), host=host["host"],
                         receipt=args.receipt)
             intake.save(run, "intend-shown")
@@ -271,7 +271,7 @@ def verify_reply(run, entry, proof):
     claims = [c for c in run.lead.get("presentations", []) if c["decision"] == key]
     if any(c["state"] == "claimed" for c in claims):
         raise Refusal("reconcile-card with the actual delivery before accepting a reply")
-    if (not repo_plan.delivered(entry) or proof["permission"].get("decision") != key or proof["permission"].get("card") != card
+    if (not decisions.delivered(entry) or proof["permission"].get("decision") != key or proof["permission"].get("card") != card
             or intake.moment(proof["at"]) < intake.moment(proof["permission"]["shownAt"] if "ampStamp" in proof["permission"]
                                                          else entry["shown"]["at"])
             or (claims and not any(c["state"] == "delivered" and c["card"] == card

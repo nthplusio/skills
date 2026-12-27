@@ -441,7 +441,7 @@ def shown_before(run, timeline, reply, latest):
               and offered(body, reply["text"])}
     for key, card in latest.items():
         entry = entries.get(key)
-        if (card and entry and repo_plan.delivered(entry) and matches(entry, card[2]) and intake.moment(card[1]) < at):
+        if (card and entry and decisions.delivered(entry) and matches(entry, card[2]) and intake.moment(card[1]) < at):
             shown[key] = (entry, card[0], card[1])
     return shown, offers
 
@@ -689,7 +689,7 @@ def confirmation(run, keys, latest):
     lines = [f"{REVIEW}{run.goal['id']}?"]
     for key in keys:
         entry = entries.get(key)
-        if (not entry or not repo_plan.delivered(entry) or entry["status"] != "answered" or entry.get("supersededBy")
+        if (not entry or not decisions.delivered(entry) or entry["status"] != "answered" or entry.get("supersededBy")
                 or not entry["options"] or entry["question"].startswith(LIMIT)
                 or REQUIREMENT.fullmatch(decisions.one_line(entry["question"]))
                 or not latest.get(key) or not matches(entry, latest[key][2])
