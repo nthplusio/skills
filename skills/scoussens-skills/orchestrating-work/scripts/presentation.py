@@ -108,7 +108,7 @@ def queue(run, scoped, ids, ready, held):
 def obstacles(run, view, keys):
     """Name what each refused card waits for, so the lead does not have to work it out from next."""
     claimed = {c["decision"] for c in run.lead.get("presentations", []) if c["state"] == "claimed"}
-    sent = [key for key in keys if key in claimed or repo_plan.delivered(quality.entry(run.ledger, key))]
+    sent = [key for key in keys if key in claimed or decisions.delivered(quality.entry(run.ledger, key))]
     reasons = [f"already claimed or shown: {', '.join(sent)}"] if sent else []
     if len(sent) == len(keys):
         return reasons
