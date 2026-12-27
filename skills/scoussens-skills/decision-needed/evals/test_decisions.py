@@ -741,9 +741,15 @@ class Where(CliTest):
         self.refused(self.run_cli("publication", "--file", ledger=False, cwd=repo), "harness-discovery")
         discovery = directory / "discovery.json"
         original = discovery.read_bytes()
-        discovery.write_text(json.dumps({"schema_version": 1, "harnesses": {
-            "Example": {"artifacts": []}, "Desktop": {"artifacts": [{"id": "local-file"}]}}}))
-        self.ok("publication", "--file", "--check", ledger=False, cwd=repo)
+        template = Path(__file__).resolve().parents[2] / "harness-discovery/assets/discovery.template.json"
+        current = json.loads(template.read_text())["schema_version"]
+        local = {"Example": {"artifacts": []}, "Desktop": {"artifacts": [{"id": "local-file"}]}}
+        for version in range(1, current + 1):
+            with self.subTest(discovery=version):
+                discovery.write_text(json.dumps({"schema_version": version, "harnesses": local}))
+                self.ok("publication", "--file", "--check", ledger=False, cwd=repo)
+        discovery.write_text(json.dumps({"schema_version": current + 1, "harnesses": local}))
+        self.refused(self.run_cli("publication", "--file", ledger=False, cwd=repo), "harness-discovery")
         discovery.write_bytes(original)
         self.refused(self.run_cli("card", "D1", ledger=False, cwd=repo), "harness-discovery")
         values["publication"] = "document"

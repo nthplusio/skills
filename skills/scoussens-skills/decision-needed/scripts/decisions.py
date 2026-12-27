@@ -1864,7 +1864,7 @@ def file_delivery_available(root):
     try:
         discovery = root / ".nthplusio-skills" / "discovery.json"
         data = json.loads(discovery.read_text(encoding="utf-8"))
-        if data["schema_version"] != 1 or not data["harnesses"]:
+        if data["schema_version"] not in (1, 2) or not data["harnesses"]:  # both list artifacts the same way
             return False
         for facts in data["harnesses"].values():
             destinations = facts["artifacts"]
