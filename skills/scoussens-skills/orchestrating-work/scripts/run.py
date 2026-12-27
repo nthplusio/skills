@@ -117,7 +117,7 @@ import argparse
 import hashlib
 import json
 from contextlib import contextmanager
-from copy import copy
+from copy import copy, deepcopy
 import os
 import re
 import shlex
@@ -3756,7 +3756,7 @@ def launch_gate(run, name, stage, handle=None, **sending):
 def cmd_budget(args):
     with Lock(args.workspace):
         run = open_run(args)
-        if hasattr(run, "goal") and sibling("intake").shows_cards(run) and args.decision not in run.goal.get("rulings", {}):
+        if hasattr(run, "goal") and sibling("intake").reads_lead(run) and args.decision not in run.goal.get("rulings", {}):
             entry = sibling("quality").entry(run.ledger, args.decision)
             sibling("amp_cards").check_launch_card(entry, run.goal["id"])
         return sibling("launch_policy").record(run, args.decision, args.ceiling)
@@ -5186,7 +5186,7 @@ def cmd_intake(args):
             for key in args.decision:
                 entry = sibling("quality").entry(run.ledger, key)
                 sibling("amp_cards").check_launch_card(entry, run.goal["id"])
-                if intake.shows_cards(run):
+                if intake.reads_lead(run):
                     sibling("amp_cards").check_requirement_card(run, entry)
         data = lifecycle_data(run) if args.command == "assign-role" else None
         result = args.transition(run, args, data) if data else args.transition(run, args)
@@ -5899,6 +5899,11 @@ def cmd_transfer(args):
         runs, broken = store.runs_of(records, {g["id"] for g in goals})
         if faults or broken or (len(runs) > 1 and not run.settings.get("seatPlan")):
             raise Refusal("recover all runs and obtain a grant for the whole lead before transfer")
+        routing = sibling("routing")
+        view = routing.lead_reader(records, deepcopy(lead), goals)
+        routing.capture(view)  # Include what arrived since the last resume, when this session can still read it.
+        unsettled = [item["what"] for item in routing.direct_pending(records, view.lead, goals)]
+        lead.get("cursors", {}).pop("lead", None)
         lead["handle"] = args.writer
         lead["ownershipRevision"] += 1
         lead["revision"] += 1
@@ -5918,7 +5923,7 @@ def cmd_transfer(args):
                        (ws / "state.json", store.file_sha(ws / "state.json"), encode_state(other.state))]
         store.commit(records, "transfer", writes)
         store.checkpoint(records, lead["id"])
-        return {"ok": True, "writer": args.writer, "from": old, "ownership": ownership,
+        return {"ok": True, "writer": args.writer, "from": old, "ownership": ownership, "unsettledRequests": unsettled,
                 "next": f"run reconcile --entry --writer {args.writer} before any effect"}
 
 
@@ -6211,6 +6216,7 @@ def build_parser():
     resolution.add_argument("--unaffected", action="store_true")
     resolution.add_argument("--transfer")
     resolution.add_argument("--clarify", action="store_true")
+    resolution.add_argument("--rewound", action="store_true", help="the owner rewound the conversation past it")
     p = command("record", cmd_record, writes=True)
     p.add_argument("--kind", choices=("directive", "correction", "pause", "resume", "delivery", "withdraw", "cancel", "release-lead"),
                    required=True)

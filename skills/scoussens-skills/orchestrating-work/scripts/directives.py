@@ -45,7 +45,7 @@ def link(run, args):
 def authority(run, decision, purpose, **fields):
     link = getattr(run, "goal", {}).get("rulings", {}).get(decision)
     if not link or link["ruling"] != quality.fingerprint(run.ledger, decision):
-        card = f". {amp_cards.REQUIREMENT_FORM}" if purpose == "amend" and intake.shows_cards(run) else ""
+        card = f". {amp_cards.REQUIREMENT_FORM}" if purpose == "amend" and intake.reads_lead(run) else ""
         raise Refusal(f"{decision} needs a current original observation; use link-ruling --purpose {purpose}{card}")
     old = link["observation"]
     if purpose == "amend" and "ampStamp" in old["permission"] and old["permission"].get("purpose") != purpose:
@@ -183,6 +183,12 @@ def reconcile(run, event, host):
     event.update(supersedes=key, sourceDigest=routing.source_digest(source, old["part"]))
 
 
+def rewound(event, host):
+    """Whether the owner took this instruction back by rewinding the lead conversation past it."""
+    old = event["observation"]
+    return old["host"] == host["host"] and old["source"] in host.get("rewound", ())
+
+
 def require_current(run, event, host):
     old = event["observation"]
     # Other members also classify this instruction, but only its original scope can grant authority.
@@ -272,7 +278,11 @@ def resolve(run, args):
     if not event or not intake.text(args.reason):
         raise Refusal("cite the recorded directive ID and explain how it affects this run")
     host = intake.adapter(run)
-    require_current(run, event, host)
+    if args.rewound:
+        if not rewound(event, host):
+            raise Refusal("the owner did not rewind past this instruction; classify it instead")
+    else:
+        require_current(run, event, host)
     resolutions = run.goal.setdefault("dispositions", {}).setdefault(args.request, {})
     name = run.workspace.name
     assigned = any(v.get("transfer") == name for v in resolutions.values())
@@ -281,7 +291,9 @@ def resolve(run, args):
     if name in withdrawn:
         raise Refusal("a withdrawn member cannot change the disposition")
     answer = {"revision": event["revision"], "reason": args.reason}
-    if args.unaffected:
+    if args.rewound:
+        answer.update(kind="unaffected", rewound=True)
+    elif args.unaffected:
         if assigned or (event["changed"] and affected and not any(
                 r != name and v.get("amendment") and r not in withdrawn for r, v in resolutions.items())):
             raise Refusal("a changed result cannot be dismissed; link the responsible member's amendment first")
@@ -334,6 +346,12 @@ def pending(run, summary):
         try:
             if not host:
                 raise Refusal("host observation unavailable")
+            if key not in replaced and rewound(event, host):
+                if not disposition(run, key).get("rewound"):
+                    todo.append({"id": key, "revision": event["revision"], "source": event["source"], "waiting": False,
+                                 "step": f"The owner rewound past this instruction. Stop its work, then run "
+                                         f"resolve-directive --request {key} --rewound."})
+                continue
             if key in replaced:
                 old = event["observation"]
                 source = routing.source_message(old, host)
@@ -347,7 +365,7 @@ def pending(run, summary):
                                  f"{key} and the disputed sourceRevision."})
             continue
         item = current_disposition(run, event)
-        kind = item.get("kind")
+        kind = None if item.get("rewound") else item.get("kind")  # The message is back, so classify it again.
         if kind in ("unaffected", "transfer"):
             continue
         if kind == "verify":

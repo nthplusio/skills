@@ -8,7 +8,7 @@ Run `resume` on each new prompt, including after settlement. `next` and `stop-ch
 
 On hosts without a pre-tool hook, the boundary is advisory. The recorder still tracks requests. Inspect `next.intake` and route each pending part before any experiment, even a scratch command. Keep collecting unrelated worker reports.
 
-Read the whole original. Match `next.intake` by `source`, `revision` and `part`. An edit reopens review. Get a fresh original before relying on edited instructions. Run `run.py route <workspace> --role lead --request <id> --reason <why> --disposition <choice>`. For the same disposition on several parts of one message, repeat `--also <id>` or use `--whole-message`. The recorder saves all selected parts together or none.
+Read the whole original. Match `next.intake` by `source`, `revision` and `part`. An edit reopens review. In Claude Code, a [rewound message](claude-code.md#track-what-the-owner-asks) leaves the list. Get a fresh original before relying on edited instructions. Run `run.py route <workspace> --role lead --request <id> --reason <why> --disposition <choice>`. For the same disposition on several parts of one message, repeat `--also <id>` or use `--whole-message`. The recorder saves all selected parts together or none.
 
 **Author unverified:** Route the prompt even though it proves no authority. For internal work, attach directly without recording an owner directive. Hold any ruling, change to frozen criteria or external action for a verified confirmation. A later byline on the same words updates the existing request.
 

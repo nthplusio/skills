@@ -199,7 +199,7 @@ run.py transfer <workspace> --writer <new> --seen <token> --from <old> --grant <
 run.py reconcile <workspace> --entry --writer <new>
 ```
 
-The ownership revision goes up by one, and the old handle is fenced: `takeover` refuses it from then on. No effect runs until the new writer has opened its own epoch.
+The ownership revision goes up by one, and the old handle is fenced: `takeover` refuses it from then on. The new lead's request list starts with its own conversation. Give it the `unsettledRequests` that `transfer` prints, and ask the owner to repeat any that still matter. No effect runs until the new writer has opened its own epoch.
 
 ## Host commands
 
