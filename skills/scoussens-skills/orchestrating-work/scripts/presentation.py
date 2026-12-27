@@ -50,7 +50,7 @@ def current_permission(run, proof):
     return intake.same(proof, fresh)
 
 
-def queue(run, scoped, ids, ready, review):
+def queue(run, scoped, ids, ready, held):
     goal = getattr(run, "goal", {})
     claims = getattr(run, "lead", {}).get("presentations", [])
     pending = [c for c in claims if c["state"] == "claimed"]
@@ -88,23 +88,29 @@ def queue(run, scoped, ids, ready, review):
                 active.append(key)
         elif key in delivered:
             active.append(key)
-        elif not candidate and key not in occupied and not opened.intersection(ask["after"]):
+        elif not candidate and key not in occupied and key not in held and not opened.intersection(ask["after"]):
             candidate = key
     active.extend(c["decision"] for c in pending if c["goal"] == goal.get("id") and c["kind"] == "ask")
     parallel = goal.get("parallel", {}).get("permission", {})
     permitted = parallel.get("enabled") is True and parallel.get("scope") == "goal" and current_permission(run, goal["parallel"])
-    can_ask = not (run.pause or run.withdrawn() or review or goal.get("pendingReplies")) and (not active or permitted)
+    can_ask = not (run.pause or run.withdrawn() or goal.get("pendingReplies")) and (not active or permitted)
     return {"cardDigests": cards, "reconcileCards": reconcile, "pendingReplies": replies, "deferred": deferred,
             "activeQuestions": sorted(set(active)), "parallel": permitted,
             "askNext": candidate if can_ask and candidate in ready else None,
-            "disclose": [i for i, e in scoped.items() if e["status"] == "standing" and not repo_plan.delivered(e) and i not in occupied],
+            "disclose": [i for i, e in scoped.items() if e["status"] == "standing" and not repo_plan.delivered(e) and i not in occupied
+                         and i not in held],
             "presentedAt": presented}
 
 
 def claim(run, args):
     view = run.decision_queue()
-    if run.pause or run.withdrawn() or view.get("fault") or view["reviewRequired"]:
-        raise Refusal("resolve the pause, scope or decision review before claiming a card")
+    if run.pause or run.withdrawn() or view.get("fault"):
+        raise Refusal("resolve the pause, scope or decision fault before claiming a card")
+    for key in args.decision:
+        if key in view["heldCards"]:
+            raise Refusal(f"{key} waits for review-decisions on {', '.join(view['heldCards'][key])}")
+        if key not in view["cardDigests"]:
+            raise Refusal(f"{key} is not an active decision of this run; add it to plan.decisionIds and sync first")
     allowed = set(view["disclose"]) | {view["askNext"]}
     if len(set(args.decision)) != len(args.decision) or set(args.decision) - allowed:
         raise Refusal("claim only the next unclaimed question and unseen disclosures; inspect existing claims before resending")
