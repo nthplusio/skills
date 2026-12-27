@@ -19,13 +19,16 @@ def revision(entry):
 
 def refresh(run, proof):
     permission = proof["permission"]
-    if proof["host"] == "Amp" and "ampStamp" in permission:
+    if "ampStamp" in permission:
         key = permission["decision"]
         entry = quality.entry(run.ledger, key)
         if (not entry or proof["conversation"] != run.lead["handle"]
                 or proof["ownershipRevision"] != run.lead["ownershipRevision"]):
             raise Refusal("Restore the original owner's card or ask for a new decision.")
         verify_reply(run, entry, proof)
+        if proof["host"] == intake.CLAUDE:  # A local file is cheap to read again, even for a recorded view.
+            return amp_cards.proof(run, intake.claude_snapshot(run), proof["source"], proof["author"], decision=key,
+                                   recorded=permission)
         if intake.recorded_view.get():
             if run.lead.get("ampReplies", {}).get(proof["source"]) != permission["ampStamp"]:
                 raise Refusal("Run resume and reconcile the original Amp answer.")
@@ -119,7 +122,7 @@ def claim(run, args):
         raise Refusal("claim only the next unclaimed question and unseen disclosures; inspect existing claims before resending")
     if not decisions.publication_status(run.ledger, run.ledger_file)["ready"]:
         raise Refusal("publish the current decision page before claiming a card")
-    if args.role == "lead" and intake.builtin_amp() and view["askNext"] in args.decision:
+    if args.role == "lead" and intake.shows_cards(run) and view["askNext"] in args.decision:
         key = view["askNext"]
         entry = quality.entry(run.ledger, key)
         place = next((p for p in decisions.ranked(run.ledger, run.ledger_file) if p["id"] == key), None)
@@ -130,7 +133,7 @@ def claim(run, args):
             if not amp_cards.matches(entry, body):
                 raise Refusal("ambiguous card heading")
         except Refusal as error:
-            raise Refusal(f"{key}: Amp cannot read the card: {error}. Use decisions.py edit to simplify the Markdown, "
+            raise Refusal(f"{key}: the recorder cannot read the card: {error}. Use decisions.py edit to simplify the Markdown, "
                           "render and publish again, then retry claim-card.") from error
     destination = run.lead["handle"]
     presenter_host = None
@@ -186,7 +189,7 @@ def reconcile(run, args):
         return item
     host = intake.adapter(run)
     matches = [r for r in host.get("deliveries", []) if r.get("id") == args.receipt]
-    if (host["host"] == "Amp" and item["destination"] == run.lead["handle"] and entry
+    if ("ampTimeline" in host and item["destination"] == run.lead["handle"] and entry
             and item["card"] == revision(entry) and entry["kind"] == "ask"):
         timeline = host["ampTimeline"]
         card = timeline["latest"].get(entry["id"])
@@ -198,7 +201,8 @@ def reconcile(run, args):
         elif intake.moment(card[1]) < intake.moment(item["at"]):
             reason = "display predates the claim"
         if reason:
-            raise Refusal(f"{entry['id']}: Amp refused delivery: {reason}. Inspect the original and amp-sources; do not resend.")
+            raise Refusal(f"{entry['id']}: {host['host']} refused delivery: {reason}. Inspect the original and "
+                          f"{intake.LOOKUP[host['host']][0]}; do not resend.")
         matches = [{"id": args.receipt, "where": args.receipt, "claim": item["id"], "to": item["destination"],
                     "card": item["card"], "at": card[1], "state": "delivered"}]
     if (item.get("host") not in (None, host["host"]) or len(matches) != 1 or not intake.text(args.receipt)
@@ -252,7 +256,7 @@ def verify_reply(run, entry, proof):
 
 def reply(run, args):
     host = intake.adapter(run)
-    if host["host"] == "Amp" and args.conversation in (None, run.lead["handle"]):
+    if "ampTimeline" in host and args.conversation in (None, run.lead["handle"]):
         proof = amp_cards.proof(run, host, args.source_ref, args.principal, part=args.part, words=args.text)
     else:
         proof = intake.observe(run, args.source_ref, args.conversation, args.part, args.principal, words=args.text, host=host)

@@ -20,7 +20,7 @@ def link(run, args):
         raise Refusal("link a current answered ask; import an unsolicited ruling with its original time and words")
     ruling = entry["ruling"]
     host = intake.adapter(run)
-    if host["host"] == "Amp" and entry["shown"] and args.conversation in (None, run.lead["handle"]):
+    if "ampTimeline" in host and entry["shown"] and args.conversation in (None, run.lead["handle"]):
         proof = amp_cards.proof(run, host, args.source_ref, args.principal, decision=args.decision, part=args.part)
     else:
         proof = intake.observe(run, args.source_ref, args.conversation, args.part, args.principal,
@@ -61,7 +61,7 @@ def design(run, decision):
         applied = any(a.get("decision") == decision and not a.get("void")
                       for a in (run.quality or {}).get("amendments", []))
         for policy in getattr(run, "goal", {}).get("launchPolicy", []):
-            if not applied and policy.get("decision") == decision and (policy.get("observation") or {}).get("host") == "Amp":
+            if not applied and policy.get("decision") == decision and (policy.get("observation") or {}).get("host") in intake.LOOKUP:
                 authority(run, decision, "budget", scope="goal", ceiling=policy["ceiling"])
                 return
         authority(run, decision, "amend" if applied else "design")
