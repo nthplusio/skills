@@ -98,7 +98,7 @@ The recorder still reads a repository's ledger whose entries hold a free-form ca
 
 ## A ledger the recorder cannot read
 
-A ledger that is not valid is never read as "no decisions": `decisions.fault` says what is wrong, no task starts, and `reserve` and `dispatch` refuse. Every other command still works. Follow the repair step `doNow` prints first; it quotes the refusal, which names the repair:
+A ledger that is not valid is never read as "no decisions": `decisions.fault` says what is wrong, no task starts, and `reserve` and `dispatch` refuse. Every other command still works. Follow the `doNow` step that starts "Repair the decision ledger"; it quotes the refusal, which names the repair:
 
 - **Two ledgers**: preserve both sets of entries and notes, reconcile them into the configured ledger and move the extra ledger and its notes out of the way. Run `decisions.py check` from the repository without `--ledger`, then rerun `next`.
 - **After a Git merge** (a repeated id, a `nextId` not above every id, or conflict markers in the file), repair the file itself as `decision-needed`'s `references/ledger.md` says under "After a merge": keep both sides' entries, renumber each repeated id above the highest, rename its notes file to match, set `nextId` one above it. Never restore `decisions.json.bak` here: it is untracked and holds only your side's last save, so it loses both branches' new entries.
