@@ -16,7 +16,7 @@ SKILL = Path(__file__).resolve().parent.parent
 SCRIPT = SKILL / "scripts" / "run.py"
 # These commands do not consult the workspace until they parse sys.argv.
 FORK_COMMANDS = ("run.py", "quality.py", "decisions.py", "recover.py", "intake.py")
-CURRENT_SCHEMA = 10
+CURRENT_SCHEMA = 11
 RENDERER = SKILL.parent / "dashboard" / "scripts" / "render_dashboard.py"
 SONNET, OPUS = "anthropic/claude-sonnet-5-5", "anthropic/claude-opus-5-5"
 # Seats pinned to one version each, so a test can name the model it expects. test_models.py covers families.
@@ -553,6 +553,9 @@ class TrustedState(Workspace):
         ("tasks[0].history", lambda s: s["tasks"][0].update(history=None)),
         ("tasks[0].colour", lambda s: s["tasks"][0].update(colour="red")),
         ("tasks[1].name", duplicate),
+        ("tasks[0].releases[0].syncs[0]",
+         lambda s: s["tasks"][0].update(releases=[{"assignment": {"attempt": 1}, "syncs": ["yesterday"]}])),
+        ("tasks[0].releases[0].assignment", lambda s: s["tasks"][0].update(releases=[{"syncs": ["yesterday abc"]}])),
         ("attention", lambda s: s.pop("attention")),
         ("run.writer", lambda s: s["run"].pop("writer")),
         ("run.startedAt", lambda s: s["run"].update(startedAt="yesterday")),
