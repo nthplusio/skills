@@ -85,6 +85,7 @@ An answer must name every number and letter, such as `D7a`, `7 a. 8 b.` or `7a a
 
 - **Launch limit:** use the question and options in [Amp's launch card](amp.md#link-a-card-reply). The owner types the number, letter and whole option, such as `D7a. Limit goal <goal-id> to 5 worker starts.` Then run `budget`.
 - **Requirement change:** use a [requirement card](amp.md#change-a-requirement). The owner types `D7a`. Then run `quality.py amend`.
+- **Card with steps:** the owner types `D7 done` and nothing else.
 - **One exact command:** show a card with a single `--step` quoting the line, with no other text in the message. Record the control first, then `reply-card` with the same source.
 
 Rewinding past the card or its answer withdraws the ruling, and dependent work stops until the owner answers again.

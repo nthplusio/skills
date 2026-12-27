@@ -105,6 +105,26 @@ def queue(run, scoped, ids, ready, held):
             "presentedAt": presented}
 
 
+def obstacles(run, view, keys):
+    """Name what each refused card waits for, so the lead does not have to work it out from next."""
+    claimed = {c["decision"] for c in run.lead.get("presentations", []) if c["state"] == "claimed"}
+    sent = [key for key in keys if key in claimed or repo_plan.delivered(quality.entry(run.ledger, key))]
+    reasons = [f"already claimed or shown: {', '.join(sent)}"] if sent else []
+    if len(sent) == len(keys):
+        return reasons
+    reasons += [f"{key} waits for an answer to {', '.join(view['waitingOn'][key])}" for key in keys if key in view["waitingOn"]]
+    if pending := run.goal.get("pendingReplies"):
+        reasons.append(f"finish reply-card for {', '.join(pending)}")
+    active = [] if view["parallel"] else [key for key in view["activeQuestions"] if key not in sent]
+    if unsent := [key for key in active if key in claimed]:
+        reasons.append(f"reconcile-card is still due for {', '.join(unsent)}")
+    if shown := [key for key in active if key not in claimed]:
+        reasons.append(f"still waiting for a reply to {', '.join(shown)}")
+    if not reasons:
+        reasons.append(f"claim {view['askNext']} first" if view["askNext"] else "check next in every run of this goal")
+    return reasons
+
+
 def claim(run, args):
     view = run.decision_queue()
     if run.pause or run.withdrawn() or view.get("fault"):
@@ -118,8 +138,11 @@ def claim(run, args):
                 raise Refusal(f"{key} is {entry['status'] if entry else 'not in the ledger'}, so it has no card to claim")
             raise Refusal(f"{key} is not linked to this run; add it to plan.decisionIds and sync first")
     allowed = set(view["disclose"]) | {view["askNext"]}
-    if len(set(args.decision)) != len(args.decision) or set(args.decision) - allowed:
-        raise Refusal("claim only the next unclaimed question and unseen disclosures; inspect existing claims before resending")
+    if len(set(args.decision)) != len(args.decision):
+        raise Refusal("name each card once")
+    if refused := [key for key in args.decision if key not in allowed]:
+        raise Refusal("claim only the next unclaimed question and unseen disclosures. "
+                      f"{'; '.join(obstacles(run, view, refused))}. Inspect existing claims before resending")
     if not decisions.publication_status(run.ledger, run.ledger_file)["ready"]:
         raise Refusal("publish the current decision page before claiming a card")
     if args.role == "lead" and intake.reads_lead(run) and view["askNext"] in args.decision:
@@ -157,6 +180,8 @@ def claim(run, args):
                    "ownershipRevision": run.lead["ownershipRevision"], "state": "claimed", "at": store.now(),
                    "ledger": intake.digest(run.ledger), "host": presenter_host}
         receipt["id"] = intake.digest([run.lead["lineage"], len(claims), receipt])[:24]
+        if receipt["kind"] == "ask":
+            receipt["replies"] = amp_cards.replies(quality.entry(run.ledger, key))
         claims.append(receipt)
         result.append(receipt)
     # Lock the entire batch before committing a claim. A crash here leaves the same wording claimable.
@@ -199,7 +224,8 @@ def reconcile(run, args):
         elif not amp_cards.matches(entry, card[2]):
             reason = "display does not match the current ledger card"
         elif intake.moment(card[1]) < intake.moment(item["at"]):
-            reason = "display predates the claim"
+            raise Refusal(f"{entry['id']}: this display predates the claim, so the claimed card has not been sent. Send the exact "
+                          "card once, then reconcile that message. An answer given before it does not count.")
         if reason:
             raise Refusal(f"{entry['id']}: {host['host']} refused delivery: {reason}. Inspect the original and "
                           f"{intake.LOOKUP[host['host']][0]}; do not resend.")
@@ -232,6 +258,9 @@ def reconcile(run, args):
             write(run, "shown", item["decision"], "--where", where, "--at", receipt["at"])
     item.update(state=receipt["state"], receipt=args.receipt, host=host["host"], observedAt=receipt["at"],
                 where=receipt.get("where"))
+    if "ampTimeline" in host and receipt["state"] == "delivered" and entry and entry["kind"] == "ask":
+        if refused := amp_cards.refused_buttons(run, host, args.receipt):
+            return {**item, "refusedButtons": refused}
     return item
 
 
