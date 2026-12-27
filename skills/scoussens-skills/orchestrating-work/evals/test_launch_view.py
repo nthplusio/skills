@@ -386,7 +386,10 @@ class WhoMayTakeIt(Launches):
     LEAD = {"kind": recorder.LEAD_KIND}
 
     def test_the_lead_and_its_model_take_only_the_work_the_plan_gives_them(self):
-        self.start(task("code"), task("mine", agent="lead"), task("slice", "subplanner"), task("read", pathsAllowed=[]))
+        self.start(task("code"), task("mine", agent="lead"), task("slice", "subplanner"), task("read", pathsAllowed=[]),
+                   task("done"), task("check", "verifier", verifies="done"))
+        self.dispatch("done")
+        self.finish("done")
         fixed = {**SEND, "kind": {**SUBAGENT, "model": False}}
         for name, handle, how, said in (
                 ("code", "T-code", SEND, None),
@@ -397,6 +400,7 @@ class WhoMayTakeIt(Launches):
                 ("mine", "T-mine", self.LEAD, "--handle-id must be the run's writer"),
                 ("mine", "T-mine", fixed, "a subagent would run it on the lead's own model"),
                 ("slice", "lead", self.LEAD, "records only a worker task"),
+                ("check", "lead", self.LEAD, "records only a worker task"),
                 ("code", "T-code", {**SEND, "route": "push"}, "does not allow pushing branches"),
                 ("code", "T-code", {"kind": {**THREAD, "workspace": "isolated"}}, "cannot see unpushed commits")):
             with self.subTest(name=name, handle=handle, how=how):
@@ -480,3 +484,30 @@ class Sorting(Launches):
         self.assertEqual((batch["launchable"], batch["serialized"]), (["a", "c"], {"inside": "a"}))
         batch = view.batch(["inside", "a", "again"])  # The caller's order decides which one goes first.
         self.assertEqual((batch["launchable"], batch["serialized"]), (["inside", "again"], {"a": "inside"}))
+
+
+class Paths(Launches):
+    def shared(self, *pairs):
+        """The pairs of (pathsAllowed, pathsForbidden) that the batch keeps apart, each pair in a run of its own."""
+        found = []
+        for index, pair in enumerate(pairs):
+            self.use(f"pair{index}")
+            self.start(*[task(name, pathsAllowed=allowed, pathsForbidden=forbidden)
+                         for name, (allowed, forbidden) in zip(("one", "two"), pair)], rootSlug=f"pair{index}")
+            if self.view().batch(["one", "two"])["serialized"]:
+                found.append(pair)
+        return found
+
+    def test_overlap_is_judged_segment_by_segment(self):
+        clash = [("src/**", "./src/**"), ("src/**", "/src/**"), ("src/**", "SRC/**"),
+                 ("packages/*/src/**", "packages/api/**"), ("docs/a.md", "docs/*.md"), ("**/*.md", "docs/guide.md")]
+        apart = [("**/*.md", "packages/api/**/*.ts"), ("*.json", "packages/api/**"),
+                 ("packages/api", "packages/api-client/**"), ("docs/a.md", "docs/a.md.bak"),
+                 ("src/**/*.test.ts", "src/**/*.css")]
+        pairs = [tuple(([glob], []) for glob in pair) for pair in clash + apart]
+        self.assertEqual(self.shared(*pairs), pairs[:len(clash)])
+
+    def test_a_forbidden_area_is_not_shared(self):
+        everything, ui = ["packages/**"], ["packages/ui/**"]
+        kept = ((everything, ["packages/api/**"]), (ui, []))  # Forbidding another area leaves this one shared.
+        self.assertEqual(self.shared(((everything, []), (ui, ui)), ((everything, ui), (ui, [])), kept), [kept])
