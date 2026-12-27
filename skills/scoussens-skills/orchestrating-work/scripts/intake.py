@@ -232,20 +232,22 @@ def leads(run, handle):
 
 
 def claude_snapshot(run):
-    """Supply the person's typed messages as evidence for controls. It proves no complete range, so it opens no inbox."""
+    """Supply the person's typed messages as evidence for controls and card answers. It opens no request inbox."""
     import claude_messages
 
     session = os.getenv("CLAUDE_CODE_SESSION_ID")
     if not leads(run, session):
         raise Refusal("original host observation requires the active lead in its own Claude Code session")
     lead, goal = run.lead, run.goal["id"]
-    messages = [m.copy() for m in _read_originals.get()(claude_messages.originals, session, TYPIST)]
+    originals, timeline = _read_originals.get()(claude_messages.conversation, session, TYPIST)
+    messages = [m.copy() for m in originals]
     for message in messages:
         control = (control_part(run, message["text"], message["at"])
                    if moment(message["at"]) >= moment(run.goal["createdAt"]) else None)
         message["parts"] = {"1": control or {"kind": "request", "goal": goal, "scope": "goal"}}
     return {"host": CLAUDE, "lead": lead["id"], "lineage": lead["lineage"],
-            "ownershipRevision": lead["ownershipRevision"], "owners": {goal: [TYPIST]}, "messages": messages}
+            "ownershipRevision": lead["ownershipRevision"], "owners": {goal: [TYPIST]}, "messages": messages,
+            "ampTimeline": timeline}
 
 
 def amp_snapshot(run):
@@ -321,6 +323,11 @@ def builtin_claude(run):
             and session == run.lead["handle"])
 
 
+def shows_cards(run):
+    """Whether the recorder itself reads the lead's cards back from this host."""
+    return builtin_claude(run) or builtin_amp()
+
+
 def adapter(run):
     """Only the lead's adapter sets this environment. No command accepts a path or a claim of authorship."""
     if builtin_claude(run):
@@ -332,6 +339,8 @@ def adapter(run):
         if not path.is_absolute() or not path.is_file() or Path(run.meta["root"]).resolve() in path.resolve().parents:
             raise ValueError
         host = json.loads(path.read_bytes())
+        if isinstance(host, dict):
+            host.pop("ampTimeline", None)  # Only a built-in reader can supply what the lead showed.
         if (not isinstance(host, dict) or not text(host.get("host")) or host.get("lead") != run.lead["id"]
                 or host.get("lineage") != run.lead["lineage"]
                 or host.get("ownershipRevision") != run.lead["ownershipRevision"]
@@ -360,7 +369,6 @@ def adapter(run):
                 message["parts"] = matches[0]["parts"]
         host["messages"] = [m for m in saved if m.get("conversation") != run.lead["handle"]] + fresh["messages"]
         host["owners"].update(fresh["owners"])
-        host.pop("ampTimeline", None)
         host.update(host="Amp", through=fresh.get("through"), prompts=fresh.get("prompts", []))
         if "ampTimeline" in fresh:
             host["ampTimeline"] = fresh["ampTimeline"]
@@ -775,7 +783,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description="Inspect owner intake without printing the owner's words.")
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("amp-sources").add_argument("workspace", type=Path)
-    commands.add_parser("claude-sources", help="list the messages typed in this Claude Code session"
+    commands.add_parser("claude-sources", help="list the messages typed and the cards shown in this Claude Code session"
                         ).add_argument("workspace", type=Path)
     confirm = commands.add_parser("amp-confirm", help="render earlier design cards and rulings for the owner")
     confirm.add_argument("workspace", type=Path)
@@ -807,8 +815,7 @@ def main(argv=None):
         parser.error(str(error))
     sources = [{**{key: m[key] for key in ("id", "author", "revision", "at")}, "kind": m["parts"]["1"]["kind"]}
                for m in snapshot["messages"]]
-    cards = [] if args.command == "claude-sources" else list(amp_cards.sources(run, snapshot))
-    print(json.dumps(sources + cards))
+    print(json.dumps(sources + list(amp_cards.sources(run, snapshot))))
 
 
 if __name__ == "__main__":

@@ -1,4 +1,6 @@
-"""Derive card replies from the lead export, independently of the request inbox and its start date."""
+"""Derive card replies from the lead conversation, independently of the request inbox and its start date.
+
+Amp's export and Claude Code's session file both arrive as Amp-shaped messages. Saved receipts keep the Amp field names."""
 
 from datetime import datetime, timezone
 import hashlib
@@ -581,7 +583,7 @@ def original_reply(lead, host, source):
     reply = host["ampTimeline"]["replies"].get(source)
     if not reply or any(m["id"] == source and m["edited"] for m in host["messages"]
                         if m["conversation"] == lead["handle"]):
-        raise Refusal("Cannot verify an unedited owner original. Check intake.py amp-sources. " + CONFIRM)
+        raise Refusal(f"Cannot verify an unedited owner original. Check intake.py {intake.LOOKUP[host['host']][0]}. " + CONFIRM)
     return reply
 
 
@@ -683,7 +685,7 @@ def selections(run, host, source, *, recorded=None):
 
 def attached_choices(run, host, request):
     """Only a verified card answer adds citations beyond the ledger's recorded source links."""
-    if (host["host"] != "Amp" or "ampTimeline" not in host
+    if ("ampTimeline" not in host
             or request["conversation"] != run.lead["handle"] or request["permission"]["kind"] != "request"):
         return ()
     try:
@@ -695,9 +697,9 @@ def attached_choices(run, host, request):
 
 
 def same_original(request, ruling, key):
-    """Match the whole Amp message, without making its distinct request and ruling parts interchangeable."""
+    """Match the whole message, without making its distinct request and ruling parts interchangeable."""
     permission = ruling["permission"]
-    return (request["host"] == "Amp" and request["permission"]["kind"] == "request"
+    return (request["permission"]["kind"] == "request"
             and request["permission"].get("edited") is False and request["revision"] == "0"
             and ruling["part"] == "card:" + key and permission.get("decision") == key
             and permission["kind"] == "ruling" and "ampStamp" in permission
@@ -733,7 +735,7 @@ def proof(run, host, source, principal, *, decision=None, part=None, words=None,
                 break
     reply, shown, picks = selections(run, host, source, recorded=recorded)
     if principal not in host["owners"][goal] or (words is not None and words != reply["text"]):
-        raise Refusal("Cannot verify an unedited owner original. Check intake.py amp-sources. " + CONFIRM)
+        raise Refusal(f"Cannot verify an unedited owner original. Check intake.py {intake.LOOKUP[host['host']][0]}. " + CONFIRM)
     if part is not None:
         reject_replaced(run.ledger, [part])
         selected = selected_part(picks, part)
@@ -766,7 +768,7 @@ def proof(run, host, source, principal, *, decision=None, part=None, words=None,
         permission["batch"] = recorded["batch"]
     # A multi-answer reply can have one request part and several distinct decision receipts.
     part = "card:" + decision
-    return {"id": intake.identity("Amp", thread, source, part), "host": "Amp", "conversation": thread,
+    return {"id": intake.identity(host["host"], thread, source, part), "host": host["host"], "conversation": thread,
             "source": source, "part": part, "author": principal, "at": reply["at"], "revision": "0",
             "observedAt": datetime.now(timezone.utc).isoformat(), "ownershipRevision": run.lead["ownershipRevision"],
             "digest": hashlib.sha256(reply["text"].encode()).hexdigest(), "permission": permission, "restrictions": None}

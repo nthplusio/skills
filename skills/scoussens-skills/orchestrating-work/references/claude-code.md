@@ -29,7 +29,7 @@ Read this only when the lead runs in Claude Code. When a tool's own description 
   After a compaction it runs `run.py leads --hook "Claude Code"` and adds the pointer to `resume` it prints, so running that command records the Claude Code hook as `exercised` on the resume card. When `run.py` cannot run, the hook prints a recovery fault instead of staying silent. Set `ORCHESTRATE_RUN_PY` when the hook file is copied out of the skill. For automatic recovery at a turn end outside a plugin install, also add the Stop, UserPromptSubmit and Interrupt entries from [stop.md](stop.md); they live in the same `hooks` object as this one.
 - **After a compaction.** Run `resume --root <root> --handle <your session_id>`, restore this skill's text as `compaction.restore` says if you no longer hold it, then follow `next`.
 - **Worker lifecycle.** Subagents end by themselves and are helpers, so nothing needs archiving. Background sessions you started are listed with `claude --resume` or by their `session_id` files. Record their state as `working`, `idle` or ended. A session ended when it no longer appears is still `missing`, not closed, until you confirm it terminated.
-- **Owner controls.** Follow [Verify what the owner typed](#verify-what-the-owner-typed) to record an approval, denial, pause, release or cancellation.
+- **Owner controls.** Follow [Verify what the owner typed](#verify-what-the-owner-typed) to record an approval, denial, pause, release or cancellation, and [Link a card answer](#link-a-card-answer) to record a decision.
 - **Not established.** Input names for `Agent`, `Workflow` and `SendMessage` come from the Agent SDK reference, and `SendMessage` has no input reference beyond `to`, `summary` and `notify_when_idle`. Read each tool's own schema in the session before the first dispatch.
 
 ## Verify what the owner typed
@@ -58,4 +58,19 @@ Read the goal ID from `parent.json`. Take the action from [lifecycle](lifecycle.
 
 An approval holds only while its message stays in the session. If the owner rewinds past it, the approval lapses. If they rewind past a release, the pause returns. If a message the owner just typed is missing, run `claude-sources` once more, because Claude Code writes the file with a short delay. If it stays missing, treat it as unverified.
 
-**Limits to disclose before relying on an approval.** The session file is an ordinary local file in an undocumented format, read on 2.1.358. It shows that a person typed the message, not who. Any process running as the same user could alter it, including your own shell and your workers. Never write to it or type into the owner's terminal. This lookup covers controls only: it gives no complete range, so plain requests do not appear in `next.intake`, and it verifies no decision answer.
+**Limits to disclose before relying on an approval.** The session file is an ordinary local file in an undocumented format, read on 2.1.358. It shows that a person typed the message, not who. Any process running as the same user could alter it, including your own shell and your workers. Never write to it or type into the owner's terminal. This lookup covers controls and card answers only: it gives no complete range, so plain requests do not appear in `next.intake`.
+
+## Link a card answer
+
+The recorder reads back the card you showed and the answer typed after it. Follow [one presenter per revision](decisions.md#one-presenter-per-revision) with these steps:
+
+1. Run `claim-card`, then send the exact `card` output as ordinary message text, outside code blocks and quotes. Claude Code has no reply buttons, so end with the line to type, such as `Reply D7a, D8b`. Put that line after a blank line. Use message text instead of `AskUserQuestion`: the recorder cannot verify an answer given in that dialog.
+2. Run `claude-sources`. Pass the `id` of the `card` row whose `part` is the decision as `--receipt` to `reconcile-card`. A card that ended your turn can be reconciled when the owner answers.
+3. Find the `ruling` rows for the owner's message. For each, run `run.py reply-card <workspace> --part D7 --source-ref <id> --principal local-user --text '<exact message>'`. For an ask the ledger already holds as answered, use `link-ruling --decision D7 --part D7 --purpose design` with the same source.
+
+An answer must name every number and letter, such as `D7a`, `7 a. 8 b.` or `7a and 8b`, and nothing else. When no `ruling` row appears for an answer, record nothing and ask for a numbered reply. An answer typed before its card appeared does not count, even if it reached you afterwards.
+
+- **Launch limit:** use the question and options in [Amp's launch card](amp.md#link-a-card-reply). The owner types the number, letter and whole option, such as `D7a. Limit goal <goal-id> to 5 worker starts.` Then run `budget`.
+- **One exact command:** show a card with a single `--step` quoting the line, with no other text in the message. Record the control first, then `reply-card` with the same source.
+
+Rewinding past the card or its answer withdraws the ruling, and dependent work stops until the owner answers again.

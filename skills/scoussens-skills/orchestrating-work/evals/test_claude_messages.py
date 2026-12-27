@@ -1,4 +1,4 @@
-"""Owner controls read from a Claude Code session file. Row shapes were recorded from real sessions on 2.1.358."""
+"""Owner controls and card answers read from a Claude Code session file. Row shapes were recorded from real sessions on 2.1.358."""
 
 from datetime import datetime, timezone
 import json
@@ -9,13 +9,13 @@ import unittest
 import uuid
 
 from test_acceptance import GoalRuns
-from test_run import SCRIPT
+from test_run import DECISIONS, SCRIPT
 
 SESSION = "11111111-1111-4111-8111-111111111111"
 HUMAN = {"kind": "human"}
 
 
-class ClaudeMessages(GoalRuns):
+class ClaudeSession(GoalRuns):
     harness = "Claude Code"
 
     def setUp(self):
@@ -87,6 +87,8 @@ class ClaudeMessages(GoalRuns):
         self.assertNotIn(self.goal, done.stdout)
         return {m["id"]: m["kind"] for m in json.loads(done.stdout)}
 
+
+class ClaudeMessages(ClaudeSession):
     def test_typed_and_queued_approvals_count_and_the_scope_comes_from_the_message(self):
         words = f"Allow push on feature for goal {self.goal} run one"
         for send in (self.say, self.queue):
@@ -211,6 +213,143 @@ class ClaudeMessages(GoalRuns):
         self.grant(ref)
         self.file.unlink()
         self.assertFalse(self.allowed())
+
+
+class ClaudeCards(ClaudeSession):
+    options = ("Use UTC", "Keep local time")
+
+    def ledger(self, *args):
+        return subprocess.check_output([sys.executable, "-B", DECISIONS, *args, "--ledger",
+                                        self.root / ".nthplusio-skills/decisions.json"], env=self.env, text=True).strip()
+
+    def ask(self, question="Which time zone?", options=options):
+        """Record, claim and return the next card, without showing it."""
+        self.ledger("add", "--question", question, "--recommendation", options[0], "--why", "Dates differ",
+                    "--now", "Unsettled", "--option", options[0], "--option", options[1], "--block", "one/dates")
+        self.ledger("render")
+        self.key = "D" + str(len(json.loads((self.root / ".nthplusio-skills/decisions.json").read_text())["entries"]))
+        self.ok("review-decisions", "--impact", "Check the dates", "--area", "R1", "research", "dates")
+        self.claim = self.ok("claim-card", "--decision", self.key, *self.writer())["receipt"][0]["id"]
+        return self.ledger("card", self.key)
+
+    def show(self, body, **fields):
+        stop = fields.pop("stop", "end_turn")
+        return self.add(type="assistant", message={"role": "assistant", "stop_reason": stop,
+                                                   "content": [{"type": "text", "text": body}]}, **fields)
+
+    def deliver(self, ref, call=None):
+        return (call or self.ok)("reconcile-card", "--claim", self.claim, "--receipt", ref, *self.writer())
+
+    def reply(self, ref, words, call=None, part="D1"):
+        return (call or self.ok)("reply-card", "--part", part, "--source-ref", ref, "--principal", "local-user",
+                                 "--text", words, *self.writer())
+
+    def listed(self):
+        done = subprocess.run([sys.executable, "-B", SCRIPT.with_name("intake.py"), "claude-sources", self.workspace],
+                              env=self.env, capture_output=True, text=True)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertNotIn("Use UTC", done.stdout)
+        return [(m["id"], m["kind"], m.get("choice")) for m in json.loads(done.stdout) if m["kind"] in ("card", "ruling")]
+
+    def brief(self, *args, **kwargs):
+        if args and args[0] == "D1":
+            return self.quality("brief", "--task", "dates", "--decision", "D1")
+        return super().brief(*args, **kwargs)
+
+    def test_an_answer_to_a_shown_card_releases_its_task_until_it_is_rewound(self):
+        card = self.show(self.ask(), stop="tool_use")
+        self.add(type="assistant", message={"role": "assistant", "stop_reason": "tool_use",
+                                            "content": [{"type": "tool_use", "name": "Bash", "input": {}}]})
+        self.say([{"type": "tool_result", "content": "ok"}], origin=None)
+        self.deliver(card)
+        ref = self.queue("D1b")
+        self.assertEqual(self.listed(), [(card, "card", None), (ref, "ruling", "b")])
+        self.reply(ref, "D1a", call=self.refused)
+        self.reply(ref, "D1b")
+        entry = json.loads((self.root / ".nthplusio-skills/decisions.json").read_text())["entries"][0]
+        self.assertEqual((entry["status"], entry["ruling"]["text"], entry["ruling"]["where"]), ("answered", "D1b", ref))
+        self.add(type="system", subtype="compact_boundary", parentUuid=None, logicalParentUuid=ref)
+        subprocess.run([sys.executable, "-B", str(SCRIPT), "resume", "--root", self.root, "--handle", SESSION],
+                       env=self.env, capture_output=True, check=True)
+        self.observe()
+        self.ok("review-decisions", "--impact", "Check dates against the ruling", "--area", "R1", "research", "dates")
+        done = self.brief("D1")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.say("Wait", parentUuid=card)
+        self.refused("reserve", "--task", "dates")
+        self.rows.pop()
+        self.save()
+        self.ok("reserve", "--task", "dates")
+
+    def test_only_a_person_answering_the_card_on_screen_counts(self):
+        body = self.ask()
+        early = self.say("D1a")
+        self.reply(early, "D1a", call=self.refused)
+        card = self.show(body)
+        self.deliver(card)
+        behind = self.rows[-1]["timestamp"]
+        self.rows[-1]["timestamp"] = datetime.now(timezone.utc).isoformat()
+        refused = {
+            "typed before the card, delivered after it": self.queue("D1a"),
+            "claude -p": self.say("D1a", origin=None, promptSource="sdk", turnOrigin="sdk"),
+            "another session": self.say("D1a", origin={"kind": "peer"}, isMeta=True),
+            "no choice": self.say("Sounds good"),
+            "accepts without numbers": self.say("All recommended"),
+            "qualified": self.say("D1a but only for reports"),
+            "no such option": self.say("D1c"),
+        }
+        self.rows[[r["uuid"] for r in self.rows].index(refused["typed before the card, delivered after it"])]["timestamp"] = behind
+        self.save()
+        words = {r["uuid"]: r.get("attachment", {}).get("prompt") or r["message"]["content"] for r in self.rows}
+        for name, ref in refused.items():
+            with self.subTest(name):
+                self.reply(ref, words[ref], call=self.refused)
+        self.assertEqual(self.listed(), [(card, "card", None)])
+        self.reply(self.say("1 a."), "1 a.")
+
+    def test_a_card_the_person_may_not_have_seen_as_written_is_not_delivered(self):
+        body = self.ask()
+        for name, change in {
+            "cut off": {"stop": "max_tokens"}, "interrupted": {"stop": None}, "API error": {"isApiErrorMessage": True},
+            "subagent": {"isSidechain": True, "parentUuid": None}, "another session": {"sessionId": str(uuid.uuid4())},
+        }.items():
+            with self.subTest(name):
+                self.rows = []
+                self.deliver(self.show(body, **change), call=self.refused)
+        with self.subTest("options swapped"):
+            self.rows = []
+            swapped = body.replace("Use UTC", "X").replace("Keep local time", "Use UTC").replace("X", "Keep local time")
+            self.deliver(self.show(swapped), call=self.refused)
+        self.rows = []
+        self.deliver(self.show(body))
+
+    def test_a_later_conflicting_wording_cannot_be_answered(self):
+        body = self.ask()
+        self.deliver(self.show(body))
+        self.show(body.replace("Keep local time", "Drop the time"))
+        self.reply(self.say("D1b"), "D1b", call=self.refused)
+
+    def test_a_launch_limit_needs_the_whole_option(self):
+        limit = f"Limit goal {self.goal} to 0 worker starts."
+        release = f"Remove the worker start limit for goal {self.goal}."
+        self.deliver(self.show(self.ask(f"Worker start limit for goal {self.goal}?", (limit, release))))
+        self.reply(self.say("D1a"), "D1a", call=self.refused)
+        self.reply(self.say("D1a. " + limit), "D1a. " + limit)
+        self.ok("budget", "--decision", "D1", "--ceiling", "0", *self.writer())
+        self.assertEqual(self.ok("next")["launchBudget"]["ceiling"], 0)
+
+    def test_a_card_can_ask_for_one_exact_command(self):
+        words = f"Allow push on feature for goal {self.goal} run one"
+        self.ledger("add", "--question", "Allow the push?", "--recommendation", "Allow it", "--why", "The branch is ready",
+                    "--now", "Not pushed", "--step", f"Send `{words}`.", "--if-wait", "It stays local", "--block", "one/dates")
+        self.ledger("render")
+        self.ok("review-decisions", "--impact", "Check the dates", "--area", "R1", "research", "dates")
+        self.claim = self.ok("claim-card", "--decision", "D1", *self.writer())["receipt"][0]["id"]
+        self.deliver(self.show(self.ledger("card", "D1")))
+        ref = self.say(words)
+        self.reply(ref, words, call=self.refused)
+        self.grant(ref)
+        self.reply(ref, words)
 
 
 if __name__ == "__main__":
