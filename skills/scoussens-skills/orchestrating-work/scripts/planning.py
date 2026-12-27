@@ -279,6 +279,12 @@ def prerequisites(run, entries):
     return [e for key, e in ledger.items() if key in ids]
 
 
+def settled(run, quality):
+    """Tasks that passed and are integrated, and recorded checks. Neither can hide that a reworded criterion is unproven."""
+    done = {PROGRESS + name for name in run.tasks if (leaves := run.leaves(name)) and all(map(run.cleared, leaves))}
+    return done | {check["id"] for check in quality.get("checks", [])}
+
+
 def routine(key, before, after, moved, additions):
     """Whether a change only records work as it happens, so the next review saves it without a written reason."""
     kind, _, name = key.partition(":")
@@ -365,6 +371,14 @@ def review(run, entries, areas, labels, proposals, directives, digest):
         inputs[key] = digest([request, route.get("id")])
         if route.get("disposition") == "attach":
             edges[key].add(PROGRESS + route["link"])
+    # A changed run-wide criterion makes its own evidence stale, so the goal stays unaccepted until a new check passes.
+    run_wide = {c["id"] for c in quality.get("criteria", []) if c["scope"] == "run"}
+    rewords = defaultdict(set, {key: {key} for key in run_wide})
+    for item in amendments:
+        if item["criterion"] in run_wide:
+            rewords["amendment:" + item["id"]].add(item["criterion"])
+            if item.get("decision"):
+                rewords[item["decision"]].add(item["criterion"])
     originals = {e["id"]: e for e in goal_record.get("directives", []) if e.get("observation")}
     links, unresolved = {}, []
     for event in directives:
@@ -381,6 +395,7 @@ def review(run, entries, areas, labels, proposals, directives, digest):
             edges[key].add(link["criterion"])
             if link.get("amendment"):
                 edges[key].add("amendment:" + link["amendment"])
+                rewords[key].update(rewords["amendment:" + link["amendment"]])
     results = progress(run, digest)
     inputs.update(results)
     research = {v["detail"] for v in prior.get("coverage", {}).values() if v["kind"] == "research"}
@@ -427,12 +442,19 @@ def review(run, entries, areas, labels, proposals, directives, digest):
     # Work bears on a run-wide criterion without changing the other work under it. Only what redefines the
     # criterion spreads further: the goal, an owner instruction, an amendment or the ruling behind one.
     redefines = {a["decision"] for a in amendments if a.get("decision")} | {"goal"}
+    done = settled(run, quality) if changed & rewords.keys() else set()
     for key in sorted(changed):
         spreads = key in redefines or key.startswith(("directive:", "request:", "amendment:")) and key not in additions
         targets = descendants(edges, [key], () if spreads else area_keys) if prior else {key}
         affected.update(targets)
+        # Finished work reached only through the reworded criterion is explained with the change itself, as one list.
+        finished = set()
+        if reworded := rewords.get(key):
+            direct = {key} if key in reworded else descendants(edges, [key], reworded if spreads else reworded | area_keys)
+            finished = (targets - direct) & done
         change = {"id": key, "before": old.get(key), "content": inputs.get(key),
-                  "areas": sorted(targets & area_keys), "affected": sorted(targets - {key})}
+                  "areas": sorted(targets & area_keys), "affected": sorted(targets - finished - {key}),
+                  "finished": sorted(finished)}
         changes.append({**change, "digest": digest(change),
                         "routine": routine(key, old.get(key), inputs.get(key), moved, additions)})
     snapshot["trail"] = {k: sorted(v) for k, v in edges.items()}
