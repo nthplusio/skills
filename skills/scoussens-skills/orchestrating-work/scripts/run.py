@@ -3756,7 +3756,7 @@ def launch_gate(run, name, stage, handle=None, **sending):
 def cmd_budget(args):
     with Lock(args.workspace):
         run = open_run(args)
-        if sibling("intake").builtin_amp() and hasattr(run, "goal") and args.decision not in run.goal.get("rulings", {}):
+        if hasattr(run, "goal") and sibling("intake").shows_cards(run) and args.decision not in run.goal.get("rulings", {}):
             entry = sibling("quality").entry(run.ledger, args.decision)
             sibling("amp_cards").check_launch_card(entry, run.goal["id"])
         return sibling("launch_policy").record(run, args.decision, args.ceiling)

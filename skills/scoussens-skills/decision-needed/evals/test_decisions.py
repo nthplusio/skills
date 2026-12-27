@@ -741,9 +741,11 @@ class Where(CliTest):
         self.refused(self.run_cli("publication", "--file", ledger=False, cwd=repo), "harness-discovery")
         discovery = directory / "discovery.json"
         original = discovery.read_bytes()
-        discovery.write_text(json.dumps({"schema_version": 1, "harnesses": {
-            "Example": {"artifacts": []}, "Desktop": {"artifacts": [{"id": "local-file"}]}}}))
-        self.ok("publication", "--file", "--check", ledger=False, cwd=repo)
+        for version in (3, 1, 2):
+            discovery.write_text(json.dumps({"schema_version": version, "harnesses": {
+                "Example": {"artifacts": []}, "Desktop": {"artifacts": [{"id": "local-file"}]}}}))
+            result = self.run_cli("publication", "--file", "--check", ledger=False, cwd=repo)
+            self.assertEqual(result.code, int(version == 3), version)
         discovery.write_bytes(original)
         self.refused(self.run_cli("card", "D1", ledger=False, cwd=repo), "harness-discovery")
         values["publication"] = "document"

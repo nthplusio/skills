@@ -1,4 +1,4 @@
-"""Read what the person typed from a Claude Code session file. Unknown shapes are left out, never guessed."""
+"""Read what the person typed and what the lead showed from a Claude Code session file. Never guess an unknown shape."""
 
 from collections import Counter
 from datetime import datetime, timezone
@@ -59,10 +59,32 @@ def typed(row):
     return content if isinstance(content, str) and content.strip() else None
 
 
-def originals(session, author):
+def display(row, author):
+    """One row in the message shape amp_cards.timeline reads, or None when the row is not part of the conversation."""
+    message = row.get("message") if isinstance(row.get("message"), dict) else {}
+    shared = {"protocolMessageID": row["uuid"], "createdAt": row.get("timestamp")}
+    if row.get("type") == "assistant":
+        done = message.get("stop_reason") in ("end_turn", "tool_use") and not row.get("isApiErrorMessage")
+        return {**shared, "role": "assistant", "content": message.get("content"),
+                "state": {"type": "complete" if done else "incomplete"}}
+    if (words := typed(row)) is not None:
+        # A queued message keeps the time it was typed, so it cannot answer a card shown before its delivery.
+        return {**shared, "role": "user", "protocolMessageVersion": 0, "meta": {"fromUserID": author},
+                "content": [{"type": "text", "text": words}]}
+    if row.get("type") == "user":
+        # Tool results are skipped. Any other prompt only marks a boundary.
+        return {**shared, "role": "user", "meta": {"relay": True}, "content": message.get("content")}
+
+
+def conversation(session, author):
+    """The person's messages, and the timeline that ties each answer to the cards shown before it."""
+    import amp_cards
+
     rows = transcript(session)
     current, seen, observed = active(rows), Counter(row["uuid"] for row in rows), datetime.now(timezone.utc).isoformat()
-    return [{"conversation": session, "id": row["uuid"], "author": author, "revision": "0", "at": row.get("timestamp"),
-             "observedAt": observed, "text": words}
-            for row in rows if row["uuid"] in current and seen[row["uuid"]] == 1 and row.get("sessionId") == session
-            and (words := typed(row)) is not None]
+    rows = [row for row in rows if row["uuid"] in current and row.get("sessionId") == session]
+    originals = [{"conversation": session, "id": row["uuid"], "author": author, "revision": "0", "at": row.get("timestamp"),
+                  "observedAt": observed, "text": words, "edited": False}
+                 for row in rows if seen[row["uuid"]] == 1 and (words := typed(row)) is not None]
+    shown = [message for row in rows if (message := display(row, author))]
+    return originals, amp_cards.timeline(shown, seen, author, session)
