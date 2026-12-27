@@ -2343,6 +2343,10 @@ class Run:
             "followUps": {i["id"]: self.follow_up_step(i) for i in follow if i["state"] == "actionable"},
             "referrals": {i["id"]: f"Record the answer with `{self.decisions_cli('resolve', i['id'], '--outcome <answer>')}`."
                           for i in follow if i["state"] == "referred"},
+            "steps": self.steps(out), "ledgerCheck": self.decisions_cli("check"), "retireHold": RECOVERY_HOLD,
+            **{key: f"{CLI} {command} {ws} --writer {shell_word(writer)} --seen {self.token}" for key, command in (
+                ("inspect", "inspect"), ("close", "close"), ("reviewDecisions", "review-decisions"))},
+            "reconcile": f"{CLI} reconcile {ws}",
             "freeze": f"python3 -B {shell_word(SKILL / 'scripts' / 'quality.py')} freeze {ws} --writer {shell_word(writer)} --seen {self.token}",
             "reserve": f"{CLI} reserve {ws} --writer {shell_word(writer)} --seen {self.token}",
             "claimCard": f"{CLI} claim-card {ws} --writer {shell_word(writer)} --seen {self.token}" +
@@ -2579,245 +2583,161 @@ class Run:
         return [{"at": at, "event": event} for at, event in sorted(events, key=lambda e: datetime.fromisoformat(e[0]))
                 if cutoff is None or datetime.fromisoformat(at) > cutoff]
 
-    def do_now(self, out):
-        """The lead's next steps as exact commands, in the order of actions, then what no action asks for."""
+    def steps(self, out):
+        """The lead's step for each task whose wording needs the run's own records, by action type and task."""
         ws, writer = shell_word(self.workspace.resolve()), self.meta["writer"]
+        seated = self.settings.get("seatPlan")
 
         def cli(command, *rest, writes=True):
             return " ".join([CLI, command, ws] + (["--writer", shell_word(writer), "--seen", self.token] if writes else [])
                             + list(rest))
-        actions = out["actions"]
-        receipts = [a for a in out.get("lifecycle", {}).get("actions", []) if a["do"] == "record-close"]
-        recorded = {handle for a in receipts for handle in a["handles"]}
-        faults = [gate for gate in out["gates"] if gate["kind"] in ("pause", "recorder-fault")]
-        if faults or self.retired_for_cleanup():
-            steps = [item["do"] for item in actions]
-            steps += [f"{gate['condition']}. {gate['party']}: {gate['recovery']}" for gate in faults]
-            return steps or ["No further work is authorized for this run."]
-        mine = [(at, item) for at, item in enumerate(actions) if item["run"] == self.workspace.name]
-        local = {item["type"] for _, item in mine}
-        placed, worded, later = [], set(), []
-
-        def say(kinds, subjects, step):
-            """Word the matching actions, any subject when subjects is empty, where the first of them stands."""
-            found = [at for at, item in mine if item["type"] in kinds and (not subjects or item["subject"] in subjects)]
-            worded.update(found)
-            if found:
-                placed.append((found[0], step))
-            else:
-                later.append(step)
-
-        ledger = out["decisions"]
-        if out["watchdog"] and (out["launchable"] or out["reserved"]):
-            later.append("Request --collect report for new workers, including --route transfer. The watchdog does not "
-                         "replace a live monitor. Preserve existing collection records.")
-        if ledger and ledger["fault"]:
-            say(["ledger-fault"], [],
-                f"Repair the decision ledger, which no task may start without: {ledger['fault']}. Once "
-                f"`{self.decisions_cli('check')}` prints ok, run `{cli('next', writes=False)}` again.")
+        steps = {kind: {} for kind in ("reservation", "reassess", "stalled-worker", "resend", "launch", "integrate")}
         for item in out["reserved"]:
-            reason = out["preflight"][item["task"]]["fresh"]
-            if self.settings.get("seatPlan") or reason["kind"] != "reserved" or "operation" in reason:
-                continue
-            row = self.rows[item["task"]]
+            name, row = item["task"], self.rows[item["task"]]
             if item.get("reuse"):
-                say(["reservation"], [item["task"]],
-                    f"Inspect {item['reuse']} for delivery of {item['task']}'s new brief and verify its "
+                steps["reservation"][name] = (
+                    f"Inspect {item['reuse']} for delivery of {name}'s new brief and verify its "
                     "model and effort before dispatch. A queued model change is not a restart. "
                     "Release only after confirming non-delivery. Do not launch another worker.")
                 continue
             model = self.suggested_model(row) if row["status"] != "pending" and row["model"] else None
             seat = f" --model {shell_word(model)}" if model else ""  # a retry keeps the seat retry suggested
-            say(["reservation"], [item["task"]],
+            steps["reservation"][name] = (
                 f"Find the agent titled `{item['title']}` with the harness's tools. Record it with "
-                f"`{cli('dispatch', '--task', item['task'], '--handle-id <its handle> --handle-kind <kind>')}"
+                f"`{cli('dispatch', '--task', name, '--handle-id <its handle> --handle-kind <kind>')}"
                 f"{seat} --brief <the file holding the brief you sent it>`"
-                f", or `{cli('release', '--task', item['task'])}` when nothing was launched.")
+                f", or `{cli('release', '--task', name)}` when nothing was launched.")
         for item in out["exhausted"]:
             name = item["task"]
-            say(["reassess"], [name],
+            steps["reassess"][name] = (
                 f"Reassess {name}: {item['reason']}. Compare the failed attempts. Record a different "
                 f"approach with `{cli('reassess', '--task', name)} --evidence <finding> --approach <change>` "
                 "or replan. Apply determination before escalating.")
-        for item in out["overdue"]:
-            later.append(f"Check {item['task']}: it has run {item['hours']} hours, past limits.task_hours. Inspect "
-                         "its agent with the tool that launched it before deciding anything.")
-        for name, check in out["obligations"].get("workerChecks", {}).items():
-            say(["unverified-worker"], [name], f"{check['what']}. {check['do']}")
         for item in out["stalled"]:
-            who = f"its {item['handleKind']} {item['agentId']}"
-            if self.settings.get("seatPlan"):
-                say(["stalled-worker"], [item["task"]],
-                    f"{item['task']} is stalled: {who} was {item['state']}. Inspect the original assignment "
+            name, who = item["task"], f"its {item['handleKind']} {item['agentId']}"
+            if seated:
+                steps["stalled-worker"][name] = (
+                    f"{name} is stalled: {who} was {item['state']}. Inspect the original assignment "
                     "and collect its handoff. Before replacing it, confirm it stopped, recover changes and "
                     "record complete --result error. Retry through reserve and dispatch --prepare.")
                 continue
             note = f" ({item['note']})" if item["note"] else ""
-            again = cli("inspect", "--task", item["task"], "--state working")
+            again = cli("inspect", "--task", name, "--state working")
             brief = f", whose brief is {item['brief']}," if item["brief"] else ""
             if item["state"] == "idle":
-                say(["stalled-worker"], [item["task"]],
-                    f"{item['task']} is stalled, not running: {who} was idle with no handoff when you "
-                    f"inspected it at {item['at']}{note}. Say so to the owner if you report now. Send it the "
-                    f"task again{brief} with what is left and ask for its handoff; once you see it at work, "
-                    f"`{again}`. When it will not go on, record it with complete --result error instead.")
+                step = (f"{name} is stalled, not running: {who} was idle with no handoff when you "
+                        f"inspected it at {item['at']}{note}. Say so to the owner if you report now. Send it the "
+                        f"task again{brief} with what is left and ask for its handoff; once you see it at work, "
+                        f"`{again}`. When it will not go on, record it with complete --result error instead.")
             elif item["state"] == "blocked":
-                say(["stalled-worker"], [item["task"]],
-                    f"{item['task']} is stalled, not running: {who} was blocked when you inspected it at "
-                    f"{item['at']}{note}. Say so to the owner if you report now. Clear what blocks it; once "
-                    f"you see it at work, `{again}`. When it cannot go on, record it with complete --result "
-                    "error instead.")
+                step = (f"{name} is stalled, not running: {who} was blocked when you inspected it at "
+                        f"{item['at']}{note}. Say so to the owner if you report now. Clear what blocks it; once "
+                        f"you see it at work, `{again}`. When it cannot go on, record it with complete --result "
+                        "error instead.")
             else:
-                say(["stalled-worker"], [item["task"]],
-                    f"{item['task']} is stalled, not running: {who} could not be reached when you inspected "
-                    f"it at {item['at']}{note}. Find out what it changed before you replace it, then record "
-                    f"it with complete --result error; if you reach it after all and see it at work, "
-                    f"`{again}`.")
-        for item in out["toInspect"]:
-            how = " (inspecting.how names it)" if out["inspecting"]["how"] else ""
-            say(["uninspected-worker", "stale-worker"], [item["task"]],
-                f"Inspect {item['task']}: nothing has shown its {item['handleKind']} {item['agentId']} at "
-                f"work for {item['minutes']} minutes. Read its state with the harness's own tool{how}, then "
-                f"record what you saw with `{cli('inspect', '--task', item['task'], '--state <working|idle|blocked|unreachable>')}`. "
-                "Until then, do not tell the owner it is running.")
+                step = (f"{name} is stalled, not running: {who} could not be reached when you inspected "
+                        f"it at {item['at']}{note}. Find out what it changed before you replace it, then record "
+                        f"it with complete --result error; if you reach it after all and see it at work, "
+                        f"`{again}`.")
+            steps["stalled-worker"][name] = step
         for item in out["awaitingResend"]:
-            assignment = (f" --attempt {item['attempt']} --handle-id {shell_word(item['agentId'])}"
-                          if self.settings.get("seatPlan") else "")
-            say(["resend"], [item["task"]],
-                f"{item['task']}'s handoff ({item['handoff']}) cannot be read. Ask its {item['handleKind']} "
+            name = item["task"]
+            assignment = f" --attempt {item['attempt']} --handle-id {shell_word(item['agentId'])}" if seated else ""
+            steps["resend"][name] = (
+                f"{name}'s handoff ({item['handoff']}) cannot be read. Ask its {item['handleKind']} "
                 f"{item['agentId']} to fix it and resend it, checking the file first with "
                 f"`{CLI} handoff check <file>`; then record the resend with "
-                f"`{cli('complete', '--task', item['task'])}{assignment} --result finished --handoff <the resent file>`. "
+                f"`{cli('complete', '--task', name)}{assignment} --result finished --handoff <the resent file>`. "
                 "A resend takes no launch, so do not dispatch the task again. If its agent is gone, record "
                 "complete --result error instead, and the task becomes a retry.")
-        if "lifecycle" in out and "close-worker" in local and any(i["agentId"] not in recorded for i in out["toClose"]):
-            say(["close-worker"], [],
-                f"Retain evidence, then `{cli('reconcile', writes=False)}`. Batch pending approvals. "
-                + ("For a new archive confirm uniqueEvidence: [] first, then use effect --intend archive, "
-                   "--check, observe and --settle. Never infer closure from idle."
-                   if out["storage"].get("current") else RECOVERY_HOLD))
-        asked = [item for item in out["toClose"] if "closureBlock" in item and not item["closureAsks"]
-                 and (not self.tracks_closeout or item["agentId"] in out["closureApprovals"])]
-        if asked:
-            why = [reason for reason, some in (
-                ("authority says to ask before you close a worker", any(not item.get("adopted") for item in asked)),
-                ("the run did not dispatch an adopted agent, so nothing here shows its work is saved",
-                 any(item.get("adopted") for item in asked))) if some]
-            blocks = " ".join(f"--block {shell_word(item['closureBlock'])}" for item in asked)
-            say(["ask-closure"] if "ask-closure" in local else ["close-worker"], [],
-                f"Ask the owner, in one decision-needed card, whether you may close "
-                f"{', '.join(item['agentId'] for item in asked)}: {'; '.join(why)}. Say what each one did "
-                f"and where its work is. Use `{blocks}`. Link the ID in plan.decisionIds, sync, review "
-                "and use claim-card before presenting it once.")
-        for item in out["toClose"]:
-            if "lifecycle" in out:
-                break
-            what = item["task"] or f"adopted: {item['adopted']}"
-            agreed = " --owner-agreed" if item["askOwner"] else ""
-            first = "Once the owner has agreed, close" if item["askOwner"] else "Close"
-            say(["close-worker", "ask-closure"], ["batch" if item["askOwner"] else item["agentId"], item["agentId"]],
-                f"{first} {item['agentId']} ({what}): fetch what closing.retain names, close it with "
-                f"the harness's own tool as closing.how says, then "
-                f"`{cli('close', '--handle-id', shell_word(item['agentId']) + agreed)}`.")
-        for item in out["obligations"]["followUps"]:
-            if item["state"] == "actionable":
-                say(["follow-up"], [item["id"]],
-                    f"Follow-up {item['id']} ({item['what']}): " + self.follow_up_step(item))
-        for kept in out["obligations"]["retained"]:
-            if kept["handle"] in recorded:
-                continue
-            if kept.get("reconsider"):
-                say(["retained-capacity"], [kept["handle"]], kept["reconsider"])
-            elif kept["pending"]:
-                later.append(f"Keep {kept['handle']} open until {', '.join(kept['pending'])} clears.")
-            else:
-                say(["close-worker"], [kept["handle"]],
-                    f"{kept['handle']} is kept open " + (f"until {', '.join(kept['until'])}, which has cleared"
-                    if kept["until"] else "with no condition") + ": close it, or keep it with classify "
-                    "--as retained --until naming what it still waits for.")
-        if "evidence" in local:
-            say(["evidence"], [], out["obligations"]["evidence"])
-        later.extend(f"{gate['condition']}. {gate['party']}: {gate['recovery']}" for gate in out["gates"]
-                     if gate["kind"] in ("capacity", "budget"))
         seats = {item["task"]: item["suggestedModel"] for item in out["retry"]}
-        for item in out["verification"]:
-            if item["check"] in out["heldChecks"]:
-                later.append(f"Leave {item['check']} for now: {item['reason']}. This is advice; reserve it if the owner "
-                             "is waiting for the answer or you know better.")
         for name in out["launchable"]:
-            if name in out["heldChecks"]:
-                continue
-            said = next((f"Advice: {item['advice']}, because {item['reason']}. To run it anyway: "
-                         for item in out["verification"] if item["check"] == name and item["advice"] != "run"), "")
-            seat = f" --model {shell_word(seats[name])}" if seats.get(name) else ""
             # One write per step: the reserve changes the token, so the dispatch comes from the next that follows.
             pin = ""
             if self.final(self.rows[name]) and top_of(self.meta["root"]):
                 pin = (" It checks an integration candidate: write the full commit (`git rev-parse HEAD`, or the one "
                        "--candidate-ref names) into its brief, and tell it to put `<branch> at <that commit>` under "
                        "## Target; dispatch refuses a brief that does not name it.")
-            if self.settings.get("seatPlan"):
-                say(["launch"], [name],
-                    f"{said}Reserve {name}: save its brief to a file, `{cli('reserve', '--task', name)}`. "
+            if seated:
+                steps["launch"][name] = (
+                    f"Reserve {name}: save its brief to a file, `{cli('reserve', '--task', name)}`. "
                     "Use the reserved title for an acknowledgement without task work. Observe the effective "
                     "seat before dispatch --prepare --collect report. Send only after that check." + pin)
                 continue
-            say(["launch"], [name],
-                f"{said}Launch {name}: save its brief with a report-back request to a file, `{cli('reserve', '--task', name)}`, "
-                f"start the agent with that brief under the title it prints, then run `{cli('next', writes=False)}` and record the launch with the dispatch "
-                f"command its doNow prints" + (f", adding{seat}" if seat else "") + "." + pin)
+            seat = f", adding --model {shell_word(seats[name])}" if seats.get(name) else ""
+            steps["launch"][name] = (
+                f"Launch {name}: save its brief with a report-back request to a file, "
+                f"`{cli('reserve', '--task', name)}`, start the agent with that brief under the title it prints, "
+                f"then run `{cli('next', writes=False)}` and record the launch with the dispatch "
+                f"command its doNow prints{seat}." + pin)
         for name in out["toIntegrate"]:
             row = self.rows[name]
             top = top_of(self.meta["root"])
+            in_place = (f"`{cli('receipt', '--task', name, '--in-place', writes=False)}`", f"`{cli('integrate', '--task', name, '--in-place')}`")
             if row["whereabouts"] == "in-place":
-                say(["integrate"], [name],
-                    f"Integrate {name}: `{cli('receipt', '--task', name, '--in-place', writes=False)}`, then "
-                    f"`{cli('integrate', '--task', name, '--in-place')}`.")
+                step = f"Integrate {name}: {in_place[0]}, then {in_place[1]}."
             elif row["whereabouts"] == "local-branch" and not (top and commit_of(top, row["branch"])):
                 # The branch exists only where its agent worked; a worktree of this repository would show it here.
                 at = f" at {row['headCommit']}" if row["headCommit"] else ""
-                say(["integrate"], [name],
-                    f"Integrate {name}: its branch {row['branch']}{at} is not pushed and is not in your "
-                    "checkout. Bring its work over with the harness's file transfer, copying in only the "
-                    f"task's paths, then `{cli('receipt', '--task', name, '--in-place', writes=False)}` and "
-                    f"`{cli('integrate', '--task', name, '--in-place')}`.")
+                step = (f"Integrate {name}: its branch {row['branch']}{at} is not pushed and is not in your "
+                        "checkout. Bring its work over with the harness's file transfer, copying in only the "
+                        f"task's paths, then {in_place[0]} and {in_place[1]}.")
             else:
-                branch = shell_word(self.rows[name]["branch"])
+                branch = shell_word(row["branch"])
                 landed = self.plan.get("prBase") or self.plan.get("baseBranch")
-                say(["integrate"], [name],
-                    f"Integrate {name}: `{cli('receipt', '--task', name, '--ref', branch, writes=False)}`, "
-                    f"merge {branch} into your integration branch keeping its commits, then "
-                    f"`{cli('integrate', '--task', name, '--commit <merge commit>')}`. When a pull request "
-                    f"already landed it on {landed} squashed or rebased, pass `--merged <the commit it "
-                    "landed as>` to both commands in place of --ref and --commit.")
-        for name in out["unlocated"]:
-            say(["locate"], [name],
-                f"Find where {name}'s work is: it reported success with no branch outside your checkout. "
-                "Bring it over, then integrate it.")
-        publication = (ledger or {}).get("publication")
-        if publication and not publication["ready"]:
-            say(["publication"], [],
-                f"Before showing cards, waiting or ending the turn, use decision-needed: {publication['action']}")
+                step = (f"Integrate {name}: `{cli('receipt', '--task', name, '--ref', branch, writes=False)}`, "
+                        f"merge {branch} into your integration branch keeping its commits, then "
+                        f"`{cli('integrate', '--task', name, '--commit <merge commit>')}`. When a pull request "
+                        f"already landed it on {landed} squashed or rebased, pass `--merged <the commit it "
+                        "landed as>` to both commands in place of --ref and --commit.")
+            steps["integrate"][name] = step
+        return steps
+
+    def do_now(self, out):
+        """The step of each action, in order, then the reminders and waits no action asks for."""
+        ws, writer = shell_word(self.workspace.resolve()), self.meta["writer"]
+
+        def cli(command, *rest, writes=True):
+            return " ".join([CLI, command, ws] + (["--writer", shell_word(writer), "--seen", self.token] if writes else [])
+                            + list(rest))
+        actions = out["actions"]
+        steps = list(dict.fromkeys(item["do"] for item in actions if item["type"] != "report"))
+        faults = [gate for gate in out["gates"] if gate["kind"] in ("pause", "recorder-fault")]
+        if faults or self.retired_for_cleanup():
+            steps = [item["do"] for item in actions]
+            steps += [f"{gate['condition']}. {gate['party']}: {gate['recovery']}" for gate in faults]
+            return steps or ["No further work is authorized for this run."]
+        local = {item["type"] for item in actions if item["run"] == self.workspace.name}
+        ledger = out["decisions"]
+        if out["watchdog"] and (out["launchable"] or out["reserved"]):
+            steps.append("Request --collect report for new workers, including --route transfer. The watchdog does not "
+                         "replace a live monitor. Preserve existing collection records.")
+        for item in out["overdue"]:
+            steps.append(f"Check {item['task']}: it has run {item['hours']} hours, past limits.task_hours. Inspect "
+                         "its agent with the tool that launched it before deciding anything.")
+        for item in out["toClose"]:
+            if "lifecycle" not in out and item["askOwner"]:
+                what = item["task"] or f"adopted: {item['adopted']}"
+                steps.append(f"Once the owner has agreed, close {item['agentId']} ({what}): fetch what closing.retain "
+                             "names, close it with the harness's own tool as closing.how says, then "
+                             f"`{cli('close', '--handle-id', shell_word(item['agentId']) + ' --owner-agreed')}`.")
+        for kept in out["obligations"]["retained"]:
+            if kept["pending"] and not kept.get("reconsider"):
+                steps.append(f"Keep {kept['handle']} open until {', '.join(kept['pending'])} clears.")
+        steps.extend(f"{gate['condition']}. {gate['party']}: {gate['recovery']}" for gate in out["gates"]
+                     if gate["kind"] in ("capacity", "budget"))
+        for item in out["verification"]:
+            if item["check"] in out["heldChecks"]:
+                steps.append(f"Leave {item['check']} for now: {item['reason']}. This is advice; reserve it if the owner "
+                             "is waiting for the answer or you know better.")
         queue = out["decisionQueue"]
-        if "queue-fault" in local:
-            say(["queue-fault"], [], f"Repair decision planning: {queue['fault']}")
-        elif out.get("delivery", "open") == "open":
-            if "review-decisions" in local:
-                say(["review-decisions"], [],
-                    "Before asking or pausing, review the goal and affected rulings, resolve due routes, "
-                    "and record every independent choice. Sync edits, then run "
-                    f"`{cli('review-decisions')} --impact <what changed or why nothing remains>` "
-                    "with --area ID KIND DETAIL only for decisionQueue.gaps (keep existing coverage), "
-                    "--change ID DIGEST ACTION REASON per change "
-                    "and --reconsider ID ACTION REASON per affected descendant in decisionQueue.reconsider. "
-                    "A later review can take the changes in batches, with the reconsider items no waiting change still affects. "
-                    "Run next and ask the next question in this reply.")
-            if not queue.get("fault") and "present" not in local and not queue["reviewRequired"]:
-                if queue["presentedAt"]:
-                    links = ", ".join(f"{key}: {where}" for key, where in queue["presentedAt"].items())
-                    later.append(f"Link to {links} without repeating the question. Continue independent work.")
-                elif queue["waitingOn"]:
-                    later.append("Check the upstream run for the open prerequisites in decisionQueue.waitingOn.")
+        if (out.get("delivery", "open") == "open" and not queue.get("fault") and not queue["reviewRequired"]
+                and "present" not in local):
+            if queue["presentedAt"]:
+                links = ", ".join(f"{key}: {where}" for key, where in queue["presentedAt"].items())
+                steps.append(f"Link to {links} without repeating the question. Continue independent work.")
+            elif queue["waitingOn"]:
+                steps.append("Check the upstream run for the open prerequisites in decisionQueue.waitingOn.")
         if out["awaitingDecision"] and not (out["running"] or out["reserved"] or out["launchable"]):
             holds = {}
             for name, asks in out["awaitingDecision"].items():
@@ -2826,21 +2746,16 @@ class Run:
             order = [ask["id"] for ask in self.asks]
             waits = "; ".join(f"{ident} holds {', '.join(names)}"
                               for ident, names in sorted(holds.items(), key=lambda held: order.index(held[0])))
-            later.append(f"Nothing else can start until the owner answers, in priority order: {waits}. Give the owner the summary line "
+            steps.append(f"Nothing else can start until the owner answers, in priority order: {waits}. Give the owner the summary line "
                          f"({ledger['summary']}) and record each answer in their words with "
                          f"`{cli('reply-card')} --principal <owner> --source-ref <message> --text <their words>`, or withdraw an ask "
                          "that no longer matters.")
         if (out.get("launchBudget") or {}).get("reason") and (out["ready"] or out["retry"]):
-            later.append(out["launchBudget"]["reason"] + f" Use `{cli('budget')} --decision D#` with --ceiling N or --unlimited.")
+            steps.append(out["launchBudget"]["reason"] + f" Use `{cli('budget')} --decision D#` with --ceiling N or --unlimited.")
         if out["externalHolds"] and not (out["leadHolds"] or out["running"] or out["reserved"] or out["launchable"]):
             gates = "; ".join(f"{name}: {why}" for name, why in out["externalHolds"].items())
-            later.append(f"Nothing else can start until an outside gate clears: {gates}. "
+            steps.append(f"Nothing else can start until an outside gate clears: {gates}. "
                          + (MODEL_RECOVERY if out["modelHolds"] else "When the gate clears, remove the hold in plan.json and run sync."))
-        # A step no code above words keeps its action's text, so nothing stop-check asks for is missing here.
-        unnamed = ("plan", "uninspected-worker", "stale-worker")  # only what says which task these are about
-        placed += [(at, f"{item['what']}. {item['do']}" if item["type"] in unnamed else item["do"])
-                   for at, item in enumerate(actions) if at not in worded and item["type"] != "report"]
-        steps = [step for _, step in sorted(placed, key=lambda pair: pair[0])] + later
         once = (f" --seen {self.token} holds for one write only: after each write, run `{cli('next', writes=False)}` "
                 "again and take the next command, with its new token, from the doNow it prints.")
         if (out["settled"] and not out["gates"] and not (local - {"report"}) and out.get("goalWide", {}).get("accepted", True)
@@ -4754,7 +4669,8 @@ def report_text(run, out):
                     label = f"Retry: {subject} (attempt {retry['attempt']} of {retry['of']})"
                 elif kind in labels:
                     label = f"{labels[kind]}: {subject}"
-            lines.append(f"- {label}. {item['do']} <!-- {item['id']} -->")
+            said = "" if item["do"].startswith(label) else f"{label}. "
+            lines.append(f"- {said}{item['do']} <!-- {item['id']} -->")
         lines += [f"- {item.get('what') or item['condition']}. {item.get('recovery', '')}".rstrip() for item in out["gates"]]
     decided = decisions_section(run, out)
     lines += decided

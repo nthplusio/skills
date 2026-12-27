@@ -13,7 +13,9 @@ The second case takes two commands to reach. Start a task and dispatch it where 
 
 ## Design
 
-`coordination.rank` sets the order. `Run.do_now` places each command where its action stands, and an action it has no fuller words for keeps its own text. Reminders, waits and advice belong to no action, so they come after the steps.
+Each step is written once, where `coordination.evaluate` creates its action. `Run.steps` supplies the wording that needs the run's own records, such as a branch or a suggested model. `coordination.rank` sets the order, and `stop-check` and the report read the same text.
+
+`Run.do_now` prints the actions' steps in order. Reminders, waits and advice belong to no action, so they follow. An action with no text of its own cannot exist, so no step can go missing.
 
 ## Acceptance criteria
 
@@ -25,8 +27,8 @@ First pull request:
 
 Second pull request:
 
-- [ ] Each step has one text, using the fuller `doNow` wording, so `stop-check` gives the exact command itself.
-- [ ] Each step names its task or worker. Some still say only "Inspect it" or "Do it now".
+- [x] Each step has one text, using the fuller `doNow` wording, so `stop-check` gives the exact command itself.
+- [x] A step about a task or worker names it, instead of saying only "Inspect it" or "Do it now".
 - [ ] The skill's agent trials pass on the new wording before the owner is asked to merge.
 
 ## How to verify
