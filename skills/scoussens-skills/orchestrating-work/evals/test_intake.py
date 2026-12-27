@@ -3621,7 +3621,7 @@ class Intake(GoalRuns):
         queue = self.ok("next")["decisionQueue"]
         change = next(c for c in queue["changes"] if c["id"] == "directive:" + key)
         self.assertEqual(change["areas"], ["R1"])
-        self.assertIn("Q1", change["affected"])
+        self.assertIn("Q1", change["finished"])
         self.assertIn("--change", self.refused("review-decisions", "--impact", "No impact on the result",
                                                "--area", "R1", "settled", "The owner already decided"))
         self.ok("review-decisions", "--impact", "Check the new source", "--area", "R1", "settled",
