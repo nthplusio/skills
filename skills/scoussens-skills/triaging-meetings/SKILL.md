@@ -23,7 +23,7 @@ python3 <this skill>/scripts/skills_config.py get tracker --declaration <this sk
 python3 <this skill>/scripts/skills_config.py get meetings --declaration <this skill>/config/meetings.section.json --root <repository>
 ```
 
-Save the outputs as `$RUN/tracker.json` and `$RUN/settings.json`. Keep the run folder outside the repository, at `${XDG_STATE_HOME:-~/.local/state}/triage/<repository>/<meeting>/`. When the home directory does not survive the session, use the harness's persistent folder instead. Read every file `tracker.policy` and `meetings.placement` point to. If `tracker.kind` or the intake parents are missing, offer `configuring-skills` before going on; do not guess them. Name any `personal_overrides` and `ignored` keys in the plan.
+Save the outputs as `$RUN/tracker.json` and `$RUN/settings.json`. Keep the run folder outside the repository, at `${XDG_STATE_HOME:-~/.local/state}/triage/<repository>/<meeting>/`. When the home directory does not survive the session, use the harness's persistent folder instead. Read every file `tracker.policy` and `meetings.placement` point to. If `tracker.kind` is missing, offer `configuring-skills` before going on; do not guess it. Intake parents are optional: when one is unset, new tickets of that kind file at the top of the project. Name any `personal_overrides` and `ignored` keys in the plan.
 
 ## 1. Settle intake
 
@@ -70,7 +70,7 @@ python3 <this skill>/scripts/triage.py cited $RUN/candidates.json --recording <m
 
 Give each finding exactly one verdict and a confidence. A finding a `cited` ticket already holds is `already_filed`. Use `fold_into` only when the comment adds something the ticket lacks. A `decision` finding is `decided`: the plan reports it and the tracker gets nothing. When the repository enables `maintaining-business-rules`, offer each decision to that registry after the report; write nothing there without the owner's yes. A fix merged since the meeting makes a bug `no_ticket` with the PR as its reason.
 
-Apply the placement rules: never hang new work under a done parent, and file a `task` only when the rules say it deserves a ticket. A new `task` goes under `meetings.intake.task`, a `bug` under `intake.defect` and a `feature` under `intake.suggestion`, unless the placement rules name a better open parent. When that key is unset, stop before the plan and offer `configuring-skills` for it; never borrow another kind's parent. Have read-only subagents check each `new` and `fold_into` for duplicates and related not-started tickets, and review their verdicts yourself. Run `python3 <this skill>/scripts/triage.py check $RUN/ledger.json` until it passes; its counts are the only counts you report.
+Apply the placement rules: never hang new work under a done parent, and file a `task` only when the rules say it deserves a ticket. A new `task` goes under `meetings.intake.task`, a `bug` under `intake.defect` and a `feature` under `intake.suggestion`, unless the placement rules name a better open parent. When that key is unset, file it with no parent, at the top of the project; never borrow another kind's parent. Have read-only subagents check each `new` and `fold_into` for duplicates and related not-started tickets, and review their verdicts yourself. Run `python3 <this skill>/scripts/triage.py check $RUN/ledger.json` until it passes; its counts are the only counts you report.
 
 ## 6. Freeze, approve, file and report
 

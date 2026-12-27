@@ -5,7 +5,7 @@
   "properties": {
     "intake": {
       "type": "object",
-      "question": "Which open parent ticket takes new action items, and which takes defects and requests raised in meetings?",
+      "question": "Which open parent ticket takes new action items, and which takes defects and requests raised in meetings? Leave a kind unset to file it at the top of the project.",
       "properties": {
         "task": {"type": "string"},
         "defect": {"type": "string"},

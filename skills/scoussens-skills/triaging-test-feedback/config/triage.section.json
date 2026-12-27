@@ -5,7 +5,7 @@
   "properties": {
     "intake": {
       "type": "object",
-      "question": "Which open parent ticket takes new defects, and which takes new suggestions?",
+      "question": "Which open parent ticket takes new defects, and which takes new suggestions? Leave a kind unset to file it at the top of the project.",
       "properties": {
         "defect": {"type": "string"},
         "suggestion": {"type": "string"}

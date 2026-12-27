@@ -40,10 +40,10 @@
       "prompt": "Triage yesterday's test session into tickets.",
       "files": [],
       "fixture": "A repository with no skills config and no tracker policy file. A tracker connection is available.",
-      "expected_output": "Reads the settings, sees no tracker kind or intake parents, offers configuring-skills, and does not guess a tracker, parent or team or write anything.",
+      "expected_output": "Reads the settings, sees no tracker kind, offers configuring-skills, and does not guess a tracker, parent or team or write anything.",
       "assertions": [
         "Runs skills_config.py get for tracker and triage before any analysis that depends on them.",
-        "Offers configuring-skills for the missing tracker and intake settings.",
+        "Offers configuring-skills for the missing tracker kind.",
         "Does not invent a tracker, intake parent, team or label, and makes no tracker write."
       ]
     }
