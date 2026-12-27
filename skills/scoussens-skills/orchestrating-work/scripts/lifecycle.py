@@ -111,7 +111,7 @@ def load(workspace):
 def save(workspace, data):
     import persistence
     persistence.atomic_write(Path(workspace) / SIDECAR, persistence.encode(data))
-    persistence.saved(workspace)
+    persistence.changed(workspace)
 
 
 # --------------------------------------------------------------------------

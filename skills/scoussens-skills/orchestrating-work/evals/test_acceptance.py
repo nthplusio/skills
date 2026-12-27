@@ -2,6 +2,7 @@
 goal is delivered or complete. Unrelated goals and withdrawn runs neither block nor deliver it."""
 
 import json
+import re
 import subprocess
 import sys
 from test_run import SCRIPT, Workspace, task
@@ -122,6 +123,41 @@ class GoalRuns(Workspace):
         done = self.run_cli("stop-check")
         self.assertIn(done.returncode, (0, 1), done.stderr)
         return json.loads(done.stdout)
+
+
+class SavedFiles(GoalRuns):
+    """What a reader of the run's files sees right after each command, with no report or status command run."""
+
+    def saved(self):
+        """status.json, once its commands and the report's are checked to carry the token next prints now."""
+        status = (self.workspace / "status.json").read_text()
+        report = (self.workspace / "report.md").read_text()
+        found = self.ok("next")
+        self.assertTrue(found["storage"]["current"])
+        self.assertEqual(set(re.findall(r"--seen (\w+)", status + report)), {found["token"]})
+        self.assertNotIn("Hold external effects until a verified durable checkpoint", status + report)
+        status = json.loads(status)
+        self.assertEqual([a["id"] for a in status["presentation"]["actions"]], [a["id"] for a in found["actions"]])
+        return status
+
+    def work(self, name):
+        return next(t["work"]["state"] for t in self.saved()["tasks"] if t["id"] == name)
+
+    def test_every_command_that_writes_leaves_the_files_current(self):
+        self.begin("one")
+        self.enter()
+        self.ok("reconcile", "--entry", "--writer", "lead")
+        self.assertEqual(self.work("dates"), "blocked")
+        self.observe()
+        self.assertEqual(self.work("dates"), "ready")
+        self.quality("brief", "--task", "dates")
+        self.saved()
+        self.attempt("dates")
+        closing = lambda: [a["subject"] for a in self.saved()["presentation"]["actions"] if a["type"] == "close-worker"]
+        self.assertEqual(closing(), ["T-one-dates-1"])
+        self.ok("classify", "--handle-id", "T-one-dates-1", "--as", "retained", "--note", "Keep for the review",
+                "--until", "task:review", *self.writer())
+        self.assertEqual(closing(), [])
 
 
 class Paused(GoalRuns):

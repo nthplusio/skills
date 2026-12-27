@@ -781,6 +781,21 @@ def health(records, lead):
             "fault": fault or (None if locator else "no checkpoint has been verified yet")}
 
 
+_changed = {}  # the run folders this command has written, in order; releasing the run lock finishes each once
+
+
+def changed(workspace):
+    """Every save of a run's records calls this. The run lock's release then writes the generated files and the
+    checkpoint, once however many saves the command made."""
+    _changed[Path(workspace)] = True
+
+
+def take_changed():
+    found = list(_changed)
+    _changed.clear()
+    return found
+
+
 def saved(workspace):
     """After a run's state changed: checkpoint the lead it belongs to. Never fails the save that called it;
     a checkpoint that could not be made shows as not current in next and resume."""
