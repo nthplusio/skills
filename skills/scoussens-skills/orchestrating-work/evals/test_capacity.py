@@ -283,6 +283,70 @@ class Capacity(GoalRuns):
                                 "--method", "compare", "--expected", "one", "--observed", "one", "--result-file", result)
         self.assertIn("current final verifier", rejected.stderr)
 
+    def test_repeated_syncs_retire_only_the_edited_task_and_still_count_late_starts(self):
+        self.start(task("build"), task("other"))
+        self.entry()
+        self.inventory()
+        self.ceiling(1, 3)
+        run = self.state()["run"]["runId"]
+        for number in range(1, 4):
+            self.plan(task("build", pathsAllowed=[f"part-{number}/**"]), task("other"), goal=f"Ship it, draft {number}")
+            self.ok("sync", seen=False)
+        self.assertEqual(self.row("other").get("releases", []), [])
+        retired = self.row("build")["releases"]
+        self.assertEqual([r["title"] for r in retired], [f"{run} build a1", f"{run} build a1 r2", f"{run} build a1 r3"])
+        self.assertEqual(retired[1]["assignment"]["paths"], [["part-1/**"], []])
+        worker = {"state": "working", "archived": False}
+        self.inventory({**worker, "handle": "T-build", "title": retired[1]["title"]},
+                       {**worker, "handle": "T-other", "title": f"{run} other a1"})
+        view = self.ok("next")
+        self.assertEqual((self.ok("reconcile")["capacity"]["used"], view["launchBudget"]["remaining"]), (2, 1))
+        self.assertEqual(view["launchable"], [])
+        self.ok("reserve", "--task", "other", "--reuse", "T-other")
+        self.ok("dispatch", "--task", "other", "--handle-id", "T-other")
+        self.assertEqual(self.ok("next")["launchBudget"]["remaining"], 1)
+
+    def test_a_briefed_title_is_retired_with_its_brief_when_only_another_task_changes(self):
+        other = {**self.research, "name": "other", "seatReason": "Investigate the alternate source"}
+        self.start(self.research, other)
+        self.enter()
+        self.inventory()
+        self.ceiling(1, 2)
+        brief = self.root / "original.md"
+        brief.write_text(self.quality("brief", "--task", "dates").stdout)
+        captured = ago(0)
+        for goal in ("Compare more dates", "Compare all dates"):
+            self.plan(self.research, {**other, "scopedGoal": goal})
+            self.ok("sync", seen=False)
+        retired, = self.row("dates")["releases"]
+        self.assertEqual(retired["title"], f"{self.state()['run']['runId']} dates a1")
+        self.assertEqual(retired["assignment"]["issued"]["digest"], retired["assignment"]["brief"])
+        worker = {**WORKER, "handle": "T-old", "title": retired["title"], "state": "working", "archived": False,
+                  "routes": ["transfer"], "collect": ["report"]}
+        test_receipts.with_inboxes(self, worker, inboxes={"T-old": brief}, observedAt=captured)
+        bind = ("reserve", "--task", "dates", "--reuse", "T-old")
+        self.refused(*bind)
+        self.plan(self.research, other)
+        self.ok("sync", seen=False)
+        self.ok(*bind)
+        self.ok("dispatch", "--task", "dates", "--handle-id", "T-old", "--brief", brief, "--route", "transfer",
+                "--collect", "report")
+
+    def test_an_unreadable_quality_record_never_keeps_a_title_that_may_have_been_briefed(self):
+        # A seated run refuses to load without its record. A run without seats still syncs.
+        self.start(task("build"), task("other"))
+        self.entry()
+        self.quality("freeze").check_returncode()
+        self.quality("brief", "--task", "build").check_returncode()
+        record = self.workspace / "quality.json"
+        saved = record.read_bytes()
+        record.write_text("{")
+        self.plan(task("build"), task("other", scopedGoal="Do more"))
+        self.ok("sync", seen=False)
+        record.write_bytes(saved)
+        retired, = self.row("build")["releases"]
+        self.assertEqual(retired["title"], f"{self.state()['run']['runId']} build a1")
+
     def changed_verifier(self, early):
         review = {**self.review, "fit": FIT}
         self.start(self.research, review, acceptanceCriteria=["One", "Two"])
