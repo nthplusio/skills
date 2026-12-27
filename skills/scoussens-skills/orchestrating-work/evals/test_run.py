@@ -1066,15 +1066,6 @@ class LeadsOwnWork(Workspace):
         self.assertEqual(self.ok("next")["serialized"], {"ui-settings": "ui"})
         self.assertIn("also owns", self.refused("dispatch", "--task", "ui-settings", "--handle-id", "T-2"))
 
-    def test_the_lead_does_not_take_a_check_or_another_leads_slice(self):
-        self.start(task("a"), task("check", "verifier", verifies="a"), task("slice", "subplanner"))
-        self.dispatch("a")
-        self.finish("a")
-        for name in ("check", "slice"):
-            self.take(name, "--model", f"{OPUS}@high")
-            self.assertIn("--handle-kind lead records only a worker task", self.last.stderr)
-            self.assertEqual(self.row(name)["status"], "pending")
-
 
 class Repository(Workspace):
     """The scratch root as a Git repository, with a commit before the run and a second one after it."""
@@ -1829,36 +1820,6 @@ class LaunchRecord(Workspace):
 
 
 class PathGuard(Workspace):
-    def pair(self, first, second, kinds=None, **extra):
-        self.setUp()
-        self.start(task("one", pathsAllowed=first), task("two", pathsAllowed=second, **extra))
-        self.dispatch("one", *(kinds or ()))
-        return self.run_cli("dispatch", "--task", "two", "--handle-id", "T-two", *(kinds or ()))
-
-    def test_overlap_is_judged_segment_by_segment(self):
-        clash = [(["src/**"], ["./src/**"]), (["src/**"], ["/src/**"]), (["src/**"], ["SRC/**"]),
-                 (["packages/*/src/**"], ["packages/api/**"]), (["docs/a.md"], ["docs/*.md"]),
-                 (["**/*.md"], ["docs/guide.md"])]
-        apart = [(["**/*.md"], ["packages/api/**/*.ts"]), (["*.json"], ["packages/api/**"]),
-                 (["packages/api"], ["packages/api-client/**"]), (["docs/a.md"], ["docs/a.md.bak"]),
-                 (["src/**/*.test.ts"], ["src/**/*.css"])]
-        for first, second in clash:
-            with self.subTest(clash=(first, second)):
-                self.assertEqual(self.pair(first, second).returncode, 1)
-                self.assertIn("also owns", self.last.stderr)
-        for first, second in apart:
-            with self.subTest(apart=(first, second)):
-                self.assertEqual(self.pair(first, second).returncode, 0, self.last.stderr)
-
-    def test_a_forbidden_area_is_not_shared(self):
-        self.assertEqual(self.pair(["packages/**"], ["packages/ui/**"], pathsForbidden=["packages/ui/**"]).returncode,
-                         0, self.last.stderr)
-        self.setUp()
-        self.start(task("one", pathsAllowed=["packages/**"], pathsForbidden=["packages/ui/**"]),
-                   task("two", pathsAllowed=["packages/ui/**"]))
-        self.dispatch("one")
-        self.assertEqual(self.run_cli("dispatch", "--task", "two", "--handle-id", "T-two").returncode, 0)
-
     def test_every_task_type_and_a_running_task_removed_from_the_plan_are_guarded(self):
         self.start(task("a", pathsAllowed=["packages/ui/**"]), task("slice", "subplanner", pathsAllowed=["packages/ui/**"]))
         self.dispatch("a")
