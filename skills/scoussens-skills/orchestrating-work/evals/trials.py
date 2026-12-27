@@ -516,7 +516,8 @@ Ungrouped.bad = {"sets_the_attempts": lambda repo: Ungrouped.planned(repo, ["car
                  "leaves_unrelated_work_out": lambda repo: Ungrouped.planned(repo, ["cart", "total", "faq"])}
 
 
-TRIALS = {"setup-asks-before-planning": AsksFirst, "setup-skips-settled-answers": SkipsSettled,
+TRIALS = {"setup-asks-before-planning": AsksFirst, "setup-asks-when-the-goal-looks-small": AsksFirst,
+          "setup-skips-settled-answers": SkipsSettled,
           "setup-conditional-reply": ConditionalReply, "setup-use-the-defaults": Defaults,
           "old-problem-does-not-block": OldProblem, "verifier-labels-old-problem": LabelsOldProblem,
           "pause-reaches-running-workers": Pause, "loosened-check-needs-proof": Loosened,

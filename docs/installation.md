@@ -49,8 +49,8 @@ helpers. Both registry skills belong to the coding-agent collection, not
 the conversational exports; executable registry work needs Python 3.9+, Git,
 and a POSIX filesystem.
 
-The five manual-only workflows are `pr-detail`, `pr-digest`, `pr-review-round`,
-`pr-teacher`, and `visualize-spec`. Use explicit host invocation: `$name` in
+The four manual-only workflows are `pr-detail`, `pr-digest`, `pr-teacher`, and
+`visualize-spec`. Use explicit host invocation: `$name` in
 Codex or the plugin's namespaced slash command in Claude Code. Their Codex policy
 is `allow_implicit_invocation: false`, paired with Claude's source flag. A clear
 natural-language task request is enough for `task-intent` skills, while
@@ -89,7 +89,7 @@ a directory marked as its own output. It produces:
   Their unpacked forms are under `dist/standalone/`.
 - `dist/SHA256SUMS` for all six archives.
 
-Strict targets cannot enforce the five manual-only policies using instruction
+Strict targets cannot enforce the four manual-only policies using instruction
 text alone, so the builder refuses those workflows. It also refuses a standalone
 workflow with required companions. Native `context-statusline`, Doorbell and
 Doorbell Grant remain separate Claude Code mods; they are not in the OpenAI
