@@ -99,6 +99,14 @@
       "homepage": "https://github.com/nthplusio/skills/tree/main/skills/scoussens-skills/decision-needed"
     },
     {
+      "name": "decoding-communication",
+      "source": "./skills/scoussens-skills/decoding-communication",
+      "description": "Explains what a colleague meant in a message, transcript, or meeting turn, giving the point, who is asked to do what, what was decided, and what to check with them. Uses that person's private glossary and delivery profile when one exists. Use when asked \"what does X mean here\", \"what is X asking for\", \"decode this\", or \"translate this message\", to pull one person's asks out of a transcript, to correct an earlier decode, or to set up a glossary for a new person.",
+      "category": "productivity",
+      "strict": false,
+      "homepage": "https://github.com/nthplusio/skills/tree/main/skills/scoussens-skills/decoding-communication"
+    },
+    {
       "name": "designing-questionnaires",
       "source": "./skills/scoussens-skills/designing-questionnaires",
       "description": "Researches requirements, coordinates category research when needed, and reviews feedback through a concise questionnaire with a JSONL planning handoff. Can post owner-approved asks to a team chat channel (Microsoft Teams, Slack or another) and watch it for answers. Use when asked to collect team feedback on requirements, create a design questionnaire, apply responses and republish the same questionnaire, or post questionnaire asks to a channel and check it for replies.",
