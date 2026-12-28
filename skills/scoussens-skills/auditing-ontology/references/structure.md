@@ -1,10 +1,10 @@
 # When structure earns its cost
 
-Every step below costs more to build and keep correct than the one above it. Recommend the first step that answers the owner's question, and say why the step above falls short.
+Every step below costs more to build and keep correct than the one above it. Recommend the first step that answers the owner's question, and say why the step above falls short. "Table" here means whatever this codebase stores records in.
 
 | Step | Good for | Not enough when |
 | --- | --- | --- |
-| 1. One ID and a foreign key | Two places that mean the same thing | An outside system will not hold your ID |
+| 1. One ID, and references to it | Two places that mean the same thing | An outside system will not hold your ID |
 | 2. A mapping table | Outside systems with their own IDs | You need to know what happened, not only what is the same |
 | 3. An events or links table (`from`, `to`, `kind`, `at`, `source`) | "What changed before this broke?" across a few kinds of event | Questions follow chains of unknown length across many kinds |
 | 4. One shared model of things and relations, kept in code | Several programs or teams that must agree on the vocabulary | One program and one schema already hold it |

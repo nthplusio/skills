@@ -2,7 +2,7 @@
 
 ## The record
 
-One JSON file in a scratch directory outside the repository.
+One JSON file in a scratch directory outside the repository. The example is invented. Take every name, path and search from the codebase you are auditing.
 
 ```json
 {

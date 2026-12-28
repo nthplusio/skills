@@ -22,17 +22,10 @@ Case 2, `graph-earned`, ran once with the first draft and no comparison. The rep
 
 ## Real repositories
 
-The first draft audited two private repositories, one large and one small, read only. Both reports recommended ordinary fixes and no graph. The author checked the leading findings of both reports against the source, and they held. Those runs changed the skill:
-
-- The best findings came from walking the owner's question through the code, so that walk now comes before the areas.
-- `vocabulary` covered loose strings but not meaning, such as signs, units and descriptions that the code does not follow.
-- `change-links` did not mention lost reasons and swallowed errors.
-- A finding could not cover two areas. It now can, through `also`.
-- The value scale overlapped, low findings padded one report, and the list of clear areas took too much room.
-- The checker accepted one-letter quotes and more findings than the report allows.
-
-The revised version has not been run on a real repository.
+The first draft also audited two private codebases, read only. Both reports recommended ordinary fixes and no graph, and the author checked their leading findings against the source. The later versions have not been run on a real repository.
 
 ## Not tested
 
 Case 3, the negative control, needs a host that chooses skills by itself. No run used a client other than the author's.
+
+After these runs, the instructions changed to take languages, names and search terms from the codebase instead of listing them. The trials have not been rerun on that wording. All three trial projects are Python, so no trial covers another language.

@@ -50,7 +50,7 @@
     {
       "name": "auditing-ontology",
       "source": "./skills/scoussens-skills/auditing-ontology",
-      "description": "Audits whether a codebase names, types and links its things consistently enough to answer \"what caused this?\", and ranks fixes by value against effort, each with file and line evidence. Use when asked to review a codebase for ontology, knowledge graph, shared vocabulary or root-cause improvements, when the same customer or service has different IDs in different places, when AI output is saved unchecked, or when nobody can trace an error to a deploy.",
+      "description": "Audits whether a codebase names, types and links its things consistently enough to answer \"what caused this?\", and ranks fixes by value against effort, each with file and line evidence. Use when asked to review a codebase for ontology, knowledge graph, shared vocabulary or root-cause improvements, when the same thing has different names or IDs in different places, when AI output is saved unchecked, or when nobody can trace an error to a deploy.",
       "category": "productivity",
       "strict": false,
       "homepage": "https://github.com/nthplusio/skills/tree/main/skills/scoussens-skills/auditing-ontology"
