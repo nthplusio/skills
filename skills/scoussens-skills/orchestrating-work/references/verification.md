@@ -8,13 +8,17 @@ This is advice. It never refuses a launch, and the check stays in `launchable`. 
 
 Set the same `group` on tasks whose changes ship together or touch the same feature. Work outside the group never holds its check. Without a group, a check cannot wait for related work missing from its `dependsOn`, so its advice is usually `run`. `sync` and `next.doNow` name each check that covers several unfinished tasks with no group, except the check of the whole run. Give tasks that ship together the same group, and a task that ships alone a group of its own. You can do this while the tasks are running.
 
-A check covers the task it `verifies` and everything in its `dependsOn`. The advice counts all of it.
+A check covers the task it `verifies` and everything in its `dependsOn`, including the work covered by any check listed there. The advice counts all of it.
 
 Give a group one verifier with no `verifies`, whose `dependsOn` lists the group's tasks. It launches after all of them are merged, so it reads the combined change. Give a task its own `verifies` check only when a mistake there is costly, and set `hardToUndo` on that task when the damage is hard to reverse, such as billing, deletion or a data migration.
 
 When the group is merged on a branch other than your checkout's, pass that branch to `quality.py brief` as `--candidate-ref`. `dispatch` then uses the same one.
 
 Keep a whole-run final check as well when the run holds any work outside the group. Its `dependsOn` lists the group's tasks and the rest. The group's check may then read a branch that lacks the other work. Without a wider final check, the recorder refuses that branch, because no check would cover what it lacks. Keep that wider check in the plan: if you remove it, the group's pass stops counting. The group's pass never accepts the run.
+
+## Work that waits on a check
+
+A task that lists a check in `dependsOn` starts only while the check's pass covers the latest version of everything the check covers. If you add work to the check, or rework something it covers, the task appears under `next.waiting` and the check under `next.retry` once that work is finished. Run the check again to free the task. Work outside the check never holds the task, even when it makes the check's pass stale for the run as a whole.
 
 ## Five questions
 
