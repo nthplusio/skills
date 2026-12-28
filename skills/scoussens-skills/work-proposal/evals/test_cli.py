@@ -106,6 +106,23 @@ class CliTests(unittest.TestCase):
                 self.assertIn("UNVERIFIED", strict.stdout)
                 self.assertNotIn("on every row", strict.stdout)
 
+    def test_word_only_tables_are_skipped_beside_a_checked_table(self):
+        stages = ("| Stage | What happens | Done when |\n| --- | --- | --- |\n"
+                  "| Copy | We copy 3 years of orders | A test order arrives in 30 minutes |\n\n")
+        costs = "| Item | Hours | Cost |\n| --- | --- | --- |\n| Copy | 2 | %s |\n"
+        good = self.check(stages + costs % "$200", "--rate", "100", "--strict")
+        self.assertEqual(good.returncode, 0, good.stdout + good.stderr)
+        self.assertIn("SKIPPED no figures to check", good.stdout)
+        self.assertIn("UNVERIFIED 0", good.stdout)
+        wrong = self.check(stages + costs % "$999", "--rate", "100", "--strict")
+        self.assertEqual(wrong.returncode, 1, wrong.stdout + wrong.stderr)
+        for source in (stages, stages.replace("30 minutes |", "$500 is spent |") + costs % "$200",
+                       "| Risk | Cost |\n| --- | --- |\n| Late data | TBD |\n\n" + costs % "$200"):
+            with self.subTest(source=source):
+                result = self.check(source, "--rate", "100", "--strict")
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                self.assertIn("UNVERIFIED", result.stdout)
+
     def test_invalid_rate_or_tolerance_is_a_usage_error(self):
         for option, value in (("--rate", "nan"), ("--rate", "inf"),
                               ("--tolerance", "-1"), ("--tolerance", "nan")):

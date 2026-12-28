@@ -8,7 +8,8 @@ row, and — given a rate — checks money equals hours times rate on every row.
 
 Real proposals carry discount and credit rows, footers that hold two unrelated
 lines, and cells spanning several columns. Checks report CHECKED, FAIL, or
-UNVERIFIED rather than certifying arithmetic that could not be read.
+UNVERIFIED rather than certifying arithmetic that could not be read. A table of
+words, such as stages or risks, is SKIPPED when another table holds figures.
 
 Usage:
     check-totals.py proposal.html
@@ -145,6 +146,13 @@ def fmt(v: tuple[float, float], money: bool) -> str:
     return f(v[0]) if abs(v[0] - v[1]) < 0.005 else f"{f(v[0])}–{f(v[1])}"
 
 
+def has_figures(t: Table) -> bool:
+    """True when a table has a money or hours column, or any numeric cell."""
+    if any(re.search(r"\b(cost|price|amount|fee|hours?|hrs?)\b", h, re.I) for h in t.headers):
+        return True
+    return any("$" in c or parse_cell(c) for r in t.body + t.footer for c in r)
+
+
 def analyse(t: Table, rate: float | None, tol: float):
     """Return (failures, notes, summary_line)."""
     fails: list[str] = []
@@ -257,7 +265,11 @@ def main() -> int:
         return 1 if args.strict else 0
 
     fails, eyes, checked = [], [], 0
+    any_figures = any(has_figures(t) for t in tables)
     for t in tables:
+        if any_figures and not has_figures(t):
+            print(f"{t.label}: {len(t.body)} rows\n    SKIPPED no figures to check\n")
+            continue
         f, n, summary = analyse(t, args.rate, args.tolerance)
         print(summary)
         for line in n:
