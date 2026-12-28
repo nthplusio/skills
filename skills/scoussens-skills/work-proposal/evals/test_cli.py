@@ -123,6 +123,53 @@ class CliTests(unittest.TestCase):
                 self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
                 self.assertIn("UNVERIFIED", result.stdout)
 
+    def test_other_currencies_and_units(self):
+        cases = (
+            ("Hours", "€1,600", "€1,600", ("--rate", "800")),
+            ("Hours", "1,600 €", "1,600 €", ("--rate", "800")),
+            ("Days", "£1,600", "£1,600", ("--rate", "800", "--unit", "days")),
+            ("Days", "CHF 1,600", "CHF 1,600", ("--rate", "800", "--unit", "days", "--currency", "CHF")),
+        )
+        for header, cost, total, args in cases:
+            with self.subTest(cost=cost, header=header):
+                table = f"| Item | {header} | Cost |\n| --- | --- | --- |\n| Build | 2 | {cost} |\n| Total | 2 | %s |\n"
+                good = self.check(table % total, *args, "--strict")
+                self.assertEqual(good.returncode, 0, good.stdout + good.stderr)
+                self.assertNotIn("$", good.stdout)
+                wrong = self.check(table % total.replace("6", "7"), *args, "--strict")
+                self.assertEqual(wrong.returncode, 1, wrong.stdout + wrong.stderr)
+                self.assertIn("FAIL  table 1", wrong.stdout)
+
+    def test_html_currency_entities(self):
+        row = "<tr><td>%s</td><td>2</td><td>&pound;1,600</td></tr>"
+        result = self.check("<table><tr><th>Item</th><th>Hours</th><th>Cost</th></tr>" + row % "Build"
+                            + row % "Total" + "</table>", "--rate", "800", "--strict", html=True)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_fixed_price_table_checks_totals_without_a_rate(self):
+        result = self.check("| Item | Price |\n| --- | --- |\n| Build | €900 |\n| Review | €100 |\n"
+                            "| Total | €1,000 |\n", "--strict")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("CHECKED 'Price' total €1,000", result.stdout)
+
+    def test_unreadable_money_is_unverified_rather_than_guessed(self):
+        for cost, reason in (("1.200 €", "nonnumeric"), ("1.200,50 €", "nonnumeric"), ("CHF 1,200", "nonnumeric"),
+                             ("$1,200", "mixes currencies")):
+            with self.subTest(cost=cost):
+                other = "€100" if reason.startswith("mixes") else "100"
+                result = self.check(f"| Item | Hours | Cost |\n| --- | --- | --- |\n| Build | 12 | {cost} |\n"
+                                    f"| Review | 1 | {other} |\n", "--rate", "100", "--strict")
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                self.assertIn("UNVERIFIED", result.stdout)
+                self.assertIn(reason, result.stdout)
+                self.assertNotIn("FAIL  ", result.stdout)
+
+    def test_invalid_unit_or_currency_is_a_usage_error(self):
+        for option, value in (("--unit", "2 days"), ("--unit", ""), ("--currency", "1"), ("--currency", "-")):
+            with self.subTest(option=option, value=value):
+                result = self.check("No tables.", option, value)
+                self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+
     def test_invalid_rate_or_tolerance_is_a_usage_error(self):
         for option, value in (("--rate", "nan"), ("--rate", "inf"),
                               ("--tolerance", "-1"), ("--tolerance", "nan")):
