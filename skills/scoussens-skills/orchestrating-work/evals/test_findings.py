@@ -14,7 +14,7 @@ from test_acceptance import GoalRuns
 import test_continuation
 import test_run
 from test_quality import Quality
-from test_run import DEFECT, PASS, SCRIPT, SKILL, task
+from test_run import DEFECT, FIELDS, PASS, SCRIPT, SKILL, task
 
 sys.path.insert(0, str(SCRIPT.parent))
 import findings  # noqa: E402
@@ -223,6 +223,16 @@ class Overruled(Quality):
         self.launch("final")
         self.verdict("final", "unit-test-verified")
         self.assertEqual((self.row("final")["resultStatus"], self.ok("next")["launchable"]), ("success", []))
+
+    def test_a_rejected_defect_moves_the_ask_that_now_holds_ready_work_first(self):
+        self.open(task("check", "verifier", verifies="a"), task("x", pathsAllowed=[]),
+                  task("later", pathsAllowed=[], dependsOn=["x"]))
+        self.launch("check")
+        self.fail("check", "old")
+        for name in ("later", "check"):
+            self.decide("add", "--question", f"How should {name} go?", *FIELDS, "--block", f"demo/{name}")
+        self.reject("check@1:old")
+        self.assertEqual(self.ok("next")["decisions"]["priority"], ["D2", "D1"])
 
     def test_rejecting_defects_does_not_buy_unlimited_checks(self):
         self.open(task("final", "verifier", dependsOn=["a"]))

@@ -196,6 +196,15 @@ class DiskLoss(Persistent):
             self.ok("note", "--message", "x")
         self.assertEqual(len(list((self.store / "checkpoints" / "lead").glob("*.json"))), 3)
 
+    def test_init_and_lifting_a_pause_leave_a_current_checkpoint(self):
+        self.start(task("a"))
+        self.assertTrue(self.ok("next")["storage"]["current"])
+        (self.workspace / "watchdog.paused").touch()
+        self.ok("note", "--message", "Paused")
+        self.ok("sync", "--watchdog")
+        self.assertFalse((self.workspace / "watchdog.paused").exists())
+        self.assertTrue(self.ok("next")["storage"]["current"])
+
     def test_losing_the_whole_workspace_restores_the_role_from_the_store(self):
         self.start(task("a"))
         self.dispatch("a")
@@ -257,7 +266,7 @@ class DiskLoss(Persistent):
         self.start(task("a"))
         locator = json.loads((self.store / "locators" / "lead.json").read_text())
         point = Path(locator["checkpoint"])
-        point.write_text(point.read_text().replace('"generation": 1', '"generation": 7'))
+        point.write_text(point.read_text().replace(f'"generation": {locator["generation"]}', '"generation": 7'))
         shutil.rmtree(self.records())
         done = self.cli("restore", "--handle", "lead")
         self.assertIn("does not match the digest its locator holds", done.stderr)

@@ -713,8 +713,7 @@ def save(run, label, *, data=None):
         writes.append((path, store.file_sha(path), store.encode(record)))
     if writes:
         store.commit(records, label, writes)
-        run.refresh_views()
-        store.saved(run.workspace)
+        store.changed(run.workspace)
     return bool(writes)
 
 

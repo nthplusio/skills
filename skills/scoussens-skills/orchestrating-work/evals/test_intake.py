@@ -1825,6 +1825,20 @@ class AmpOriginals(RequestFixture):
         self.assertTrue(changed["edited"])
         self.assertNotEqual(changed["id"], key)
 
+    def test_a_refresh_after_a_write_does_not_export_the_thread(self):
+        self.publish(self.prompt("M-original", "Reduce verification duration by 80%"))
+        self.enter()
+        self.observe()
+        key, = self.query("pending")["unverified"]
+        self.plan({**self.research, "request": key}, self.review, rootSlug="one", repoUrl=None, baseBranch=None,
+                  acceptanceCriteria=["Do not invent a date"])
+        self.ok("sync", seen=False)
+        self.ok("route", "--role", "lead", "--request", key, "--reason", "One worker", "--disposition", "attach",
+                "--link", "dates", *self.writer())
+        before = self.calls()
+        self.ok("note", "--message", "Work continues")
+        self.assertEqual(self.calls(), before)
+
     def test_unsigned_can_assign_internal_work_but_never_approve(self):
         words = "Reduce verification duration by 80%"
         unsigned = self.prompt("M-original", words)

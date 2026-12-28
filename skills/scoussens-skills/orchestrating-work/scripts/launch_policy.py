@@ -148,5 +148,5 @@ def record(run, decision, ceiling):
     updated = budget(run)
     path = persistence.goal_path(records, goal["id"])
     persistence.commit(records, "budget", [(path, persistence.file_sha(path), persistence.encode(goal))])
-    persistence.saved(run.workspace)
+    persistence.changed(run.workspace)
     return {"ok": True, "launchBudget": updated}

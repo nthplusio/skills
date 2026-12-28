@@ -2555,14 +2555,6 @@ class Run:
             os.replace(scratch, path)
         return out
 
-    def refresh_views(self):
-        """After a save: bring report.md and status.json up to the run as it now is. The write that called it has
-        happened and stays, so a view that cannot be written is a warning, not a refusal."""
-        try:
-            Run(self.workspace).write_views()
-        except (Refusal, OSError, ValueError, KeyError, lifecycle().LifecycleError, sibling("persistence").Refusal) as err:
-            print(f"warning: report.md and status.json were not refreshed ({err}); run report and status", file=sys.stderr)
-
     def since_report(self, out):
         """What the owner would want to hear about that happened after report.md was last written."""
         events = []
@@ -2789,23 +2781,54 @@ class Run:
             self.settings["ledgerRequired"] = True
         self.state["tasks"] = list(self.rows.values())
         write_state(self.workspace, self.state, self.quality if with_findings else None, life)
-        self.write_weights()
-        self.refresh_views()
-        sibling("persistence").saved(self.workspace)  # after the views, so the checkpoint holds them too
+        sibling("persistence").changed(self.workspace)
 
     def attention(self, message):
         self.state["attention"].append({"at": now(), "message": message})
 
 
+def finish_writes(workspaces):
+    """Bring the generated files of each changed run up to its records, then checkpoint. The writes have happened
+    and stay, so a file that cannot be written is a warning, not a refusal. The checkpoint holds the weights and
+    the cursor, so they come before it. The views say whether the checkpoint is current, so they come after it."""
+    store = sibling("persistence")
+    failures = (Refusal, OSError, ValueError, KeyError, lifecycle().LifecycleError, store.Refusal)
+    recorded = intake.recorded_view.set(True)  # as next reads the run: a refresh never waits on a host export
+    try:
+        for workspace in workspaces:
+            try:
+                run = Run(workspace)
+                run.write_weights()
+                if not (run.workspace / CURSOR).exists():
+                    run.write_cursor(run.cursor())
+            except failures as err:
+                print(f"warning: {WEIGHTS} was not refreshed ({err}); the next write tries again", file=sys.stderr)
+        for workspace in workspaces:
+            store.saved(workspace)
+        for workspace in workspaces:
+            try:
+                Run(workspace).write_views()
+            except failures as err:
+                print(f"warning: report.md and status.json were not refreshed ({err}); run report and status",
+                      file=sys.stderr)
+    finally:
+        intake.recorded_view.reset(recorded)
+
+
 @contextmanager
 def Lock(workspace):
-    """Serialize ownership, reservations and capacity across all runs in this boundary."""
+    """Serialize ownership, reservations and capacity across all runs in this boundary. Releasing it finishes what
+    the command wrote, also when the command was refused after a first write."""
     store = sibling("persistence")
     records = store.records_of(workspace)
     try:
         with store.records_lock(records), store.locked(Path(workspace) / ".run.lock"):
             store.recover(records)
-            yield
+            try:
+                yield
+            finally:
+                if workspaces := store.take_changed():
+                    finish_writes(workspaces)
     except store.Refusal as err:
         raise Refusal(str(err)) from err
 
@@ -3232,9 +3255,8 @@ def cmd_init(args):
     (workspace / "handoffs").mkdir(exist_ok=True)
     lead, goal = sibling("persistence").init_run(workspace, encode_state(state), plan, args.writer, args.goal,
                                                  args.store)
-    started = Run(workspace)
-    started.write_weights()
-    started.refresh_views()
+    with Lock(workspace):
+        sibling("persistence").changed(workspace)
     return {"ok": True, "runId": state["run"]["runId"], "lead": lead, "goal": goal, "tasks": len(state["tasks"]),
             "warnings": warnings,
             "limits": settings["limits"], "seats": settings["seats"], "authority": plan["authority"],
@@ -4349,8 +4371,8 @@ def cmd_backup(args):
         receipt["planAndDecisionsIncluded"] = record.get("committed", False)
         data["backup"] = {**receipt, "verifiedAt": now()}
         lifecycle().save(run.workspace, data)
-        return {"ok": True, "backup": backup_status(run, data), "delivery": run.goal["status"],
-                "storage": sibling("persistence").run_health(run.workspace)}
+    return {"ok": True, "backup": backup_status(run, data), "delivery": run.goal["status"],
+            "storage": sibling("persistence").run_health(run.workspace)}
 
 
 def cmd_integrate(args):
@@ -5843,6 +5865,8 @@ def cmd_transfer(args):
                        (ws / "state.json", store.file_sha(ws / "state.json"), encode_state(other.state))]
         store.commit(records, "transfer", writes)
         store.checkpoint(records, lead["id"])
+        for ws in runs:
+            store.changed(ws)
         return {"ok": True, "writer": args.writer, "from": old, "ownership": ownership, "unsettledRequests": unsettled,
                 "next": f"run reconcile --entry --writer {args.writer} before any effect"}
 
