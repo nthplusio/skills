@@ -3,7 +3,6 @@
 from copy import deepcopy
 import hashlib
 import json
-import os
 import re
 from shlex import quote
 from types import SimpleNamespace
@@ -174,11 +173,6 @@ def earlier_proofs(run):
     return proofs
 
 
-def builtin_lead(run):
-    """Whether this command runs in the lead's own conversation on a host the recorder reads itself."""
-    return intake.builtin_claude(run) or (intake.builtin_amp() and os.getenv("AMP_CURRENT_THREAD_ID") == run.lead["handle"])
-
-
 def capture(run):
     """Merge the complete lead projection into the existing intake, retaining earlier revisions for audit."""
     lead = run.lead
@@ -189,7 +183,7 @@ def capture(run):
         host = intake.adapter(run)
         page = lead_range(run, host)
     except Refusal as err:
-        if not (host or lead.get("cursors", {}).get("lead") or builtin_lead(run) or isinstance(err, intake.IncompleteRange)):
+        if not (host or lead.get("cursors", {}).get("lead") or intake.lead_host(run) or isinstance(err, intake.IncompleteRange)):
             return None
         lead.setdefault("cursors", {}).setdefault("lead", {})["gap"] = True
         return {"gap": "Restore the complete lead range and run intake-sync --role lead."}
@@ -479,7 +473,7 @@ def ranges(run, data=None):
     if goals and lead_reader(records, run.lead, goals).workspace == run.workspace.resolve():
         cursor = run.lead.get("cursors", {}).get("lead", {})
         # Claude Code's session file is cheap to read, so a message typed since resume shows up at once.
-        if not intake.builtin_claude(run) and ("untracked" in cursor or builtin_lead(run)):
+        if intake.lead_host(run) != intake.CLAUDE and ("untracked" in cursor or intake.lead_host(run)):
             page = {"through": cursor.get("through"), "untracked": cursor.get("untracked", 0),
                     "pending": direct_pending(records, run.lead, goals)}
             if cursor.get("gap", True):
@@ -599,7 +593,7 @@ def internal_current(run, route):
     if (item.get("replaced") or route["ownershipRevision"] != run.lead["ownershipRevision"]
             or item["run"] != run.workspace.name):
         return False
-    if intake.recorded_view.get() and not intake.builtin_claude(run):
+    if intake.recorded_view.get() and intake.lead_host(run) != intake.CLAUDE:
         return not run.lead["cursors"]["lead"]["gap"]
     try:
         page = lead_range(run, intake.adapter(run))

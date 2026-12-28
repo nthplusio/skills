@@ -756,7 +756,7 @@ def selections(run, host, source, *, recorded=None):
         picks = choices(reply["text"].removeprefix("Confirm "))
         reject_replaced(run.ledger, picks)
         if reply["count"] <= reply["start"]:
-            raise Refusal("Show the exact amp-confirm output first.")
+            raise Refusal("Show the exact intake.py confirm output first.")
         ref, stamp, prompt = timeline["cards"][reply["count"] - 1]
         # The recap must not supply its own evidence, or allow a later display to rewrite history.
         latest = timeline["prior"].get(ref, {})
@@ -814,7 +814,7 @@ def selections(run, host, source, *, recorded=None):
         if (prompt != confirmation(run, list(picks), latest) or intake.moment(stamp) >= intake.moment(reply["at"])
                 or any(max(intake.moment(shown[k][0]["ruling"]["at"]), intake.moment(shown[k][2]))
                        >= intake.moment(stamp) for k in picks)):
-            raise Refusal("Recheck the exact amp-confirm message and ask for a fresh numbered confirmation.")
+            raise Refusal("Recheck the exact intake.py confirm message and ask for a fresh numbered confirmation.")
     return reply, shown, picks
 
 

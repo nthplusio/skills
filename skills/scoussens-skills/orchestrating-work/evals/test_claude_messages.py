@@ -9,6 +9,7 @@ import unittest
 import uuid
 
 from test_acceptance import GoalRuns
+import test_intake
 from test_run import DECISIONS, SCRIPT
 
 SESSION = "11111111-1111-4111-8111-111111111111"
@@ -350,6 +351,21 @@ class ClaudeRequests(ClaudeSession):
         self.assertEqual([i["source"] for i in view["intake"]], [self.rows[0]["uuid"]])
 
 
+class ClaudeSavedFile(test_intake.SavedFile, ClaudeSession):
+    host, lead, principal = "Claude Code", SESSION, "local-user"
+
+    def ledger(self, *args):
+        subprocess.run([sys.executable, "-B", DECISIONS, *args, "--ledger", self.root / ".nthplusio-skills/decisions.json"],
+                       env=self.env, capture_output=True, check=True)
+
+    def type(self, words):
+        self.before = self.say("Hello")
+        return self.say(words), self.rows[-1]["timestamp"]
+
+    def withdraw(self):
+        self.say("Something else", parentUuid=self.before)
+
+
 class ClaudeCards(ClaudeSession):
     options = ("Use UTC", "Keep local time")
 
@@ -415,6 +431,33 @@ class ClaudeCards(ClaudeSession):
         self.rows.pop()
         self.save()
         self.ok("reserve", "--task", "dates")
+
+    def test_an_earlier_answer_without_a_letter_can_be_confirmed(self):
+        def confirm():
+            return subprocess.run([sys.executable, "-B", SCRIPT.with_name("intake.py"), "confirm", self.workspace, "D1"],
+                                  env=self.env, capture_output=True, text=True)
+
+        def link(ref, call):
+            return call("link-ruling", "--decision", "D1", "--part", "D1", "--purpose", "design", "--source-ref", ref,
+                        "--principal", "local-user", *self.writer())
+
+        self.ledger("add", "--question", "Which time zone?", "--recommendation", "Use UTC", "--why", "Dates differ",
+                    "--now", "Unsettled", "--option", "Use UTC", "--option", "Keep local time", "--block", "one/dates")
+        self.ledger("render")
+        card = self.show(self.ledger("card", "D1"))
+        self.ledger("shown", "D1", "--where", card, "--at", self.rows[-1]["timestamp"])
+        answer = self.say("Go with UTC please")
+        self.ledger("answer", "D1", "--ruling", "Go with UTC please", "--source", "owner", "--where", answer,
+                    "--at", self.rows[-1]["timestamp"])
+        link(answer, self.refused)
+        self.assertIn("intake.py confirm", link(self.say("Confirm D1a"), self.refused))
+        prompt = confirm()
+        self.assertEqual(prompt.returncode, 0, prompt.stderr)
+        self.assertIn('Earlier answer: "Go with UTC please"', prompt.stdout)
+        self.show(prompt.stdout.strip())
+        link(self.say("Confirm D1a"), self.ok)
+        self.env["CLAUDE_CODE_SESSION_ID"] = str(uuid.uuid4())
+        self.assertIn("the active lead's own conversation", confirm().stderr)
 
     def test_only_a_person_answering_the_card_on_screen_counts(self):
         body = self.ask()
