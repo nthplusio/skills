@@ -427,7 +427,7 @@ class AmpCardReplies(CardFixture):
         card = self.show()
         self.record_answer("Use UTC")
         self.publish(card)
-        result = self.lookup("amp-confirm", "D1")
+        result = self.lookup("confirm", "D1")
         self.assertEqual(result.returncode, 0, result.stderr)
         prompt = {**card, "protocolMessageID": "prompt", "createdAt": ago(0),
                   "content": [{"type": "text", "text": result.stdout.strip()}]}
@@ -435,7 +435,7 @@ class AmpCardReplies(CardFixture):
         for bad in ({**card, "hidden": True}, {**card, "content": [{"type": "text", "text": "**D1. Changed**"}]}):
             repeat = {**bad, "protocolMessageID": "repeat"}
             self.publish(card, repeat)
-            self.assertNotEqual(self.lookup("amp-confirm", "D1").returncode, 0)
+            self.assertNotEqual(self.lookup("confirm", "D1").returncode, 0)
             self.assertFalse(self.rulings(card, repeat, prompt, answer))
             self.assertFalse(self.rulings(card, prompt, repeat, answer))
             self.assertEqual(self.rulings(card, prompt, answer, repeat), {"D1": "a"})
@@ -515,13 +515,13 @@ class AmpCardReplies(CardFixture):
         self.record_answer("Use the first choice")
         self.record_answer("Prefer local dates", "D2")
         self.publish(one, two)
-        prompt = self.lookup("amp-confirm", "D1", "D2")
+        prompt = self.lookup("confirm", "D1", "D2")
         self.assertEqual(prompt.returncode, 0, prompt.stderr)
         recap = {**one, "protocolMessageID": "recap", "createdAt": ago(0),
                  "content": [{"type": "text", "text": prompt.stdout.strip()}]}
         answer = self.answer("Confirm D1a, D2b")
         self.assertFalse(self.rulings(one, recap, answer))
-        self.assertNotEqual(self.lookup("amp-confirm", "D1", "D2").returncode, 0)
+        self.assertNotEqual(self.lookup("confirm", "D1", "D2").returncode, 0)
         self.assertFalse(self.rulings(one, two, recap, self.answer("Confirm D1, D2")))
         self.assertEqual(self.rulings(one, two, recap, answer), {"D1": "a", "D2": "b"})
         self.enter()
@@ -533,7 +533,7 @@ class AmpCardReplies(CardFixture):
                           question=f"Worker start limit for goal {self.goal}?")
         self.record_answer("D3b", "D3")
         self.publish(one, two, recap, answer, limit)
-        self.assertNotEqual(self.lookup("amp-confirm", "D1", "D3").returncode, 0)
+        self.assertNotEqual(self.lookup("confirm", "D1", "D3").returncode, 0)
 
     def test_answer_from_the_export_reaches_a_reservation(self):
         self.publish(self.show(), self.answer("D1a"))
@@ -1120,7 +1120,7 @@ class AmpCardButtons(CardFixture):
                 self.assertIn("D3", why)
                 self.assertEqual(path.read_bytes(), original)
                 self.assertFalse(self.ok("next")["decisionQueue"]["pendingReplies"])
-        self.assertIn("D3", self.lookup("amp-confirm", "D1").stderr)
+        self.assertIn("D3", self.lookup("confirm", "D1").stderr)
         self.assertIn("D3", self.link("D2", reject=True))
         for words in ("D3a", "D3a. Use UTC"):
             self.publish(first, second, third, self.answer(words))
@@ -1334,7 +1334,7 @@ class AmpCardButtons(CardFixture):
                         return {**message, "meta": {**message.get("meta", {}), **flag}} if nested else {**message, **flag}
 
                     self.publish(marked(card), decision, marked(limit), reply)
-                    self.assertNotEqual(self.lookup("amp-confirm", "D1").returncode, 0)
+                    self.assertNotEqual(self.lookup("confirm", "D1").returncode, 0)
                     self.refused("reply-card", "--source-ref", "limit", "--principal", "owner", "--text", words, *self.writer())
                     self.publish(card, marked(decision), limit, marked(reply), *map(marked, controls))
                     self.enter()
@@ -1381,7 +1381,7 @@ class AmpCardButtons(CardFixture):
         card = self.show(at=ago(4))
         self.record_answer("Use UTC", at=ago(3))
         self.publish(card)
-        result = self.lookup("amp-confirm", "D1")
+        result = self.lookup("confirm", "D1")
         self.assertEqual(result.returncode, 0, result.stderr)
         prompt = {**card, "createdAt": ago(2), "content": [{"type": "text", "text": result.stdout.strip()}]}
         button = deepcopy(card)
@@ -1543,7 +1543,7 @@ class AmpCardButtons(CardFixture):
         card = self.show()
         self.record_answer("Use the first choice")
         self.publish(card)
-        result = self.lookup("amp-confirm", "D1")
+        result = self.lookup("confirm", "D1")
         self.assertEqual(result.returncode, 0, result.stderr)
         prompt = deepcopy(card)
         prompt.update(protocolMessageID="recap", createdAt=datetime.now(timezone.utc).isoformat())
@@ -1552,7 +1552,7 @@ class AmpCardButtons(CardFixture):
         for name, hidden in self.obscured(card):
             with self.subTest(history=name):
                 self.publish(hidden, prompt, reply)
-                self.assertNotEqual(self.lookup("amp-confirm", "D1").returncode, 0)
+                self.assertNotEqual(self.lookup("confirm", "D1").returncode, 0)
                 self.link(reject=True)
         for name, hidden in self.obscured(prompt):
             with self.subTest(prompt=name):
@@ -1809,7 +1809,7 @@ class AmpCardFormats(CardFixture):
         old["content"][1]["text"] = original + "\n\n" + markdown
         self.record_answer("Use the first choice", "D2")
         self.publish(card, reply, old)
-        result = self.lookup("amp-confirm", "D2")
+        result = self.lookup("confirm", "D2")
         self.assertEqual(result.returncode, 0, result.stderr)
         prompt = {**old, "protocolMessageID": "recap", "createdAt": ago(0),
                   "content": [{"type": "text", "text": result.stdout.strip()}]}
@@ -1833,7 +1833,7 @@ class AmpCardFormats(CardFixture):
         sources = self.lookup()
         self.assertEqual(sources.returncode, 0, sources.stderr)
         self.assertEqual([row["id"] for row in json.loads(sources.stdout) if row["kind"] in ("card", "ruling")], [])
-        self.assertNotEqual(self.lookup("amp-confirm", "D2").returncode, 0)
+        self.assertNotEqual(self.lookup("confirm", "D2").returncode, 0)
 
     def test_uncertain_neighbors_and_opening_dividers(self):
         card = self.show()
@@ -3210,8 +3210,8 @@ class Intake(GoalRuns):
         self.assertTrue(self.wide()["accepted"])
         self.original("reply", "ruling", "Actually, check the source", revision="v2", **reply)
         self.assertIn("changed", self.deliver(self.refused))
-        self.original("amp-confirm", "ruling", "Two sources suffice", **{**reply, "route": result["id"]})
-        final = self.write(*route, "decline", "--reason", "Owner confirmed the scope", "--answer-ref", "amp-confirm",
+        self.original("confirm", "ruling", "Two sources suffice", **{**reply, "route": result["id"]})
+        final = self.write(*route, "decline", "--reason", "Owner confirmed the scope", "--answer-ref", "confirm",
                            "--principal", "owner")["receipt"]
         self.ack(final)
         self.deliver(self.ok)
@@ -3627,8 +3627,8 @@ class Intake(GoalRuns):
         self.ok("reserve", "--task", "dates")
         self.use("one")
         self.record("resume", "go", "Keep waiting", *release, reject=True)
-        self.original("amp-confirm", "resume", "Sources confirmed", scope="one", pauseRef="hold")
-        self.record("resume", "amp-confirm", "Sources confirmed", *release)
+        self.original("confirm", "resume", "Sources confirmed", scope="one", pauseRef="hold")
+        self.record("resume", "confirm", "Sources confirmed", *release)
         self.enter()
         self.observe()
         self.assertEqual(self.ok("next")["launchable"], ["dates"])

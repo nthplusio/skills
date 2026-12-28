@@ -786,7 +786,7 @@ def main(argv=None):
     commands.add_parser("amp-sources").add_argument("workspace", type=Path)
     commands.add_parser("claude-sources", help="list the messages typed and the cards shown in this Claude Code session"
                         ).add_argument("workspace", type=Path)
-    confirm = commands.add_parser("amp-confirm", help="render earlier design cards and rulings for the owner")
+    confirm = commands.add_parser("confirm", help="render earlier design cards and rulings for the owner")
     confirm.add_argument("workspace", type=Path)
     confirm.add_argument("decisions", nargs="+")
     query = commands.add_parser("pending", help="0 clear or not-lead, 1 pending, 2 unknown")
@@ -808,8 +808,11 @@ def main(argv=None):
     import run as recorder
     try:
         run = recorder.Run(args.workspace)
-        snapshot = claude_snapshot(run) if args.command == "claude-sources" else amp_snapshot(run)
-        if args.command == "amp-confirm":
+        live = {"claude-sources": CLAUDE, "amp-sources": "Amp"}.get(args.command) or lead_host(run)
+        if not live:
+            raise Refusal("run confirm in the active lead's own conversation")
+        snapshot = READERS[live](run)
+        if args.command == "confirm":
             print(amp_cards.confirmation(run, args.decisions, snapshot["ampTimeline"]["latest"]))
             parser.exit()
     except (Refusal, recorder.Refusal) as error:
