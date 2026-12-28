@@ -27,9 +27,9 @@ or permission to send:
 | Tables, cost breakdowns, anything columnar | Artifact or PDF — email clients mangle tables |
 | Fewer than roughly 300 words | Email draft, unless another output is fixed |
 
-Offering both an Artifact and a Markdown summary is often right — the link for
-the detail, a short summary in the email body so the recipient reads something
-without clicking.
+An Artifact or a PDF travels with the cover email from
+[proposal-template.md](proposal-template.md#the-cover-email), so the recipient
+reads the decision and the main cost without clicking.
 
 ## Artifact
 
@@ -102,8 +102,12 @@ screen styles:
   caption { break-after: avoid; }         /* keep the caption with its table */
   h2, h3 { break-after: avoid; }          /* no heading orphaned at a page foot */
   a::after { content: " (" attr(href) ")"; font-size: 9pt; }
+  .appendix { break-before: page; }       /* the body and the appendix stay apart */
 }
 ```
+
+Count the pages of the rendered file: about two for the body, then one for the
+appendix. When the body runs over, cut words before you change type or margins.
 
 Three failures account for nearly every bad proposal PDF, and all three are
 invisible in the source:
@@ -135,7 +139,11 @@ writing constraint, not a styling one:
 
 - Heading levels carry the hierarchy. Nothing else will.
 - Keep tables to three columns or fewer, or replace them with a short labelled
-  list. Wide Markdown tables are unreadable in a phone mail client.
+  list. Wide Markdown tables are unreadable in a phone mail client. The
+  template's **Decisions for later** table has four, so write it as a list in an
+  email body. A Markdown file keeps the table.
+- When the email is the whole proposal, keep the template's order and drop the
+  sections that have nothing to say. It needs no separate cover email.
 - Put each reference or identifier on its own line so it survives pasting.
 - No theme survives. Do not spend effort on one.
 

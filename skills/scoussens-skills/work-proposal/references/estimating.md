@@ -25,10 +25,12 @@ recent item, what it involved, and what it actually took. Size everything
 relative to that, and if the user later corrects the scale, rescale
 proportionally rather than re-deriving.
 
-Whatever the multiplier, say on the page why the hours look the way they do.
+Whatever the multiplier, say in one sentence under the cost table why the hours
+look the way they do.
 A reader who sees nine hours for work described as touching four layers will
 assume you misunderstood the scope unless a sentence explains it. State the
-delivery model plainly and say whether the saving is passed on or kept.
+delivery model plainly, without naming tools, and say whether the saving is
+passed on or kept.
 
 ## Read before you size
 
@@ -58,8 +60,10 @@ call sites and a change behind fifty are not the same change.
 
 ## What the code tells you that the ticket does not
 
-Patterns worth naming on the page when you find them, because each one explains
-a number that would otherwise look arbitrary:
+Patterns worth naming when you find them, because each one explains a number
+that would otherwise look arbitrary. The one behind the largest or most
+surprising line goes under the cost table in a sentence. The rest go in the
+document for the technical reader.
 
 **Dead scaffolding.** A column, enum, or flag that exists and nothing reads.
 Grep for it excluding generated code. If nothing consults it, the item is
@@ -78,7 +82,7 @@ reason a cheap-sounding item is not cheap.
 
 **The shared surface.** Several items landing in the same file or component.
 Worth pairing them in the sequencing so the surface is touched once. Name the
-pairing on the page — it reads as competence and it is true.
+pairing under the stage table — it reads as competence and it is true.
 
 ## Ranges, and what the two ends mean
 
@@ -94,8 +98,8 @@ comparing two proposals reads the padding as the price.
 
 Keep the ratio between the ends proportional to what you actually do not know.
 A well-understood item is a narrow range. An item with an unresolved
-architectural fork inside it is a wide one — or belongs in the unpriced
-section instead.
+architectural fork inside it is a wide one — or belongs under **Not priced
+yet** instead.
 
 ## Points and hours are different currencies
 
@@ -112,7 +116,7 @@ and explain the revised estimate in the authorized update.
 
 ## Items you cannot price yet
 
-An item belongs in its own unpriced section when a decision that is not yours
+An item belongs under **Not priced yet** in the cost section when a decision that is not yours
 would change the number by more than the range would cover. Two common shapes:
 
 - **The client owes an answer.** Logistics, policy, which of three behaviours

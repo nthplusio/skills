@@ -306,7 +306,7 @@
     {
       "name": "work-proposal",
       "source": "./skills/scoussens-skills/work-proposal",
-      "description": "Drafts client proposals with code-grounded effort, agreed commercial terms, and explicit unknowns, as HTML, PDF, or email-ready Markdown. Use when asked to scope and price work, quote a phase or epic, or write a proposal or SOW. Not for estimating one ticket, internal sprint planning, or timing a single change. Drafting does not authorize tracker edits, sending, or publication.",
+      "description": "Drafts two-page client plans and proposals that open with the one decision the reader has to make, with code-grounded effort, agreed commercial terms, and explicit unknowns, as HTML, PDF, or email-ready Markdown. Use when asked to scope and price work, quote a phase or epic, or write a client plan, proposal, SOW, or its cover email. Not for estimating one ticket, internal sprint planning, or timing a single change. Drafting does not authorize tracker edits, sending, or publication.",
       "category": "productivity",
       "strict": false,
       "dependencies": [
