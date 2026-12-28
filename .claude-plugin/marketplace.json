@@ -48,6 +48,14 @@
       "homepage": "https://github.com/nthplusio/skills/tree/main/skills/scoussens-skills/auditing-business-rules"
     },
     {
+      "name": "auditing-ontology",
+      "source": "./skills/scoussens-skills/auditing-ontology",
+      "description": "Audits whether a codebase names, types and links its things consistently enough to answer \"what caused this?\", and ranks fixes by value against effort, each with file and line evidence. Use when asked to review a codebase for ontology, knowledge graph, shared vocabulary or root-cause improvements, when the same customer or service has different IDs in different places, when AI output is saved unchecked, or when nobody can trace an error to a deploy.",
+      "category": "productivity",
+      "strict": false,
+      "homepage": "https://github.com/nthplusio/skills/tree/main/skills/scoussens-skills/auditing-ontology"
+    },
+    {
       "name": "business-rules-catalogue",
       "source": "./skills/scoussens-skills/business-rules-catalogue",
       "description": "Derives code-enforced business rules, has a second reader check them, and builds an explorer for business owners to review and export corrections. Use only when explicitly asked to catalogue business logic, find where it lives, or refresh the rules explorer. Not for explaining one function, reviewing a PR, or documenting an API.",
