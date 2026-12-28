@@ -50,6 +50,84 @@ class AmpFixture(GoalRuns):
         return len(Path(str(self.export) + ".calls").read_text().splitlines())
 
 
+class SavedFile:
+    """A saved observation file beside a lead conversation the recorder can read. Every such host runs these tests."""
+
+    def save_file(self, host, words, at, conversation, source="M-saved", **permission):
+        lead = json.loads(next((self.workspace.parent / "leads").glob("*.json")).read_text())
+        self.host_file.write_text(json.dumps({
+            "host": host, "lead": lead["id"], "lineage": lead["lineage"], "ownershipRevision": 1,
+            "owners": {self.goal: [self.principal]}, "messages": [{
+                "conversation": conversation, "id": source, "author": self.principal, "revision": "0", "at": at,
+                "observedAt": ago(0), "text": words, "parts": {"1": {"goal": self.goal, "scope": "goal", **permission}}}]}))
+        self.env["ORCHESTRATE_OBSERVATIONS"] = str(self.host_file)
+
+    def approve(self, source):
+        return self.run_cli("grant", "--source-channel", "owner-direct", "--authenticated", "--action", "push", "--target",
+                            "feature", "--source-ref", source, "--principal", self.principal, *self.writer())
+
+    def decided(self, words, at):
+        self.ledger("import", "--kind", "ask", "--question", "Which source wins?", "--ruling", words, "--where", "M-saved", "--at", at)
+
+    def link(self, purpose):
+        return self.run_cli("link-ruling", "--decision", "D1", "--purpose", purpose, "--conversation", "planner",
+                            "--source-ref", "M-saved", "--principal", self.principal, *self.writer())
+
+    def test_a_saved_file_cannot_supply_or_restore_an_approval(self):
+        words = f"Allow push on feature for goal {self.goal}"
+        source, at = self.type(words)
+        for host in (self.host, self.host.lower(), "another host"):
+            with self.subTest(host=host):
+                grant = {"kind": "grant", "action": "push", "target": "feature", "effect": "allow"}
+                self.save_file(host, words, at, self.lead, source, **grant)
+                self.assertEqual(self.approve(source).returncode, 0)
+                self.withdraw()
+                self.assertEqual(self.approve(source).returncode, 1)
+                self.assertEqual(self.run_cli("effect", "--intend", "push", "--target", "feature", *self.writer()).returncode, 1)
+                for conversation in (self.lead, "planner"):
+                    self.save_file(host, words, at, conversation, **grant)
+                    self.assertEqual(self.approve("M-saved").returncode, 1)
+                source, at = self.type(words)
+
+    def test_a_saved_label_cannot_turn_a_lead_message_into_a_release(self):
+        words = f"Pause goal {self.goal} until Monday"
+        pause, _ = self.type(words)
+        self.ok("record", "--kind", "pause", "--scope", "goal", "--principal", self.principal, "--source-ref", pause,
+                "--text", words, *self.writer())
+        source, at = self.type("Hello there")
+        self.save_file(self.host, "Hello there", at, self.lead, source, kind="resume", pauseRef=pause)
+        self.refused("record", "--kind", "resume", "--scope", "goal", "--principal", self.principal, "--source-ref", source,
+                     "--pause-ref", pause, "--text", "Hello there", *self.writer())
+
+    def test_a_saved_file_supplies_another_conversation_but_never_a_launch_limit(self):
+        self.type("Hello")
+        at = ago(0)
+        self.decided("The newer one", at)
+        self.save_file(self.host, "The newer one", at, "planner", kind="ruling", purpose="budget", ceiling=None)
+        self.assertIn("offer the exact option as a button", self.link("budget").stderr)
+        self.save_file(self.host, "The newer one", at, "planner", kind="ruling", purpose="design")
+        done = self.link("design")
+        self.assertEqual(done.returncode, 0, done.stderr)
+
+
+class AmpSavedFile(SavedFile, AmpFixture):
+    host, lead, principal = "Amp", "lead", "owner"
+
+    def ledger(self, *args):
+        subprocess.run([sys.executable, "-B", test_run.DECISIONS, *args, "--ledger",
+                        self.root / ".nthplusio-skills/decisions.json"], env=self.env, capture_output=True, check=True)
+
+    def type(self, words):
+        self.sent = getattr(self, "sent", 0) + 1
+        message = {**self.message, "protocolMessageID": f"M-{self.sent}", "createdAt": ago(0),
+                   "content": [{"type": "text", "text": words}]}
+        self.publish(message)
+        return message["protocolMessageID"], message["createdAt"]
+
+    def withdraw(self):
+        self.publish()
+
+
 class RequestFixture(AmpFixture):
     speed = "Cut verification time by 80% without any loss of validation or proof of verification"
 
@@ -3132,8 +3210,8 @@ class Intake(GoalRuns):
         self.assertTrue(self.wide()["accepted"])
         self.original("reply", "ruling", "Actually, check the source", revision="v2", **reply)
         self.assertIn("changed", self.deliver(self.refused))
-        self.original("confirm", "ruling", "Two sources suffice", **{**reply, "route": result["id"]})
-        final = self.write(*route, "decline", "--reason", "Owner confirmed the scope", "--answer-ref", "confirm",
+        self.original("amp-confirm", "ruling", "Two sources suffice", **{**reply, "route": result["id"]})
+        final = self.write(*route, "decline", "--reason", "Owner confirmed the scope", "--answer-ref", "amp-confirm",
                            "--principal", "owner")["receipt"]
         self.ack(final)
         self.deliver(self.ok)
@@ -3549,8 +3627,8 @@ class Intake(GoalRuns):
         self.ok("reserve", "--task", "dates")
         self.use("one")
         self.record("resume", "go", "Keep waiting", *release, reject=True)
-        self.original("confirm", "resume", "Sources confirmed", scope="one", pauseRef="hold")
-        self.record("resume", "confirm", "Sources confirmed", *release)
+        self.original("amp-confirm", "resume", "Sources confirmed", scope="one", pauseRef="hold")
+        self.record("resume", "amp-confirm", "Sources confirmed", *release)
         self.enter()
         self.observe()
         self.assertEqual(self.ok("next")["launchable"], ["dates"])

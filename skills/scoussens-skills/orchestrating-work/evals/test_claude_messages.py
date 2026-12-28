@@ -9,6 +9,7 @@ import unittest
 import uuid
 
 from test_acceptance import GoalRuns
+import test_intake
 from test_run import DECISIONS, SCRIPT
 
 SESSION = "11111111-1111-4111-8111-111111111111"
@@ -348,6 +349,21 @@ class ClaudeRequests(ClaudeSession):
         view = self.ok("next", writer=new)
         self.assertFalse(view["intakeRanges"]["lead"].get("gap"))
         self.assertEqual([i["source"] for i in view["intake"]], [self.rows[0]["uuid"]])
+
+
+class ClaudeSavedFile(test_intake.SavedFile, ClaudeSession):
+    host, lead, principal = "Claude Code", SESSION, "local-user"
+
+    def ledger(self, *args):
+        subprocess.run([sys.executable, "-B", DECISIONS, *args, "--ledger", self.root / ".nthplusio-skills/decisions.json"],
+                       env=self.env, capture_output=True, check=True)
+
+    def type(self, words):
+        self.before = self.say("Hello")
+        return self.say(words), self.rows[-1]["timestamp"]
+
+    def withdraw(self):
+        self.say("Something else", parentUuid=self.before)
 
 
 class ClaudeCards(ClaudeSession):
