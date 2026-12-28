@@ -1413,7 +1413,7 @@ class Run:
             return False
         target = self.rows.get(self.tasks.get(row["name"], {}).get("verifies"))
         return bool(target and row["verifiedAttempt"] is not None and target["attempts"] > row["verifiedAttempt"]
-                    and target["resultStatus"] == "success")
+                    and target["resultStatus"] == "success") or bool(self.stale(row))
 
     def limit(self, row):
         """Next reassessment boundary, measured from the last change of approach or input."""
@@ -1446,12 +1446,17 @@ class Run:
                    and v["verifiedAttempt"] == row["attempts"] for v in self.verifiers(row["name"]))
 
     def stale(self, row):
-        """For a final check that passed: the tasks that finished after it started, which its verdict does not cover."""
-        if not self.final(row) or row["resultStatus"] != "success" or not row["startedAt"]:
+        """For a check that passed: the tasks that finished after it started, which its verdict does not cover. A final
+        check answers for every task. A check of one task answers for the others it lists; verifiedAttempt says
+        whether it covers that task."""
+        if row["type"] != "verifier" or row["resultStatus"] != "success" or not row["startedAt"]:
             return []
+        reads = self.rows if self.final(row) else sibling("verification").covers(self, row["name"]) - {
+            self.tasks[row["name"]]["verifies"]}
         began = datetime.fromisoformat(row["startedAt"])
         coordination = sibling("coordination")
-        return [r["name"] for r in self.rows.values() if r["type"] != "verifier" and r["status"] != "pruned"
+        return [r["name"] for r in self.rows.values()
+                if r["name"] in reads and r["type"] != "verifier" and r["status"] != "pruned"
                 and not self.superseded(r["name"]) and not coordination.is_monitor(self.tasks.get(r["name"]))
                 and r["finishedAt"] and datetime.fromisoformat(r["finishedAt"]) > began]
 
@@ -1654,6 +1659,10 @@ class Run:
         """When this check is worth running. Advice only: no launch rule reads it."""
         return sibling("verification").advise(self, name, free, (quality or {}).get("findings"))
 
+    def vouches(self, row):
+        """Whether a check's pass lets the tasks that wait on it start."""
+        return row["status"] != "pruned" and self.passed(row) and sibling("verification").current(self, row["name"])
+
     def unmet(self, row):
         task = self.tasks.get(row["name"], {})
         target = task.get("verifies") if row["type"] == "verifier" else None
@@ -1663,11 +1672,13 @@ class Run:
             if dep is None:
                 out.append(wanted)
             elif self.superseded(wanted):  # it waits for what replaces it, passed and integrated
-                out += [leaf for leaf in self.uncleared(wanted) if leaf not in out]
+                out += [leaf for leaf in self.leaves(wanted) if not (
+                    self.vouches(self.rows[leaf]) if leaf in self.rows and self.rows[leaf]["type"] == "verifier"
+                    else self.cleared(leaf))]
             elif wanted == target:
                 if dep["status"] != "handed-off" or dep["resultStatus"] != "success":
                     out.append(wanted)
-            elif not self.passed(dep):
+            elif not (self.vouches(dep) if dep["type"] == "verifier" else self.passed(dep)):
                 out.append(wanted)
         return list(dict.fromkeys(out + self.unintegrated(row)))
 
@@ -6066,7 +6077,7 @@ def work_status(run, row, out):
         why = (f"{', '.join(run.stale(row))} finished after this check started" if run.stale(row) else run.moved(row))
         return ({"state": "awaiting_acceptance", "summary": "Passed, but later work needs checking again.",
                  "reason": f"{reason}; {why}"},
-                "The check runs again on the integrated result.")
+                "The check runs again on the current result.")
     if changes_files(run.tasks.get(name, {})):
         if run.integrated(row):
             where = row["integration"]["commit"] or "in place"

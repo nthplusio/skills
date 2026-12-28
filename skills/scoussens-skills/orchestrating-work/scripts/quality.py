@@ -876,7 +876,8 @@ def closing_revisions(run, top, head):
         revision = evidence["candidate"]["commit"]
         if head != revision and revision.startswith(result["ref"]):
             candidates[row["name"]] = revision
-    if not candidates or any(run.stale(row) for row in run.rows.values() if not run.superseded(row["name"])):
+    if not candidates or any(run.stale(row) for row in run.rows.values()
+                             if row["status"] != "pruned" and not run.superseded(row["name"])):
         return {}
     repo_plan = recorder().sibling("repo_plan")
     try:

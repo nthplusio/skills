@@ -1,5 +1,6 @@
-"""Advice on when an independent check is worth running. It reads the run and changes nothing: reserve and dispatch
-accept a check whatever this says. references/verification.md explains the questions behind it."""
+"""What an independent check's pass covers, and advice on when a check is worth running. It reads the run and changes
+nothing. A task that waits on a check starts only while its pass is current; the advice never refuses a launch.
+references/verification.md explains both."""
 
 from datetime import datetime
 
@@ -10,11 +11,16 @@ BATCH = 5  # unchecked changes that end the wait for a group; a first guess, to 
 
 
 def covers(run, name):
-    """The work a check reads: the task it verifies and everything its dependsOn stands for."""
-    task = run.tasks.get(name, {})
-    wanted = ([task["verifies"]] if task.get("verifies") else []) + (task.get("dependsOn") or [])
-    return {leaf for item in wanted for leaf in run.leaves(item)
-            if leaf in run.rows and run.rows[leaf]["type"] != "verifier"}
+    """The work a check answers for: the task it verifies and everything its dependsOn stands for, including the work
+    covered by any check listed there."""
+    found, seen, queue = set(), {name}, [name]
+    while queue:
+        task = run.tasks.get(queue.pop(), {})
+        wanted = ([task["verifies"]] if task.get("verifies") else []) + (task.get("dependsOn") or [])
+        for leaf in {leaf for item in wanted for leaf in run.leaves(item) if leaf in run.rows} - seen:
+            seen.add(leaf)
+            queue.append(leaf) if run.rows[leaf]["type"] == "verifier" else found.add(leaf)
+    return found
 
 
 def groups(run, names):
@@ -100,11 +106,16 @@ def checked(run, name, row, task):
     """Whether a check's pass covers this task's latest attempt."""
     if row["status"] != "handed-off" or row["resultStatus"] != "success" or task not in covers(run, name):
         return False
-    if run.final(row):
-        return task not in run.stale(row)
-    if task == run.tasks[name]["verifies"]:
+    if task == run.tasks[name].get("verifies"):
         return row["verifiedAttempt"] == run.rows[task]["attempts"]
-    return datetime.fromisoformat(run.rows[task]["finishedAt"]) <= datetime.fromisoformat(row["startedAt"])
+    return task not in run.stale(row)
+
+
+def current(run, name):
+    """Whether a check's pass covers the latest attempt of all the work it lists. Work outside the check never takes
+    this away, and neither does a monitor, which produces nothing to check."""
+    return all(landed(run.rows[task]) and checked(run, name, run.rows[name], task) for task in covers(run, name)
+               if not coordination.is_monitor(run.tasks.get(task)))
 
 
 def untouched(run, row, members, work):
