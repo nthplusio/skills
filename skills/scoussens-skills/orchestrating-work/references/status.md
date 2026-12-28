@@ -5,6 +5,8 @@ Every write the recorder makes also refreshes two files in the run's workspace, 
 - `report.md`, the lead's and owner's reading of where the run stands.
 - `status.json`, the same facts in the `dashboard` skill's schema 3 shape.
 
+The refresh runs once, when the command releases the run lock, after the checkpoint. It uses recorded facts, as `next` does.
+
 Both come from one pass over the run (`overview`), so they count a task the same way. Nobody runs a command to keep them current. `run.py report` and `run.py status` still exist: `report` gives the owner the report and moves their cursor, and `status --link-prefix URL` sets the link prefix.
 
 A write that cannot refresh a view (a file is not writable, say) prints `warning:` on stderr and keeps the write. Run `report` once the cause is fixed.

@@ -152,7 +152,7 @@ def save(workspace, record):
     record["revision"] = record.get("revision", 0) + 1
     store = recorder().sibling("persistence")
     store.atomic_write(path, store.encode(record))
-    store.saved(workspace)
+    store.changed(workspace)
 
 
 def plan_criteria(plan):
@@ -876,7 +876,8 @@ def closing_revisions(run, top, head):
         revision = evidence["candidate"]["commit"]
         if head != revision and revision.startswith(result["ref"]):
             candidates[row["name"]] = revision
-    if not candidates or any(run.stale(row) for row in run.rows.values() if not run.superseded(row["name"])):
+    if not candidates or any(run.stale(row) for row in run.rows.values()
+                             if row["status"] != "pruned" and not run.superseded(row["name"])):
         return {}
     repo_plan = recorder().sibling("repo_plan")
     try:
@@ -1064,10 +1065,7 @@ def locked(args, body):
                 run_module.seen_check(run, args.seen)
                 if run.ledger_fault:
                     raise Refusal(run.ledger_fault)
-            receipt = body(run)
-            if isinstance(receipt, dict) and not receipt.get("unchanged"):
-                run.refresh_views()
-            return receipt
+            return body(run)
     except (run_module.Refusal, run_module.sibling("persistence").Refusal) as err:
         raise Refusal(str(err))
 

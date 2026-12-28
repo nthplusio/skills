@@ -83,6 +83,7 @@ The recorder reads back the card you showed and the answer typed after it. Follo
 
 An answer must name every number and letter, such as `D7a`, `7 a. 8 b.` or `7a and 8b`, and nothing else. When no `ruling` row appears for an answer, record nothing and ask for a numbered reply. An answer typed before its card appeared does not count, even if it reached you afterwards.
 
+- **Earlier answer without a letter:** if the owner answered a design card in words such as "Go with UTC" and no claim exists for it, run `python3 -B <skill>/scripts/intake.py confirm <workspace> D7`. Check the earlier wording and show the exact output alone. The owner types `Confirm D7a`. Then use `link-ruling` with that message. For missing evidence, show a new card.
 - **Launch limit:** use the question and options in [Amp's launch card](amp.md#link-a-card-reply). The owner types the number, letter and whole option, such as `D7a. Limit goal <goal-id> to 5 worker starts.` Then run `budget`.
 - **Requirement change:** use a [requirement card](amp.md#change-a-requirement). The owner types `D7a`. Then run `quality.py amend`.
 - **Card with steps:** the owner types `D7 done` and nothing else.

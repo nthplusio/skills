@@ -316,27 +316,24 @@ def lead_page(lead, host):
     return page
 
 
-def builtin_amp():
-    return "ORCHESTRATE_OBSERVATIONS" not in os.environ and bool(os.getenv("AMP_CURRENT_THREAD_ID"))
+READERS = {CLAUDE: claude_snapshot, "Amp": amp_snapshot}
 
 
-def builtin_claude(run):
-    session = os.getenv("CLAUDE_CODE_SESSION_ID")
-    return ("ORCHESTRATE_OBSERVATIONS" not in os.environ and text(session) and hasattr(run, "lead")
-            and session == run.lead["handle"])
-
-
-def reads_lead(run):
-    """Whether the recorder itself reads the lead conversation, its requests and its cards on this host."""
-    return builtin_claude(run) or builtin_amp()
+def lead_host(run):
+    """The host whose own record of the lead conversation this command can read, or None."""
+    handle = getattr(run, "lead", {}).get("handle")
+    if text(handle):
+        if os.getenv("CLAUDE_CODE_SESSION_ID") == handle:
+            return CLAUDE
+        if os.getenv("AMP_CURRENT_THREAD_ID") == handle:
+            return "Amp"
 
 
 def adapter(run):
     """Only the lead's adapter sets this environment. No command accepts a path or a claim of authorship."""
-    if builtin_claude(run):
-        return claude_snapshot(run)
-    if builtin_amp():
-        return amp_snapshot(run)
+    live = lead_host(run)
+    if "ORCHESTRATE_OBSERVATIONS" not in os.environ and (live or os.getenv("AMP_CURRENT_THREAD_ID")):
+        return READERS[live or "Amp"](run)
     path = Path(os.getenv("ORCHESTRATE_OBSERVATIONS", ""))
     try:
         if not path.is_absolute() or not path.is_file() or Path(run.meta["root"]).resolve() in path.resolve().parents:
@@ -357,9 +354,10 @@ def adapter(run):
     except (OSError, ValueError, TypeError):
         raise Refusal("original host observation unavailable for this ownership revision; retain the proposal "
                       "with intake and ask once for confirmation through a verifiable channel")
-    if host["host"].casefold() == "amp":
+    # A file never speaks for a lead conversation that can be read, whatever host it names.
+    if live := live or next((name for name in READERS if name.casefold() == host["host"].casefold()), None):
         # Keep specialist evidence, but never let a saved control outlive its original.
-        fresh = amp_snapshot(run)
+        fresh = READERS[live](run)
         saved = [m for m in host.get("messages", []) if isinstance(m.get("parts"), dict)
                  and not any(isinstance(p, dict) and p.get("kind") in ("grant", "revoke", "cancel")
                              for p in m["parts"].values())]
@@ -369,13 +367,13 @@ def adapter(run):
                        ("conversation", "id", "author", "revision", "at", "text"))]
             if (message["author"] and len(matches) == 1 and message_origin(matches[0]) == "original"
                     and matches[0]["parts"] and not message["edited"]
+                    and not any(isinstance(p, dict) and p.get("kind") in ("pause", "resume") for p in matches[0]["parts"].values())
                     and message["parts"]["1"]["kind"] == "request"):
                 message["parts"] = matches[0]["parts"]
         host["messages"] = [m for m in saved if m.get("conversation") != run.lead["handle"]] + fresh["messages"]
         host["owners"].update(fresh["owners"])
-        host.update(host="Amp", through=fresh.get("through"), prompts=fresh.get("prompts", []))
-        if "ampTimeline" in fresh:
-            host["ampTimeline"] = fresh["ampTimeline"]
+        host.update(host=live, through=fresh.get("through"), prompts=fresh.get("prompts", []))
+        host.update({key: fresh[key] for key in ("ampTimeline", "rewound") if key in fresh})
     elif page := lead_page(run.lead, host):
         host["through"] = page["through"]
         known = {r["source"] for r in run.lead.get("intake", {}).values() if r.get("direct")}
@@ -471,7 +469,7 @@ def observe(run, source, conversation, part, principal, *, rule=False, words=Non
         raise Refusal("the observed author does not own this goal")
     parts = original.get("parts")
     permission = parts.get(part) if isinstance(parts, dict) else None
-    if host["host"] == "Amp" and isinstance(permission, dict) and permission.get("purpose") == "budget":
+    if host["host"] in LOOKUP and isinstance(permission, dict) and permission.get("purpose") == "budget":
         raise Refusal(LAUNCH_CARD)
     if member and member != "goal" and member not in run.goal["members"]:
         raise Refusal("the observed source belongs to another goal")
@@ -713,8 +711,7 @@ def save(run, label, *, data=None):
         writes.append((path, store.file_sha(path), store.encode(record)))
     if writes:
         store.commit(records, label, writes)
-        run.refresh_views()
-        store.saved(run.workspace)
+        store.changed(run.workspace)
     return bool(writes)
 
 
@@ -789,7 +786,7 @@ def main(argv=None):
     commands.add_parser("amp-sources").add_argument("workspace", type=Path)
     commands.add_parser("claude-sources", help="list the messages typed and the cards shown in this Claude Code session"
                         ).add_argument("workspace", type=Path)
-    confirm = commands.add_parser("amp-confirm", help="render earlier design cards and rulings for the owner")
+    confirm = commands.add_parser("confirm", help="render earlier design cards and rulings for the owner")
     confirm.add_argument("workspace", type=Path)
     confirm.add_argument("decisions", nargs="+")
     query = commands.add_parser("pending", help="0 clear or not-lead, 1 pending, 2 unknown")
@@ -811,8 +808,11 @@ def main(argv=None):
     import run as recorder
     try:
         run = recorder.Run(args.workspace)
-        snapshot = claude_snapshot(run) if args.command == "claude-sources" else amp_snapshot(run)
-        if args.command == "amp-confirm":
+        live = {"claude-sources": CLAUDE, "amp-sources": "Amp"}.get(args.command) or lead_host(run)
+        if not live:
+            raise Refusal("run confirm in the active lead's own conversation")
+        snapshot = READERS[live](run)
+        if args.command == "confirm":
             print(amp_cards.confirmation(run, args.decisions, snapshot["ampTimeline"]["latest"]))
             parser.exit()
     except (Refusal, recorder.Refusal) as error:

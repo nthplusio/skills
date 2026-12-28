@@ -1413,7 +1413,7 @@ class Run:
             return False
         target = self.rows.get(self.tasks.get(row["name"], {}).get("verifies"))
         return bool(target and row["verifiedAttempt"] is not None and target["attempts"] > row["verifiedAttempt"]
-                    and target["resultStatus"] == "success")
+                    and target["resultStatus"] == "success") or bool(self.stale(row))
 
     def limit(self, row):
         """Next reassessment boundary, measured from the last change of approach or input."""
@@ -1446,12 +1446,17 @@ class Run:
                    and v["verifiedAttempt"] == row["attempts"] for v in self.verifiers(row["name"]))
 
     def stale(self, row):
-        """For a final check that passed: the tasks that finished after it started, which its verdict does not cover."""
-        if not self.final(row) or row["resultStatus"] != "success" or not row["startedAt"]:
+        """For a check that passed: the tasks that finished after it started, which its verdict does not cover. A final
+        check answers for every task. A check of one task answers for the others it lists; verifiedAttempt says
+        whether it covers that task."""
+        if row["type"] != "verifier" or row["resultStatus"] != "success" or not row["startedAt"]:
             return []
+        reads = self.rows if self.final(row) else sibling("verification").covers(self, row["name"]) - {
+            self.tasks[row["name"]]["verifies"]}
         began = datetime.fromisoformat(row["startedAt"])
         coordination = sibling("coordination")
-        return [r["name"] for r in self.rows.values() if r["type"] != "verifier" and r["status"] != "pruned"
+        return [r["name"] for r in self.rows.values()
+                if r["name"] in reads and r["type"] != "verifier" and r["status"] != "pruned"
                 and not self.superseded(r["name"]) and not coordination.is_monitor(self.tasks.get(r["name"]))
                 and r["finishedAt"] and datetime.fromisoformat(r["finishedAt"]) > began]
 
@@ -1654,6 +1659,10 @@ class Run:
         """When this check is worth running. Advice only: no launch rule reads it."""
         return sibling("verification").advise(self, name, free, (quality or {}).get("findings"))
 
+    def vouches(self, row):
+        """Whether a check's pass lets the tasks that wait on it start."""
+        return row["status"] != "pruned" and self.passed(row) and sibling("verification").current(self, row["name"])
+
     def unmet(self, row):
         task = self.tasks.get(row["name"], {})
         target = task.get("verifies") if row["type"] == "verifier" else None
@@ -1663,11 +1672,13 @@ class Run:
             if dep is None:
                 out.append(wanted)
             elif self.superseded(wanted):  # it waits for what replaces it, passed and integrated
-                out += [leaf for leaf in self.uncleared(wanted) if leaf not in out]
+                out += [leaf for leaf in self.leaves(wanted) if not (
+                    self.vouches(self.rows[leaf]) if leaf in self.rows and self.rows[leaf]["type"] == "verifier"
+                    else self.cleared(leaf))]
             elif wanted == target:
                 if dep["status"] != "handed-off" or dep["resultStatus"] != "success":
                     out.append(wanted)
-            elif not self.passed(dep):
+            elif not (self.vouches(dep) if dep["type"] == "verifier" else self.passed(dep)):
                 out.append(wanted)
         return list(dict.fromkeys(out + self.unintegrated(row)))
 
@@ -2555,14 +2566,6 @@ class Run:
             os.replace(scratch, path)
         return out
 
-    def refresh_views(self):
-        """After a save: bring report.md and status.json up to the run as it now is. The write that called it has
-        happened and stays, so a view that cannot be written is a warning, not a refusal."""
-        try:
-            Run(self.workspace).write_views()
-        except (Refusal, OSError, ValueError, KeyError, lifecycle().LifecycleError, sibling("persistence").Refusal) as err:
-            print(f"warning: report.md and status.json were not refreshed ({err}); run report and status", file=sys.stderr)
-
     def since_report(self, out):
         """What the owner would want to hear about that happened after report.md was last written."""
         events = []
@@ -2789,23 +2792,54 @@ class Run:
             self.settings["ledgerRequired"] = True
         self.state["tasks"] = list(self.rows.values())
         write_state(self.workspace, self.state, self.quality if with_findings else None, life)
-        self.write_weights()
-        self.refresh_views()
-        sibling("persistence").saved(self.workspace)  # after the views, so the checkpoint holds them too
+        sibling("persistence").changed(self.workspace)
 
     def attention(self, message):
         self.state["attention"].append({"at": now(), "message": message})
 
 
+def finish_writes(workspaces):
+    """Bring the generated files of each changed run up to its records, then checkpoint. The writes have happened
+    and stay, so a file that cannot be written is a warning, not a refusal. The checkpoint holds the weights and
+    the cursor, so they come before it. The views say whether the checkpoint is current, so they come after it."""
+    store = sibling("persistence")
+    failures = (Refusal, OSError, ValueError, KeyError, lifecycle().LifecycleError, store.Refusal)
+    recorded = intake.recorded_view.set(True)  # as next reads the run: a refresh never waits on a host export
+    try:
+        for workspace in workspaces:
+            try:
+                run = Run(workspace)
+                run.write_weights()
+                if not (run.workspace / CURSOR).exists():
+                    run.write_cursor(run.cursor())
+            except failures as err:
+                print(f"warning: {WEIGHTS} was not refreshed ({err}); the next write tries again", file=sys.stderr)
+        for workspace in workspaces:
+            store.saved(workspace)
+        for workspace in workspaces:
+            try:
+                Run(workspace).write_views()
+            except failures as err:
+                print(f"warning: report.md and status.json were not refreshed ({err}); run report and status",
+                      file=sys.stderr)
+    finally:
+        intake.recorded_view.reset(recorded)
+
+
 @contextmanager
 def Lock(workspace):
-    """Serialize ownership, reservations and capacity across all runs in this boundary."""
+    """Serialize ownership, reservations and capacity across all runs in this boundary. Releasing it finishes what
+    the command wrote, also when the command was refused after a first write."""
     store = sibling("persistence")
     records = store.records_of(workspace)
     try:
         with store.records_lock(records), store.locked(Path(workspace) / ".run.lock"):
             store.recover(records)
-            yield
+            try:
+                yield
+            finally:
+                if workspaces := store.take_changed():
+                    finish_writes(workspaces)
     except store.Refusal as err:
         raise Refusal(str(err)) from err
 
@@ -3232,9 +3266,8 @@ def cmd_init(args):
     (workspace / "handoffs").mkdir(exist_ok=True)
     lead, goal = sibling("persistence").init_run(workspace, encode_state(state), plan, args.writer, args.goal,
                                                  args.store)
-    started = Run(workspace)
-    started.write_weights()
-    started.refresh_views()
+    with Lock(workspace):
+        sibling("persistence").changed(workspace)
     return {"ok": True, "runId": state["run"]["runId"], "lead": lead, "goal": goal, "tasks": len(state["tasks"]),
             "warnings": warnings,
             "limits": settings["limits"], "seats": settings["seats"], "authority": plan["authority"],
@@ -3675,7 +3708,7 @@ def launch_gate(run, name, stage, handle=None, **sending):
 def cmd_budget(args):
     with Lock(args.workspace):
         run = open_run(args)
-        if hasattr(run, "goal") and sibling("intake").reads_lead(run) and args.decision not in run.goal.get("rulings", {}):
+        if hasattr(run, "goal") and sibling("intake").lead_host(run) and args.decision not in run.goal.get("rulings", {}):
             entry = sibling("quality").entry(run.ledger, args.decision)
             sibling("amp_cards").check_launch_card(entry, run.goal["id"])
         return sibling("launch_policy").record(run, args.decision, args.ceiling)
@@ -4349,8 +4382,8 @@ def cmd_backup(args):
         receipt["planAndDecisionsIncluded"] = record.get("committed", False)
         data["backup"] = {**receipt, "verifiedAt": now()}
         lifecycle().save(run.workspace, data)
-        return {"ok": True, "backup": backup_status(run, data), "delivery": run.goal["status"],
-                "storage": sibling("persistence").run_health(run.workspace)}
+    return {"ok": True, "backup": backup_status(run, data), "delivery": run.goal["status"],
+            "storage": sibling("persistence").run_health(run.workspace)}
 
 
 def cmd_integrate(args):
@@ -5106,7 +5139,7 @@ def cmd_intake(args):
             for key in args.decision:
                 entry = sibling("quality").entry(run.ledger, key)
                 sibling("amp_cards").check_launch_card(entry, run.goal["id"])
-                if intake.reads_lead(run):
+                if intake.lead_host(run):
                     sibling("amp_cards").check_requirement_card(run, entry)
         data = lifecycle_data(run) if args.command == "assign-role" else None
         result = args.transition(run, args, data) if data else args.transition(run, args)
@@ -5843,6 +5876,8 @@ def cmd_transfer(args):
                        (ws / "state.json", store.file_sha(ws / "state.json"), encode_state(other.state))]
         store.commit(records, "transfer", writes)
         store.checkpoint(records, lead["id"])
+        for ws in runs:
+            store.changed(ws)
         return {"ok": True, "writer": args.writer, "from": old, "ownership": ownership, "unsettledRequests": unsettled,
                 "next": f"run reconcile --entry --writer {args.writer} before any effect"}
 
@@ -6042,7 +6077,7 @@ def work_status(run, row, out):
         why = (f"{', '.join(run.stale(row))} finished after this check started" if run.stale(row) else run.moved(row))
         return ({"state": "awaiting_acceptance", "summary": "Passed, but later work needs checking again.",
                  "reason": f"{reason}; {why}"},
-                "The check runs again on the integrated result.")
+                "The check runs again on the current result.")
     if changes_files(run.tasks.get(name, {})):
         if run.integrated(row):
             where = row["integration"]["commit"] or "in place"
