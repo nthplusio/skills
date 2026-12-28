@@ -3708,7 +3708,7 @@ def launch_gate(run, name, stage, handle=None, **sending):
 def cmd_budget(args):
     with Lock(args.workspace):
         run = open_run(args)
-        if hasattr(run, "goal") and sibling("intake").reads_lead(run) and args.decision not in run.goal.get("rulings", {}):
+        if hasattr(run, "goal") and sibling("intake").lead_host(run) and args.decision not in run.goal.get("rulings", {}):
             entry = sibling("quality").entry(run.ledger, args.decision)
             sibling("amp_cards").check_launch_card(entry, run.goal["id"])
         return sibling("launch_policy").record(run, args.decision, args.ceiling)
@@ -5139,7 +5139,7 @@ def cmd_intake(args):
             for key in args.decision:
                 entry = sibling("quality").entry(run.ledger, key)
                 sibling("amp_cards").check_launch_card(entry, run.goal["id"])
-                if intake.reads_lead(run):
+                if intake.lead_host(run):
                     sibling("amp_cards").check_requirement_card(run, entry)
         data = lifecycle_data(run) if args.command == "assign-role" else None
         result = args.transition(run, args, data) if data else args.transition(run, args)
