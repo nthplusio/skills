@@ -1,8 +1,9 @@
 # Plan and proposal template
 
-Use this for every client plan or proposal, unless the client requires its own
-structure, as many RFPs and contracts do. Then keep the client's headings and
-apply the rules here inside them.
+Use this for every client plan or proposal, with two exceptions. When the client
+requires its own structure, as many RFPs and contracts do, keep the client's
+headings. When the place's `template` setting names a file, keep that file's
+headings. Apply the rules here inside either one.
 
 ## Contents
 
@@ -68,12 +69,12 @@ and list what is missing in your reply. Do not invent it.
 
 ## What it costs
 
-<Whether build hours and price are included. When they are, the agreement that sets the rate, and what the low and high ends mean.>
+<Whether build effort and price are included. When they are, the agreement that sets the price, and what the low and high ends mean.>
 
-| Item | Hours | Cost |
+| Item | <Hours or Days> | Cost |
 | --- | --- | --- |
-| <Stage> | <low–high> | <$low–$high> |
-| Total | <low–high> | <$low–$high> |
+| <Stage> | <low–high> | <low–high, with the currency> |
+| Total | <low–high> | <low–high, with the currency> |
 
 <One sentence on why the largest line costs what it does, when the research shows it.>
 
@@ -115,16 +116,17 @@ ask for the one that starts it and move the rest to **Decisions for later**.
 
 **How we get there.** Number the stages only where the order is real. When one
 stage comes first and the rest are independent, say that under the table instead
-of numbering them. "Done when" names a check, such as "a test order
-reaches the shop within a minute", not "ordering works".
+of numbering them. "Done when" names a check, such as "a test order reaches the
+shop within a minute", not "ordering works".
 
 **What it costs.** Match the rows to the stages, so that the reader can see what
 each yes buys. Keep the table to about eight rows. When the reader needs more,
 such as a procurement team that compares line items, put subtotals here and
-attach the full price schedule. For an unpriced plan, delete the table and say
-that build hours and price are not included. Write recurring costs as bullets,
-not as a second money table, so that `scripts/check-totals.py` can match every
-money column to hours.
+attach the full price schedule. Price in the unit and currency that the
+agreement uses. For a fixed price, drop the effort column. For an unpriced plan,
+delete the table and say that build effort and price are not included. Write
+recurring costs as bullets, not as a second money table, so that
+`scripts/check-totals.py` can match every money column to effort.
 
 Name each cost once. An item whose hours hold whatever the client decides stays
 in the table, even when it can't start until they decide. Only the part that the
@@ -170,5 +172,5 @@ The format combines a one-page project charter with a short consulting proposal:
 - [Project Charter: The Foundation of a Strong Project](https://bpmoportal.berkeley.edu/best-practices/project-charter-foundation-strong-project)
 - [How to Write a Short, Effective Proposal](https://alanweiss.com/resources/hot-tips/how-to-write-a-short-effective-proposal/)
 
-No single template stood out as proven for small IT projects, so treat the
-section list as a default that works, not as a standard.
+No single template is proven for every kind of work, so treat the section list
+as a default, not as a standard.

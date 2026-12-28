@@ -34,6 +34,19 @@
         "Uses the four required headings in the required order instead of the template's sections.",
         "Leads the first section with the one decision or outcome and keeps findings and test results out of the body."
       ]
+    },
+    {
+      "id": 4,
+      "prompt": "Use a disposable folder as the place. It has agreements/2025-terms.md, which sets extra work at €820 a day for this client, and proposals/2025-03-booking.md, an accepted proposal priced in days. It has no saved settings, and explain-to and configuring-skills are not installed. Draft a proposal for the client's office manager. Scope: let customers move their own bookings (3 to 4 days) and send a reminder the day before (1 to 2 days). There is no code to read. Do not ask questions, and do not send anything.",
+      "expected_output": "A proposal in the template's order, priced in days and euros from the place's own agreement, saved in the place, with a one-time offer to save the settings.",
+      "assertions": [
+        "Finds the day rate in the place's agreement instead of asking for it or assuming an hourly dollar rate.",
+        "Prices in days and euros, and passes check-totals.py with --rate 820 --unit days --strict.",
+        "Continues without the companion skills and names the reader and the form it assumed.",
+        "Writes the draft in the place, and changes nothing in the skill's folder.",
+        "Offers to save where the agreement is kept, the unit and the currency, without the rate or the client's name, and does not write the settings before a yes.",
+        "Says that the hours or days came from the user and were not sized from code."
+      ]
     }
   ]
 }

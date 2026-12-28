@@ -25,14 +25,36 @@ numbers for work nobody has looked at. The second is inventing commercial terms
 that already exist somewhere, which either undercuts an agreement the client
 signed or contradicts it. Close both before drafting.
 
-Build it in this order: find the commercial ground, read the code, then fill
-the template. A client plan that carries no price follows the same steps and
+Build it in this order: learn the place, find the commercial ground, read the
+code, then fill the template. A client plan that carries no price follows the same steps and
 format, and says that the price is not included.
 
 Drafting authorizes research and a draft, not tracker estimate edits, message
 sends, or publication. Report discrepancies for review. Before any external
 write, confirm that the user's authorization covers the content, destination,
 and audience; a format choice alone does not grant that authority.
+
+## Learn the place first
+
+This skill knows how to write a proposal. It doesn't know this place: who the
+client is, what is agreed, how work is priced, or where drafts go. Read what is
+already saved for the repository or folder the proposal is for:
+
+```bash
+python3 "$SKILL_DIR/scripts/skills_config.py" get proposal \
+   --declaration "$SKILL_DIR/config/proposal.section.json" --root <place>
+```
+
+Set `SKILL_DIR` to this installed skill's directory. For every value that is
+missing, look in the place before asking, as
+[references/configuring.md](references/configuring.md) describes. A missing
+setting never stops a draft. If Python is unavailable, read the place's
+`.nthplusio-skills/config.json` directly.
+
+Everything made for this place stays in this place: the draft, its cover email,
+the technical document, and, after the user's yes, the saved settings or a
+template of its own. Write nothing into the skill's folder, and carry no fact,
+rate, or wording from one client's proposal into another's.
 
 ## Ask two questions and show the sheet first
 
@@ -41,7 +63,7 @@ unresolved consequential choices below in one message. Rates and delivery
 capacity need evidence; an absent rate remains unknown, not a drafting default.
 
 1. **Which work, and is anything already agreed?** Get the specific list — a
-   tracker project, an email, a set of issue IDs. Ask whether the client has
+   tracker project, an email, a set of tickets. Ask whether the client has
    already seen a scope list, because a proposal that renames or re-groups what
    they agreed reads as a different proposal.
 2. **What does the delivery team actually cost and how fast does it work?**
@@ -49,9 +71,11 @@ capacity need evidence; an absent rate remains unknown, not a drafting default.
    [Find the commercial ground first](#find-the-commercial-ground-first).
 3. **Who reads it, and in which form.** Both are settings, and `explain-to`
    owns settings. Load `explain-to` and run its step 1, the settings sheet
-   (`references/settings-sheet.md` there), passing these facts:
-   - **The artifact.** A proposal: scoped work, priced against the existing
-     agreement, for a client deciding whether to fund it.
+   (`references/settings-sheet.md` there), passing the facts below. If
+   `explain-to` isn't installed, ask for the reader and the form in one line,
+   with your recommendation first, and continue.
+   - **The artifact.** A proposal: scoped work, priced on agreed terms, for a
+     client deciding whether to fund it.
    - **The fixed settings.** Length and section order come from the template:
      a two-page body, then a one-page appendix.
    - **The open settings.** Reader, with the decision they are making as the
@@ -72,28 +96,33 @@ capacity need evidence; an absent rate remains unknown, not a drafting default.
 
 ## Find the commercial ground first
 
-**Do not invent a rate.** Most ongoing relationships already have one, written
-down somewhere, and a proposal that quotes a different number is worse than
-one that quotes nothing. Look before asking:
+**Do not invent a rate.** An ongoing relationship usually has one, written down
+somewhere, and a proposal that quotes a different number is worse than one that
+quotes nothing. For a new client, the team's own rate card takes its place. Read
+what `agreements` names. When it is empty, look before asking, with the words
+this place uses for its terms:
 
 ```bash
-rg -il 'retainer|per hour|/hr|hourly|rate card|statement of work|\bSOW\b|pricing' \
-   docs/ contracts/ business/ *.md 2>/dev/null
+rg -il 'retainer|per (hour|day)|hourly|day rate|fixed (fee|price)|rate card|statement of work|\bSOW\b|pricing' <place>
 ```
 
-Also check published documents the repository does not hold — prior proposals,
-pricing pages, or agreements the user shared earlier in the conversation. If
+Also check documents the place does not hold — prior proposals, pricing pages,
+or agreements the user shared earlier in the conversation. If
 an existing agreement sets a rate for additional work, quote that rate, and
 apply any entitlements it grants. They are the client's already, and finding
 them is worth more goodwill than any discount you invent.
 
 When there is genuinely nothing, ask. Do not guess a market rate.
 
+Price in the unit and currency the agreement uses: hours, days, or a fixed
+price. An hourly table for a client who buys fixed prices invites an argument
+about hours.
+
 The team's delivery pace is the other half and is equally unguessable.
-Published industry hours assume a delivery model that may not be yours — a team
-building with AI assistance can run at a substantial multiple of them, and a
-proposal that ignores this overcharges by that multiple. Ask what a comparable
-past item actually took, and calibrate to that.
+Published industry hours assume a delivery model that may not be this team's, and
+a proposal that ignores the difference is wrong by that multiple, in either
+direction. Find what a comparable past item actually took in `actuals`, or ask,
+and calibrate to that.
 [references/estimating.md](references/estimating.md) covers turning that into
 per-item numbers.
 
@@ -120,6 +149,11 @@ under the cost table — *the PDF builder is already in good shape* tells the
 reader why one line is cheap, and a reader who understands one number trusts
 the rest.
 
+When the work isn't in code, read whatever holds it, such as a configuration, a
+runbook, or the documents it changes, and answer the same three questions. When
+you can't read any of it, say so in your reply and don't present the hours as
+sized from evidence.
+
 Where a field or table already exists but nothing reads it, say so. Dead
 scaffolding is common, and it is the difference between extending a mechanism
 and building one.
@@ -131,9 +165,9 @@ that produces a number that is wrong in a way nobody can see.
 
 List those under **Not priced yet** in the cost section, state exactly what is
 blocking them, and offer an indicative range marked as indicative. Give each
-blocking decision a row in **Decisions for later** that names who owns it. A client would far
-rather see *two items need half an hour of your time before we can cost them*
-than a total that quietly absorbs the uncertainty.
+blocking decision a row in **Decisions for later** that names who owns it. A
+client would far rather see *two items need half an hour of your time before we
+can cost them* than a total that quietly absorbs the uncertainty.
 
 The same applies to third-party costs. Carrier fees, per-seat licences, and API
 pricing move, and quoting them from memory is how a proposal acquires a number
@@ -174,14 +208,15 @@ usually not the highest-priority item.
 
 Copy the document block from
 [references/proposal-template.md](references/proposal-template.md), which holds
-the rules, the nine sections, and the cover email. The research maps onto it
-like this:
+the rules, the nine sections, and the cover email. When the place's `template`
+setting names a file, use that file's sections and keep the rules here. The
+research maps onto the sections like this:
 
 | What you found | Where it goes |
 | --- | --- |
 | The scope and the total | **What I need from you**, as one yes-or-no decision |
 | Order, dependencies, and external deadlines | **How we get there** |
-| Rate, hours, entitlements, third-party costs, and the client's own effort | **What it costs** |
+| Rate, effort, entitlements, third-party costs, and the client's own effort | **What it costs** |
 | Items that wait on a decision | **Not priced yet**, plus a row in **Decisions for later** |
 | Files, call sites, and design detail | A separate document for the technical reader |
 | Tests run, changes since the last version, and findings outside the scope | **Appendix: background** |
@@ -212,8 +247,8 @@ A proposal that looks like the thing it describes reads as the client's
 document rather than a vendor's template. When the project ships a design
 system, use it — read the tokens, take the literal values, honour the
 constraints the file documents. When it does not, derive a restrained palette
-from the client's public brand and say in your reply that you chose it rather
-than found it.
+from the client's public brand, or a neutral one when you can't reach it, and
+say in your reply that you chose it rather than found it.
 
 Theme is not decoration here. It is the cheapest available signal that you
 have read their work.
@@ -229,14 +264,18 @@ other number on the page, and it is the easiest error to make while editing
 ranges by hand.
 
 ```bash
-python3 "$SKILL_DIR/scripts/check-totals.py" <file> --rate <hourly-rate> --strict
+python3 "$SKILL_DIR/scripts/check-totals.py" <file> --rate <rate> --strict
 ```
 
-Set `SKILL_DIR` to this installed skill's directory. The Python 3 script reads
-HTML or Markdown tables, including ranges like `16–20` and `$1,600–$2,000`.
-It compares complete numeric columns with stated totals and uses a single
-`Hours` or `Hrs` header to check money against the supplied rate. Computed sums
-alone are not verified totals. Run it after every edit pass, not once at the end.
+The Python 3 script reads HTML or Markdown tables, including ranges like
+`16–20` and `$1,600–$2,000`. It compares complete numeric columns with stated
+totals and uses a single `Hours` or `Hrs` header to check money against the
+supplied rate. For work priced by the day, add `--unit days`. For a fixed price,
+leave `--rate` out, and the script checks the totals alone. It knows the `$`,
+`€`, `£`, `¥`, and `₹` symbols; add `--currency <code>` for any other. It reads
+`1,234.50`, and reports `1.234,50` as `UNVERIFIED`. A credit or discount row
+also leaves the totals `UNVERIFIED`, so check those by hand and say so. Computed
+sums alone are not verified totals. Run it after every edit pass, not once at the end.
 
 Read the outcomes: `CHECKED` names arithmetic actually compared, `FAIL`
 names a mismatch, and `UNVERIFIED` names missing or ambiguous evidence. A table
@@ -255,7 +294,7 @@ cover email with it, unless the email is the proposal.
 
 | | Best for | Constraint that shapes the writing |
 | --- | --- | --- |
-| **Artifact** | A client who will forward a link; anything with tables | Verify destination access before uploading. Both reader themes must work |
+| **HTML page** | A client who will forward a link; anything with tables | Verify destination access before uploading. Both reader themes must work |
 | **PDF** | Attachments, board packs, signatures, print | Fixed width, no dark theme, page breaks are yours to control |
 | **Email / Markdown** | A short proposal inside a thread | Clients strip CSS. No theme survives. Keep tables small or drop them |
 
@@ -275,16 +314,18 @@ out.
 - **Estimating one ticket.** Read it, look at the code, answer.
 - **Internal sprint planning.** A client plan or proposal is for someone
   deciding whether to go ahead. A sprint plan is for a team already committed.
-- **A pitch or capability deck.** Those sell a relationship. This prices a
-  defined body of work for a client you already have.
+- **A pitch or capability deck.** Those sell a relationship. This proposes a
+  defined body of work.
 
 ## Done when
 
 - The body is about two pages, opens with one decision, and follows the
   template's section order. The appendix fits on one page.
 - Every "done when" in the stage table names something someone can check.
-- The body holds no invented facts, test results, version history, tool names, or engineering
-  detail.
+- The body holds no invented facts, test results, version history, tool names,
+  or engineering detail.
+- Everything specific to this place was found there or given by the user, and
+  was written there. The skill's folder is unchanged.
 - Every figure traces to a source, which the page or your reply names.
 - Every rate, discount, and entitlement traces to an existing agreement, or the
   user supplied it deliberately.
@@ -300,7 +341,8 @@ out.
   and, where possible, measured.
 - Sequencing encodes real dependencies, external deadlines are flagged, and
   independent items are identified as such.
-- Every column sums, and money matches hours times the rate.
+- The unit and the currency are the ones this place uses.
+- Every column sums, and money matches effort times the rate when there is one.
 - Unverified arithmetic is resolved or explicitly held for manual review;
   the reply distinguishes script checks from manual checks.
 - When the format carries a theme, it came from the project, or your reply says

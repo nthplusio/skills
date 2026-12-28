@@ -20,8 +20,8 @@ or a `docs/` standards directory usually name the package that owns styling.
 Failing that, search:
 
 ```bash
-fd -e css -e ts 'theme|tokens|design|styles' packages apps src 2>/dev/null
-rg -l '@theme|:root\s*\{|--color-|tailwind.config' --type css --type ts
+rg --files | rg -i 'theme|tokens|design|styles|palette'
+rg -il '@theme|:root\s*\{|--color-|primary-?color|brand-?color'
 ```
 
 A design system tends to sit in a shared package rather than an application, so
@@ -68,8 +68,9 @@ stack usually already names the intended open substitute — use it, and keep th
 licensed face first in the stack so a viewer who has it installed sees the real
 thing.
 
-Google Fonts is the one external host an Artifact may load from. Link the
-substitutes there and declare a real fallback stack after them.
+Check which font hosts the destination lets a page load from, because some
+allow one and some allow none. Link the substitutes there, or embed them, and
+declare a real fallback stack after them.
 
 ## Logos and marks
 

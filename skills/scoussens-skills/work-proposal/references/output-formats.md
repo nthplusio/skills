@@ -7,37 +7,36 @@ of the project's theme each one can carry.
 ## Contents
 
 - [Choosing the format](#choosing-the-format)
-- [Artifact](#artifact)
+- [HTML page](#html-page)
 - [PDF](#pdf)
 - [Email and Markdown](#email-and-markdown)
 - [Theme constraints per format](#theme-constraints-per-format)
 
 ## Choosing the format
 
-Reuse the form fixed by the request or saved setup through `explain-to`'s
-settings contract. Ask only unresolved consequential choices before drafting.
+Reuse the form fixed by the request or the settings sheet. Ask only unresolved consequential choices before drafting.
 These signals recommend defaults, not overrides of the user's chosen output
 or permission to send:
 
 | Signal from the user | Format |
 | --- | --- |
-| "send it to them", "forward this to the board" | Artifact — a link survives forwarding; an attachment gets detached |
+| "send it to them", "forward this to the board" | HTML page — a link survives forwarding; an attachment gets detached |
 | "attach it", "they need to sign", "print it" | PDF |
 | "reply to this thread", "put it in the email" | Markdown in the body |
-| Tables, cost breakdowns, anything columnar | Artifact or PDF — email clients mangle tables |
+| Tables, cost breakdowns, anything columnar | HTML page or PDF — email clients mangle tables |
 | Fewer than roughly 300 words | Email draft, unless another output is fixed |
 
-An Artifact or a PDF travels with the cover email from
+An HTML page or a PDF travels with the cover email from
 [proposal-template.md](proposal-template.md#the-cover-email), so the recipient
 reads the decision and the main cost without clicking.
 
-## Artifact
+## HTML page
 
 The default for anything with a cost table. Use saved destination facts or
-narrow capability inspection as `explain-to`'s `references/formats.md` ("Hand-offs by
-harness") describes. If an `artifact-design` skill is available, load it before
-writing the page; it carries the design fundamentals and the theming rules the
-platform requires.
+narrow capability inspection, as `explain-to`'s `references/formats.md`
+("Hand-offs by harness") describes when that skill is installed. If the tool
+that hosts the page names a design skill, load it before writing the page; it
+carries the rules that the host requires.
 
 Two things matter more for a proposal than for most pages:
 
@@ -89,7 +88,7 @@ Print is a different medium, so add a print block rather than shipping the
 screen styles:
 
 ```css
-@page { size: Letter; margin: 18mm 16mm; }
+@page { size: Letter; margin: 18mm 16mm; }  /* or A4: the paper these readers use */
 
 @media print {
   :root { color-scheme: light; }          /* never print a dark theme */
@@ -162,10 +161,10 @@ Find the project's design system and take its values with
 [theming-from-a-repo.md](theming-from-a-repo.md). This table adds what each
 format allows.
 
-| | Artifact | PDF | Email |
+| | HTML page | PDF | Email |
 | --- | --- | --- | --- |
-| Full palette | Yes, both themes | Light only | None |
-| Web fonts | Google Fonts only | Any the renderer can reach | None |
+| Full palette | Yes, in every theme the host shows | Light only | None |
+| Web fonts | Only hosts the destination allows | Any the renderer can reach | None |
 | Tables | Scroll container | Print block, repeat headers | Three columns maximum |
 | Logo | Inline SVG, token-driven fills | Inline SVG | Omit |
-| Dark theme | Required | Never | Not applicable |
+| Dark theme | When the host follows the reader's theme | Never | Not applicable |
