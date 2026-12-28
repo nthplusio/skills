@@ -50,6 +50,84 @@ class AmpFixture(GoalRuns):
         return len(Path(str(self.export) + ".calls").read_text().splitlines())
 
 
+class SavedFile:
+    """A saved observation file beside a lead conversation the recorder can read. Every such host runs these tests."""
+
+    def save_file(self, host, words, at, conversation, source="M-saved", **permission):
+        lead = json.loads(next((self.workspace.parent / "leads").glob("*.json")).read_text())
+        self.host_file.write_text(json.dumps({
+            "host": host, "lead": lead["id"], "lineage": lead["lineage"], "ownershipRevision": 1,
+            "owners": {self.goal: [self.principal]}, "messages": [{
+                "conversation": conversation, "id": source, "author": self.principal, "revision": "0", "at": at,
+                "observedAt": ago(0), "text": words, "parts": {"1": {"goal": self.goal, "scope": "goal", **permission}}}]}))
+        self.env["ORCHESTRATE_OBSERVATIONS"] = str(self.host_file)
+
+    def approve(self, source):
+        return self.run_cli("grant", "--source-channel", "owner-direct", "--authenticated", "--action", "push", "--target",
+                            "feature", "--source-ref", source, "--principal", self.principal, *self.writer())
+
+    def decided(self, words, at):
+        self.ledger("import", "--kind", "ask", "--question", "Which source wins?", "--ruling", words, "--where", "M-saved", "--at", at)
+
+    def link(self, purpose):
+        return self.run_cli("link-ruling", "--decision", "D1", "--purpose", purpose, "--conversation", "planner",
+                            "--source-ref", "M-saved", "--principal", self.principal, *self.writer())
+
+    def test_a_saved_file_cannot_supply_or_restore_an_approval(self):
+        words = f"Allow push on feature for goal {self.goal}"
+        source, at = self.type(words)
+        for host in (self.host, self.host.lower(), "another host"):
+            with self.subTest(host=host):
+                grant = {"kind": "grant", "action": "push", "target": "feature", "effect": "allow"}
+                self.save_file(host, words, at, self.lead, source, **grant)
+                self.assertEqual(self.approve(source).returncode, 0)
+                self.withdraw()
+                self.assertEqual(self.approve(source).returncode, 1)
+                self.assertEqual(self.run_cli("effect", "--intend", "push", "--target", "feature", *self.writer()).returncode, 1)
+                for conversation in (self.lead, "planner"):
+                    self.save_file(host, words, at, conversation, **grant)
+                    self.assertEqual(self.approve("M-saved").returncode, 1)
+                source, at = self.type(words)
+
+    def test_a_saved_label_cannot_turn_a_lead_message_into_a_release(self):
+        words = f"Pause goal {self.goal} until Monday"
+        pause, _ = self.type(words)
+        self.ok("record", "--kind", "pause", "--scope", "goal", "--principal", self.principal, "--source-ref", pause,
+                "--text", words, *self.writer())
+        source, at = self.type("Hello there")
+        self.save_file(self.host, "Hello there", at, self.lead, source, kind="resume", pauseRef=pause)
+        self.refused("record", "--kind", "resume", "--scope", "goal", "--principal", self.principal, "--source-ref", source,
+                     "--pause-ref", pause, "--text", "Hello there", *self.writer())
+
+    def test_a_saved_file_supplies_another_conversation_but_never_a_launch_limit(self):
+        self.type("Hello")
+        at = ago(0)
+        self.decided("The newer one", at)
+        self.save_file(self.host, "The newer one", at, "planner", kind="ruling", purpose="budget", ceiling=None)
+        self.assertIn("offer the exact option as a button", self.link("budget").stderr)
+        self.save_file(self.host, "The newer one", at, "planner", kind="ruling", purpose="design")
+        done = self.link("design")
+        self.assertEqual(done.returncode, 0, done.stderr)
+
+
+class AmpSavedFile(SavedFile, AmpFixture):
+    host, lead, principal = "Amp", "lead", "owner"
+
+    def ledger(self, *args):
+        subprocess.run([sys.executable, "-B", test_run.DECISIONS, *args, "--ledger",
+                        self.root / ".nthplusio-skills/decisions.json"], env=self.env, capture_output=True, check=True)
+
+    def type(self, words):
+        self.sent = getattr(self, "sent", 0) + 1
+        message = {**self.message, "protocolMessageID": f"M-{self.sent}", "createdAt": ago(0),
+                   "content": [{"type": "text", "text": words}]}
+        self.publish(message)
+        return message["protocolMessageID"], message["createdAt"]
+
+    def withdraw(self):
+        self.publish()
+
+
 class RequestFixture(AmpFixture):
     speed = "Cut verification time by 80% without any loss of validation or proof of verification"
 
@@ -349,7 +427,7 @@ class AmpCardReplies(CardFixture):
         card = self.show()
         self.record_answer("Use UTC")
         self.publish(card)
-        result = self.lookup("amp-confirm", "D1")
+        result = self.lookup("confirm", "D1")
         self.assertEqual(result.returncode, 0, result.stderr)
         prompt = {**card, "protocolMessageID": "prompt", "createdAt": ago(0),
                   "content": [{"type": "text", "text": result.stdout.strip()}]}
@@ -357,7 +435,7 @@ class AmpCardReplies(CardFixture):
         for bad in ({**card, "hidden": True}, {**card, "content": [{"type": "text", "text": "**D1. Changed**"}]}):
             repeat = {**bad, "protocolMessageID": "repeat"}
             self.publish(card, repeat)
-            self.assertNotEqual(self.lookup("amp-confirm", "D1").returncode, 0)
+            self.assertNotEqual(self.lookup("confirm", "D1").returncode, 0)
             self.assertFalse(self.rulings(card, repeat, prompt, answer))
             self.assertFalse(self.rulings(card, prompt, repeat, answer))
             self.assertEqual(self.rulings(card, prompt, answer, repeat), {"D1": "a"})
@@ -437,13 +515,13 @@ class AmpCardReplies(CardFixture):
         self.record_answer("Use the first choice")
         self.record_answer("Prefer local dates", "D2")
         self.publish(one, two)
-        prompt = self.lookup("amp-confirm", "D1", "D2")
+        prompt = self.lookup("confirm", "D1", "D2")
         self.assertEqual(prompt.returncode, 0, prompt.stderr)
         recap = {**one, "protocolMessageID": "recap", "createdAt": ago(0),
                  "content": [{"type": "text", "text": prompt.stdout.strip()}]}
         answer = self.answer("Confirm D1a, D2b")
         self.assertFalse(self.rulings(one, recap, answer))
-        self.assertNotEqual(self.lookup("amp-confirm", "D1", "D2").returncode, 0)
+        self.assertNotEqual(self.lookup("confirm", "D1", "D2").returncode, 0)
         self.assertFalse(self.rulings(one, two, recap, self.answer("Confirm D1, D2")))
         self.assertEqual(self.rulings(one, two, recap, answer), {"D1": "a", "D2": "b"})
         self.enter()
@@ -455,7 +533,7 @@ class AmpCardReplies(CardFixture):
                           question=f"Worker start limit for goal {self.goal}?")
         self.record_answer("D3b", "D3")
         self.publish(one, two, recap, answer, limit)
-        self.assertNotEqual(self.lookup("amp-confirm", "D1", "D3").returncode, 0)
+        self.assertNotEqual(self.lookup("confirm", "D1", "D3").returncode, 0)
 
     def test_answer_from_the_export_reaches_a_reservation(self):
         self.publish(self.show(), self.answer("D1a"))
@@ -1042,7 +1120,7 @@ class AmpCardButtons(CardFixture):
                 self.assertIn("D3", why)
                 self.assertEqual(path.read_bytes(), original)
                 self.assertFalse(self.ok("next")["decisionQueue"]["pendingReplies"])
-        self.assertIn("D3", self.lookup("amp-confirm", "D1").stderr)
+        self.assertIn("D3", self.lookup("confirm", "D1").stderr)
         self.assertIn("D3", self.link("D2", reject=True))
         for words in ("D3a", "D3a. Use UTC"):
             self.publish(first, second, third, self.answer(words))
@@ -1256,7 +1334,7 @@ class AmpCardButtons(CardFixture):
                         return {**message, "meta": {**message.get("meta", {}), **flag}} if nested else {**message, **flag}
 
                     self.publish(marked(card), decision, marked(limit), reply)
-                    self.assertNotEqual(self.lookup("amp-confirm", "D1").returncode, 0)
+                    self.assertNotEqual(self.lookup("confirm", "D1").returncode, 0)
                     self.refused("reply-card", "--source-ref", "limit", "--principal", "owner", "--text", words, *self.writer())
                     self.publish(card, marked(decision), limit, marked(reply), *map(marked, controls))
                     self.enter()
@@ -1303,7 +1381,7 @@ class AmpCardButtons(CardFixture):
         card = self.show(at=ago(4))
         self.record_answer("Use UTC", at=ago(3))
         self.publish(card)
-        result = self.lookup("amp-confirm", "D1")
+        result = self.lookup("confirm", "D1")
         self.assertEqual(result.returncode, 0, result.stderr)
         prompt = {**card, "createdAt": ago(2), "content": [{"type": "text", "text": result.stdout.strip()}]}
         button = deepcopy(card)
@@ -1465,7 +1543,7 @@ class AmpCardButtons(CardFixture):
         card = self.show()
         self.record_answer("Use the first choice")
         self.publish(card)
-        result = self.lookup("amp-confirm", "D1")
+        result = self.lookup("confirm", "D1")
         self.assertEqual(result.returncode, 0, result.stderr)
         prompt = deepcopy(card)
         prompt.update(protocolMessageID="recap", createdAt=datetime.now(timezone.utc).isoformat())
@@ -1474,7 +1552,7 @@ class AmpCardButtons(CardFixture):
         for name, hidden in self.obscured(card):
             with self.subTest(history=name):
                 self.publish(hidden, prompt, reply)
-                self.assertNotEqual(self.lookup("amp-confirm", "D1").returncode, 0)
+                self.assertNotEqual(self.lookup("confirm", "D1").returncode, 0)
                 self.link(reject=True)
         for name, hidden in self.obscured(prompt):
             with self.subTest(prompt=name):
@@ -1731,7 +1809,7 @@ class AmpCardFormats(CardFixture):
         old["content"][1]["text"] = original + "\n\n" + markdown
         self.record_answer("Use the first choice", "D2")
         self.publish(card, reply, old)
-        result = self.lookup("amp-confirm", "D2")
+        result = self.lookup("confirm", "D2")
         self.assertEqual(result.returncode, 0, result.stderr)
         prompt = {**old, "protocolMessageID": "recap", "createdAt": ago(0),
                   "content": [{"type": "text", "text": result.stdout.strip()}]}
@@ -1755,7 +1833,7 @@ class AmpCardFormats(CardFixture):
         sources = self.lookup()
         self.assertEqual(sources.returncode, 0, sources.stderr)
         self.assertEqual([row["id"] for row in json.loads(sources.stdout) if row["kind"] in ("card", "ruling")], [])
-        self.assertNotEqual(self.lookup("amp-confirm", "D2").returncode, 0)
+        self.assertNotEqual(self.lookup("confirm", "D2").returncode, 0)
 
     def test_uncertain_neighbors_and_opening_dividers(self):
         card = self.show()

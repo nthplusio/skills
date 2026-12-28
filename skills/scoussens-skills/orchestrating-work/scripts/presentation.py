@@ -38,7 +38,7 @@ def refresh(run, proof):
             return proof
         return amp_cards.proof(run, intake.amp_snapshot(run), proof["source"], proof["author"], decision=key,
                                recorded=permission)
-    if proof["host"] == "Amp" and permission.get("purpose") == "budget":
+    if proof["host"] in intake.LOOKUP and permission.get("purpose") == "budget":
         raise Refusal(intake.LAUNCH_CARD)
     return intake.observe(run, proof["source"], proof["conversation"], proof["part"], proof["author"],
                           member=permission["scope"])
@@ -145,7 +145,7 @@ def claim(run, args):
                       f"{'; '.join(obstacles(run, view, refused))}. Inspect existing claims before resending")
     if not decisions.publication_status(run.ledger, run.ledger_file)["ready"]:
         raise Refusal("publish the current decision page before claiming a card")
-    if args.role == "lead" and intake.reads_lead(run) and view["askNext"] in args.decision:
+    if args.role == "lead" and intake.lead_host(run) and view["askNext"] in args.decision:
         key = view["askNext"]
         entry = quality.entry(run.ledger, key)
         place = next((p for p in decisions.ranked(run.ledger, run.ledger_file) if p["id"] == key), None)

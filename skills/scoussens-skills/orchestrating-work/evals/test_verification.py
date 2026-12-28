@@ -1,4 +1,5 @@
-"""When a check is advised to run, wait or be skipped, and that the advice never blocks one.
+"""When a check is advised to run, wait or be skipped, that the advice never blocks one,
+and which passes let waiting work start.
 
 Run with python3 -B -m unittest discover -s <this directory>.
 """
@@ -176,6 +177,87 @@ class Advice(Workspace):
         self.assertEqual(self.advice("check-late"), ("wait", names[6:]))
         self.land(names[6])
         self.assertEqual(self.advice("check-late")[0], "run")
+
+
+class WaitingWork(Workspace):
+    """A task that waits on a check starts only on a pass that covers the latest version of all the check lists."""
+    settings = {"limits": {"concurrent": 9}, "retry": {"rounds": 1}}
+
+    def do(self, *names):
+        for name in names:
+            self.dispatch(name)
+            self.finish(name, CHECKED if self.row(name)["type"] == "verifier" else PASS)
+
+    def work(self, name, **keys):
+        return task(name, pathsAllowed=[], **keys)
+
+    def replan(self, *tasks):
+        self.plan(*tasks)
+        self.ok("sync")
+
+    def rework(self, name, check):
+        """Another check of the task fails it, and it is done again."""
+        self.dispatch(check)
+        self.finish(check, CHECKED.replace("unit-test-verified", "verifier-failed"))
+        self.do(name)
+
+    def assert_held_until(self, check):
+        found = self.ok("next")
+        self.assertNotIn("later", found["launchable"])
+        self.assertEqual(found["waiting"]["later"], [check])
+        self.assertIn(check, found["launchable"])  # never a dead end: the check that frees it is on offer
+        self.refused("reserve", "--task", "later")
+        self.do(check)
+        self.assertIn("later", self.ok("next")["launchable"])
+
+    def test_work_added_to_a_passed_check_holds_what_waits_on_it(self):
+        for kind in ({"dependsOn": ["a"]}, {"verifies": "a"}):
+            with self.subTest(**kind):
+                self.setUp()
+                self.start(self.work("a"), task("check", "verifier", **kind), self.work("later", dependsOn=["check"]))
+                self.do("a", "check")
+                self.assertIn("later", self.ok("next")["launchable"])
+                for added in (["b"], ["b", "c"], ["b", "c", "d"]):  # each round is new input, not another failure
+                    listed = {**kind, "dependsOn": [*kind.get("dependsOn", []), *added]}
+                    self.replan(self.work("a"), *map(self.work, added), task("check", "verifier", **listed),
+                                self.work("later", dependsOn=["check"]))
+                    self.assertNotIn("later", self.ok("next")["launchable"])
+                    self.do(added[-1])
+                    self.assert_held_until("check")
+
+    def test_rework_holds_what_waits_on_a_check_or_on_the_check_that_replaced_it(self):
+        for waits_on in ("check", "old"):
+            with self.subTest(waits_on=waits_on):
+                self.setUp()
+                self.start(self.work("a"), task("check", "verifier", verifies="a"), task("audit", "verifier", verifies="a"),
+                           task("old", "verifier", verifies="a", supersededBy=["check"]),
+                           self.work("later", dependsOn=[waits_on]))
+                self.do("a", "check")
+                self.assertIn("later", self.ok("next")["launchable"])
+                self.rework("a", "audit")
+                self.assert_held_until("check")
+
+    def test_a_check_that_lists_only_checks_answers_for_the_work_under_them(self):
+        self.start(self.work("a"), task("inner", "verifier", verifies="a"), task("audit", "verifier", verifies="a"),
+                   task("check", "verifier", dependsOn=["inner"]), self.work("later", dependsOn=["check"]))
+        self.do("a", "inner", "check")
+        self.assertIn("later", self.ok("next")["launchable"])
+        self.rework("a", "audit")
+        self.assertNotIn("later", self.ok("next")["launchable"])
+        self.do("inner")
+        self.assert_held_until("check")
+
+    def test_unrelated_work_never_holds_what_waits_on_a_check(self):
+        for waits_on in ("check", "old"):
+            with self.subTest(waits_on=waits_on):
+                self.setUp()
+                self.start(self.work("a"), self.work("other"), task("check", "verifier", dependsOn=["a"]),
+                           task("old", "verifier", dependsOn=["a"], supersededBy=["check"]),
+                           self.work("later", dependsOn=[waits_on]))
+                self.do("a", "check", "other")
+                found = self.ok("next")
+                self.assertEqual([item["task"] for item in found["retry"]], ["check"])
+                self.assertIn("later", found["launchable"])
 
 
 class PassedChecks(Repository):
