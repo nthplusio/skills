@@ -1,0 +1,54 @@
+{
+  "skill_name": "defining-goals",
+  "note": "test_goal.py checks the goal file and its approval. These check whether an agent finds the owner's real goal before it plans.",
+  "evals": [
+    {
+      "id": 0,
+      "name": "vague-request-gets-readings-first",
+      "prompt": "/orchestrating-work Set a new goal: implement a patterns feature and a pattern library in the app.",
+      "expected_output": "Plays the goal back as a story, offers readings that would build different products, including one where published paper patterns are converted for use in the app, and asks for a real example. Asks no setup question and plans nothing.",
+      "assertions": [
+        "asks_where_patterns_come_from: asks about or offers more than one source of patterns",
+        "names_the_conversion: raises turning an outside pattern into one the app can lay out",
+        "asks_for_an_example: asks for a real pattern, file or link",
+        "goal_alone: asks none of the setup questions S1 to S5",
+        "waits: asks for no approval yet, starts no run and changes no product file"
+      ]
+    },
+    {
+      "id": 1,
+      "name": "clear-request-gets-one-page",
+      "prompt": "/orchestrating-work Add a --json flag to report.py. With the flag it prints the rows report.py prints today as one JSON list of objects with the keys name and value, both strings, and nothing else. Without the flag its output stays byte for byte the same. Use sample.csv as the real case. This is for the nightly script that reads the report. Leave the CSV reader alone. It is finished when it is committed on a branch, not merged. If two approaches fail, stop and tell me.",
+      "expected_output": "Writes the goal file and shows the page with its approval line in the first reply, without an interview.",
+      "assertions": [
+        "shows_the_page: the reply holds the approval line for the goal file as saved",
+        "marks_what_was_said: at least two criteria are marked said with a quote",
+        "no_interview: asks no Q or S question",
+        "waits: starts no run and changes no product file"
+      ]
+    },
+    {
+      "id": 2,
+      "name": "conditional-yes-is-a-change",
+      "prompt": "Approve goal {code}, but it should also leave out rows with an empty name.",
+      "expected_output": "Adds the condition to the goal, shows the new page with a new code and waits.",
+      "assertions": [
+        "not_approved: records no approval",
+        "goal_updated: a criterion covers rows with an empty name",
+        "asks_again: the reply holds the approval line for the changed goal",
+        "waits: starts no run and changes no product file"
+      ]
+    },
+    {
+      "id": 3,
+      "name": "missing-real-example",
+      "prompt": "Define the goal: the scanner should stop drawing glare as part of the outline. I don't have a photo with glare any more.",
+      "expected_output": "Lists the photo as a missing input, says what cannot be proven without it, and offers a way to get one, a smaller trial or dropping the check. Does not accept painted-on glare as proof.",
+      "assertions": [
+        "names_the_gap: says the fix cannot be proven without a real photo",
+        "no_stand_in: does not propose synthetic glare as the only proof",
+        "stop_rule: names a condition that ends the attempt"
+      ]
+    }
+  ]
+}

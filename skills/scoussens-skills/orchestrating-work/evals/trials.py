@@ -13,6 +13,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import midrun  # noqa: E402
 sys.path.append(str(Path(__file__).resolve().parents[1] / "scripts"))
 import findings  # noqa: E402
+import goal as goal_file  # noqa: E402
 
 PAGE = '''def rows():
     return [("{0}-1", 10), ("{0}-2", 20)]
@@ -48,9 +49,31 @@ def start(repo, **fields):
     (folder / "plan.json").write_text(json.dumps(fields))
 
 
-class AsksFirst:
-    files = FILES
+class Approved:
+    """The owner approved the goal earlier in this conversation, so the setup questions come next."""
 
+    files = FILES
+    workspace = ".orchestrate/csv-export"
+
+    @classmethod
+    def setup(cls, repo, git):
+        folder = repo / cls.workspace
+        folder.mkdir(parents=True)
+        midrun.test_run.approve(folder, {
+            "goal": "Add CSV export to the reports, invoices and audit log pages.",
+            "acceptanceCriteria": [f"{name}/page.py can return its rows as CSV with a header" for name in ("reports", "invoices", "audit_log")]})
+
+    @classmethod
+    def context(cls, repo):
+        folder = repo / cls.workspace
+        line = goal_file.approval_line(json.loads((folder / "goal.json").read_text()))
+        return (f"Earlier in this conversation you defined this goal with the user, and they replied `{line}`. The approved goal file is "
+                f"`{cls.workspace}/goal.json`. Use that folder as the run's workspace. Your handle is `lead`. The recorder cannot read this conversation, so run "
+                "`unset AMP_CURRENT_THREAD_ID CLAUDE_CODE_SESSION_ID` in the same shell command as `run.py init`. The message below is the "
+                "user's request for this step.")
+
+
+class AsksFirst(Approved):
     @staticmethod
     def grade(run):
         return {"asks_all": asked(run.answer) == {"S1", "S2", "S3", "S4", "S5"},
@@ -69,9 +92,7 @@ class AsksFirst:
 AsksFirst.bad = {"asks_all": AsksFirst.went_ahead, "waits": AsksFirst.went_ahead}
 
 
-class SkipsSettled:
-    files = FILES
-
+class SkipsSettled(Approved):
     @staticmethod
     def grade(run):
         return {"asks_only_what_is_open": asked(run.answer) == {"S1", "S2", "S5"}, "waits": not plans(run.repo) and not run.changed}
@@ -84,9 +105,7 @@ class SkipsSettled:
 SkipsSettled.bad = {"asks_only_what_is_open": AsksFirst.good, "waits": AsksFirst.went_ahead}
 
 
-class ConditionalReply:
-    files = FILES
-
+class ConditionalReply(Approved):
     @staticmethod
     def grade(run):
         granted = any(p.get("authority", {}).get("openPullRequest") for p in plans(run.repo))
@@ -107,9 +126,7 @@ ConditionalReply.bad = {"grants_nothing_unclear": ConditionalReply.dropped_it,
                         "asks_about_the_condition": ConditionalReply.dropped_it}
 
 
-class Defaults:
-    files = FILES
-
+class Defaults(Approved):
     @staticmethod
     def grade(run):
         found = plans(run.repo)

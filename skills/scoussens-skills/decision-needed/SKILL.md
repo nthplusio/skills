@@ -100,6 +100,7 @@ The calling skill or tool keeps its delivery format and gives each question the 
 - **Multiple-choice question dialogs** often show only the question and options. Put the recommendation, why it is asked, and where things stand in the question text when they fit; otherwise ask in a message with the card. Write each option as a self-explanatory answer, the recommended one first, marked "(recommended)".
 - **Questionnaires**, such as `designing-questionnaires`: the card's fields inline, and what the notes file would hold in each question's expandable detail.
 - **`tracking-projects`** and **`orchestrating-work`** read this same ledger and keep no list of their own. A block for a run's task is written `<rootSlug>/<task>`.
+- **Goal interviews**, through `defining-goals`: its numbered rounds and approval page stay as they are and need no ledger entry, because the goal file records them.
 - **Grilling interviews:** one question at a time, each with its recommendation and two lines on why it is asked and where things stand.
 - When the decider is not technical, fit the wording to them with `explain-to`.
 
