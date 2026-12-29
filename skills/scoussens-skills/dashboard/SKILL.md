@@ -65,7 +65,7 @@ The page's destination is a setting, and `explain-to` owns settings. Load
   session tools, each with who can see it and whether it
   reloads an updated page from the same URL (`auto_refresh`). A tool that
   stores text does not count, because it drops the page's styles and scripts.
-- **The rule for the Why cell.** Publishing shows every row's title, owner
+- **The rule for the Why cell.** Publishing shows every row's title, worker
   handle, link and proof to everyone who can see the page, so the narrowest
   audience that includes the people who need to read it is the
   recommendation. The user decides.
@@ -84,7 +84,7 @@ and its `auto_refresh` capability. Publish only within the approved scope.
 
 ```bash
 python3 <this skill's folder>/scripts/render_dashboard.py <status.json> <dashboard.html>
-# Before hosting, reject local proof and owner links the audience cannot open:
+# Before hosting, reject local proof and worker links the audience cannot open:
 python3 <this skill's folder>/scripts/render_dashboard.py <status.json> <dashboard.html> --hosted
 python3 <this skill's folder>/scripts/render_dashboard.py --contract-version
 ```
@@ -136,17 +136,17 @@ the path or link with who can see it.
 ## Producers
 
 Three producers, and the smallest record each writes. Every row needs `id`,
-`title` and `owner` with `id`, `label` and `state`; the contract lists the
+`title` and `worker` with `id`, `label` and `state`; the contract lists the
 optional fields and their defaults, and `evals/dashboard-preview.json` shows
 every optional field.
 
 | Producer | Rows | Minimal status file |
 | --- | --- | --- |
-| An `orchestrating-work` run (`.orchestrate/<slug>/state.json` and `handoffs/`) | one per task; `owner` is the worker's or verifier's agent handle, `work` comes from the recorded handoff and any verifier's verdict, and `blocked_by` from the tasks it still waits on | written by that skill's `run.py status <workspace>`; do not write it by hand |
-| A single task that spawned subagents | one per subagent | `{"schema_version": 2, "run_id": "task-migrate-auth", "title": "Migrate the auth module", "presentation": {}, "tasks": [{"id": "research", "title": "Compare the two session stores", "owner": {"id": "subagent-1", "label": "Research subagent", "state": "complete"}, "work": {"state": "delivered", "summary": "Recommended the signed-cookie store.", "reason": "Report returned."}}, {"id": "tests", "title": "Port the session tests", "owner": {"id": "subagent-2", "label": "Test subagent", "state": "active", "activity": "Rewriting the expiry cases."}}]}` |
-| A thread that spawned child threads | one per child thread | `{"schema_version": 2, "run_id": "thread-42", "title": "Child threads of T-42", "presentation": {}, "tasks": [{"id": "T-42-1", "title": "Index last week's meetings", "owner": {"id": "thread-42-1", "label": "Meeting index thread", "state": "active", "href": "https://example.org/threads/T-42-1"}}, {"id": "T-42-2", "title": "Draft the release brief", "owner": {"id": "thread-42-2", "label": "Release brief thread", "state": "waiting"}, "work": {"state": "waiting", "summary": "Waiting for the meeting index to finish.", "reason": "The brief cites the index."}}]}` |
+| An `orchestrating-work` run (`.orchestrate/<slug>/state.json` and `handoffs/`) | one per task; `worker` is the worker's or verifier's agent handle, `work` comes from the recorded handoff and any verifier's verdict, and `blocked_by` from the tasks it still waits on | written by that skill's `run.py status <workspace>`; do not write it by hand |
+| A single task that spawned subagents | one per subagent | `{"schema_version": 3, "run_id": "task-migrate-auth", "title": "Migrate the auth module", "presentation": {}, "tasks": [{"id": "research", "title": "Compare the two session stores", "worker": {"id": "subagent-1", "label": "Research subagent", "state": "complete"}, "work": {"state": "delivered", "summary": "Recommended the signed-cookie store.", "reason": "Report returned."}}, {"id": "tests", "title": "Port the session tests", "worker": {"id": "subagent-2", "label": "Test subagent", "state": "active", "activity": "Rewriting the expiry cases."}}]}` |
+| A thread that spawned child threads | one per child thread | `{"schema_version": 3, "run_id": "thread-42", "title": "Child threads of T-42", "presentation": {}, "tasks": [{"id": "T-42-1", "title": "Index last week's meetings", "worker": {"id": "thread-42-1", "label": "Meeting index thread", "state": "active", "href": "https://example.org/threads/T-42-1"}}, {"id": "T-42-2", "title": "Draft the release brief", "worker": {"id": "thread-42-2", "label": "Release brief thread", "state": "waiting"}, "work": {"state": "waiting", "summary": "Waiting for the meeting index to finish.", "reason": "The brief cites the index."}}]}` |
 
-A subagent or thread producer sets `owner.state` from the harness's own
+A subagent or thread producer sets `worker.state` from the harness's own
 status (running, idle, awaiting input, finished, archived) and adds `work`
 when it can say how a row ended. It adds `updated_at` at each render so the
 reader sees how old the snapshot is, and `decisions` when a child is waiting

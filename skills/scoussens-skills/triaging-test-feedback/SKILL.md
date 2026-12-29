@@ -22,7 +22,7 @@ python3 <this skill>/scripts/skills_config.py get tracker --declaration <this sk
 python3 <this skill>/scripts/skills_config.py get triage --declaration <this skill>/config/triage.section.json --root <repository>
 ```
 
-Save the outputs as `$RUN/tracker.json` and `$RUN/settings.json`. Keep the run folder outside the repository, at `${XDG_STATE_HOME:-~/.local/state}/triage/<repository>/<recording>/`. Read every file `tracker.policy` and `triage.placement` point to. If `tracker.kind` or the intake parents are missing, offer `configuring-skills` before going on; do not guess them. Name any `personal_overrides` and `ignored` keys in the plan.
+Save the outputs as `$RUN/tracker.json` and `$RUN/settings.json`. Keep the run folder outside the repository, at `${XDG_STATE_HOME:-~/.local/state}/triage/<repository>/<recording>/`. Read every file `tracker.policy` and `triage.placement` point to. If `tracker.kind` is missing, offer `configuring-skills` before going on; do not guess it. Intake parents are optional: when one is unset, new tickets of that kind file at the top of the project. Name any `personal_overrides` and `ignored` keys in the plan.
 
 ## 1. Settle intake
 
@@ -54,7 +54,7 @@ python3 <this skill>/scripts/triage.py cited $RUN/candidates.json --recording <r
 
 ## 4. Assign verdicts and verify them
 
-Give each finding exactly one verdict (`new`, `already_filed`, `fold_into`, `fixed_not_deployed`, `tracker_lags`, `merge_tickets`, `conflicts_with_decision`, `needs_decision`, `confirms_fix` or `no_ticket`) and a confidence. A finding a `cited` ticket already holds is `already_filed`, which writes nothing. Use `fold_into` on such a ticket only when the comment adds something the ticket lacks, such as a missing frame, a corrected cause or a scope gap; a recheck that agrees with the ticket is not news. Apply the placement rules: never hang new work under a done parent; use the intake parent and link the done ticket as related.
+Give each finding exactly one verdict (`new`, `already_filed`, `fold_into`, `fixed_not_deployed`, `tracker_lags`, `merge_tickets`, `conflicts_with_decision`, `needs_decision`, `confirms_fix` or `no_ticket`) and a confidence. A finding a `cited` ticket already holds is `already_filed`, which writes nothing. Use `fold_into` on such a ticket only when the comment adds something the ticket lacks, such as a missing frame, a corrected cause or a scope gap; a recheck that agrees with the ticket is not news. Apply the placement rules: never hang new work under a done parent; use the intake parent, or no parent when it is unset, and link the done ticket as related.
 
 Then verify by default, before anything is shown. Split the findings by area and give each area to a read-only subagent with the ledger, candidates and placement file, all as file paths; the candidate snapshot is too large to read whole, so each queries it. Write one shared brief to the run folder and have each subagent write `$RUN/verdicts-<area>.json`. Each checks the cause against the code, looks for duplicates and related not-started tickets that should parent it, and makes the ticket clear enough for a developer to pick up. Observations count too: check every PR merged after the build against them, because a value the tester only noticed can be a fixed defect's symptom. Review each area's verdicts yourself before merging them into the ledger. Run `python3 <this skill>/scripts/triage.py check $RUN/ledger.json` until it passes; its counts are the only counts you report.
 

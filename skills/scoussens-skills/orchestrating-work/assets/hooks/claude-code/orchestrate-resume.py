@@ -24,6 +24,14 @@ def main():
         event = {}
     event = event if isinstance(event, dict) else {}
     root = os.environ.get("CLAUDE_PROJECT_DIR") or event.get("cwd") or "."
+    if event.get("source") in ("startup", "resume"):  # only the plugin's own hooks ask for these
+        warning = diagnostics.stale_settings(root)
+        if warning:
+            print(json.dumps({"systemMessage": warning, "hookSpecificOutput": {
+                "hookEventName": "SessionStart", "additionalContext": warning + " Offer to do it."}}))
+        return 0
+    if diagnostics.duplicate("SessionStart", root):
+        return 0
     handle = event.get("session_id") if isinstance(event.get("session_id"), str) else None
     text, _ = diagnostics.invoke(RUN_PY, root, handle, "Claude Code", "entry", HOOK_PROTOCOL)
     sys.stdout.write(text)

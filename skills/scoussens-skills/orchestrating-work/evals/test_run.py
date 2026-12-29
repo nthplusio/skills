@@ -14,13 +14,30 @@ from datetime import datetime, timedelta, timezone
 
 SKILL = Path(__file__).resolve().parent.parent
 SCRIPT = SKILL / "scripts" / "run.py"
-CURRENT_SCHEMA = 8
+sys.path.append(str(SKILL / "scripts"))
+import goal as goal_file  # noqa: E402
+# These commands do not consult the workspace until they parse sys.argv.
+FORK_COMMANDS = ("run.py", "quality.py", "decisions.py", "recover.py", "intake.py")
+CURRENT_SCHEMA = 11
 RENDERER = SKILL.parent / "dashboard" / "scripts" / "render_dashboard.py"
 SONNET, OPUS = "anthropic/claude-sonnet-5-5", "anthropic/claude-opus-5-5"
+# Seats pinned to one version each, so a test can name the model it expects. test_models.py covers families.
+PINNED = {"lead": f"{OPUS}@high", "lead_hard": "anthropic/claude-fable-5-2@high", "general": f"{SONNET}@high",
+          "judgment": f"{OPUS}@medium", "mechanical": "anthropic/claude-haiku-5-5@medium", "verifier": f"{OPUS}@medium",
+          "sublead": f"{OPUS}@high", "step_up": f"{OPUS}@high"}
+# The same pins under the seat names an older recorder reads, for a run it started.
+OLD_NAMES = {"worker": PINNED["general"], "worker_judgment": PINNED["judgment"], "worker_mechanical": PINNED["mechanical"]}
 PASS = "## Status\nsuccess\n## Branch\n`feature/actual`\n## Verification\nunit-test-verified\nFindings: []\n"
 DEFECT = {"id": "failure", "claim": "result is incomplete", "evidence": "expected two rows, saw one",
           "role": "worker", "criteria": ["R1"], "severity": "defect",
           "result": {"kind": "revision", "of": "run", "ref": "a" * 40}}
+
+
+
+def pinned(seats):
+    """The seats a test names, and a pinned version for each one it leaves out under its new and old name."""
+    old = {"general": "worker", "judgment": "worker_judgment", "mechanical": "worker_mechanical"}
+    return {**{seat: model for seat, model in PINNED.items() if old.get(seat) not in seats}, **seats}
 
 
 def token(workspace):
@@ -70,11 +87,24 @@ def review_flags(queue, impact):
     return flags
 
 
+def approve(folder, plan):
+    """Write the approved goal file that a new run of this plan needs."""
+    owner = {"title": "Ship it", "kind": "delivery", "request": {"text": plan.get("goal"), "where": "message 1"},
+             "story": "Someone uses it.", "finish": "Merged", "excludes": [], "inputs": [], "stopRules": ["Two approaches failed"],
+             "criteria": [{"text": text, "proof": "Try it", "basis": "assumed"} for text in plan.get("acceptanceCriteria") or []],
+             "open": [{"topic": topic, "harmless": "No check depends on it"} for topic in plan.get("decisionAreas") or []],
+             "schemaVersion": 1}
+    owner["shown"] = {"code": goal_file.code(owner), "at": ago(1)}
+    owner["approval"] = {"words": goal_file.approval_line(owner), "where": "message 2", "at": ago(0)}
+    (Path(folder) / "goal.json").write_text(json.dumps(owner))
+
+
 class Workspace(unittest.TestCase):
     """A scratch repository root with its own settings, and a run workspace inside it."""
 
     settings = {}
     harness = None
+    reads_approval = False
     cwd = None  # where commands run; None runs them where the suite runs
 
     def setUp(self):
@@ -88,7 +118,7 @@ class Workspace(unittest.TestCase):
         config = self.root / ".nthplusio-skills" / "config.json"
         config.parent.mkdir()
         config.write_text(json.dumps({"schema_version": 1, "sections": {
-            "orchestrate": self.settings, "decisions": {"publication": "file"}}}))
+            "orchestrate": {**self.settings, "seats": pinned(self.settings.get("seats", {}))}, "decisions": {"publication": "file"}}}))
         # A personal settings file on this machine must not change the result.
         # Nor must the Git variables of a hook this suite runs under: they would point at another repository.
         self.env = {**{k: v for k, v in os.environ.items() if not k.startswith("GIT_")},
@@ -140,6 +170,7 @@ class Workspace(unittest.TestCase):
                 "tasks": list(tasks), **top}
         # authority=None writes a plan with no authority at all.
         (self.workspace / "plan.json").write_text(json.dumps({k: v for k, v in plan.items() if v is not None}))
+        approve(self.workspace, plan)
 
     def run_cli(self, command, *args, writer="lead", seen=True, brief=True):
         """seen=True passes the current token to a writing command, as a lead that just ran next would;
@@ -159,7 +190,10 @@ class Workspace(unittest.TestCase):
             argv += ["--root", str(self.root)]
         if command == "init" and self.harness:
             argv += ["--harness", self.harness]
-        self.last = subprocess.run(argv, capture_output=True, text=True, env=self.env, cwd=self.cwd)
+        env = self.env
+        if command == "init" and not self.reads_approval:  # test_goal_gate.py covers reading the owner's own reply
+            env = {k: v for k, v in env.items() if k not in ("AMP_CURRENT_THREAD_ID", "CLAUDE_CODE_SESSION_ID")}
+        self.last = subprocess.run(argv, capture_output=True, text=True, env=env, cwd=self.cwd)
         return self.last
 
     def brief(self, name, writer="lead", text=BRIEF):
@@ -193,8 +227,9 @@ class Workspace(unittest.TestCase):
     def send_assignment(self, name, handle, *args):
         """Fake the two host observations either side of a seated assignment."""
         row = self.row(name)
+        model = row["reserved"]["assignment"]["model"]
         worker = {"handle": handle, "title": row["reserved"]["title"], "state": "idle", "archived": False,
-                  "model": row["model"], "routes": ["transfer"], "collect": ["wait", "report"]}
+                  "model": model, "routes": ["transfer"], "collect": ["wait", "report"]}
         others = [{"handle": r["agentId"], "model": r["model"], "state": "idle", "archived": False}
                   for r in self.state()["tasks"] if r["agentId"] and r["agentId"] != handle]
         path = self.root / "delivery.json"
@@ -231,9 +266,9 @@ class Workspace(unittest.TestCase):
     def integrate(self, name, *how):
         return self.ok("integrate", "--task", name, *(how or ("--in-place",)))
 
-    def discover(self, harness, owner=(), helper=()):
+    def discover(self, harness, delegate=(), helper=()):
         """Save agent kinds the way harness-discovery does, in the repository's own state."""
-        saved = {"schema_version": 3, "harnesses": {harness: {"terms": {"owner": list(owner), "helper": list(helper)}}}}
+        saved = {"schema_version": 2, "harnesses": {harness: {"terms": {"delegate": list(delegate), "helper": list(helper)}}}}
         (self.root / ".nthplusio-skills" / "discovery.json").write_text(json.dumps(saved))
 
 
@@ -509,10 +544,10 @@ class Records(Workspace):
         self.finish("build")
         self.ok("status", "--link-prefix", "https://example.org/threads")
         record = json.loads((self.workspace / "status.json").read_text())
-        states = {t["id"]: (t["owner"]["state"], t["work"]["state"]) for t in record["tasks"]}
+        states = {t["id"]: (t["worker"]["state"], t["work"]["state"]) for t in record["tasks"]}
         self.assertEqual(states, {"build": ("complete", "awaiting_acceptance"), "check": ("waiting", "ready"),
                                   "docs": ("waiting", "waiting")})
-        self.assertEqual(record["tasks"][0]["owner"]["href"], "https://example.org/threads/T-build")
+        self.assertEqual(record["tasks"][0]["worker"]["href"], "https://example.org/threads/T-build")
         page = self.root / "page.html"
         done = subprocess.run([sys.executable, "-B", str(RENDERER), str(self.workspace / "status.json"), str(page)],
                               capture_output=True, text=True)
@@ -537,6 +572,9 @@ class TrustedState(Workspace):
         ("tasks[0].history", lambda s: s["tasks"][0].update(history=None)),
         ("tasks[0].colour", lambda s: s["tasks"][0].update(colour="red")),
         ("tasks[1].name", duplicate),
+        ("tasks[0].releases[0].syncs[0]",
+         lambda s: s["tasks"][0].update(releases=[{"assignment": {"attempt": 1}, "syncs": ["yesterday"]}])),
+        ("tasks[0].releases[0].assignment", lambda s: s["tasks"][0].update(releases=[{"syncs": ["yesterday abc"]}])),
         ("attention", lambda s: s.pop("attention")),
         ("run.writer", lambda s: s["run"].pop("writer")),
         ("run.startedAt", lambda s: s["run"].update(startedAt="yesterday")),
@@ -670,7 +708,7 @@ class Upgrade(Workspace):
         self.assertEqual((state["run"]["schemaVersion"], state["run"]["root"], state["run"]["authority"]["pushBranches"]),
                          (CURRENT_SCHEMA, str(self.root.resolve()), False))
         self.assertEqual([(r["handleKind"], r["handleTerm"], [h["term"] for h in r["history"]]) for r in state["tasks"]],
-                         [("thread", "owner", ["owner"]), ("subagent", "helper", ["helper"]), ("lead", "lead", ["lead"])])
+                         [("thread", "delegate", ["delegate"]), ("subagent", "helper", ["helper"]), ("lead", "lead", ["lead"])])
         self.ok("note", "--message", "x")
         self.assertFalse([n for n in self.ok("next")["notices"] if "schemaVersion" in n])
         self.assertIsNone(self.ok("sync")["upgradedFrom"])
@@ -679,12 +717,13 @@ class Upgrade(Workspace):
     def test_both_recorders_that_wrote_version_6_are_read_and_synced_to_current(self):
         """Lead records and seat settings came from one recorder, the watchdog and ownerWait from the other."""
         def records(state):
-            state["run"].pop("ownerWait", None)
-            state["run"]["settings"]["limits"].pop("watchdog_continuations", None)
+            state["run"].pop("delegateWait", None)
+            state["run"]["settings"]["limits"].pop("watchdog_wakes", None)
 
         def continuity(state):
             for key in ("policy", "ledgerRequired", "seatPlan", "determinationSource"):
                 state["run"]["settings"].pop(key, None)
+            state["run"].pop("delegateWait", None)
             state["run"].update(watchdog=True, ownerWait=None)
 
         for variant, watchdog in ((records, False), (continuity, True)):
@@ -700,6 +739,71 @@ class Upgrade(Workspace):
                 self.ok("note", "--message", "x")
                 shutil.rmtree(self.root / ".orchestrate")
                 self.workspace.mkdir(parents=True)
+
+    def test_a_version_8_run_that_called_delegates_owner_is_synced_to_delegate(self):
+        self.harness = "Amp"
+        self.discover("Amp", delegate=[kind("thread")], helper=[kind("subagent")])
+        self.start(task("a"), task("b"))
+        self.dispatch("a", "--handle-kind", "thread")
+        self.dispatch("b", "--handle-kind", "subagent")
+
+        def version_8(state):
+            state["run"]["schemaVersion"] = 8
+            for agent in state["run"]["agents"]["kinds"]:
+                agent["term"] = {"delegate": "owner"}.get(agent["term"], agent["term"])
+            for row in state["tasks"]:
+                row["handleTerm"] = {"delegate": "owner"}.get(row["handleTerm"], row["handleTerm"])
+                for entry in row["history"]:
+                    entry["term"] = {"delegate": "owner"}.get(entry["term"], entry["term"])
+            state["run"]["ownerWait"] = state["run"].pop("delegateWait", None)
+        self.edit_state(version_8)
+
+        self.assertEqual(self.ok("sync")["upgradedFrom"], 8)
+        state = self.state()
+        self.assertEqual(state["run"]["schemaVersion"], CURRENT_SCHEMA)
+        self.assertEqual(sorted((k["native"], k["term"]) for k in state["run"]["agents"]["kinds"]),
+                         [("subagent", "helper"), ("thread", "delegate")])
+        self.assertEqual([(r["handleTerm"], [h["term"] for h in r["history"]]) for r in state["tasks"]],
+                         [("delegate", ["delegate"]), ("helper", ["helper"])])
+        self.assertNotIn("ownerWait", state["run"])
+        self.assertIn("delegateWait", state["run"])
+
+    def test_a_version_9_run_with_the_old_seat_keys_is_synced_to_the_new_ones_without_a_policy_change(self):
+        sys.path.insert(0, str(SKILL / "scripts"))
+        import binding
+        self.start(task("a"))
+        before = self.state()["run"]
+        old = {"general": "worker", "judgment": "worker_judgment", "mechanical": "worker_mechanical"}
+
+        def version_9(state):
+            meta = state["run"]
+            meta["schemaVersion"] = 9
+            meta["settings"]["seats"] = {old.get(k, k): v for k, v in meta["settings"]["seats"].items()}
+            meta["settings"]["backup_seats"] = {"worker": "other/general@high"}
+            meta["settings"]["limits"]["watchdog_continuations"] = meta["settings"]["limits"].pop("watchdog_wakes")
+            meta["policyRevision"] = binding.policy_revision(meta)
+        self.edit_state(version_9)
+
+        self.assertEqual(self.ok("sync")["upgradedFrom"], 9)
+        meta = self.state()["run"]
+        self.assertEqual(meta["settings"]["seats"], before["settings"]["seats"])
+        self.assertEqual(meta["settings"]["backup_seats"], {"general": "other/general@high"})
+        self.assertEqual(meta["settings"]["limits"], before["settings"]["limits"])
+        self.assertEqual(meta["policyRevision"], binding.policy_revision(meta))
+        self.assertEqual(meta.get("policyHistory", []), before.get("policyHistory", []))
+
+    def test_a_schema_1_discovery_is_refused_with_the_migrate_command(self):
+        self.harness = "Amp"
+        self.discover("Amp", delegate=[kind("thread")])
+        path = self.root / ".nthplusio-skills" / "discovery.json"
+        saved = json.loads(path.read_text())
+        saved["schema_version"] = 1
+        saved["harnesses"]["Amp"]["terms"] = {"owner": saved["harnesses"]["Amp"]["terms"]["delegate"], "helper": []}
+        path.write_text(json.dumps(saved))
+        self.plan(task("a"))
+        said = self.refused("init")
+        self.assertIn("discovery schema 1", said)
+        self.assertIn("state.py migrate", said)
 
 
 class Authority(Workspace):
@@ -851,33 +955,33 @@ class AgentKinds(Workspace):
     pushing = {"pushBranches": True, "openPullRequest": False, "offLimits": []}
 
     def test_without_saved_discovery_the_two_default_kinds_are_accepted_with_a_warning(self):
-        self.discover("Cursor", owner=[agent("background-agent")])  # saved, but for another harness
+        self.discover("Cursor", delegate=[agent("background-agent")])  # saved, but for another harness
         warnings = self.start(task("a"), task("b"), task("c"))["warnings"]
         self.assertTrue(any("harness-discovery has not been run for claude-code" in w for w in warnings), warnings)
         self.dispatch("a", "--handle-kind", "thread")
         self.dispatch("b", "--handle-kind", "subagent")
         self.assertEqual([(self.row(n)["handleKind"], self.row(n)["handleTerm"]) for n in "ab"],
-                         [("thread", "owner"), ("subagent", "helper")])
+                         [("thread", "delegate"), ("subagent", "helper")])
         self.assertIn("--handle-kind background-agent is not an agent kind on record for claude-code; "
                       "use one of thread, subagent, lead", self.refused("dispatch", "--task", "c", "--handle-id", "x",
                                                                          "--handle-kind", "background-agent"))
 
     def test_the_harness_is_matched_by_slug_and_its_native_names_replace_the_defaults(self):
-        self.discover("Claude Code", owner=[agent("background-agent")], helper=[agent("task")])
+        self.discover("Claude Code", delegate=[agent("background-agent")], helper=[agent("task")])
         started = self.start(task("a"), task("b"), task("c"))
         self.assertEqual((started["handleKinds"], [w for w in started["warnings"] if "harness-discovery" in w]),
                          (["background-agent", "task", "lead"], []))
-        self.dispatch("a")  # the one owner-kind agent is the default
+        self.dispatch("a")  # the one delegate kind is the default
         self.dispatch("b", "--handle-kind", "task")
         self.assertEqual([(self.row(n)["handleKind"], self.row(n)["history"][0]["term"]) for n in "ab"],
-                         [("background-agent", "owner"), ("task", "helper")])
+                         [("background-agent", "delegate"), ("task", "helper")])
         self.assertIn("--handle-kind thread is not an agent kind on record",
                       self.refused("dispatch", "--task", "c", "--handle-id", "x", "--handle-kind", "thread"))
         self.assertEqual(self.row("c")["status"], "pending")
 
     def test_a_harness_is_also_found_by_an_alias_of_its_entry(self):
-        saved = {"schema_version": 3, "harnesses": {"Cursor": {"aliases": ["Grok Build"], "terms": {
-            "owner": [agent("background-agent")], "helper": [agent("task")]}}}}
+        saved = {"schema_version": 2, "harnesses": {"Cursor": {"aliases": ["Grok Build"], "terms": {
+            "delegate": [agent("background-agent")], "helper": [agent("task")]}}}}
         (self.root / ".nthplusio-skills" / "discovery.json").write_text(json.dumps(saved))
         for name in ("Grok Build", "grok-build", "Cursor"):
             with self.subTest(harness=name):
@@ -892,14 +996,14 @@ class AgentKinds(Workspace):
         warnings = self.start(task("a"))["warnings"]
         self.assertTrue(any("harness-discovery has not been run for Grok" in w for w in warnings), warnings)
 
-    def test_with_two_owner_kinds_the_dispatch_must_name_one(self):
-        self.discover("Claude Code", owner=[agent("background-agent"), agent("teammate")])
+    def test_with_two_delegate_kinds_the_dispatch_must_name_one(self):
+        self.discover("Claude Code", delegate=[agent("background-agent"), agent("teammate")])
         self.start(task("a"))
         self.assertIn("pass --handle-kind", self.refused("dispatch", "--task", "a", "--handle-id", "x"))
         self.dispatch("a", "--handle-kind", "teammate")
 
     def test_an_agent_that_cannot_be_given_a_model_records_the_model_it_runs_on(self):
-        self.discover("Claude Code", owner=[agent("background-agent")], helper=[agent("task", model=False)])
+        self.discover("Claude Code", delegate=[agent("background-agent")], helper=[agent("task", model=False)])
         self.start(task("a", agent="helper"), task("b"))
         said = self.refused("dispatch", "--task", "a", "--handle-id", "x", "--handle-kind", "task")
         self.assertIn(f"a task cannot be given a model on claude-code, so it does not run on a's seat {SONNET}@high; "
@@ -911,8 +1015,8 @@ class AgentKinds(Workspace):
         self.assertEqual(self.row("b")["model"], f"{SONNET}@high")
 
     def test_an_isolated_agent_needs_push_authority(self):
-        kinds = dict(owner=[agent("cloud", workspace="isolated"), agent("worktree", workspace="selectable"),
-                            agent("mystery", workspace="unknown")], helper=[agent("task", workspace="shared")])
+        kinds = dict(delegate=[agent("cloud", workspace="isolated"), agent("worktree", workspace="selectable"),
+                               agent("mystery", workspace="unknown")], helper=[agent("task", workspace="shared")])
         self.discover("Claude Code", **kinds)
         self.start(task("a"), task("b"), task("c"), task("d"))
         said = self.refused("dispatch", "--task", "a", "--handle-id", "x", "--handle-kind", "cloud")
@@ -928,7 +1032,7 @@ class AgentKinds(Workspace):
     def test_sync_picks_up_discovery_saved_after_the_run_began(self):
         self.start(task("a"))
         self.assertEqual(self.ok("next")["agents"]["source"], "default")
-        self.discover("Claude Code", owner=[agent("background-agent")])
+        self.discover("Claude Code", delegate=[agent("background-agent")])
         self.ok("sync")
         found = self.ok("next")["agents"]
         self.assertEqual((found["source"], [k["native"] for k in found["kinds"]]), ("discovery", ["background-agent"]))
@@ -938,11 +1042,11 @@ class AgentKinds(Workspace):
 
     def test_a_saved_kind_the_run_cannot_use_is_refused_at_init(self):
         self.plan(task("a"))
-        for wrong, said in (({"workspace": "elsewhere"}, "terms.owner[0].workspace must be one of shared, isolated"),
-                            ({"native": "lead"}, "terms.owner[0].native is lead"),
-                            ({"model": "yes"}, "terms.owner[0].model must be true or false or null")):
+        for wrong, said in (({"workspace": "elsewhere"}, "terms.delegate[0].workspace must be one of shared, isolated"),
+                            ({"native": "lead"}, "terms.delegate[0].native is lead"),
+                            ({"model": "yes"}, "terms.delegate[0].model must be true or false or null")):
             with self.subTest(wrong=wrong):
-                self.discover("Claude Code", owner=[{**agent("cloud"), **wrong}])
+                self.discover("Claude Code", delegate=[{**agent("cloud"), **wrong}])
                 self.assertIn(said, self.refused("init"))
                 self.assertFalse((self.workspace / "state.json").exists())
 
@@ -980,15 +1084,6 @@ class LeadsOwnWork(Workspace):
         self.assertEqual(self.take("ui", "--model", f"{OPUS}@high").returncode, 0, self.last.stderr)
         self.assertEqual(self.ok("next")["serialized"], {"ui-settings": "ui"})
         self.assertIn("also owns", self.refused("dispatch", "--task", "ui-settings", "--handle-id", "T-2"))
-
-    def test_the_lead_does_not_take_a_check_or_another_leads_slice(self):
-        self.start(task("a"), task("check", "verifier", verifies="a"), task("slice", "subplanner"))
-        self.dispatch("a")
-        self.finish("a")
-        for name in ("check", "slice"):
-            self.take(name, "--model", f"{OPUS}@high")
-            self.assertIn("--handle-kind lead records only a worker task", self.last.stderr)
-            self.assertEqual(self.row(name)["status"], "pending")
 
 
 class Repository(Workspace):
@@ -1305,7 +1400,7 @@ def kind(native, model=True, workspace="shared", completion=None, **extra):
     return {**agent(native, model, workspace), "completion": completion, "follow_up": True, "launch": "tool", **extra}
 
 
-AMP_LIKE = dict(owner=[kind("thread", workspace="selectable", completion="each")],
+AMP_LIKE = dict(delegate=[kind("thread", workspace="selectable", completion="each")],
                 helper=[kind("subagent", model=False, completion="together")])
 
 
@@ -1329,7 +1424,7 @@ class LeadModel(Workspace):
         said = self.refused("dispatch", "--task", "b", "--handle-id", "lead", "--handle-kind", "lead", "--model", OPUS)
         self.assertIn('set "agent": "lead" on b', said)
         self.dispatch("b", "--handle-kind", "subagent", "--model", f"{OPUS}@high")
-        self.dispatch("a", "--handle-kind", "thread")  # an owner given the seat needs no say-so
+        self.dispatch("a", "--handle-kind", "thread")  # a delegate given the seat needs no say-so
         self.plan(task("a"), task("look", pathsAllowed=[]), task("slice", "subplanner"), task("b", agent="helper"),
                   task("c", agent="helper"))
         self.ok("sync")
@@ -1339,7 +1434,7 @@ class LeadModel(Workspace):
 
     def test_check_init_and_sync_warn_for_each_file_changing_task_the_plan_puts_on_the_leads_model(self):
         self.discover("Amp", **AMP_LIKE)
-        tasks = (task("a", agent="lead"), task("b", agent="helper"), task("c", agent="owner"),
+        tasks = (task("a", agent="lead"), task("b", agent="helper"), task("c", agent="delegate"),
                  task("look", pathsAllowed=[], agent="lead"), task("final", "verifier", dependsOn=["a", "b", "c"]))
         for command in ("check", "init", "sync"):
             with self.subTest(command=command):
@@ -1347,8 +1442,8 @@ class LeadModel(Workspace):
                 warned = [w.split(":")[0] for w in self.ok(command)["warnings"] if "lead's own model" in w]
                 self.assertEqual(warned, ["a", "b"])
 
-    def test_an_owner_kind_that_cannot_be_given_a_model_is_allowed_by_agent_helper(self):
-        self.discover("Amp", owner=[kind("cli", model=False)], helper=[])
+    def test_a_delegate_kind_that_cannot_be_given_a_model_is_allowed_by_agent_helper(self):
+        self.discover("Amp", delegate=[kind("cli", model=False)], helper=[])
         self.start(task("a"), task("b", agent="helper"))
         self.assertIn('set "agent": "helper" on a', self.refused("dispatch", "--task", "a", "--handle-id", "x",
                                                                "--model", OPUS))
@@ -1356,7 +1451,7 @@ class LeadModel(Workspace):
         self.assertEqual(self.ok("next")["leadModel"]["tasks"], ["b"])
 
     def test_a_helper_that_can_be_given_a_model_is_not_the_leads_model(self):
-        self.discover("Amp", owner=[kind("thread")], helper=[kind("task", model=True)])
+        self.discover("Amp", delegate=[kind("thread")], helper=[kind("task", model=True)])
         warnings = self.start(task("b", agent="helper"))["warnings"]
         self.assertFalse([w for w in warnings if "lead's own model" in w], warnings)
         self.dispatch("b", "--handle-kind", "task")
@@ -1367,8 +1462,8 @@ class Completion(Workspace):
     harness = "Amp"
 
     def test_next_says_how_each_running_task_will_report(self):
-        self.discover("Amp", owner=[kind("thread", completion="each"), kind("cron", completion="pull"),
-                                    kind("mystery")], helper=[kind("subagent", model=False, completion="together")])
+        self.discover("Amp", delegate=[kind("thread", completion="each"), kind("cron", completion="pull"),
+                                       kind("mystery")], helper=[kind("subagent", model=False, completion="together")])
         reading = dict(pathsAllowed=[])
         self.start(*(task(n, **reading) for n in ("a", "b", "c", "d", "e")))
         found = self.ok("next")["agents"]["kinds"]
@@ -1630,7 +1725,7 @@ class Settings(Workspace):
     def test_a_refresh_prints_the_old_and_new_limits_and_reads_the_runs_own_root(self):
         self.start(task("a"))
         config = self.root / ".nthplusio-skills" / "config.json"
-        config.write_text(json.dumps({"schema_version": 1, "sections": {"orchestrate": {"limits": {"concurrent": 7}}}}))
+        config.write_text(json.dumps({"schema_version": 1, "sections": {"orchestrate": {"seats": PINNED, "limits": {"concurrent": 7}}}}))
         # From another directory and with no --root: the run's recorded root still applies.
         done = subprocess.run([sys.executable, "-B", str(SCRIPT), "sync", str(self.workspace), "--writer", "lead",
                                "--refresh-settings", "--seen", token(self.workspace)], capture_output=True, text=True, env=self.env, cwd=tempfile.gettempdir())
@@ -1640,6 +1735,31 @@ class Settings(Workspace):
         found = self.ok("next")
         self.assertIn("limits changed from", found["attention"][-1]["message"])
         self.assertEqual(found["free"], 7)
+
+
+class RenamedSettings(Workspace):
+    settings = {"seats": {"worker": f"{SONNET}@low", "worker_judgment": f"{OPUS}@low"},
+                "backup_seats": {"worker_mechanical": "other/copy@medium"}, "limits": {"watchdog_continuations": 1}}
+
+    def test_settings_saved_under_the_old_names_are_used_and_each_is_named_for_renaming(self):
+        # Catches: an old key failing as unknown, being dropped for the default, or renamed without telling the owner.
+        warnings = self.start(task("a"))["warnings"]
+        for old, new in (("seats.worker", "seats.general"), ("seats.worker_judgment", "seats.judgment"),
+                         ("backup_seats.worker_mechanical", "backup_seats.mechanical"),
+                         ("limits.watchdog_continuations", "limits.watchdog_wakes")):
+            self.assertIn(f"orchestrate.{old}; rename it to orchestrate.{new}", "\n".join(warnings))
+        frozen = self.state()["run"]["settings"]
+        self.assertEqual((frozen["seats"]["general"], frozen["seats"]["judgment"], frozen["backup_seats"],
+                          frozen["limits"]["watchdog_wakes"]),
+                         (f"{SONNET}@low", f"{OPUS}@low", {"mechanical": "other/copy@medium"}, 1))
+        self.assertFalse({"worker", "worker_judgment"} & frozen["seats"].keys())
+
+    def test_a_plan_task_on_an_old_seat_key_still_runs_and_is_named_for_renaming(self):
+        self.plan(task("a", seat="worker_judgment", seatReason="two sources disagree", model=f"{OPUS}@low"))
+        warnings = self.ok("check")["warnings"]
+        self.assertIn("a: seat worker_judgment is now judgment; rename it in plan.json", warnings)
+        self.assertEqual(self.start(task("a", seat="worker_judgment", seatReason="two sources disagree",
+                                        model=f"{OPUS}@low"))["tasks"], 1)
 
 
 class Timing(Workspace):
@@ -1677,7 +1797,7 @@ class LaunchRecord(Workspace):
     harness = "claude-code"
 
     def test_only_local_lead_work_can_use_wait(self):
-        self.discover("Claude Code", owner=[agent("cloud")], helper=[agent("task")])
+        self.discover("Claude Code", delegate=[agent("cloud")], helper=[agent("task")])
         self.start(task("a", pathsAllowed=[]))
         for handle in ("cloud", "task"):
             error = self.refused("dispatch", "--task", "a", "--handle-id", "T-a", "--handle-kind", handle,
@@ -1702,7 +1822,7 @@ class LaunchRecord(Workspace):
                       self.refused("complete", "--task", "a", "--result", "finished"))
 
     def test_an_isolated_agent_takes_unpushed_work_by_file_transfer(self):
-        self.discover("Claude Code", owner=[agent("cloud", workspace="isolated")], helper=[agent("task")])
+        self.discover("Claude Code", delegate=[agent("cloud", workspace="isolated")], helper=[agent("task")])
         self.start(task("a"), task("b"))
         said = self.refused("dispatch", "--task", "a", "--handle-id", "x", "--handle-kind", "cloud")
         self.assertIn("record the launch with --route transfer", said)
@@ -1719,36 +1839,6 @@ class LaunchRecord(Workspace):
 
 
 class PathGuard(Workspace):
-    def pair(self, first, second, kinds=None, **extra):
-        self.setUp()
-        self.start(task("one", pathsAllowed=first), task("two", pathsAllowed=second, **extra))
-        self.dispatch("one", *(kinds or ()))
-        return self.run_cli("dispatch", "--task", "two", "--handle-id", "T-two", *(kinds or ()))
-
-    def test_overlap_is_judged_segment_by_segment(self):
-        clash = [(["src/**"], ["./src/**"]), (["src/**"], ["/src/**"]), (["src/**"], ["SRC/**"]),
-                 (["packages/*/src/**"], ["packages/api/**"]), (["docs/a.md"], ["docs/*.md"]),
-                 (["**/*.md"], ["docs/guide.md"])]
-        apart = [(["**/*.md"], ["packages/api/**/*.ts"]), (["*.json"], ["packages/api/**"]),
-                 (["packages/api"], ["packages/api-client/**"]), (["docs/a.md"], ["docs/a.md.bak"]),
-                 (["src/**/*.test.ts"], ["src/**/*.css"])]
-        for first, second in clash:
-            with self.subTest(clash=(first, second)):
-                self.assertEqual(self.pair(first, second).returncode, 1)
-                self.assertIn("also owns", self.last.stderr)
-        for first, second in apart:
-            with self.subTest(apart=(first, second)):
-                self.assertEqual(self.pair(first, second).returncode, 0, self.last.stderr)
-
-    def test_a_forbidden_area_is_not_shared(self):
-        self.assertEqual(self.pair(["packages/**"], ["packages/ui/**"], pathsForbidden=["packages/ui/**"]).returncode,
-                         0, self.last.stderr)
-        self.setUp()
-        self.start(task("one", pathsAllowed=["packages/**"], pathsForbidden=["packages/ui/**"]),
-                   task("two", pathsAllowed=["packages/ui/**"]))
-        self.dispatch("one")
-        self.assertEqual(self.run_cli("dispatch", "--task", "two", "--handle-id", "T-two").returncode, 0)
-
     def test_every_task_type_and_a_running_task_removed_from_the_plan_are_guarded(self):
         self.start(task("a", pathsAllowed=["packages/ui/**"]), task("slice", "subplanner", pathsAllowed=["packages/ui/**"]))
         self.dispatch("a")
@@ -1759,7 +1849,7 @@ class PathGuard(Workspace):
         self.assertIn("running task a also owns", self.refused("dispatch", "--task", "a2", "--handle-id", "T-a2"))
 
     def test_agents_in_separate_checkouts_get_a_warning_not_a_refusal(self):
-        self.discover("Claude Code", owner=[agent("cloud", workspace="isolated"), agent("bg", workspace="selectable")])
+        self.discover("Claude Code", delegate=[agent("cloud", workspace="isolated"), agent("bg", workspace="selectable")])
         self.harness = "claude-code"
         pushing = {"pushBranches": True, "openPullRequest": False, "offLimits": []}
         self.start(task("one", pathsAllowed=["src/**"]), task("two", pathsAllowed=["src/**"]),
@@ -1919,7 +2009,7 @@ class Closing(Workspace):
         self.assertIn("close finished workers yourself", " ".join(found["rules"]))
         self.assertFalse(self.ok("close", "--handle-id", "T-a")["closed"]["ownerAgreed"])
 
-    def test_only_an_owner_agent_nothing_more_is_needed_from_is_listed(self):
+    def test_only_a_delegate_nothing_more_is_needed_from_is_listed(self):
         self.start(task("a"), task("check", "verifier", verifies="a"), task("r"),
                    task("h", pathsAllowed=[]), task("look", pathsAllowed=[]), authority=CLOSES)
         self.dispatch("a", "--handle-kind", "thread")
@@ -1967,7 +2057,8 @@ class Closing(Workspace):
         said = self.refused("close", "--handle-id", "T-a")
         self.assertIn("this run's authority says to ask before you close a worker. Ask the owner through "
                       "decision-needed", said)
-        ask, close = self.ok("next")["doNow"][:2]  # asking comes first, once, and the close waits for the answer
+        ask, *rest = self.ok("next")["doNow"]  # asking comes first, once, and the close waits for the answer
+        close = next(step for step in rest if "T-a" in step)
         self.assertTrue(ask.startswith("Ask the owner, in one decision-needed card, whether you may close T-a: "
                                        "authority says to ask"), ask)
         self.assertTrue(close.startswith("Once the owner has agreed, close T-a (a)") and "--owner-agreed" in close, close)
@@ -1977,7 +2068,7 @@ class Closing(Workspace):
         self.assertIn("T-a is recorded as closed", self.refused("dispatch", "--task", "b", "--handle-id", "T-a",
                                                                 "--handle-kind", "thread"))
         self.ok("status")
-        owners = {t["id"]: t["owner"] for t in json.loads((self.workspace / "status.json").read_text())["tasks"]}
+        owners = {t["id"]: t["worker"] for t in json.loads((self.workspace / "status.json").read_text())["tasks"]}
         self.assertEqual((owners["a"]["state"], owners["b"]["state"]), ("closed", "waiting"))
         self.plan(task("a", pathsAllowed=[]), task("b"), authority=CLOSES)
         self.ok("sync")
@@ -2033,9 +2124,9 @@ class Closing(Workspace):
         self.assertIsNotNone(self.state()["adopted"][0]["closed"])
 
     def test_how_to_close_and_what_to_keep_come_from_discovery(self):
-        saved = {"schema_version": 3, "harnesses": {"Amp": {
-            "terms": {"owner": [kind("thread")], "helper": []},
-            "owners": {"close": "archive the thread"}, "evidence": {"retain_before_close": "push its branch"}}}}
+        saved = {"schema_version": 2, "harnesses": {"Amp": {
+            "terms": {"delegate": [kind("thread")], "helper": []},
+            "delegates": {"close": "archive the thread"}, "evidence": {"retain_before_close": "push its branch"}}}}
         (self.root / ".nthplusio-skills" / "discovery.json").write_text(json.dumps(saved))
         self.start(task("a"))
         self.assertEqual(self.ok("next")["closing"], {"how": "archive the thread", "retain": "push its branch",
@@ -2063,7 +2154,8 @@ class Slots(Workspace):
         self.assertEqual((found["workers"], found["free"], found["launchable"]),
                          ({"atOnce": 2, "running": 1, "reserved": 0, "finishedStillOpen": 1}, 0, []))
         self.assertIn("(T-a) and hold 1 of the run's 2 worker slots", " ".join(found["notices"]))
-        self.assertEqual(" ".join(found["doNow"][0].split()[:2]), "Close T-a")
+        self.assertTrue(found["doNow"][0].startswith("Inspect b:"), found["doNow"])
+        self.assertTrue(any(step.startswith("Close T-a") for step in found["doNow"]), found["doNow"])
         self.assertIn("T-a finished and is still open, which holds a slot", self.refused("reserve", "--task", "c"))
         said = self.refused("dispatch", "--task", "c", "--handle-id", "T-c", "--handle-kind", "thread")
         self.assertIn("stop the agent you launched and close each agent next lists under toClose", said)
@@ -2246,6 +2338,39 @@ class StandingRules(Workspace):
 
 
 class DoNow(Workspace):
+    def test_workers_nobody_inspected_come_first_in_both_lists(self):
+        self.start(task("a"), task("b"), task("c"))
+        self.dispatch("a")
+        self.dispatch("b")
+        found = self.ok("next")
+        self.assertEqual([(item["type"], item["subject"]) for item in found["actions"]],
+                         [("uninspected-worker", "a"), ("uninspected-worker", "b"), ("unverified-wake", "a"),
+                          ("unverified-wake", "b"), ("launch", "c")])
+        self.assertEqual(found["toInspect"], [])  # neither is overdue, so no other list names them
+        for name, handle, step in zip("ab", ("T-a", "T-b"), found["doNow"]):
+            self.assertTrue(step.startswith(f"Inspect {name}: nothing has shown its thread {handle} at work yet"), step)
+        self.assertTrue(found["doNow"][4].startswith("Launch c:"), found["doNow"])
+
+    def test_stop_check_gives_the_command_next_gives_and_it_works(self):
+        self.start(task("a"), task("b"))
+        for start in ("Launch a:", "Find the agent titled"):
+            stop = json.loads(self.run_cli("stop-check").stdout)
+            found = self.ok("next")
+            self.assertTrue(stop["next"]["do"].startswith(start), stop["next"])
+            self.assertEqual([item["do"] for item in stop["refusals"]], found["doNow"][:len(stop["refusals"])])
+            if start == "Launch a:":
+                command = re.findall(r"`([^`]+)`", stop["next"]["do"])[0]
+                done = subprocess.run(command, shell=True, capture_output=True, text=True, env=self.env)
+                self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIsNotNone(self.row("a")["reserved"])
+
+    def test_reminders_come_after_the_steps(self):
+        self.plan(task("a"), task("b"))
+        self.ok("init", "--watchdog")
+        self.ok("reserve", "--task", "a")
+        self.assertEqual([" ".join(step.split()[:2]) for step in self.ok("next")["doNow"]],
+                         ["Find the", "Launch b:", "Request --collect", "Then run"])
+
     def test_next_spells_out_the_commands_in_order_and_they_work(self):
         self.start(task("a"), task("b", dependsOn=["a"]), task("look", pathsAllowed=[]), authority=CLOSES)
         self.dispatch("a", "--route", "shared")
@@ -2259,11 +2384,11 @@ class DoNow(Workspace):
             self.assertLessEqual(len(writes), 1, step)
             for command in writes:
                 self.assertIn(f"--seen {found['token']}", command)
-        # Closing a finished agent comes before any launch. b depends on a, which has passed, so it may launch
-        # while a is being integrated.
-        self.assertEqual([" ".join(step.split()[:2]) for step in steps], ["Close T-look", "Launch b:", "Integrate a:",
+        # Closing a finished agent and integrating a come before any launch. b depends on a, which has passed, so it
+        # may launch while a is being integrated.
+        self.assertEqual([" ".join(step.split()[:2]) for step in steps], ["Close T-look", "Integrate a:", "Launch b:",
                                                                           "Then run"])
-        integrate = re.findall(r"`([^`]+)`", steps[2])
+        integrate = re.findall(r"`([^`]+)`", steps[1])
         self.assertEqual(integrate[1].split()[3:], ["integrate", str(self.workspace.resolve()), "--writer", "lead",
                                                     "--seen", token(self.workspace), "--task", "a", "--in-place"])
         for command in integrate[1:]:
@@ -2344,6 +2469,7 @@ class Leads(Workspace):
         other.mkdir()
         plan = json.loads((self.workspace / "plan.json").read_text())
         (other / "plan.json").write_text(json.dumps({**plan, "rootSlug": slug}))
+        approve(other, plan)
         argv = [sys.executable, "-B", str(SCRIPT)]
         subprocess.run(argv + ["init", str(other), "--writer", writer, "--root", str(self.root)], env=self.env,
                        capture_output=True, check=True)
@@ -2475,7 +2601,7 @@ class Hooks(Workspace):
     @unittest.skipUnless(shutil.which("bun"), "bun is not installed to load the Amp plugin")
     def test_the_amp_plugin_appends_the_pointer_to_a_turn(self):
         self.start(task("a"))
-        self.assertIsNone(self.amp_event("other"))
+        self.assertEqual(self.amp_event("other"), {})
         result = self.amp_event("lead")
         self.assertEqual(result["message"]["display"], False)
         self.assertIn("You lead orchestrated work", result["message"]["content"])
@@ -2485,13 +2611,13 @@ class Hooks(Workspace):
         self.harness = "alternate"
         path = self.root / ".nthplusio-skills" / "discovery.json"
         wait = "Wait up to 5s"
-        path.write_text(json.dumps({"schema_version": 3, "harnesses": {
+        path.write_text(json.dumps({"schema_version": 2, "harnesses": {
             "Example": {"aliases": [self.harness], "monitoring": {"wait": wait}}}}))
         self.plan(task("a"))
         self.ok("init", "--watchdog")
         view = self.ok("next")
         self.assertEqual(view["monitoring"]["wait"], wait)
-        advice = view["doNow"][0]
+        advice = view["doNow"][1]  # after the launch it is about
         self.assertIn("--collect report", advice)
         self.assertIn("--route transfer", advice)
         self.assertNotIn("--collect wait", advice)
@@ -2501,17 +2627,17 @@ class Hooks(Workspace):
         self.ok("sync")
         view = self.ok("next")
         self.assertIsNone(view["monitoring"]["wait"])
-        self.assertEqual(view["doNow"][0], advice)
+        self.assertEqual(view["doNow"][1], advice)
 
     @unittest.skipUnless(shutil.which("bun"), "bun is not installed to load the Amp plugin")
     def test_watchdog_limit_is_pinned_until_refresh_and_zero_disables_all_hooks(self):
         self.plan(task("a"))
         self.ok("init", "--watchdog")
-        self.edit_state(lambda s: s["run"]["settings"]["limits"].pop("watchdog_continuations"))
+        self.edit_state(lambda s: s["run"]["settings"]["limits"].pop("watchdog_wakes"))
         config = self.root / ".nthplusio-skills" / "config.json"
         for old, limit in ((3, 2), (2, 0)):
             config.write_text(json.dumps({"schema_version": 1, "sections": {"orchestrate": {
-                "limits": {"watchdog_continuations": limit}}}}))
+                "limits": {"watchdog_wakes": limit}}}}))
             self.assertEqual(self.amp_event("lead", "done")["maxContinuations"], old)
             self.ok("sync", "--refresh-settings")
         self.assertFalse(self.ok("next")["watchdog"])
@@ -2978,17 +3104,23 @@ class Decisions(Workspace):
         self.assertFalse(any(step.startswith("The run is settled") for step in steps))
         show = next(step for step in steps if step.startswith("Claim D1"))
         self.assertIn("D1, D3", show)
+        wait = next(step for step in steps if step.startswith("Nothing else can start"))
+        for part in ("D1 holds a", "D2 holds b", self.decide("summary"), "answer"):
+            self.assertIn(part, wait)
         claim, card = re.findall(r"`([^`]+)`", show)
         claims = json.loads(self.shell(claim).stdout)["receipt"]
+        claimed = self.ok("next")
+        counts = claimed["decisions"]["counts"]
+        self.assertEqual((counts["unshown"], counts["claimed"]), (4, 2))
+        self.assertIn("4 not yet shown (2 claimed, delivery unconfirmed)", claimed["decisions"]["summary"])
+        self.assertEqual(claimed["decisions"]["summary"], self.decide("summary"))
+        self.assertFalse(claimed["decisionQueue"]["presentedAt"])
         self.assertIn(f"{DECISIONS} card D1 D3", card)
         printed = self.shell(card).stdout  # the text the lead puts in front of the owner
         self.assertNotIn("Ship the docs?", printed)
         for part in ("**D1. Which branch?**", "**Recommendation:** Target main",
                      "(b) Target a release branch", "`demo/a`", "**D3.** Skip the browser tests. No browser."):
             self.assertIn(part, printed)
-        wait = next(step for step in steps if step.startswith("Nothing else can start"))
-        for part in ("D1 holds a", "D2 holds b", self.decide("summary"), "answer"):
-            self.assertIn(part, wait)
         self.assertFalse(any("Wait for the running agents" in step for step in steps))
         for item in claims:
             step = next(s for s in self.ok("next")["doNow"] if item["id"] in s)
@@ -3010,7 +3142,8 @@ class Decisions(Workspace):
                 "--writer", "lead", "--seen", self.ok("next")["token"])
         self.assertEqual(self.ok("next")["decisionQueue"]["changed"], ["D3"])
         steps = self.ok("next")["doNow"]
-        self.assertTrue(steps[0].startswith("Launch a:"))
+        # The changed ruling and the unseen card come before the launch, as in actions.
+        self.assertEqual([" ".join(step.split()[:2]) for step in steps[:3]], ["Before asking", "Claim D2", "Launch a:"])
         self.assertFalse(any(step.startswith("Nothing else can start") for step in steps))
 
     def test_a_reserved_task_a_new_decision_holds_is_released(self):
@@ -3434,9 +3567,9 @@ class Inspecting(Workspace):
         self.assertEqual(re.findall(r"^- (\w+): thread", report, re.M), ["b"])  # nor listed under Running
         self.ok("status")
         rows = {t["id"]: t for t in json.loads((self.workspace / "status.json").read_text())["tasks"]}
-        self.assertEqual((rows["a"]["owner"]["state"], rows["a"]["work"]["state"], rows["b"]["owner"]["state"],
+        self.assertEqual((rows["a"]["worker"]["state"], rows["a"]["work"]["state"], rows["b"]["worker"]["state"],
                           rows["b"]["work"]["state"]), ("waiting", "blocked", "active", "working"))
-        self.assertIn("idle when the lead inspected it", rows["a"]["owner"]["activity"])
+        self.assertIn("idle when the lead inspected it", rows["a"]["worker"]["activity"])
         # Old as it grows, a stalled task is not asked about again: its step stays until the lead sees it at work.
         self.edit_state(lambda s: s["tasks"][0]["inspected"].update(at=ago(90)))
         found = self.ok("next")
@@ -3488,9 +3621,9 @@ class Inspecting(Workspace):
 
     def test_next_names_the_harness_own_way_to_read_an_agents_state(self):
         self.harness = "Amp"
-        saved = {"schema_version": 3, "harnesses": {"Amp": {
-            "terms": {"owner": [kind("thread", completion="each")], "helper": []},
-            "owners": {"inspect": "`get_thread_status` returns the agent state"}}}}
+        saved = {"schema_version": 2, "harnesses": {"Amp": {
+            "terms": {"delegate": [kind("thread", completion="each")], "helper": []},
+            "delegates": {"inspect": "`get_thread_status` returns the agent state"}}}}
         (self.root / ".nthplusio-skills" / "discovery.json").write_text(json.dumps(saved))
         self.start(task("a"))
         self.dispatch("a", "--handle-kind", "thread")

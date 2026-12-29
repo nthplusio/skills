@@ -1,5 +1,5 @@
 {
-  "schema_version": 1,
+  "schema_version": 2,
   "repository": {
     "guidance": [],
     "ticket_sources": [],
@@ -12,13 +12,13 @@
       "context": "REPLACE_WITH_EXECUTION_CONTEXT",
       "observed_at": "REPLACE_WITH_ISO_TIMESTAMP",
       "sources": [],
-      "owner_term": "REPLACE_WITH_OWNER_TERM",
+      "delegate_term": "REPLACE_WITH_OWNER_TERM",
       "helper_term": "REPLACE_WITH_HELPER_TERM",
       "terms": {
-        "owner": [],
+        "delegate": [],
         "helper": []
       },
-      "owners": {
+      "delegates": {
         "launch": null,
         "inspect": null,
         "message": null,

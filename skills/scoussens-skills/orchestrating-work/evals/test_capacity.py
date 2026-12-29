@@ -6,9 +6,12 @@ import sys
 
 from test_acceptance import GoalRuns, WORKER
 from test_operations import ENV, FIT
-from test_run import DECISIONS, ago, task
+from test_run import DECISIONS, SKILL, ago, task
 import test_operations
 import test_receipts
+
+sys.path.insert(0, str(SKILL / "scripts"))
+import lifecycle  # noqa: E402
 
 
 class Capacity(GoalRuns):
@@ -282,6 +285,117 @@ class Capacity(GoalRuns):
         rejected = self.quality("check", "--criterion", "R1", "--reviewer", "T-check", "--outcome", "pass",
                                 "--method", "compare", "--expected", "one", "--observed", "one", "--result-file", result)
         self.assertIn("current final verifier", rejected.stderr)
+
+    def retired(self, name):
+        return next(r for r in lifecycle.unpack_releases(self.state())["tasks"] if r["name"] == name).get("releases", [])
+
+    def test_a_long_history_from_version_10_shrinks_and_still_places_a_late_worker(self):
+        goal = self.start(task("build"), task("other"))["goal"]
+        self.entry()
+        self.inventory()
+        self.ceiling(1, 3)
+
+        def edits(*drafts, **extra):
+            for draft in drafts:
+                self.plan(task("build", scopedGoal=f"Draft {draft}", **extra), task("other"))
+                self.ok("sync", seen=False)
+
+        edits(1, 2, 3)
+        self.ok("reserve", "--task", "build")
+        self.inventory()
+        self.ok("release", "--task", "build")
+        edits(4, 5)
+        edits(6, 7, pathsAllowed=["moved/**"])
+        history = self.retired("build")
+        run = self.state()["run"]["runId"]
+        self.assertEqual([r["title"] for r in history], [f"{run} build a1"] + [f"{run} build a1 r{n}" for n in range(2, 9)])
+        self.assertEqual(len({r["assignment"]["plan"] for r in history if r.get("unbound")}), 7)
+
+        def version_10(state):
+            state["run"]["schemaVersion"] = 10
+            lifecycle.unpack_releases(state)
+        self.edit_state(version_10)
+        self.assertEqual(len(self.row("build")["releases"]), 8)
+        self.assertEqual(self.ok("sync")["upgradedFrom"], 10)
+        self.assertEqual(len(self.row("build")["releases"]), 4)
+        self.assertEqual(self.retired("build"), history)
+
+        # A sibling lists the late worker first. Both runs count it, under the terms of that title.
+        self.use("second")
+        self.plan(task("sibling", pathsAllowed=["packages/build/**"]), rootSlug="second")
+        self.ok("init", "--goal", goal)
+        self.entry()
+        self.inventory({"handle": "T-late", "state": "working", "archived": False, "title": history[2]["title"]})
+        view = self.ok("next")
+        self.assertEqual(view["launchBudget"]["remaining"], 2)
+        self.assertEqual(view["preflight"]["sibling"]["fresh"]["kind"], "path-conflict")
+        self.assertIn("another run owns", self.refused("dispatch", "--task", "sibling", "--handle-id", "T-late"))
+        self.use("demo")
+        self.assertNotIn("build", self.ok("next")["launchable"])
+
+    def test_repeated_syncs_retire_only_the_edited_task_and_still_count_late_starts(self):
+        self.start(task("build"), task("other"))
+        self.entry()
+        self.inventory()
+        self.ceiling(1, 3)
+        run = self.state()["run"]["runId"]
+        for number in range(1, 4):
+            self.plan(task("build", pathsAllowed=[f"part-{number}/**"]), task("other"), goal=f"Ship it, draft {number}")
+            self.ok("sync", seen=False)
+        self.assertEqual(self.retired("other"), [])
+        retired = self.retired("build")
+        self.assertEqual([r["title"] for r in retired], [f"{run} build a1", f"{run} build a1 r2", f"{run} build a1 r3"])
+        self.assertEqual(retired[1]["assignment"]["paths"], [["part-1/**"], []])
+        worker = {"state": "working", "archived": False}
+        self.inventory({**worker, "handle": "T-build", "title": retired[1]["title"]},
+                       {**worker, "handle": "T-other", "title": f"{run} other a1"})
+        view = self.ok("next")
+        self.assertEqual((self.ok("reconcile")["capacity"]["used"], view["launchBudget"]["remaining"]), (2, 1))
+        self.assertEqual(view["launchable"], [])
+        self.ok("reserve", "--task", "other", "--reuse", "T-other")
+        self.ok("dispatch", "--task", "other", "--handle-id", "T-other")
+        self.assertEqual(self.ok("next")["launchBudget"]["remaining"], 1)
+
+    def test_a_briefed_title_is_retired_with_its_brief_when_only_another_task_changes(self):
+        other = {**self.research, "name": "other", "seatReason": "Investigate the alternate source"}
+        self.start(self.research, other)
+        self.enter()
+        self.inventory()
+        self.ceiling(1, 2)
+        brief = self.root / "original.md"
+        brief.write_text(self.quality("brief", "--task", "dates").stdout)
+        captured = ago(0)
+        for goal in ("Compare more dates", "Compare all dates"):
+            self.plan(self.research, {**other, "scopedGoal": goal})
+            self.ok("sync", seen=False)
+        retired, = self.retired("dates")
+        self.assertEqual(retired["title"], f"{self.state()['run']['runId']} dates a1")
+        self.assertEqual(retired["assignment"]["issued"]["digest"], retired["assignment"]["brief"])
+        worker = {**WORKER, "handle": "T-old", "title": retired["title"], "state": "working", "archived": False,
+                  "routes": ["transfer"], "collect": ["report"]}
+        test_receipts.with_inboxes(self, worker, inboxes={"T-old": brief}, observedAt=captured)
+        bind = ("reserve", "--task", "dates", "--reuse", "T-old")
+        self.refused(*bind)
+        self.plan(self.research, other)
+        self.ok("sync", seen=False)
+        self.ok(*bind)
+        self.ok("dispatch", "--task", "dates", "--handle-id", "T-old", "--brief", brief, "--route", "transfer",
+                "--collect", "report")
+
+    def test_an_unreadable_quality_record_never_keeps_a_title_that_may_have_been_briefed(self):
+        # A seated run refuses to load without its record. A run without seats still syncs.
+        self.start(task("build"), task("other"))
+        self.entry()
+        self.quality("freeze").check_returncode()
+        self.quality("brief", "--task", "build").check_returncode()
+        record = self.workspace / "quality.json"
+        saved = record.read_bytes()
+        record.write_text("{")
+        self.plan(task("build"), task("other", scopedGoal="Do more"))
+        self.ok("sync", seen=False)
+        record.write_bytes(saved)
+        retired, = self.retired("build")
+        self.assertEqual(retired["title"], f"{self.state()['run']['runId']} build a1")
 
     def changed_verifier(self, early):
         review = {**self.review, "fit": FIT}

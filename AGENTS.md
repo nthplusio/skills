@@ -13,6 +13,7 @@ Read settings through the `configuring-skills` resolver. Reuse existing sections
 - Setup from a fresh clone: `bash .agents/setup` (installs locked dependencies and the pre-commit hook).
 - Verify before you hand work back: `npm run verify` (validator, distribution contracts, every skill's tests). Share the JSON result it prints. Reuse a passing run only for the same clean commit and environment; still run independent acceptance checks.
 - One skill's tests: `python3 -B -m unittest discover -s skills/scoussens-skills/<skill>/evals`.
+- After changing what a skill tells agents to do, run its trials if it has `evals/trials.py`: `python3 scripts/trial.py prepare --out /tmp/trial --skill <skill>`, then follow `distribution/agent-evaluation.md`.
 - Fast checks only: `npm run validate` (under a second; the pre-commit hook runs it with `npm run check:private`).
 - After adding, renaming or describing a skill: `npm run distribution:sync`, then commit the regenerated `README.md`, `.claude-plugin/*.json` and `agents/openai.yaml` files.
 

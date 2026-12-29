@@ -4,7 +4,7 @@
 `npm run eval:agents -- --case settings/known-chat-no-runtime` emits a request
 and exits 2 because no runner is bundled. This route includes all existing
 `evals/evals.json` cases, the nine shared-settings scenarios, high-risk authority
-cases, and negative host-invocation cases for the five manual-only workflows.
+cases, and negative host-invocation cases for the four manual-only workflows.
 
 Use an authorized client/runner to execute one request in isolation. The adapter
 must provision only the stated skills, fixtures, and actual tools, deny external
@@ -76,6 +76,44 @@ means all recorded assertions passed, 1 means a recorded failure or invalid
 record, and 2 means missing execution or an inconclusive result. Never report
 enumeration, a prepared request, or a synthetic validator fixture as execution.
 Keep evidence outside `dist/`: the package builder replaces that directory.
+
+## Trials: run these after changing a skill
+
+A trial gives a worker a small real project, then checks the files and reply it
+leaves behind. `python3 scripts/trial.py list` shows which cases have one. The
+rest need a person or an independent grader to read the result.
+
+1. After editing a skill, run `python3 scripts/trial.py prepare --out /tmp/trial --skill <name>`.
+   Add `--case <case>` for only the cases your edit could affect. It builds two
+   projects per case: one with your working copy, one with `origin/main`. Use
+   `--baseline none` to compare with no skill, such as for a new one.
+2. Give each printed `prompt.md` to its own fresh worker. Use one model for both
+   sides, and the weakest one that will use the skill, because a strong model
+   can succeed without it. Do not mention the checks or the comparison.
+   Some workers may start other agents. When one ends its turn with
+   `START <name>`, run
+   `python3 scripts/trial.py relay --out /tmp/trial --run <NN> --agent <name>`
+   for each name and send the worker what it says to return: a real agent's final message, or
+   a scripted bad report. Never start an agent on a model the worker did not name.
+3. Run `python3 scripts/trial.py grade --out /tmp/trial`. It names each failed
+   check, writes `results.json`, and exits 1 when your version fails a check or
+   has no reply. Read the replies too: checks cover outcomes, not every step.
+
+A failed check in your version that `origin/main` passes needs a second look
+before you ship. Workers vary, so repeat it with `--runs 3` before blaming the
+edit. Equal scores mean that the edit broke nothing these cases cover. They do
+not show that it helped.
+
+To add a trial, write a class in the skill's `evals/trials.py` under the name of
+its `evals.json` case. Give it a project whose easy answer is wrong, `grade`,
+one `good` result and one `bad` result for each check. Add `setup` when the
+project needs branches, extra commits or uncommitted edits, and `context` for facts
+the user's message would not give. Add `reply` to script what an agent the worker
+starts reports; return `None` for a real agent. To start in the middle of an orchestration, build
+the run with `orchestrating-work/evals/midrun.py`: it uses the real recorder and a
+stand-in host, so workers answer from a script and never do the work. `trial.py selftest` runs
+in `npm run verify` and fails when a check accepts its bad result. It runs no
+model.
 
 ## Continuous coordination: replay first
 

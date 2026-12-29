@@ -18,7 +18,7 @@ When the receiver is a person or the brief is unusually long, the `agent-handoff
 8. **The working rules** below, word for word, with the path filled in.
 9. **The handoff format** below, word for word, and the file to save it in: `<workspace>/inbox/<task>.<attempt>.md` when the worker shares your disk, or a path in its own checkout that you fetch. A copy you retype or export from a transcript is not the handoff as written. Add no rule of your own about what a heading's line holds: the recorder reads each line as the format gives it.
 
-Leave out how to do the work. Give the goal, the reasons and the checks, and prescribe steps only where their order matters.
+Leave out how to do the work. Give the goal, the reasons and the checks, and prescribe steps only where their order matters. When the kind of work has a known method, name its [playbook](plan.md#choosing-a-playbook) in the plan and the generated brief points the worker to it.
 
 ## Working rules
 
@@ -28,6 +28,10 @@ Include this in each ordinary worker brief. For the standing monitor use the gen
 Before you start, save this brief unedited to `<path>`. If you are ever unsure what your task is, as after your context was compacted, read that file. It replaces anything earlier in your conversation, including its first message.
 
 Work on this task until it is finished or blocked, then send the handoff. Nothing restarts you once your turn ends, so do not end a turn on what you will do next: keep working, or send a handoff with `partial` or `blocked` that says what is left. A question or a side request from the lead does not end the task: answer it and keep working.
+
+If the lead tells you to pause, start nothing new. Finish or undo the step you are on, save your work where your boundaries allow, then send a `partial` handoff. Name the first action on return under Notes.
+
+If you loosen a check to make it pass, such as raising a limit, adding an exception or skipping a test, say so and why under Notes. It needs independent proof.
 ```
 
 ## A task for an agent you already use
@@ -91,10 +95,13 @@ A handoff the recorder cannot read waits for a resend and costs no launch: the l
 A verifier's brief adds the target task's `scopedGoal`, `acceptance` and `verify` word for word, the exact branch or commit to check, and these rules:
 
 - Run the code. Reading the diff is not a check.
+- Use the result the way the person or program it serves would. Under What I ran, list each thing you tried and what happened.
 - Do not change the target's source files. Commit only your own scripts and notes.
 - If the environment stops you, report `verifier-blocked`. Do not report a weaker pass for a check you could not run.
 
 A final check's brief also names the integration candidate: the full commit it must check, and the instruction to run against exactly that commit and write it under `## Target`. Its `--candidate COMMIT` option makes `handoff check --verifier` refuse a handoff that names another commit.
+
+When you already ran the full suite on that commit, name the commit, the command and the saved output in the check's `brief`, so the verifier [reads it instead of running it again](verification.md#who-runs-what).
 
 Do not tell a verifier what you expect it to find. Its handoff:
 

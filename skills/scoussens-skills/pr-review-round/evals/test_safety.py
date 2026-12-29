@@ -84,6 +84,8 @@ class LandingTests(unittest.TestCase):
         proof = dict(reviewer="helper", head=HEAD, base=BASE, verdict="pass", findings=[], source="receipt/1")
         item.update(required_proof=["independent"], implementer="owner", independent_review=proof)
         ledger.require_resolved(item)
+        with self.assertRaisesRegex(ValueError, "use_check"):
+            ledger.require_resolved(dict(item, use_check=None))
         for change in (dict(reviewer="OWNER"), dict(head="c" * 40), dict(base=None), dict(verdict="pending"),
                        dict(findings=["unsafe rename"]), dict(source="")):
             with self.subTest(change=change), self.assertRaisesRegex(ValueError, "independent"):

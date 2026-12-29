@@ -8,8 +8,8 @@ Run a round:
     python3 ledger.py end <round-id> --scope <scope.json> --report <round.json>
 
 `record` refuses a round id that `start` did not print, and an assessment
-without a result for every enabled review reference or with a finding no
-reference links. `end` closes the round only when every scoped PR is in the
+without a result for every enabled review reference, with a finding no
+reference links, or that says `ready` without a complete `use_check`. `end` closes the round only when every scoped PR is in the
 report with complete request coverage and no unhandled request, every open PR's
 latest assessment is at its head with no reference left `open`, and every
 related pair in `<scope>.related.json` has a relation on an assessment from
@@ -77,6 +77,7 @@ import subprocess
 import sys
 from datetime import datetime, timedelta, timezone
 import decisions
+import use_check
 from review_config import KINDS, MODES, resolve as review_config, supports
 
 STATUSES = ("open", "fixed", "overstated", "pre-existing", "withdrawn")
@@ -466,8 +467,10 @@ def owner_answer(ident, key, answer, scope):
     entry = decisions.find(decisions.load(path), ident, path)
     if decisions.has_conflict(path, entry):
         raise ValueError(f"{ident} has conflicting owner answers; reconcile prior writes and supersede it")
-    if (entry["kind"] != "ask" or entry["status"] != "answered" or entry["supersededBy"]
-            or not entry["shown"] or not entry["ruling"] or not (entry["ruling"]["where"] or "").strip()):
+    if decisions.claimed(entry):
+        raise ValueError(decisions.unconfirmed(entry["id"]))
+    if (decisions.in_force(entry) != "ruling" or not decisions.delivered(entry)
+            or not entry["ruling"] or not (entry["ruling"]["where"] or "").strip()):
         raise ValueError(f"{ident} must be a current, shown and answered ask with the owner's message in decision-needed")
     if [b for b in entry["blocks"] if b.startswith("review:")] != [f"review:{key}"]:
         raise ValueError(f"{ident} must name exactly one review gate with --block review:{key}")
@@ -676,6 +679,9 @@ def require_resolved(assessment, config=None):
     blockers = unresolved(assessment)
     if blockers:
         raise ValueError("unresolved decisions: " + "; ".join(f'{d["owner"]}: {d["unblock"]}' for d in blockers))
+    gaps = use_check.gaps(assessment)
+    if gaps:
+        raise ValueError("; ".join(gaps))
     if "independent" in risk_proof.require(assessment, review_config(".", config)):
         if not independent_clearance(assessment):
             raise ValueError("need a clean independent review and receipt on this head and base")
@@ -1005,6 +1011,8 @@ def main():
                 validate_assessment(item)
                 check_origin(item, rid, history)
                 gaps = reference_gaps(item, enabled)
+                if any(d["kind"] == "ready" for d in item["decisions"]):
+                    gaps += use_check.gaps(item)
             except (ValueError, KeyError, TypeError, AttributeError) as error:
                 number = item.get("number") if isinstance(item, dict) else "?"
                 sys.exit(f"PR #{number}: {error}; nothing recorded")

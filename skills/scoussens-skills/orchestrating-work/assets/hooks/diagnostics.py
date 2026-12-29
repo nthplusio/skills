@@ -119,6 +119,38 @@ def response(text, mode, protocol):
     return result, None
 
 
+def configured(root):
+    """(settings file, event, hook file) for each of this skill's hooks that Claude Code settings run."""
+    project, personal = Path(root) / ".claude", Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude")
+    for path in (project / "settings.json", project / "settings.local.json", personal / "settings.json"):
+        try:
+            entries = [(event, " ".join([hook.get("command") or "", *(f'"{arg}"' for arg in hook.get("args") or [])]))
+                       for event, groups in json.loads(path.read_text())["hooks"].items()
+                       for group in groups for hook in group["hooks"]]
+        except (*ERRORS, AttributeError):
+            continue
+        for event, command in entries:
+            command = re.sub(r"\$\{?CLAUDE_PROJECT_DIR\}?", lambda _: str(root), command)
+            ours = r"/(?:assets/hooks/stop|orchestrate-resume)\.py"  # the resume hook may be copied out of the skill
+            named = re.search(rf"\"([^\"]*{ours})\"|'([^']*{ours})'|(\S*{ours})", command)
+            if named:
+                yield path, event, Path(named[1] or named[2] or named[3])
+
+
+def duplicate(event, root):
+    """Whether settings already run this hook, so the copy the plugin ships should not run it again."""
+    # A file an update removed covers nothing.
+    return bool(os.environ.get("CLAUDE_PLUGIN_ROOT")) and any(
+        name == event and script.is_file() for _, name, script in configured(root))
+
+
+def stale_settings(root):
+    """What to tell the owner when settings name a plugin folder, which Claude Code deletes some days after an update."""
+    files = sorted({str(path) for path, _, script in configured(root) if "/plugins/cache/" in script.as_posix()})
+    return files and ("orchestrating-work: remove its hooks from " + " and ".join(files) + ". They name a plugin folder that "
+                      "updates delete, and then Claude Code blocks every prompt here. The plugin runs these hooks itself.")
+
+
 def invoke(recorder, root, handle, host, mode, protocol):
     records = Path(root) / ".orchestrate"
     operation = f"{host.replace(' ', '-')}-{mode}"

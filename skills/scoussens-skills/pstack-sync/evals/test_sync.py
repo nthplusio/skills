@@ -1,7 +1,6 @@
 """Run with python3 -B -m unittest discover -s <this directory> -v."""
 
 import datetime
-import importlib.util
 import json
 import os
 from pathlib import Path
@@ -15,6 +14,7 @@ import unittest
 SKILL = Path(__file__).resolve().parent.parent
 DISCOVERY_SKILL = SKILL.parent / "harness-discovery"
 SCRIPT = SKILL / "scripts" / "sync.py"
+FORK_COMMANDS = ("sync.py",)
 sys.path.insert(0, str(SKILL / "scripts"))
 import sync  # noqa: E402
 
@@ -28,8 +28,8 @@ def amp_entry():
     """Facts for every discovery field pstack-sync reads, as harness-discovery saves them."""
     return {
         "context": "Orb",
-        "owners": {"launch": "Start a thread", "inspect": "Read a thread", "resume": "Message the thread",
-                   "workspace_model": "selectable"},
+        "delegates": {"launch": "Start a thread", "inspect": "Read a thread", "resume": "Message the thread",
+                      "workspace_model": "selectable"},
         "helpers": {"invoke": "Task tool", "collect": "Task result", "blocks_caller": True, "readonly": None,
                     "definitions": None},
         "monitoring": {"wake": "A thread schedule"},
@@ -57,7 +57,7 @@ class DiscoveryTests(unittest.TestCase):
         self.save({"Amp": amp_entry()})
 
     def save(self, harnesses):
-        self.discovery.write_text(json.dumps({"schema_version": 1, "harnesses": harnesses}))
+        self.discovery.write_text(json.dumps({"schema_version": 2, "harnesses": harnesses}))
 
     def state(self, harness="amp"):
         return sync.State(str(self.root), harness)
@@ -86,7 +86,7 @@ class DiscoveryTests(unittest.TestCase):
     def test_null_is_a_discovered_answer_but_missing_or_unknown_is_a_gap(self):
         entry = amp_entry()
         del entry["ask_user"]
-        entry["owners"]["workspace_model"] = "unknown"
+        entry["delegates"]["workspace_model"] = "unknown"
         self.save({"Amp": entry})
         state = self.state()
         self.assertEqual(state.facts["readonly-subagents"], {"helpers.readonly": None})
@@ -118,14 +118,6 @@ class DiscoveryTests(unittest.TestCase):
         shutil.copytree(self.discovery.parent, elsewhere / ".nthplusio-skills")
         self.discovery.unlink()
         self.assertEqual(sync.State(str(self.root), "amp", str(elsewhere)).discovery_key, "Amp")
-
-    def test_slug_matches_harness_discovery(self):
-        spec = importlib.util.spec_from_file_location("state", DISCOVERY_SKILL / "scripts" / "state.py")
-        state = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(state)
-        for name in ("Amp", "Claude Code", "Codex CLI", " Cursor ", "GPT-5 Agent"):
-            with self.subTest(name=name):
-                self.assertEqual(sync.slug(name), state.slug(name))
 
 
 def skill(name, body):

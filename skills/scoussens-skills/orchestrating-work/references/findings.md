@@ -10,11 +10,22 @@ Under `## Notes` include exactly one line like this, or `Findings: []` if there 
 Findings: [{"id":"roster","claim":"A valid substitution fails","evidence":"Trace 7 rejects the substitute after move 2","result":{"kind":"revision","of":"run","ref":"<full commit>"},"criteria":["R1"],"severity":"defect","role":"verifier","tasks":["journey"]}]
 ```
 
-Use a stable local `id` and the responsible role. Use `defect` for acceptance or verification failures and `advisory` for unrelated advice. `tasks` is optional. For files use `{"kind":"file","path":"<absolute path>","digest":"<SHA-256>"}`. For an external observation use `{"kind":"receipt","source":"<source>","observedAt":"<ISO timestamp with zone>"}`. Use the same subject for the correction. Keep sensitive evidence private.
+Use a stable local `id` and the responsible role. Use `defect` for acceptance or verification failures and `advisory` for unrelated advice. A defect names the criteria it affects. An advisory that concerns none of them has `"criteria":[]`. `tasks` is optional. For files use `{"kind":"file","path":"<absolute path>","digest":"<SHA-256>"}`. For an external observation use `{"kind":"receipt","source":"<source>","observedAt":"<ISO timestamp with zone>"}`. Use the same subject for the correction. Keep sensitive evidence private.
 
 `run.py complete` stores the unedited handoff. `quality.py check --findings '<JSON array>'` imports findings from a check, supplying its criteria and result when omitted. A failed check without that option records `failure` from its expectation and observation. Read `quality.py status <workspace>` for the original reports, disposition history, coverage and open IDs such as `review@1:roster` or `Q4:failure`. A recurrence gets its own source and `"recurs":"review@1:roster"`.
 
 For a documented defect discovered later, run `quality.py report <workspace> --writer <you> --seen <token> --source review@1 --findings '<JSON array>'`. Use `Q4` for an existing check. Reimporting the same report has no effect. A different claim needs another ID. Refresh the token from `next` before each write.
+
+## Block only on what this work broke
+
+A defect needs something you can show: a failing run, a wrong result, or a statement the work made false. A suspicion is an `advisory`.
+
+Run the failing check on the starting version too. If it fails there as well, the problem already existed. It is an `advisory`, and a follow-up rather than a reason to hold the work, unless:
+
+- the work copies the problem or newly reaches it, or
+- a frozen criterion requires it fixed.
+
+When a verifier reports an old problem as a defect, get both runs before assigning a fix. If they show that this work is not at fault, triage with `reject`, cite both runs as `--contrary`, and record the follow-up. This is your call, not a question for the owner. Once every defect in that verdict is rejected, `next` offers the same check again on the unchanged work: name the rejected problem in its `retryScope`, sync and dispatch it. A fresh pass is still required, and each rerun counts toward the check's attempts. Never use this route for a problem you have not reproduced on the starting version.
 
 ## Change the model on the second review
 

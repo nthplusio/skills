@@ -49,7 +49,7 @@ cards its rules name.
 | The owner answers an ask | `answer D4 --source owner --ruling-file <the owner's words> --at <time with offset> --where <their message>`; it refuses until the current card is recorded `shown` |
 | The owner vetoes a standing choice | `veto D7 --ruling-file <the owner's words> --where <their message>`; `add` an ask if the question is still open |
 | The work an ask holds up changes | `edit D4 --block <name>` (replaces the list) or `edit D4 --no-blocks` |
-| An ask's card must change, or `record.py check` names the ask as recorded before cards had fields | `edit D4` with the flag of each field to set; it clears `shown`, so show the owner what `card D4` prints and run `shown` |
+| An ask's card must change, including an incomplete legacy card | Use `edit D4` before delivery. After `shown`, use `replace D4` with the changed fields. Show `card` for the new number it prints, then record `shown` for that number. |
 | An ask stops mattering | `withdraw D4 --reason "<why, and what replaced it>"`; the overview lists it under Stopped. `add` and `withdraw` take `--at` when it happened earlier |
 | The decision page or its notes change | Follow `decision-needed` to refresh the page and notes and record publication. Publishing the project overview does not count. |
 | The owner needs another page beside the overview, such as an archive of older decisions | `link "<its name>" <its URL>`; the overview lists it under its title |

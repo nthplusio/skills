@@ -32,6 +32,7 @@ List untested lanes explicitly. Preserve coverage exclusions from the repository
 11. [The author's own admissions](#11-the-authors-own-admissions)
 12. [Two branches, one merged result](#12-two-branches-one-merged-result)
 13. [Superseded, duplicate and already-landed PRs](#13-superseded-duplicate-and-already-landed-prs)
+14. [A separate agent uses the change](#14-a-separate-agent-uses-the-change)
 
 ---
 
@@ -374,3 +375,41 @@ Give the superseded PR enough review to confirm the claim, not a full trace.
 relation. Same-ticket duplicates that share no file and do not name each other
 show up only in the tracker's list of PRs linked to the ticket. Check that list
 when a tracker is configured.
+
+## 14. A separate agent uses the change
+
+A model tends to miss its own mistakes, and a diff cannot show what using the
+change is like. Before a PR that changes behavior is approved or landed, have an
+agent that did not write it use it, on a different AI model where one is suitable.
+
+- **Who wrote it.** Run `use_check.py writer <head> --base <ref>` with the PR
+  body saved to a file as `--pr-body`. It reads whole commit messages, where the
+  trailers are, and prints each model they name and any session they link. If a
+  person wrote it, any model qualifies. If nothing shows which model did, record
+  the writer as `unknown`.
+- **Who qualifies.** An agent other than you that had no part in writing the
+  change. You have read the diff and formed findings, so your own run is a
+  review, not this check. Prefer a model that differs from the writer's and is
+  at least as strong. Use the writer's own model when no other model is
+  available or the writer's is already the strongest. Use the change yourself
+  only when you cannot start another agent, and record why.
+- **What it does.** It gets the reviewed head and the behavior to try, without
+  your findings. It works through the real screen, command, API or library the
+  way a user would, and tries at least one input that should fail. It changes
+  no product code.
+- **When its report comes back.** Compare the head it checked and its results
+  with your own run. If it checked another commit, or its result does not
+  reproduce, discard that part and start the check again before `ready`.
+- **What to record.** Set `use_check` on the PR's assessment, in the shape
+  [report.md](report.md) gives: both models, who did the check, the head and
+  each thing it tried with what happened. Then run
+  `use_check.py check <assessments.json>`, which works without the forge. The
+  result holds for that head. After a clean base merge, keep it only when the
+  assessment itself carries over.
+- **What needs none.** Changes nobody can use, such as comments, prose or a
+  test-only edit. Record why as `use_check: {"skipped": "<why>"}`.
+
+A same-model check by a separate agent counts in full; record it as one, with the
+reason. If the change cannot run, that is missing evidence. Record it as a
+blocking `evidence` decision with the id `use-check`, an owner and an action. The
+owner's waiver of that decision then stands in for the check.

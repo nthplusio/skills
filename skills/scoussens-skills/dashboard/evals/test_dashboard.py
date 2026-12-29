@@ -172,10 +172,10 @@ class DashboardTests(unittest.TestCase):
         self.assertIn("Working", page.row_text["row-API-102"])
         self.assertIn("Two subagents are fixing the regressions", html.split('id="task-API-104"', 1)[1])
         task = self.data["tasks"][5]
-        task["owner"]["state"] = "unreachable"
+        task["worker"]["state"] = "unreachable"
         self.assertIn("Not responding", Page(render(self.data)).row_text["row-ENV-106"])
-        task["owner"]["activity"] = " "
-        with self.assertRaisesRegex(ValueError, "owner activity must be nonempty text"):
+        task["worker"]["activity"] = " "
+        with self.assertRaisesRegex(ValueError, "worker activity must be nonempty text"):
             render(self.data)
 
     def test_stages_reject_unknown_keys_and_tolerate_older_records(self):
@@ -217,8 +217,8 @@ class DashboardTests(unittest.TestCase):
 
     def test_unfinished_states_and_check_times_do_not_imply_success_or_stalls(self):
         task = self.data["tasks"][1]
-        task["owner"]["state"] = "waiting"
-        task["owner"]["last_checked_at"] = "2026-10-01T10:00:00-05:00"
+        task["worker"]["state"] = "waiting"
+        task["worker"]["last_checked_at"] = "2026-10-01T10:00:00-05:00"
         for state, label, group in (("ready", "Ready to start", "group-moving"),
                                     ("awaiting_acceptance", "Ready for sign-off", "group-moving"),
                                     ("waiting", "On hold", "group-attention"),
@@ -230,7 +230,7 @@ class DashboardTests(unittest.TestCase):
                 self.assertIn("row-API-102", page.groups[group])
                 self.assertIn(label, page.row_text["row-API-102"])
                 self.assertIn("<dt>Last checked</dt><dd>2026-10-01T10:00:00-05:00</dd>", html.split('id="task-API-102"', 1)[1])
-        del task["owner"]["last_checked_at"]
+        del task["worker"]["last_checked_at"]
         self.assertIn("<dt>Last checked</dt><dd>Check time not recorded</dd>", render(self.data).split('id="task-API-102"', 1)[1])
 
     def test_auto_refresh_uses_run_interval_even_when_paused_or_finished(self):
@@ -283,14 +283,14 @@ class DashboardTests(unittest.TestCase):
 
     def test_one_owner_can_own_distinct_tasks_even_after_closure(self):
         first, second = self.data["tasks"][:2]
-        second["owner"]["id"] = first["owner"]["id"]
+        second["worker"]["id"] = first["worker"]["id"]
         for state in ("active", "closed"):
             with self.subTest(first_owner_state=state):
-                first["owner"]["state"] = state
+                first["worker"]["state"] = state
                 page = Page(render(self.data))
                 for task in (first, second):
                     self.assertIn(f"row-{task['id']}", page.rows)
-                    self.assertEqual(page.contexts[task["id"]]["tasks"][0]["owner"]["id"], first["owner"]["id"])
+                    self.assertEqual(page.contexts[task["id"]]["tasks"][0]["worker"]["id"], first["worker"]["id"])
 
     def test_work_ids_remain_unique(self):
         self.data["tasks"][1]["id"] = self.data["tasks"][0]["id"]
@@ -299,7 +299,7 @@ class DashboardTests(unittest.TestCase):
 
     def test_completed_but_unclosed_owner_is_visible(self):
         self.data["tasks"] = self.data["tasks"][:7]
-        self.data["tasks"][0]["owner"]["state"] = "complete"
+        self.data["tasks"][0]["worker"]["state"] = "complete"
         html = render(self.data)
         self.assertIn('<b>1</b> Finished</span>', html)
         self.assertIn('<b>1</b> Closed</span>', html)
@@ -313,12 +313,12 @@ class DashboardTests(unittest.TestCase):
         phase["evidence"] = ["E1"]
         for path, value, message in (
             (("tasks", 0, "milestones", "pr_readiness", "state"), "done", "invalid stage state"),
-            (("tasks", 0, "owner", "state"), "finished", "invalid owner state"),
+            (("tasks", 0, "worker", "state"), "finished", "invalid worker state"),
             (("evidence", 0, "result"), "green", "invalid evidence result"),
             (("evidence", 0, "assessment"), "fine", "invalid evidence assessment"),
             (("approvals", 0, "state"), "granted", "A1: invalid approval state"),
             (("tasks", 6, "runtime", 0, "state"), "parked", "SHIP-107: invalid runtime state"),
-            (("tasks", 0, "owner", "retained_code", "kind"), "zip", "retained_code.kind must be one of"),
+            (("tasks", 0, "worker", "retained_code", "kind"), "zip", "retained_code.kind must be one of"),
         ):
             with self.subTest(path=path):
                 data = deepcopy(self.data)
@@ -346,15 +346,15 @@ class DashboardTests(unittest.TestCase):
         self.assertIn("Copy does not send", html)
 
     def test_copied_context_is_scoped_and_keeps_work_owner_distinct_from_answer_route(self):
-        self.data["tasks"][4]["owner"]["href"] = "https://example.org/reviewer-owner"
+        self.data["tasks"][4]["worker"]["href"] = "https://example.org/reviewer-owner"
         contexts = Page(render(self.data)).contexts
         packet = contexts["Q1"]
         self.assertEqual(packet["run_id"], "template-preview")
         self.assertEqual(packet["snapshot_time"], "2026-10-08T14:30:00-05:00")
         self.assertEqual([task["id"] for task in packet["tasks"]], ["OPS-105"])
         task = packet["tasks"][0]
-        self.assertEqual(task["owner"]["id"], "reviewer-owner")
-        self.assertEqual(packet["answer_route"]["owner_id"], "fixture-coordinator")
+        self.assertEqual(task["worker"]["id"], "reviewer-owner")
+        self.assertEqual(packet["answer_route"]["worker_id"], "fixture-coordinator")
         self.assertEqual(task["milestones"]["pr_readiness"]["evidence"], ["E7"])
         self.assertEqual(task["milestones"]["code_publication"]["state"], "blocked")
         self.assertEqual(task["milestones"]["deployment"]["state"], "not_requested")
@@ -362,7 +362,7 @@ class DashboardTests(unittest.TestCase):
         self.assertIn("no approval", packet["approval_constraints"])
         self.assertEqual(packet["decision"]["task_ids"], ["OPS-105"])
         self.assertEqual(contexts["OPS-105"]["answer_route"], {
-            "owner_id": "reviewer-owner", "label": "Reviewer owner",
+            "worker_id": "reviewer-owner", "label": "Reviewer owner",
             "href": "https://example.org/reviewer-owner",
         })
         self.assertNotIn("decision", contexts["OPS-105"])
@@ -371,11 +371,11 @@ class DashboardTests(unittest.TestCase):
         self.data["decisions"] += [
             {"id": "Q-local", "text": "Choose the description format?", "recommendation": "Use full labels.",
              "task_ids": ["API-104"], "unblocks": "Description formatting",
-             "discussion": {"owner_id": "list-owner", "label": "List owner",
+             "discussion": {"worker_id": "list-owner", "label": "List owner",
                             "href": "https://example.org/discuss-list"}},
             {"id": "Q-gate", "text": "Complete the existing sign-in dialog.", "recommendation": "Answer in the runtime owner conversation.",
              "task_ids": ["ENV-106"], "unblocks": "Runtime sign-in", "requires_human": True,
-             "discussion": {"owner_id": "runtime-owner", "label": "Runtime owner",
+             "discussion": {"worker_id": "runtime-owner", "label": "Runtime owner",
                             "href": "https://example.org/runtime-input"}},
         ]
         html = render(self.data, hosted=True)
@@ -383,7 +383,7 @@ class DashboardTests(unittest.TestCase):
         self.assertIn('href="https://example.org/runtime-input">Answer in conversation</a>', html)
         self.assertIn('href="#task-API-104">API-104</a>', html)
         self.assertIn("Answering unlocks: Description formatting", html)
-        self.assertIn('data-discussion-owner="list-owner"', html)
+        self.assertIn('data-discussion-worker="list-owner"', html)
         self.assertIn('data-requires-human="true"', html)
         self.assertIn("You need to answer this yourself in the linked conversation.", html)
         self.assertIn('data-copy-id="Q-gate"', html)
@@ -392,13 +392,13 @@ class DashboardTests(unittest.TestCase):
         self.data["tasks"][4]["work"]["state"] = "waiting"
         decision = {"id": "Q-old", "text": "Keep publication held?", "recommendation": "Keep the hold."}
         self.data["decisions"] = [decision]
-        self.assertIn('data-discussion-owner=""', render(self.data))
+        self.assertIn('data-discussion-worker=""', render(self.data))
         for fields, expected in (
-            ({"requires_human": True}, "human-only gate needs a discussion owner"),
+            ({"requires_human": True}, "human-only gate needs a discussion worker"),
             ({"requires_human": "true"}, "requires_human must be boolean"),
             ({"task_ids": ["MISSING"]}, "unknown affected task"),
-            ({"discussion": {"owner_id": "runtime-owner", "label": "Runtime owner", "href": "javascript:bad()"}}, "unsupported link scheme"),
-            ({"discussion": {"owner_id": "runtime-owner", "label": "Runtime owner", "requires_human": True}},
+            ({"discussion": {"worker_id": "runtime-owner", "label": "Runtime owner", "href": "javascript:bad()"}}, "unsupported link scheme"),
+            ({"discussion": {"worker_id": "runtime-owner", "label": "Runtime owner", "requires_human": True}},
              "requires_human belongs on the decision"),
         ):
             with self.subTest(fields=fields):
@@ -445,6 +445,18 @@ class DashboardTests(unittest.TestCase):
             task.pop("runtime")
         self.assertIn("Orchestration preview", render(self.data))
 
+    def test_a_schema_2_record_with_owner_names_renders_the_same_page(self):
+        def renamed(item, old, new):
+            return {(new if key == old else key): value for key, value in item.items()}
+
+        old = dict(self.data, schema_version=2)
+        old["tasks"] = [renamed(task, "worker", "owner") for task in self.data["tasks"]]
+        old["decisions"] = [dict(item, discussion=renamed(item["discussion"], "worker_id", "owner_id"))
+                            if "discussion" in item else item for item in self.data["decisions"]]
+        old["follow_ups"] = [renamed(item, "assignee", "owner") for item in self.data["follow_ups"]]
+        self.assertIn("Needs an assignee", render(self.data))
+        self.assertEqual(render(old), render(self.data))
+
     def test_retention_past_its_date_is_called_out_for_cleanup(self):
         html = render(self.data)
         self.assertNotIn("past its cleanup date", html)
@@ -469,10 +481,10 @@ class DashboardTests(unittest.TestCase):
         self.assertNotIn("Done, not submitted", "".join(Page(page).row_text["row-SHIP-107"]))
         self.assertIn("2 done (1 not submitted)", page)
 
-    def test_follow_ups_link_their_source_task_and_unowned_ones_are_called_out(self):
+    def test_follow_ups_link_their_source_task_and_unassigned_ones_are_called_out(self):
         page = render(self.data)
-        self.assertIn('href="#follow-ups">1 follow-up needs an owner', page)
-        self.assertIn("Owned by OPS-112", page)
+        self.assertIn('href="#follow-ups">1 follow-up needs an assignee', page)
+        self.assertIn("Assigned to OPS-112", page)
         self.data["follow_ups"][1]["from_task"] = "NOPE-1"
         with self.assertRaisesRegex(ValueError, "F2: follow-up needs the assigned task"):
             render(self.data)
@@ -498,17 +510,17 @@ class DashboardTests(unittest.TestCase):
     def test_minimal_status_renders(self):
         """A producer that is not an orchestrated run writes only the required fields and still gets a page."""
         minimal = {
-            "schema_version": 2, "run_id": "thread-42", "title": "Child threads of T-42", "presentation": {},
+            "schema_version": 3, "run_id": "thread-42", "title": "Child threads of T-42", "presentation": {},
             "tasks": [
                 {"id": "T-42-1", "title": "Index last week's meetings",
-                 "owner": {"id": "thread-42-1", "label": "Meeting index thread", "state": "active",
+                 "worker": {"id": "thread-42-1", "label": "Meeting index thread", "state": "active",
                            "activity": "Reading the fourth of nine recordings."}},
                 {"id": "T-42-2", "title": "Draft the release brief",
-                 "owner": {"id": "thread-42-2", "label": "Release brief thread", "state": "waiting"},
+                 "worker": {"id": "thread-42-2", "label": "Release brief thread", "state": "waiting"},
                  "work": {"state": "waiting", "summary": "Waiting for the meeting index to finish.",
                           "reason": "The brief cites the index."}},
                 {"id": "T-42-3", "title": "Check the deploy",
-                 "owner": {"id": "thread-42-3", "label": "Deploy check thread", "state": "complete"},
+                 "worker": {"id": "thread-42-3", "label": "Deploy check thread", "state": "complete"},
                  "work": {"state": "delivered", "summary": "The deploy is healthy.", "reason": "Health page returned green."}},
             ],
         }
@@ -528,8 +540,8 @@ class DashboardTests(unittest.TestCase):
                                     capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertTrue(output.read_text().startswith("<!doctype html>"))
-        minimal["tasks"][0]["owner"]["state"] = "running"
-        with self.assertRaisesRegex(ValueError, "T-42-1: invalid owner state"):
+        minimal["tasks"][0]["worker"]["state"] = "running"
+        with self.assertRaisesRegex(ValueError, "T-42-1: invalid worker state"):
             render(minimal)
 
 

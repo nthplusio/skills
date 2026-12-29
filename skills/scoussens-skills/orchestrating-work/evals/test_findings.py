@@ -12,8 +12,9 @@ import zipfile
 
 from test_acceptance import GoalRuns
 import test_continuation
+import test_run
 from test_quality import Quality
-from test_run import DEFECT, PASS, SCRIPT, SKILL, task
+from test_run import DEFECT, FIELDS, PASS, SCRIPT, SKILL, task
 
 sys.path.insert(0, str(SCRIPT.parent))
 import findings  # noqa: E402
@@ -147,6 +148,16 @@ class Reports(Quality):
         self.assertEqual(reopened["acceptance"]["state"], "not-accepted")
         self.assertIn(self.key, " ".join(reopened["doNow"]))
 
+    def test_advice_may_concern_no_criterion_but_a_defect_must_name_one(self):
+        advice = {**self.report, "severity": "advisory", "criteria": []}
+        self.assertFalse(self.submit({**self.report, "criteria": []})["handoffAccepted"])
+        without = {k: v for k, v in advice.items() if k != "criteria"}
+        self.assertTrue(self.submit(advice, {**without, "id": "nearby"})["handoffAccepted"])
+        self.assertEqual(self.next()["quality"]["findingBlockers"], [self.key, "a@1:nearby"])
+        for key in (self.key, "a@1:nearby"):
+            self.triage("reject", "--contrary", "Outside this work", key=key)
+        self.assertEqual(self.next()["quality"]["findingBlockers"], [])
+
     def test_wait_and_defer_expose_dependency_and_limitations_never_supply_proof(self):
         self.submit(self.report)
         wait = ("--dependency", "roster data", "--party", "organizer", "--trigger", "roster published")
@@ -171,7 +182,133 @@ class Reports(Quality):
         self.assertEqual(self.q_ok("status")["findings"][self.key]["state"], "reopened")
 
 
+class Overruled(Quality):
+    """A failed check whose defects the lead rejected, because the starting version had them too."""
+
+    settings = {"retry": {"rounds": 1}}
+
+    def open(self, *checks):
+        self.start(task("a", pathsAllowed=[]), *checks)
+        self.q_ok("freeze")
+        self.launch("a")
+        self.finish("a")
+
+    def fail(self, name, *ids):
+        reports = [{**DEFECT, "id": ident, "role": "worker"} for ident in ids]
+        return self.verdict(name, "verifier-failed", reports)
+
+    def verdict(self, name, label, reports=()):
+        head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=self.root, capture_output=True, text=True, check=True).stdout
+        target = "`main` at" if name == "final" else "`a` at"
+        return self.finish(name, f"## Verification\n{label}\n## Target\n{target} `{head.strip()}`\n"
+                                 f"Findings: {json.dumps(list(reports))}\n")
+
+    def reject(self, *keys):
+        for key in keys:
+            self.q_ok("triage", "--finding", key, "--disposition", "reject", "--contrary", "The start fails",
+                      "--contrary", "The result fails the same way")
+
+    def test_a_final_check_runs_again_only_when_every_defect_was_rejected(self):
+        self.open(task("final", "verifier", dependsOn=["a"]))
+        self.launch("final")
+        self.assertIn("triage that defect with reject", self.fail("final", "old", "other")["advice"][0])
+        self.reject("final@1:old")
+        self.assertEqual(json.loads((self.workspace / "quality.json").read_text())["findings"]["final@1:old"]["history"][-1]["contrary"],
+                         "The start fails\nThe result fails the same way")
+        self.assertEqual(list(self.ok("next")["held"]), ["final"])
+        self.reject("final@1:other")
+        found = self.ok("next")
+        self.assertEqual((found["launchable"], found["held"], found["allPassed"]), (["final"], {}, False))
+        self.assertEqual(found["obligations"]["fixes"], {})
+        self.launch("final")
+        self.verdict("final", "unit-test-verified")
+        self.assertEqual((self.row("final")["resultStatus"], self.ok("next")["launchable"]), ("success", []))
+
+    def test_a_rejected_defect_moves_the_ask_that_now_holds_ready_work_first(self):
+        self.open(task("check", "verifier", verifies="a"), task("x", pathsAllowed=[]),
+                  task("later", pathsAllowed=[], dependsOn=["x"]))
+        self.launch("check")
+        self.fail("check", "old")
+        for name in ("later", "check"):
+            self.decide("add", "--question", f"How should {name} go?", *FIELDS, "--block", f"demo/{name}")
+        self.reject("check@1:old")
+        self.assertEqual(self.ok("next")["decisions"]["priority"], ["D2", "D1"])
+
+    def test_rejecting_defects_does_not_buy_unlimited_checks(self):
+        self.open(task("final", "verifier", dependsOn=["a"]))
+        for attempt in (1, 2):
+            self.launch("final")
+            self.fail("final", "old")
+            self.reject(f"final@{attempt}:old")
+        found = self.ok("next")
+        self.assertEqual((found["launchable"], [e["task"] for e in found["exhausted"]]), ([], ["final"]))
+
+    def test_a_check_of_one_task_runs_again_without_sending_the_work_back(self):
+        self.open(task("check", "verifier", verifies="a"))
+        self.launch("check")
+        self.fail("check", "old")
+        self.assertEqual([r["task"] for r in self.ok("next")["retry"]], ["a"])
+        self.reject("check@1:old")
+        self.assertEqual([r["task"] for r in self.ok("next")["retry"]], ["check"])
+        self.launch("check")
+        self.assertEqual(self.ok("next")["retry"], [])
+        self.verdict("check", "unit-test-verified")
+        self.assertEqual((self.row("check")["resultStatus"], self.ok("next")["retry"]), ("success", []))
+
+    def test_rerunning_one_rejected_check_does_not_hide_another_failure(self):
+        self.open(task("old", "verifier", verifies="a"), task("real", "verifier", verifies="a"))
+        for name in ("old", "real"):
+            self.launch(name)
+            self.fail(name, "crash")
+        self.reject("old@1:crash")
+        sent_back = lambda: "a" in [r["task"] for r in self.ok("next")["retry"]]
+        self.assertTrue(sent_back())
+        self.launch("old")
+        self.assertTrue(sent_back())
+        self.verdict("old", "unit-test-verified")
+        self.assertTrue(sent_back())
+        self.assertEqual(self.ok("next")["toIntegrate"], [])
+
+
+class PausedChecks(GoalRuns, Quality):
+    """A check that ends during the owner's pause keeps its own advice, held until the release."""
+
+    def finish_paused(self, body):
+        self.begin("one")
+        self.enter()
+        self.observe()
+        self.attempt("dates")
+        brief = self.root / ".orchestrate/review.md"
+        brief.write_text(self.quality("brief", "--task", "review").stdout)
+        self.ok("reserve", "--task", "review")
+        self.send_assignment("review", "T-review", "--brief", brief, "--route", "transfer", "--collect", "report")
+        self.original("msg-7", "pause", "Pause until Monday", release="Monday")
+        self.ok("record", "--kind", "pause", "--scope", "goal", "--principal", "owner", "--source-ref", "msg-7",
+                "--authenticated", "--text", "Pause until Monday", *self.writer())
+        report = self.root / ".orchestrate/final.md"
+        report.write_text(body)
+        advice, = self.ok("complete", "--task", "review", "--result", "finished", "--handoff", report,
+                          "--attempt", 1, "--handle-id", "T-review")["advice"]
+        self.assertIn("Launch nothing", advice)
+        return advice
+
+    def head(self):
+        return subprocess.run(["git", "rev-parse", "HEAD"], cwd=self.root, capture_output=True, text=True, check=True).stdout.strip()
+
+    def test_a_failed_check_still_asks_for_triage_or_a_fix(self):
+        advice = self.finish_paused(f"## Verification\nverifier-failed\n## Target\n`main` at `{self.head()}`\nFindings: "
+                                    + json.dumps([{**DEFECT, "role": "worker"}]) + "\n")
+        self.assertIn("add a fix task", advice)
+        self.assertNotIn("retryScope", advice)
+
+    def test_a_pass_on_the_wrong_commit_is_not_rerun_during_the_pause(self):
+        advice = self.finish_paused(f"## Verification\nunit-test-verified\n## Target\n`main` at `{'b' * 40}`\nFindings: []\n")
+        self.assertIn("names the candidate", advice)
+
+
 class StopRules(GoalRuns, Quality):
+    git = test_run.Repository.git
+
     def failed_review(self, number, revision):
         handle = f"reviewer-{number}"
         brief = self.root / "review.md"
@@ -187,7 +324,8 @@ class StopRules(GoalRuns, Quality):
                       "--attempt", number, "--handle-id", handle)
         self.assertEqual(out["resultStatus"], "failed")
 
-    def test_only_the_current_owner_can_stop_after_one_repair_with_the_documented_failures(self):
+    def review_after_repair(self):
+        (self.root / ".git/info/exclude").write_text("/*.md\n/inventory.json\n/delivery.json\n")
         self.begin("first")
         self.enter()
         self.observe()
@@ -196,17 +334,195 @@ class StopRules(GoalRuns, Quality):
         self.quality("triage", "--finding", "review@1:failure", "--disposition", "reject",
                      "--contrary", "The first date does have two sources").check_returncode()
         repair = {**self.research, "name": "repair", "seatReason": "Resolve the second date's conflicting sources",
-                  "acceptance": ["Check the second date"]}
+                  "acceptance": ["Check the second date"], "pathsAllowed": ["result.txt"]}
         self.plan(self.research, repair, {**self.review, "dependsOn": ["dates", "repair"]}, rootSlug="first",
                   repoUrl=None, baseBranch=None, acceptanceCriteria=["Do not invent a date"])
         self.ok("sync", seen=False)
         self.quality("freeze").check_returncode()
+        (self.root / "result.txt").write_text("Date uncertain\n")
         self.attempt("repair")
+        self.integrate("repair")
+        self.ok("plan-record", *self.writer())
         revision = self.commit("one repair")
         self.failed_review(2, revision)
+        return {"run": "first", "condition": {"after": "review@1", "repair": "repair@1", "review": "review@2"},
+                "reviewedRevision": revision, "exceptions": {"review@2:failure": "Treat the second date as uncertain"}}
+
+    def close_records(self, *, notes=False, block=False):
+        rule = self.review_after_repair()
+        decision = self.ask("Stop and document the uncertain date", block="first/repair" if block else None)
+        if notes:
+            self.decide("notes", decision)
+        self.link_answer(decision, purpose="limitation", **rule)
+        self.ok("accept-limits", "--decision", decision, *self.writer())
+        self.archived.update(self.handles())
+        self.ok("record-close", "--evidence", self.observe()["observation"]["id"], *self.writer())
+        ledger = ".nthplusio-skills/decisions.json"
+        self.git("add", ledger)
+        self.git("commit", "-qm", "closing ruling", "--", ledger)
+        record = self.ok("next")["repositoryPlan"]
+        self.assertEqual(record["decisionIds"], [decision])
+        self.assertEqual(record["readyToConsolidate"], not notes and not block)
+        if notes:
+            name = f".nthplusio-skills/decisions/{decision}.md"
+            self.assertIn(name, record["files"])
+            note = self.root / name
+            original = note.read_bytes()
+            note.write_bytes(original + b"Other evidence\n")
+            self.assertEqual(self.ok("next")["delivery"], "open")
+            note.write_bytes(original)
+        if block:
+            self.assertEqual(record["state"], "stale")
+            self.ok("plan-record", *self.writer())
+        if notes or block:
+            self.git("add", *record["files"])
+            self.assertFalse(self.ok("next")["repositoryPlan"]["readyToConsolidate"])
+            self.git("commit", "-qm", "required records", "--", *record["files"])
+        out = self.ok("next")
+        self.assertEqual(out["delivery"], "accepted-with-limits")
+        self.assertTrue(out["repositoryPlan"]["readyToConsolidate"])
+        return self.root / record["path"]
+
+    def consolidate(self, plan, *, adr=False):
+        files = [plan.relative_to(self.root).as_posix()]
+        decision = "- None recorded."
+        if adr:
+            decision = "- D1: answered ADR [Date policy](../adr/0001-date.md) · Preserve uncertainty."
+            files.append("docs/adr/0001-date.md")
+            path = self.root / files[-1]
+            path.parent.mkdir()
+            path.write_text("Status: Accepted\n## Context\nSources conflict.\n## Decision\nLeave dates uncertain.\n"
+                            "## Consequences\nNo invented dates.\n")
+        plan.write_text("<!-- orchestration-result: first -->\n# first\n## Result\nAccepted with documented limits.\n"
+                        "## Criteria and evidence\nR1 unmet after the second review.\n## Delivery\nNo release.\n"
+                        f"## Follow-ups\nConfirm the second date.\n## Decisions\n{decision}\n")
+        checker = SKILL.parent / "consolidating-orchestration" / "scripts" / "check.py"
+        checked = subprocess.run([sys.executable, "-B", checker, files[0]], cwd=self.root, env=self.env,
+                                 capture_output=True, text=True)
+        self.assertEqual(checked.returncode, 0, checked.stderr)
+        self.git("add", *files)
+        self.git("commit", "-qm", "record partial outcome", "--", *files)
+        self.enter()
+        out = self.ok("next")
+        self.assertEqual(out["delivery"], "accepted-with-limits")
+        self.assertFalse(out["goalAccepted"] or out["acceptance"]["release"])
+        record = out["repositoryPlan"]
+        self.assertEqual(record["state"], "consolidated")
+        self.assertTrue(record["committed"])
+        self.assertFalse(record["readyToConsolidate"])
+        self.assertIn(files[-1], record["files"])
+
+    def test_ledger_alone_then_consolidation(self):
+        self.consolidate(self.close_records())
+
+    def test_required_notes_then_consolidation(self):
+        self.consolidate(self.close_records(notes=True))
+
+    def test_checker_and_restarted_stop_read_the_same_outcome_files(self):
+        adr = "Status: Accepted\n## Context\nConflict.\n## Choice\nKeep offset.\n## Consequences\nNo guessing.\n"
+        existing = self.root / "docs/adr"
+        existing.mkdir(parents=True)
+        (existing / "reuse.md").write_text(adr)
+        (existing / "rewrite.md").write_text(adr + "Earlier decision.\n")
+        plan = self.close_records(block=True)
+        tip = self.git("rev-parse", "HEAD")
+        checker = SKILL.parent / "consolidating-orchestration" / "scripts" / "check.py"
+        outcome = ("<!-- orchestration-result: first -->\n## Result\nPartial: R1 remains unmet.\n"
+                   "## Criteria and evidence\nR1: uncertain date.\n## Delivery\nNo release.\n"
+                   "## Follow-ups\nConfirm date.\n## Decisions\n- D1: answered ADR [Date](../{}) · Keep offset.\n")
+        for link, accepted in (("adr/date.md", True), ("decisions/date.md", True), ("adr/crlf.md", True),
+                               ("adr/reuse.md", True), ("adr/rewrite.md", False), ("adr/executable.md", False),
+                               ("adr/nested/date.md", False), ("adr/./date.md", False), ("custom/date.md", False),
+                               ("adr/alias.md", False), ("adr/draft.md", False), ("adr/incomplete.md", False)):
+            with self.subTest(link=link):
+                path = self.root / "docs" / link
+                path.parent.mkdir(parents=True, exist_ok=True)
+                newline = "\r\n" if link == "adr/crlf.md" else "\n"
+                text = outcome.format(link)
+                if link == "adr/incomplete.md":
+                    text = text.replace("No release.", "")
+                plan.write_bytes(text.replace("\n", newline).encode())
+                if link == "adr/alias.md":
+                    path.with_name("real.md").write_text(adr)
+                    path.symlink_to("real.md")
+                else:
+                    content = adr.replace("Accepted", "Draft") if link == "adr/draft.md" else adr
+                    path.write_bytes(content.replace("\n", newline).encode())
+                    if link == "adr/executable.md":
+                        path.chmod(0o755)
+                self.git("add", plan, path)
+                checked = subprocess.run([sys.executable, "-B", checker, plan.relative_to(self.root), "--adr-dir", "docs"],
+                                         cwd=self.root, env=self.env, capture_output=True, text=True)
+                self.assertEqual(checked.returncode, 0 if accepted else 2, checked.stderr)
+                self.git("commit", "-qm", "outcome", "--", plan, path)
+                self.enter()
+                out = self.ok("next")
+                self.assertEqual(out["delivery"], "accepted-with-limits" if accepted else "open")
+                self.assertEqual(out["goalWide"]["closeout"], accepted)
+                self.assertFalse(out["goalAccepted"] or out["acceptance"]["release"])
+                self.git("switch", "--detach", tip)
+
+    def test_cancelled_outcome_keeps_an_open_local_decision_after_restart(self):
+        self.begin("first")
+        self.enter()
+        self.ask(block="first/dates")
+        self.original("stop", "cancel", "Stop")
+        self.ok("record", "--kind", "cancel", "--principal", "owner", "--source-ref", "stop", "--authenticated",
+                "--text", "Stop", *self.writer())
+        record = self.ok("plan-record", *self.writer())["repositoryPlan"]
+        self.git("add", *record["files"])
+        self.git("commit", "-qm", "cancelled plan", "--", *record["files"])
+        self.assertTrue(self.ok("next")["repositoryPlan"]["readyToConsolidate"])
+        plan = self.root / record["path"]
+        checker = SKILL.parent / "consolidating-orchestration" / "scripts" / "check.py"
+        tip = self.git("rev-parse", "HEAD")
+        for name in ("Result", "Outcome"):  # The second is a plan consolidated before the rename.
+            with self.subTest(name=name):
+                self.git("switch", "--detach", tip)
+                plan.write_text(f"<!-- orchestration-{name.lower()}: first -->\n## {name}\nCancelled: owner stopped work.\n"
+                                "## Criteria and evidence\nR1 unchecked.\n## Delivery\nNone.\n## Follow-ups\nNone.\n"
+                                "## Decisions\n- D1: open local · Abandoned.\n")
+                subprocess.run([sys.executable, "-B", checker, record["path"]], cwd=self.root, env=self.env,
+                               capture_output=True, check=True)
+                self.git("commit", "-qm", "cancelled result", "--", plan)
+                self.enter()
+                out = self.ok("next")
+                self.assertEqual(out["delivery"], "cancelled")
+                self.assertTrue(out["repositoryPlan"]["committed"] and out["goalWide"]["closeout"], out["repositoryPlan"])
+                self.assertFalse(out["goalAccepted"] or out["goalWide"]["accepted"])
+
+    def test_generated_plan_then_consolidation_with_only_its_linked_adr(self):
+        plan = self.close_records(block=True)
+        generated = plan.read_bytes()
+        tip = self.git("rev-parse", "HEAD")
+        body = generated.partition(b"\n")[2] + b"Hand edit\n"
+        for invalid in (f"<!-- orchestration-plan: first {hashlib.sha256(body).hexdigest()} -->\n".encode() + body,
+                        "<!-- orchestration-result: first -->\n# Outcome\n- D1: answered local · Stop.\n".encode()):
+            plan.write_bytes(invalid)
+            self.assertEqual(self.ok("next")["delivery"], "open")
+            self.git("commit", "-qm", "hand edit", "--", plan)
+            self.assertEqual(self.ok("next")["delivery"], "open")
+            plan.write_bytes(generated)
+            self.git("commit", "-qm", "restore generated bytes", "--", plan)
+            self.assertEqual(self.ok("next")["delivery"], "open")
+            self.git("switch", "--detach", tip)
+        self.consolidate(plan, adr=True)
+        tip = self.git("rev-parse", "HEAD")
+        for name in ("docs/adr/0001-date.md", "docs/adr/other.md", ".nthplusio-skills/decisions/D9.md", "other.txt"):
+            path = self.root / name
+            path.parent.mkdir(exist_ok=True)
+            path.write_text((self.root / "docs/adr/0001-date.md").read_text() + "Other change.\n")
+            self.git("add", name)
+            self.git("commit", "-qm", "other change", "--", name)
+            self.assertEqual(self.ok("next")["delivery"], "open")
+            self.git("revert", "--no-edit", "HEAD")
+            self.assertEqual(self.ok("next")["delivery"], "open")
+            self.git("switch", "--detach", tip)
+
+    def test_only_the_current_owner_can_stop_after_one_repair_with_the_documented_failures(self):
+        rule = self.review_after_repair()
+        revision = rule["reviewedRevision"]
         key = "review@2:failure"
-        rule = {"run": "first", "condition": {"after": "review@1", "repair": "repair@1", "review": "review@2"},
-                "reviewedRevision": revision, "exceptions": {key: "Treat the second date as uncertain"}}
         with patch.dict(os.environ, self.env, clear=True):
             self.assertIn("answered owner", self.refused("accept-limits", "--decision", self.decided(), *self.writer()))
             for invalid in ({"run": "other"}, {"exceptions": {"review@1:failure": "older review"}},
@@ -258,6 +574,79 @@ class StopRules(GoalRuns, Quality):
             self.commit("changed result")
             self.assertEqual(self.ok("next")["delivery"], "open")
             self.assertIn(["evidence", "first/R1"], test_continuation.Checkpoint.resumed_items(self))
+
+    def test_only_a_saved_stop_survives_a_linear_history_of_ledger_updates(self):
+        rule = self.review_after_repair()
+        revision = rule["reviewedRevision"]
+        decision = self.ask("Stop and document the uncertain date")
+        self.link_answer(decision, purpose="limitation", **rule)
+        ledger = self.root / ".nthplusio-skills/decisions.json"
+        original = ledger.read_bytes()
+        self.git("add", ledger)
+        self.git("commit", "-qm", "ledger before acceptance", "--", ledger)
+        self.assertIn("current revision", self.refused("accept-limits", "--decision", decision, *self.writer()))
+        self.git("switch", "--detach", revision)
+        ledger.write_bytes(original)
+        receipt = self.ok("accept-limits", "--decision", decision, *self.writer())["receipt"]
+        self.archived.update(self.handles())
+        obs = self.observe()["observation"]["id"]
+        self.ok("record-close", "--evidence", obs, *self.writer())
+
+        def closed(committed):
+            out = self.ok("next")
+            self.assertEqual(out["delivery"], "accepted-with-limits")
+            self.assertEqual(out["acceptedLimits"], receipt)
+            self.assertFalse(out["goalAccepted"] or out["acceptance"]["release"])
+            plan = out["repositoryPlan"]
+            self.assertEqual(plan["decisionIds"], [decision])
+            self.assertIn(ledger.relative_to(self.root).as_posix(), plan["files"])
+            self.assertEqual((plan["state"], plan["committed"], plan["readyToConsolidate"]),
+                             ("current", committed, committed))
+
+        closed(False)
+        self.git("add", ledger)
+        self.git("commit", "-qm", "closing ruling", "--", ledger)
+        closed(True)
+        self.decide("publish", "https://example.test/decisions")
+        self.assertEqual(self.ok("next")["delivery"], "open")  # bytes do not yet match HEAD
+        self.git("commit", "-qm", "record publication", "--", ledger)
+        closed(True)
+        tip = self.git("rev-parse", "HEAD")
+
+        result = self.root / "result.txt"
+        result.write_text("Invented date\n")
+        self.assertEqual(self.ok("next")["delivery"], "open")
+        result.write_text("Date uncertain\n")
+        with patch.dict(os.environ, self.env, clear=True):
+            changed = run.Run(self.workspace)
+            changed.plan["goal"] = "Different goal"
+            self.assertIsNone(findings.current_limits(changed))
+            changed = run.Run(self.workspace)
+            changed.quality["criteria"][0]["text"] = "Different criterion"
+            self.assertIsNone(findings.current_limits(changed))
+        closed(True)
+
+        updated = self.ledger()
+        updated["entries"][0]["ruling"]["text"] = "Continue instead"
+        ledger.write_text(json.dumps(updated))
+        self.git("commit", "-qm", "different ruling", "--", ledger)
+        self.assertEqual(self.ok("next")["delivery"], "open")
+        ledger.write_bytes(original)
+        self.git("commit", "-qm", "restore ruling", "--", ledger)
+        self.assertEqual(self.ok("next")["delivery"], "open")
+        self.git("switch", "--detach", tip)
+
+        ledger.write_bytes(original)
+        result.write_text("Invented date\n")
+        self.git("commit", "-qm", "also edit result", "--", ledger, result)
+        self.assertEqual(self.ok("next")["delivery"], "open")
+        result.write_text("Date uncertain\n")
+        self.git("commit", "-qm", "restore result", "--", result)
+        self.assertEqual(self.git("diff", "--name-only", revision, "HEAD"), ledger.relative_to(self.root).as_posix())
+        self.assertEqual(self.ok("next")["delivery"], "open")
+        merge = self.git("commit-tree", "HEAD^{tree}", "-p", tip, "-p", revision, "-m", "ledger-only merge")
+        self.git("switch", "--detach", merge)
+        self.assertEqual(self.ok("next")["delivery"], "open")
 
 
 class Delivery(GoalRuns):
@@ -343,6 +732,9 @@ class Delivery(GoalRuns):
 
 
 class Legacy(GoalRuns):
+    long_running = True
+    settings = {**GoalRuns.settings, "seats": test_run.OLD_NAMES}
+
     def setUp(self):
         super().setUp()
         self.old = Path(self.briefs.name) / "previous"
@@ -364,6 +756,12 @@ t.setUp()
 t.root = Path(sys.argv[1])
 t.env['ORCHESTRATE_STORE'] = sys.argv[2]
 """
+        # This fixture launches the archived commands from a nested interpreter.
+        # Give it the same process isolation as this suite, rooted at its own copy.
+        if sys.pycache_prefix and "fork_cli" in sys.modules:
+            launcher = sys.modules["fork_cli"].__file__
+            setup += (f"import runpy\nrunpy.run_path({launcher!r})['install']("
+                      "Path.cwd().parent / 'scripts', ('run.py', 'quality.py', 'decisions.py'))\n")
         old = subprocess.run([sys.executable, "-B", "-c", setup + start + "\n" + finish, self.root, self.briefs.name],
                              cwd=self.old / "evals", text=True, capture_output=True, env=self.env)
         self.assertEqual(old.returncode, 0, old.stderr)

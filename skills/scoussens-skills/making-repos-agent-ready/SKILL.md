@@ -10,7 +10,7 @@ description: >-
   credentials and services that look available to agents but fail in new sessions.
   Not for one failing check, a single CI redesign (use optimize-ci) or writing one ticket.
 metadata:
-  needs: terms, owners.launch, owners.workspace_model
+  needs: terms, delegates.launch, delegates.workspace_model
 ---
 
 # Making repos agent-ready

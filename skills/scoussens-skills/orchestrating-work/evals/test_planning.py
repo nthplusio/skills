@@ -3,6 +3,7 @@
 The outcome breakdown in plan.json: whether planning, not only a decision reference, accounts for the goal before the
 lead may wait. Seat checks use the same frozen settings and seat resolver as run.py."""
 
+from itertools import permutations
 import json
 import subprocess
 import sys
@@ -13,6 +14,7 @@ import test_operations
 import test_run as base
 from test_run import AMP_LIKE, FIELDS, task
 from test_continuation import Checkpoint, later
+from test_receipts import with_inboxes
 
 sys.path.insert(0, str(base.SCRIPT.parent))
 import lifecycle
@@ -28,13 +30,14 @@ def outcome(text, *criteria, **extra):
 
 
 class SeatBalance(goals.GoalRuns):
-    settings = {"seats": {"lead": "openai/gpt-6.3-astra@high", "worker": "openai/gpt-6.3-astra@high",
-                          "worker_judgment": "openai/gpt-6.3-astra@xhigh", "worker_mechanical": "openai/gpt-6.3-astra@medium",
+    settings = {"limits": {"concurrent": 8},  # Two generated orders share the host pool.
+                "seats": {"lead": "openai/gpt-6.3-astra@high", "general": "openai/gpt-6.3-astra@high",
+                          "judgment": "openai/gpt-6.3-astra@xhigh", "mechanical": "openai/gpt-6.3-astra@medium",
                           "verifier": "openai/gpt-6.3-astra@high"}}
 
     def workers(self, above, total):
         return [{"name": f"part{i}", "type": "worker", "scopedGoal": f"Resolve conflict {i}",
-                 "seat": "worker_judgment" if i < above else "worker",
+                 "seat": "judgment" if i < above else "general",
                  "seatReason": f"Conflicting rules in section {i}"} for i in range(total)]
 
     def setUp(self):
@@ -42,8 +45,29 @@ class SeatBalance(goals.GoalRuns):
         self.settings = skills_config.resolve(self.root, "orchestrate", base.SKILL / "config/orchestrate.section.json",
                                               personal=self.root / "absent.json")["values"]
 
-    def check(self, tasks, overrides=None, **top):
-        return planning.check_seats({"tasks": tasks, **top}, self.settings, lifecycle, overrides)
+    def check(self, tasks, **top):
+        return planning.check_seats({"tasks": tasks, **top}, self.settings, lifecycle)[:2]
+
+    def inventory(self):
+        return [{"handle": a["agentId"], "state": "idle", "model": a["model"], "uniqueEvidence": [],
+                 "archived": a["agentId"] in self.archived} for r in self.state()["tasks"] for a in r["history"]]
+
+    def observe(self):
+        return test_operations.Operations.inventory(self, *self.inventory())
+
+    def fail_worker(self, name):
+        handle = f"T-{name}"
+        brief = self.root / f"{name}.md"
+        brief.write_text(self.quality("brief", "--task", name).stdout)
+        slot = self.ok("reserve", "--task", name)
+        self.send_assignment(name, handle, "--brief", brief, "--route", "transfer", "--collect", "report")
+        self.observe()
+        self.ok("complete", "--task", name, "--result", "error", "--handle-id", handle, "--attempt", 1)
+        return slot
+
+    def escalate(self, name):
+        self.ok("reassess", "--task", name, "--evidence", "Worker missed conflicting rules twice",
+                "--approach", "Derive a precedence table first", "--capability-failure")
 
     def test_coordination_plan_refused_even_with_reasons(self):
         tasks = self.workers(20, 31)
@@ -52,6 +76,67 @@ class SeatBalance(goals.GoalRuns):
         errors, warnings = self.check(tasks)
         self.assertIn("20 of 31", errors[0])
         self.assertEqual(len(warnings), 20)
+
+    def test_adopting_seats_excludes_only_finished_launches_without_effort(self):
+        self.start(task("old", model=base.SONNET, pathsAllowed=[]))
+        self.dispatch("old", "--route", "transfer")
+        self.finish("old", goals.HANDOFF)
+        old = dict(self.workers(0, 1)[0], name="old")
+        self.plan(old, *self.workers(0, 1))
+        synced = self.ok("sync", seen=False)
+        self.assertEqual(synced["added"], ["part0"])
+        slot = self.ok("reserve", "--task", "part0")
+        for result in (synced, slot):
+            warnings = [w for w in result["warnings"] if "old" in w and "effort" in w]
+            self.assertEqual(len(warnings), 1)
+            self.assertIn(base.SONNET, warnings[0])
+        self.assertEqual(self.row("old")["model"], base.SONNET)
+        self.assertEqual(slot["model"], self.settings["seats"]["general"])
+
+    def test_majority_counts_ranked_history_but_not_a_finished_unranked_worker(self):
+        self.start(task("old", model=base.SONNET, pathsAllowed=[]),
+                   task("high", model=self.settings["seats"]["judgment"], pathsAllowed=[]))
+        for name in ("old", "high"):
+            self.dispatch(name, "--route", "transfer")
+            self.finish(name, goals.HANDOFF)
+        old, high = self.workers(0, 2)
+        old.update(name="old")
+        high.update(name="high", seatReason="Resolve conflicting dates")
+        self.plan(old, high, *self.workers(1, 3))
+        warnings = self.ok("sync", seen=False)["warnings"]
+        self.assertEqual([w.split(":")[0] for w in warnings if "ranks above" in w], ["high", "part0"])
+        self.plan(old, high, *self.workers(2, 3))
+        self.assertIn("3 of 4 worker tasks", self.refused("sync", seen=False))
+        self.plan(old, high, *self.workers(1, 2))
+        self.assertIn("2 of 3 worker tasks", self.refused("sync", seen=False))
+
+    def test_adopting_seats_still_requires_effort_for_every_live_or_future_launch(self):
+        old = task("old", model=base.SONNET, pathsAllowed=[])
+        new = self.workers(0, 1)[0]
+        config = self.root / ".nthplusio-skills" / "config.json"
+        settings = json.loads(config.read_text())
+        settings["sections"]["orchestrate"]["seats"]["mechanical"] = base.SONNET
+        config.write_text(json.dumps(settings))
+        self.plan(dict(new, seat="mechanical"))
+        self.assertIn(f"cannot rank {base.SONNET};", self.refused("init"))
+        for state in ("pending", "reserved", "running", "retry"):
+            with self.subTest(state=state):
+                self.use(state)
+                self.start(old, rootSlug=state)
+                if state == "reserved":
+                    self.ok("reserve", "--task", "old")
+                if state in ("running", "retry"):
+                    self.dispatch("old", "--route", "transfer")
+                if state == "retry":
+                    self.ok("complete", "--task", "old", "--result", "error")
+                # An edited seat cannot replace a reservation or a running model.
+                next_seat = "general" if state in ("reserved", "running") else "mechanical"
+                self.plan(dict(new, name="old", seat=next_seat), new, rootSlug=state)
+                self.assertIn(f"cannot rank {base.SONNET};", self.refused("sync", seen=False))
+                if state in ("pending", "retry"):
+                    self.plan(dict(new, name="old"), new, rootSlug=state)
+                    self.ok("sync", seen=False)
+                    self.assertEqual(self.ok("reserve", "--task", "old")["model"], self.settings["seats"]["general"])
 
     def test_init_sync_and_reserve_rank_the_actual_retry_before_writing(self):
         self.plan(*self.workers(3, 4))
@@ -68,26 +153,224 @@ class SeatBalance(goals.GoalRuns):
         self.assertEqual(len(warnings), 2)
         self.enter()
         self.observe()
-        brief = self.root / "part2.md"
-        brief.write_text(self.quality("brief", "--task", "part2").stdout)
-        slot = self.ok("reserve", "--task", "part2")
+        slot = self.fail_worker("part2")
         self.assertEqual(slot["warnings"], warnings)
-        self.send_assignment("part2", "T-part2", "--brief", brief, "--route", "transfer", "--collect", "report")
-        test_operations.Operations.inventory(self, {"handle": "T-part2", "state": "idle", "model": slot["model"], "archived": False})
-        self.ok("complete", "--task", "part2", "--result", "error", "--handle-id", "T-part2", "--attempt", "1")
         self.assertEqual(self.ok("next")["retry"][0]["suggestedModel"], slot["model"])
-        self.ok("reassess", "--task", "part2", "--evidence", "Worker missed conflicting rules twice",
-                "--approach", "Derive a precedence table first", "--capability-failure")
+        self.escalate("part2")
         before = self.ok("next")["token"]
         refusal = self.refused("reserve", "--task", "part2")
         self.assertIn("3 of 4", refusal)
         self.assertEqual(refusal.count("ranks above the lead"), 3)
         self.assertEqual(self.ok("next")["token"], before)
         revised = self.workers(2, 4)
-        revised[2]["seat"] = "worker_mechanical"
+        revised[2]["seat"] = "mechanical"
         self.plan(*revised)
         self.ok("sync", seen=False)
         self.assertEqual(self.ok("reserve", "--task", "part2")["model"], "openai/gpt-6.3-astra@medium")
+
+    def two_failures(self):
+        self.start(*self.workers(1, 4))
+        self.enter()
+        self.observe()
+        self.fail_worker("part1")
+        self.fail_worker("part2")
+        self.escalate("part1")
+
+    def test_every_launch_command_holds_new_work_past_the_seat_limit(self):
+        self.two_failures()  # part0 and part1 now need the stronger model; escalating part2 makes three of four.
+        brief = self.root / "part0.md"
+        brief.write_text(self.quality("brief", "--task", "part0").stdout)
+        self.ok("reserve", "--task", "part0")
+        for name in ("part2", "part3"):
+            test_operations.Operations.grant(self, f"allow-{name}", "launch", name)
+        op = self.ok("effect", "--intend", "launch", "--target", "part3", *self.writer())["operation"]["id"]
+        self.escalate("part2")
+
+        view = self.ok("next")
+        reason = view["preflight"]["part2"]["fresh"]
+        self.assertEqual(reason["kind"], "seat-balance")
+        self.assertIn("3 of 4 worker tasks", reason["message"])
+        self.assertEqual(view["launchable"], [])
+        steps = [a for a in view["actions"] if "3 of 4" in a["what"] + a["do"]]
+        self.assertEqual([(a["type"], a["subject"]) for a in steps], [("diagnose", "seats")])
+        self.assertIn("lead's own model is the owner's decision", steps[0]["do"])
+        self.assertEqual(sum(steps[0]["do"] in step for step in view["doNow"]), 1)
+        stop = self.run_cli("stop-check", writer=None, seen=False)
+        self.assertEqual((stop.returncode, json.loads(stop.stdout)["verdict"]), (1, "continue"))
+
+        before = (self.workspace / "lifecycle.json").read_bytes()
+        for call in (("reserve", "--task", "part2"),
+                     ("effect", "--intend", "launch", "--target", "part2", *self.writer()),
+                     ("effect", "--check", op, *self.writer())):
+            with self.subTest(call=call[:2]):
+                self.assertIn(reason["message"], self.refused(*call))
+        self.assertEqual((self.workspace / "lifecycle.json").read_bytes(), before)
+        self.assertIsNone(self.row("part3")["reserved"])
+
+        # The limit holds new work only: the worker already reserved gets its brief and is recorded.
+        self.send_assignment("part0", "T-part0", "--brief", brief, "--route", "transfer", "--collect", "report")
+        self.assertEqual(self.row("part0")["status"], "running")
+
+        self.ok("effect", "--settle", op, "--outcome", "absent", "--evidence", "never launched", *self.writer())
+        revised = self.workers(1, 4)
+        revised[2]["seat"] = "mechanical"
+        self.plan(*revised)
+        self.ok("sync", seen=False)
+        self.observe()
+        self.assertIsNone(self.ok("next")["preflight"]["part2"]["fresh"])
+        self.ok("reserve", "--task", "part2")
+
+    def test_finished_work_past_the_seat_limit_waits_for_the_owner(self):
+        self.start(*self.workers(2, 4))
+        self.enter()
+        self.observe()
+        strong = self.settings["seats"]["judgment"]
+        for name in ("part0", "part1", "part2"):
+            self.finish_on(name, strong if name == "part2" else None)  # The host moved part2 to a stronger model.
+        self.observe()
+        view = self.ok("next")
+        self.assertEqual(view["preflight"]["part3"]["fresh"]["kind"], "seat-balance")
+        self.assertFalse([a for a in view["actions"] if a["subject"] in ("seats", "part3")])
+        gate, = [g for g in view["gates"] if g.get("subject") == "seats"]
+        self.assertEqual(gate["party"], "the owner")
+        self.assertIn("plan.leadModel", gate["recovery"])
+        lowered = [{**t, "seat": "mechanical"} for t in self.workers(2, 4)]
+        self.plan(*lowered)
+        self.assertIn("lowering seats cannot clear this", self.refused("sync", seen=False))
+        self.plan(*self.workers(2, 4), leadModel=strong)
+        self.ok("sync", seen=False)
+        self.observe()
+        self.assertIsNone(self.ok("next")["preflight"]["part3"]["fresh"])
+
+    def finish_on(self, name, switched=None):
+        """Finish one attempt, on another model when the host changed it after the brief was sent."""
+        brief, handoff, handle = self.root / f"{name}.md", self.root / f"{name}.out.md", f"T-{name}"
+        brief.write_text(self.quality("brief", "--task", name).stdout)
+        slot = self.ok("reserve", "--task", name)
+        worker = {"handle": handle, "title": slot["title"], "state": "idle", "archived": False, "model": slot["model"],
+                  "routes": ["transfer"], "collect": ["report"]}
+        others = self.inventory()
+        test_operations.Operations.inventory(self, worker, *others)
+        call = ("dispatch", "--task", name, "--handle-id", handle, "--brief", brief, "--route", "transfer", "--collect", "report")
+        send = self.ok(*call, "--prepare")["send"]
+        worker.update(state="working", delivery={"id": send["id"], "state": "received"}, model=switched or slot["model"])
+        test_operations.Operations.inventory(self, worker, *others)
+        self.ok(*call, *(("--model", switched, "--reason", "The host switched it") if switched else ()))
+        self.observe()
+        handoff.write_text(goals.HANDOFF)
+        self.ok("complete", "--task", name, "--attempt", 1, "--handle-id", handle, "--result", "finished", "--handoff", handoff)
+
+    def test_generated_live_membership_across_plan_edits(self):
+        for first, second in permutations(("start", "fail")):
+            with self.subTest(order=(first, second)):
+                self.use(first)
+                tasks = self.workers(2, 5)
+                standard = self.settings["seats"]["general"]
+
+                def balanced():
+                    # Count actual commitments, not the names or roles left in the edited plan.
+                    workers = [r for r in self.state()["tasks"] if r["type"] == "worker" and r["status"] != "pruned"]
+                    high = [r["name"] for r in workers if
+                            (r["reserved"]["assignment"]["model"] if r["reserved"] else r["model"]) != standard]
+                    self.assertLessEqual(2 * len(high), len(workers), high)
+
+                self.start(*tasks, rootSlug=first)
+                balanced()
+                self.enter()
+                self.observe()
+                for step in (first, second):
+                    name = "part0" if step == "start" else "part4"
+                    handle = f"{first}-{name}"
+                    brief = self.root / f"{name}.md"
+                    brief.write_text(self.quality("brief", "--task", name).stdout)
+                    self.ok("reserve", "--task", name)
+                    balanced()
+                    self.send_assignment(name, handle, "--brief", brief, "--route", "transfer", "--collect", "report")
+                    balanced()
+                    self.observe()
+                    if step == "fail":
+                        self.ok("complete", "--task", name, "--result", "error", "--handle-id", handle, "--attempt", 1)
+                        balanced()
+                self.escalate("part4")
+                balanced()
+                for edit in (None, {"type": "verifier", "seat": "verifier", "dependsOn": ["part3"]},
+                             {"seat": "general"}, {"name": "replacement", "seatReason": "Another conflict"}):
+                    revised = ([{**tasks[0], **edit}] if edit else []) + tasks[1:]
+                    self.plan(*revised, rootSlug=first)
+                    with self.subTest(edit=edit):
+                        majority = "4 of 6" if edit and "name" in edit else "3 of 5"
+                        self.assertIn(majority, self.refused("sync", seen=False))
+
+                # A new standard worker really does make three of six safe.
+                revised[0].update(seat="general", acceptance=["Compare the replacement"])
+                self.plan(*revised, rootSlug=first)
+                synced = self.ok("sync", seen=False)
+                self.assertEqual(synced["stillRunning"], ["part0"])
+                balanced()
+                self.quality("freeze").check_returncode()
+                self.enter()
+                self.observe()
+                for name in (("part4", "part1") if first == "start" else ("part1", "part4")):
+                    warnings = self.ok("reserve", "--task", name)["warnings"]
+                    self.assertCountEqual([w.split(":")[0] for w in warnings], ["part0", "part1", "part4"])
+                    balanced()
+                self.observe()
+                self.ok("complete", "--task", "part0", "--result", "error", "--handle-id", f"{first}-part0", "--attempt", 1)
+                balanced()
+                self.archived.update(self.handles())
+                self.ok("record-close", "--evidence", self.observe()["id"], *self.writer())
+                balanced()
+
+    def test_two_pending_retries_block_every_first_reservation_but_allow_recording_an_early_start(self):
+        self.two_failures()
+        self.escalate("part2")
+        token = self.ok("next")["token"]
+        for name in ("part1", "part2", "part0"):
+            self.assertIn("3 of 4", self.refused("reserve", "--task", name, seen=token))
+        self.assertIn("3 of 4", self.refused("sync", seen=token))
+        self.assertEqual(self.ok("next")["token"], token)
+
+        brief = self.root / "early.md"
+        brief.write_text(self.quality("brief", "--task", "part0").stdout)
+        worker = {"handle": "T-early", "title": f"{self.state()['run']['runId']} part0 a1", "state": "working",
+                  "model": self.settings["seats"]["judgment"], "archived": False,
+                  "routes": ["transfer"], "collect": ["report"]}
+        with_inboxes(self, worker, *self.inventory(), inboxes={"T-early": brief})
+        slot = self.ok("reserve", "--task", "part0", "--reuse", "T-early")
+        self.assertIn("Do not send", slot["next"])
+        self.assertIn("3 of 4", " ".join(slot["warnings"]))
+        self.ok("dispatch", "--task", "part0", "--handle-id", "T-early", "--brief", brief, "--route", "transfer")
+
+    def test_retry_majority_counts_reserved_running_and_finished_work_without_blocking_receipts(self):
+        self.two_failures()
+        warnings = [w for w in self.ok("sync")["warnings"] if "ranks above the lead" in w]
+        self.assertEqual([w.split(":")[0] for w in warnings], ["part0", "part1"])
+        brief = self.root / "retry.md"
+        brief.write_text(self.quality("brief", "--task", "part1").stdout)
+        self.assertEqual(self.ok("reserve", "--task", "part1")["warnings"], warnings)
+        self.escalate("part2")
+
+        def blocked():
+            token = self.ok("next")["token"]
+            for args in (("sync",), ("reserve", "--task", "part2"), ("reserve", "--task", "part0")):
+                error = self.refused(*args, seen=token)
+                self.assertIn("3 of 4", error)
+                self.assertIn("part0, part1, part2", error)
+                self.assertIn("raise the lead", error)
+            self.assertEqual(self.ok("next")["token"], token)
+
+        blocked()
+        self.send_assignment("part1", "T-retry", "--brief", brief, "--route", "transfer", "--collect", "report")
+        blocked()
+        report = self.root / "handoff.md"
+        report.write_text(goals.HANDOFF)
+        self.observe()
+        self.ok("complete", "--task", "part1", "--result", "finished", "--handoff", report,
+                "--handle-id", "T-retry", "--attempt", 2)
+        self.archived.update(self.handles())
+        obs = self.observe()["id"]
+        self.assertCountEqual(self.ok("record-close", "--evidence", obs, *self.writer())["recorded"], self.handles())
+        blocked()
 
     def test_equal_passes_half_warns_one_more_fails_even_on_retry(self):
         self.assertEqual(self.check(self.workers(0, 4)), ([], []))
@@ -96,9 +379,16 @@ class SeatBalance(goals.GoalRuns):
         errors, warnings = self.check(tasks)
         self.assertEqual(errors, [])
         self.assertEqual([w.split(":")[0] for w in warnings], ["part0", "part1"])
-        for result in (self.check(self.workers(3, 4)), self.check(tasks, {"part2": "openai/gpt-6.3-astra@xhigh"})):
-            self.assertIn("3 of 4", result[0][0])
-            self.assertEqual(len(result[1]), 3)
+        tasks[2]["seat"] = "judgment"
+        errors, warnings = self.check(tasks)
+        self.assertIn("3 of 4", errors[0])
+        self.assertEqual(len(warnings), 3)
+        self.start(*self.workers(2, 4))
+        self.enter()
+        self.observe()
+        self.fail_worker("part2")
+        self.escalate("part2")
+        self.assertIn("3 of 4", self.refused("reserve", "--task", "part0"))
 
     def test_above_standard_even_under_lead_needs_its_own_reason(self):
         tasks = self.workers(2, 2)
@@ -115,13 +405,13 @@ class SeatBalance(goals.GoalRuns):
 
     def test_explicit_model_rank_beats_name_and_effort(self):
         self.settings["model_ranks"] = [["z/lead"], ["a/worker"]]
-        self.settings["seats"].update(lead="z/lead@max", worker="a/worker@low")
+        self.settings["seats"].update(lead="z/lead@max", general="a/worker@low")
         self.assertIn("1 of 1", self.check(self.workers(0, 1))[0][0])
         self.assertIn("model_ranks", self.check(self.workers(1, 1))[0][0])
 
     def test_profile_switch_warns_for_verifier_without_counting_it_as_a_worker(self):
         self.settings.update(modelLimits={"primary": "exhausted"}, backup_seats={
-            "lead": "other/model@medium", "worker": "other/model@medium", "verifier": "other/model@high"})
+            "lead": "other/model@medium", "general": "other/model@medium", "verifier": "other/model@high"})
         errors, warnings = self.check(self.workers(0, 1) + [{"name": "audit", "seat": "verifier", "type": "verifier"}])
         self.assertIn("audit: give a task-specific seatReason", errors[0])
         self.assertEqual(warnings, ["audit: other/model@high ranks above the lead other/model@medium"])
@@ -252,7 +542,7 @@ class Progress(base.Workspace):
 class SeatedCriteria(base.Workspace):
     """A seated run whose criteria R1 and R2 are each broader than any one decision."""
     harness = "Amp"
-    dates = {"name": "dates", "type": "worker", "scopedGoal": "Reconcile the two dates", "seat": "worker_judgment",
+    dates = {"name": "dates", "type": "worker", "scopedGoal": "Reconcile the two dates", "seat": "judgment",
              "seatReason": "Two sources disagree"}
     review = {"name": "review", "type": "verifier", "seat": "verifier", "seatReason": "Check both sources",
               "scopedGoal": "Review the finding", "dependsOn": ["dates"]}
@@ -303,7 +593,7 @@ class SeatedCriteria(base.Workspace):
         self.ok("inspect", "--task", "dates", "--state", "working")
 
     def check(self):
-        done = self.run_cli("continuation-check")
+        done = self.run_cli("stop-check")
         return done.returncode, json.loads(done.stdout)
 
     def assert_only_monitor_missing(self):

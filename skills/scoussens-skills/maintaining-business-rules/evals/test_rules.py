@@ -12,6 +12,7 @@ from pathlib import Path
 
 SKILL = Path(__file__).resolve().parent.parent
 CLI = SKILL / "scripts" / "rules.py"
+FORK_COMMANDS = ("rules.py",)
 AS_OF = "2026-03-01T12:00:00Z"
 RULE = "BR-ORD-0042"
 

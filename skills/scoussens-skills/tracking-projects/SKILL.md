@@ -189,8 +189,9 @@ When the owner responds, use the feedback workflow to distinguish a question, an
 
 `record.py check` names each decision an older record still holds and the
 `decisions.py` commands that move it. Run them, then delete the item. It also
-names each open ask a ledger recorded before cards had fields; give each its
-fields with `decisions.py edit <id>` and show the owner the new card.
+names each open ask a ledger recorded before cards had fields. Supply the
+missing fields with `decisions.py edit <id>` if unseen or `decisions.py replace <id>`
+if shown. Show the owner the resulting card under its own number.
 
 ## Write for a busy owner
 

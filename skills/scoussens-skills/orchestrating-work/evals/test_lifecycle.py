@@ -14,8 +14,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
 sys.dont_write_bytecode = True
 import lifecycle as lc  # noqa: E402
 
-SETTINGS = {"seats": {"worker": f"{SONNET}@high", "worker_mechanical": "anthropic/claude-haiku-5-5@medium",
-                      "worker_judgment": f"{OPUS}@medium", "verifier": f"{OPUS}@medium", "sublead": f"{OPUS}@high"}}
+SETTINGS = {"seats": {"general": f"{SONNET}@high", "mechanical": "anthropic/claude-haiku-5-5@medium",
+                      "judgment": f"{OPUS}@medium", "verifier": f"{OPUS}@medium", "sublead": f"{OPUS}@high"}}
 ASK = {"pushBranches": False, "openPullRequest": False, "offLimits": [], "closeWorkers": False}
 OWNER = ("--principal", "owner", "--source-channel", "owner-direct", "--authenticated")
 
@@ -24,7 +24,7 @@ class Seats(unittest.TestCase):
     def test_a_seat_class_resolves_to_the_frozen_model_and_effort_with_its_reason(self):
         seat = lc.resolve_seat({"name": "a", "seat": "mechanical"}, SETTINGS)
         self.assertEqual((seat["key"], seat["modelName"], seat["effort"]),
-                         ("worker_mechanical", "anthropic/claude-haiku-5-5", "medium"))
+                         ("mechanical", "anthropic/claude-haiku-5-5", "medium"))
         self.assertIn("repetitive", seat["reason"])
         mine = lc.resolve_seat({"name": "a", "seat": "judgment", "seatReason": "two designs compete"}, SETTINGS)
         self.assertEqual((mine["model"], mine["reason"]), (f"{OPUS}@medium", "two designs compete"))

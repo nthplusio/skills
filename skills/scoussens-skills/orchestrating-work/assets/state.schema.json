@@ -68,7 +68,7 @@
       "additionalProperties": false,
       "properties": {
         "schemaVersion": {
-          "const": 8
+          "const": 11
         },
         "policyRevision": {"type": "string"},
         "policyHistory": {"type": "array", "items": {"type": "object"}},
@@ -219,7 +219,7 @@
                 "string",
                 "null"
               ],
-              "description": "owners.close: how this harness closes an agent"
+              "description": "delegates.close: how this harness closes an agent"
             },
             "retain": {
               "type": [
@@ -230,16 +230,16 @@
             }
           }
         },
-        "ownerWait": {
+        "delegateWait": {
           "type": ["string", "null"],
-          "description": "monitoring.wait from discovery, including any restrictions on waiting for owners"
+          "description": "monitoring.wait from discovery, including any restrictions on waiting for delegates"
         },
         "inspecting": {
           "type": [
             "string",
             "null"
           ],
-          "description": "owners.inspect: how this harness reads the state of an agent the lead started, as harness-discovery saved it, copied at init and sync"
+          "description": "delegates.inspect: how this harness reads the state of an agent the lead started, as harness-discovery saved it, copied at init and sync"
         }
       }
     },
@@ -252,6 +252,10 @@
         "retry"
       ],
       "properties": {
+        "models": {
+          "type": "object",
+          "description": "what models.py chose: the model ID for each name in the settings, each chosen model's efforts, and why a seat has no model"
+        },
         "modelLimits": {
           "type": "object", "additionalProperties": false,
           "properties": {
@@ -310,7 +314,7 @@
               "type": "integer",
               "minimum": 0
             },
-            "watchdog_continuations": {
+            "watchdog_wakes": {
               "type": "integer",
               "minimum": 0
             }
@@ -363,7 +367,7 @@
         },
         "term": {
           "enum": [
-            "owner",
+            "delegate",
             "helper"
           ],
           "description": "the pack's term the native agent maps to"
@@ -537,7 +541,7 @@
         },
         "handleTerm": {
           "enum": [
-            "owner",
+            "delegate",
             "helper",
             "lead",
             null
@@ -647,8 +651,20 @@
             "$ref": "#/$defs/attempt"
           }
         },
-        "offer": {"type": "object", "description": "seat, model, fit, allowed and forbidden write paths of the synced task before a reservation"},
-        "releases": {"type": "array", "items": {"type": "object"}, "description": "retired titles, including unbound offers replaced at sync"},
+        "offer": {"type": "object", "description": "seat, model, fit, allowed and forbidden write paths of the synced task before a reservation, with a digest of its whole plan entry"},
+        "releases": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {"syncs": {"type": "array", "minItems": 1, "items": {"type": "string", "pattern": "^\\S+ \\S+$"}}},
+            "if": {"required": ["syncs"]},
+            "then": {
+              "required": ["assignment"],
+              "properties": {"assignment": {"type": "object", "required": ["attempt"]}}
+            }
+          },
+          "description": "retired titles, oldest first. An entry with `syncs` stands for one title per item, each `<when sync retired it> <the plan digest it had>`, that shared the entry's other terms. The recorder rebuilds their titles from their places in the list"
+        },
         "reserved": {
           "anyOf": [
             {
@@ -849,7 +865,7 @@
         },
         "term": {
           "enum": [
-            "owner",
+            "delegate",
             "helper",
             "lead"
           ],
@@ -974,7 +990,7 @@
                 "string",
                 "null"
               ],
-              "description": "a digest of the uncommitted files in the checkout when the check was dispatched, so that a later edit to work done in place is seen; null when the checkout was clean"
+              "description": "a digest of the uncommitted files in the checkout when the check was dispatched, so that a later edit to work done in place is seen; null when the checkout was clean, and prefixed with elsewhere: when the checkout was not on the candidate"
             },
             "at": {
               "$ref": "#/$defs/moment"
@@ -1084,7 +1100,7 @@
         "handleKind": {
           "type": "string",
           "minLength": 1,
-          "description": "the harness's name for the agent, an owner kind"
+          "description": "the harness's name for the agent, a delegate kind"
         },
         "note": {
           "type": "string",

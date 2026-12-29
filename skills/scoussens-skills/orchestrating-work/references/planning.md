@@ -40,7 +40,7 @@ List later outcomes at kickoff, before you can design them. An outcome with neit
 
 ## Plan before you wait
 
-`continuation-check` refuses to let you stop while `next.planning.actionable` holds anything, however full the worker pool is:
+`stop-check` refuses to let you stop while `next.planning.actionable` holds anything, however full the worker pool is:
 
 - **An unplanned outcome.** Design it now: add its tasks with `dependsOn`, list them in `tasks` and sync. If its design really waits, name that decision or task in `after`. Do not invent work to fill a slot.
 - **Unchecked work.** Add the tasks to the final check's `dependsOn` or give them a verifier.
@@ -60,7 +60,7 @@ Asks named in `after` join the run's decisions, so answering, vetoing or editing
 
 ## Review again on progress
 
-`decisionQueue.progressed` flags new results, rework and integration separately. Review partial and failed handoffs too. A first launch alone changes nothing. All runs track tasks named in the breakdown. Seated runs also track producers and support tasks outside it. A separate final check can refresh evidence without reopening design. Each affected outcome's criteria return to `gaps`. A changed ruling reopens linked topics, including outcomes of tasks it held. Changes to the plan, goal, authenticated directions or amendments require a full review.
+`decisionQueue.progressed` flags new results, rework and integration separately. Review partial and failed handoffs too. A first launch alone changes nothing. All runs track tasks named in the breakdown. Seated runs also track producers and support tasks outside it. A separate final check can refresh evidence without reopening design. Each affected outcome's criteria return to `gaps`. A changed ruling reopens linked topics, including outcomes of tasks it held. A new result reopens only the criteria it bears on, not other work under them. A changed goal, authenticated direction or amendment by ruling reaches all the work under the criteria it touches.
 
 At each review, read the finished work's handoff for new questions, design later outcomes that just cleared, and record every new choice before you cover the criteria again.
 

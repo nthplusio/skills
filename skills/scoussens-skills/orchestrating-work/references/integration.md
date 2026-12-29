@@ -1,6 +1,6 @@
 # Integrating results
 
-Workers produce branches. You bring them together in one integration branch that only you write. A finished task is not part of the result until it is merged there, the affected checks pass, and `run.py integrate` has recorded it. The final check cannot launch before that.
+Workers produce branches. You bring them together in one integration branch that only you write. A finished task is not part of the result until it is merged there, the checks after its merge pass, and `run.py integrate` has recorded it. The final check cannot launch before that.
 
 ## Set up
 
@@ -32,11 +32,22 @@ Take tasks from `toIntegrate` in dependency order.
 1. Fetch the task's branch.
 2. Run `run.py receipt <workspace> --task <name>`, with `--ref` when the work is not on the task's branch. It confirms the ref descends from the commit the task started from, and that every changed path is inside `pathsAllowed` and outside `pathsForbidden`. A failed receipt goes back to the worker with the list it prints.
 3. Merge into the integration branch, keeping the worker's commits. `integrate` refuses a commit that does not contain the task's branch, so do not squash.
-4. Run the checks that cover what changed. Checks that passed on a worker's branch say nothing about the merged result.
+4. Run a build or type check and the tests of files both sides changed. Checks that passed on a worker's branch say nothing about the merged result, so run the full suite once after the last merge of the [group](verification.md#who-runs-what).
 5. Record it: run `next` for a current token, then `run.py integrate <workspace> --writer <you> --seen <token> --task <name> --commit <merge commit>`.
 6. Start dependent tasks from the new integration commit, and pass it to `dispatch` as `--start-commit`.
 
 Resolve a small textual conflict yourself and rerun the checks. When a conflict needs a decision about behavior, make it a task: name both branches, say what each side intended, and give it an owner and acceptance checks. Do not silently keep one side.
+
+## A change that loosens a check
+
+Raising a limit, adding an exception or an allowlist entry, or narrowing what a test covers can turn a failure green without fixing it. The worker who wants the pass cannot approve it.
+
+1. Look for it in every diff you integrate, whether or not the handoff mentions it.
+2. If the task does not need it, send the work back to meet the original check.
+3. If the task needs it, such as an allowlist entry for a file you asked for, add a verifier task whose `verifies` names the worker's task. Have it show why the looser check is right, and that it still rejects a real failure.
+4. Inspect that proof yourself, then integrate. The proof decides it, so do not ask the owner to approve the change. Ask only when it would alter a frozen criterion, a limit the owner set or an approval reserved for a person.
+
+Send back a check that was disabled, skipped or set to pass on failure. It guards nothing. A frozen criterion changes only through [an amendment](quality.md#criteria).
 
 ## Work with no branch
 
@@ -57,7 +68,7 @@ The receipt compares the paths those commits changed with the task's `pathsAllow
 A final check passes for one commit, not for a branch. When the run's root is in a Git repository, `dispatch` records the commit the check was sent to check, its candidate, and the recorder judges the pass against that commit.
 
 1. Commit everything that is to be released on the integration branch. The check reads the commit, so work left uncommitted in your checkout is not in it.
-2. Write the full commit, from `git rev-parse HEAD` or the ref you pass as `--candidate-ref`, into the final check's brief, and tell the check to write `<integration branch> at <that commit>` under `## Target`. `dispatch` refuses a brief that does not name it, and a candidate that does not contain the commit of every task recorded as integrated with a merge.
+2. Write the full commit, from `git rev-parse HEAD` or the ref you pass as `--candidate-ref`, into the final check's brief, and tell the check to write `<integration branch> at <that commit>` under `## Target`. `dispatch` refuses a brief that does not name it, and a candidate that does not contain the commit of every task recorded as integrated with a merge. The check of one [group](verification.md) may lack work outside its `dependsOn` that a wider final check covers.
 3. A pass counts only while the candidate is still the result. `next` takes the pass away, lists the check under `retry` and keeps `allPassed` false when any of these happens: the ref moves and any path outside the run's own records changed; a file a task may change is edited in your checkout after the check was sent; the handoff names a different commit than the brief did; the handoff names none. A later commit that changes only the run's records or the ledger changes nothing. Run the check again on the new commit.
 4. Do not edit a stale verdict or relabel it. Merging another task moves the ref, so the check runs again on the merged commit.
 

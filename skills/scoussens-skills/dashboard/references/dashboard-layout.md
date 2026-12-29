@@ -20,7 +20,7 @@ for engineers and agents.
   decisions; and separate counts by business status and by agent status.
   Cancellation and deferral never count as Done. Delivered rows whose code was
   never published show **Done, not submitted** and are counted in the headline.
-  Callouts link to follow-ups that need an owner and to kept resources past
+  Callouts link to follow-ups that need an assignee and to kept resources past
   their cleanup date.
 - **Ledger:** every task, grouped into Needs attention, In progress and Wrapped up.
   Each row shows the three status views side by side: a stage stepper with the
@@ -31,7 +31,7 @@ for engineers and agents.
 - **Decision queue:** one queue below the ledger. Each entry keeps its unblock
   preview, affected tasks, answer route and a copyable ID.
 - **Follow-up work:** below the decision queue, each follow-up with its source
-  item, its owner or "Needs an owner", and any trigger.
+  item, its assignee or "Needs an assignee", and any trigger.
 - **Technical reference:** expandable evidence, running and kept resources
   (overdue retention marked), approvals with state and expiry, and history,
   plus the run ID and raw snapshot time. The header notice also carries the
@@ -44,7 +44,7 @@ Default to a closed dialog on initial load unless the user requests a selected
 decision up front.
 
 - **Item dialog:** plain summary and stage cards first; then agent status
-  (state, activity, owner link and ID, last check, location, handoff, retained
+  (state, activity, worker link and ID, last check, location, handoff, retained
   code and runtime); then
   technical details (work state and reason, blocker, next action, done-when,
   receipt, outcome proof, resources, dependencies, obligations); then each
@@ -61,9 +61,9 @@ decision context. Copied context carries the run ID, snapshot time, states,
 blocker, next action, proof IDs and approval constraints.
 
 - Task and proof questions go to the coordinator. Task context goes to the
-  task's existing work owner.
+  task's existing worker.
 - Decision context and questions use the decision's recorded discussion route.
-  Keep the work owner distinct from that answer destination.
+  Keep the worker distinct from that answer destination.
 - Put Copy context before the existing conversation link: the user copies, opens
   and pastes. State beside each control that copying sends nothing and grants no
   approval.

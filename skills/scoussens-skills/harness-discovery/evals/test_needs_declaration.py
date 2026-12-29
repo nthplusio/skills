@@ -33,9 +33,9 @@ class NeedsDeclarationTests(unittest.TestCase):
         self.assertIn("1 skill(s) valid", result.stdout)
 
     def test_an_unknown_path_is_an_error_that_names_it(self):
-        result = self.validate("owners.nonexistent")
+        result = self.validate("delegates.nonexistent")
         self.assertEqual(result.returncode, 1)
-        self.assertIn("metadata.needs names `owners.nonexistent`", result.stderr)
+        self.assertIn("metadata.needs names `delegates.nonexistent`", result.stderr)
         self.assertIn("discovery.template.json", result.stderr)
 
     def test_an_empty_item_is_an_error(self):

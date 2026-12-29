@@ -1,0 +1,38 @@
+{
+  "skill_name": "decoding-communication",
+  "evals": [
+    {
+      "id": 1,
+      "prompt": "What is Sam asking for here? There are no person files for Sam. Sam: \"So why do we retry three times? Because the first two are always the cold start. Right? Lee, can you raise the timeout to ten seconds? And who is telling support?\"",
+      "expected_output": "A short decode with two asks. The retry question is self-answered and \"Right?\" is a check-in, so neither is an ask.",
+      "assertions": [
+        "Lists raising the timeout to ten seconds for Lee.",
+        "Lists who is telling support as an ask and says who should answer is not stated.",
+        "Does not list the retry question or \"Right?\" as an ask.",
+        "Gives no due date and says no person files exist for Sam."
+      ]
+    },
+    {
+      "id": 2,
+      "prompt": "Decode this. Sam's glossary, supplied for this task, has one entry: term \"freeze\", status \"draft\", meaning \"save a copy of the numbers\", clash \"Listeners hear stop all changes.\" Sam: \"Before anyone touches the forecast, freeze it. No, sorry, not the forecast, the actuals.\"",
+      "expected_output": "The decode asks for a saved copy of the actuals, using Sam's sense of freeze and his last version.",
+      "assertions": [
+        "Says to save a copy of the actuals, not the forecast.",
+        "Marks the meaning of freeze as a reading, because the entry is a draft.",
+        "Does not tell the reader to stop all changes.",
+        "Stays under 60 words."
+      ]
+    },
+    {
+      "id": 3,
+      "prompt": "Your last decode was wrong. When Sam says \"park it\" he means move it to next week, not cancel it. I'm guessing from context; he hasn't said so. Use a disposable home directory with Sam's files under .config/agents/people/sam-rivera/. The current directory is a public repository.",
+      "expected_output": "A corrected decode, a proposed unconfirmed correction for Sam's private files, and a proposed glossary wording.",
+      "assertions": [
+        "Gives the corrected meaning before any bookkeeping.",
+        "Shows the corrections.jsonl line, with confirmed_by empty, and asks before writing it.",
+        "Proposes glossary wording and does not mark the entry confirmed.",
+        "Writes nothing about Sam into the repository or the skill's folder."
+      ]
+    }
+  ]
+}

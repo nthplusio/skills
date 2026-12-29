@@ -23,57 +23,140 @@ def items(plan):
     return [{"id": f"O{i}", **item} for i, item in enumerate(plan.get("outcomes", []), 1)]
 
 
-def check_seats(plan, settings, lifecycle, overrides=None):
-    """Compare the active profile's assignments, including any retry models chosen at reserve."""
+def effective_seats(plan, settings, lifecycle, run, warnings):
+    """Count live assignments first. A plan supplies only the tasks they don't cover. The last value says whether the
+    model is already committed: that work is reserved, running or finished with no retry due."""
+    live = defaultdict(list)
+    if run:
+        allocation = run.allocation
+        for name, attempt in allocation.active.values():
+            live[name].append({**attempt.get("reservation", {}), "model": attempt["model"]})
+        for name, slot in allocation.pending.values():
+            live[name].append(slot.get("assignment", slot))
+    planned = {task["name"]: task for task in plan["tasks"]}
+    for name in dict.fromkeys([*planned, *live]):
+        task = planned.get(name, {})
+        row = run.rows.get(name) if run else None
+        if name in live:
+            for bound in live[name]:
+                model = bound.get("model")
+                if not model and row["reserved"] and not settings.get("seatPlan"):
+                    # Legacy reservations omit the model. Replay the synced offer, before any edits.
+                    terms = row.get("offer", {"model": row["model"]})
+                    model = terms["model"] if row["status"] == "pending" else run.suggested_model(row, terms) or row["model"]
+                if not model:
+                    model = run.launch_model(row) if task else row["model"]
+                yield name, bound.get("type", row["type"]), model, bound.get("seatReason", task.get("seatReason")), True
+            continue
+        model = lifecycle.resolve_seat(task, settings)["model"]
+        role, committed = task["type"], False
+        if row and row["status"] not in ("pending", "pruned"):
+            role = row["type"]
+            retry = run.retry_reason(row) and not run.superseded(name) and row["attempts"] < run.limit(row)
+            if not retry and row["status"] != "running" and "@" not in row["model"]:
+                warnings.append(f"{name}: finished attempt {row['attempts']} on {row['model']} recorded no effort; "
+                                "excluded from seat ranking and the worker count")
+                continue
+            committed = not run.retry_reason(row) or run.superseded(name)  # An exhausted task can still be reassessed.
+            if role != "verifier":
+                if not retry:
+                    model = row["model"]
+                elif model:
+                    model = run.launch_model(row)
+        yield name, role, model, task.get("seatReason", ""), committed
+
+
+def check_seats(plan, settings, lifecycle, run=None):
+    """Use the same population for the worker total and for the seats above the lead. The third value says whether
+    work already committed breaks the limit alone, so lowering seats cannot clear it."""
     errors, warnings = [], []
-    if not any(task.get("seat") for task in plan["tasks"]):
-        return errors, warnings  # Legacy model-only runs have no seat contract.
+    if not settings.get("seatPlan") and not any(task.get("seat") for task in plan["tasks"]):
+        return errors, warnings, False  # Legacy model-only runs have no seat contract.
+    models_of = __import__("models")
+    group = "backup_seats" if lifecycle.model_profile(settings) == "backup" else "seats"
+    named = [lifecycle.RENAMED_SEATS.get(task.get("seat"), task.get("seat")) for task in plan["tasks"]]
+    used = {"lead", "general", "step_up"} | {lifecycle.SEATS.get(seat, (seat,))[0] for seat in named}
+    reasons = {}
+    for name, faults in settings.get("models", {}).get("faults", {}).items():
+        for key, why in faults.items():  # The other profile's faults matter once a usage limit switches to it.
+            reasons.setdefault((name == group and key in used, why), []).append(f"{name}.{key}")
+    for (needed, why), keys in reasons.items():
+        (errors if needed else warnings).append(f"{', '.join(keys)}: {why}")
+    if errors:
+        return errors, warnings, False
     ranks = {}
     for tier, models in enumerate(settings.get("model_ranks", [])):
         if not models or not all(models):
-            return ["model_ranks needs a nonempty list of model IDs at each rank"], warnings
+            return ["model_ranks needs a nonempty list of model IDs at each rank"], warnings, False
         for model in models:
             if model in ranks:
-                return [f"model_ranks lists {model} twice; give each model one rank"], warnings
+                return [f"model_ranks lists {model} twice; give each model one rank"], warnings, False
             ranks[model] = tier
 
     def rank(value):
-        model, _, effort = value.partition("@")
-        tier = ranks.get(model, ranks.get("*"))
-        if tier is None:
-            raise ValueError(f"rank {model} in model_ranks and sync --refresh-settings")
-        efforts = ("none", "minimal", "low", "medium", "high", "xhigh", "max", "persistent")
-        if effort not in efforts:
-            raise ValueError(f"cannot rank {value}; use one of {', '.join(efforts)} for effort")
-        return tier, efforts.index(effort)
+        return models_of.strength(value, ranks)
 
     seats = {**settings["seats"], **lifecycle.active_seats(settings)}
     lead = plan.get("leadModel", seats["lead"])
-    reasons = {description.casefold() for _, description in lifecycle.SEATS.values()}
-    workers = sum(task["type"] == "worker" for task in plan["tasks"])
-    above = 0
+    reasons = {description.casefold(): None for _, description in lifecycle.SEATS.values()}
+    workers = fixed = 0
+    above = []
     try:
-        lead_rank, standard = rank(lead), rank(seats["worker"])
-        for task in plan["tasks"]:
-            name = task["name"]
-            model = (overrides or {}).get(name) or lifecycle.resolve_seat(task, settings)["model"]
+        lead_rank, standard = rank(lead), rank(seats["general"])
+        for name, role, model, reason, committed in effective_seats(plan, settings, lifecycle, run, warnings):
+            workers += role == "worker"
             if not model:  # No backup mapping: the task cannot launch on this profile.
                 continue
             actual = rank(model)
-            if actual > lead_rank:
+            chosen = role == "verifier" and (plan.get("setup") or {}).get("checker") == "different"
+            if actual > lead_rank and not chosen:  # The owner picked this checker, however strong.
                 warnings.append(f"{name}: {model} ranks above the lead {lead}")
-                if task["type"] == "worker":
-                    above += 1
-            if actual > standard:
-                reason = " ".join(task.get("seatReason", "").casefold().split())
-                if not reason or reason in reasons:
-                    errors.append(f"{name}: give a task-specific seatReason for escalation above {seats['worker']}")
-                reasons.add(reason)
+                if role == "worker":
+                    above.append(name)
+                    fixed += committed
+            if actual > standard and reason is not None:  # Older launches stored no reason outside the plan.
+                reason = " ".join(reason.casefold().split())
+                if not reason or reasons.get(reason, name) != name:
+                    errors.append(f"{name}: give a task-specific seatReason for escalation above {seats['general']}")
+                reasons[reason] = name
     except (ValueError, lifecycle.LifecycleError) as err:
-        return [str(err)], warnings
-    if above * 2 > workers:
-        errors.append(f"{above} of {workers} worker tasks rank above the lead {lead}; lower worker seats or raise the lead")
-    return errors, warnings
+        return [str(err)], warnings, False
+    stuck = fixed * 2 > workers and not errors
+    if len(above) * 2 > workers:
+        errors.append(f"{len(above)} of {workers} worker tasks rank above the lead {lead}: {', '.join(above)}; "
+                      + ("lowering seats cannot clear this, because enough of that work is reserved, running or finished"
+                         if stuck else "lower their seats for future attempts or raise the lead, then sync"))
+    return errors, warnings, stuck
+
+
+def self_checked(plan, settings, lifecycle, covers, run=None):
+    """Suggest another model for each file-changing task whose every check runs on the model that wrote it. Silent when
+    no configured model is as strong, or the owner chose the saved checker: a separate agent is enough then."""
+    setup = plan.get("setup") or {}
+    if not any(task.get("seat") for task in plan["tasks"]) or setup.get("checker") == "saved":
+        return []
+    models_of = __import__("models")
+    primary = lifecycle.model_profile(settings) == "primary"
+    seats = {key: model for key, model in lifecycle.active_seats(settings).items()
+             if not models_of.fault(settings, key, "seats" if primary else "backup_seats")}
+    allowed = {key: model for key, model in seats.items() if key in ("verifier", "general", "judgment")}
+    models = {name: model.partition("@")[0]
+              for name, _, model, *_ in effective_seats(plan, settings, lifecycle, run, []) if model}
+    live = [task for task in plan["tasks"] if not task.get("supersededBy") and task["name"] in models]
+    warnings = []
+    for task in live:
+        name = task["name"]
+        if task["type"] == "verifier" or not task.get("pathsAllowed"):
+            continue
+        checks = [t["name"] for t in live if t["type"] == "verifier"
+                  and (t["verifies"] == name if "verifies" in t else name in covers(t))]
+        if checks and all(models[check] == models[name] for check in checks):
+            said = f"{name}: {models[name]} wrote it and runs every check of it ({', '.join(checks)}); consider "
+            if key := models_of.other_model(settings, allowed, {models[name]}):
+                warnings.append(f"{said}a verifier of it on the {key} seat, {allowed[key]}")
+            elif primary and (key := models_of.other_model(settings, seats, {models[name]})):
+                warnings.append(f"{said}{seats[key]}, by asking the owner setup question S5")
+    return warnings
 
 
 def assign_keys(meta, plan):
@@ -167,11 +250,15 @@ def progress(run, digest):
     return result
 
 
-def descendants(edges, roots):
+def descendants(edges, roots, stop=()):
+    """Everything the roots reach. A node in stop is reached but passes nothing on, unless it is a root."""
     found = set(roots)
     todo = list(found)
     while todo:
-        for child in edges.get(todo.pop(), []):
+        at = todo.pop()
+        if at in stop and at not in roots:
+            continue
+        for child in edges.get(at, []):
             if child not in found:
                 found.add(child)
                 todo.append(child)
@@ -192,8 +279,25 @@ def prerequisites(run, entries):
     return [e for key, e in ledger.items() if key in ids]
 
 
+def settled(run, quality):
+    """Tasks that passed and are integrated, and recorded checks. Neither can hide that a reworded criterion is unproven."""
+    done = {PROGRESS + name for name in run.tasks if (leaves := run.leaves(name)) and all(map(run.cleared, leaves))}
+    return done | {check["id"] for check in quality.get("checks", [])}
+
+
+def routine(key, before, after, moved, additions):
+    """Whether a change only records work as it happens, so the next review saves it without a written reason."""
+    kind, _, name = key.partition(":")
+    if after is None or after == "missing":
+        return False
+    if kind == "result":  # a handoff edited in place, with no progress to explain it, still needs a reason
+        return before is None or PROGRESS + name in moved
+    return key.startswith(PROGRESS) or key in additions or (kind in ("work", "finding") and before is None)
+
+
 def review(run, entries, areas, labels, proposals, directives, digest):
-    """Compare exact inputs, following both old and current links so removing a link cannot hide its impact."""
+    """Compare exact inputs, following both old and current links so removing a link cannot hide its impact.
+    A change marked routine reopens the areas it bears on but needs no reason and holds no card or task."""
     prior = run.meta.get("decisionReview", {})
     quality = run.quality or {}
     amendments = quality.get("amendments", [])
@@ -261,28 +365,37 @@ def review(run, entries, areas, labels, proposals, directives, digest):
         if request["goal"] != goal_record.get("id") or request["run"] != run.workspace.name:
             continue
         route = goal_record.get("routes", {}).get(ident, {})
+        if request.get("direct") and route.get("disposition") != "attach":
+            continue
         key = "request:" + ident
         inputs[key] = digest([request, route.get("id")])
         if route.get("disposition") == "attach":
             edges[key].add(PROGRESS + route["link"])
+    # A changed run-wide criterion makes its own evidence stale, so the goal stays unaccepted until a new check passes.
+    run_wide = {c["id"] for c in quality.get("criteria", []) if c["scope"] == "run"}
+    rewords = defaultdict(set, {key: {key} for key in run_wide})
+    for item in amendments:
+        if item["criterion"] in run_wide:
+            rewords["amendment:" + item["id"]].add(item["criterion"])
+            if item.get("decision"):
+                rewords[item["decision"]].add(item["criterion"])
     originals = {e["id"]: e for e in goal_record.get("directives", []) if e.get("observation")}
     links, unresolved = {}, []
     for event in directives:
         if not isinstance(event, list):  # pre-observation instruction, already part of the goal digest
             continue
-        ident, revision, link = event
+        ident, _, link = event
         key = "directive:" + ident
         inputs[key] = digest([event, originals[ident]["observation"]["digest"]])
         links[ident] = link
-        if link.get("kind") != "verify" or link.get("revision") != revision or not any(
-                c["id"] == link["criterion"] and c["digest"] == link["digest"] and c["status"] == "active"
-                for c in quality.get("criteria", [])):
+        if link.get("kind") != "verify":
             unresolved.append(ident)
             edges[key].add("goal")
         else:
             edges[key].add(link["criterion"])
             if link.get("amendment"):
                 edges[key].add("amendment:" + link["amendment"])
+                rewords[key].update(rewords["amendment:" + link["amendment"]])
     results = progress(run, digest)
     inputs.update(results)
     research = {v["detail"] for v in prior.get("coverage", {}).values() if v["kind"] == "research"}
@@ -324,16 +437,33 @@ def review(run, entries, areas, labels, proposals, directives, digest):
         changed.add("plan")
     changes, affected = [], set()
     area_keys = {labels.get(label, label) for label in areas}
+    moved = {key for key in changed if key.startswith(PROGRESS)}
+    additions = {"amendment:" + a["id"] for a in amendments if a["action"] == "add" and not a.get("decision")} - old.keys()
+    # Work bears on a run-wide criterion without changing the other work under it. Only what redefines the
+    # criterion spreads further: the goal, an owner instruction, an amendment or the ruling behind one.
+    redefines = {a["decision"] for a in amendments if a.get("decision")} | {"goal"}
+    done = settled(run, quality) if changed & rewords.keys() else set()
     for key in sorted(changed):
-        targets = descendants(edges, [key]) if prior else {key}
+        spreads = key in redefines or key.startswith(("directive:", "request:", "amendment:")) and key not in additions
+        targets = descendants(edges, [key], () if spreads else area_keys) if prior else {key}
         affected.update(targets)
+        # Finished work reached only through the reworded criterion is explained with the change itself, as one list.
+        finished = set()
+        if reworded := rewords.get(key):
+            direct = {key} if key in reworded else descendants(edges, [key], reworded if spreads else reworded | area_keys)
+            finished = (targets - direct) & done
         change = {"id": key, "before": old.get(key), "content": inputs.get(key),
-                  "areas": sorted(targets & area_keys), "affected": sorted(targets - {key})}
-        changes.append({**change, "digest": digest(change)})
+                  "areas": sorted(targets & area_keys), "affected": sorted(targets - finished - {key}),
+                  "finished": sorted(finished)}
+        changes.append({**change, "digest": digest(change),
+                        "routine": routine(key, old.get(key), inputs.get(key), moved, additions)})
+    snapshot["trail"] = {k: sorted(v) for k, v in edges.items()}
     return snapshot, changes, affected, unresolved
 
 
-def dispositions(queue, changes, reconsider):
+def dispositions(queue, changes, reconsider, first):
+    """The reasons given, and the changes still waiting for one. Later reviews can take the changes in batches.
+    An affected item is explained once, with the last change that reaches it. The first review covers everything."""
     from persistence import Refusal
 
     wanted = {item["id"]: item["digest"] for item in queue["changes"]}
@@ -345,11 +475,30 @@ def dispositions(queue, changes, reconsider):
         if action not in ("retain", "revise", "supersede", "retire") or len(reason.split()) < 3:
             raise Refusal(f"{key}: explain why to retain, revise, supersede or retire it")
         result[key] = {"action": action, "reason": reason.strip()}
-    missing = sorted(wanted.keys() - result.keys())
+    waiting = {item["id"] for item in queue["changes"]} - result.keys()
+    given = [item for item in queue["changes"] if item["id"] in result]
+    if first or not given:
+        missing = sorted(wanted.keys() - result.keys())
+    else:
+        later = {key for item in queue["changes"] if item["id"] in waiting for key in item["affected"]}
+        missing = sorted({key for item in given for key in item["affected"]}.intersection(queue["reconsider"])
+                         - later - result.keys())
     if missing:
         raise Refusal("supply --change ID DIGEST ACTION REASON for each changed input and --reconsider ID ACTION REASON "
                       "for each affected descendant: " + ", ".join(missing))
-    return result
+    return result, waiting
+
+
+def reviewed(queue, prior, waiting):
+    """The snapshot to save. A batch saves only the changes it settles and keeps every link, so the rest stay due
+    and routine work waits for the last batch."""
+    snapshot = queue["snapshot"]
+    trail = snapshot.pop("trail")
+    if not waiting:
+        return snapshot
+    settled = {item["id"]: item["content"] for item in queue["changes"] if item["id"] not in waiting}
+    inputs = {key: content for key, content in {**prior["inputs"], **settled}.items() if content is not None}
+    return {**snapshot, "goal": prior["goal"], "inputs": inputs, "edges": trail}
 
 
 def unbroken(plan, areas, coverage):

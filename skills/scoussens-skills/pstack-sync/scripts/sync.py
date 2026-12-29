@@ -96,6 +96,9 @@ Harness facts (owned by harness-discovery, not pstack-sync):
 """
 import argparse, datetime, difflib, fnmatch, hashlib, json, os, re, shutil, subprocess, sys, tempfile
 
+sys.dont_write_bytecode = True
+import harness_facts  # noqa: E402
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 DEFAULT_REPO = os.path.dirname(os.path.dirname(HERE))
 SELF = "pstack-sync"
@@ -394,11 +397,6 @@ def parse_profile(text):
     return rows
 
 
-def slug(name):
-    """A harness key's file-safe name, as harness-discovery derives it: Claude Code -> claude-code."""
-    return re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")
-
-
 def discovery_root(repo, root):
     if root:
         return os.path.abspath(root)
@@ -446,20 +444,17 @@ def adopt_durable(repo, root, harness):
     return dest, set_dir
 
 
-def harness_facts(path, harness, needs):
+def answered_needs(root, harness, needs):
     """(saved harness key, {need id: {field: value}}) for each need whose discovery fields are all
     recorded. A missing field, or the template's "unknown", is not yet discovered."""
-    if not os.path.exists(path):
-        return None, {}
     try:
-        with open(path) as f:
-            harnesses = json.load(f)["harnesses"]
-        keys = [k for k in harnesses if k == harness] or [k for k in harnesses if slug(k) == slug(harness)]
-    except (ValueError, KeyError, TypeError, AttributeError) as error:
-        sys.exit(f"error: {path} is not valid discovery ({error}); repair it with harness-discovery")
-    if len(keys) != 1:
+        harnesses = (harness_facts.load(root) or {}).get("harnesses", {})
+    except ValueError as error:
+        sys.exit(f"error: {root}: {error}")
+    key = harness_facts.find(harnesses, harness)
+    if key is None:
         return None, {}
-    entry, facts = harnesses[keys[0]], {}
+    entry, facts = harnesses[key], {}
     for n in needs:
         values = {}
         for field in n.get("discovery", []):
@@ -469,7 +464,7 @@ def harness_facts(path, harness, needs):
             values[field] = node
         if values and all(v is not MISSING and v != "unknown" for v in values.values()):
             facts[n["id"]] = values
-    return keys[0], facts
+    return key, facts
 
 
 def needs_in(text, needs):
@@ -655,7 +650,7 @@ class State:
         self.profile = {**parse_profile(shared_text), **parse_profile(local_text)}
         self.auto_accept = {i for i, s in self.profile.items() if s in ("native", "keep")}
         self.discovery_path = os.path.join(self.discovery_root, STATE_DIR, "discovery.json")
-        self.discovery_key, self.facts = harness_facts(self.discovery_path, harness, self.needs)
+        self.discovery_key, self.facts = answered_needs(self.discovery_root, harness, self.needs)
         managed_dirs = {v["dir"] for v in self.managed.values()}
         skills = {d for d in os.listdir(repo) if os.path.isfile(os.path.join(repo, d, "SKILL.md"))}
         self.foreign = skills - managed_dirs - {SELF}  # includes directories other sets manage

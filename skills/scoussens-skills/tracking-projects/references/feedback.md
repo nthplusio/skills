@@ -27,7 +27,7 @@ The owner sees the question, recommendation, reason, tradeoff and blocker before
 - **Ask a question:** the decision stays unresolved. Answer beside the decision with enough context to decide; show that the editor acts next until the answer is available.
 - **Veto an answer open to veto:** record the objection and reopen the unsettled decision. A veto alone does not select an alternative or reverse delivered work.
 
-The ledger's id, such as `D4`, is the decision's permanent identity: it is never reused and survives edits to the question. Ask the owner to name it in feedback. The overview's `decision-D4` anchors follow it.
+One number identifies one question. Ask the owner to name it in feedback. If feedback names a replaced ask, get a fresh response to its successor. Never apply an old answer to a new number.
 
 Bind approvals to the recommendation actually shown, using its revision or an immutable snapshot. For a free-text reply without a version, recover the referenced recommendation from the conversation or record history. If there are competing versions and the intended one cannot be established, ask which answer the owner meant.
 
@@ -46,7 +46,7 @@ For a native comment or message, use its source ID and preserve a snapshot if th
 5. Read the ruling back with `decisions.py list --status answered --status vetoed --json` before reporting “Ruling recorded.” On an uncertain outcome, look for the entry's status and `--where` there before retrying: `answer` refuses a second ruling on the same ask. Then run `record.py check`, update Lanes and Lane work in the record against its current revision, and draw the overview again.
 6. Notify affected lanes through their configured route; a notification alone does not prove a worker resumed. Keep outstanding notification, mirror or overview refresh failures visible and retry those steps without duplicating the ruling. A decision history entry is not evidence of implementation, tests, merge or deployment.
 
-The receipt identifies the submission/version, decision, owner, recorded answer, date, resulting record revision and any follow-through still pending. Keep the receipt with the ruling (`--where`). Put an editor answer or clarification in the field it changes with `decisions.py edit`, or in the notes file when the owner does not need it in order to choose; an edit to a field marks the card to be shown again. If the original message lives elsewhere, include its relevant exact words as well as its source link.
+The receipt identifies the submission/version, decision, owner, recorded answer, date, resulting record revision and any follow-through still pending. Keep the receipt with the ruling (`--where`). If a clarification changes a shown ask, run `decisions.py replace ID` with the changed fields and show the new card under the number it prints. Put details the owner does not need to choose in the notes file. If the original message lives elsewhere, include its relevant exact words as well as its source link.
 
 **Done when** the same record shows the outcome and who acts next, the original response remains traceable, and no saved feedback is mistaken for a ruling or a ruling for delivered work. Report what was saved separately from what was notified or refreshed.
 

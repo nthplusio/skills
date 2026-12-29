@@ -40,6 +40,13 @@ class OwnerDecisionTests(unittest.TestCase):
     def setUp(self):
         state = tempfile.TemporaryDirectory()
         self.addCleanup(state.cleanup)
+        def login(command, **kwargs):
+            self.assertEqual(command, ["gh", "api", "user", "--jq", ".login"])
+            return subprocess.CompletedProcess(command, 0, "reviewer\n", "")
+
+        client = patch.object(ledger, "subprocess")
+        client.start().run.side_effect = login
+        self.addCleanup(client.stop)
         for active in (patch.dict(os.environ, XDG_STATE_HOME=state.name),
                        patch.object(ledger, "repo_slug", return_value="owner/repo")):
             active.start()
@@ -101,6 +108,21 @@ class OwnerDecisionTests(unittest.TestCase):
                 self.assertNotEqual(code, 0, out)
                 self.assertEqual(path.read_bytes(), before)
                 self.assertEqual(len(ledger.assessment_history("owner/repo")), 1)
+
+    def test_an_answer_to_a_card_with_no_confirmed_delivery_clears_nothing(self):
+        self.save(adr_gated(17))
+        ident = self.ask(WORDS)
+        path = ledger.decisions.default_path()
+        shared = json.loads(path.read_text())
+        shared["entries"][0]["shown"]["where"] = "Claimed for delivery; no receipt yet"  # as ledgers saved before the check
+        path.write_text(json.dumps(shared))
+        argv = ("decide", "adr:183", "--answer", "accept", "--decision-id", ident)
+        out, code = self.cli(*argv)
+        self.assertNotEqual(code, 0)
+        self.assertIn("delivery is unconfirmed", out)
+        self.publish()
+        self.shared("shown", ident, "--where", "thread-1")
+        self.assertEqual(self.cli(*argv)[1], 0)
 
     def test_disputed_push_stops_only_the_bound_action(self):
         from decision_fixtures import authority, HEAD
@@ -321,9 +343,7 @@ class OwnerDecisionTests(unittest.TestCase):
         mine = adr_gated(3716)
         mine["decisions"][0]["owner_login"] = "reviewer"
         path = self.save(screenshots, mine)
-        login = lambda command, **kwargs: subprocess.CompletedProcess(command, 0, "reviewer\n", "")
-        with patch.object(subprocess, "run", side_effect=login):  # `gh api user`: the round's user
-            out, _ = self.cli("waiting", "--assessments", str(path))
+        out, _ = self.cli("waiting", "--assessments", str(path))
         yours, others = out.split("Waiting on someone else:")
         self.assertIn("Waiting on you: 1 decision(s)", yours)
         self.assertIn("adr:183 · #3716", yours)

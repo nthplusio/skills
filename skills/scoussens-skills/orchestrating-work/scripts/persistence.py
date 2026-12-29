@@ -34,6 +34,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 import binding
+import harness_facts
 
 SCHEMA_VERSION = 2
 RESERVED = ("leads", "goals", "journal", "migrations")
@@ -48,7 +49,6 @@ RUN_DIRS = ("handoffs", "briefs")
 TRANSIENT = ("watchdog.paused",)  # removed on purpose when the run resumes, so a later checkpoint may lack it
 MONITORING_PAUSED = ("watchdog.paused suspends automatic monitoring only. Read the owner's full instruction. "
                      "Use sync --watchdog only if continued monitoring is confirmed.")
-DISCOVERY = Path(".nthplusio-skills") / "discovery.json"
 CREDENTIAL = re.compile(
     rb"-----BEGIN [A-Z ]*PRIVATE KEY-----|\b(?:gh[pousr]_|github_pat_)[A-Za-z0-9_]{30,}|"
     rb"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b|\bxox[abprs]-[A-Za-z0-9-]{10,}|\bsk-[A-Za-z0-9_-]{20,}|"
@@ -257,6 +257,11 @@ def read_record(path):
         return None, f"{path} cannot be read ({err.__class__.__name__}: {err})"
     if not isinstance(data, dict) or type(data.get("schemaVersion")) is not int or data["schemaVersion"] not in (1, 2):
         return None, f"{path} has an unsupported version; use the matching runtime and whole-generation recovery"
+    if Path(path).parent.name == "goals" and "members" not in data:
+        # Recorders before membership lists kept only the parent links. runs_of reports any it cannot read.
+        links = Path(path).parent.parent.glob("*/parent.json")
+        data["members"] = sorted(link.parent.name for link in links if link.parent.name not in RESERVED
+                                 and (read_record(link)[0] or {}).get("goal") == Path(path).stem)
     return data, None
 
 
@@ -284,13 +289,13 @@ def criteria_of(plan):
     return criteria, sha(json.dumps(criteria, sort_keys=True).encode())[:16]
 
 
-def new_goal(gid, lid, plan, imported, run):
+def new_goal(gid, lid, plan, imported, run, approval=None):
     criteria, digest = criteria_of(plan)
     outcome = plan.get("goal") if isinstance(plan, dict) else None
     return {"schemaVersion": 1, "kind": "goal", "id": gid, "lead": lid, "status": "open",
             "revision": 1, "createdAt": now(), "outcome": outcome if isinstance(outcome, str) else None,
             "criteria": criteria, "criteriaDigest": digest, "amendments": [], "decisions": [], "evidence": [],
-            "imported": imported, "members": [run]}
+            "imported": imported, "members": [run], **({"approval": approval} if approval else {})}
 
 
 def run_dirs(records):
@@ -776,6 +781,21 @@ def health(records, lead):
             "fault": fault or (None if locator else "no checkpoint has been verified yet")}
 
 
+_changed = {}  # the run folders this command has written, in order; releasing the run lock finishes each once
+
+
+def changed(workspace):
+    """Every save of a run's records calls this. The run lock's release then writes the generated files and the
+    checkpoint, once however many saves the command made."""
+    _changed[Path(workspace)] = True
+
+
+def take_changed():
+    found = list(_changed)
+    _changed.clear()
+    return found
+
+
 def saved(workspace):
     """After a run's state changed: checkpoint the lead it belongs to. Never fails the save that called it;
     a checkpoint that could not be made shows as not current in next and resume."""
@@ -817,9 +837,9 @@ def known_run(store, lid, workspace):
     return any(entry["path"] == f"{rel}/state.json" for entry in point["files"])
 
 
-def init_run(workspace, state_bytes, plan, writer, goal=None, store=None):
+def init_run(workspace, state_bytes, plan, writer, goal=None, store=None, approve=None):
     """Create a run's state.json together with its parent link, and the lead and goal records it needs, as one
-    operation. Returns (lead ID, goal ID)."""
+    operation. approve returns the owner's approval of a new goal, or refuses. Returns (lead ID, goal ID, approval)."""
     workspace = Path(workspace)
     records = records_of(workspace)
     if workspace.resolve().name in RESERVED:
@@ -844,6 +864,7 @@ def init_run(workspace, state_bytes, plan, writer, goal=None, store=None):
                           "missing files never start a run over. Restore it with restore, then run next")
         if not lead and read_locator(known_store, lid) != (None, None):
             raise Refusal("recovery fault: a durable locator already exists; restore this lead before initialization")
+        approval = approve() if approve and not goal else None
         writes = []
         if lead is None:
             writes.append((path, None, encode(new_lead(writer, store))))
@@ -863,7 +884,7 @@ def init_run(workspace, state_bytes, plan, writer, goal=None, store=None):
             writes.append((target, sha(target.read_bytes()), encode(record)))
         else:
             gid = f"{workspace.resolve().name}-{datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S')}"
-            writes.append((goal_path(records, gid), None, encode(new_goal(gid, lid, plan, False, workspace.name))))
+            writes.append((goal_path(records, gid), None, encode(new_goal(gid, lid, plan, False, workspace.name, approval))))
         writes.append((parent_path(workspace), None, encode({"schemaVersion": 1, "goal": gid})))
         if any(task.get("seat") for task in plan["tasks"]):
             import lifecycle
@@ -874,7 +895,7 @@ def init_run(workspace, state_bytes, plan, writer, goal=None, store=None):
         writes.append((workspace / "state.json", None, state_bytes))
         commit(records, "init", writes)
     checkpoint(records, lid)
-    return lid, gid
+    return lid, gid, approval
 
 
 def import_runs(root, handle=None):
@@ -1274,9 +1295,12 @@ def resume(root, handle, overview, cli, skill_text, store=None, hook=None, page=
                 host.setdefault("turnEnd", {"status": "unavailable"})
             if store and store != lead.get("store"):
                 lead["store"] = store
+            goals, _ = goals_of(records, lead["id"])
+            if goals:
+                import routing
+                routing.capture(routing.lead_reader(records, lead, goals))
             lead["revision"] += 1
             writes = [(path, file_sha(path), encode(lead))]
-            goals, _ = goals_of(records, lead["id"])
             runs, _ = runs_of(records, {g["id"] for g in goals})
             import lifecycle
             for run in runs:
@@ -1369,7 +1393,7 @@ def resume(root, handle, overview, cli, skill_text, store=None, hook=None, page=
     else:
         next_step = "Idle: no open run or obligation. Wait for the owner's next request; classify it as " \
                     "clarification, continuation, new goal or information request before attaching it to a goal."
-    harness_hooks = hook_coverage(root, lead)
+    harness_hooks, hook_gap = hook_coverage(root, lead)
     card = {
         "card": 1,
         "role": f"You are orchestrating lead {lead['id']} ({handle}) and keep the role until the owner releases or "
@@ -1396,6 +1420,10 @@ def resume(root, handle, overview, cli, skill_text, store=None, hook=None, page=
                         "pageCommand": f"{resume_cmd} --page N" if items else None},
         "next": next_step,
     }
+    if hook_gap:
+        card["hookFacts"] = hook_gap
+    if "untracked" in (cursor := lead.get("cursors", {}).get("lead", {})):
+        card["intake"] = {"through": cursor.get("through"), "untracked": cursor["untracked"], "gap": cursor["gap"]}
     if any((run / "watchdog.paused").exists() for run in runs):
         card["monitoring"] = MONITORING_PAUSED
     if items and not faults and (len(pages) > 1 or not fits(card)):
@@ -1420,48 +1448,45 @@ def shrink(card):
         card["goals"] = {"open": len(card["goals"]), "see": "goals/ under .orchestrate"}
     if not fits(card) and isinstance(card["hooks"], dict):
         card["hooks"] = {"exercised": sorted(k for k, v in card["hooks"].items() if v == "exercised"),
-                         "see": str(DISCOVERY)}
+                         "see": harness_facts.SAVED}
     for key in ("recovered", "pending", "unattached", "faults"):
         if not fits(card) and len(card[key]) > 1:
             card[key] = {"count": len(card[key]), "first": card[key][0]}
     return card
 
 
-def slug(name):
-    return re.sub(r"[^a-z0-9]+", "-", str(name).lower()).strip("-")
-
-
 def hook_coverage(root, lead):
-    """{harness: how a hook brings this lead back there}, for every harness harness-discovery saved in the
-    repository and every host whose hook has run: "exercised"; "untested: <event>", the compaction or nearest
-    event discovery found, which no hook has proved yet; or "none", where the lead must offer explicit resume."""
+    """({harness: how a hook brings this lead back there}, why the saved facts cannot be read or None), for every
+    harness harness-discovery saved in the repository and every host whose hook has run: "exercised"; "untested:
+    <event>", the compaction or nearest event discovery found, which no hook has proved yet; or "none", where the
+    lead must offer explicit resume. Unreadable facts are reported, never refused: a lead needs its card to resume."""
     try:
-        saved = json.loads((Path(root) / DISCOVERY).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        saved = {}
-    harnesses = saved.get("harnesses") if isinstance(saved, dict) else None
-    exercised = {slug(name): name for name, value in lead.get("hosts", {}).items()
+        saved, gap = harness_facts.load(root) or {}, None
+    except ValueError as err:
+        saved, gap = {}, str(err)
+    exercised = {harness_facts.slug(name): name for name, value in lead.get("hosts", {}).items()
                  if isinstance(value, dict) and value.get("hook") == "exercised"}
     out = {}
-    for name, entry in (harnesses if isinstance(harnesses, dict) else {}).items():
-        entry = entry if isinstance(entry, dict) else {}
-        aliases = entry.get("aliases") if isinstance(entry.get("aliases"), list) else []
-        known = {slug(name), *map(slug, aliases)} & exercised.keys()
+    for name, entry in saved.get("harnesses", {}).items():
+        known = harness_facts.names(name, entry) & exercised.keys()
         if known:
             out[name] = "exercised"
             for key in known:
                 exercised.pop(key)
             continue
-        compaction = entry.get("compaction") if isinstance(entry.get("compaction"), dict) else {}
+        compaction = entry.get("compaction") if isinstance(entry, dict) else None
+        compaction = compaction if isinstance(compaction, dict) else {}
         events = [compaction.get(key) for key in ("context_event", "nearest_event")]
         event = next((fact["name"] for fact in events if isinstance(fact, dict) and fact.get("name")), None)
         out[name] = f"untested: {event}" if event else "none"
     out.update({name: "exercised" for name in exercised.values()})
-    return out
+    return out, gap
 
 
 def check_store_history(records, lead, store):
     require_consistent_history(records)
+    if lead.get("rehearsal") and store and store != lead["store"]:
+        raise Refusal("use only the rehearsal store; unset ORCHESTRATE_STORE in the trial shell")
     locator, fault = read_locator(store or lead.get("store"), lead["id"])
     if fault:
         raise Refusal(f"recovery fault: {fault}")

@@ -70,7 +70,7 @@ adr:183 · #3614, #3616, #3620 · Product owner: Accept ADR 183, which this PR i
 
 A rejected decision still blocks its PRs but is not asked again. Stale assessments are left out; review them again first.
 
-**Follow-up owners.** When an answer moves criteria to a follow-up ticket, resolve its owner in the tracker by forge login, then email, then display name, and record which one matched beside the ticket link. A forge login is often not a tracker user name. If none matches, create the ticket unassigned and name the person in its body rather than failing the creation.
+**Follow-up assignees.** When an answer moves criteria to a follow-up ticket, resolve its assignee in the tracker by forge login, then email, then display name, and record which one matched beside the ticket link. A forge login is often not a tracker user name. If none matches, create the ticket unassigned and name the person in its body rather than failing the creation.
 
 ## HTML artifact
 
@@ -123,6 +123,17 @@ posted. Use this shape, with one entry per assessed PR:
 Add `references: [{"ref": "security", "status": "checked", "note": "Tokens stay server-side at api/auth.py:40"}]` with one entry for every category the resolved profile enables and one `ticket:<KEY>` entry per linked ticket. `status` is `checked`, `na` (the reference does not apply, and `note` says why) or `open` (not checked yet). Give every finding that is not `ready` or `reviewer-incomplete` a `reference` naming the checked entry it came from. The reviewer records only whether a reference was checked; the report derives its chip: failed while a linked finding other than a non-blocking note stands unwaived, waived once an owner answer waives it, otherwise clean. `ledger.py record` refuses an assessment that misses an enabled reference or leaves a finding unlinked, and `ledger.py end` keeps the round open while an open PR's latest assessment has an `open` reference or was made at an earlier head. `render_round.py` shows a reference matrix above the PR rows, a chip strip in each row, each reference's note and its round-by-round history in Details.
 
 `render_round.py` keeps the report under 100 KB in three tiers, each tried only when the one before is over: full history; compact, which links history instead of embedding it; and folded, which also shrinks every merged, closed or clean change to one line and lists changes whose references are all clean or not applicable on one line under the matrix. Changes with open work keep their compact detail in every tier. Only when open work alone exceeds the budget does it stop and name the fallback.
+
+Add `use_check` to every `ready` assessment. It records who used the change, as [technique 14](verification-playbook.md#14-a-separate-agent-uses-the-change) asks:
+
+```json
+"use_check": {
+  "writer": "Claude Opus 5.5", "checker": "openai/gpt-6.3-astra", "by": "separate-agent", "head": "<full-reviewed-head>",
+  "tried": ["orders largest -> 2  2026-03-01  40", "orders largest extra (should fail) -> usage error, exit 2"]
+}
+```
+
+`writer` names every model the commits name, `a person` or `unknown`. `by` is `separate-agent`, or `reviewer` when you could not start another agent. Add `reason` for `reviewer`, and when the checker's model also wrote the change. Use `{"skipped": "<why>"}` for a change nobody can use. `ledger.py record` refuses a `ready` assessment with a gap here, including a `writer` that leaves out a model the commits name. `review_write.py` and `land.py` hold until it is complete, so complete it on an assessment saved before this field existed.
 
 Add `relations: [{"pr": 490, "kind": "superseded-by", "evidence": "#490 carries both hunks and the test"}]` for every related pair `queue.py` printed. Kinds are `supersedes`, `superseded-by`, `duplicates`, `conflicts`, `depends-on` and `independent`, defined in technique 13 of `verification-playbook.md`. A pair needs a relation on only one of its two assessments. A `superseded-by` or `duplicates` relation requires a blocking, unwaived decision.
 

@@ -6,6 +6,16 @@
   "required": ["goal", "rootSlug", "authority", "tasks"],
   "properties": {
     "determination": {"enum": ["low", "balanced", "high"]},
+    "setup": {
+      "type": "object", "additionalProperties": false, "required": ["from", "models", "concurrent"],
+      "description": "the owner's setup answers for this run, as scripts/kickoff.py apply prints them; they replace the saved settings for this run only",
+      "properties": {
+        "from": {"enum": ["owner", "defaults"], "description": "owner when they answered, defaults when they asked for the defaults"},
+        "models": {"enum": ["saved", "economy", "strong"]},
+        "concurrent": {"type": "integer", "minimum": 1},
+        "checker": {"enum": ["different", "saved"], "description": "different moves the verifier seat to a model that does none of the work; saved keeps the owner's choice, and the recorder stops suggesting another"}
+      }
+    },
     "leadModel": {"type": "string", "pattern": "^[^@\\s]+@[^@\\s]+$", "description": "Actual lead model@effort when different from the configured lead seat"},
     "mandates": {"type": "array", "items": {
       "type": "object", "additionalProperties": false,
@@ -102,7 +112,7 @@
         "mandate": {"$ref": "#/$defs/name"},
         "launchRule": {"$ref": "#/$defs/text"},
         "request": {"$ref": "#/$defs/text"},
-        "seat": {"enum": ["standard", "judgment", "mechanical", "worker", "worker_judgment", "worker_mechanical", "verifier", "sublead"]},
+        "seat": {"enum": ["standard", "general", "judgment", "mechanical", "verifier", "sublead", "worker", "worker_judgment", "worker_mechanical"]},
         "seatReason": {"$ref": "#/$defs/text", "description": "Above standard, explain the escalation or isolated design choice specific to this task."},
         "fit": {
           "type": "object", "additionalProperties": false, "required": ["environment", "route", "collect", "proves"],
@@ -122,6 +132,9 @@
         "type": {"enum": ["worker", "subplanner", "verifier"]},
         "scopedGoal": {"$ref": "#/$defs/text", "description": "the outcome this task owns, written to stand alone"},
         "brief": {"type": "string"},
+        "playbook": {"$ref": "#/$defs/name", "description": "worker or verifier: the following-playbooks method for this kind of work, such as bug-fix, or verification for a check"},
+        "group": {"$ref": "#/$defs/name", "description": "work only: names the changes that ship together or touch the same feature, so one check can cover them"},
+        "hardToUndo": {"type": "boolean", "description": "work only: true when a mistake here is hard to reverse, such as billing, deletion or a data migration, so its check need not wait for the group"},
         "retryScope": {"$ref": "#/$defs/text", "description": "Current instructions and verification recipe for retries, replacing scopedGoal, brief and verify without changing criteria or boundaries."},
         "pathsAllowed": {"$ref": "#/$defs/strings", "description": "globs the task may change: ** crosses directories, * stays within one"},
         "pathsForbidden": {"$ref": "#/$defs/strings", "description": "globs the task must leave alone"},
@@ -151,7 +164,7 @@
         },
         "verifies": {"$ref": "#/$defs/name", "description": "verifier only: the one task it checks"},
         "agent": {
-          "enum": ["owner", "helper", "lead"],
+          "enum": ["delegate", "helper", "lead"],
           "description": "the pack's term for the agent this task is meant for. helper or lead is the lead's recorded choice to run file-changing work or a subplanner on the lead's own model; without it such a dispatch is refused"
         }
       }

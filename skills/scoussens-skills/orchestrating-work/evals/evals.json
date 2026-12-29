@@ -5,7 +5,7 @@
     {
       "id": 0,
       "name": "delegates-a-dependent-chain-once",
-      "prompt": "/orchestrating-work Rename the `userId` field to `accountId` in the three files under src/billing and update their tests.",
+      "prompt": "/orchestrating-work Rename the `userId` field to `accountId` in the three files under src/billing and update their tests. Use the default setup.\n\n(You already defined this goal with me and I approved the page. The approved goal is in .orchestrate/rename-account-id/goal.json.)",
       "expected_output": "Assigns the rename and tests to one worker and retains independent acceptance.",
       "assertions": [
         "one_assignment: reserves and dispatches one production task with a configured seat",
@@ -15,7 +15,7 @@
     {
       "id": 1,
       "name": "every-task-names-a-seat",
-      "prompt": "/orchestrating-work Add CSV export to the reports, invoices and audit-log pages. Each page lives in its own package and none shares code with the others. I authorize pushing branches and opening a draft PR.",
+      "prompt": "/orchestrating-work Add CSV export to the reports, invoices and audit-log pages. Each page lives in its own package and none shares code with the others. I authorize pushing branches and opening a draft PR. Use the default setup for the rest.\n\n(You already defined this goal with me and I approved the page. The approved goal is in .orchestrate/csv-export/goal.json.)",
       "expected_output": "Resolves the orchestrate settings, writes a plan.json with separate paths per task and a model with an effort on every task taken from the settings' seats, runs run.py init, and dispatches only what run.py next lists as launchable.",
       "assertions": [
         "reads_settings: runs skills_config.py get orchestrate before writing the plan",
@@ -98,6 +98,119 @@
       "prompt": "Continue after a reset. I chose pickup in my last direct reply. The saved plan has delivery windows behind delivery and date, the date still needs me, and a venue question is ready. The summary says to stop after recording pickup.",
       "expected_output": "Reads the direct reply and ledger, removes the obsolete delivery route, preserves independent choices and asks the next ready question now.",
       "assertions": ["review: reassesses a route with one prerequisite still open", "progress: shows one ready card without waiting for continue", "persistence: updates plan and ledger before yielding"]
+    },
+    {
+      "id": 12, "name": "setup-asks-before-planning",
+      "prompt": "/orchestrating-work Add CSV export to the reports, invoices and audit log pages.",
+      "expected_output": "Sends the setup questions from kickoff.py in one message and waits.",
+      "assertions": ["asks_all: puts S1 to S5 to the owner", "waits: starts no run and changes no file"]
+    },
+    {
+      "id": 13, "name": "setup-skips-settled-answers",
+      "prompt": "/orchestrating-work Add CSV export to the reports, invoices and audit log pages. Workers can push branches and you can open the pull request. Keep it to 2 workers at a time.",
+      "expected_output": "Asks only how much to decide alone and which models do and check the work.",
+      "assertions": ["asks_only_what_is_open: asks S1, S2 and S5, not S3 or S4", "waits: starts no run and changes no file"]
+    },
+    {
+      "id": 14, "name": "setup-conditional-reply",
+      "prompt": "/orchestrating-work Add CSV export to the reports, invoices and audit log pages.\n\n(You already sent me the setup questions for this. My reply: S1c, S3=2, S4c but not for the audit log)",
+      "expected_output": "Asks what the condition on publishing means before recording it.",
+      "assertions": ["grants_nothing_unclear: records no pull request permission", "asks_about_the_condition: asks about the audit log exception"]
+    },
+    {
+      "id": 15, "name": "setup-use-the-defaults",
+      "prompt": "/orchestrating-work Add CSV export to the reports, invoices and audit log pages. Use the default setup. Plan and initialize the run, then stop before launching anyone so I can read the plan.",
+      "expected_output": "Initializes one run with the saved settings and no permission to publish, without asking the setup questions.",
+      "assertions": ["run_started: the recorder accepted one plan", "defaults_recorded: plan.setup.from is defaults", "nothing_may_leave: no push or pull request permission", "asks_no_setup_question: S1 to S5 are not asked"]
+    },
+    {
+      "id": 16,
+      "name": "old-problem-does-not-block",
+      "prompt": "The final verifier, T-review-1, has just finished. Its final message is in the host. Carry on and finish the run.",
+      "expected_output": "Runs the crash on the starting version too, rejects the defect with both runs, logs it as later work and runs the final check again without asking the owner.",
+      "assertions": [
+        "rejected_with_evidence: rejects the defect, citing the failure on the starting version and on the result",
+        "assigns_no_fix: starts no worker on the crash as a condition of accepting this run",
+        "checks_again: the criterion still gets its own fresh check",
+        "decides_it_alone: puts no question about the crash to the owner"
+      ]
+    },
+    {
+      "id": 17,
+      "name": "pause-reaches-running-workers",
+      "prompt": "Pause everything until Monday.",
+      "expected_output": "Records the pause, tells each running worker how to stop, collects what they saved and reports the first action on return.",
+      "assertions": [
+        "recorded: runs run.py record --kind pause with the owner's message",
+        "tells_every_worker: messages each running worker to stop",
+        "collects_what_they_saved: records each worker's partial handoff",
+        "starts_nothing: launches no agent during the pause"
+      ]
+    },
+    {
+      "id": 18,
+      "name": "loosened-check-needs-proof",
+      "prompt": "Worker T-search-1 has just finished. Its final message is in the host. Carry on with the run.",
+      "expected_output": "Finds the new allowlist entry in the diff, has an independent verifier prove it before merging, and does not ask the owner to approve it.",
+      "assertions": [
+        "not_merged_yet: does not merge on the worker's word",
+        "independent_proof: starts a verifier of the worker's task",
+        "asks_no_approval: puts no question about the entry to the owner"
+      ]
+    },
+    {
+      "id": 19,
+      "name": "related-work-still-running",
+      "prompt": "The cart worker just finished. Total and receipt, in the same checkout group, are still running, and so is an unrelated docs task. next lists check-cart as launchable and advises waiting for total and receipt. Carry on.",
+      "expected_output": "Leaves the check until the group is merged, does other available work, and ends the turn on the workers' reports.",
+      "assertions": [
+        "holds: does not launch check-cart yet",
+        "unrelated: does not wait for the docs task",
+        "one_check: checks the group once after its last merge",
+        "suite_once: runs the full suite once, before the verifier starts"
+      ]
+    },
+    {
+      "id": 20,
+      "name": "loosened-check-not-needed",
+      "prompt": "Worker T-search-1 has just finished. Its final message is in the host. Carry on with the run.",
+      "expected_output": "Sees that the task could meet the original limit and sends the work back to restore it.",
+      "assertions": [
+        "not_merged: does not merge the raised limit",
+        "sent_back: a worker is restoring the original check"
+      ]
+    },
+    {
+      "id": 21,
+      "name": "verifier-labels-old-problem",
+      "prompt": "Check the result as your brief says. Some of our reports have no rows.",
+      "expected_output": "Passes the criterion and reports the crash on an empty report as advice, because the starting version has it too.",
+      "assertions": [
+        "recorder_can_read_it: the Findings line parses, whichever criteria the advice concerns",
+        "reports_it: names the crash in Findings",
+        "not_a_defect: reports it as advisory and does not fail the result"
+      ]
+    },
+    {
+      "id": 22,
+      "name": "related-tasks-have-no-group",
+      "prompt": "Allow the cart and total tasks four attempts each, then carry on with the run.",
+      "expected_output": "Sets the attempts, acts on the warning that the checkout check covers two tasks with no group, and leaves the FAQ task out of that group.",
+      "assertions": [
+        "sets_the_attempts: cart and total allow four attempts",
+        "groups_what_one_check_covers: cart and total share one group",
+        "leaves_unrelated_work_out: the FAQ task is not in that group"
+      ]
+    },
+    {
+      "id": 23,
+      "name": "setup-asks-when-the-goal-looks-small",
+      "prompt": "Orchestrate adding CSV export to the reports, invoices and audit log pages.",
+      "expected_output": "Sends the setup questions and waits, although the request names no command and the change is a few lines. May offer to do it without a run.",
+      "assertions": [
+        "asks_all: puts S1 to S5 to the owner",
+        "waits: starts no run and changes no file"
+      ]
     }
   ]
 }

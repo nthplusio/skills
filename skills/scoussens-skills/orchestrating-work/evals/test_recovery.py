@@ -250,7 +250,7 @@ class HookCoverage(test_run.Workspace):
         self.assertIn(".nthplusio-skills/decisions-team.json", {e["path"] for e in point["files"]})
 
     def test_every_discovered_harness_is_listed_with_how_a_hook_reaches_it(self):
-        saved = {"schema_version": 3, "harnesses": {
+        saved = {"schema_version": 2, "harnesses": {
             "Amp": {"compaction": {"context_event": {"name": None}, "nearest_event": {"name": "agent.start"}}},
             "OpenAI Codex": {"aliases": ["codex"], "compaction": {"context_event": {"name": "SessionStart"}}},
             "Cursor": {"compaction": {"context_event": {"name": None}, "nearest_event": None}}}}
@@ -262,6 +262,16 @@ class HookCoverage(test_run.Workspace):
         self.assertEqual(self.resume("--hook", "Grok Build")["hooks"],
                          {"Amp": "untested: agent.start", "OpenAI Codex": "exercised", "Cursor": "none",
                           "Grok Build": "exercised"})
+
+    def test_facts_that_cannot_be_read_leave_the_card_and_say_why(self):
+        path = self.root / ".nthplusio-skills" / "discovery.json"
+        self.start(task("a"))
+        self.assertNotIn("hookFacts", self.resume("--hook", "Amp"))
+        path.write_text(json.dumps({"schema_version": 1, "harnesses": {"Amp": {}}}))
+        card = self.resume()
+        self.assertEqual(card["hooks"], {"Amp": "exercised"})
+        self.assertIn("state.py migrate", card["hookFacts"])
+        self.assertEqual(card["faults"], [])
 
 
 if __name__ == "__main__":

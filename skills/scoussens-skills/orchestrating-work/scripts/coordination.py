@@ -36,7 +36,7 @@ def watch_list(snapshot):
     monitor = next((row for row in snapshot["running"] if is_monitor(tasks[row["name"]][0])), None)
     children = []
     for row in snapshot["running"]:
-        if row is monitor or row["handleTerm"] != "owner":
+        if row is monitor or row["handleTerm"] != "delegate":
             continue
         task = row["name"]
         key = [snapshot["scope"], out["runId"], task, tasks[task][1], row["agentId"], row["since"]]
@@ -85,13 +85,15 @@ def action(scope, operation, subject, what, do, inputs, *, kind="actionable-work
 
 
 def rank(actions):
-    first = {"effect", "observe", "reconcile", "reservation", "classify", "resend", "unverified-worker",
+    first = {"effect", "reconcile", "reservation", "classify", "resend", "unverified-worker",
              "stalled-worker", "uninspected-worker", "stale-worker", "ledger-fault", "quality-fault", "member-fault"}
     repairs = {"add-checks", "restore-checks", "freeze", "publication", "review-decisions", "queue-fault"}
     last = {"launch", "reuse", "report"}
 
     def priority(item):
         op = item["type"]
+        if op == "observe":  # settling a reservation or a worker needs current host facts
+            return -1
         if op in first:
             return 0
         if item.get("repairsChecks"):
@@ -129,6 +131,7 @@ def evaluate(snapshot, now):
     window = out["inspecting"]["everyMinutes"]
     held = out["externalHolds"]
     actions, gates, notes, workers = [], [], [], []
+    steps = snapshot["steps"]
 
     def need(operation, subject, what, do, inputs=None, **fields):
         if inputs is None:
@@ -146,12 +149,13 @@ def evaluate(snapshot, now):
             gates.append({"kind": "external", "subject": item["id"], "what": item["what"],
                           "party": item["waiting"], "recovery": item["do"]})
         else:
-            need("intake", item["id"], item["what"], item["do"], item)
+            need("intake", item["id"], item["what"], f"{item['what']}. {item['do']}", item)
     ledger = out["decisions"]
     broken = ledger and ledger["fault"]
     if broken:
         need("ledger-fault", "ledger", "the decision ledger cannot be read",
-             f"Repair it ({ledger['fault']}); no task may start without it.")
+             f"Repair the decision ledger, which no task may start without: {ledger['fault']}. Once "
+             f"`{snapshot['ledgerCheck']}` prints ok, run `{snapshot['next']}` again.")
     quality = out.get("quality") or {}
     issues = quality.get("issues", [])
     for issue in issues:
@@ -183,7 +187,8 @@ def evaluate(snapshot, now):
             why = (f"{', '.join(item['unplanned'])} missing from plan.json" if item["unplanned"] else
                    f"{tasks} finished without settling it")
             need("follow-up", item["id"], f"{item['id']} ({'implemented, awaiting proof' if proof else 'work to do'}) is owed: "
-                 f"{why}: {item['what']}", snapshot["followUps"][item["id"]], [item["tasks"], item["stage"], item["unplanned"]],
+                 f"{why}: {item['what']}", f"Follow-up {item['id']} ({item['what']}): {snapshot['followUps'][item['id']]}",
+                 [item["tasks"], item["stage"], item["unplanned"]],
                  kind="owed-follow-up")
         elif item["state"] == "blocked":
             gates.append({"kind": "owner", "what": f"follow-up {item['id']} on {tasks} waits on the owner's answer",
@@ -195,7 +200,7 @@ def evaluate(snapshot, now):
             notes.append(f"Outstanding follow-up {item['id']} ({item['stage']}, {item['state']}): {item['what']}")
     for item in out["awaitingResend"]:
         need("resend", item["task"], f"{item['task']} needs a corrected handoff",
-             "Request a corrected handoff and record it with complete without another dispatch.")
+             steps["resend"][item["task"]])
     reservation_effects = set()
     for item in out["reserved"]:
         reason = out["preflight"][item["task"]]["fresh"]
@@ -221,44 +226,41 @@ def evaluate(snapshot, now):
         if snapshot["seated"]:
             target = item.get("reuse") or item["title"]
             need("reservation", item["task"], f"{item['task']} is reserved for {target}",
-                 "Confirm the idle worker's effective model, effort and report route without task work. Observe and run "
-                 "next before dispatch --prepare --collect report, including for --route transfer.", [target, item.get("claim")])
+                 f"Confirm the effective model, effort and report route of {item['task']}'s idle worker, {target}, without "
+                 "task work. Observe and run next before dispatch --prepare --collect report, including for --route transfer.",
+                 [target, item.get("claim")])
             continue
-        if item.get("reuse"):
-            need("reservation", item["task"], f"{item['task']} is reserved for {item['reuse']}",
-                 "Inspect that handle for delivery and its effective model before dispatch or release.")
-            continue
-        need("reservation", item["task"], f"{item['task']} is reserved with no handle on record",
-             f"Find the agent titled `{item['title']}` and dispatch it, or release the task.")
+        need("reservation", item["task"], f"{item['task']} is reserved " +
+             (f"for {item['reuse']}" if item.get("reuse") else "with no handle on record"),
+             steps["reservation"][item["task"]])
     running = snapshot["running"]
     for row in running:
         if row["handleTerm"] == "lead":
             need("lead-task", row["name"], f"{row['name']} is recorded as your own work",
-                 "Do it now and record it with complete; nothing else will.")
+                 f"Do {row['name']} yourself now and record it with complete; nothing else will.")
     for item in out["stalled"]:
         need("stalled-worker", item["task"], f"{item['task']}: its {item['handleKind']} {item['agentId']} was {item['state']} when "
-             f"you inspected it at {item['at']}", "Collect any finished handoff first. If none exists, restart or "
-             "replace it as doNow says, and say stalled, not running, if you tell the owner.", kind="stalled-worker")
+             f"you inspected it at {item['at']}", steps["stalled-worker"][item["task"]], kind="stalled-worker")
 
     stalled = {item["task"] for item in out["stalled"]}
     live = [r for r in running if r["handleTerm"] != "lead" and r["name"] not in stalled]
     watch = watch_list(snapshot)
     soonest = None
     for row in live:
-        owner, seen = row["handleTerm"] == "owner", row["inspected"]
+        delegate, seen = row["handleTerm"] == "delegate", row["inspected"]
         check = obligations.get("workerChecks", {}).get(row["name"])
         if check:
-            need("unverified-worker", row["name"], check["what"], check["do"], kind="unverified-worker")
+            need("unverified-worker", row["name"], check["what"], f"{check['what']}. {check['do']}", kind="unverified-worker")
             continue
         age = (now - datetime.fromisoformat(seen["at"])).total_seconds() / 60 if seen else None
         if row["agentId"] == watch["handle"]:
             if not watch["children"]:
                 continue
             task = snapshot["tasks"][row["name"]][0]
-            if (not owner or row["gap"] or task.get("model") != out["activeSeats"].get("worker_mechanical")
+            if (not delegate or row["gap"] or task.get("model") != out["activeSeats"].get("mechanical")
                     or task.get("seat") not in ("mechanical", "worker_mechanical")):
                 need("unverified-worker", row["name"], "the monitor needs the active mechanical seat and a report route",
-                     "Check the effective seat and route. Reconcile the existing monitor before replacement.",
+                     "Check the monitor's effective seat and route. Reconcile the existing monitor before replacement.",
                      kind="unverified-worker")
             elif (not seen or seen["state"] != "working" or not 0 <= age < watch["minutes"]
                   or seen.get("note") != watch["receipt"] or out["monitoring"].get("paused")):
@@ -274,22 +276,29 @@ def evaluate(snapshot, now):
                         "collect": row["collect"], "completion": row["completion"],
                         "inspected": seen["at"] if seen else None, "minutesSinceSeen": int(age) if seen else None,
                         "reports": gap is None})
-        if owner:
+        if delegate:
             how = " (inspecting.how names it)" if out["inspecting"]["how"] else ""
-            look = (f"Read its state with the harness's own tool{how}, then record it with inspect "
-                    f"--task {row['name']} --state <working|idle|blocked|unreachable>, using the token from next.")
+            who = f"its {row['handleKind']} {row['agentId']}"
+            unseen = int((now - datetime.fromisoformat(row["since"])).total_seconds() / 60) if seen is None else int(age)
+            silent = f"Inspect {row['name']}: nothing has shown {who} at work " + (f"for {unseen} minutes." if unseen else "yet.")
+            look = (f"Read its state with the harness's own tool{how}, then record what you saw with `{snapshot['inspect']} "
+                    f"--task {row['name']} --state <working|idle|blocked|unreachable>`. "
+                    "Until then, do not tell the owner it is running.")
             if seen is None:
-                need("uninspected-worker", row["name"], f"{row['name']}: nobody has seen its {row['handleKind']} {row['agentId']} "
-                     "at work", "Dispatched is not working. " + look, kind="uninspected-worker")
+                need("uninspected-worker", row["name"], f"{row['name']}: nobody has seen {who} at work",
+                     f"{silent} {look}", kind="uninspected-worker")
             elif window and age >= window:
-                need("stale-worker", row["name"], f"{row['name']}: last seen at work {int(age)} minutes ago, past the {window} minute check",
-                     "It may have ended its turn without reporting, and then nothing comes. " + look, kind="stale-worker")
+                need("stale-worker", row["name"],
+                     f"{row['name']}: last seen at work {int(age)} minutes ago, past the {window} minute check",
+                     f"{silent} It may have ended its turn without reporting, and then nothing comes. {look}",
+                     kind="stale-worker")
             elif window:
                 inspected = datetime.fromisoformat(seen["at"])
                 soonest = min(soonest, inspected) if soonest else inspected
         if gap:
             need("unverified-wake", row["name"], f"{row['name']}: {gap}",
-                 "Inspect it and recover the original result. Use an owner-authorized scheduled check if needed. "
+                 f"Inspect {row['name']}'s {row['handleKind']} {row['agentId']} and recover the original result. "
+                 "Use an owner-authorized scheduled check if needed. "
                  "For new assignments use --collect report with a live monitor.", kind="unverified-wake")
     if watch.get("confirmedAt"):
         watched = {child["handle"] for child in watch["children"]}
@@ -344,55 +353,90 @@ def evaluate(snapshot, now):
             if kind == "decision" and ident in (ledger or {}).get("priority", []):
                 gates.append({"kind": "owner", "what": f"{kept['handle']} is kept open until {condition}",
                               "asks": [ident]})
-    revisit = ("Look at it again: close it as the closing steps say, or keep it with `classify --as retained --until "
-               "task:<name>|decision:<id>|follow-up:<id>` naming what it still waits for.")
-    unasked = []
-    for item in out["toClose"]:
-        if item["agentId"] in recorded or item["agentId"] in snapshot["effectTargets"]:
-            continue
-        if item.get("closureAsks") and item["agentId"] in out.get("closureApprovals", []):
-            gates.append({"kind": "owner", "what": f"leave to close {item['agentId']}", "asks": item["closureAsks"]})
+    closing = [item for item in out["toClose"]
+               if item["agentId"] not in recorded and item["agentId"] not in snapshot["effectTargets"]]
+    tracked = "lifecycle" in out
+
+    def asks_first(item):
+        return item["agentId"] in out["closureApprovals"] if tracked else item["askOwner"]
+
+    def ask(items):
+        """One question to the owner that covers closing every item."""
+        why = [reason for reason, some in (
+            ("authority says to ask before you close a worker", any(not item.get("adopted") for item in items)),
+            ("the run did not dispatch an adopted agent, so nothing here shows its work is saved",
+             any(item.get("adopted") for item in items))) if some]
+        blocks = " ".join(f"--block {shlex.quote(item['closureBlock'])}" for item in items)
+        return (f"Ask the owner, in one decision-needed card, whether you may close "
+                f"{', '.join(item['agentId'] for item in items)}: {'; '.join(why)}. Say what each one did "
+                f"and where its work is. Use `{blocks}`. Link the ID in plan.decisionIds, sync, review "
+                "and use claim-card before presenting it once.")
+
+    def close(items):
+        if tracked:
+            return (f"Retain the evidence of {', '.join(item['agentId'] for item in items)}, then `{snapshot['reconcile']}`. "
+                    "Batch pending approvals. " +
+                    ("For a new archive confirm uniqueEvidence: [] first, then use effect --intend archive, "
+                     "--check, observe and --settle. Never infer closure from idle."
+                     if out["storage"].get("current") else snapshot["retireHold"]))
+        return " ".join(f"Close {item['agentId']} ({item['task'] or 'adopted: ' + str(item['adopted'])}): fetch what "
+                        "closing.retain names, close it with the harness's own tool as closing.how says, then "
+                        f"`{snapshot['close']} --handle-id {shlex.quote(item['agentId'])}`." for item in items)
+
+    fresh = [item for item in closing if not item.get("retained") and not (asks_first(item) and item["closureAsks"])]
+    unasked = [item for item in fresh if asks_first(item)]
+    for item in closing:
+        handle, first = item["agentId"], asks_first(item)
+        if first and item["closureAsks"] and (tracked or not item.get("retained")):
+            gates.append({"kind": "owner", "what": f"leave to close {handle}", "asks": item["closureAsks"]})
             continue
         kept = item.get("retained")
         if kept:
-            what = (f"{item['agentId']} was kept until {', '.join(kept['until'])}, which has cleared" if kept["until"]
-                    else f"{item['agentId']} finished and is kept open with no condition"
+            what = (f"{handle} was kept until {', '.join(kept['until'])}, which has cleared" if kept["until"]
+                    else f"{handle} finished and is kept open with no condition"
                          + (f" (review: {kept['review']})" if kept.get("review") else ""))
-            need("close-worker", item["agentId"], what, revisit + (" A review time wakes nobody." if not kept["until"] else ""),
+            how = (ask([item]) if first and not item["closureAsks"] else
+                   "Wait for the owner's answer before closing it." if first else close([item]))
+            need("close-worker", handle, what,
+                 f"{what}. Close it, or keep it with `classify --as retained --until "
+                 f"task:<name>|decision:<id>|follow-up:<id>` naming what it still waits for. To close it: {how}"
+                 + (" A review time wakes nobody." if not kept["until"] else ""),
                  kept["until"], kind="pending-closure")
-            continue
-        if "lifecycle" in out:
-            ask = item["agentId"] in out["closureApprovals"]
-            need("close-worker", item["agentId"], f"{item['agentId']} finished and is still open",
-                 ("Ask the owner for permission first. " if ask else "") +
-                 "Preserve the handoff and unique evidence. Follow reconcile. Only a new archive needs "
-                 "uniqueEvidence: [], effect --intend archive, --check, a host archive, observe and --settle.",
-                 [ask, out["storage"].get("current")], kind="pending-closure")
-        elif not item["askOwner"]:
-            need("close-worker", item["agentId"], f"{item['agentId']} finished and is still open",
-                 "Fetch what closing.retain names, close it with the harness's own tool, then record close.", kind="pending-closure")
-        elif item["closureAsks"]:
-            gates.append({"kind": "owner", "what": f"leave to close {item['agentId']}", "asks": item["closureAsks"]})
-        else:
-            unasked.append(item["agentId"])
-    if unasked:
-        need("ask-closure", "batch", f"closing {', '.join(unasked)} takes the owner's leave",
-             "Use each worker's closureBlock as --block on one decision-needed card. Link it in plan.decisionIds, "
-             "sync and review. Claim it before sending and reconcile the delivery.",
-             sorted(unasked), kind="pending-closure")
+        elif tracked:
+            need("close-worker", handle, f"{handle} finished and is still open",
+                 f"{ask(unasked)} Once the owner agrees: {close(unasked)}" if first else
+                 close([other for other in fresh if not asks_first(other)]),
+                 [first, out["storage"].get("current")], kind="pending-closure")
+        elif not first:
+            need("close-worker", handle, f"{handle} finished and is still open", close([item]), kind="pending-closure")
+    if unasked and not tracked:
+        handles = sorted(item["agentId"] for item in unasked)
+        need("ask-closure", "batch", f"closing {', '.join(item['agentId'] for item in unasked)} takes the owner's leave",
+             ask(unasked), handles, kind="pending-closure")
     for name in out["toIntegrate"]:
-        need("integrate", name, f"{name} passed and is not integrated", "Receipt it, merge it, record integrate.",
+        need("integrate", name, f"{name} passed and is not integrated", steps["integrate"][name],
              kind="pending-integration")
     for name in out["unlocated"]:
         need("locate", name, f"{name} passed with no branch outside your checkout",
-             "Find its work and bring it over, then integrate it.", kind="pending-integration")
+             f"Find where {name}'s work is: it reported success with no branch outside your checkout. "
+             "Bring it over, then integrate it.", kind="pending-integration")
+    # A check advised to wait is offered only when nothing else can move the run.
+    advice = {item["check"]: item for item in out.get("verification", []) if item["advice"] != "run"}
+    postponed = []
+
+    def offer(operation, name, what, do, inputs, **fields):
+        if item := advice.get(name):
+            do = f"Advice: {item['advice']}, because {item['reason']}. To run it anyway: {do}"
+            if item["advice"] == "wait":
+                postponed.append((operation, name, what, do, inputs, fields))
+                return
+        need(operation, name, what, do, inputs, **fields)
+
     for name in sorted(out["launchable"], key=lambda name: not is_monitor(snapshot["tasks"][name][0])):
         if name not in held:
-            need("launch", name, f"{name} can launch now",
-                 f"With a current brief, run `{snapshot['reserve']} --task {name}`. Refresh next after any write. "
-                 + ("Confirm the seat without task work before dispatch --prepare --collect report." if snapshot["seated"] else
-                    "Launch under the reserved title and record dispatch --collect report."),
-                 [snapshot["tasks"][name], quality.get("criteriaDigest"), out["free"], out.get("activeSeats")])
+            offer("launch", name, f"{name} can launch now",
+                  steps["launch"][name],
+                  [snapshot["tasks"][name], quality.get("criteriaDigest"), out["free"], out.get("activeSeats")])
     candidates = out["ready"] + [item["task"] for item in out["retry"]]
     for name in candidates:
         preflight = out.get("preflight", {}).get(name)
@@ -402,22 +446,34 @@ def evaluate(snapshot, now):
         kind, why = reason["kind"], reason["message"]
         reuse = [h for h, refusal in preflight["reuse"].items() if refusal is None]
         if reuse:
-            need("reuse", name, f"{name} can reuse {', '.join(reuse)}",
-                 f"Before closing it, reserve `{snapshot['reserve']} --task {name} --reuse {shlex.quote(reuse[0])}` "
-                 "and observe the seat again before dispatch --prepare --collect report. Do not launch another.",
-                 [snapshot["tasks"][name], quality.get("criteriaDigest"), reuse], handles=reuse)
+            offer("reuse", name, f"{name} can reuse {', '.join(reuse)}",
+                  f"Give {name} to {reuse[0]} before closing it: "
+                  f"reserve `{snapshot['reserve']} --task {name} --reuse {shlex.quote(reuse[0])}` "
+                  "and observe the seat again before dispatch --prepare --collect report. Do not launch another.",
+                  [snapshot["tasks"][name], quality.get("criteriaDigest"), reuse], handles=reuse)
         elif kind == "still-working":
             need("reconcile", name, f"{name} still has an active worker", why, reason)
         elif kind == "matching-title":
-            need("reconcile", name, f"{name}: {why}", "Inspect the matching worker, collect any result, then reconcile.")
+            need("reconcile", name, f"{name}: {why}", f"Inspect the worker titled for {name}, collect any result, then reconcile.")
         elif kind == "inventory" and not host.get("observationGap"):
             need("observe", "inventory", why, "Observe all worker pages and reconcile before reserving.")
         elif kind == "capacity-unknown":
             need("member-fault", "capacity", why, "Recover the unreadable run before allocating a shared slot.")
+        elif kind == "seat-balance":
+            if any(item.get("subject") == "seats" for item in actions + gates):  # One hold covers the whole run.
+                continue
+            if "party" in reason:
+                gates.append({"kind": "external", "subject": "seats", "what": why, "party": reason["party"],
+                              "recovery": "Ask the owner whether to raise the lead's own model. Once the lead has switched, "
+                                          "record its actual model in plan.leadModel and sync."})
+            else:
+                need("diagnose", "seats", "the seats in plan.json hold every new launch",
+                     f"{why}. Lower or correct the seats of tasks still to launch in plan.json, then sync. Raising the "
+                     "lead's own model is the owner's decision.", why)
         elif kind == "authority":
             gates.append({"kind": "external", "what": why, "party": "the owner or host", "recovery": why})
         elif kind in ("environment", "provider") or (kind == "storage" and reason["candidates"]):
-            need("reconcile", name, f"{name}: {why}", why, reason)
+            need("reconcile", name, f"{name}: {why}", f"{name}: {why}", reason)
         elif kind in ("worker-fit", "storage"):
             gates.append({"kind": "external", "what": why, "party": "environment owner", "recovery": why})
         elif kind in ("shared-capacity", "launch-budget"):
@@ -426,10 +482,11 @@ def evaluate(snapshot, now):
                           "party": "the leads holding those slots" if shared else "the owner",
                           "recovery": "Run next after a named slot is released." if shared else why})
     for item in out["planning"]["actionable"]:  # design, checks and fixes the breakdown owes, however full the pool
-        need("plan", f"{snapshot['plan']}:{item['id']}", item["what"], item["do"], criteria=item["criteria"])
+        need("plan", f"{snapshot['plan']}:{item['id']}", item["what"],
+             f"{item['what']}. {item['do']}", criteria=item["criteria"])
     for item in out["exhausted"]:
         need("reassess", item["task"], f"{item['task']} needs review after {item['attempts']} attempt(s)",
-             "Reassess the approach with reassess, replan, or if determination requires the owner, block "
+             f"{steps['reassess'][item['task']]} When determination requires the owner, block "
              f"{snapshot['prefix'] or '<rootSlug>/'}{item['task']}.")
     publication = (ledger or {}).get("publication")
     stale = publication and not publication["ready"]
@@ -440,7 +497,8 @@ def evaluate(snapshot, now):
     if stale:
         relevant = bool(cards or queue.get("changed") or any(snapshot["prefix"] and snapshot["prefix"] + name
                         in publication["pendingBlocks"] for name in snapshot["tasks"]))
-        need("publication", "page", "the decision page is not current", f"Use decision-needed: {publication['action']}",
+        need("publication", "page", "the decision page is not current",
+             f"Before showing cards, waiting or ending the turn, use decision-needed: {publication['action']}",
              publication["revision"], kind="pending-closure", relevant=relevant)
     for reply in queue.get("pendingReplies", []):
         proof = reply["observation"]
@@ -451,13 +509,20 @@ def evaluate(snapshot, now):
              f"Inspect {claim['destination']} before resending. Record delivery or confirmed absence with "
              f"`{snapshot['reconcileCard']} --claim {claim['id']} --receipt <host receipt>`.", claim)
     if queue.get("fault") and not broken and not quality.get("fault"):
-        need("queue-fault", "decisions", "decision planning is blocked", queue["fault"])
+        need("queue-fault", "decisions", "decision planning is blocked", f"Repair decision planning: {queue['fault']}")
     elif active and queue.get("reviewRequired") and not relevant and not queue.get("unresolvedDirectives"):
         if not issues or any(i["kind"] in ("conflict", "removed") for i in issues) or snapshot["repairAsk"]:
             need("review-decisions", "review", "decision planning needs review",
-                 "Follow decisionQueue in next, then review-decisions before pausing.", snapshot["review"],
+                 "Before asking or pausing, review the goal and affected rulings, resolve due routes, "
+                 "and record every independent choice. Sync edits, then run "
+                 f"`{snapshot['reviewDecisions']} --impact <what changed or why nothing remains>` "
+                 "with --area ID KIND DETAIL only for decisionQueue.gaps (keep existing coverage), "
+                 "--change ID DIGEST ACTION REASON per change "
+                 "and --reconsider ID ACTION REASON per affected descendant in decisionQueue.reconsider. "
+                 "A later review can take the changes in batches, with the reconsider items no waiting change still affects. "
+                 "Run next and ask the next question in this reply.", snapshot["review"],
                  repairsChecks=snapshot["repairAsk"])
-    elif active and cards and not stale and not queue.get("reviewRequired"):
+    if active and cards and not stale and not queue.get("fault"):
         need("present", cards[0], f"the owner has not seen {', '.join(cards)}",
              f"Claim {', '.join(cards)} with `{snapshot['claimCard']}` before sending `{snapshot['card']}` once. "
              "After delivery, use reconcile-card with each host receipt.", [cards, snapshot["review"]],
@@ -502,6 +567,11 @@ def evaluate(snapshot, now):
     if obligations.get("evidence") and not (issues or broken):
         need("evidence", "checks", "independent evidence is still missing", obligations["evidence"],
              [quality["criteriaDigest"], quality["gaps"], obligations["evidenceCriteria"]], criteria=obligations["evidenceCriteria"])
+    if postponed and not (actions or workers):
+        for operation, name, what, do, inputs, fields in postponed:
+            need(operation, name, what, do, inputs, **fields)
+        postponed = []
+    notes += [f"{name} is not needed yet: {advice[name]['reason']}." for _, name, *_ in postponed]
     paused = out.get("pause")
     retired = out.get("withdrawn") or out.get("delivery") in ("cancelled", "accepted-with-limits")
     if paused or retired:
@@ -509,12 +579,14 @@ def evaluate(snapshot, now):
                 "uninspected-worker", "stale-worker", "unverified-wake", "classify"}
         if retired:
             safe.update(("close-worker", "ask-closure"))
-        actions = [item for item in actions if item["type"] in safe]
+        direct = {item["id"] for item in out.get("intake", []) if "source" in item}
+        actions = [item for item in actions if item["type"] in safe
+                   or (item["type"] == "intake" and item["subject"] in direct)]
         for item in actions:
             if item["type"] in ("stalled-worker", "unverified-worker", "unverified-wake"):
                 item["do"] = f"Inspect {item['subject']}, preserve any result and reconcile receipts. Do not restart or launch."
             item["wakes"] = False
-        gates = [paused] if paused else []
+        gates = ([paused] if paused else []) + [gate for gate in gates if gate.get("subject") in direct]
         referrals = []
     elif snapshot["spent"] and candidates:
         pending = ", ".join(candidates)
@@ -534,12 +606,13 @@ def evaluate(snapshot, now):
                  "Dismiss the monitor, preserve its handoff and record complete before closure.")
         elif snapshot["seated"] and watch["children"] and not watch["handle"]:
             need("unverified-wake", "monitor", "no live monitor covers silent or stalled workers",
-                 "Plan one read-only monitor on worker_mechanical and confirm collection.watch, or use an "
+                 "Plan one read-only monitor on the mechanical seat and confirm collection.watch, or use an "
                  "owner-authorized scheduled check. A report deadline cannot wake you.", watch, kind="unverified-wake")
     if snapshot.get("faults"):
         actions, blocked = snapshot["suppress"](actions, snapshot["faults"])
         gates.extend(blocked)
     return {**status, "scope": scope, "actions": rank(actions), "gates": gates,
+            "heldChecks": [name for operation, name, *_ in postponed if operation == "launch"],
             "collection": {"workers": workers, "watch": watch, "deadline": deadline, "notes": notes, "referrals": referrals,
                            "next": snapshot["next"], "holdRecovery": snapshot["holdRecovery"]}}
 
@@ -595,7 +668,7 @@ def verdict(out, local_commands=(), wake=None, until=None, authorized_by=None, a
             ret = {"mechanism": "wait", "deadline": until,
                    "deadlineMeans": "a local command timeout cannot wake the lead"}
             step = ("Use a bounded wait only for a short local command. Inspect outstanding workers without blocking, "
-                    "preserve receipts and rerun continuation-check without --wake wait.")
+                    "preserve receipts and rerun stop-check without --wake wait.")
         elif wake == "schedule":
             ret = {"mechanism": "schedule", "deadline": until, "authorizedBy": authorized_by,
                    "deadlineMeans": "the scheduled check the owner asked for fires then; it inspects the workers"}
@@ -654,7 +727,7 @@ def verdict(out, local_commands=(), wake=None, until=None, authorized_by=None, a
         open_runs = [e["workspace"] for e in wide["runs"] if e["state"] not in ("accepted", "withdrawn")]
         blocked = {"condition": "this run is accepted, and the goal is not: " + "; ".join(wide["blockers"]),
                    "party": "you, the lead",
-                   "recovery": "Run continuation-check on " + (", ".join(open_runs) or "each run of the goal") +
+                   "recovery": "Run stop-check on " + (", ".join(open_runs) or "each run of the goal") +
                                " and settle what it lists; the goal is complete only once goalWide is accepted."}
     elif out["settled"] and out["allPassed"] and not out.get("goalAccepted", True):
         verdict = "blocked"
@@ -680,7 +753,7 @@ def verdict(out, local_commands=(), wake=None, until=None, authorized_by=None, a
     return {"ok": True, "verdict": verdict, "canEndTurn": verdict != "continue" and not (verdict == "awaiting_event" and wake == "wait"),
             "next": {"action": actions[0]["kind"] if actions else verdict, "do": step},
             "return": ret, "blocked": blocked, "refusals": actions, "gates": gates, "workers": workers,
-            "notes": notes, "then": f"Run `{collection['next']}` and follow doNow for exact commands."}
+            "notes": notes, "then": f"Run `{collection['next']}` after each write; the first item of its actions is the next step."}
 
 
 if __name__ == "__main__":

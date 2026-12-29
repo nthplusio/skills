@@ -2,6 +2,7 @@
 
 import json
 
+import decisions
 import directives
 import intake
 import lifecycle
@@ -61,6 +62,8 @@ def current_policy(run, goal):
             return policy, f"Reconcile the missing or replaced launch ruling {key} for goal {goal['id']}."
         try:
             authorization(run, key, policy["ceiling"], policy)
+        except intake.LeadGap as err:
+            return policy, str(err)
         except persistence.Refusal as err:
             return policy, f"Reconcile launch ruling {key} for goal {goal['id']}: {err}"
     if latest in pending:
@@ -87,7 +90,7 @@ def budget(run):
     pending = set()
     for workspace in runs:
         try:
-            state = json.loads((workspace / "state.json").read_bytes())
+            state = lifecycle.unpack_releases(json.loads((workspace / "state.json").read_bytes()))
             allocation = lifecycle.Allocation(run.starts, workspace.name, state["run"]["runId"], state["tasks"])
             pending.update(allocation.pending)
             used += len(allocation.past)
@@ -126,7 +129,7 @@ def record(run, decision, ceiling):
         raise persistence.Refusal("import this run into its goal before setting a goal-wide ceiling")
     goal = run.goal
     entry = quality.entry(run.ledger, decision)
-    if not entry or entry["status"] != "answered" or entry.get("supersededBy") or not entry.get("ruling"):
+    if not entry or decisions.in_force(entry) != "ruling" or not entry.get("ruling"):
         raise persistence.Refusal("cite a current answered owner decision with the explicit ceiling or release")
     if ceiling is not None and ceiling < 0:
         raise persistence.Refusal("the ceiling cannot be negative")
@@ -145,5 +148,5 @@ def record(run, decision, ceiling):
     updated = budget(run)
     path = persistence.goal_path(records, goal["id"])
     persistence.commit(records, "budget", [(path, persistence.file_sha(path), persistence.encode(goal))])
-    persistence.saved(run.workspace)
+    persistence.changed(run.workspace)
     return {"ok": True, "launchBudget": updated}

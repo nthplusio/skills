@@ -6,7 +6,7 @@ Read the enabled references from the resolved review profile. To make a requirem
 
 `brief.py` lists the union of directives across each reference's files. For every reference with a directive, record exactly one `references` entry with its `ref`, `status` and nonblank `note`. Use `checked` when it applies. Use `na` only with a reason tied to the diff, such as “Only README changed; no rendered surface.” Missing, duplicate or open results block clearance. Disabled references contribute nothing. No check follows from a category name alone.
 
-Add any applicable requirements from prose, tickets or the actual change to the assessment's `required_proof` list, for example `"required_proof": ["migration-runtime", "independent"]`. Omitting this list means no *additional* requirements. An empty list never cancels a directive. Scripts cannot infer requirements from prose or tell whether a claimed exclusion is justified. The owner checks both. `independent` requires separate review evidence, not a runtime record.
+Add any applicable requirements from prose, tickets or the actual change to the assessment's `required_proof` list, for example `"required_proof": ["migration-runtime", "independent"]`. Omitting this list means no *additional* requirements. An empty list never cancels a directive. Scripts cannot infer requirements from prose or tell whether a claimed exclusion is justified. The owner checks both. `independent` requires separate review evidence, not a runtime record. It does not replace the `use_check` that every `ready` assessment needs, and a passing `use_check` does not clear `independent`.
 
 ## Record what happened
 

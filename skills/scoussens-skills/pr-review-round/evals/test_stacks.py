@@ -133,6 +133,8 @@ class StackLandingTests(unittest.TestCase):
                 payload = {"data": {"node": {"headRefOid": HEAD, "mergeQueueEntry": None}}}
             elif command[:2] == ["gh", "api"] and "/git/ref/heads/" in command[2]:
                 payload = {"ref": "refs/heads/main", "object": {"type": "commit", "sha": TARGET["sha"]}}
+            elif command[0] == "git":  # these heads are not real commits
+                return subprocess.CompletedProcess(command, 128, "", "bad object")
             else:
                 raise AssertionError(command)
             return subprocess.CompletedProcess(command, 0, json.dumps(payload), "")

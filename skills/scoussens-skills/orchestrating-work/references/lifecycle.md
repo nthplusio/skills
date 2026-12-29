@@ -46,7 +46,7 @@ Reserve one assignment at a time. Run `next` after each write. If the host alrea
 
 Each reservation holds a provisional slot until a worker binds to it. All runs under the goal read the same evidence. Count distinct worker handles, even if two workers started under the same task and attempt. Seeing the same handle twice consumes one slot. The owner’s start ceiling still counts each recorded dispatch, including reuse.
 
-A title identifies one assignment. When `sync` replaces or removes a task, the recorder keeps the previous title and its terms, even before `reserve`. A delayed listing from any member still counts that start against the owner’s ceiling and holds its original storage. Use the title `reserve` returns, including its suffix. Never reconstruct one from the task name.
+A title identifies one assignment. When `sync` replaces or removes a task, the recorder keeps the previous title and its terms, even before `reserve`. A task keeps its title when `sync` leaves its own plan entry unchanged and no brief was issued under that title. A delayed listing from any member still counts that start against the owner’s ceiling and holds its original storage. Use the title `reserve` returns, including its suffix. Never reconstruct one from the task name.
 
 `detached-launch` identifies a worker outside the current assignment. Restore a removed task from its original plan and preserve the worker’s result. If a replacement took that attempt, a failed replacement does not free the original. Observe the original idle or archived in a complete listing before retrying. This frees capacity but never refunds a start. A missing worker, partial listing or restart cannot establish inactivity.
 
@@ -54,7 +54,7 @@ The recorder checks the proposed recovery against the same inventory and limits 
 
 Follow any `settle` action in `reconcile` first. A working title holds capacity and write paths, but cannot identify a delivered brief. For a seated start without a prepared send, retrieve the unedited file the worker saved in its inbox. Add `--inbox <handle> <file>` to `observe` with a complete listing of that worker. Repeat the option for separate workers. Never substitute a lead draft, even if only one exists.
 
-For `unbound`, the host saw the exact title before reservation. In the owning run, use `reserve --task <task> --reuse <handle>` with the handle `reconcile` names. This binds the existing worker to the issued brief, seat, routes, resource claim and proof limits. It gives no permission to send anything.
+For `unbound`, the host saw the exact title before reservation. In the owning run, use `reserve --task <task> --reuse <handle>` with the handle `reconcile` names. This also works for a worker this run adopted before reservation, even if it has since finished and been archived. Adoption alone proves no start. The recorder still needs the working observation and, for a seat, the saved inbox. This gives no permission to send anything.
 
 For `launch-receipt`, record the named handle once with `dispatch`, using the brief already sent and, for a seat, the original routes and effective model and effort. Use the original brief even if an owner veto changed a ruling. This records a start, not approval for a new send. A verifier that started under a stale ruling cannot certify the new one. Never prepare another send, start a replacement or release the slot for an observed start.
 
@@ -76,8 +76,18 @@ Include `environments` in the complete listing. Each entry names `name`, lists `
 1. Generate the current brief. Run `reserve --task <task>` for a new worker or add `--reuse <handle>` for an idle worker on the right model and effort. Check the host's effective configuration first. If an authorized switch requires a message, use one acknowledgement with no task work where supported. If you cannot confirm it, choose a compatible worker or record the hold.
 2. For a new worker, use the reserved title and request only acknowledgement. Observe all workers after reservation. Include the idle handle, `archived: false`, effective `model` and `effort`, available `routes` and `collect` arrays and its `environment` or scarce status. Mark a pending change `queued: true`. Do not count it as effective.
 3. Immediately before sending, run `dispatch --prepare` with the exact task, handle, brief, route, collection method and any branch or candidate arguments. Only success authorizes sending that brief once. Correlate the returned `send.id` with the host message. Do not prepare again if the response or send is uncertain.
-4. Inspect the original handle. Observe its effective seat and `delivery: {"id":"<send.id>","state":"received"}` only when the host confirms that message. If the receipt is missing, use `observe --inbox` with the worker's saved copy. Its SHA-256 must match `send.brief` byte for byte. The worker must be working, or already idle with a new `delivery.result` reference that you also pass as `--evidence`. Follow `reconcile` to record `dispatch` with the prepared arguments, without `--prepare`.
+4. Inspect the original handle. Observe its effective seat and `delivery: {"id":"<send.id>","state":"received"}` only when the host confirms that message. If the receipt is missing, use `observe --inbox` with the worker's saved copy. Its SHA-256 must match `send.brief` byte for byte. Confirm activity or, for an idle worker, pass the new `delivery.result` reference as `--evidence`. Use only a result first seen for this handle after preparation and tied to this send. A result from an earlier assignment or another run of the goal proves nothing. Follow `reconcile` to record `dispatch` without `--prepare`.
 5. After interruption, use `next.reserved` and inspect the same message before replacing anyone. Idle alone proves nothing. Only confirmed non-delivery permits `release --task <task> --evidence <reference>` after preparation: observe `delivery.state: "absent"` for the same ID. Account for unused acknowledgement workers through adoption and normal closure.
+
+### Record a start that differed from the plan
+
+Follow `reconcile` on the original handle. When it requests `dispatch --reason`, explain why the confirmed start differed. Use `--brief` with the worker’s exact copy. Never use `--prepare` or resend to repair a record.
+
+- For a model switch, observe the effective model and effort with the receipt and activity or new result. Add `--model <model>@<effort>` exactly as observed. The reason records a seat exception for this attempt only. The verifier must still be independent.
+- For a corrected brief, supply `observe --inbox <handle> <file>`. If a send was prepared, include the matching `delivery.id` and `state: "received"` in that observation. Preserve the assignment identity, verification target and entire criteria block as issued. After a veto or amendment, record the earlier start with that copy and verify the changed requirements on a fresh attempt.
+- In a run without seats there is no inbox. Observe the worker at work, then `dispatch` with the exact brief it received. The recorder matches it to the brief issued before the start. Add `--reason` when you corrected that brief before sending it. The identity line and criteria block must be as issued.
+
+The attempt’s `reservation.deviation` compares the plan with the observed start and names the receipt and reason. The attempt and its saved brief describe what ran. Use `complete` on that same attempt.
 
 ## Verify the original message or rule
 
@@ -121,7 +131,7 @@ run.py effect <workspace> --writer <you> --seen <token> --settle <op> --outcome 
 
 `--intend` checks authority and, for `archive`, that the worker is done, known and freshly observed. A second intent on the same action and target returns the first operation, so you never run the effect twice. Settling an archive as `done` needs a fresh observation showing `archived: true`, and it records the close in `state.json`. After an interruption, `reconcile` says how to settle each uncertain operation from what the host shows: `done` when the effect happened, or `absent` when it did not. Only after `absent` may you intend the effect again. `close` still works for runs that keep no lifecycle records.
 
-For `effect --intend launch --target <task>`, refresh the original grant and any owner ceiling before `--check`. The check takes the task's existing slot or reserves one under the same launch rules. It consumes permission before returning `operation.title`. Launch once under that title. For seated work, ask only for acknowledgement, settle the launch and follow the seated dispatch steps above.
+For `effect --intend launch --target <task>`, refresh the original grant, any owner ceiling and, for seated work, the listing of all workers first. `--intend` applies the same launch rules as `reserve` and records nothing when one fails. `--check` applies them again, then takes the task's existing slot or reserves one. It consumes permission before returning `operation.title`. Launch once under that title. For seated work, ask only for acknowledgement, settle the launch and follow the seated dispatch steps above.
 
 Without a configured seat, observe all workers after the check. To settle `done`, cite the complete listing that showed exactly one new handle under `operation.title` with `state: "working"` and `archived: false`. After re-entry, refresh the listing even if the worker has finished. `reconcile` supplies the original observation ID for `--evidence`. Record the resulting `launch-receipt` as above. To settle `absent`, confirm that the launch never happened and the complete listing has no worker under that title.
 
@@ -144,9 +154,9 @@ Use the exact returned `run|environment|identity|generation` as the target for a
 
 ## A lead waits only on a named condition
 
-`next`, `continuation-check` and the turn-end watchdog read the same obligations. A report does not settle a ruling or record missing evidence. Once the tasks pass, record the independent checks for any remaining criteria before stopping.
+`next`, `stop-check` and the turn-end watchdog read the same obligations. A report does not settle a ruling or record missing evidence. Once the tasks pass, record the independent checks for any remaining criteria before stopping.
 
-If `resume` lists `plan-fix`, read the failed final check's handoff in `next.obligations.fixes`. Add a fix task for each failure, add those tasks to the verifier's `dependsOn` and run `sync`. The verifier waits for the fixes to pass and for you to integrate them.
+If `resume` lists `plan-fix`, read the failed final check's handoff in `next.obligations.fixes`. [Reject a defect the starting version already had](findings.md#block-only-on-what-this-work-broke). Add a fix task for each other failure, add those tasks to the verifier's `dependsOn` and run `sync`. The verifier waits for the fixes to pass and for you to integrate them. If you rejected every defect, it can run again at once.
 
 ### Check what a ruling still requires
 
@@ -189,7 +199,7 @@ run.py transfer <workspace> --writer <new> --seen <token> --from <old> --grant <
 run.py reconcile <workspace> --entry --writer <new>
 ```
 
-The ownership revision goes up by one, and the old handle is fenced: `takeover` refuses it from then on. No effect runs until the new writer has opened its own epoch.
+The ownership revision goes up by one, and the old handle is fenced: `takeover` refuses it from then on. The new lead's request list starts with its own conversation. Give it the `unsettledRequests` that `transfer` prints, and ask the owner to repeat any that still matter. No effect runs until the new writer has opened its own epoch.
 
 ## Host commands
 

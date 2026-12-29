@@ -1,0 +1,4 @@
+interface:
+  display_name: decoding-communication
+policy:
+  allow_implicit_invocation: true

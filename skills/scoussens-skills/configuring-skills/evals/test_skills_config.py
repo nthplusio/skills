@@ -232,6 +232,25 @@ class Case(unittest.TestCase):
         self.declaration.write_text(json.dumps(DECLARATION))
         self.assertIn("unknown key", self.cli("get", "triage", "--declaration", self.declaration, ok=False))
 
+    def test_a_renamed_key_reads_its_old_name_and_reports_the_new_one(self):
+        # Catches: an old key failing as unknown, being dropped, losing to the default, or winning over the new name.
+        declared = {**DECLARATION, "properties": {**DECLARATION["properties"], "seats": {"type": "object", "properties": {
+            "general": {"type": "string", "default": "a@high", "renamedFrom": "worker"},
+            "lead": {"type": "string", "default": "b@high"}}}}}
+        self.declaration.write_text(json.dumps(declared))
+        self.write(repository={"seats": {"worker": "c@low"}}, personal=self.targeted({"seats": {"lead": "d@low"}}))
+        got = self.cli("get", "triage", "--declaration", self.declaration)
+        self.assertEqual(got["values"]["seats"], {"general": "c@low", "lead": "d@low"})
+        self.assertEqual(got["sources"]["seats.general"], "repository")
+        self.assertEqual(got["renamed"], [{"layer": "repository", "from": "seats.worker", "to": "seats.general"}])
+        self.write(repository={"seats": {"general": "e@low"}})
+        self.assertEqual(self.cli("get", "triage", "--declaration", self.declaration)["renamed"], [])
+        self.write(repository={"seats": {"worker": "c@low", "general": "e@low"}})
+        self.assertIn("set only seats.general", self.cli("get", "triage", "--declaration", self.declaration, ok=False))
+        declared["properties"]["seats"]["properties"]["lead"]["renamedFrom"] = "worker"
+        self.declaration.write_text(json.dumps(declared))
+        self.assertIn("renamedFrom must name one old key", self.cli("get", "triage", "--declaration", self.declaration, ok=False))
+
     def test_a_key_with_a_dot_is_rejected(self):
         # Catches: override paths such as environments."a.b" that cannot be told apart from nesting.
         self.write(repository={"environments": {"staging.eu": {"build_lookup": "x"}}})

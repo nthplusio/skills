@@ -20,7 +20,7 @@ The record holds no owner decisions; they are entries in the decisions ledger
 
 ## Where things stand
 
-Three to five bullets the owner can read in ten seconds: the outcome so far,
+Three to five bullets the owner can read in ten seconds: the result so far,
 the delivery head with its CI result, and where the mirror lives. Leave out
 how many decisions wait on the owner: the overview puts the ledger's summary
 line above these bullets, and `record.py check` fails on a "Waiting on" bullet. Rewrite these
@@ -30,7 +30,7 @@ Include a **Feedback** bullet naming the manual or automatic review mode, a usab
 
 ## Lanes
 
-A table: `Lane | Owner | Branch | State | Now`. One row per worker thread,
+A table: `Lane | Worker | Branch | State | Now`. One row per worker thread,
 person or watcher. State is a plain word: Working, Held, Idle, Watching or
 Ended. **Never put a dropdown chip or other interactive chip in a table**: chip
 syntax contains `|` and breaks the row, and repeated saves stack escape
@@ -133,7 +133,7 @@ a standing choice, so its `--why` opens with it, as in
 
 `decisions.py` builds an ask's card from the fields passed to `add`, and
 `decisions.py card ID` prints it. Show the owner that text; never write a card
-yourself. `add` and `edit` refuse an ask that lacks a required field, and any
+yourself. `add`, `edit` and `replace` refuse an ask that lacks a required field, and any
 field over its word cap; `add --help` gives each cap.
 
 | Card label | Flag | Holds | Required |
@@ -162,9 +162,9 @@ The card and the overview name that file in one line and never print it.
 
 When feedback arrives, keep its identity, original words and receipt with the
 ruling: `--where` names the source message, and `--ruling-file` keeps the
-words unedited. A question the owner asks back leaves the ask open; when the
-card changes to answer it, set the changed fields with `edit`, which marks it
-to be shown again.
+words unedited. A question the owner asks back leaves the ask open. If the
+clarification changes the card, run `replace ID` with the changed fields and
+show the owner the new number and card before recording an answer.
 
 ### Lane work
 

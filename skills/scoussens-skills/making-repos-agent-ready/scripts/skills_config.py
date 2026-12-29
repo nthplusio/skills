@@ -7,6 +7,7 @@
 Layers, lowest first: declaration defaults < personal `sections` < repository `sections`
 < personal `repositories[].sections` entries whose `match` fits this repository.
 Objects merge by key. Scalars and lists replace. null drops lower layers and restores the default.
+A key the declaration marks `renamedFrom` also reads its old name, and `renamed` lists each one to rename.
 """
 import argparse
 import copy
@@ -20,7 +21,7 @@ import subprocess
 REPOSITORY_FILE = ".nthplusio-skills/config.json"
 TARGETED = "personal:repository"
 MISSING = object()
-SCHEMA_KEYS = {"type", "enum", "default", "properties", "additionalProperties", "items", "file", "question"}
+SCHEMA_KEYS = {"type", "enum", "default", "properties", "additionalProperties", "items", "file", "question", "renamedFrom"}
 TYPES = {"object": dict, "array": list, "string": str, "boolean": bool, "integer": int}
 SECRET = re.compile(r"(sk-[A-Za-z0-9]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|xox[abp]-[A-Za-z0-9-]{10,}|-----BEGIN [A-Z ]*PRIVATE KEY)")
 SECRET_KEY = re.compile(r"(token|secret|password|api_?key)$", re.I)
@@ -102,8 +103,14 @@ def load_declaration(path, check_guide=False):
     def walk(schema, where):
         if not isinstance(schema, dict) or schema.keys() - SCHEMA_KEYS or schema.get("type", "object") not in TYPES:
             raise ValueError(f"declaration {path}: {where} uses keys outside {', '.join(sorted(SCHEMA_KEYS))}")
-        for key, sub in schema.get("properties", {}).items():
+        properties = schema.get("properties", {})
+        for key, sub in properties.items():
             walk(sub, f"{where}.{key}")
+            old = sub.get("renamedFrom")
+            if old is not None and (not isinstance(old, str) or not old or old in properties
+                                    or [s.get("renamedFrom") for s in properties.values()].count(old) > 1):
+                raise ValueError(f"declaration {path}: {where}.{key}.renamedFrom must name one old key no other "
+                                 "key here uses")
         for key in ("additionalProperties", "items"):
             if isinstance(schema.get(key), dict):
                 walk(schema[key], f"{where}.{key}")
@@ -148,6 +155,24 @@ def validate(value, schema, where, root):
     if isinstance(value, list):
         for index, item in enumerate(value):
             validate(item, schema.get("items", {}), f"{where}[{index}]", root)
+
+
+def rename(value, schema, where, layer, renamed, path=""):
+    """`value` with each key read under its old `renamedFrom` name moved to its current name, recorded in
+    `renamed`. A layer that sets both names is an error, since neither one can win silently."""
+    if not isinstance(value, dict):
+        return value
+    properties = schema.get("properties") or {}
+    old = {sub["renamedFrom"]: key for key, sub in properties.items() if "renamedFrom" in sub}
+    out = {}
+    for key, item in value.items():
+        new = old.get(key, key)
+        if new != key:
+            if new in value:
+                raise ValueError(f"{where}.{key}: set only {join(path, new)}; {key} is its old name")
+            renamed.append({"layer": layer, "from": join(path, key), "to": join(path, new)})
+        out[new] = rename(item, properties.get(new) or {}, f"{where}.{key}", layer, renamed, join(path, new))
+    return out
 
 
 def defaults(schema):
@@ -250,13 +275,14 @@ def resolve(root, section, declaration, personal=None, config=None, strict=False
         for index, entry in enumerate(private.get("repositories", [])):
             if matches(entry.get("match"), root, remote):
                 layers.append((f"{TARGETED}[{index}]", mine, entry.get("sections", {}).get(section)))
-    sources, used, overrides, ignored = {}, [], set(), []
+    sources, used, overrides, ignored, renamed = {}, [], set(), [], []
     mark(base, "default", sources, "")
     sources.pop("", None)
     values = base
     for name, path, data in layers:
         if data is None:
             continue
+        data = rename(data, schema, f"{name} {section}", name, renamed)
         if declared.get("shared") and not strict and isinstance(data, dict):
             unknown = sorted(data.keys() - schema["properties"].keys())
             ignored += [{"layer": name, "key": key} for key in unknown]
@@ -277,7 +303,7 @@ def resolve(root, section, declaration, personal=None, config=None, strict=False
         "repository": {"root": str(root), "remote": remote},
         "config": str(shared_path) if shared else None,
         "values": values, "sources": sources, "layers": used,
-        "personal_overrides": sorted(overrides), "files": files, "ignored": ignored,
+        "personal_overrides": sorted(overrides), "files": files, "ignored": ignored, "renamed": renamed,
         "revision": hashlib.sha256(json.dumps(inputs, sort_keys=True).encode()).hexdigest(),
     }
 

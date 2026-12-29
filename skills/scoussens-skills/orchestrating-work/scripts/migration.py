@@ -1,6 +1,7 @@
 """Preview and compare a lead-wide cutover. persistence owns the fence, replacements and checkpoints."""
 
 import json
+import tempfile
 from contextlib import ExitStack
 from pathlib import Path
 
@@ -10,6 +11,7 @@ import lifecycle
 import persistence as store
 import planning
 import run
+import skills_config
 
 
 def members(records, handle):
@@ -20,7 +22,26 @@ def members(records, handle):
     runs, broken = store.runs_of(records, {g["id"] for g in goals})
     if faults or broken or not runs:
         raise store.Refusal((faults + broken or ["missing run history"])[0])
+    empty = [g["id"] for g in goals if not g["members"]]
+    if empty:
+        raise store.Refusal(f"no run links to goal {empty[0]}; restore its runs before migrating")
+    if any("members" not in json.loads(store.goal_path(records, g["id"]).read_bytes()) for g in goals):
+        # Without a saved list, only the parent links name the runs, so a lost link would drop its run.
+        for workspace in store.run_dirs(records):
+            link, _ = store.read_record(store.parent_path(workspace))
+            if (not link or not store.goal_path(records, link.get("goal")).exists()) and expects_goal(workspace, handle, link):
+                raise store.Refusal(f"{workspace} has no parent.json that names an existing goal; restore it, or import "
+                                    "the run with the original recorder if it never had a goal, before migrating")
     return lead, goals, runs
+
+
+def expects_goal(workspace, handle, link):
+    """Whether this may be the lead's run. Runs from before schema 7 can predate goals and stay unattached."""
+    try:
+        meta = json.loads((workspace / "state.json").read_bytes())["run"]
+        return meta["writer"] == handle and (link is not None or meta["schemaVersion"] >= 7)
+    except (OSError, ValueError, KeyError, TypeError):
+        return True
 
 
 def snapshot(records, handle):
@@ -33,11 +54,11 @@ def snapshot(records, handle):
         if meta["writer"] != handle or current.lead["id"] != lead["id"]:
             raise store.Refusal(f"{workspace}: inconsistent ownership; reconcile the original writer first")
         version = current.upgraded_from or run.SCHEMA_VERSION
-        if version not in (7, run.SCHEMA_VERSION) or not meta.get("planDigest") or current.plan_edited():
+        if not 7 <= version <= run.SCHEMA_VERSION or not meta.get("planDigest") or current.plan_edited():
             raise store.Refusal(f"{workspace}: establish the last consistent schema 7 plan with the matching recorder first")
         if current.quality_fault or current.ledger_fault:
             raise store.Refusal(current.quality_fault or current.ledger_fault)
-        if version == run.SCHEMA_VERSION and meta.get("policyRevision") != binding.policy_revision(meta):
+        if version > 7 and meta.get("policyRevision") != binding.policy_revision(meta):
             raise store.Refusal(f"{workspace}: policy revision mismatch; recover the original settings")
         data = lifecycle.load(workspace)
         effects.extend(op["id"] for op in data["operations"] if op["status"] in ("intended", "uncertain"))
@@ -50,7 +71,8 @@ def snapshot(records, handle):
                                  "rulings": run.plan_digest(current.ledger), "evidence": store.file_sha(workspace / "quality.json")}
         out = current.overview(across=False)
         views.append((workspace.name, out))
-        settings, revision = run.load_settings(meta["root"])
+        settings, revision = run.load_settings(meta["root"], known=current.settings.get("models"))
+        run.sibling("kickoff").apply(settings, current.plan)
         changed = {k: {"frozen": current.settings.get(k), "resolved": v} for k, v in settings.items()
                    if k not in ("sources", "context") and current.settings.get(k) != v}
         question = launch_policy.legacy_question(meta, current.state["attention"]) if version == 7 else None
@@ -70,7 +92,10 @@ def check_source(records, lead, files):
     locator, fault = store.read_locator(lead["store"], lead["id"])
     if fault or not locator or store.read_locator(lead["store"], store.lead_id(lead["handle"])) != (locator, None):
         raise store.Refusal(fault or "verify a whole-generation checkpoint with the original runtime before cutover")
-    store.checked_files(locator)
+    lost = sorted(name for name in store.checked_files(locator).keys() - files.keys()
+                  if name.startswith(".orchestrate/") and Path(name).name not in store.TRANSIENT)
+    if lost:
+        raise store.Refusal(f"the latest checkpoint holds {lost[0]}, which is missing here; restore it before migrating")
     for name in store.generation_targets(files):
         store.check_fallback(records.parent / name, json.loads(files[name]))
 
@@ -92,6 +117,39 @@ def rollback_window(records, lead, files):
     if binding.fingerprint(window["previous"]) != window["previousBinding"]:
         raise store.Refusal("the matching previous runtime is unavailable; restore its verified installation")
     return window, store.checked_files(window["before"])
+
+
+def rehearse(args):
+    """Fork the pinned generation, including its ledger, without connecting the copy to the live store."""
+    root = Path(args.root).resolve()
+    records = root / ".orchestrate"
+    with store.records_lock(records):
+        store.require_consistent_history(records)
+        lead, _, runs = members(records, args.handle)
+        files = store.files_of(records, lead["id"])
+        rollback_window(records, lead, files)
+        if store.pending(records):
+            raise store.Refusal("reconcile pending operations before rehearsing")
+        config = skills_config.repository_path(root)
+        if config.is_file():
+            files[skills_config.REPOSITORY_FILE] = config.read_bytes()
+    folder = Path(tempfile.mkdtemp(prefix="launch-rehearsal-")).resolve()
+    copy = folder / "root"
+    lead.update(store=str(folder / "store"), rehearsal=True)
+    files[store.lead_path(records, lead["id"]).relative_to(root).as_posix()] = store.encode(lead)
+    for workspace in runs:
+        path = (workspace / "state.json").relative_to(root).as_posix()
+        state = lifecycle.unpack_releases(json.loads(files[path]))
+        state["run"]["root"] = str(copy)
+        files[path] = run.encode_state(state)
+    for name, content in files.items():
+        path = copy / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(content)
+    if store.ledger_files(copy)[0] != store.ledger_files(root)[0]:
+        raise store.Refusal(f"ledger configuration differs; discard {folder} and reconcile the settings")
+    return {"root": str(copy), "store": lead["store"], "runs": [ws.name for ws in runs],
+            "next": "Use only this root and store. Resume, verify rulings and reserve here. Never launch or send."}
 
 
 def preview(records, handle, direction):
@@ -127,7 +185,7 @@ def upgraded(files, lead, goals, runs):
     for ws in runs:
         prefix = f".orchestrate/{ws.name}/"
         plan = json.loads(files[prefix + "plan.json"])
-        state = json.loads(files[prefix + "state.json"])
+        state = lifecycle.unpack_releases(json.loads(files[prefix + "state.json"]))
         meta = state["run"]
         if meta["schemaVersion"] == 7:
             question = launch_policy.legacy_question(meta, state["attention"])
@@ -137,6 +195,8 @@ def upgraded(files, lead, goals, runs):
             meta["settings"].setdefault("context", {"root": meta["root"], "revision": meta["settingsRevision"]})
             meta["settings"].setdefault("sources", {"determination": meta["settings"].get("determinationSource", "unknown")})
         meta["schemaVersion"] = run.SCHEMA_VERSION
+        run.delegate_terms(state)
+        run.seat_keys(state)
         planning.assign_keys(meta, plan)
         meta["policyRevision"] = binding.policy_revision(meta)
         meta["revision"] += 1
@@ -153,12 +213,16 @@ def upgraded(files, lead, goals, runs):
             data["epoch"] = {"id": data["epoch"]["id"] + 1, "needsEntry": True, "by": None, "startedAt": None}
             result[name] = store.encode(data)
     for goal in goals:
-        if goal["id"] in changes and not goal.get("launchPolicy"):
+        name = f".orchestrate/goals/{goal['id']}.json"
+        unlisted = "members" not in json.loads(files[name])  # the reader filled the list from the parent links
+        clarify = goal["id"] in changes and not goal.get("launchPolicy")
+        if clarify:
             goal["launchPolicy"] = [{"scope": goal["id"], "source": "legacy", "ceiling": None,
                                      "clarify": changes[goal["id"]]}]
+        if clarify or unlisted:
             goal["schemaVersion"] = store.SCHEMA_VERSION
             goal["revision"] += 1
-            result[f".orchestrate/goals/{goal['id']}.json"] = store.encode(goal)
+            result[name] = store.encode(goal)
     lead["schemaVersion"] = store.SCHEMA_VERSION
     lead["revision"] += 1
     lead["binding"] = binding.fingerprint(binding.SKILL)

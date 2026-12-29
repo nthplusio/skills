@@ -43,7 +43,9 @@ from pathlib import Path
 
 import binding
 import coordination
+import decisions
 import findings
+import intake
 import planning
 
 RECORD = "quality.json"
@@ -150,7 +152,7 @@ def save(workspace, record):
     record["revision"] = record.get("revision", 0) + 1
     store = recorder().sibling("persistence")
     store.atomic_write(path, store.encode(record))
-    store.saved(workspace)
+    store.changed(workspace)
 
 
 def plan_criteria(plan):
@@ -277,7 +279,7 @@ def ruling_line(ledger, ident):
     if found.get("supersededBy"):
         return f"- {ident} superseded by {found['supersededBy']['by']}; do not rely on it"
     said = found["ruling"]["text"] if found.get("ruling") else found["question"]
-    note = "" if found["status"] in ("answered", "standing") else "; do not rely on it"
+    note = "" if decisions.in_force(found) else "; do not rely on it"
     return f"- {ident} {found['status']} [{fingerprint(ledger, ident)}]: {one_line(said)}{note}"
 
 
@@ -310,11 +312,11 @@ def authorize_amendment(ledger, ident, scope):
         raise Refusal(f"{ident} is not in the decision ledger; an amendment needs a recorded ruling")
     if found.get("supersededBy"):
         raise Refusal(f"{ident} was superseded by {found['supersededBy']['by']}")
-    owner = found["kind"] == "ask" and found["status"] == "answered"
-    if scope == "run" and not owner:
+    force = decisions.in_force(found)
+    if scope == "run" and force != "ruling":
         raise Refusal(f"{ident} is a {found['kind']} entry with status {found['status']}; a run criterion is the "
                       "owner's, so only an answered ask changes it")
-    if not owner and not (found["kind"] == "decided" and found["status"] == "standing"):
+    if not force:
         raise Refusal(f"{ident} has status {found['status']}; only an answered ask or a standing decision "
                       "changes a task criterion")
 
@@ -389,6 +391,9 @@ def block(record, plan, ledger, name, brief=None):
     extra = brief.get("decisions", [])
     lines = ["## Criteria", "These criteria are quoted verbatim from the run's frozen record. Do not reword them; "
              "report against their ids."]
+    if request := task.get("request"):
+        lines.append(f"Owner request: {request}" if not brief.get("internal") else
+                     f"Request: {request} (author unverified at assignment; internal work only, no approval)")
     for item in active(record, set(scopes)):
         lines.append(f"- {item['id']}: {item['text']}")
     if fit := task.get("fit"):
@@ -408,11 +413,17 @@ def block(record, plan, ledger, name, brief=None):
 
 SAVE_BRIEF = """Before you start, save this brief unedited to `{path}`. If you are ever unsure what your task is, as after your context was compacted, read that file. It replaces anything earlier in your conversation, including its first message."""
 
-WORKING_RULES = """Work on this task until it is finished or blocked, then send the handoff. Nothing restarts you once your turn ends, so do not end a turn on what you will do next: keep working, or send a handoff with `partial` or `blocked` that says what is left. A question or a side request from the lead does not end the task: answer it and keep working."""
+WORKING_RULES = """Work on this task until it is finished or blocked, then send the handoff. Nothing restarts you once your turn ends, so do not end a turn on what you will do next: keep working, or send a handoff with `partial` or `blocked` that says what is left. A question or a side request from the lead does not end the task: answer it and keep working.
+
+If the lead tells you to pause, start nothing new. Finish or undo the step you are on, save your work where your boundaries allow, then send a `partial` handoff. Name the first action on return under Notes.
+
+If you loosen a check to make it pass, such as raising a limit, adding an exception or skipping a test, say so and why under Notes. It needs independent proof."""
+
+PLAYBOOK = """Load the `following-playbooks` skill and follow its `{name}` playbook. This brief decides scope, permissions, checks and the handoff format; where the two differ, follow this brief. Put the evidence the playbook asks for under {evidence} or Notes, with any `Playbook feedback:` line under Notes. If you cannot load the skill or it has no such playbook, say so under Notes and work from this brief."""
 
 MONITOR_RULES = """Keep checking the latest watch list until the lead suspends or dismisses you. Do not edit the plan, ledger, recorder or deliverable. Never launch, restart or close workers. When dismissed, save the handoff for the lead to collect. Do not send a completion alert for yourself."""
 
-FINDING_RULE = """Under Notes include one `Findings: ` line with a JSON array, [] only if you found no defects or advisories. A verifier-failed verdict needs a defect. Give each a stable local id, claim, evidence, criteria (IDs), severity (defect or advisory), role responsible for repair and exact result. Example: {"id":"movement","claim":"Missed a step","evidence":"Step 3 absent in trace","criteria":["R1"],"severity":"defect","role":"verifier","result":{"kind":"revision","of":"run","ref":"<full commit>"}}. For a file use {"kind":"file","path":"<absolute path>","digest":"<SHA-256>"}. Report defects even if a replay passed."""
+FINDING_RULE = """Under Notes include one `Findings: ` line with a JSON array, [] only if you found no defects or advisories. A verifier-failed verdict needs a defect. Give each a stable local id, claim, evidence, criteria (IDs, or [] for an advisory that concerns none of them), severity (defect or advisory), role responsible for repair and exact result. Example: {"id":"movement","claim":"Missed a step","evidence":"Step 3 absent in trace","criteria":["R1"],"severity":"defect","role":"verifier","result":{"kind":"revision","of":"run","ref":"<full commit>"}}. For a file use {"kind":"file","path":"<absolute path>","digest":"<SHA-256>"}. Report defects even if a replay passed. Call something a defect only when you can show it: a failing run, a wrong result, or a statement this work made false. Run the same check on the starting version. If it already failed there, report an `advisory` with both runs, unless this work copies the problem, newly reaches it, or a criterion requires it fixed."""
 
 WORKER_HANDOFF = """Your final message is your handoff; the lead reads nothing else. Use exactly these headings, each on its own line with its value on the next line.
 
@@ -437,6 +448,7 @@ Findings: <JSON array>
 """
 
 VERIFIER_HANDOFF = """- Run the code or inspect the actual result. Reading a diff or a summary is not a check.
+- Use the result the way the person or program it serves would. Under What I ran, list each thing you tried and what happened.
 - Do not change the target's files. Commit only your own scripts and notes.
 - If the environment stops you, report `verifier-blocked`. Do not report a weaker pass for a check you could not run.
 - Under Findings, give each criterion id above with met or not met and its evidence. A criterion you did not check is not met.
@@ -467,7 +479,7 @@ def where(row):
     return (row.get("integration") or {}).get("commit") or row.get("headCommit") or row.get("branch")
 
 
-def brief_text(record, plan, ledger, meta, rows, name, report, save_to, candidate=None):
+def brief_text(record, plan, ledger, meta, rows, name, report, save_to, candidate=None, excludes=()):
     """The whole brief for a task's next attempt, generated from the plan and the frozen criteria."""
     scopes, task = task_scopes(plan, name)
     row = rows.get(name, {})
@@ -478,12 +490,12 @@ def brief_text(record, plan, ledger, meta, rows, name, report, save_to, candidat
     monitor = coordination.is_monitor(task)
     if monitor:
         if task.get("seat") not in ("mechanical", "worker_mechanical"):
-            raise Refusal("use the cheapest configured worker_mechanical seat for the standing monitor")
+            raise Refusal("use the cheapest configured mechanical seat for the standing monitor")
         report = (f"{report} " if report else "") + (
             "Watch only the current watch list from the lead. Confirm its receipt in your own activity. "
             "Follow the standing monitor protocol in references/coordination.md. Message the lead once per "
             "assignment on error, stall or completion without a report. Send no routine updates.")
-    elif task.get("agent", "owner") == "owner":
+    elif task.get("agent", "delegate") == "delegate":
         report = (f"{report} " if report else "") + (
             f"Save the exact handoff before notifying `{meta['writer']}`. Send one report-back message with "
             f"`{meta['runId']}/{name}@{attempt}`, status and handoff location, even for file transfer. "
@@ -506,6 +518,9 @@ def brief_text(record, plan, ledger, meta, rows, name, report, save_to, candidat
                 "launch agents, ask the owner or act on permissions."]
     if task.get("brief"):
         out += ["", task["brief"]]
+    if task.get("playbook"):
+        out += ["", "## Playbook", PLAYBOOK.format(
+            name=task["playbook"], evidence="What I ran" if task["type"] == "verifier" else "What I did")]
     if row.get("history") and (review := row["history"][-1].get("reassessment")):
         out += ["", "## Revised approach", f"Evidence: {review['evidence']}", review["approach"]]
     if row.get("history") and (prior := row["history"][-1].get("briefPath")):
@@ -530,6 +545,7 @@ def brief_text(record, plan, ledger, meta, rows, name, report, save_to, candidat
         out.append(f"- Pushing branches is {'allowed' if may_push else 'not allowed'}.")
     if authority.get("offLimits"):
         out.append(f"- Do not touch: {', '.join(authority['offLimits'])}")
+    out += [f"- Not part of this goal: {text}" for text in excludes]
     if task.get("verifies"):
         target = next(t for t in plan["tasks"] if t["name"] == task["verifies"])
         out += ["", "## What you check", f"Target `{target['name']}`: {target['scopedGoal']}",
@@ -558,15 +574,57 @@ def brief_text(record, plan, ledger, meta, rows, name, report, save_to, candidat
 def brief_problem(record, plan, ledger, name, text, workspace, brief=None):
     """Why this brief cannot be dispatched under the frozen criteria, or None."""
     expected = block(record, plan, ledger, name, brief)
-    if expected in text:
+    headings = re.findall(r"^## Criteria$", text, re.M)
+    carried = re.findall(rf"^{re.escape(MARKER)} (\S+)", text, re.M)
+    if len(headings) > 1 or len(carried) > 1:
+        return f"the brief for {name} contains multiple criteria blocks or digest lines"
+    _, task = task_scopes(plan, name)
+    if task["type"] == "verifier" and not task.get("verifies"):
+        same = expected in text
+    else:  # Its own criteria and rulings decide. The run-wide digest also moves when another task gains criteria.
+        same = expected.rsplit(" (criteria ", 1)[0] + " (criteria " in text
+    if same and headings:
         return None
     current = expected.rsplit(MARKER, 1)[1].split()[0]
-    carried = re.findall(rf"^{re.escape(MARKER)} (\S+)", text, re.M)
     fix = f"generate it again with `{CLI} brief {workspace} --task {name}`"
+    if carried == [current]:
+        actual = text[text.find("## Criteria"):].splitlines(keepends=True)
+        for i, line in enumerate(expected.splitlines(keepends=True)):
+            if i >= len(actual) or actual[i] != line:
+                return (f"the brief for {name} quotes the current digest but criteria block line {i + 1} differs: "
+                        f"expected {line.rstrip()!r}, got {actual[i].rstrip() if i < len(actual) else '(missing)'!r}")
     if carried:
         return (f"the brief for {name} quotes criteria digest {carried[-1]}, and the current one is {current}: a "
                 f"criterion, an amendment or a ruling changed since it was written. Send the agent a current brief; {fix}")
     return f"the brief for {name} lacks its criteria block; {fix}, or for a follow-up add its --block-only output"
+
+
+def received_criteria(text):
+    """Hash the whole block as issued, not just the digest printed in it."""
+    starts = list(re.finditer(r"^## Criteria$", text, re.M))
+    ends = list(re.finditer(rf"^{re.escape(MARKER)} .*(?:\n|$)", text, re.M))
+    if len(starts) == len(ends) == 1 and starts[0].start() < ends[0].start():
+        return sha(text[starts[0].start():ends[0].end()])
+
+
+def correction_problem(run, row, issued, text, stale):
+    """A corrected inbox cannot borrow another assignment's criteria or verification target."""
+    name = row["name"]
+    identity = (f"You are a {row['type']} in run `{run.meta['runId']}`, task `{name}`, attempt {issued['attempt']}. "
+                f"The lead is `{issued['writer']}`.")
+    if not text.startswith(identity):
+        return "the corrected brief must identify the original run, task, attempt and lead"
+    if not issued.get("criteria") or issued["criteria"] != received_criteria(text):
+        if issued.get("criteria") == sha(block(run.quality, run.plan, run.ledger, name, issued)) and stale:
+            return stale
+        return "the corrected brief must quote the originally issued criteria and rulings verbatim"
+    if candidate := issued.get("candidate"):
+        if f"- Check the integrated candidate `{candidate['commit']}`." not in text.splitlines():
+            return "the corrected brief must name the original integration candidate"
+    if result := issued.get("result"):
+        for item in result.get("files", [result]):
+            if f"Check `{item['path']}` (SHA-256 `{item['digest']}`)." not in text.splitlines():
+                return f"the corrected brief must name the original file and digest for {item['path']}"
 
 
 # --------------------------------------------------------------------------
@@ -685,6 +743,15 @@ def ruling_gaps(run):
     return gaps
 
 
+def checked_revision(check, observed):
+    result = check["result"]
+    if result["of"] == "run" and check["outcome"] == "pass":
+        reviewed = observed.get("closing", {}).get(check.get("verifier"))
+        if reviewed:
+            return reviewed
+    return observed["revisions"].get(result["of"])
+
+
 def assess(record, check, seen, by_id, observed, *, only=None):
     """Evaluate the shared result and the requested criteria. A dependency on a whole check needs them all."""
     if check["id"] in seen:
@@ -710,7 +777,7 @@ def assess(record, check, seen, by_id, observed, *, only=None):
         if observed["files"][result["path"]] != result["digest"]:
             return False, f"{result['path']} changed or cannot be read since the check"
     elif result["kind"] == "revision":
-        current = observed["revisions"].get(result["of"])
+        current = checked_revision(check, observed)
         if current is None:
             return False, f"the current revision of {result['of']} cannot be observed, so the check is reopened"
         if not (current.startswith(result["ref"]) or result["ref"].startswith(current)):
@@ -774,7 +841,7 @@ def summary(record, plan, observed, live_scopes, *, details=False):
 
 def current_proof(record, check, observed, checks):
     result = check["result"]
-    if result["kind"] == "revision" and observed["revisions"].get(result["of"]) != result["ref"]:
+    if result["kind"] == "revision" and checked_revision(check, observed) != result["ref"]:
         return False
     return (check["outcome"] == "pass" and check["reviewer"] not in check["producers"]
             and ("reviewers" not in observed or check["reviewer"] in observed["reviewers"])
@@ -790,6 +857,38 @@ def recorder():
     sys.dont_write_bytecode = True  # a compiled copy inside the skill folder would ship as a binary file
     import run
     return run
+
+
+def closing_revisions(run, top, head):
+    """Keep a recorded pass at its original candidate, never substitute that revision for HEAD globally."""
+    if not head or not run.tracks_closeout or run.ledger_fault or run.quality_fault or run.plan_edited():
+        return {}
+    candidates = {}
+    for check in (run.quality or {}).get("checks", []):
+        result = check["result"]
+        row = run.rows.get(check.get("verifier"))
+        if (check["outcome"] != "pass" or result.get("of") != "run" or not row or not run.passed(row)
+                or run.superseded(row["name"]) or row["agentId"] != check["reviewer"]
+                or row["attempts"] != check["attempts"].get(row["name"])):
+            continue
+        evidence = run.evidence(row)
+        if not evidence or not evidence["checked"] or run.wrong_commit(row):
+            continue
+        revision = evidence["candidate"]["commit"]
+        if head != revision and revision.startswith(result["ref"]):
+            candidates[row["name"]] = revision
+    if not candidates or any(run.stale(row) for row in run.rows.values()
+                             if row["status"] != "pruned" and not run.superseded(row["name"])):
+        return {}
+    repo_plan = recorder().sibling("repo_plan")
+    try:
+        records = repo_plan.Records(run, None)
+        generated = repo_plan.render(run, records.entries)
+        valid = {revision for revision in set(candidates.values())
+                 if findings.record_history(run, top, revision, head, records, generated)}
+    except (OSError, ValueError):
+        return {}
+    return {name: revision for name, revision in candidates.items() if revision in valid}
 
 
 def observations(run):
@@ -811,6 +910,7 @@ def observations(run):
                 paths.add(item["path"])
     return {"attempts": {n: r["attempts"] for n, r in run.rows.items()},
             "vetoes": recorder().sibling("decisions").invalidated(run.ledger) if run.ledger else {},
+            "closing": closing_revisions(run, top, head),
             "revisions": revisions, "at": run.at, "files": {path: file_digest(path) for path in paths}}
 
 
@@ -825,7 +925,7 @@ def final_inputs(run):
 def attempt_brief(record, row):
     """Generating the next brief does not replace the one the current verifier received."""
     if row["history"] and (issued := row["history"][-1].get("reservation", {}).get("issued")):
-        return issued
+        return {**issued, "digest": row["history"][-1]["reservation"]["brief"]}
     # Older dispatches kept their inputs only in the quality record.
     brief = record["briefs"].get(row["name"], {})
     if brief.get("attempt") != row["attempts"]:
@@ -966,10 +1066,7 @@ def locked(args, body):
                 run_module.seen_check(run, args.seen)
                 if run.ledger_fault:
                     raise Refusal(run.ledger_fault)
-            receipt = body(run)
-            if isinstance(receipt, dict) and not receipt.get("unchanged"):
-                run.refresh_views()
-            return receipt
+            return body(run)
     except (run_module.Refusal, run_module.sibling("persistence").Refusal) as err:
         raise Refusal(str(err))
 
@@ -1032,6 +1129,8 @@ def cmd_amend(args):
         if ruling["kind"] == "ask":
             proof = recorder().sibling("directives").authority(run, args.decision, "amend",
                                                               criterion=args.criterion or args.add_to)
+            if proof["host"] in intake.LOOKUP:
+                recorder().sibling("amp_cards").check_amendment(run, proof, args.text)
             source = proof["id"]
         if run.settings.get("seatPlan") and ruling["kind"] == "decided":
             policy = ruling.get("determination")
@@ -1099,15 +1198,24 @@ def cmd_brief(args):
         problems = drift(record, run.plan)
         if problems:
             raise Refusal("the plan and the frozen criteria disagree: " + "; ".join(problems))
-        task_scopes(run.plan, args.task)
+        _, task = task_scopes(run.plan, args.task)
+        if args.candidate_ref and (args.block_only or not run.final(run.rows[args.task])
+                                   or not recorder().top_of(run.meta["root"])):
+            raise Refusal("--candidate-ref goes with the full brief of a final check (a verifier with no verifies) in a "
+                          f"Git repository; {args.task} is not one")
         for ident in args.decision or []:
             if entry(run.ledger, ident) is None:
                 raise Refusal(f"{ident} is not in the decision ledger")
         previous = record["briefs"].get(args.task, {})
         cited = sorted(set(args.decision or []) | set(previous.get("decisions", [])))
+        required = recorder().sibling("directives").citations(run, task)
+        if missing := required.difference(cited):
+            raise Refusal("the linked request requires " + " ".join(f"--decision {key}" for key in sorted(missing)))
         for ident in cited:
             recorder().sibling("directives").design(run, ident)
         brief = {"decisions": cited, "at": now()}
+        if getattr(run, "goal", {}).get("routes", {}).get(task.get("request"), {}).get("internal"):
+            brief["internal"] = True
         row = run.rows[args.task]
         if row["history"] and not row["history"][-1].get("reservation", {}).get("issued"):
             current = attempt_brief(record, row)
@@ -1133,14 +1241,18 @@ def cmd_brief(args):
         else:
             save_to = args.save_to or str(run.workspace / "inbox" / f"{args.task}.brief.md")
             candidate = None
-            if run.final(row) and (top := recorder().top_of(run.meta["root"])) and recorder().commit_of(top, "HEAD"):
-                brief["candidate"] = run.candidate_for(top, args.task, "HEAD", None)
+            ref = args.candidate_ref or "HEAD"
+            if run.final(row) and (top := recorder().top_of(run.meta["root"])) and (
+                    args.candidate_ref or recorder().commit_of(top, ref)):
+                brief["candidate"] = run.candidate_for(top, args.task, ref, None)
                 candidate = brief["candidate"]["commit"]
             text = brief_text(record, run.plan, run.ledger, run.meta, run.rows, args.task,
-                              args.report, save_to, candidate)
+                              args.report, save_to, candidate,
+                              (recorder().sibling("goal_gate").limits(getattr(run, "goal", None)) or {}).get("excludes", ()))
         brief.update(digest=sha(text.rstrip().encode()), attempt=row["attempts"] + 1,
                      plan=run.meta["planDigest"], writer=run.meta["writer"])
         if not args.block_only:
+            brief["assignmentDigest"] = recorder().assignment_digest(run.plan)
             history = record.setdefault("issuedBriefs", {}).setdefault(args.task, {})
             history.setdefault(brief["digest"], []).append({k: v for k, v in brief.items() if k not in ("first", "previous")})
         save(run.workspace, record)
@@ -1203,8 +1315,10 @@ def cmd_check(args):
         if args.outcome == "pass" and args.reviewer in made:
             raise Refusal(f"{args.reviewer} produced what these criteria judge, and no producer approves its own "
                           "output; have an independent verifier check it and record that verifier as --reviewer")
+        observed = observations(run)
         if args.outcome == "pass" and run.tracks_closeout:
-            if not reviewer or run.superseded(reviewer["name"]) or run.moved(reviewer):
+            if (not reviewer or run.superseded(reviewer["name"]) or reviewer["name"] in observed["closing"]
+                    or run.observe_candidate(reviewer, observed)):
                 raise Refusal("passing evidence needs a successful current final verifier handle; verify changed inputs again")
             claim = reviewer["history"][-1].get("claim")
             if claim and not set(args.criterion) <= set(claim["proves"]):
@@ -1218,7 +1332,7 @@ def cmd_check(args):
                  "outcome": args.outcome, "expected": args.expected, "observed": args.observed,
                  "method": args.method, "reviewer": args.reviewer, "producers": sorted(made),
                  "result": result, "freshUntil": args.fresh_until, "dependsOn": args.depends_on or [],
-                 "vetoes": observations(run)["vetoes"],
+                 "vetoes": observed["vetoes"],
                  "attempts": {name: row["attempts"] for name, row in run.rows.items() if name in scopes or
                               ("run" in scopes and (not run.tracks_closeout or row["type"] != "verifier"))},
                  "at": now()}
@@ -1333,6 +1447,7 @@ def cmd_triage(args):
             require("decision", "basis")
             decision.update(limitation_authority(run, args.finding, args.decision))
         elif action == "reject":
+            args.contrary = "\n".join(args.contrary or [])
             require("contrary")
         elif action == "resolve":
             require("proof")
@@ -1363,6 +1478,7 @@ def cmd_status(args):
             "criteria": [{k: c[k] for k in ("id", "scope", "status", "version", "text")} for c in record["criteria"]]}
 
 
+@intake.invocation()
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     sub = parser.add_subparsers(dest="command", required=True)
@@ -1388,6 +1504,8 @@ def main(argv=None):
     p.add_argument("--report", help="adapter instructions for saving the handoff and reporting back")
     p.add_argument("--save-to", metavar="PATH", help="Tell the worker where to save the brief. This command "
                    "prints to stdout; redirect it to write a file.")
+    p.add_argument("--candidate-ref", metavar="REF", help="a final check only: the branch that holds the merged work it "
+                   "checks; defaults to HEAD. dispatch then uses the same ref")
     p.add_argument("--block-only", action="store_true")
     p = sub.add_parser("check")
     p.add_argument("workspace")
@@ -1425,8 +1543,9 @@ def main(argv=None):
     p.add_argument("--finding", required=True)
     p.add_argument("--disposition", required=True,
                    choices=("fix", "investigate", "wait", "defer", "limitation", "reject", "resolve"))
-    for name in ("dependency", "party", "trigger", "task", "basis", "decision", "contrary", "proof"):
+    for name in ("dependency", "party", "trigger", "task", "basis", "decision", "proof"):
         p.add_argument(f"--{name}")
+    p.add_argument("--contrary", action="append", help="evidence against the claim; repeat it for each run")
     p = sub.add_parser("status")
     p.add_argument("workspace")
     args = parser.parse_args(argv)

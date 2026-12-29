@@ -3,7 +3,7 @@ name: harness-discovery
 description: >-
   Discovers agent capabilities and repository ticket conventions, saving
   sourced facts by harness and mapping each harness's own agents onto the
-  pack's owner and helper terms. Covers sessions, subagents, wake-ups, skills,
+  pack's delegate and helper terms. Covers sessions, subagents, wake-ups, skills,
   instructions, questions, models, and HTML destinations. Use when pstack-sync,
   dashboard, or another caller needs discovery, when a saved evaluation is due,
   or for /harness-discovery. For one saved fact, read that field instead of
@@ -95,13 +95,14 @@ the `due` result, and existing observations are known.
 
 ## 2. Inspect capabilities and repository conventions
 
-A **work owner** is an independently addressable conversation or process that
+A **delegate** is an independently addressable conversation or process that
 can receive an assignment and be revisited. A **helper** performs bounded work
 within an assignment. Classify tools by behavior, even if the harness calls
 both sessions or subagents.
 
-Owner and helper are this pack's terms. Callers plan in them and read `terms`
-to learn what this harness calls each one. Under `terms.owner` and
+Delegate and helper are this pack's terms; "owner" means only the person the
+work serves. Callers plan in them and read `terms` to learn what this harness
+calls each one. Under `terms.delegate` and
 `terms.helper`, list every kind of agent this session can start or address:
 
 - `native`: the harness's own name for it, such as thread, teammate, subagent
@@ -125,7 +126,7 @@ to learn what this harness calls each one. Under `terms.owner` and
   `user` when only the user can.
 - `notes` (optional): what a caller must know before choosing this kind.
 
-A term the harness cannot serve keeps an empty list. `owner_term` and
+A term the harness cannot serve keeps an empty list. `delegate_term` and
 `helper_term` name the kind a caller should reach for first under each term.
 
 Use read-only tool inventories, schemas, CLI help, and authoritative docs.
@@ -136,9 +137,9 @@ An absent convention is a discovery result, not permission to adopt a default.
 Fill [`assets/discovery.template.json`](assets/discovery.template.json).
 Each harness entry records the observation time, inspected sources, and:
 
-- Owners. Describe launch, inspect, message, collect, close/archive, and resume.
+- Delegates. Describe launch, inspect, message, collect, close/archive, and resume.
   Record shared, isolated, or selectable workspaces. Distinguish passive state
-  and conversation reads from operations that wake owners or request reports.
+  and conversation reads from operations that wake delegates or request reports.
   Describe pending user-input visibility, human-only gates, whether messages
   answer or queue, and direct conversation links or navigation by handle.
 - Helpers. Describe invocation, collection, caller blocking, and follow-up, and
@@ -154,7 +155,7 @@ Each harness entry records the observation time, inspected sources, and:
   Name the forge events a subscription can deliver (pushes, check results,
   reviews, review requests, merge-queue moves) and what it is scoped by, such
   as one pull request or a repository, and how to remove it.
-  Distinguish native notifications from owner-authored status messages. Keep
+  Distinguish native notifications from delegate-authored status messages. Keep
   inspection separate from completion collection. Record any authorization
   requirement and whether monitoring requires an active turn or manual resume.
 - Skills. Describe loading and instruction propagation, where project and
@@ -207,10 +208,10 @@ Each harness entry records the observation time, inspected sources, and:
   a field, and call one compaction one observation.
 - Questions. Describe the structured question tool, its limits, and when it may
   be used (`ask_user`), or `null` when questions go in the reply.
-- Models. Describe how to run a helper or owner on a named model
+- Models. Describe how to run a helper or delegate on a named model
   (`models.select`) and how to list the names this session accepts
   (`models.list`).
-- Evidence. Describe file transfer and retention before owner closure. A message
+- Evidence. Describe file transfer and retention before a delegate is closed. A message
   or commit ID does not transfer files between isolated environments.
 - Artifacts. List usable destinations, update operations, audiences, and optional
   native comment/message interaction. Local HTML can be an option. In a remote
@@ -228,7 +229,7 @@ observations and update facts that are missing or contradicted. Record uncertain
 in limitations rather than representing an unverified feature as supported.
 
 Discovery may write its repository report. It grants no permission to launch
-probe owners, publish artifacts, create schedules/subscriptions, or mutate trackers.
+probe delegates, publish artifacts, create schedules/subscriptions, or mutate trackers.
 Keep credentials, private receipts, chosen storage paths, shared-action approvals,
 run cadence, and current ticket assignments out of discovery.
 

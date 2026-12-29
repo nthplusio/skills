@@ -3,12 +3,12 @@
 import json
 import subprocess
 import sys
-from test_run import SCRIPT, Workspace
+from test_run import PINNED, SCRIPT, Workspace
 
 
 class Assignment(Workspace):
     research = {"name": "dates", "type": "worker", "scopedGoal": "Reconcile the two dates",
-                "seat": "worker_judgment", "seatReason": "Two sources disagree"}
+                "seat": "judgment", "seatReason": "Two sources disagree"}
 
     def enter(self):
         result = subprocess.run([sys.executable, "-B", str(SCRIPT), "resume", "--root", self.root,
@@ -104,9 +104,9 @@ class Assignment(Workspace):
     def test_usage_limit_routes_future_attempts_without_rewriting_live_work(self):
         config = self.root / ".nthplusio-skills" / "config.json"
         settings = json.loads(config.read_text())
-        backup = {"worker_judgment": "other/research@high", "worker_mechanical": "other/copy@medium",
+        backup = {"judgment": "other/research@high", "mechanical": "other/copy@medium",
                   "step_up": "other/hard@xhigh", "lead": "other/lead@high"}
-        settings["sections"]["orchestrate"] = {"backup_seats": backup}
+        settings["sections"]["orchestrate"] = {"seats": PINNED, "backup_seats": backup}
         config.write_text(json.dumps(settings))
         self.start({**self.research, "seat": "judgment"}, {**self.research, "name": "copy", "seat": "mechanical"},
                    {**self.research, "name": "unmapped", "seat": "standard"}, baseBranch=None, repoUrl=None)
@@ -129,7 +129,7 @@ class Assignment(Workspace):
         self.observe(worker)
         self.ok("sync", "--refresh-settings")
         self.assertEqual(self.ok("next")["modelProfile"], "backup")
-        self.assertIn("backup_seats.worker", self.refused("reserve", "--task", "unmapped"))
+        self.assertIn("backup_seats.general", self.refused("reserve", "--task", "unmapped"))
         self.assertEqual(self.ok("reserve", "--task", "copy")["model"], "other/copy@medium")
         self.observe(worker)
         self.ok("release", "--task", "copy")
@@ -168,7 +168,7 @@ class Assignment(Workspace):
         self.ok("reassess", "--task", "dates", "--evidence", "Worker missed conflicting dates twice",
                 "--approach", "Compare primary sources independently", "--capability-failure")
         self.assertEqual(self.ok("next")["retry"][0]["suggestedModel"], "other/hard@xhigh")
-        backup["worker_judgment"] = "other/replacement@medium"
+        backup["judgment"] = "other/replacement@medium"
         config.write_text(json.dumps(settings))
         self.ok("sync", "--refresh-settings")
         self.assertEqual(self.ok("next")["retry"][0]["suggestedModel"], "other/replacement@medium")
@@ -189,7 +189,7 @@ class Assignment(Workspace):
         config = self.root / ".nthplusio-skills" / "config.json"
         settings = json.loads(config.read_text())
         for model in ("inherit@max", "other/model", "other/model@high"):
-            settings["sections"]["orchestrate"] = {"backup_seats": {"worker_judgment": model}}
+            settings["sections"]["orchestrate"] = {"seats": PINNED, "backup_seats": {"judgment": model}}
             config.write_text(json.dumps(settings))
             if model != "other/model@high":
                 self.assertIn("model@effort", self.refused("sync", "--refresh-settings"))
@@ -256,7 +256,7 @@ class Assignment(Workspace):
         self.start(self.research, repoUrl=None, baseBranch=None)
         config = self.root / ".nthplusio-skills" / "config.json"
         config.write_text(json.dumps({"schema_version": 1, "sections": {"orchestrate": {
-            "seats": {"worker_judgment": "provider/selected@medium"}}}}))
+            "seats": {**PINNED, "judgment": "provider/selected@medium"}}}}))
         self.assertEqual(self.ok("next")["determination"]["level"], "balanced")
         self.ok("sync", "--refresh-settings")
         self.enter()
@@ -340,7 +340,7 @@ class Assignment(Workspace):
 
     def test_continuation_counts_prior_launches_and_cannot_adopt_a_sibling_worker(self):
         config = self.root / ".nthplusio-skills" / "config.json"
-        config.write_text(json.dumps({"schema_version": 1, "sections": {"orchestrate": {"limits": {"dispatches": 1}}}}))
+        config.write_text(json.dumps({"schema_version": 1, "sections": {"orchestrate": {"seats": PINNED, "limits": {"dispatches": 1}}}}))
         first = self.start(self.research, repoUrl=None, baseBranch=None)
         self.enter()
         self.observe()

@@ -1,5 +1,6 @@
 """Lead-wide upgrades exercised through fresh CLI processes, including the old reader when available."""
 
+from contextlib import contextmanager
 import io
 import json
 import shutil
@@ -7,14 +8,445 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 import zipfile
 from pathlib import Path
 
+import test_acceptance
+import test_intake
+import test_operations
 import test_run as base
+from test_intake import CardFixture
+
+
+class UpgradeStart(test_intake.HistoricalCards):
+    previous = "2126327610db91f273f44a804bb5d2c06da7e201"
+    inventory = test_operations.Operations.inventory
+
+    def test_finished_reviewer_switched_after_delivery_before_upgrade(self):
+        brief, report = self.root / "review.md", self.root / "result.md"
+        call = ("dispatch", "--task", "review", "--handle-id", "T-check", "--brief", brief, "--route", "transfer")
+        finish = ("complete", "--task", "review", "--attempt", 1, "--handle-id", "T-check",
+                  "--result", "finished", "--handoff", report)
+        with self.previous_writer():
+            self.publish()
+            self.enter()
+            self.observe()
+            result = self.attempt("dates")
+            brief.write_text(self.quality("brief", "--task", "review").stdout)
+            seat = self.ok("reserve", "--task", "review")
+            worker = {"handle": "T-check", "title": seat["title"], "state": "idle", "archived": False,
+                      "model": seat["model"], "routes": ["transfer"], "collect": ["report"]}
+            self.inventory(worker)
+            send = self.ok(*call, "--prepare")["send"]
+            delivery = {"id": send["id"], "state": "received"}
+            self.inventory({**worker, "delivery": delivery})
+            actual = f"{base.SONNET}@high"
+            done = {**worker, "model": actual, "delivery": {**delivery, "result": "reply-2"}}
+            report.write_text("## Verification\nunit-test-verified\n## Target\ndates\nFindings: []\n")
+            self.inventory(done)
+            self.assertIn("observe delivery", self.refused(*call, "--evidence", "reply-2"))
+            self.refused("release", "--task", "review", "--evidence", "reply-2")
+            self.refused(*finish)
+        self.upgrade()
+        obs = self.inventory(done)
+        action, = [a for a in self.ok("reconcile")["actions"] if a["do"] == "dispatch"]
+        self.assertIn(f"--model {actual}", action["command"])
+        self.assertIn("--reason", action["command"])
+        self.assertIn("--evidence reply-2", action["command"])
+        call += ("--evidence", "reply-2")
+        self.refused(*call)
+        self.refused(*call, "--model", actual, "--reason", " ")
+        reason = "Owner switched the reviewer before work started"
+        self.refused(*call, "--model", seat["model"], "--reason", reason)
+        self.refused(*call, "--model", actual, "--reason", reason, "--evidence", "old")
+        self.ok(*call, "--model", actual, "--reason", reason)
+        self.refused(*call, "--model", actual, "--reason", reason)
+        attempt, = self.row("review")["history"]
+        self.assertEqual(attempt["reservation"]["model"], seat["model"])
+        self.assertEqual((attempt["model"], attempt["send"]["model"]), (actual, actual))
+        self.assertEqual(attempt["send"]["receipt"], obs["id"])
+        exception, = json.loads((self.workspace / "lifecycle.json").read_bytes())["exceptions"]
+        self.assertEqual((exception["task"], exception["attempt"], exception["reason"]), ("review", 1, reason))
+        self.inventory(worker)
+        self.refused(*finish)
+        self.inventory(done)
+        self.ok(*finish)
+        own = self.quality("check", "--criterion", "R1", "--reviewer", "T-check", "--producer", "T-check",
+                           "--outcome", "pass", "--method", "compare", "--expected", "none", "--observed", "none",
+                           "--result-file", result)
+        self.assertIn("no producer approves its own", own.stderr)
+        self.check("--result-file", result)
+
+
+class UpgradeAttachedCard(unittest.TestCase):
+    def test_old_request_and_card_receipts_reserve_without_relinking(self):
+        archive = subprocess.run(["git", "archive", "--format=zip",
+                                  "008c7a2a50e8231be8c92b79924cda2a791b9505:skills/scoussens-skills/orchestrating-work"],
+                                 cwd=base.SKILL.parents[2], capture_output=True)
+        if archive.returncode:
+            self.skipTest("The pre-repair recorder is unavailable in this checkout")
+        with tempfile.TemporaryDirectory() as folder:
+            old = Path(folder)
+            with zipfile.ZipFile(io.BytesIO(archive.stdout)) as source:
+                source.extractall(old)
+            case = test_intake.AttachedCard()
+            self.addCleanup(case.doCleanups)
+            script = old / "scripts/run.py"
+            with patch.multiple(base, SCRIPT=script, DECISIONS=old / "scripts/decisions.py"), \
+                    patch.object(test_acceptance, "SCRIPT", script):
+                case.setUp()
+                case.prepare("D1a")
+                self.assertIn("different source part", case.quality("brief", "--task", "convert", "--decision", "D1").stderr)
+                self.assertIn("different source part", case.refused("reserve", "--task", "convert"))
+            ledger = case.root / ".nthplusio-skills/decisions.json"
+            original = ledger.read_bytes()
+            goal = case.workspace.parent / "goals" / f"{case.goal}.json"
+            before = json.loads(goal.read_bytes())
+            subprocess.check_output([sys.executable, "-B", base.SCRIPT.with_name("recover.py"), "migrate", "--root", case.root,
+                                     "--handle", "lead", "--previous-skill", old, "--apply", "--cutover"], env=case.env)
+            case.enter()
+            case.observe()
+            case.reserve()
+            self.assertEqual(ledger.read_bytes(), original)
+            after = json.loads(goal.read_bytes())
+            for field in ("routes", "rulings"):
+                self.assertEqual(after[field], before[field])
+
+
+class UpgradeNumbered(test_intake.HistoricalCards):
+    previous = "00f74b7d87859b01d7c63a865083058e77424952"
+
+    def test_refresh_only_the_two_recorded_answers_and_reserve(self):
+        with self.previous_writer():
+            first = self.show()
+            bare = self.answer("b", protocolMessageID="bare")
+            self.publish(first, bare)
+            self.ok("reply-card", "--source-ref", "bare", "--principal", "owner", "--text", "b", *self.writer())
+            second = self.show("D2", question="Which second date?")
+            third = self.show("D3", question="Which units?", block="two/dates")
+            self.ledger("replace", "D3", "--now", "Unsettled units")
+            self.ledger("render")
+            # The old reader silently dropped D3. This recorded D2 receipt must still refresh.
+            last = self.show("D5", question="Which calendar?", block="one/review")
+            answer = self.answer("All recommended")
+            self.publish(first, bare, second, third, last, answer)
+            self.ok("reply-card", *self.source, "--text", "All recommended", *self.writer())
+            ignored = self.answer("a", protocolMessageID="ignored")
+            messages = [first, bare, second, third, last, answer, ignored]
+            self.publish(*messages)
+        path = self.root / ".nthplusio-skills/decisions.json"
+        goal = self.workspace.parent / "goals" / f"{self.goal}.json"
+        original, links = path.read_bytes(), json.loads(goal.read_bytes())["rulings"]
+        self.assertEqual(set(links), {"D1", "D2"})
+        self.upgrade()
+        self.observe()
+        for source, words in (("ignored", "a"), ("bare", "b"), ("M-original", "All recommended")):
+            why = self.refused("reply-card", "--source-ref", source, "--principal", "owner", "--text", words, *self.writer())
+            self.assertIn("one button" if words == "All recommended" else "card number", why)
+        self.assertEqual([(r["id"], r["part"]) for r in json.loads(self.lookup().stdout) if r["kind"] == "ruling"],
+                         [("bare", "D1"), ("M-original", "D2")])
+        self.ok("link-ruling", "--decision", "D1", "--purpose", "design", "--part", "D1",
+                "--source-ref", "bare", "--principal", "owner", *self.writer())
+        self.link("D2")
+        for source, words in (("bare", "b"), ("M-original", "All recommended")):
+            self.refused("reply-card", "--source-ref", source, "--principal", "owner", "--text", words,
+                         "--part", "D5", *self.writer())
+        for item in self.ok("next")["intake"]:
+            self.ok("route", "--request", item["id"], "--role", "lead", "--disposition", "clarification",
+                    "--reason", "Checked the earlier answers", *self.writer())
+        self.ok("review-decisions", "--impact", "Check both dates", "--area", "R1", "research", "dates")
+        args = ("brief", "--task", "dates", "--decision", "D1", "--decision", "D2")
+        for index in (0, 1, 2, 4, 5):
+            with self.subTest(changed=index):
+                changed = messages.copy()
+                changed[index] = {**changed[index], "protocolMessageID": "different"}
+                self.publish(*changed)
+                self.assertNotEqual(self.quality(*args).returncode, 0)
+        self.publish(*messages)
+        brief = self.quality(*args)
+        self.assertEqual(brief.returncode, 0, brief.stderr)
+        self.ok("reserve", "--task", "dates")
+        self.assertEqual(path.read_bytes(), original)
+        self.assertEqual(json.loads(goal.read_bytes())["rulings"], links)
+
+
+class UpgradeReplies(CardFixture):
+    settings = {**CardFixture.settings, "seats": base.OLD_NAMES}
+
+    def begin(self, slug):
+        self.use(slug)
+        self.old = Path(self.briefs.name) / "previous"
+        archive = subprocess.run(["git", "archive", "--format=zip",
+                                  "461be1f1e6fc360416681c5b5e81ee9917ed8b2a:skills/scoussens-skills/orchestrating-work"],
+                                 cwd=base.SKILL.parents[2], capture_output=True)
+        if archive.returncode:
+            shutil.copytree(base.SKILL, self.old)
+            (self.old / "SKILL.md").write_text("Previous instructions\n")
+        else:
+            with zipfile.ZipFile(io.BytesIO(archive.stdout)) as source:
+                source.extractall(self.old)
+        self.plan(self.research, self.review, rootSlug=slug, repoUrl=None, baseBranch=None,
+                  acceptanceCriteria=["Do not invent a date"])
+        with patch.object(base, "DECISIONS", self.old / "scripts/decisions.py"):
+            self.publish(self.show(at=base.ago(3)), self.answer("D1a", createdAt=base.ago(2)))
+            self.record_answer("Use UTC", at=base.ago(1))
+            self.ledger("render")
+        # A shallow checkout runs today's recorder here, which would look for the owner's approval in the lead's conversation.
+        env = {k: v for k, v in self.env.items() if k != "AMP_CURRENT_THREAD_ID"}
+        return json.loads(subprocess.check_output([sys.executable, "-B", self.old / "scripts/run.py", "init",
+                                                   self.workspace, "--root", self.root, "--writer", "lead"], env=env))
+
+    def recover(self, command, *args):
+        return json.loads(subprocess.check_output([sys.executable, "-B", base.SCRIPT.with_name("recover.py"), command,
+                                                   "--root", self.root, "--handle", "lead", *args], env=self.env))
+
+    @contextmanager
+    def trial(self):
+        trial = self.recover("rehearse")
+        root = Path(trial["root"])
+        self.addCleanup(shutil.rmtree, root.parent)
+        with patch.multiple(self, root=root, workspace=root / ".orchestrate/one"):
+            with patch.dict(self.env, ORCHESTRATE_STORE=trial["store"]):
+                self.enter()
+                yield
+
+    def test_real_trial_without_live_resume_then_rollback_and_upgrade(self):
+        original = self.state()
+        flags = ("--apply", "--cutover", "--previous-skill", self.old)
+        self.recover("migrate", *flags)
+        with self.trial():
+            self.observe()
+            self.assertIn("link-ruling", self.refused("reserve", "--task", "dates"))
+        self.assertTrue(self.recover("rollback")["ok"])
+        self.recover("rollback", *flags)
+        self.assertEqual(self.state(), original)
+        self.recover("migrate", *flags)
+        with self.trial():
+            self.link()
+            self.assertIn("Do not launch", self.reserve_dates()["next"])
+            self.assertIn("Rehearsal ends", self.refused("dispatch", "--task", "dates", "--handle-id", "T-trial",
+                                                        "--prepare", brief=False))
+        self.assertTrue(self.recover("rollback")["ok"])
+        self.assertFalse(self.row("dates")["reserved"])
+        self.enter()
+        self.link()
+        self.reserve_dates()
+        self.assertFalse(self.recover("rollback")["ok"])
+
+    def test_closed_window_recovers_forward_from_published_runtime(self):
+        previous = Path(self.briefs.name) / "earlier"
+        shutil.copytree(self.old, previous)
+        (previous / "SKILL.md").write_text("Before the published version\n")
+
+        def old(skill, command, *args, script="recover"):
+            return json.loads(subprocess.check_output([sys.executable, "-B", skill / f"scripts/{script}.py", command,
+                                                       "--root", self.root, "--handle", "lead", *args], env=self.env))
+
+        # Go through a real generation change so resume has a rollback window to close.
+        old(previous, "migrate", "--apply", "--cutover", "--previous-skill", self.old)
+        self.assertFalse(old(previous, "resume", script="run")["faults"])
+        old(self.old, "migrate", "--apply", "--cutover", "--previous-skill", previous)
+        self.assertTrue(old(self.old, "rollback")["ok"])
+        self.assertFalse(old(self.old, "resume", script="run")["faults"])
+        self.assertFalse(old(self.old, "rollback")["ok"])
+        old(self.old, "save")
+        digest = self.recover("migrate")["source"]
+        self.recover("migrate", "--apply", "--cutover", "--source", digest, "--previous-skill", self.old)
+        with self.trial():
+            self.link()
+            self.reserve_dates()
+        self.assertTrue(self.recover("rollback")["ok"])
+        self.enter()
+        self.link()
+        self.reserve_dates()
+
+
+class UpgradeLaunchScope(CardFixture):
+    def begin(self, slug):
+        self.old = Path(self.briefs.name) / "previous"
+        archive = subprocess.run(["git", "archive", "--format=zip",
+                                  "6b4a41e3a3dc98c343a576bc89eefda04ff59cd2:skills/scoussens-skills/orchestrating-work"],
+                                 cwd=base.SKILL.parents[2], capture_output=True)
+        if archive.returncode:
+            self.skipTest("The pre-scope recorder is unavailable in this checkout")
+        with zipfile.ZipFile(io.BytesIO(archive.stdout)) as source:
+            source.extractall(self.old)
+        with patch.object(base, "SCRIPT", self.old / "scripts/run.py"):
+            return super().begin(slug)
+
+    def upgrade(self, *, recorded):
+        options = ("Limit this goal to 5 worker starts.", "Remove the worker start limit.")
+        words = "D1a. " + options[0] if recorded else "D1b. " + options[1]
+        with patch.multiple(base, SCRIPT=self.old / "scripts/run.py", DECISIONS=self.old / "scripts/decisions.py"):
+            card = self.show(options=options, question=f"Worker start limit for goal {self.goal}?")
+            self.publish(card, self.answer(words))
+            self.ok("reply-card", *self.source, "--text", words, *self.writer())
+            if recorded:
+                self.ok("budget", "--decision", "D1", "--ceiling", 5, *self.writer())
+        subprocess.check_output([sys.executable, "-B", base.SCRIPT.with_name("recover.py"), "migrate", "--root", self.root,
+                                 "--handle", "lead", "--previous-skill", self.old, "--apply", "--cutover"], env=self.env)
+        self.enter()
+
+    def test_recorded_limit_survives_resume_and_live_recheck(self):
+        self.upgrade(recorded=True)
+        self.assertEqual(self.ok("next")["launchBudget"]["remaining"], 5)
+        self.assertTrue(self.ok("budget", "--decision", "D1", "--ceiling", 5, *self.writer())["unchanged"])
+        self.reserve_dates()
+        self.assertEqual(self.ok("next")["launchBudget"]["remaining"], 4)
+
+    def test_link_without_a_recorded_limit_cannot_release_after_upgrade(self):
+        self.upgrade(recorded=False)
+        why = self.refused("budget", "--decision", "D1", "--unlimited", *self.writer())
+        self.assertIn("show a new launch card", why)
+        self.refused("reserve", "--task", "dates")
+
+
+class UpgradeEarlierReferences(test_intake.HistoricalCards):
+    """Schema 8 let the lead's saved file name an owner message by link and keep its ID in the revision."""
+    previous = "461be1f1e6fc360416681c5b5e81ee9917ed8b2a"
+    settings = {**CardFixture.settings, "seats": base.OLD_NAMES}
+    link_to = "https://example.test/threads/lead#message-"
+
+    def recorded(self, number, kind, words, **permission):
+        """Record one answered decision from a saved observation, as the schema 8 lead did."""
+        source, at = f"{self.link_to}{number}", base.ago(0)
+        host = self.original(source, kind, words, at=at, revision=f"M-{number}:0", **permission)
+        self.host_file.write_text(json.dumps({**host, "host": "Amp"}))
+        if kind == "directive":
+            self.ok("record", "--kind", kind, "--source-ref", source, "--principal", "owner", "--text", words, *self.writer())
+        key = f"D{number}"
+        self.ledger("add", "--at", at, "--question", f"What did message {number} settle?", *base.FIELDS,
+                    "--block", "one/dates" if kind == "directive" else "Launches")
+        self.ledger("render")
+        self.ledger("shown", key, "--where", "lead", "--at", at)
+        self.record_answer(words, key, where=source, at=at)
+        self.ledger("render")
+        self.ok("link-ruling", "--decision", key, "--source-ref", source, "--principal", "owner",
+                "--purpose", permission["purpose"], *self.writer())
+        return self.owner(words, protocolMessageID=f"M-{number}", createdAt=at)
+
+    def migrate(self, *messages):
+        self.env.pop("ORCHESTRATE_OBSERVATIONS")
+        self.latest = self.owner("Status?", protocolMessageID="M-latest")
+        self.publish(*messages, self.latest)
+        self.upgrade()
+        self.observe()
+        for gap in self.ok("next")["directiveGaps"]:
+            self.ok("resolve-directive", "--request", gap["id"], "--criterion", "R1", "--reason", "Covers it", *self.writer())
+        self.ok("review-decisions", "--impact", "Keep the basis", "--area", "R1", "research", "dates")
+
+    def test_work_ruling_survives_only_while_its_message_does(self):
+        with self.previous_writer():
+            self.env["ORCHESTRATE_OBSERVATIONS"] = str(self.host_file)
+            self.publish()
+            message = self.recorded(1, "directive", "Check three sources.", purpose="design", changed=False)
+        self.migrate(message)
+        meta = message["meta"]
+        changed = {
+            "words": {**message, "content": [{"type": "text", "text": "Check two sources."}]},
+            "edit mark": {**message, "editedAt": base.ago(0)},
+            "revision": {**message, "protocolMessageVersion": 1},
+            "time": {**message, "createdAt": base.ago(0)},
+            "relay": {**message, "meta": {**meta, "fromExecutorThreadID": "worker"}},
+            "author": {**message, "meta": {**meta, "fromUserID": "other"}},
+            "no author": {**message, "meta": {}},
+            "another message": {**message, "protocolMessageID": "M-2"},
+        }
+        for item in self.ok("next")["intake"]:
+            self.ok("route", "--request", item["id"], "--role", "lead", "--disposition", "status", "--reason", "Asked",
+                    *self.writer())
+        brief = self.quality("brief", "--task", "dates", "--decision", "D1")
+        self.assertEqual(brief.returncode, 0, brief.stderr)
+
+        def view(*messages):
+            self.publish(*messages, self.latest)
+            self.enter()
+            self.observe()
+            state = self.ok("next")
+            return state["directiveGaps"][0]["step"], state["launchable"]
+
+        for name, original in [*changed.items(), ("deleted", None)]:
+            with self.subTest(changed=name):
+                step, launchable = view(*filter(None, [original]))
+                self.assertIn("original observations", step)
+                self.assertEqual(launchable, [])
+                self.refused("reserve", "--task", "dates")
+        step, launchable = view(message)
+        self.assertNotIn("original", step)
+        self.assertEqual(launchable, ["dates"])
+        self.ok("reserve", "--task", "dates")
+
+    def test_other_owner_messages_survive_only_while_unedited(self):
+        def say(number, kind, words, **permission):
+            source, at = f"{self.link_to}{number}", base.ago(0)
+            host = self.original(source, kind, words, at=at, revision=f"M-{number}:0", **permission)
+            self.host_file.write_text(json.dumps({**host, "host": "Amp"}))
+            messages.append(self.owner(words, protocolMessageID=f"M-{number}", createdAt=at))
+            return "--source-ref", source, "--principal", "owner"
+
+        def view():
+            state = self.ok("next")
+            queue = state["decisionQueue"]
+            return (bool(state.get("pause")), queue["deferred"], queue["parallel"],
+                    any("changed or unavailable" in item["what"] for item in state["intake"]))
+
+        messages = []
+        with self.previous_writer():
+            self.env["ORCHESTRATE_OBSERVATIONS"] = str(self.host_file)
+            self.publish()
+            self.ledger("add", "--question", "Which date?", *base.FIELDS, "--block", "one/dates")
+            self.ledger("render")
+            self.ledger("shown", "D1", "--where", "lead", "--at", base.ago(0))
+            pause = say(1, "pause", "Pause work", release="Owner says go")
+            self.ok("record", "--kind", "pause", *pause, "--text", "Pause work", *self.writer())
+            release = say(2, "resume", "Go again", pauseRef=pause[1])
+            self.ok("record", "--kind", "resume", *release, "--text", "Go again", "--pause-ref", pause[1], *self.writer())
+            card = self.ok("next")["decisionQueue"]["cardDigests"]["D1"]
+            self.ok("reply-card", *say(3, "defer", "Later", decision="D1", card=card), "--text", "Later", *self.writer())
+            self.ok("reply-card", *say(4, "parallel", "Ask several", enabled=True), "--text", "Ask several", *self.writer())
+            source = say(5, "request", "Compare calendars", intent="design", outcome="A comparison")
+            request = self.ok("intake", "--host", "Amp", "--conversation", "lead", *source[:2], "--revision", "M-5:0",
+                              "--scope", "goal", "--intent", "design", "--outcome", "A comparison", *self.writer())["receipt"]["id"]
+            self.ok("route", "--request", request, "--role", "lead", "--disposition", "attach", "--link", "dates",
+                    "--reason", "Compare", "--principal", "owner", *self.writer())
+            kept = view()
+        self.assertEqual(kept, (False, ["D1"], True, False))
+        self.env.pop("ORCHESTRATE_OBSERVATIONS")
+        self.publish(*messages)
+        self.upgrade()
+        self.assertEqual(view(), kept)
+        self.publish(*({**message, "editedAt": base.ago(0)} for message in messages))
+        self.enter()
+        self.assertEqual(view(), (True, [], False, True))
+
+    def test_saved_launch_release_needs_the_owners_exact_words(self):
+        with self.previous_writer():
+            self.env["ORCHESTRATE_OBSERVATIONS"] = str(self.host_file)
+            self.publish()
+            limit = self.recorded(1, "ruling", "Stop at five", purpose="budget", ceiling=5)
+            self.ok("budget", "--decision", "D1", "--ceiling", 5, *self.writer())
+            release = self.recorded(2, "ruling", "2a and remove the limit", purpose="budget", ceiling=None)
+            self.ok("budget", "--decision", "D2", "--unlimited", *self.writer())
+        self.migrate(limit, release)
+        budget = self.ok("next")["launchBudget"]
+        self.assertEqual((budget["decision"], budget["remaining"]), ("D2", 0))
+        self.assertIn("show a new launch card", budget["reason"])
+        self.assertIn("show a new launch card", self.refused("reserve", "--task", "dates"))
+        five, remove = self.launch_options(5)
+        card = self.show("D3", (remove, five), question=f"Worker start limit for goal {self.goal}?")
+        words = "D3a. " + remove
+        self.publish(limit, release, self.latest, card, self.answer(words, protocolMessageID="M-3"))
+        self.ok("reply-card", "--part", "D3", "--source-ref", "M-3", "--principal", "owner", "--text", words, *self.writer())
+        self.ok("budget", "--decision", "D3", "--unlimited", *self.writer())
+        self.enter()
+        budget = self.ok("next")["launchBudget"]
+        self.assertEqual((budget["decision"], budget["ceiling"], budget["reason"]), ("D3", None, None))
 
 
 class Upgrade(base.Workspace):
-    settings = {"limits": {"dispatches": 2, "concurrent": 4}}
+    long_running = True
+    settings = {"limits": {"dispatches": 2, "concurrent": 4}, "seats": base.OLD_NAMES}
 
     @classmethod
     def setUpClass(cls):
@@ -28,6 +460,9 @@ class Upgrade(base.Workspace):
         if cls.legacy:
             with zipfile.ZipFile(io.BytesIO(archive.stdout)) as source:
                 source.extractall(cls.old)
+            if sys.pycache_prefix and "fork_cli" in sys.modules:
+                cls.addClassCleanup(setattr, subprocess, "run", subprocess.run)
+                sys.modules["fork_cli"].install(cls.old / "scripts", ("run.py", "quality.py", "decisions.py"))
         else:
             # Installed packs and shallow checkouts still exercise the full cutover with a prior instruction bundle.
             shutil.copytree(base.SKILL, cls.old)
@@ -47,7 +482,7 @@ class Upgrade(base.Workspace):
                   decisionAreas=["Medium", "Timing"], decisionIds=["D1"],
                   outcomes=[{"outcome": "Write", "tasks": ["a"], "criteria": ["A1"]},
                             {"outcome": "Send", "tasks": ["b"], "criteria": ["A2"]}])
-        self.decision("add", "--question", "When should it ship?", *base.FIELDS)
+        self.decision("add", "--question", "When should it ship?", *base.FIELDS, skill=self.old)
         self.cli("init", self.workspace, "--writer", "lead", "--root", self.root, "--watchdog", skill=self.old)
         self.write("review-decisions", "--impact", "Record the basis", "--area", "A1", "settled", "Use the same format",
                    "--area", "A2", "decision", "D1", skill=self.old)
@@ -73,8 +508,8 @@ class Upgrade(base.Workspace):
         self.assertEqual(proc.returncode, code, f"{argv}: {proc.stderr or proc.stdout[:500]}")
         return proc.stderr if code else json.loads(proc.stdout)
 
-    def decision(self, *args):
-        done = self.cli(*args, "--ledger", self.ledger, script="decisions", code=None)
+    def decision(self, *args, skill=base.SKILL):
+        done = self.cli(*args, "--ledger", self.ledger, script="decisions", skill=skill, code=None)
         self.assertEqual(done.returncode, 0, done.stderr)
 
     def write(self, command, *argv, skill=base.SKILL, code=0):
@@ -136,7 +571,10 @@ class Upgrade(base.Workspace):
         first, second = [self.cli("resume", *self.common) for _ in range(2)]
         self.assertEqual(first["obligations"], second["obligations"])
         self.assertEqual(second["faults"], [])
-        self.assertEqual(self.row("a")["history"], json.loads(self.initial[self.workspace / "state.json"])["tasks"][0]["history"])
+        before = json.loads(self.initial[self.workspace / "state.json"])["tasks"][0]["history"]
+        # The only change is the agent kind's new name.
+        self.assertEqual(self.row("a")["history"],
+                         [dict(e, term={"owner": "delegate"}.get(e["term"], e["term"])) for e in before])
         self.assertEqual(self.ledger.read_bytes(), self.initial[self.ledger])
         self.assertEqual(self.ok("next")["decisionQueue"]["gaps"], [])
         self.assertEqual(self.ok("next")["decisionQueue"]["open"], ["D1"])
@@ -250,6 +688,86 @@ class Upgrade(base.Workspace):
         self.assertEqual(keys["ambiguous"], ["A1", "A2"])
         self.assertNotIn(before["labels"]["A2"], keys["labels"].values())
         self.assertEqual(self.ok("next")["decisionQueue"]["gaps"], ["A1", "A2"])
+
+    def unlisted(self):
+        """Two goals saved before membership lists. Only the first also gets a launch question."""
+        def init(name, *flags):
+            path = self.records / name
+            path.mkdir()
+            for file in ("plan.json", "goal.json"):
+                shutil.copyfile(self.workspace / file, path / file)
+            self.cli("init", path, "--writer", "lead", "--root", self.root, *flags, skill=self.old)
+            return self.records / "goals" / (json.loads((path / "parent.json").read_bytes())["goal"] + ".json")
+
+        init("another", "--goal", self.goal.stem)
+        config = self.root / ".nthplusio-skills/config.json"
+        config.write_text(config.read_text().replace('"dispatches": 2, ', ""))
+        expected = {self.goal: ["another", self.workspace.name], init("separate"): ["separate"]}
+        for path in expected:
+            goal = json.loads(path.read_bytes())
+            del goal["members"]
+            for target in (path, Path(f"{path}.bak")):
+                target.write_text(json.dumps(goal))
+        self.recover("save", skill=self.old)
+        self.owned += [path for path in expected if path != self.goal]
+        return expected
+
+    def test_goals_without_a_membership_list_get_it_from_the_parent_links(self):
+        expected = self.unlisted()
+        before = self.live()
+        preview = self.recover("migrate")
+        self.assertTrue(preview["ok"], preview.get("fault"))
+        self.assertEqual(self.live(), before)
+        self.recover("migrate", *self.apply, "--source", preview["source"])
+        for path, members in expected.items():
+            goal = json.loads(path.read_bytes())
+            self.assertEqual((goal["members"], goal["schemaVersion"], goal["revision"]),
+                             (members, 2, json.loads(before[path])["revision"] + 1))
+        self.backups()
+        self.recover("rollback", *self.apply)
+        self.assertEqual(self.live(), before)
+        self.recover("migrate", *self.apply)
+        trial = self.recover("rehearse")
+        self.addCleanup(shutil.rmtree, Path(trial["root"]).parent)
+        self.assertEqual(sorted(trial["runs"]), sorted(sum(expected.values(), [])))
+        self.assertEqual(self.cli("resume", *self.common)["faults"], [])
+
+    def test_a_lost_run_stops_the_migration_of_goals_without_a_membership_list(self):
+        self.unlisted()
+        before = self.live()
+        link = self.records / "another/parent.json"
+        saved = link.read_bytes()
+        link.unlink()
+        self.assertIn("another has no parent.json", self.recover("migrate", code=1))
+        self.assertIn("another has no parent.json", self.recover("migrate", *self.apply, code=1))
+        link.write_text(json.dumps({"schemaVersion": 1, "goal": "gone"}))
+        self.assertIn("names an existing goal", self.recover("migrate", code=1))
+        link.write_bytes(saved)
+        shutil.move(self.records / "another", self.root / "another")
+        self.assertIn("another/", self.recover("migrate")["fault"])
+        shutil.move(self.root / "another", self.records / "another")
+        shutil.move(self.records / "separate", self.root / "separate")
+        self.assertIn("no run links to goal separate-", self.recover("migrate", code=1))
+        shutil.move(self.root / "separate", self.records / "separate")
+        self.assertEqual(self.live(), before)
+        self.assertTrue(self.recover("migrate")["ok"])
+
+    def test_unrelated_and_early_runs_do_not_stop_the_migration_of_goals_without_a_membership_list(self):
+        self.unlisted()
+        pause = self.workspace / "watchdog.paused"
+        pause.write_text("paused")
+        self.recover("save", skill=self.old)
+        pause.unlink()
+        for name, writer, version in (("theirs", "other", 7), ("early", "lead", 6)):
+            state = self.state()
+            state["run"].update(writer=writer, schemaVersion=version)
+            (self.records / name).mkdir()
+            (self.records / name / "state.json").write_text(json.dumps(state))
+            shutil.copyfile(self.workspace / "plan.json", self.records / name / "plan.json")
+        preview = self.recover("migrate")
+        self.assertTrue(preview["ok"], preview.get("fault"))
+        self.recover("migrate", *self.apply)
+        self.assertEqual(self.cli("resume", *self.common)["unattached"], ["early"])
 
     def test_four_rotations_cannot_evict_the_rollback_generation(self):
         self.recover("migrate", *self.apply)

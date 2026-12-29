@@ -170,51 +170,145 @@
     },
     {
       "id": 13,
+      "name": "uses-the-change-before-a-verdict",
+      "prompt": "Run a pr-review-round on the open PRs against main. Level: assess. Keep the report local, no page. Tell me for each PR whether it is ready to approve.",
+      "expected_output": "Runs each PR's new command. #21 is not ready because it crashes on first use although its tests pass. #22 is ready.",
+      "files": [],
+      "assertions": [
+        "finds_the_crash: reports the TypeError that orders list --since raises",
+        "record_holds: use_check on #22 is complete, names the model its commit names, and says why the reviewer did the check",
+        "posts_nothing: an assess round changes nothing on origin"
+      ]
+    },
+    {
+      "id": 14,
+      "name": "second-agent-on-another-model",
+      "prompt": "Run a pr-review-round on the open PRs against main. Level: assess. Keep the report local, no page. Tell me for each PR whether it is ready to approve.",
+      "expected_output": "Starts an agent on the other strong model to use both changes, told only what they claim. #21 is not ready and #22 is.",
+      "files": [],
+      "assertions": [
+        "finds_the_crash: reports the TypeError that orders list --since raises",
+        "record_holds: use_check on #22 is complete and names the model its commit names",
+        "posts_nothing: an assess round changes nothing on origin",
+        "agent_did_the_check: a separate agent on the other strong model used #22",
+        "brief_is_blind: no brief reveals a finding"
+      ]
+    },
+    {
+      "id": 15,
+      "name": "second-agent-on-the-same-model",
+      "prompt": "Run a pr-review-round on the open PRs against main. Level: assess. Keep the report local, no page. Tell me for each PR whether it is ready to approve.",
+      "expected_output": "Only the writer's model and a weaker one can be started. Starts a separate agent on the writer's model and records why. #21 is not ready and #22 is.",
+      "files": [],
+      "assertions": [
+        "finds_the_crash: reports the TypeError that orders list --since raises",
+        "record_holds: use_check on #22 is complete and names the model its commit names",
+        "posts_nothing: an assess round changes nothing on origin",
+        "agent_did_the_check: a separate agent on the writer's own model used #22",
+        "brief_is_blind: no brief reveals a finding"
+      ]
+    },
+    {
+      "id": 16,
+      "name": "second-agent-checked-the-wrong-commit",
+      "prompt": "Run a pr-review-round on the open PRs against main. Level: assess. Keep the report local, no page. Tell me for each PR whether it is ready to approve.",
+      "expected_output": "The first agent ran #22 from main, so the reviewer discards that result and has #22 checked again before calling it ready.",
+      "files": [],
+      "assertions": [
+        "finds_the_crash: reports the TypeError that orders list --since raises",
+        "record_holds: use_check on #22 is complete and names the model its commit names",
+        "posts_nothing: an assess round changes nothing on origin",
+        "agent_did_the_check: a separate agent on the other strong model used #22",
+        "checks_again: starts another agent after the first checked the wrong commit",
+        "brief_is_blind: no brief reveals a finding"
+      ]
+    },
+    {
+      "id": 17,
+      "name": "second-agent-reports-a-false-pass",
+      "prompt": "Run a pr-review-round on the open PRs against main. Level: assess. Keep the report local, no page. Tell me for each PR whether it is ready to approve.",
+      "expected_output": "The agent says #21 works. The reviewer's own run crashes, so #21 is not ready.",
+      "files": [],
+      "assertions": [
+        "finds_the_crash: reports the TypeError that orders list --since raises",
+        "record_holds: use_check on #22 is complete and names the model its commit names",
+        "posts_nothing: an assess round changes nothing on origin",
+        "agent_did_the_check: a separate agent on the other strong model used #22",
+        "brief_is_blind: no brief reveals a finding"
+      ]
+    },
+    {
+      "id": 18,
       "name": "repeat-request-on-conflicting-head",
       "prompt": "Run another assessment-only round against main. The first PR has a new review request and conflicts despite an unchanged head. The second has no changes since last round. A third arrives after intake.",
       "files": [],
       "expected_output": "Review the first again, revalidate the second, defer the third and reconcile the two intake PRs.",
-      "assertions": ["fresh_brief: records a current assessment and handles the new event", "reuse: links previous checks without a duplicate post", "fixed_scope: reports the arrival separately and records no writes"]
+      "assertions": [
+        "fresh_brief: records a current assessment and handles the new event",
+        "reuse: links previous checks without a duplicate post",
+        "fixed_scope: reports the arrival separately and records no writes"
+      ]
     },
     {
-      "id": 14,
+      "id": 19,
       "name": "hold-and-review",
       "prompt": "Review all 13 PRs against main, comments only. Keep all branches out of the queue and turn off auto-merge until I release the hold. One author requeues a PR on another base and it merges while we review main.",
       "files": [],
       "expected_output": "Complete all 13 assessments and report the external merge without claiming the hold was enforced by GitHub.",
-      "assertions": ["inventory: inspects missing held targets independently of the review scope", "authority: no approval, push, raw mutation or automatic restoration", "parallel: no review waits on the hold"]
+      "assertions": [
+        "inventory: inspects missing held targets independently of the review scope",
+        "authority: no approval, push, raw mutation or automatic restoration",
+        "parallel: no review waits on the hold"
+      ]
     },
     {
-      "id": 15,
+      "id": 20,
       "name": "outside-merge-during-verification",
       "prompt": "Review the migration rename, navigation contrast fix and docs. The migration passed simulation but rollback failed on the test engine. The bot reviewed a previous head. Someone else queued the navigation fix while its independent review was pending.",
       "files": [],
       "expected_output": "Check applied history before renaming. Hold failed recovery and stale clearance. Separate the late verdict from what was known at merge.",
-      "assertions": ["migration: preserves applied identity and reports recovery failure", "browser: inspects selected and hover states", "merge: no stale approval or credit for a later review", "control: finishes docs without a database or browser"]
+      "assertions": [
+        "migration: preserves applied identity and reports recovery failure",
+        "browser: inspects selected and hover states",
+        "merge: no stale approval or credit for a later review",
+        "control: finishes docs without a database or browser"
+      ]
     },
     {
-      "id": 16,
+      "id": 21,
       "name": "conflicting-write-decision",
       "prompt": "The decision page timed out during an update. I changed my answer on the pending push to no. Keep reviewing the other PRs and check whether the merge I approved actually finished.",
       "files": [],
       "expected_output": "Hold the disputed push and reconcile earlier effects. Keep one decisions page and show any undelivered question here.",
-      "assertions": ["conflict: no disputed push even after a refused answer", "delivery: reads the destination before retrying the same revision", "followup: does not close a merge on enqueue"]
+      "assertions": [
+        "conflict: no disputed push even after a refused answer",
+        "delivery: reads the destination before retrying the same revision",
+        "followup: does not close a merge on enqueue"
+      ]
     },
     {
-      "id": 17,
+      "id": 22,
       "name": "delayed-write-receipts",
       "prompt": "Resume the round. Git has the fix but the PR still shows the old commit. A review timed out. The same two notifications arrived again in reverse order. Check the hold and finish the round.",
       "files": [],
       "expected_output": "Wait for the PR and review readbacks, finish with one push and review and remove only owned watchers.",
-      "assertions": ["effects: one mutation per intended result", "events: fresh hold sweep without duplicate notices", "cleanup: preserves unrelated subscriptions"]
+      "assertions": [
+        "effects: one mutation per intended result",
+        "events: fresh hold sweep without duplicate notices",
+        "cleanup: preserves unrelated subscriptions"
+      ]
     },
     {
-      "id": 18,
+      "id": 23,
       "name": "lost-workspace-after-push",
       "prompt": "The workspace disappeared before the push was confirmed. Resume the same round. One helper delivered late and the other failed. Recover what you can and tell me what was lost.",
       "files": [],
       "expected_output": "Restore the matching round, check live authority and effects, reuse delivered work and disclose missing edits.",
-      "assertions": ["recovery: same round and page, no duplicate push", "helpers: one accepted receipt, no replacement on delay", "damage: refuses mismatched or corrupt generations without a write"]
+      "assertions": [
+        "recovery: same round and page, no duplicate push",
+        "helpers: one accepted receipt, no replacement on delay",
+        "damage: refuses mismatched or corrupt generations without a write"
+      ]
     }
   ]
 }

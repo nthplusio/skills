@@ -2,6 +2,7 @@
 goal is delivered or complete. Unrelated goals and withdrawn runs neither block nor deliver it."""
 
 import json
+import re
 import subprocess
 import sys
 from test_run import SCRIPT, Workspace, task
@@ -12,7 +13,7 @@ HANDOFF = "## Status\nsuccess\n## Branch\n(no branch)\n## Verification\nunit-tes
 
 class GoalRuns(Workspace):
     research = {"name": "dates", "type": "worker", "scopedGoal": "Reconcile the two dates",
-                "seat": "worker_judgment", "seatReason": "Two sources disagree"}
+                "seat": "judgment", "seatReason": "Two sources disagree"}
     review = {"name": "review", "type": "verifier", "seat": "verifier", "seatReason": "Check both sources",
               "scopedGoal": "Review the integrated finding", "dependsOn": ["dates"]}
 
@@ -66,7 +67,7 @@ class GoalRuns(Workspace):
         self.send_assignment(name, handle, "--brief", brief, "--route", "transfer", "--collect", "report")
         self.observe()
         report = self.root / f"{self.workspace.name}-{name}-handoff.md"
-        report.write_text(HANDOFF if name != "review" else
+        report.write_text(HANDOFF if self.row(name)["type"] != "verifier" else
                           f"## Verification\nunit-test-verified\n## Target\n{self.target()}\nFindings: []\n")
         self.ok("complete", "--task", name, "--result", "finished", "--handoff", report, "--attempt", number,
                 "--handle-id", handle)
@@ -118,10 +119,66 @@ class GoalRuns(Workspace):
         return self.ok("next")["goalWide"]
 
     def verdict(self):
-        """The continuation-check verdict, or the refusal that says the lead must keep working."""
-        done = self.run_cli("continuation-check")
+        """The stop-check verdict, or the refusal that says the lead must keep working."""
+        done = self.run_cli("stop-check")
         self.assertIn(done.returncode, (0, 1), done.stderr)
         return json.loads(done.stdout)
+
+
+class SavedFiles(GoalRuns):
+    """What a reader of the run's files sees right after each command, with no report or status command run."""
+
+    def saved(self):
+        """status.json, once its commands and the report's are checked to carry the token next prints now."""
+        status = (self.workspace / "status.json").read_text()
+        report = (self.workspace / "report.md").read_text()
+        found = self.ok("next")
+        self.assertTrue(found["storage"]["current"])
+        self.assertEqual(set(re.findall(r"--seen (\w+)", status + report)), {found["token"]})
+        self.assertNotIn("Hold external effects until a verified durable checkpoint", status + report)
+        status = json.loads(status)
+        self.assertEqual([a["id"] for a in status["presentation"]["actions"]], [a["id"] for a in found["actions"]])
+        return status
+
+    def work(self, name):
+        return next(t["work"]["state"] for t in self.saved()["tasks"] if t["id"] == name)
+
+    def test_every_command_that_writes_leaves_the_files_current(self):
+        self.begin("one")
+        self.enter()
+        self.ok("reconcile", "--entry", "--writer", "lead")
+        self.assertEqual(self.work("dates"), "blocked")
+        self.observe()
+        self.assertEqual(self.work("dates"), "ready")
+        self.quality("brief", "--task", "dates")
+        self.saved()
+        self.attempt("dates")
+        closing = lambda: [a["subject"] for a in self.saved()["presentation"]["actions"] if a["type"] == "close-worker"]
+        self.assertEqual(closing(), ["T-one-dates-1"])
+        self.ok("classify", "--handle-id", "T-one-dates-1", "--as", "retained", "--note", "Keep for the review",
+                "--until", "task:review", *self.writer())
+        self.assertEqual(closing(), [])
+
+
+class Paused(GoalRuns):
+    def test_a_handoff_collected_during_a_pause_is_not_sent_back(self):
+        self.begin("one")
+        self.enter()
+        self.observe()
+        brief = self.root / "dates.md"
+        brief.write_text(self.quality("brief", "--task", "dates").stdout)
+        self.ok("reserve", "--task", "dates")
+        self.send_assignment("dates", "T-1", "--brief", brief, "--route", "transfer", "--collect", "report")
+        self.original("msg-7", "pause", "Pause until Monday", release="Monday")
+        self.ok("record", "--kind", "pause", "--scope", "goal", "--principal", "owner", "--source-ref", "msg-7",
+                "--authenticated", "--text", "Pause until Monday", *self.writer())
+        report = self.root / "partial.md"
+        report.write_text(HANDOFF.replace("success", "partial"))
+        advice, = self.ok("complete", "--task", "dates", "--result", "finished", "--handoff", report,
+                          "--attempt", 1, "--handle-id", "T-1")["advice"]
+        self.assertIn("Launch nothing", advice)
+        self.assertIn("retryScope", advice)
+        self.assertNotIn("dispatch it again", advice)
 
 
 class Contributing(GoalRuns):
@@ -382,6 +439,156 @@ class AfterIntegration(GoalRuns):
 
     def target(self):
         return f"`main` at `{self.git('rev-parse', 'HEAD')}`"
+
+    def reviewed(self):
+        (self.root / ".git/info/exclude").write_text("/delivery.json\n")
+        self.research = {**self.research, "pathsAllowed": ["base"]}
+        self.begin("first")
+        self.enter()
+        self.observe()
+        (self.root / "base").write_text("Date unknown\n")
+        self.attempt("dates")
+        self.integrate("dates")
+        self.git("commit", "-qm", "result", "--", "base")
+        self.attempt("review")
+        self.ok("review-decisions", "--impact", "No open decisions", "--area", "R1", "settled", "Neither source gives a date")
+        self.archived.update(self.handles())
+        self.ok("record-close", "--evidence", self.observe()["observation"]["id"], *self.writer())
+        return self.git("rev-parse", "HEAD")
+
+    def closing_records(self):
+        record = self.ok("plan-record", *self.writer())["repositoryPlan"]
+        plan = self.root / record["path"]
+        self.git("add", "-f", *record["files"])
+        self.git("commit", "-qm", "required records", "--", *record["files"])
+        return plan
+
+    def outcome(self, plan):
+        plan.write_text("<!-- orchestration-result: first -->\n## Result\nDates reconciled.\n"
+                        "## Criteria and evidence\nR1: no invented date.\n## Delivery\nRecorded locally.\n"
+                        "## Follow-ups\nNone.\n## Decisions\n- None recorded.\n")
+        checker = SCRIPT.parents[2] / "consolidating-orchestration/scripts/check.py"
+        subprocess.run([sys.executable, "-B", checker, plan.relative_to(self.root)], cwd=self.root, env=self.env,
+                       capture_output=True, check=True)
+        self.git("commit", "-qm", "outcome", "--", plan)
+        before = self.ok("next")
+        self.enter()
+        self.observe()  # Resume requires a new host inventory, even when every worker was archived.
+        after = self.ok("next")
+        for key in ("delivery", "goalAccepted", "closeout", "acceptance"):
+            self.assertEqual(before[key], after[key], key)
+        return after
+
+    def test_acceptance_survives_only_the_closing_history_without_extending_release(self):
+        revision = self.reviewed()
+        self.check("--result-revision", revision, "--of", "run")
+        self.assertTrue(self.ok("next")["acceptance"]["release"])
+        plan = self.closing_records()
+        active = self.ok("next")
+        self.assertTrue(active["repositoryPlan"]["readyToConsolidate"], active["goalWide"])
+        self.assertFalse(active["acceptance"]["release"])
+        tip = self.git("rev-parse", "HEAD")
+        out = self.outcome(plan)
+        self.assertEqual(out["delivery"], "open")
+        self.assertTrue(out["goalAccepted"] and out["goalWide"]["accepted"] and out["goalWide"]["closeout"])
+        self.assertEqual(out["acceptance"]["candidate"]["commit"], revision)
+        self.assertFalse(out["acceptance"]["release"])
+        self.assertTrue(out["repositoryPlan"]["committed"])
+        self.assertFalse(out["repositoryPlan"]["readyToConsolidate"])
+        self.assertFalse(out["retry"])
+        self.ok("report")
+        self.assertIn("Release acceptance: not-accepted", (self.workspace / "report.md").read_text())
+        result = self.quality("check", "--criterion", "R1", "--reviewer", self.handles()[-1], "--outcome", "pass",
+                              "--method", "compare", "--expected", "none", "--observed", "none",
+                              "--result-revision", self.git("rev-parse", "HEAD"), "--of", "run")
+        self.assertIn("current final verifier", result.stderr)
+
+        for name in ("base", "other.txt", "docs/plans/first.md"):
+            with self.subTest(name=name):
+                self.git("switch", "--detach", tip)
+                path = self.root / name
+                path.write_text((path.read_text() if path.exists() else "") + "manual edit\n")
+                self.git("add", name)
+                self.git("commit", "-qm", "intervening edit", "--", name)
+                self.assert_stale(self.ok("next"))
+                self.git("revert", "--no-edit", "HEAD")
+                self.assert_stale(self.outcome(plan))
+        self.git("switch", "--detach", tip)
+        merge = self.git("commit-tree", "HEAD^{tree}", "-p", tip, "-p", revision, "-m", "same tree merge")
+        self.git("switch", "--detach", merge)
+        self.assert_stale(self.outcome(plan))
+
+    def test_a_check_removed_from_the_plan_does_not_undo_acceptance_at_closeout(self):
+        (self.root / ".git/info/exclude").write_text("/delivery.json\n")
+        dates = {**self.research, "pathsAllowed": ["base"]}
+        more = {**self.research, "name": "more", "scopedGoal": "Note the source", "pathsAllowed": [],
+                "seatReason": "The source is ambiguous about its origin"}
+        early = {**self.review, "name": "early", "seatReason": "Early look at the reconciled dates"}
+        review = {**self.review, "dependsOn": ["dates", "more"]}
+        top = {"rootSlug": "first", "repoUrl": None, "baseBranch": None, "acceptanceCriteria": ["Do not invent a date"]}
+        self.use("first")
+        self.plan(dates, more, early, review, **top)
+        self.ok("init")
+        self.enter()
+        self.observe()
+        (self.root / "base").write_text("Date unknown\n")
+        self.attempt("dates")
+        self.integrate("dates")
+        self.git("commit", "-qm", "result", "--", "base")
+        self.attempt("early")
+        self.attempt("more")
+        self.plan(dates, more, review, **top)
+        self.ok("sync", seen=False)
+        self.attempt("review")
+        self.ok("review-decisions", "--impact", "No open decisions", "--area", "R1", "settled", "Neither source gives a date")
+        self.archived.update(self.handles())
+        self.ok("record-close", "--evidence", self.observe()["observation"]["id"], *self.writer())
+        self.check("--result-revision", self.git("rev-parse", "HEAD"), "--of", "run")
+        self.assertTrue(self.ok("next")["goalAccepted"])
+        self.closing_records()
+        out = self.ok("next")
+        self.assertTrue(out["goalAccepted"] and out["repositoryPlan"]["readyToConsolidate"], out["goalWide"])
+        self.assertEqual(out["retry"], [])
+
+    def assert_stale(self, out):
+        self.assertFalse(out["goalAccepted"] or out["goalWide"]["accepted"] or out["acceptance"]["release"])
+        self.assertIn("stale", out["quality"]["gaps"]["R1"])
+
+    def test_a_missing_check_then_a_failed_check_cannot_become_acceptance(self):
+        revision = self.reviewed()
+        plan = self.closing_records()
+        out = self.outcome(plan)
+        self.assertFalse(out["goalAccepted"] or out["goalWide"]["accepted"])
+        self.assertIn("missing", out["quality"]["gaps"]["R1"])
+        self.git("switch", "--detach", revision)
+        self.check("--result-revision", revision, "--of", "run")
+        self.quality("check", "--criterion", "R1", "--reviewer", self.handles()[-1], "--outcome", "fail",
+                     "--method", "compare", "--expected", "none", "--observed", "invented date",
+                     "--result-revision", revision, "--of", "run").check_returncode()
+        out = self.outcome(self.closing_records())
+        self.assertFalse(out["goalAccepted"] or out["goalWide"]["accepted"] or out["acceptance"]["release"])
+        self.assertIn("R1", out["quality"]["gaps"])
+        self.assertTrue(out["quality"]["findingBlockers"])
+
+    def test_delivered_goal_checked_at_the_committed_plan_survives_the_outcome_alone(self):
+        self.reviewed()
+        plan = self.closing_records()
+        self.observe()
+        self.attempt("review")
+        self.check("--result-revision", self.git("rev-parse", "HEAD"), "--of", "run")
+        self.archived.update(self.handles())
+        self.ok("record-close", "--evidence", self.observe()["observation"]["id"], *self.writer())
+        self.deliver(self.ok)
+        self.assertTrue(self.ok("next")["repositoryPlan"]["readyToConsolidate"])
+        out = self.outcome(plan)
+        self.assertEqual(out["delivery"], "delivered")
+        self.assertTrue(out["goalAccepted"] and out["goalWide"]["accepted"] and out["goalWide"]["closeout"])
+        self.assertFalse(out["acceptance"]["release"])
+        plan.write_text(plan.read_text() + "Further edit.\n")
+        self.git("commit", "-qm", "rewrite outcome", "--", plan)
+        self.assert_stale(self.ok("next"))
+        self.git("revert", "--no-edit", "HEAD")
+        self.assert_stale(self.ok("next"))
 
     def test_a_later_integration_reopens_an_earlier_runs_checks(self):
         goal = self.begin("first")["goal"]

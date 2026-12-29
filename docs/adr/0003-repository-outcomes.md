@@ -1,4 +1,4 @@
-# Keep the outcome at the plan's address
+# Keep the result at the plan's address
 
 Status: Accepted
 
@@ -8,8 +8,8 @@ Conversation history and private run state cannot tell a new checkout what the t
 
 ## Decision
 
-Commit the working plan, scoped rulings and supporting notes in the repository. After verifying the result and reconciling worker closure, replace the plan in place with the outcome and link lasting choices to architecture decisions. Keep permissions and raw recovery records private.
+Commit the working plan, scoped rulings and supporting notes in the repository. After verifying the work and reconciling worker closure, replace the plan in place with the result and link lasting choices to architecture decisions. Keep permissions and raw recovery records private.
 
 ## Consequences
 
-Readers can follow one stable link and recover the original plan from Git. The outcome records what happened. It cannot grant authority or replace a private checkpoint.
+Readers can follow one stable link and recover the original plan from Git. The result records what happened. It cannot grant authority or replace a private checkpoint.

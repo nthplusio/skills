@@ -41,10 +41,13 @@ npx skills add nthplusio/skills --skill speak-clearly
 | [`consolidating-orchestration`](skills/scoussens-skills/consolidating-orchestration/SKILL.md) | Cleans up the repository when orchestration finishes. Use to condense a finished plan in place, record what shipped and what remains, and turn lasting decisions into linked architecture decision records (ADRs). Not for live progress reports, deciding open questions or deleting run state. |
 | [`dashboard`](skills/scoussens-skills/dashboard/SKILL.md) | Renders a producer-owned status file as a self-contained HTML page for non-technical readers and refreshes it at the user's chosen destination. Use for a run dashboard, thread status page, subagent progress view, or a coordinating skill's report. The producer determines status; this skill renders the record rather than judging it. |
 | [`decision-needed`](skills/scoussens-skills/decision-needed/SKILL.md) | Turns every question put to the user into a short decision card, ask and recommendation first, then why it is asked and options traced through an example, with evidence in a linked notes file. Records each in a ledger, shows it once, then counts open and blocking ones in one line. Use before sending any message that asks the user to choose, approve, or confirm, such as a reply ending in "Waiting on you", "still open", or "Reply in the form", an "I recommend X" that waits for a yes, a list of open decisions, a reminder of earlier asks, suggested replies that answer a choice, or a turn that ends waiting on input. Also use when the user asks "what are the open decisions", says they need more context to decide, or asks for the decisions skill. Once loaded, apply it to every later ask in the thread. Adds context to questionnaires, grilling interviews, decision queues, and multiple-choice dialogs without replacing them. Not for reversible choices the agent can make itself or updates that ask nothing. |
+| [`decoding-communication`](skills/scoussens-skills/decoding-communication/SKILL.md) | Explains what a colleague meant in a message, transcript, or meeting turn, giving the point, who is asked to do what, what was decided, and what to check with them. Uses that person's private glossary and delivery profile when one exists. Use when asked "what does X mean here", "what is X asking for", "decode this", or "translate this message", to pull one person's asks out of a transcript, to correct an earlier decode, or to set up a glossary for a new person. Not for drafting in someone's voice, meeting minutes, an index of many meetings, or judging how well someone communicates. |
+| [`defining-goals`](skills/scoussens-skills/defining-goals/SKILL.md) | Turns a request into a goal the owner approves before work starts. Researches the facts, plays the goal back as a story, interviews in short rounds, looks for ways the checks could pass and still disappoint, then shows one page with every assumption marked. Use when asked to define, set or scope a goal, pin down requirements or acceptance criteria, or agree what done means, and before orchestrating-work starts a run on a new goal. Not for choosing how a run is staffed, breaking an agreed goal into tasks, or a single decision inside work already under way. |
 | [`designing-questionnaires`](skills/scoussens-skills/designing-questionnaires/SKILL.md) | Researches requirements, coordinates category research when needed, and reviews feedback through a concise questionnaire with a JSONL planning handoff. Can post owner-approved asks to a team chat channel (Microsoft Teams, Slack or another) and watch it for answers. Use when asked to collect team feedback on requirements, create a design questionnaire, apply responses and republish the same questionnaire, or post questionnaire asks to a channel and check it for replies. |
 | [`explain-to`](skills/scoussens-skills/explain-to/SKILL.md) | Fits explanations to a named reader and resolves audience/output settings for caller skills, reusing known choices. Use to explain to a PM or customer, teach a concept, write an overview for someone outside the code, or revise an explanation that is too technical or vague. Not for one-line facts, commit messages, or change summaries for the developer who made the change. |
+| [`following-playbooks`](skills/scoussens-skills/following-playbooks/SKILL.md) | The first step when asked to fix a bug (even with a suspected cause given), explain why something happens (even if nothing should change), refactor or remove duplication, make something faster, add a feature, prototype, match a design exactly or compare versions. That includes reports such as "it's broken", "rows go missing", "any idea why" and "what happened". Load it before reading the code, however small the task looks, because its checks catch wrong first guesses, missed sibling bugs and unproven results. Each playbook is one short page. Also use when independently verifying finished work, writing or opening a pull request, fixing a PR's conflicts, comments or failing checks, continuing where another session left off, when a brief names a playbook, or to add or improve one. Not for coordinating several agents (use orchestrating-work), reviewing pull requests, questions about what code does, or edits whose correctness is plain from the diff, such as a typo. |
 | [`good-color-and-type`](skills/scoussens-skills/good-color-and-type/SKILL.md) | Design rules for color and typography in interfaces — one brand color plus neutrals, 60-30-10, a 50–900 scale, role-named tokens, states, dark mode, contrast, then type anatomy, spacing, a ratio type scale, weights, pairing and fine details, with one cheatsheet. Use when choosing or reviewing colors, a palette, brand or accent colors, dark mode, contrast or accessibility of text, design tokens, typography, fonts or font pairing, a type scale, font sizes, weights, line height, letter spacing, or line length, or when a UI looks flat, noisy, or hard to read. Not for writing the CSS itself; use good-css for that and modern-web-guidance for browser support. |
-| [`harness-discovery`](skills/scoussens-skills/harness-discovery/SKILL.md) | Discovers agent capabilities and repository ticket conventions, saving sourced facts by harness and mapping each harness's own agents onto the pack's owner and helper terms. Covers sessions, subagents, wake-ups, skills, instructions, questions, models, and HTML destinations. Use when pstack-sync, dashboard, or another caller needs discovery, when a saved evaluation is due, or for /harness-discovery. For one saved fact, read that field instead of starting a full survey. |
+| [`harness-discovery`](skills/scoussens-skills/harness-discovery/SKILL.md) | Discovers agent capabilities and repository ticket conventions, saving sourced facts by harness and mapping each harness's own agents onto the pack's delegate and helper terms. Covers sessions, subagents, wake-ups, skills, instructions, questions, models, and HTML destinations. Use when pstack-sync, dashboard, or another caller needs discovery, when a saved evaluation is due, or for /harness-discovery. For one saved fact, read that field instead of starting a full survey. |
 | [`maintaining-business-rules`](skills/scoussens-skills/maintaining-business-rules/SKILL.md) | Captures business decisions from conversations and documents into a versioned, owner-approved rule registry, preserving proposals, sources, and history. Use when explicitly asked to capture or maintain business rules, or when a project's enabled specification workflow calls for it. Do not monitor ordinary conversations, treat discovered code as approval, or execute rules at runtime. |
 | [`maintaining-ui-standards`](skills/scoussens-skills/maintaining-ui-standards/SKILL.md) | Finds or creates a product's UI standards document, audits every page and shared component against it in the rendered UI and the code, finds the unwritten standards most of the UI already follows and proposes them in the document's own wording, then ends with a phased fix plan and the owner's decisions. Use when asked to audit UI consistency or conventions, check pages against a design system, DESIGN.md or UI guidelines, write down the UI rules a product follows, or keep a UI standards document current. Not for building or restyling one component (use good-css), choosing colours or type (use good-color-and-type), or browser support questions (use modern-web-guidance). |
 | [`making-repos-agent-ready`](skills/scoussens-skills/making-repos-agent-ready/SKILL.md) | Assesses how well a repository supports AI coding agents, plans ranked fixes, and implements them with proven agent-neutral guardrails, one verify command, a lean AGENTS.md, a one-command setup and an evidence bundle for the owner to approve. Runs in Plan (report only), Assisted (owner picks fixes) or Auto mode. Use when asked to make a repo agent-ready or agent-friendly, audit agent readiness, set up AGENTS.md or CLAUDE.md, add agent guardrails, hooks or permissions, give agents a way to verify their own work, or find CLIs, credentials and services that look available to agents but fail in new sessions. Not for one failing check, a single CI redesign (use optimize-ci) or writing one ticket. |
@@ -72,7 +75,7 @@ npx skills add nthplusio/skills --skill speak-clearly
 
 This repository is also a Claude Code plugin marketplace, named `nthplusio`.
 Native integrations live in `plugins/`. `.claude-plugin/marketplace.json` lists
-them and each of the 31 coding-agent skills as its own plugin, so you install
+them and each of the 36 coding-agent skills as its own plugin, so you install
 one skill such as `pr-teacher@nthplusio`. A skill plugin installs its required
 companions, such as `explain-to`, with it. `npm run distribution:sync`
 generates the skill entries. The root `nthplusio-coding-agent` collection is
@@ -186,7 +189,12 @@ the lead closes it, which the lead does on its own unless the plan says to ask
 the owner first. It launches nothing itself, so a task it shows
 as running is one the lead dispatched: the lead inspects each running agent
 and records what it saw, and an agent found idle with no handoff is listed as
-stalled. The skill loads only when invoked by name. Its design
+stalled. The skill loads only when invoked by name. A new goal starts with
+`defining-goals`, which researches and interviews until the owner approves one page of checks,
+exclusions and stop rules; the recorder starts no run on a new goal without that approval.
+Then comes one message of setup questions: how much the lead decides alone, which models workers use, how
+many may be open at once, and what may leave the workspace. Saved settings are
+the recommended answers, and answers change that run only. Its design
 and the evidence behind it are in
 [docs/plans/orchestrator-skill-design.md](docs/plans/orchestrator-skill-design.md).
 
@@ -194,7 +202,8 @@ It leans on other skills in the pack: `configuring-skills` for its settings,
 `harness-discovery` for how the harness launches and wakes agents,
 `tracking-projects` for the owner's record, `dashboard` for the status page,
 `decision-needed` for questions to the owner, `agent-handoff` for long briefs,
-`working-tickets` for tickets named in the goal, and `pr-review-round` for the
+`following-playbooks` for the method a worker uses on a bug fix, refactor, pull request or
+other known kind of work, `working-tickets` for tickets named in the goal, and `pr-review-round` for the
 pull request that comes out.
 
 `pstack-sync` used to install and adapt Cursor's `orchestrate` plugin as its
@@ -261,8 +270,8 @@ python3 <skill>/scripts/state.py check
 python3 <skill>/scripts/state.py resolve --harness amp
 ```
 
-A harness is named by its discovered key, such as `Claude Code`, or by that
-key's slug, `claude-code`.
+A harness is named by its discovered key, such as `Claude Code`, by that key's
+slug, `claude-code`, or by a name its entry lists under `aliases`.
 
 Earlier versions kept this state in `.orchestration/`. `harness-discovery`
 runs `state.py migrate` before it reads anything. It moves `discovery.json`,
@@ -270,8 +279,13 @@ upgrades it when its schema is older, refuses to overwrite a conflicting file,
 and leaves the retired skills' `config.json` and run folders where they are,
 listed in its summary under `left`, for you to delete.
 
-To change a saved file's shape, bump its `schema_version`, add one upgrade step
-to `UPGRADES` in `state.py`, and add a fixture of the old shape under
+Skills read the file through `harness_facts.py`, which refuses a version it does
+not know and finds a harness by key, slug or alias. `harness-discovery` owns it;
+`orchestrating-work` and `pstack-sync` carry copies that its tests compare.
+
+To change a saved file's shape, bump `SCHEMA_VERSION` in `harness_facts.py` and
+the template's `schema_version`, copy `harness_facts.py` over its copies, add one
+upgrade step to `UPGRADES` in `state.py`, and add a fixture of the old shape under
 `harness-discovery/evals/fixtures/<legacy folder without its dot>/`. To move
 the files, add the old folder to `LEGACY_DIRS`. The migration test migrates
 every fixture and checks the result.
@@ -328,7 +342,9 @@ match.
 
 Run `npm run verify` for the validator, distribution contracts and every skill's Python tests. Each run prints a new JSON path under `git rev-parse --git-path verification`. CI saves the same file as a workflow artifact. Check `passed`, `clean`, `commit` and the skipped tests before citing a run. A dirty tree or different commit needs a fresh run.
 
-The recorder suite runs independent test classes in parallel. Each recorder command still starts a fresh Python interpreter. Direct launches of `run.py`, `quality.py` and `decisions.py` use Python's source loader and a temporary, hash-checked bytecode cache. Use `npm run verify -- --serial` to compare with the original suite order and uncached script launches.
+Verification runs suites concurrently and distributes the recorder's independent test classes across workers. Each CLI command runs in its own process. On Linux, a suite can list scripts in `FORK_COMMANDS` if their imports and parser setup are independent of the arguments, environment and workspace. The runner forks a clean process before parsing each request. It falls back to a normal launch for changed sources, timeouts and unsupported I/O. Cold-start replay still starts new interpreters. The recorder uses a temporary, hash-checked bytecode cache.
+
+Use `npm run verify -- --serial` to compare with the original suite order and uncached script launches.
 
 ```bash
 npm ci --ignore-scripts
@@ -340,7 +356,8 @@ npm run check:installed
 ```
 
 These are deterministic metadata, archive and installed-file checks, not
-target-product acceptance. `npm run eval:agents -- --list` enumerates scenarios;
+target-product acceptance. `python3 scripts/trial.py` compares a changed skill with the last version on small
+real tasks. `npm run eval:agents -- --list` enumerates scenarios;
 the [agent evaluation adapter](distribution/agent-evaluation.md) requires actual
 runner evidence and reports missing execution honestly. `npm run test:browser`
 explicitly runs the opt-in explorer browser cases and fails without its browser.
