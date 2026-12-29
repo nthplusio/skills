@@ -115,6 +115,14 @@
       "homepage": "https://github.com/nthplusio/skills/tree/main/skills/scoussens-skills/decoding-communication"
     },
     {
+      "name": "defining-goals",
+      "source": "./skills/scoussens-skills/defining-goals",
+      "description": "Turns a request into a goal the owner approves before work starts. Researches the facts, plays the goal back as a story, interviews in short rounds, looks for ways the checks could pass and still disappoint, then shows one page with every assumption marked. Use when asked to define, set or scope a goal, pin down requirements or acceptance criteria, or agree what done means, and before orchestrating-work starts a run on a new goal.",
+      "category": "productivity",
+      "strict": false,
+      "homepage": "https://github.com/nthplusio/skills/tree/main/skills/scoussens-skills/defining-goals"
+    },
+    {
       "name": "designing-questionnaires",
       "source": "./skills/scoussens-skills/designing-questionnaires",
       "description": "Researches requirements, coordinates category research when needed, and reviews feedback through a concise questionnaire with a JSONL planning handoff. Can post owner-approved asks to a team chat channel (Microsoft Teams, Slack or another) and watch it for answers. Use when asked to collect team feedback on requirements, create a design questionnaire, apply responses and republish the same questionnaire, or post questionnaire asks to a channel and check it for replies.",
@@ -211,6 +219,9 @@
       "description": "Coordinates any assignment as a persistent lead, from one worker to many runs. Records goals, decisions, configured seats, evidence and worker closure across context resets. Use when explicitly asked to orchestrate work, fan out across agents or threads, or resume an existing orchestration.",
       "category": "productivity",
       "strict": false,
+      "dependencies": [
+        "defining-goals"
+      ],
       "homepage": "https://github.com/nthplusio/skills/tree/main/skills/scoussens-skills/orchestrating-work"
     },
     {

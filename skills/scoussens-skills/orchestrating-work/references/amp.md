@@ -70,6 +70,10 @@ Use one word per placeholder. Include `to` only for a transfer, where it is requ
 
 For other [specialist intake](intake.md), use a trusted host adapter with the required evidence. A lookup proves no complete range or delivery. If the export is incomplete or the original is ambiguous, retain the proposal and hold only dependent work. Recheck acknowledgements in their destinations before recording delivery.
 
+## Verify the goal approval
+
+`init` reads this thread and starts a new goal only on the owner's own unedited message that holds nothing but the `Approve goal <code>` line, sent after `goal.py page` last ran. Offer the line as a suggested reply without bold or backticks. `approval.verifiedBy` in the output names the host that proved it. When the reader refuses a later message, such as one with only an image, show the page again and ask for a new approval.
+
 ## Link a card reply
 
 Keep `ORCHESTRATE_OBSERVATIONS` unset. In the authenticated lead thread, run `python3 -B "$skill/scripts/intake.py" amp-sources "$workspace"`. A `request` tracks work. Only a `ruling` identifies a verified card answer. The reader checks the complete export, including cards and replies before the lead record, without adding those earlier requests to the inbox. It matches visible card fields, ignoring thinking and tool blocks. A ledger entry or a delivery claim alone proves nothing.

@@ -289,13 +289,13 @@ def criteria_of(plan):
     return criteria, sha(json.dumps(criteria, sort_keys=True).encode())[:16]
 
 
-def new_goal(gid, lid, plan, imported, run):
+def new_goal(gid, lid, plan, imported, run, approval=None):
     criteria, digest = criteria_of(plan)
     outcome = plan.get("goal") if isinstance(plan, dict) else None
     return {"schemaVersion": 1, "kind": "goal", "id": gid, "lead": lid, "status": "open",
             "revision": 1, "createdAt": now(), "outcome": outcome if isinstance(outcome, str) else None,
             "criteria": criteria, "criteriaDigest": digest, "amendments": [], "decisions": [], "evidence": [],
-            "imported": imported, "members": [run]}
+            "imported": imported, "members": [run], **({"approval": approval} if approval else {})}
 
 
 def run_dirs(records):
@@ -837,9 +837,9 @@ def known_run(store, lid, workspace):
     return any(entry["path"] == f"{rel}/state.json" for entry in point["files"])
 
 
-def init_run(workspace, state_bytes, plan, writer, goal=None, store=None):
+def init_run(workspace, state_bytes, plan, writer, goal=None, store=None, approve=None):
     """Create a run's state.json together with its parent link, and the lead and goal records it needs, as one
-    operation. Returns (lead ID, goal ID)."""
+    operation. approve returns the owner's approval of a new goal, or refuses. Returns (lead ID, goal ID, approval)."""
     workspace = Path(workspace)
     records = records_of(workspace)
     if workspace.resolve().name in RESERVED:
@@ -864,6 +864,7 @@ def init_run(workspace, state_bytes, plan, writer, goal=None, store=None):
                           "missing files never start a run over. Restore it with restore, then run next")
         if not lead and read_locator(known_store, lid) != (None, None):
             raise Refusal("recovery fault: a durable locator already exists; restore this lead before initialization")
+        approval = approve() if approve and not goal else None
         writes = []
         if lead is None:
             writes.append((path, None, encode(new_lead(writer, store))))
@@ -883,7 +884,7 @@ def init_run(workspace, state_bytes, plan, writer, goal=None, store=None):
             writes.append((target, sha(target.read_bytes()), encode(record)))
         else:
             gid = f"{workspace.resolve().name}-{datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S')}"
-            writes.append((goal_path(records, gid), None, encode(new_goal(gid, lid, plan, False, workspace.name))))
+            writes.append((goal_path(records, gid), None, encode(new_goal(gid, lid, plan, False, workspace.name, approval))))
         writes.append((parent_path(workspace), None, encode({"schemaVersion": 1, "goal": gid})))
         if any(task.get("seat") for task in plan["tasks"]):
             import lifecycle
@@ -894,7 +895,7 @@ def init_run(workspace, state_bytes, plan, writer, goal=None, store=None):
         writes.append((workspace / "state.json", None, state_bytes))
         commit(records, "init", writes)
     checkpoint(records, lid)
-    return lid, gid
+    return lid, gid, approval
 
 
 def import_runs(root, handle=None):

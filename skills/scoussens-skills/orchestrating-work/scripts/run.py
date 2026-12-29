@@ -2266,6 +2266,8 @@ class Run:
                                                   "check the current result first.")
             out["delivery"] = self.goal["status"]
             out["goalId"] = self.goal["id"]
+            if limits := sibling("goal_gate").limits(self.goal):
+                out["goalLimits"] = limits
             out["ownershipRevision"] = self.lead["ownershipRevision"]
             out["workers"]["finishedStillOpen"] = host["counts"]["finishedStillOpen"]
             out["capacity"] = pool
@@ -3264,11 +3266,14 @@ def cmd_init(args):
     if found:
         raise Refusal(f"nothing was saved: state.json {found[0]}; report this as a fault in run.py")
     (workspace / "handoffs").mkdir(exist_ok=True)
-    lead, goal = sibling("persistence").init_run(workspace, encode_state(state), plan, args.writer, args.goal,
-                                                 args.store)
+    # A lead below the first works inside a goal already approved. --goal needs that goal's own criteria unchanged.
+    approve = partial(sibling("goal_gate").require, workspace, plan, args.writer) if args.depth == 1 else None
+    lead, goal, approval = sibling("persistence").init_run(workspace, encode_state(state), plan, args.writer, args.goal,
+                                                           args.store, approve)
     with Lock(workspace):
         sibling("persistence").changed(workspace)
     return {"ok": True, "runId": state["run"]["runId"], "lead": lead, "goal": goal, "tasks": len(state["tasks"]),
+            "approval": approval and {key: approval[key] for key in ("code", "source", "verifiedBy")},
             "warnings": warnings,
             "limits": settings["limits"], "seats": settings["seats"], "authority": plan["authority"],
             "determination": settings["policy"],

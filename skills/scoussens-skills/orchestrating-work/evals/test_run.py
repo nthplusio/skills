@@ -14,6 +14,8 @@ from datetime import datetime, timedelta, timezone
 
 SKILL = Path(__file__).resolve().parent.parent
 SCRIPT = SKILL / "scripts" / "run.py"
+sys.path.append(str(SKILL / "scripts"))
+import goal as goal_file  # noqa: E402
 # These commands do not consult the workspace until they parse sys.argv.
 FORK_COMMANDS = ("run.py", "quality.py", "decisions.py", "recover.py", "intake.py")
 CURRENT_SCHEMA = 11
@@ -85,11 +87,24 @@ def review_flags(queue, impact):
     return flags
 
 
+def approve(folder, plan):
+    """Write the approved goal file that a new run of this plan needs."""
+    owner = {"title": "Ship it", "kind": "delivery", "request": {"text": plan.get("goal"), "where": "message 1"},
+             "story": "Someone uses it.", "finish": "Merged", "excludes": [], "inputs": [], "stopRules": ["Two approaches failed"],
+             "criteria": [{"text": text, "proof": "Try it", "basis": "assumed"} for text in plan.get("acceptanceCriteria") or []],
+             "open": [{"topic": topic, "harmless": "No check depends on it"} for topic in plan.get("decisionAreas") or []],
+             "schemaVersion": 1}
+    owner["shown"] = {"code": goal_file.code(owner), "at": ago(1)}
+    owner["approval"] = {"words": goal_file.approval_line(owner), "where": "message 2", "at": ago(0)}
+    (Path(folder) / "goal.json").write_text(json.dumps(owner))
+
+
 class Workspace(unittest.TestCase):
     """A scratch repository root with its own settings, and a run workspace inside it."""
 
     settings = {}
     harness = None
+    reads_approval = False
     cwd = None  # where commands run; None runs them where the suite runs
 
     def setUp(self):
@@ -155,6 +170,7 @@ class Workspace(unittest.TestCase):
                 "tasks": list(tasks), **top}
         # authority=None writes a plan with no authority at all.
         (self.workspace / "plan.json").write_text(json.dumps({k: v for k, v in plan.items() if v is not None}))
+        approve(self.workspace, plan)
 
     def run_cli(self, command, *args, writer="lead", seen=True, brief=True):
         """seen=True passes the current token to a writing command, as a lead that just ran next would;
@@ -174,7 +190,10 @@ class Workspace(unittest.TestCase):
             argv += ["--root", str(self.root)]
         if command == "init" and self.harness:
             argv += ["--harness", self.harness]
-        self.last = subprocess.run(argv, capture_output=True, text=True, env=self.env, cwd=self.cwd)
+        env = self.env
+        if command == "init" and not self.reads_approval:  # test_goal_gate.py covers reading the owner's own reply
+            env = {k: v for k, v in env.items() if k not in ("AMP_CURRENT_THREAD_ID", "CLAUDE_CODE_SESSION_ID")}
+        self.last = subprocess.run(argv, capture_output=True, text=True, env=env, cwd=self.cwd)
         return self.last
 
     def brief(self, name, writer="lead", text=BRIEF):
@@ -2450,6 +2469,7 @@ class Leads(Workspace):
         other.mkdir()
         plan = json.loads((self.workspace / "plan.json").read_text())
         (other / "plan.json").write_text(json.dumps({**plan, "rootSlug": slug}))
+        approve(other, plan)
         argv = [sys.executable, "-B", str(SCRIPT)]
         subprocess.run(argv + ["init", str(other), "--writer", writer, "--root", str(self.root)], env=self.env,
                        capture_output=True, check=True)

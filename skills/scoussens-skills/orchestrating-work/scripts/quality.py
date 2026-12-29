@@ -479,7 +479,7 @@ def where(row):
     return (row.get("integration") or {}).get("commit") or row.get("headCommit") or row.get("branch")
 
 
-def brief_text(record, plan, ledger, meta, rows, name, report, save_to, candidate=None):
+def brief_text(record, plan, ledger, meta, rows, name, report, save_to, candidate=None, excludes=()):
     """The whole brief for a task's next attempt, generated from the plan and the frozen criteria."""
     scopes, task = task_scopes(plan, name)
     row = rows.get(name, {})
@@ -545,6 +545,7 @@ def brief_text(record, plan, ledger, meta, rows, name, report, save_to, candidat
         out.append(f"- Pushing branches is {'allowed' if may_push else 'not allowed'}.")
     if authority.get("offLimits"):
         out.append(f"- Do not touch: {', '.join(authority['offLimits'])}")
+    out += [f"- Not part of this goal: {text}" for text in excludes]
     if task.get("verifies"):
         target = next(t for t in plan["tasks"] if t["name"] == task["verifies"])
         out += ["", "## What you check", f"Target `{target['name']}`: {target['scopedGoal']}",
@@ -1246,7 +1247,8 @@ def cmd_brief(args):
                 brief["candidate"] = run.candidate_for(top, args.task, ref, None)
                 candidate = brief["candidate"]["commit"]
             text = brief_text(record, run.plan, run.ledger, run.meta, run.rows, args.task,
-                              args.report, save_to, candidate)
+                              args.report, save_to, candidate,
+                              (recorder().sibling("goal_gate").limits(getattr(run, "goal", None)) or {}).get("excludes", ()))
         brief.update(digest=sha(text.rstrip().encode()), attempt=row["attempts"] + 1,
                      plan=run.meta["planDigest"], writer=run.meta["writer"])
         if not args.block_only:
