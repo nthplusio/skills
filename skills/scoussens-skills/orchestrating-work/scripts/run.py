@@ -6186,6 +6186,10 @@ def build_parser():
     resolution.add_argument("--transfer")
     resolution.add_argument("--clarify", action="store_true")
     resolution.add_argument("--rewound", action="store_true", help="the owner rewound the conversation past it")
+    guard = p.add_mutually_exclusive_group()
+    guard.add_argument("--guard", metavar="CRITERION", help="for a correction: the task criterion that adds a check "
+                       "which fails if the mistake comes back")
+    guard.add_argument("--no-guard", metavar="WHY", help="for a correction: why no check can catch the mistake")
     p = command("record", cmd_record, writes=True)
     p.add_argument("--kind", choices=("directive", "correction", "pause", "resume", "delivery", "withdraw", "cancel", "release-lead"),
                    required=True)

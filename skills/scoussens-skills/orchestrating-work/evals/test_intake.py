@@ -3665,8 +3665,9 @@ class Intake(GoalRuns):
 
     def amend_date(self, number, words, *, directive=True):
         source, decision = f"date-{number}", f"D{number}"
-        host = self.original(source, "directive" if directive else "ruling", words, scope="one", purpose="amend", criterion="R1")
-        key = self.record("directive", source, words, "--scope", "one")["id"] if directive else None
+        kind = "directive" if directive is True else directive or "ruling"
+        host = self.original(source, kind, words, scope="one", purpose="amend", criterion="R1")
+        key = self.record(kind, source, words, "--scope", "one")["id"] if directive else None
         subprocess.run([sys.executable, "-B", test_run.DECISIONS, "import", "--ledger",
                         self.root / ".nthplusio-skills/decisions.json", "--kind", "ask", "--question", "Which dates?",
                         "--ruling", words, "--where", source, "--at", host["messages"][-1]["at"]],
@@ -3780,6 +3781,31 @@ class Intake(GoalRuns):
         self.resolve_date(*second, reject=True)
         self.assertEqual(self.ok("next")["decisionQueue"]["unresolvedDirectives"], [second[0]])
 
+    def test_a_correction_stays_open_until_a_task_owns_the_check_that_catches_it(self):
+        self.begin("one")
+        self.enter()
+        self.observe()
+        self.quality("freeze").check_returncode()
+        words = "Do not invent a date; never use the upload date."
+        key, amendment = self.amend_date(1, words, directive="correction")
+        guard = {**self.research, "name": "guard", "scopedGoal": "Add the upload date check", "seatReason": "The rule has exceptions",
+                 "acceptance": ["A test fails when the upload date is used"]}
+        self.plan(self.research, guard, self.review, rootSlug="one", repoUrl=None, baseBranch=None, acceptanceCriteria=[words])
+        self.ok("sync", seen=False)
+        self.quality("freeze").check_returncode()
+        resolve = ("resolve-directive", "--request", key, "--reason", "The upload date was wrong", "--amendment", amendment)
+        for flags in ((), ("--guard", "R1"), ("--guard", "guard.2")):
+            self.write(*resolve, *flags, reject=True)
+            self.assertEqual(self.ok("next")["decisionQueue"]["unresolvedDirectives"], [key])
+        self.write(*resolve, "--guard", "guard.1")
+        self.assertEqual(self.ok("next")["decisionQueue"]["unresolvedDirectives"], [])
+        # Without the criterion nothing catches the mistake any more, so the correction is open again.
+        path = self.workspace / "quality.json"
+        record = json.loads(path.read_text())
+        next(c for c in record["criteria"] if c["id"] == "guard.1")["status"] = "retired"
+        path.write_text(json.dumps(record))
+        self.assertEqual(self.ok("next")["decisionQueue"]["unresolvedDirectives"], [key])
+
     def test_changed_result_needs_a_linked_amendment_check_and_each_members_disposition(self):
         goal = self.begin("one")["goal"]
         self.accept()
@@ -3820,7 +3846,9 @@ class Intake(GoalRuns):
         self.assertEqual(updated.returncode, 0, updated.stderr)
         self.plan(self.research, self.review, rootSlug="one", repoUrl=None, baseBranch=None, acceptanceCriteria=[words])
         self.ok("sync", seen=False)
-        self.write(*resolve, "--amendment", "A1")
+        self.assertIn("a correction needs a check", self.write(*resolve, "--amendment", "A1", reject=True))
+        self.write(*resolve, "--amendment", "A1", "--no-guard", " ", reject=True)
+        self.write(*resolve, "--amendment", "A1", "--no-guard", "The owner raised the bar; nobody made a mistake")
         self.attempt("review")
         queue = self.ok("next")["decisionQueue"]
         change = next(c for c in queue["changes"] if c["id"] == "directive:" + key)

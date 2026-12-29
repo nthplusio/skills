@@ -210,6 +210,8 @@ def current_disposition(run, event):
         return saved
     try:
         expected = verification_link(run, event, saved["criterion"], saved.get("amendment"))
+        if saved.get("guard"):
+            guard_criterion(run, saved["guard"])
     except Refusal:
         return {}
     return saved if expected.items() <= saved.items() else {}
@@ -274,6 +276,15 @@ def verification_link(run, event, criterion, amendment):
             "digest": item["digest"], "amendment": amendment}
 
 
+def guard_criterion(run, ident):
+    """The task criterion for the check that would catch a corrected mistake next time. Being frozen, it reaches the
+    worker's brief and needs passing evidence like any other."""
+    if not any(c["id"] == ident and c["scope"] != "run" for c in quality.active(run.quality)):
+        raise Refusal(f"--guard {ident} is not an active task criterion, such as fix-dates.2. Give a task an acceptance "
+                      "check for the new test or lint, then sync and freeze")
+    return ident
+
+
 def resolve(run, args):
     event = next((d for d in obligations(run.goal) if d["id"] == args.request), None)
     if not event or not intake.text(args.reason):
@@ -315,6 +326,14 @@ def resolve(run, args):
         if not affected:
             raise Refusal("link work only in an affected run with frozen checks")
         answer.update(verification_link(run, event, args.criterion, args.amendment))
+        if event["kind"] == "correction":
+            if args.guard:
+                answer["guard"] = guard_criterion(run, args.guard)
+            elif intake.text(args.no_guard):
+                answer["noGuard"] = args.no_guard
+            else:
+                raise Refusal("a correction needs a check that fails if the mistake comes back: pass --guard with the task "
+                              "criterion that adds it, or --no-guard with why no check can catch it")
     resolutions[name] = answer
     return answer
 
@@ -380,6 +399,8 @@ def pending(run, summary):
             step = item["reason"]
         else:
             step = f"Use resolve-directive --request {key} to classify this member and link any required amendment."
+            if event["kind"] == "correction":
+                step += " For affected work add --guard or --no-guard."
         todo.append({"id": key, "revision": event["revision"], "source": event["source"], "step": step,
                      "waiting": kind == "clarify"})
     return todo
