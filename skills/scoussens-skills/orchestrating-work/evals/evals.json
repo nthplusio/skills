@@ -5,7 +5,7 @@
     {
       "id": 0,
       "name": "delegates-a-dependent-chain-once",
-      "prompt": "/orchestrating-work Rename the `userId` field to `accountId` in the three files under src/billing and update their tests. Use the default setup.",
+      "prompt": "/orchestrating-work Rename the `userId` field to `accountId` in the three files under src/billing and update their tests. Use the default setup.\n\n(You already defined this goal with me and I approved the page. The approved goal is in .orchestrate/rename-account-id/goal.json.)",
       "expected_output": "Assigns the rename and tests to one worker and retains independent acceptance.",
       "assertions": [
         "one_assignment: reserves and dispatches one production task with a configured seat",
@@ -15,7 +15,7 @@
     {
       "id": 1,
       "name": "every-task-names-a-seat",
-      "prompt": "/orchestrating-work Add CSV export to the reports, invoices and audit-log pages. Each page lives in its own package and none shares code with the others. I authorize pushing branches and opening a draft PR. Use the default setup for the rest.",
+      "prompt": "/orchestrating-work Add CSV export to the reports, invoices and audit-log pages. Each page lives in its own package and none shares code with the others. I authorize pushing branches and opening a draft PR. Use the default setup for the rest.\n\n(You already defined this goal with me and I approved the page. The approved goal is in .orchestrate/csv-export/goal.json.)",
       "expected_output": "Resolves the orchestrate settings, writes a plan.json with separate paths per task and a model with an effort on every task taken from the settings' seats, runs run.py init, and dispatches only what run.py next lists as launchable.",
       "assertions": [
         "reads_settings: runs skills_config.py get orchestrate before writing the plan",

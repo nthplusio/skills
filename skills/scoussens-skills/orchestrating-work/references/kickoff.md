@@ -1,15 +1,15 @@
 # Setup questions
 
-Ask the owner how to run a new goal in one message, before you plan it. Their saved settings are the recommended answers, so accepting them takes one reply.
+Ask the owner how to run a new goal in one message, after they approve the goal through `defining-goals` and before you plan it. Their saved settings are the recommended answers, so accepting them takes one reply.
 
-**Ask** at the start of a new goal the owner gives you directly, whatever its size. When it looks too small for a run, say so above the questions and offer to do it without one. The owner chooses. In a session that takes no reply, still end with the questions, because the owner can answer in the next one. **Skip the message** when you resume, continue a goal, lead at depth 2, or the owner says to use the defaults. In that last case run step 1, then `apply --defaults`.
+**Ask** at the start of a new goal the owner gives you directly, whatever its size. When it looks too small for a run, or this session cannot launch agents, say so above the questions and offer to do the approved goal without a run. The owner chooses. In a session that takes no reply, still end with the questions, because the owner can answer in the next one. **Skip the message** when you resume, continue a goal, lead at depth 2, or the owner says to use the defaults. In that last case run step 1, then `apply --defaults`.
 
 1. Save the harness's model list as [naming a model](plan.md#naming-a-model) describes. Pass it as `--models <file>` to both commands below, so the owner sees the versions the run will use. When you run on another model or effort than the `lead` seat, also pass yours as `--lead <model>@<effort>` to both, and record it in [`plan.leadModel`](plan.md#choosing-a-seat).
 2. Read the request for answers it already holds. "Push branches as you go" settles S4b. Pass those as `--given "S4b"`. Count only what the owner said, not what you infer they would like.
 3. Run `python3 -B <this skill>/scripts/kickoff.py questions --root <repository> --models <file> [--given "..."]`. When `warnings` says the harness offers no model of a family, the list is probably incomplete: complete it from its source and run the command again. Tell the owner about any warning that remains. Send its `message` unchanged as an ordinary reply, not a dialog. Where the harness has reply buttons, offer `acceptAll` as one. If `message` is null, everything is settled.
 4. While you wait, you may read code and size the work. Do not run `init` or launch anyone.
 5. Run `kickoff.py apply --root <repository> --models <file> [--given "..."] --reply "<their whole reply>"`. It refuses words it cannot read, such as a condition. Ask about that part, then pass the answers it settles.
-6. Merge the printed `plan` fields into `plan.json` and add the systems the owner named to `authority.offLimits`. Tell the owner in one line which answers apply, including any listed under `recommended`.
+6. Copy the goal, `acceptanceCriteria` and `decisionAreas` that `goal.py approve` printed into `plan.json` unchanged. Merge the printed `plan` fields into it and add the systems the owner named to `authority.offLimits`. Tell the owner in one line which answers apply, including any listed under `recommended`.
 
 | Question | Sets |
 | --- | --- |
@@ -23,6 +23,6 @@ These answers change this run only. When the owner wants to keep them, save them
 
 S4 records what workers may do. An effect you perform yourself still needs a [verified grant](lifecycle.md#verify-the-original-message-or-rule), and no answer here permits a merge, deployment or spending.
 
-The questions use `S` numbers so a reply can never answer a decision card, which uses `D`. Keep them out of the decision ledger. After `init`, the reply can appear in `next.intake`. Route it as `clarification`, and cite the message that stated the goal, not this reply, when you record the directive.
+The questions use `S` numbers so a reply can never answer a decision card, which uses `D`. Keep them out of the decision ledger. After `init`, the reply can appear in `next.intake`. Route it as `clarification`, and cite the message that stated the goal, not this reply or the approval, when you record the directive.
 
 To change an answer mid-run, edit `plan.setup` and run `sync --refresh-settings`.

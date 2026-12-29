@@ -192,8 +192,10 @@ class UpgradeReplies(CardFixture):
             self.publish(self.show(at=base.ago(3)), self.answer("D1a", createdAt=base.ago(2)))
             self.record_answer("Use UTC", at=base.ago(1))
             self.ledger("render")
+        # A shallow checkout runs today's recorder here, which would look for the owner's approval in the lead's conversation.
+        env = {k: v for k, v in self.env.items() if k != "AMP_CURRENT_THREAD_ID"}
         return json.loads(subprocess.check_output([sys.executable, "-B", self.old / "scripts/run.py", "init",
-                                                   self.workspace, "--root", self.root, "--writer", "lead"], env=self.env))
+                                                   self.workspace, "--root", self.root, "--writer", "lead"], env=env))
 
     def recover(self, command, *args):
         return json.loads(subprocess.check_output([sys.executable, "-B", base.SCRIPT.with_name("recover.py"), command,
@@ -692,7 +694,8 @@ class Upgrade(base.Workspace):
         def init(name, *flags):
             path = self.records / name
             path.mkdir()
-            shutil.copyfile(self.workspace / "plan.json", path / "plan.json")
+            for file in ("plan.json", "goal.json"):
+                shutil.copyfile(self.workspace / file, path / file)
             self.cli("init", path, "--writer", "lead", "--root", self.root, *flags, skill=self.old)
             return self.records / "goals" / (json.loads((path / "parent.json").read_bytes())["goal"] + ".json")
 
