@@ -270,7 +270,7 @@ class Briefs(Quality):
         self.start(task("a", acceptance=["a holds"]))
         self.q_ok("freeze")
         old = self.brief_file("a")
-        self.assertIn("- R1: it works\n- a.1: a holds\n", old.read_text())
+        self.assertIn("- R1: it works\n  - Proof the owner approved: Try it\n- a.1: a holds\n", old.read_text())
         ruling = self.ask(ruling="Staging is enough.")
         self.link_answer(ruling, criterion="R1")
         self.q_ok("amend", "--decision", ruling, "--criterion", "R1", "--text", "it works on staging")

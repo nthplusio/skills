@@ -76,6 +76,31 @@ class Limits(GoalRuns):
         self.assertIn("- Not part of this goal: Correcting the source documents", brief.stdout, brief.stderr)
 
 
+class Proof(GoalRuns):
+    def test_the_proof_the_owner_approved_reaches_the_worker_and_the_check(self):
+        self.plan(self.research, self.review, repoUrl=None, baseBranch=None,
+                  acceptanceCriteria=["Save shows a message", "Nothing else changes"])
+        path = self.workspace / "goal.json"
+        goal = json.loads(path.read_text())
+        goal["criteria"][0]["proof"], goal["criteria"][1]["proof"] = "Click Save\nin a browser", "Compare the files"
+        goal["shown"]["code"] = goal_file.code(goal)
+        goal["approval"]["words"] = goal_file.approval_line(goal)
+        path.write_text(json.dumps(goal))
+        first = self.ok("init")["goal"]
+        path.unlink()
+        expected = ("- R1: Save shows a message\n  - Proof the owner approved: Click Save in a browser\n"
+                    "- R2: Nothing else changes\n  - Proof the owner approved: Compare the files\n")
+        for name in ("dates", "review"):
+            self.assertIn(expected, self.quality("brief", "--task", name).stdout)
+        # A later run of the same goal has no goal file of its own.
+        self.use("later")
+        self.plan(self.research, self.review, rootSlug="later", repoUrl=None, baseBranch=None,
+                  acceptanceCriteria=["Save shows a message", "Nothing else changes"])
+        (self.workspace / "goal.json").unlink()
+        self.ok("init", "--goal", first)
+        self.assertIn(expected, self.quality("brief", "--task", "review").stdout)
+
+
 class HostApproval:
     """A host whose lead conversation the recorder can read: the file's own claim of an approval is not enough."""
 

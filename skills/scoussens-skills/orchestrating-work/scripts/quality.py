@@ -184,9 +184,11 @@ def new_criterion(scope, index, text, source):
     return item
 
 
-def freeze(record, plan):
-    """The record with every criterion plan.json holds for a scope it has not frozen yet. Never changes one."""
+def freeze(record, plan, approval=None):
+    """The record with every criterion plan.json holds for a scope it has not frozen yet. Never changes one.
+    approval is the goal record's; each run criterion keeps the proof the owner approved with it."""
     stated = plan_criteria(plan)
+    approved = {c["text"]: c for c in ((approval or {}).get("goal") or {}).get("criteria", [])}
     if record is None:
         record = {"schemaVersion": SCHEMA_VERSION, "revision": 0, "frozenAt": now(), "scopes": [],
                   "criteria": [], "amendments": [], "briefs": {}, "checks": [], "findings": {}}
@@ -203,6 +205,8 @@ def freeze(record, plan):
         where = "plan.acceptanceCriteria" if scope == "run" else f"plan.tasks[{scope}].acceptance"
         for index, text in enumerate(texts, 1):
             item = new_criterion(scope, index, text, f"{where}[{index - 1}]")
+            if scope == "run" and text in approved:
+                item["proof"] = approved[text]["proof"]
             record["criteria"].append(item)
             added.append(item["id"])
     record.setdefault("originalDigest", criteria_digest(record))
@@ -396,6 +400,9 @@ def block(record, plan, ledger, name, brief=None):
                      f"Request: {request} (author unverified at assignment; internal work only, no approval)")
     for item in active(record, set(scopes)):
         lines.append(f"- {item['id']}: {item['text']}")
+        if item.get("proof"):
+            wording = "" if item["version"] == 1 else " for the original wording"
+            lines.append(f"  - Proof the owner approved{wording}: {one_line(item['proof'])}")
     if fit := task.get("fit"):
         lines.append(f"On {fit['environment']}, prove only: {', '.join(fit['proves'])}. Report anything outside that scope.")
     for mandate in plan.get("mandates", []):
@@ -1088,7 +1095,7 @@ def cmd_freeze(args):
         first = record is None
         if not first and run.plan_edited() and any(item["kind"] == "additive" for item in issues(record, run.plan)):
             raise Refusal("Run sync before freezing new acceptance criteria.")
-        record, added = freeze(record, run.plan)
+        record, added = freeze(record, run.plan, getattr(run, "goal", {}).get("approval"))
         if first:
             record["findings"].update(findings.pending(run))
         if not first and not added:
@@ -1475,7 +1482,8 @@ def cmd_status(args):
     record = needs_record(run)
     observed = observe(run)
     return {**summary(record, run.plan, observed, live_scopes(run), details=True),
-            "criteria": [{k: c[k] for k in ("id", "scope", "status", "version", "text")} for c in record["criteria"]]}
+            "criteria": [{k: c[k] for k in ("id", "scope", "status", "version", "text", "proof") if k in c}
+                         for c in record["criteria"]]}
 
 
 @intake.invocation()

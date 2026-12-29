@@ -882,14 +882,16 @@ def init_run(workspace, state_bytes, plan, writer, goal=None, store=None, approv
             record["revision"] += 1
             target = goal_path(records, gid)
             writes.append((target, sha(target.read_bytes()), encode(record)))
+            frozen_with = record.get("approval")
         else:
+            frozen_with = approval
             gid = f"{workspace.resolve().name}-{datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S')}"
             writes.append((goal_path(records, gid), None, encode(new_goal(gid, lid, plan, False, workspace.name, approval))))
         writes.append((parent_path(workspace), None, encode({"schemaVersion": 1, "goal": gid})))
         if any(task.get("seat") for task in plan["tasks"]):
             import lifecycle
             import quality
-            frozen, _ = quality.freeze(None, plan)
+            frozen, _ = quality.freeze(None, plan, frozen_with)
             writes.append((workspace / quality.RECORD, None, encode(frozen)))
             writes.append((workspace / lifecycle.SIDECAR, None, encode(lifecycle.empty())))
         writes.append((workspace / "state.json", None, state_bytes))
