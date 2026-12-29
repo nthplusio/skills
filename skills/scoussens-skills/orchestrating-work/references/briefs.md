@@ -69,7 +69,7 @@ Findings: <JSON array>
 
 The verification labels say what evidence exists for the change itself:
 
-- `live-ui-verified`: you ran the real program and saw the behavior.
+- `live-ui-verified`: you used the real result. You ran the program and saw the behavior, or read a document against its sources.
 - `unit-test-verified`: a test that exercises the changed code passes.
 - `type-check-only`: it builds or type-checks; nothing exercised the change.
 - `not-verified`: nothing checked it, or the environment stopped you.
@@ -97,7 +97,7 @@ A verifier's brief adds the target task's `scopedGoal`, `acceptance` and `verify
 - Run the code. Reading the diff is not a check.
 - Use the result the way the person or program it serves would. Under What I ran, list each thing you tried and what happened.
 - Do not change the target's source files. Commit only your own scripts and notes.
-- If the environment stops you, report `verifier-blocked`. Do not report a weaker pass for a check you could not run.
+- If the environment stops you, report `verifier-blocked`. Do not report a weaker pass for a check you could not run. A label below the [evidence the brief asks for](verification.md#evidence-strong-enough-to-pass) does not pass.
 
 A final check's brief also names the integration candidate: the full commit it must check, and the instruction to run against exactly that commit and write it under `## Target`. Its `--candidate COMMIT` option makes `handoff check --verifier` refuse a handoff that names another commit.
 

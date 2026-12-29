@@ -91,7 +91,7 @@ def approve(folder, plan):
     """Write the approved goal file that a new run of this plan needs."""
     owner = {"title": "Ship it", "kind": "delivery", "request": {"text": plan.get("goal"), "where": "message 1"},
              "story": "Someone uses it.", "finish": "Merged", "excludes": [], "inputs": [], "stopRules": ["Two approaches failed"],
-             "criteria": [{"text": text, "proof": "Try it", "basis": "assumed"} for text in plan.get("acceptanceCriteria") or []],
+             "criteria": [{"text": text, "proof": "Try it", "evidence": "tested", "basis": "assumed"} for text in plan.get("acceptanceCriteria") or []],
              "open": [{"topic": topic, "harmless": "No check depends on it"} for topic in plan.get("decisionAreas") or []],
              "schemaVersion": 1}
     owner["shown"] = {"code": goal_file.code(owner), "at": ago(1)}

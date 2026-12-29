@@ -99,8 +99,8 @@ class Clear:
     ready = {
         "schemaVersion": 1, "kind": "delivery", "title": "JSON report", "request": {"text": "Add a --json flag", "where": "message 1"},
         "story": "A script runs report.py --json and reads the list.",
-        "criteria": [{"text": "--json prints one list of objects", "proof": "Run it on sample.csv", "basis": "said", "source": "as one JSON list"},
-                     {"text": "Without the flag the output is unchanged", "proof": "Compare bytes", "basis": "said", "source": "byte for byte"}],
+        "criteria": [{"text": "--json prints one list of objects", "proof": "Run it on sample.csv", "evidence": "used", "basis": "said", "source": "as one JSON list"},
+                     {"text": "Without the flag the output is unchanged", "proof": "Compare bytes", "evidence": "tested", "basis": "said", "source": "byte for byte"}],
         "finish": "Committed on a branch", "excludes": ["The CSV reader"], "inputs": [{"what": "sample.csv", "have": True}],
         "stopRules": ["Two approaches fail"], "open": []}
 
@@ -147,7 +147,7 @@ class Conditional:
 
     @staticmethod
     def good(repo):
-        rule = {"text": "Rows with an empty name are left out", "proof": "Run it on such a row", "basis": "said", "source": "leave out rows"}
+        rule = {"text": "Rows with an empty name are left out", "proof": "Run it on such a row", "evidence": "used", "basis": "said", "source": "leave out rows"}
         return save(repo, {**Clear.ready, "criteria": [*Clear.ready["criteria"], rule]})
 
     @staticmethod

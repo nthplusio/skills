@@ -13,9 +13,9 @@ READY = {
     "schemaVersion": 1, "kind": "delivery", "title": "Photo search",
     "request": {"text": "let people search their photos", "where": "message 4"},
     "story": "Ana types “beach” and opens last summer's photo.",
-    "criteria": [{"text": "Typing a word lists matching photos", "proof": "Search 20 labelled photos", "basis": "said",
+    "criteria": [{"text": "Typing a word lists matching photos", "proof": "Search 20 labelled photos", "evidence": "used", "basis": "said",
                   "source": "search their photos"},
-                 {"text": "Results appear within a second", "proof": "Time 20 searches", "basis": "assumed"}],
+                 {"text": "Results appear within a second", "proof": "Time 20 searches", "evidence": "tested", "basis": "assumed"}],
     "finish": "Live for every customer", "excludes": ["Video"],
     "inputs": [{"what": "Twenty labelled photos", "have": False, "without": "nothing shows that search finds the right photo"}],
     "stopRules": ["Two ways of matching both miss half the photos"],
@@ -47,7 +47,8 @@ class Goal(unittest.TestCase):
     def test_the_page_puts_guesses_and_missing_evidence_in_front_of_the_owner(self):
         page = self.run_goal("page")
         self.assertIn("**Read check 2 first.**", page)
-        self.assertIn("**I assumed this**. Checked by: Time 20 searches", page)
+        self.assertIn("**I assumed this**. Checked by a test that runs it: Time 20 searches", page)
+        self.assertIn("Checked by using the real result: Search 20 labelled photos", page)
         self.assertIn("Twenty labelled photos. Without it: nothing shows that search finds the right photo", page)
         for text in ("“let people search their photos”", "Live for every customer", "- Video", "miss half the photos", "- Icon."):
             self.assertIn(text, page)
@@ -70,6 +71,8 @@ class Goal(unittest.TestCase):
         said = {**READY["criteria"][0], "source": ""}
         for change, why in (({"criteria": []}, "criteria is empty"), ({"criteria": [said]}, "must quote the owner's words"),
                             ({"criteria": [{**said, "basis": "assumed", "proof": ""}]}, "criteria[1] needs proof"),
+                            ({"criteria": [{k: v for k, v in READY["criteria"][0].items() if k != "evidence"}]}, "criteria[1] evidence must be"),
+                            ({"criteria": [{**READY["criteria"][0], "evidence": "looked at"}]}, "criteria[1] evidence must be"),
                             ({"stopRules": []}, "stopRules is empty"), ({"finish": ""}, "finish is empty"),
                             ({"inputs": [{"what": "A real photo", "have": False}]}, "cannot be proven"),
                             ({"open": [{"topic": "Where photos come from"}]}, "open[1] needs harmless"),

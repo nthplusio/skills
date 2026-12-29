@@ -42,6 +42,7 @@ In a fresh checkout, read the committed working plan, ledger, notes and referenc
 - `brief`: extra context that belongs to this task alone, such as a ticket ID and title or a design decision already made.
 - `group` (work only): one name for changes that ship together or touch the same feature. [Check advice](verification.md) waits for the rest of the group, and never for work outside it.
 - `hardToUndo` (work only): `true` when a mistake is hard to reverse, such as billing, deletion or a data migration. Its check is advised to run without waiting for the group.
+- `evidence` (work only): `used`, `tested` or `built`, the [weakest evidence](verification.md#evidence-strong-enough-to-pass) that passes this task's check. Without it, a test must run the work.
 - `playbook` (worker or verifier): the method for this kind of work, by its file name in `following-playbooks`, such as `bug-fix`. The generated brief tells the agent to load it. See [choosing a playbook](#choosing-a-playbook).
 - `dependsOn`: tasks that must finish and pass first. A task that waits on a check also waits for that check to [cover the latest version](verification.md#work-that-waits-on-a-check) of everything it lists.
 - `startingRef`: the branch or commit to start from, when not `baseBranch`.

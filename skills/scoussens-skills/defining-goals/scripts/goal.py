@@ -20,13 +20,16 @@ import sys
 
 SCHEMA_VERSION = 1
 BASIS = {"said": "You said this", "agreed": "You agreed to this", "assumed": "**I assumed this**"}
+# How strong the evidence for a criterion must be, weakest first. orchestrating-work refuses a pass below it.
+EVIDENCE = {"built": "a build or type check, with nobody running it", "tested": "a test that runs it",
+            "used": "using the real result"}
 TEMPLATE = {
     "schemaVersion": SCHEMA_VERSION,
     "kind": "delivery",
     "title": "",
     "request": {"text": "", "where": ""},
     "story": "",
-    "criteria": [{"text": "", "proof": "", "basis": "assumed", "source": ""}],
+    "criteria": [{"text": "", "proof": "", "evidence": "used", "basis": "assumed", "source": ""}],
     "finish": "",
     "excludes": [],
     "inputs": [{"what": "", "have": False, "without": ""}],
@@ -99,6 +102,9 @@ def problems(goal):
     if not goal.get("criteria"):
         found.append("criteria is empty; nothing would say when the goal is met")
     for number, item in criteria:
+        if item.get("evidence") not in EVIDENCE:
+            found.append(f"criteria[{number}] evidence must be used, tested or built: the weakest kind of proof the owner "
+                         "should accept")
         if item.get("basis") not in BASIS:
             found.append(f"criteria[{number}] basis must be said, agreed or assumed")
         elif item["basis"] != "assumed" and not filled(item.get("source")):
@@ -144,7 +150,7 @@ def page(goal):
         checks, them = ("check", "it") if len(assumed) == 1 else ("checks", "them")
         out += [f"**Read {checks} {', '.join(assumed)} first.** I assumed {them}; you have not said {them}.", ""]
     for number, item in enumerate(criteria, 1):
-        out += [f"{number}. {item['text'].strip()}", f"   - {BASIS[item['basis']]}. Checked by: {item['proof'].strip()}"]
+        out += [f"{number}. {item['text'].strip()}", f"   - {BASIS[item['basis']]}. Checked by {EVIDENCE[item['evidence']]}: {item['proof'].strip()}"]
     out += ["", f"**Finished means:** {goal['finish'].strip()}"]
     missing = [item for item in goal["inputs"] if not item["have"]]
     if missing:

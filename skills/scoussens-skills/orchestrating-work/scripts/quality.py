@@ -206,7 +206,7 @@ def freeze(record, plan, approval=None):
         for index, text in enumerate(texts, 1):
             item = new_criterion(scope, index, text, f"{where}[{index - 1}]")
             if scope == "run" and text in approved:
-                item["proof"] = approved[text]["proof"]
+                item.update({key: approved[text][key] for key in ("proof", "evidence") if key in approved[text]})
             record["criteria"].append(item)
             added.append(item["id"])
     record.setdefault("originalDigest", criteria_digest(record))
@@ -457,6 +457,7 @@ Findings: <JSON array>
 VERIFIER_HANDOFF = """- Run the code or inspect the actual result. Reading a diff or a summary is not a check.
 - Use the result the way the person or program it serves would. Under What I ran, list each thing you tried and what happened.
 - Do not change the target's files. Commit only your own scripts and notes.
+- `live-ui-verified` means you used the real result: ran the program and saw the behavior, or read a document against its sources. `unit-test-verified` means a test ran it. `type-check-only` means nothing ran it.
 - If the environment stops you, report `verifier-blocked`. Do not report a weaker pass for a check you could not run.
 - Under Findings, give each criterion id above with met or not met and its evidence. A criterion you did not check is not met.
 
@@ -486,7 +487,7 @@ def where(row):
     return (row.get("integration") or {}).get("commit") or row.get("headCommit") or row.get("branch")
 
 
-def brief_text(record, plan, ledger, meta, rows, name, report, save_to, candidate=None, excludes=()):
+def brief_text(record, plan, ledger, meta, rows, name, report, save_to, candidate=None, excludes=(), needs=None):
     """The whole brief for a task's next attempt, generated from the plan and the frozen criteria."""
     scopes, task = task_scopes(plan, name)
     row = rows.get(name, {})
@@ -560,6 +561,8 @@ def brief_text(record, plan, ledger, meta, rows, name, report, save_to, candidat
         if target.get("verify"):
             out.append(f"Its recipe: {target['verify']}")
     out += ["", block(record, plan, ledger, name).rstrip("\n")]
+    if needs:
+        out += ["", f"Evidence this check needs: {needs}. A weaker label does not pass. Report a label only when everything listed for it was checked that way."]
     if task.get("verify"):
         out += ["", f"Verify with: {task['verify']}"]
     earlier = [rows[d] for d in task.get("dependsOn") or [] if d in rows]
@@ -1199,6 +1202,12 @@ def integrated_result(run, verifier, observed=None):
         return files[0] if len(producers) == 1 and len(paths) == 1 else {"kind": "files", "files": files}
 
 
+def verifying(run, name):
+    """What a verifier's brief says its label must reach."""
+    checks = recorder().sibling("verification")
+    return checks.said(checks.short(checks.needs(run, name), None))
+
+
 def cmd_brief(args):
     def body(run):
         record = needs_record(run)
@@ -1255,7 +1264,8 @@ def cmd_brief(args):
                 candidate = brief["candidate"]["commit"]
             text = brief_text(record, run.plan, run.ledger, run.meta, run.rows, args.task,
                               args.report, save_to, candidate,
-                              (recorder().sibling("goal_gate").limits(getattr(run, "goal", None)) or {}).get("excludes", ()))
+                              (recorder().sibling("goal_gate").limits(getattr(run, "goal", None)) or {}).get("excludes", ()),
+                              verifying(run, args.task) if row["type"] == "verifier" else None)
         brief.update(digest=sha(text.rstrip().encode()), attempt=row["attempts"] + 1,
                      plan=run.meta["planDigest"], writer=run.meta["writer"])
         if not args.block_only:
@@ -1330,6 +1340,10 @@ def cmd_check(args):
             claim = reviewer["history"][-1].get("claim")
             if claim and not set(args.criterion) <= set(claim["proves"]):
                 raise Refusal("the verifier's environment cannot prove these criteria; assign the missing checks separately")
+            checks = recorder().sibling("verification")
+            if weak := checks.short({i: checks.level(run, criteria[i]) for i in args.criterion}, reviewer["verification"]):
+                raise Refusal(f"{reviewer['name']} reported {reviewer['verification']}, but {checks.said(weak)}; "
+                              "have a verifier check it that way")
         known = {c["id"] for c in record["checks"]}
         missing = [dep for dep in args.depends_on or [] if dep not in known]
         if missing:
@@ -1482,7 +1496,7 @@ def cmd_status(args):
     record = needs_record(run)
     observed = observe(run)
     return {**summary(record, run.plan, observed, live_scopes(run), details=True),
-            "criteria": [{k: c[k] for k in ("id", "scope", "status", "version", "text", "proof") if k in c}
+            "criteria": [{k: c[k] for k in ("id", "scope", "status", "version", "text", "proof", "evidence") if k in c}
                          for c in record["criteria"]]}
 
 

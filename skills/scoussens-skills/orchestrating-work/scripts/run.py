@@ -785,7 +785,7 @@ def check_plan(plan, settings, depth, kinds=None, run=None):
             errors.append(f"{label}: support needs a seated, read-only worker without publication rights")
         if task.get("playbook") and task["type"] == "subplanner":
             errors.append(f"{label}: a subplanner follows no playbook; name one on the tasks it plans")
-        for field in ("group", "hardToUndo"):
+        for field in ("group", "hardToUndo", "evidence"):
             if field in task and task["type"] == "verifier":
                 errors.append(f"{label}: set {field} on the work; a check takes it from the tasks it covers")
         if seat:
@@ -1694,6 +1694,8 @@ class Run:
                 return f"{target['name']} was reworked after this verdict"
             if row["verification"] in ("verifier-blocked", "not-verified"):
                 return "the verifier could not run its checks"
+            if row["resultStatus"] == "blocked":
+                return f"it reported {row['verification']}, which is weaker than what it checks needs"
             if self.overruled(row):
                 return "every defect it reported was rejected with evidence; check the same work again"
             if self.final(row) and row["resultStatus"] != "success":
@@ -4220,8 +4222,15 @@ def cmd_complete(args):
             row["resultStatus"] = ("success" if verdict in PASSED else
                                    "blocked" if verdict in ("verifier-blocked", "not-verified") else "failed")
             target = run.rows.get(target_name)
+            checks = sibling("verification")
+            weak = checks.short(checks.needs(run, args.task), verdict) if verdict in PASSED else {}
             if args.result != "finished":
                 row["resultStatus"] = None
+            elif weak:
+                row["resultStatus"] = "blocked"
+                advice.append(f"The verifier reported {verdict}, but {checks.said(weak)}. It found nothing wrong with the "
+                              f"work, so do not send the work back. Give the check what it needs to go that far, then "
+                              f"dispatch {args.task} again.")
             elif verdict in ("verifier-blocked", "not-verified"):
                 advice.append(f"The verifier reported {verdict}: it could not run its checks, and found nothing wrong "
                               f"with the work. Fix the environment problem it names, then dispatch {args.task} again"

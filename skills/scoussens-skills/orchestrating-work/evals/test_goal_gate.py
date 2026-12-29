@@ -101,6 +101,79 @@ class Proof(GoalRuns):
         self.assertIn(expected, self.quality("brief", "--task", "review").stdout)
 
 
+class Evidence(GoalRuns):
+    """A pass counts only when its evidence is as strong as the owner, or the plan, asked for."""
+
+    def start(self, *levels, research=None, **top):
+        criteria = [f"Result {n}" for n, _ in enumerate(levels, 1)]
+        self.plan({**self.research, **(research or {})}, self.review, repoUrl=None, baseBranch=None,
+                  acceptanceCriteria=criteria, **top)
+        path = self.workspace / "goal.json"
+        goal = json.loads(path.read_text())
+        for item, level in zip(goal["criteria"], levels):
+            item["evidence"] = level
+        goal["shown"]["code"] = goal_file.code(goal)
+        goal["approval"]["words"] = goal_file.approval_line(goal)
+        path.write_text(json.dumps(goal))
+        self.ok("init")
+        self.enter()
+        self.observe()
+        self.attempt("dates")
+
+    def verdict(self, label):
+        """The next attempt of the final check, reporting this label."""
+        real = self.ok
+
+        def ok(command, *args, **kwargs):
+            if command == "complete":
+                report = args[args.index("--handoff") + 1]
+                report.write_text(report.read_text().replace("unit-test-verified", label))
+            return real(command, *args, **kwargs)
+        self.ok = ok
+        try:
+            self.attempt("review")
+        finally:
+            self.ok = real
+        return self.row("review")["resultStatus"]
+
+    def record(self, *criteria):
+        return self.quality("check", "--criterion", *criteria, "--reviewer", self.handles()[-1], "--outcome", "pass",
+                            "--method", "tried it", "--expected", "a result", "--observed", "a result", "--receipt", "the app",
+                            "--observed-at", ago(0), "--fresh-until", "2999-01-01T00:00:00+00:00")
+
+    def test_a_goal_the_owner_wants_used_is_not_accepted_on_a_type_check_or_a_test(self):
+        self.start("tested", "used")
+        self.assertIn("Evidence this check needs: dates, R1 need unit-test-verified; R2 needs live-ui-verified.",
+                      self.quality("brief", "--task", "review").stdout)
+        for label in ("type-check-only", "unit-test-verified"):
+            self.assertEqual(self.verdict(label), "blocked")
+            self.assertIn("passing evidence needs", self.record("R1", "R2").stderr)
+            view = self.ok("next")
+            self.assertFalse(view["goalAccepted"])
+            self.assertEqual([r["task"] for r in view["retry"]], ["review"])  # the check runs again, not the work
+        self.assertEqual(self.verdict("live-ui-verified"), "success")
+        self.assertEqual(self.record("R1", "R2").returncode, 0)
+
+    def test_a_type_check_passes_only_what_was_approved_that_way(self):
+        self.start("built")
+        self.assertEqual(self.verdict("type-check-only"), "success")
+        self.assertEqual(self.record("R1").returncode, 0)
+
+    def test_a_task_can_ask_for_more_than_the_goal_does(self):
+        self.start("tested", research={"evidence": "used"})
+        self.assertEqual(self.verdict("unit-test-verified"), "blocked")
+
+    def test_a_check_of_part_of_the_run_cannot_pass_a_criterion_with_weaker_evidence(self):
+        self.start("used")
+        other = {**self.research, "name": "copy", "scopedGoal": "Write the copy", "seatReason": "Tone needs judgment",
+                 "acceptance": ["The copy reads well"]}
+        self.plan(self.research, other, self.review, repoUrl=None, baseBranch=None, acceptanceCriteria=["Result 1"])
+        self.ok("sync", seen=False)
+        self.quality("freeze").check_returncode()
+        self.assertEqual(self.verdict("unit-test-verified"), "success")
+        self.assertIn("R1 needs live-ui-verified", self.record("R1").stderr)
+
+
 class HostApproval:
     """A host whose lead conversation the recorder can read: the file's own claim of an approval is not enough."""
 

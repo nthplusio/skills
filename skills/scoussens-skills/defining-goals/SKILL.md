@@ -67,6 +67,7 @@ Save it as `.orchestrate/<slug>/goal.json` in the authorized workspace, where a 
 
 - `request`: the owner's own words, whole, and `where` the message is.
 - `criteria`: one observable result each in `text`, and in `proof` how someone will check it. `basis` is `said` for the owner's words, `agreed` for a recommendation they accepted, `assumed` for everything else. The first two need a `source` that quotes them. Silence is not agreement.
+- `evidence`, in each criterion: the weakest proof the owner should accept. `used` means someone uses the real result, or reads a finished document against its sources. `tested` means an automated test runs it. `built` means it only builds or type-checks. Choose `used` for anything a person will see or do. `orchestrating-work` refuses a pass on weaker evidence.
 - `inputs`: what the work or its proof depends on. For one you do not hold, say in `without` what cannot be proven. When it is the only proof of a check, ask for it, define a discovery goal to get it, or drop the check. A stand-in you made cannot prove the real case.
 - `stopRules`: conditions someone could observe, such as “two approaches both fail on the sample drawings”.
 - `open`: each topic left to the work, and in `harmless` why no answer to it would change a check. If you cannot write that sentence, go back to step 3.

@@ -10,7 +10,7 @@
 
 ## Criteria
 
-`freeze` takes `acceptanceCriteria` as run criteria `R1`, `R2` and so on, and each task's `acceptance` as `<task>.1`, `<task>.2`. Each criterion keeps its source, version and digest. `originalDigest` never changes. A run criterion also keeps the proof the owner approved with it, and the criteria block quotes both. An amendment changes the wording and never the proof. If the owner wants a different proof, retire the criterion and add a new one under their ruling.
+`freeze` takes `acceptanceCriteria` as run criteria `R1`, `R2` and so on, and each task's `acceptance` as `<task>.1`, `<task>.2`. Each criterion keeps its source, version and digest. `originalDigest` never changes. A run criterion also keeps the proof the owner approved with it, and the criteria block quotes both. It keeps the [strength of evidence](verification.md#evidence-strong-enough-to-pass) they approved too. An amendment changes the wording and never the proof or its strength. If the owner wants a different proof, retire the criterion and add a new one under their ruling.
 
 Give every new task a non-empty `acceptance` list in `plan.json`, then run `sync` and `freeze`. If any new task lacks checks, `freeze` names it and adds nothing. It never rewrites a frozen criterion. Edits to frozen criteria show up as drift and stop launches until the plan matches the record again.
 
