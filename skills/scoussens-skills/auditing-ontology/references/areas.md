@@ -8,13 +8,13 @@ Each area gives the question, where to look, what makes a finding, what does not
 
 **Question.** When two parts of the system mean the same thing, can code prove it without guessing?
 
-**Look at** references between records and the lookups that lack them, joins or lookups on a name, email, slug, URL or title, clients for outside systems and the ID they store, case folding, trimming or fuzzy matching near a lookup, hand-kept mapping objects, and "find or create" code.
+**Look at** references between records and the lookups that lack them, joins or lookups on a name, email, slug, URL or title, clients for outside systems and the ID they store, case folding, trimming or fuzzy matching near a lookup, hand-kept mapping objects, and "find or create" code. In documents, look at links whose target is gone, links by a name that two documents share, and one document kept in two places.
 
-**Finding:** two places key the same thing differently and nothing maps them, a lookup uses a value that people can change, or two mappings disagree. Cite both sides.
+**Finding:** two places key the same thing differently and nothing maps them, a lookup uses a value that people can change, two mappings disagree, or readers who follow a link reach the wrong document or none. Cite both sides. For links, cite the link and a document it could mean, or two links whose target is gone.
 
-**Not a finding:** an outside system's ID stored beside yours in one table. That is the fix, already in place. Different IDs for things that really are different, such as a user and that user's membership, are also correct.
+**Not a finding:** an outside system's ID stored beside yours in one table. That is the fix, already in place. Different IDs for things that really are different, such as a user and that user's membership, are also correct. So are two documents with one name when every link gives the full path. One dead link is untidy, not a finding.
 
-**Smallest fix.** Name one authority. Store its ID where the name was stored, or add one mapping table with a uniqueness constraint. Check new values against the authority when they arrive.
+**Smallest fix.** Name one authority. Store its ID where the name was stored, or add one mapping table with a uniqueness constraint. For documents, link by full path, and keep one copy. Check new values against the authority when they arrive.
 
 ## `vocabulary`: one word, one meaning
 
