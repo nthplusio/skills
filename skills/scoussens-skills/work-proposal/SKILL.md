@@ -48,8 +48,10 @@ python3 "$SKILL_DIR/scripts/skills_config.py" get proposal \
 Set `SKILL_DIR` to this installed skill's directory. For every value that is
 missing, look in the place before asking, as
 [references/configuring.md](references/configuring.md) describes. A missing
-setting never stops a draft. If Python is unavailable, read the place's
-`.nthplusio-skills/config.json` directly.
+setting never stops a draft. If Python is unavailable, or the command stops on a
+saved value, such as a template that has moved, read the place's
+`.nthplusio-skills/config.json` directly. Use the values that still hold, and say
+in your reply which one needs fixing.
 
 Everything made for this place stays in this place: the draft, its cover email,
 the technical document, and, after the user's yes, the saved settings or a

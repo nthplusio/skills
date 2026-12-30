@@ -41,6 +41,11 @@ DIGITS = r"((?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d{1,2})?)"
 CELL_RE = re.compile(r"<t([hd])\b([^>]*)>(.*?)</t\1>", re.S | re.I)
 MONEY_HEADER = re.compile(r"\b(cost|price|amount|fee)\b", re.I)
 COLSPAN_RE = re.compile(r"colspan\s*=\s*[\"']?(\d+)", re.I)
+# A stage number such as "2" or "1–3", which is a label and not a figure.
+STAGE = re.compile(rf"\d{{1,2}}(?:\s*[{DASHES}]\s*\d{{1,2}})?")
+# A short cell that holds an amount this script can't read, such as "kr 1.500,-".
+AMOUNT = re.compile(rf"(?:[^\W\d]{{1,4}}\.?\s*)?\d[{DASHES}\d\s.,'’]*(?:[^\W\d]{{1,4}}\.?)?")
+DATE = re.compile(r"(?:\d{1,2}[-./]){0,2}\b(?:19|20)\d{2}\b(?:[-./]\d{1,2}){0,2}")
 
 
 @dataclass(frozen=True)
@@ -169,11 +174,24 @@ def fmt(v: tuple[float, float], mark: str | None) -> str:
     return f(v[0]) if abs(v[0] - v[1]) < 0.005 else f"{f(v[0])}–{f(v[1])}"
 
 
-def has_figures(t: Table, style: Style) -> bool:
-    """True when a table has a money or effort column, or any numeric cell."""
-    if any(MONEY_HEADER.search(h) or style.effort.search(h) for h in t.headers):
+def is_figure(cell: str, style: Style) -> bool:
+    """True for money, a number, or an amount in a style this script can't read."""
+    text = clean(cell)
+    if style.marks(text):
         return True
-    return any(style.marks(c) or parse_cell(c, style) for r in t.body + t.footer for c in r)
+    if STAGE.fullmatch(text):
+        return False
+    if parse_cell(text, style):
+        return True
+    text = DATE.sub("", text)
+    return bool(AMOUNT.fullmatch(text)) and len(re.findall(r"\d", text)) >= 3
+
+
+def has_figures(t: Table, style: Style) -> bool:
+    """True when a table has a total row, a money or effort column, or any figure."""
+    if t.footer or any(MONEY_HEADER.search(h) or style.effort.search(h) for h in t.headers):
+        return True
+    return any(is_figure(c, style) for r in t.body for c in r)
 
 
 def analyse(t: Table, rate: float | None, tol: float, style: Style):

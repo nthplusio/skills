@@ -82,13 +82,15 @@ content, page layout, or asset availability: inspect the result below.
 
 If no renderer is available, return the HTML or Markdown draft and state that
 PDF export is unavailable. Do not claim a PDF was produced. Use `@page` for
-size and margins and check that the renderer preserves the intended theme.
+size and margins and check that the renderer preserves the intended theme. Set
+its `size` to the saved `paper`, or to the paper these readers use when none is
+saved. The script's `PAPER` variable has no effect once `@page` names a size.
 
 Print is a different medium, so add a print block rather than shipping the
 screen styles:
 
 ```css
-@page { size: Letter; margin: 18mm 16mm; }  /* or A4: the paper these readers use */
+@page { size: Letter; margin: 18mm 16mm; }  /* Letter or A4: the saved paper */
 
 @media print {
   :root { color-scheme: light; }          /* never print a dark theme */

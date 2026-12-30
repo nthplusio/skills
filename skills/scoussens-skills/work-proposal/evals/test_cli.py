@@ -123,6 +123,24 @@ class CliTests(unittest.TestCase):
                 self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
                 self.assertIn("UNVERIFIED", result.stdout)
 
+    def test_stage_numbers_and_dates_do_not_make_a_table_of_figures(self):
+        costs = "| Item | Hours | Cost |\n| --- | --- | --- |\n| Copy | 2 | $200 |\n\n"
+        for stage, before in (("1", "2"), ("1–3", "May 2027"), ("2", "15.01.2027"), ("2", "2027-01-15"), ("2", "Stage 1")):
+            with self.subTest(stage=stage, before=before):
+                words = f"| Stage | Who | Before |\n| --- | --- | --- |\n| {stage} | You | {before} |\n"
+                result = self.check(costs + words, "--rate", "100", "--strict")
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertIn("SKIPPED", result.stdout)
+
+    def test_an_amount_in_an_unknown_style_is_never_skipped(self):
+        costs = "| Item | Hours | Cost |\n| --- | --- | --- |\n| Copy | 2 | $200 |\n\n"
+        for rows in ("| Copy | kr 1.500,- |\n", "| Copy | 500 zł |\n", "| Copy | Rs. 1,50,000 |\n",
+                     "| Copy | kr 20 |\n| Total | kr 90 |\n", "| Copy | 20 |\n| Total | 90 |\n"):
+            with self.subTest(rows=rows):
+                result = self.check(costs + "| Thing | Betrag |\n| --- | --- |\n" + rows, "--strict")
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                self.assertNotIn("SKIPPED", result.stdout)
+
     def test_other_currencies_and_units(self):
         cases = (
             ("Hours", "€1,600", "€1,600", ("--rate", "800")),
