@@ -65,7 +65,7 @@ and list what is missing in your reply. Do not invent it.
 | --- | --- | --- |
 | <Stage> | <One sentence> | <A result that someone can check> |
 
-<What stays off until an earlier stage passes. Which stages stand alone and can be approved separately. Any external deadline, and the stage it binds.>
+<What stays off until an earlier stage passes. Which stages stand alone and can be approved separately. Any external deadline, and the stage it binds. Who confirms that a stage is done.>
 
 ## What it costs
 
@@ -80,7 +80,8 @@ and list what is missing in your reply. Do not invent it.
 
 - **Stays the same:** <costs that this work does not change>
 - **Added:** <recurring or outside costs that have a figure. Label an upper estimate as one.>
-- **Your team's time:** <work the client does, measured>
+- **From your team:** <the access, information, and person the work waits on, and by which stage. The time it takes, measured.>
+- **After it's live:** <who runs it, whose accounts it's in, and how faults and later work are charged>
 - **Not priced yet:** <any cost without a figure, what blocks it, who decides, and an indicative range if there is one>
 - **Possible savings:** <what could go down, and when that is known>
 
@@ -93,6 +94,8 @@ and list what is missing in your reply. Do not invent it.
 ## Not included
 
 - <Something that the reader might assume is covered>
+
+<How an addition is handled, such as "Anything you add later gets its own price and waits for your yes.">
 
 ## Decisions for later
 
@@ -114,10 +117,18 @@ and list what is missing in your reply. Do not invent it.
 **What I need from you.** One decision, not a list. When the work needs several,
 ask for the one that starts it and move the rest to **Decisions for later**.
 
+**What you get.** Promise a saving in time or money only when the current figure
+was measured, and count the checking and rework that stay. When someone supplies
+an unmeasured figure, leave it out, say what people can now do instead of what
+they save, and say in your reply that you left it out.
+
 **How we get there.** Number the stages only where the order is real. When one
 stage comes first and the rest are independent, say that under the table instead
 of numbering them. "Done when" names a check, such as "a test order reaches the
-shop within a minute", not "ordering works".
+shop within a minute", not "ordering works". When an unusual case is where the
+cost or the risk is, the check covers that case. Name one person or role who
+confirms the checks, under the table rather than in a column. "You" is not a
+role when more than one person reads the proposal.
 
 **What it costs.** Match the rows to the stages, so that the reader can see what
 each yes buys. Keep the table to about eight rows. When the reader needs more,
@@ -131,6 +142,24 @@ recurring costs as bullets, not as a second money table, so that
 Name each cost once. An item whose hours hold whatever the client decides stays
 in the table, even when it can't start until they decide. Only the part that the
 decision changes goes under **Not priced yet**.
+
+**From your team** names only what a stage can't start without. Leave out what you
+already have. **After it's live** is part of what a yes commits the reader to, so
+it states what the agreement says about faults, upkeep, and accounts. When the
+agreement is silent, write "not agreed yet" and give the question a row in
+**Decisions for later**, with a recommendation. Never invent a free repair
+period or a support price.
+
+A client can hold the sender to every sentence that says "we will". Keep each one
+that a stage needs, and list in your reply the ones that neither the user nor the
+agreement gave you.
+
+**Not included.** End with one sentence on additions. When the agreement has a
+rule for changes, state that rule. The sentence in the block is the default when
+it has none.
+
+When these lines push the body past its limit, first cut **Possible savings** or
+**Stays the same** where it says little.
 
 **Decisions for later.** Each item under **Not priced yet** that waits on a
 decision has a row here that names who decides.

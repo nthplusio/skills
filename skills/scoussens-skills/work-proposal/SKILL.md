@@ -171,6 +171,10 @@ blocking decision a row in **Decisions for later** that names who owns it. A
 client would far rather see *two items need half an hour of your time before we
 can cost them* than a total that quietly absorbs the uncertainty.
 
+An item is not firmly priced either while nobody has seen the system, data, or
+account it depends on. Ask for a look before pricing it. When there is no time to
+look, widen the range, say why, and list the access under **From your team**.
+
 The same applies to third-party costs. Carrier fees, per-seat licences, and API
 pricing move, and quoting them from memory is how a proposal acquires a number
 that was true a year ago. Give the shape, mark it as needing a live quote, and
@@ -219,6 +223,9 @@ research maps onto the sections like this:
 | The scope and the total | **What I need from you**, as one yes-or-no decision |
 | Order, dependencies, and external deadlines | **How we get there** |
 | Rate, effort, entitlements, third-party costs, and the client's own effort | **What it costs** |
+| Access, information, and people the work waits on | **From your team**, under **What it costs** |
+| Who runs the result, whose accounts it's in, and who pays for faults | **After it's live**, under **What it costs**, or **Decisions for later** when nothing is agreed |
+| How the agreement treats changes | The last line of **Not included** |
 | Items that wait on a decision | **Not priced yet**, plus a row in **Decisions for later** |
 | Files, call sites, and design detail | A separate document for the technical reader |
 | Tests run, changes since the last version, and findings outside the scope | **Appendix: background** |
@@ -323,7 +330,13 @@ out.
 
 - The body is about two pages, opens with one decision, and follows the
   template's section order. The appendix fits on one page.
-- Every "done when" in the stage table names something someone can check.
+- Every "done when" in the stage table names something someone can check, and the
+  page names who confirms it.
+- The page says what the work needs from the client, who looks after the result,
+  and how an addition is priced and approved.
+- Terms for faults, upkeep, and changes come from the agreement. Where it is
+  silent, they are open decisions, not promises.
+- Every saving in time or money rests on a measured current figure.
 - The body holds no invented facts, test results, version history, tool names,
   or engineering detail.
 - Everything specific to this place was found there or given by the user, and
