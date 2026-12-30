@@ -12,7 +12,7 @@ In a fresh checkout, read the committed working plan, ledger, notes and referenc
 
 ## Run fields
 
-- `goal` (required): the owner's goal, in their words. Every brief quotes it.
+- `goal` (required): the owner's goal, in their words, exactly as the approved `goal.json` beside the plan holds it. Every brief quotes it.
 - `summary`: one plain line for a status page.
 - `rootSlug` (required): lower-case words joined by hyphens. It names the workspace and prefixes branch names.
 - `setup`: the owner's [setup answers](kickoff.md) for this run. `init` applies its models and worker count over the saved settings.
@@ -24,7 +24,7 @@ In a fresh checkout, read the committed working plan, ledger, notes and referenc
 - `prBase`: the branch the final pull request targets, when it differs from `baseBranch`.
 - `repoUrl`: the shared repository for Git work. Omit both Git fields for other work. Name the sources, result and checks in the brief instead.
 - `authority` (required): start with `{"pushBranches": false, "openPullRequest": false, "offLimits": []}` and record the owner's permissions and restrictions. Omit `closeWorkers` for routine cleanup of this run's finished workers. Set `"closeWorkers": false` to ask first. Adopted workers require owner consent. Denials and host restrictions still apply. When `pushBranches` is false, the recorder refuses an agent that cannot see unpushed work unless you record that the harness's file transfer reached it (`dispatch --route transfer`).
-- `acceptanceCriteria`: the checks the whole run must pass, as a list. The final verifier checks these.
+- `acceptanceCriteria`: the checks the whole run must pass, as a list, copied from the approved goal in its order. The final verifier checks these. `decisionAreas` holds at least every topic the approved goal left open.
 - `selfAgentId`: your own handle, for a person reading the plan. The recorder knows the lead by the `--writer` that `init` recorded.
 
 ## Task fields

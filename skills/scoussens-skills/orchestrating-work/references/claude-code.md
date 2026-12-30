@@ -73,6 +73,10 @@ An approval holds only while its message stays in the session. If the owner rewi
 
 A `gap` means a recorded message is missing from the session file altogether, or the file cannot be read. Tell the owner, restore the file and run `intake-sync --role lead`.
 
+## Verify the goal approval
+
+`init` reads the lead's session file and starts a new goal only on a message that a person typed there, that holds nothing but the `Approve goal <code>` line and that came after `goal.py page` last ran. Show the line and ask them to type it alone. If the message they just typed is missing, run `init` once more, because Claude Code writes the file with a short delay.
+
 ## Link a card answer
 
 The recorder reads back the card you showed and the answer typed after it. Follow [one presenter per revision](decisions.md#one-presenter-per-revision) with these steps:
