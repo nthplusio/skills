@@ -145,6 +145,7 @@ from pathlib import Path
 SCHEMA_FILE = Path(__file__).resolve().parent.parent / "assets" / "decisions.schema.json"
 SCHEMA_VERSION = 7
 OLDER_VERSIONS = (1, 2, 3, 4, 5, 6)  # shapes this script still reads; the first save rewrites one as SCHEMA_VERSION
+RECORDS_VERSION = 8  # the same ledger in more files: the page's settings at its path, each entry in its own record
 FIELD_ORDER = ("$schema", "schemaVersion", "published", "notesPublished", "links", "nextId", "entries")
 LEDGER_NAME = "decisions.json"
 DEFAULT_LEDGER = Path(".nthplusio-skills") / LEDGER_NAME
@@ -413,6 +414,26 @@ def replaced_ask(entry):
     return entry["kind"] == "ask" and entry["status"] == "superseded"
 
 
+def close_replaced(ledger, old, new):
+    """Close the ask old as replaced by new, and move the open asks waiting on it to the new number."""
+    old.update(status="superseded", supersededBy={"by": new["id"], "at": new["added"], "reason": "Revised ask"})
+    for other in ledger["entries"]:
+        if other["status"] == "open" and old["id"] in other["after"]:
+            other["after"] = [new["id"] if ident == old["id"] else ident for ident in other["after"]]
+
+
+def finish_replacements(ledger):
+    """Complete each replace whose save wrote the new ask's record and stopped before the old one's. The new ask
+    holds all that the rest of the save would have written. Returns whether there was one."""
+    known, found = {entry["id"]: entry for entry in ledger["entries"]}, False
+    for entry in ledger["entries"]:
+        old = known.get(entry.get("replaces"))
+        if old and old["kind"] == "ask" and old["status"] == "open":
+            close_replaced(ledger, old, entry)
+            found = True
+    return found
+
+
 def structure_problems(ledger):
     """The rules about follow-ups and supersession that the schema cannot state, as (path, message) pairs, for a
     ledger that fits the schema: a consequence id belongs to its entry and is used once, a kind reaches only the
@@ -484,43 +505,162 @@ MERGE_REPAIR = ("this is what a Git merge of two branches that each added decisi
 CONFLICT = re.compile(r"^(<<<<<<<|=======|>>>>>>>)( |$)", re.M)
 
 
+class Ledger(dict):
+    """A ledger read from a settings file and one record per decision: a dict like the one a single file gives,
+    that also keeps what each file held, so a save writes only the files whose content changed."""
+
+    def __init__(self, ledger, settings, held):
+        super().__init__(ledger)
+        self.settings, self.held = settings, held
+
+
+RECORD_NAME = re.compile(r"^(D[1-9][0-9]*)\.json$")
+LAYOUT_FIELDS = ("nextIdFloor", "order")  # of a version 8 settings file: what the records' names alone cannot say
+
+
+def number(ident):
+    return int(ident[1:])
+
+
+def record_path(path, ident):
+    """The record of one decision in a version 8 ledger, beside its notes file: decisions/<id>.json."""
+    return notes_path(path, ident).with_suffix(".json")
+
+
+def record_paths(path):
+    """{id: file} for each record beside the ledger, by the number in the file's name."""
+    folder = record_path(path, "D1").parent
+    names = [RECORD_NAME.match(name) for name in (os.listdir(folder) if folder.is_dir() else [])]
+    return {found[1]: folder / found[0] for found in sorted(filter(None, names), key=lambda m: number(m[1]))}
+
+
+def split(settings):
+    """Whether the object in the ledger's own file is the settings of a version 8 ledger."""
+    return same(settings.get("schemaVersion"), RECORDS_VERSION)
+
+
+def ledger_files(path):
+    """Every file that holds the ledger at path: the file itself and, at version 8, each record. A decision's
+    notes file is not part of the ledger."""
+    path = Path(path)
+    try:
+        settings = json.loads(path.read_bytes())
+    except (OSError, ValueError):
+        return [path]
+    return [path, *record_paths(path).values()] if isinstance(settings, dict) and split(settings) else [path]
+
+
+def joined(settings, records):
+    """The ledger that a version 8 settings file and its records, {id: entry}, hold, in the shape one file gives:
+    the entries in number order, except those the settings list in the order they were recorded."""
+    ledger = {key: value for key, value in settings.items() if key not in LAYOUT_FIELDS}
+    place = {ident: at for at, ident in enumerate(settings.get("order", []))}
+    ids = sorted(records, key=lambda ident: (place.get(ident, len(place)), number(ident)))
+    ledger.update(schemaVersion=SCHEMA_VERSION, entries=[records[ident] for ident in ids],
+                  nextId=max([settings.get("nextIdFloor", 1), *(number(ident) + 1 for ident in records)]))
+    return ledger
+
+
+def divided(ledger, layout=None):
+    """The version 8 settings and {id: entry} that joined() makes this ledger from. layout holds the settings a
+    ledger already in separate files was read from, whose LAYOUT_FIELDS no save changes."""
+    records = {entry["id"]: entry for entry in ledger["entries"]}
+    if layout is None:
+        ids, layout = list(records), {}
+        if ledger["nextId"] > max(map(number, ids), default=0) + 1:
+            layout["nextIdFloor"] = ledger["nextId"]
+        if ids != sorted(ids, key=number):
+            layout["order"] = ids
+    settings = {key: value for key, value in ledger.items() if key not in ("nextId", "entries")}
+    settings.update({key: layout[key] for key in LAYOUT_FIELDS if key in layout}, schemaVersion=RECORDS_VERSION)
+    return settings, records
+
+
+def encoded(value):
+    return (json.dumps(value, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
+
+
+def ordered(ledger):
+    return {**{key: ledger[key] for key in FIELD_ORDER if key in ledger}, **ledger}  # one order in every file
+
+
 def restore_hint(path):
+    if RECORD_NAME.match(path.name):
+        return "only decisions.py writes this file, so restore it from Git"
     backup = Path(str(path) + ".bak")
     where = f"{backup.name} beside it holds the copy from before the last save" if backup.exists() else \
         "restore the copy from before it was edited"
     return f"only decisions.py writes this file, so {where}"
 
 
-def load(path):
-    """The ledger at path, as a dict. A file that does not exist holds no decisions. A file that is not a ledger
-    this script reads raises Refusal, naming the path of the fault."""
-    path = Path(path)
+def read_object(path):
+    """The JSON object in one of the ledger's files; None when there is no file."""
     try:
         text = path.read_text(encoding="utf-8")
     except FileNotFoundError:
-        return empty()
+        return None
     except UnicodeDecodeError as err:
         raise Refusal(f"{path} is not UTF-8 text ({err}); {restore_hint(path)}")
     except OSError as err:
         raise Refusal(f"{path} cannot be read ({err.strerror or err}); pass the ledger's own path with --ledger")
     try:
-        ledger = json.loads(text)
+        found = json.loads(text)
     except ValueError as err:
         if CONFLICT.search(text):
             raise Refusal(f"{path} holds Git's conflict markers; "
                           + MERGE_REPAIR.format(markers=" and delete the marker lines"))
         raise Refusal(f"{path} is not valid JSON ({err}); {restore_hint(path)}")
-    if not isinstance(ledger, dict):
+    if not isinstance(found, dict):
         raise Refusal(f"{path} is not a ledger: it must hold one JSON object; {restore_hint(path)}")
+    return found
+
+
+def read_records(path):
+    """{id in the file's name: entry} for a version 8 ledger."""
+    return {ident: read_object(file) for ident, file in record_paths(path).items()}
+
+
+def stored(path):
+    """What the ledger at path holds, as one dict whichever layout its files are in, before load() upgrades an
+    older shape and checks the rest; None when there is no ledger."""
+    path = Path(path)
+    settings = read_object(path)
+    if settings is None or not split(settings):
+        return settings
+    fault = next((f"{key} belongs in the records" for key in ("entries", "nextId") if key in settings), None)
+    layout = {key: settings[key] for key in LAYOUT_FIELDS if key in settings}
+    for where, message in problems(layout, schema()["$defs"]["layout"]):
+        fault = fault or f"{dotted(where)} {message}"
+    if fault:
+        raise Refusal(f"{path} has schemaVersion {RECORDS_VERSION}, but {fault}; {restore_hint(path)}")
+    records = read_records(path)
+    return Ledger(joined(settings, records), *json.loads(json.dumps([settings, records])))  # a copy no caller changes
+
+
+def load(path):
+    """The ledger at path, as a dict. A file that does not exist holds no decisions. A file that is not a ledger
+    this script reads raises Refusal, naming the path of the fault. A version 8 ledger, one record per decision,
+    reads as the same dict a version 7 file gives, so no caller needs to know which it has."""
+    path = Path(path)
+    ledger = stored(path)
+    if ledger is None:
+        return empty()
     version = ledger.get("schemaVersion", SCHEMA_VERSION)
     if type(version) is int and version in OLDER_VERSIONS:
         ledger = upgraded(ledger)
     elif not (type(version) is int and version == SCHEMA_VERSION):
-        raise Refusal(f"{path} has schemaVersion {show(version)}, and this script reads {SCHEMA_VERSION}; use the "
-                      "decisions.py from the decision-needed that wrote the file, or restore a ledger it reads")
+        raise Refusal(f"{path} has schemaVersion {show(version)}, and this script reads {SCHEMA_VERSION} and "
+                      f"{RECORDS_VERSION}; use the decisions.py from the decision-needed that wrote the file, or "
+                      "restore a ledger it reads")
     found = ledger_problems(ledger)
+    if found and isinstance(ledger, Ledger) and not problems(ledger, schema()) and finish_replacements(ledger):
+        found = ledger_problems(ledger)
     if found:
         more = f" (and {len(found) - 1} more)" if len(found) > 1 else ""
+        at = re.match(r"entries\[(\d+)\]\.?", found[0]) if isinstance(ledger, Ledger) else None
+        if at:
+            file = record_path(path, ledger["entries"][int(at[1])]["id"])
+            raise Refusal(f"{file}: {found[0][at.end():]}{more}; {restore_hint(file)}")
         hint = MERGE_REPAIR.format(markers="") if looks_merged(ledger) else restore_hint(path)
         raise Refusal(f"{path}: {found[0]}{more}; {hint}")
     return ledger
@@ -622,8 +762,31 @@ def earlier_cards(path):
             and isinstance(e.get("card"), str) and e["card"].strip() and not carried(e)}
 
 
+def write_changed(path, ledger):
+    """Write the files of a version 8 ledger whose content differs from what was read, and no other. A later
+    decision is written before an earlier one it replaces or supersedes, so a write that stops part way never
+    leaves a decision closed by one that is not there."""
+    settings, records = divided(ledger, ledger.settings)
+    changed = [entry for ident, entry in records.items() if ledger.held.get(ident) != entry]
+    for entry in sorted(changed, key=lambda e: (e["id"] in ledger.held, bool(e["supersededBy"]))):
+        write_atomically(record_path(path, entry["id"]), encoded(entry), keep_previous=False, like=path)
+    if settings != ledger.settings:
+        write_atomically(path, encoded(ordered(settings)), keep_previous=False)
+
+
+def lay_out(path, ledger):
+    """Write a whole ledger as version 8. The records come first: until the settings replace the file at path,
+    that file still holds the whole ledger, so a write that stops part way changes nothing. It is kept as
+    <path>.bak, which no later save of a version 8 ledger touches."""
+    settings, records = divided(ledger)
+    for ident, entry in records.items():
+        write_atomically(record_path(path, ident), encoded(entry), keep_previous=False, like=path)
+    write_atomically(path, encoded(ordered(settings)), keep_previous=True)
+
+
 def save(path, ledger):
-    """Check the ledger, write it to a scratch file, keep the previous file as <path>.bak and replace. When the
+    """Check the ledger, write it to a scratch file, keep the previous file as <path>.bak and replace. A version 8
+    ledger is written as its records that changed. No save moves a ledger to version 8. When the
     file on disk is version 1, first move each card it holds into that entry's notes file, so nothing the owner
     was shown is lost; a notes file that exists keeps its text and gains the card at its end."""
     found = ledger_problems(ledger)
@@ -631,7 +794,7 @@ def save(path, ledger):
         raise Refusal(f"nothing was saved: {found[0]}, which decisions.py would refuse to read back; correct the "
                       "value you passed, or report this as a fault in decisions.py")
     path = Path(path)
-    moved = earlier_cards(path)
+    moved = None if isinstance(ledger, Ledger) else earlier_cards(path)
     for ident, card in (moved or {}).items():
         target = notes_path(path, ident)
         try:
@@ -646,9 +809,10 @@ def save(path, ledger):
             text = (f"{before.rstrip()}\n\n{EARLIER_CARD}\n\nThis decision was recorded before cards were built "
                     f"from fields. Its card, as the owner saw it:\n\n{card.rstrip()}\n")
             write_atomically(target, text.encode("utf-8"), keep_previous=False, like=path)
-    ledger = {**{key: ledger[key] for key in FIELD_ORDER if key in ledger}, **ledger}  # one order in every file
-    data = (json.dumps(ledger, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
-    write_atomically(path, data, keep_previous=True)
+    if isinstance(ledger, Ledger):
+        write_changed(path, ledger)
+    else:
+        write_atomically(path, encoded(ordered(ledger)), keep_previous=True)
     try:
         write_page(ledger, path)
     except OSError as err:
@@ -1803,12 +1967,8 @@ def cmd_edit(args):
     if faults:
         raise Refusal(f"nothing was changed: {listed(faults)}")
     if replacing:
-        old, new = entry["id"], f"D{ledger['nextId']}"
-        revised.update(id=new, replaces=old, shown=None, added=at)
-        entry.update(status="superseded", supersededBy={"by": new, "at": at, "reason": "Revised ask"})
-        for other in ledger["entries"]:
-            if other["status"] == "open" and old in other["after"]:
-                other["after"] = [new if ident == old else ident for ident in other["after"]]
+        revised.update(id=f"D{ledger['nextId']}", replaces=entry["id"], shown=None, added=at)
+        close_replaced(ledger, entry, revised)
         ledger["entries"].append(revised)
         ledger["nextId"] += 1
     else:
