@@ -1,4 +1,4 @@
-<!-- orchestration-plan: decision-records-build 2c17d9d74a5102cf729be96d9f0112d855947985a7aaced970ed8436846fdbf2 -->
+<!-- orchestration-plan: decision-records-build 3cb48c526699767a7f350596f22122980646b792da98ffcc8c8abb6a70d219db -->
 # Decisions become checked records any agent can look up
 
 orchestrate the work
@@ -302,7 +302,7 @@ orchestrate the work
   - `npm run verify` exits 0 on the head commit on Python 3.12 and on 3.11; the handoff holds both JSON results and the word counts before and after, with growth of at most 150 words.
   - Verify: orchestrating-work's and decision-needed's unittest discovery on Python 3.12 and 3.11 with the session variables unset, then `npm run verify` on both.
   - Commit: 237f4dc6b57366679b6b699f225d3e88e2e60cfb
-- pr2-check-fixes (running): Repair what the independent check of pull request 2 found, so an answer is never recorded as an option the owner's words do not choose and no decision is saved without a checked template.
+- pr2-check-fixes (integrated): Repair what the independent check of pull request 2 found, so an answer is never recorded as an option the owner's words do not choose and no decision is saved without a checked template.
   - Depends on: callers, exact-options, card-findings, review-fixes
   - On a version 8 ledger, each of these replies given to `answer` without `--choice` stores no chosen option and puts nothing in force: "b: no. c: yes.", "(a) or (b), you choose", "A; actually no, wait for the vendor.", "option b or c", "a, no - b", "a. b. c. All three, in that order." The refusal names the ways forward. `answer D2 --ruling "b: no. c: yes." --choice c` with a holds sentence is accepted, keeps the words unchanged and is not in force until shown. Replies "b", "D2b", "(b)" and "option b" still store option b at once. A test for each fails on the starting commit where behaviour changed.
   - `migrate` writes a choice into an old ruling only where the words name exactly one option and nothing else, prints how many rulings it left without a choice, and every open card already shown still prints byte-identical text.
@@ -314,7 +314,8 @@ orchestrate the work
   - On a version 8 form a recommended option of 30 words with a reason of 20 words is accepted, a longer reason is refused naming the reason's own limit, and a version 7 card prints as before.
   - `npm run verify` exits 0 on the head commit on Python 3.12 and on 3.11; the handoff holds both JSON results and the word counts of the two skills before and after, with growth of at most 150 words.
   - Verify: decision-needed's and orchestrating-work's unittest discovery on Python 3.12 and 3.11 with the session variables unset, then `npm run verify` on both.
-- trials-pr2-head (pending): Run the orchestrating-work and decision-needed trials on pull request 2's repaired head and on main, so the check of pull request 2 has trial results for the commit it checks.
+  - Commit: 5826bb5e7954244ac9fdc369383f6c1598ce08ba
+- trials-pr2-head (running): Run the orchestrating-work and decision-needed trials on pull request 2's repaired head and on main, so the check of pull request 2 has trial results for the commit it checks.
   - Depends on: pr2-check-fixes
   - The handoff names the commit trialled and gives, for each trial case of each skill run, the result on that commit and on origin/main, the model and effort that ran them, and where results.json is.
   - Every case that the pull request's side fails and origin/main passes was repeated three times, and the handoff says how many of the three failed.
@@ -335,17 +336,17 @@ orchestrate the work
 - O2 · current (planned) · R5 · One answer command records a ruling and the whole decision it supersedes · cards, check-pr1
 - O3 · current (planned) · R8 · A brief gives each ruling as its question and what holds, and briefs already sent stay current · brief-lines, check-pr1
 - O4 · current (planned) · R13 · Pull request 1 is open with full verification passing and trials no worse than main · trials-pr1, check-pr1
-- O5 · upcoming (planned) · R2 · The recommendation is a flag on one option with its reason inside (pull request 2: option objects in schema 8) · forms, check-pr2 · waits on pr2-check-fixes, trials-pr2-head
-- O6 · upcoming (planned) · R3, A3 · Every decision is written through one of five checked templates with `new` and `submit` (pull request 2) · forms, callers, check-pr2 · waits on pr2-check-fixes, trials-pr2-head
-- O7 · upcoming (planned) · R4, A4 · Each decision is one script-written JSON file behind the same `load()`, with a token over the records (pull request 2) · record-files, check-pr2 · waits on pr2-check-fixes, trials-pr2-head
-- O8 · upcoming (planned) · R6 · An answer in the owner's own words is kept verbatim with one `holds` sentence shown once (pull request 2) · own-words, check-pr2 · waits on pr2-check-fixes, trials-pr2-head
-- O9 · upcoming (planned) · R9 · A ledger changes format only through an explicit `migrate`, rehearsed on the copy (pull request 2) · record-files, forms, check-pr2 · waits on pr2-check-fixes, trials-pr2-head
-- O10 · upcoming (planned) · R7, A2 · Bounded lookups `find`, `show`, `trace` and `for-task`, with partial supersession traced (pull request 3) · lookups, brief-snapshot, check-final · waits on trials-final, kickoff-authority, check-authority, pr2-check-fixes
-- O11 · upcoming (planned) · R10 · `check --docs` reports citations of superseded decisions (pull request 4) · doc-check, check-final · waits on trials-final, kickoff-authority, check-authority, pr2-check-fixes
-- O12 · upcoming (planned) · R11 · `stop-check` holds the lead until a new ruling has a follow-up or a recorded 'nothing follows' (pull request 4) · ruling-follow-up, check-final · waits on trials-final, kickoff-authority, check-authority, pr2-check-fixes
-- O13 · upcoming (planned) · R12 · The two skills' reading load on the last pull request's head is within 10% of main · callers, lookups, check-final · waits on trials-final, kickoff-authority, check-authority, pr2-check-fixes
-- O14 · upcoming (planned) · R5 · A ruling supersedes a named part of an earlier decision in the same save, and `trace` shows that history (pull requests 2 and 3) · forms, lookups, check-final · waits on trials-final, kickoff-authority, check-authority, pr2-check-fixes
-- O15 · upcoming (planned) · R13 · Pull requests 2, 3 and 4 are open with full verification passing and trials no worse than main · trials-pr2, trials-pr3, trials-final, check-pr2, check-final · waits on kickoff-authority, check-authority, pr2-check-fixes, trials-pr2-head, trials-final
+- O5 · upcoming (planned) · R2 · The recommendation is a flag on one option with its reason inside (pull request 2: option objects in schema 8) · forms, check-pr2 · waits on trials-pr2-head
+- O6 · upcoming (planned) · R3, A3 · Every decision is written through one of five checked templates with `new` and `submit` (pull request 2) · forms, callers, check-pr2 · waits on trials-pr2-head
+- O7 · upcoming (planned) · R4, A4 · Each decision is one script-written JSON file behind the same `load()`, with a token over the records (pull request 2) · record-files, check-pr2 · waits on trials-pr2-head
+- O8 · upcoming (planned) · R6 · An answer in the owner's own words is kept verbatim with one `holds` sentence shown once (pull request 2) · own-words, check-pr2 · waits on trials-pr2-head
+- O9 · upcoming (planned) · R9 · A ledger changes format only through an explicit `migrate`, rehearsed on the copy (pull request 2) · record-files, forms, check-pr2 · waits on trials-pr2-head
+- O10 · upcoming (planned) · R7, A2 · Bounded lookups `find`, `show`, `trace` and `for-task`, with partial supersession traced (pull request 3) · lookups, brief-snapshot, check-final · waits on trials-final, kickoff-authority, check-authority
+- O11 · upcoming (planned) · R10 · `check --docs` reports citations of superseded decisions (pull request 4) · doc-check, check-final · waits on trials-final, kickoff-authority, check-authority
+- O12 · upcoming (planned) · R11 · `stop-check` holds the lead until a new ruling has a follow-up or a recorded 'nothing follows' (pull request 4) · ruling-follow-up, check-final · waits on trials-final, kickoff-authority, check-authority
+- O13 · upcoming (planned) · R12 · The two skills' reading load on the last pull request's head is within 10% of main · callers, lookups, check-final · waits on trials-final, kickoff-authority, check-authority
+- O14 · upcoming (planned) · R5 · A ruling supersedes a named part of an earlier decision in the same save, and `trace` shows that history (pull requests 2 and 3) · forms, lookups, check-final · waits on trials-final, kickoff-authority, check-authority
+- O15 · upcoming (planned) · R13 · Pull requests 2, 3 and 4 are open with full verification passing and trials no worse than main · trials-pr2, trials-pr3, trials-final, check-pr2, check-final · waits on kickoff-authority, check-authority, trials-pr2-head, trials-final
 
 ## Decisions
 
@@ -374,17 +375,17 @@ orchestrate the work
 
 - A1 · How a card with more than six options is laid out · review needed
 - A2 · How `find` ranks decisions that match · review needed
-- A3 · The names of new flags and fields beyond those the plan gives · settled: forms chose them at 09324bf and its handoff lists every flag and field: new --template and --from, submit --edit, --replace and --at, answer --choice and --supersedes-part, and the form fields
-- A4 · How the recorder's token is computed once entries are separate files · settled: record-files chose it at 2dc63f0: the token hashes the settings file and every record, never a notes file, and on a one-file ledger it is the same digest as before
+- A3 · The names of new flags and fields beyond those the plan gives · review needed
+- A4 · How the recorder's token is computed once entries are separate files · review needed
 - R1 · A card can hold more than four options, and the owner can answer any of them by letter. · decision: D75
-- R2 · For a card written after the upgrade, the recommendation cannot disagree with the options: it is a flag on one option with its reason inside, and no recommendation text is stored apart from the options. A card shown before the upgrade keeps the text the owner saw. · research: pr2-check-fixes
-- R3 · A decision is written only through a template the tool checks: choice, approval, action, direction or decided. A form with several faults is refused with every fault named, and nothing is saved. · decision: D87
-- R4 · Each decision is one script-written JSON file holding its card, ruling, tags, dependencies and supersession links, and every skill still reads one ledger per repository. · decision: D74
+- R2 · For a card written after the upgrade, the recommendation cannot disagree with the options: it is a flag on one option with its reason inside, and no recommendation text is stored apart from the options. A card shown before the upgrade keeps the text the owner saw. · review needed
+- R3 · A decision is written only through a template the tool checks: choice, approval, action, direction or decided. A form with several faults is refused with every fault named, and nothing is saved. · review needed
+- R4 · Each decision is one script-written JSON file holding its card, ruling, tags, dependencies and supersession links, and every skill still reads one ledger per repository. · review needed
 - R5 · A ruling and what it supersedes are recorded in one save, for a whole earlier decision or for a part of one named in a few words, and `trace` shows that history. · review needed
-- R6 · An answer in the owner's own words is recorded with their words unchanged and one sentence for what now holds. Briefs quote that sentence as settled only after it is recorded as shown to the owner, with a link to where. · research: pr2-check-fixes
+- R6 · An answer in the owner's own words is recorded with their words unchanged and one sentence for what now holds. Briefs quote that sentence as settled only after it is recorded as shown to the owner, with a link to where. · review needed
 - R7 · The new lookups never print the whole ledger and never hide a match silently: `find`, `show`, `trace` and `for-task` each return at most 4,000 characters unless asked for more and say how many matches they left out. The skills stop telling agents to run `list` before every ask. · review needed
 - R8 · A worker's brief gives each ruling as its question and what holds, and a brief already sent is not reported stale because the line format changed. · review needed
-- R9 · A ledger changes format only through an explicit `migrate` command, which refuses while a card is claimed and leaves the printed text of every open card already shown byte-identical. · decision: D78
+- R9 · A ledger changes format only through an explicit `migrate` command, which refuses while a card is claimed and leaves the printed text of every open card already shown byte-identical. · review needed
 - R10 · A document or an active criterion that cites a superseded decision is reported with its file or criterion, its line and the replacement. A citation of a partly superseded decision is listed with the part named and does not fail the check. · review needed
 - R11 · The lead cannot end a turn in which a ruling was recorded without giving that ruling a follow-up or a recorded reason that nothing follows. The recorder's existing `stop-check`, which the skill already requires before every stop, enforces it. · review needed
 - R12 · The work adds no reading load: the words in every SKILL.md and reference file of `decision-needed` and `orchestrating-work` total no more than 10% above the 53,813 they hold on main today. · review needed
