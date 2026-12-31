@@ -227,6 +227,14 @@ def reconcile(run, args):
     timeline, shown_at = host.get("ampTimeline"), None
     if not (timeline and item["destination"] == run.lead["handle"] and entry and item["card"] == revision(entry)):
         pass  # only an adapter's delivery listing can speak for this claim
+    elif any(r.get("state") == "absent" for r in matches):
+        # A listing may release a claim only when the conversation shows nothing since it.
+        seen = (amp_cards.displays(timeline, entry["id"], item["at"]) if entry["kind"] == "ask" else
+                [ref for ref, at, _ in amp_cards.exact_lines(timeline, {entry["id"]: entry})
+                 if intake.moment(at) >= intake.moment(item["at"])])
+        if seen:
+            shown = "card" if entry["kind"] == "ask" else "line"
+            raise Refusal(f"{entry['id']}: {seen[-1]} shows the {shown}, so the claim was not absent; reconcile that message")
     elif entry["kind"] == "ask":
         if why := amp_cards.refused_display(timeline, entry, args.receipt, item["at"]):
             item.update(state="refused", receipt=args.receipt, host=host["host"], refused=why)
@@ -249,12 +257,8 @@ def reconcile(run, args):
             raise Refusal(f"{entry['id']}: {host['host']} refused delivery: {reason}. Inspect the original and "
                           f"{intake.LOOKUP[host['host']][0]}; do not resend.")
         shown_at = card[1]
-    elif not any(r.get("state") == "absent" for r in matches):
+    else:
         shown_at = amp_cards.line_receipt(timeline, entry, args.receipt, item["at"])
-    else:  # a listing may release a line only when the conversation does not show it since the claim
-        for ref, at, _ in amp_cards.exact_lines(timeline, {entry["id"]: entry}):
-            if intake.moment(at) >= intake.moment(item["at"]):
-                raise Refusal(f"{entry['id']}: {ref} shows the line, so the claim was not absent; reconcile that message")
     if shown_at:
         matches = [{"id": args.receipt, "where": args.receipt, "claim": item["id"], "to": item["destination"],
                     "card": item["card"], "at": shown_at, "state": "delivered"}]

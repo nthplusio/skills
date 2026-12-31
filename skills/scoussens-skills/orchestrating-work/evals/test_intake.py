@@ -2759,6 +2759,18 @@ class UnseenClaims(CardFixture):
         self.enter()
         self.ok("reply-card", *self.source, "--text", "D1a", *self.writer())
 
+    def test_a_complete_listing_releases_a_question_the_conversation_never_showed(self):
+        self.listing()
+        for text in (self.body, "<!--\n" + self.body + "\n-->"):
+            self.publish(self.sent("plain", text))
+            self.assertIn("plain shows the card", self.reconcile("listing", call=self.refused))
+        self.publish()
+        self.assertEqual(self.reconcile("listing")["receipt"]["state"], "absent")
+        self.assertNotIn(self.claim, self.owed())
+        again = self.claimed()
+        self.publish(self.sent("plain", self.body))
+        self.assertEqual(self.reconcile("plain", again)["receipt"]["state"], "delivered")
+
     def test_a_rewritten_card_is_sent_to_a_new_number(self):
         self.publish(self.sent("rewritten", self.body.replace("Keep local time", "Keep the local time")))
         why = self.reconcile("rewritten", call=self.refused)
