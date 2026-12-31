@@ -3250,7 +3250,7 @@ def read_handoff(text, verifier=False, target=None, bound=False):
                 break
     checked = None
     if verifier:
-        named = re.search(r"\bat\s+[`*_\s]*([0-9a-fA-F]{7,40})\b", (values(text, "Target") or [""])[0])
+        named = re.search(r"\bat\s+[`*_\s]*([0-9a-fA-F]{7,64})\b", (values(text, "Target") or [""])[0])
         checked = named.group(1).lower() if named else None
         if bound and verdict in PASSED and checked is None:
             problems.append("## Target names no commit, and a final check's pass belongs to the commit it checked: "
@@ -5895,7 +5895,7 @@ def cmd_effect(args):
         if args.intend or args.check:
             if run.pause:
                 raise Refusal("the owner paused this scope; collect receipts but do not execute effects")
-            op = None
+            stack, op = sibling("stack"), None
             if args.check:
                 op = next((o for o in data["operations"] if o["id"] == args.check), None)
                 if op is None:
@@ -5905,7 +5905,8 @@ def cmd_effect(args):
                         "look it up on the host and settle it before running it again" if op["status"] == "uncertain"
                         else "it needs no execution"))
             action, target = (op["action"], op["target"]) if op else (args.intend, args.target)
-            stack = sibling("stack")
+            if action in stack.FLAGS and getattr(run, "goal", {}).get("status") == "cancelled":
+                raise Refusal("the owner cancelled this goal, so nothing is pushed, opened or merged for it")
             if action not in lc.GUARDED or (action == "merge" and not stack.counts(run)):
                 raise Refusal("name a concrete guarded action before acting" + (
                     "; this run began before merge was one, so record the owner's answer as authority.mergeStack in "
@@ -6613,7 +6614,7 @@ def build_parser():
     q.add_argument("--note", action="append", default=[], help="a line for Notes; repeat")
     q.add_argument("--follow-up", action="append", default=[], help="a line for Suggested follow-ups; repeat")
     q.add_argument("--target", help="a verifier's task, or a final check's integration branch")
-    q.add_argument("--at", help="a verifier: the branch or commit it checked; a final check: the full candidate commit")
+    q.add_argument("--at", help="a verifier: the full commit it checked; a final check: the full candidate commit")
     q.add_argument("--candidate", metavar="COMMIT", help="a final check: the full commit its brief named")
     q.add_argument("--ran", action="append", default=[], help="a line for What I ran; repeat")
     q.add_argument("--finding", action="append", default=[], help="a line for Findings; repeat")
@@ -6697,7 +6698,8 @@ def build_parser():
     p.add_argument("--commit", help="full local commit ID for a push to a named target, or the head of the branch a merge "
                                     "takes in")
     p.add_argument("--source", metavar="BRANCH", help="the pushed branch a merge takes into --target")
-    p.add_argument("--ci-passed", metavar="EVIDENCE", help="where CI shows that it passed on --commit, for a merge")
+    p.add_argument("--ci-passed", metavar="JSON", help="CI's result for --commit, for a merge; see "
+                                                                  "references/integration.md")
     p.add_argument("--target")
     p.add_argument("--detail")
     p.add_argument("--check", metavar="OP", help="check authority and freshness again right before executing OP")

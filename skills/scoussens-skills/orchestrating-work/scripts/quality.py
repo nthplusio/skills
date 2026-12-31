@@ -545,7 +545,7 @@ Your final message is your handoff; the lead reads nothing else:
 live-ui-verified | unit-test-verified | type-check-only | verifier-blocked | verifier-failed
 
 ## Target
-`<task name>` at `<branch or commit>`
+`<task name>` at `<full commit>`
 
 ## What I ran
 - <command or step> -> <what happened>
@@ -731,7 +731,7 @@ def brief_text(record, plan, ledger, meta, rows, name, report, save_to, candidat
     out += ["", "## Working rules", SAVE_BRIEF.format(path=save_to), "", MONITOR_RULES if monitor else WORKING_RULES, ""]
     handoff = VERIFIER_HANDOFF if task["type"] == "verifier" else WORKER_HANDOFF
     if candidate:
-        handoff = handoff.replace("`<task name>` at `<branch or commit>`", f"`<integration branch>` at `{candidate}`")
+        handoff = handoff.replace("`<task name>` at `<full commit>`", f"`<integration branch>` at `{candidate}`")
     out.extend([FINDING_RULE, "", *([] if monitor else [DECISION_RULE, ""]), handoff])
     return "\n".join(out)
 

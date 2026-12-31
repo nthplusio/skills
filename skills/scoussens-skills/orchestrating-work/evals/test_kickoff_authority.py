@@ -9,7 +9,7 @@ import tempfile
 from pathlib import Path
 
 from test_lifecycle import OWNER
-from test_run import BRIEF, PASS, SCRIPT, Repository, Workspace, task
+from test_run import BRIEF, PASS, SCRIPT, Repository, task
 import test_workspace
 
 ALLOWS = {"pushBranches": True, "openPullRequest": True, "offLimits": []}
@@ -17,12 +17,36 @@ STACKS = {**ALLOWS, "mergeStack": True}
 INTO, TOP = "orch/demo/integration", "orch/demo/a"
 
 
-class Effects(Workspace):
+class Effects(Repository):
+    """A run whose repository has a bare remote with main as its default branch."""
+
+    def setUp(self):
+        super().setUp()
+        remote = tempfile.TemporaryDirectory()
+        self.addCleanup(remote.cleanup)
+        self.remote = remote.name
+        self.git("init", "--bare", "-q", "-b", "main", self.remote)
+        self.git("remote", "add", "origin", self.remote)
+        self.git("push", "-q", "origin", "main")
+
     def write_args(self):
         return "--writer", "lead", "--seen", self.ok("next")["token"]
 
     def effect(self, action, target, *extra, call=None):
-        return (call or self.ok)("effect", "--intend", action, "--target", target, *extra, *self.write_args())
+        if action == "push" and "--commit" not in extra:
+            extra += ("--commit", self.git("rev-parse", "main"))
+        return (call or self.ok)("effect", "--intend", action, f"--target={target}", *extra, *self.write_args())
+
+    def settle(self, op):
+        self.ok("effect", "--settle", op, "--outcome", "done", "--evidence", "remote shows it", *self.write_args())
+
+    def pushed(self, target, commit):
+        """The lead's push on the kickoff answer, from its intent to its receipt."""
+        op = self.effect("push", target, "--commit", commit)["operation"]
+        self.assertIsNone(op["grant"])
+        self.assertTrue(self.ok("effect", "--check", op["id"], *self.write_args())["authorized"])
+        self.git("push", "-q", "origin", f"{commit}:refs/heads/{target}")
+        self.settle(op["id"])
 
     def denied(self, action, target, *extra):
         return self.effect(action, target, *extra, call=self.refused)
@@ -156,21 +180,16 @@ class Store(Effects):
             self.assertIn("resume", self.command(words))
 
 
-class Merge(Repository, Effects):
+class Stack(Effects):
     """One checked task on a branch stacked on the integration branch, both pushed."""
 
     def setUp(self):
         super().setUp()
-        remote = tempfile.TemporaryDirectory()
-        self.addCleanup(remote.cleanup)
-        self.git("init", "--bare", "-q", "-b", "main", remote.name)
-        self.git("remote", "add", "origin", remote.name)
-        self.git("push", "-q", "origin", "main")
         self.tasks = [task("a"), task("b"), task("check", "verifier", verifies="a"), task("check-b", "verifier", verifies="b")]
         self.start(*self.tasks, authority=STACKS)
-        self.git("push", "-q", "origin", f"main:refs/heads/{INTO}")
         op = self.effect("push", f"origin/{INTO}")["operation"]["id"]
-        self.ok("effect", "--settle", op, "--outcome", "done", "--evidence", "remote shows it", *self.write_args())
+        self.git("push", "-q", "origin", f"main:refs/heads/{INTO}")
+        self.settle(op)
         self.tip = self.work("a")
 
     def work(self, name, start="main"):
@@ -189,8 +208,12 @@ class Merge(Repository, Effects):
     def record(self, name="a", tip=None):
         self.integrate(name, "--commit", tip or self.tip, "--ref", f"orch/demo/{name}")
 
-    def merge(self, target=INTO, source=TOP, commit=None, ci="https://ci.example.org/runs/1", call=None):
-        evidence = ("--ci-passed", ci) if ci is not None else ()
+    def ci(self, commit=None, **checks):
+        return json.dumps({"commit": commit or self.tip, "source": "https://ci.example.org/runs/1",
+                           "checks": checks or {"tests": "passed", "lint": "passed"}})
+
+    def merge(self, target=INTO, source=TOP, commit=None, ci=True, call=None):
+        evidence = () if ci is None else ("--ci-passed", self.ci(commit) if ci is True else ci)
         return self.effect("merge", target, "--source", source, "--commit", commit or self.tip, *evidence, call=call)
 
     def held(self, **kwargs):
@@ -201,6 +224,8 @@ class Merge(Repository, Effects):
     def lifecycle(self):
         return json.loads((self.workspace / "lifecycle.json").read_text())
 
+
+class Merge(Stack):
     def test_a_checked_integrated_branch_merges_and_an_unproven_one_does_not(self):
         self.assertIn("not recorded as integrated", self.held())
         self.check()
@@ -268,11 +293,10 @@ class Merge(Repository, Effects):
         self.check()
         self.record()
         self.assertIn("base branch", self.held(target="main"))
-        self.git("push", "-q", "origin", "main:refs/heads/elsewhere", "main:refs/heads/trunk")
+        self.git("push", "-q", "origin", "main:refs/heads/elsewhere")
         self.assertIn("not a branch this run pushed", self.held(target="elsewhere"))
         # The remote says which branch is its default, whatever it is called and whoever pushed it.
-        op = self.effect("push", "trunk")["operation"]["id"]
-        self.ok("effect", "--settle", op, "--outcome", "done", "--evidence", "remote shows it", *self.write_args())
+        self.pushed("trunk", self.second)
         self.git("--git-dir", self.git("remote", "get-url", "origin"), "symbolic-ref", "HEAD", "refs/heads/trunk")
         self.assertIn("default branch", self.held(target="origin/trunk"))
         self.rule("msg-1", "merge", "main")
@@ -285,7 +309,7 @@ class Merge(Repository, Effects):
             self.plan(*self.tasks, authority=authority)
             self.ok("sync", seen=False)
             self.assertIn("mergeStack is not true", self.held())
-        self.plan(*self.tasks, authority=STACKS)
+        self.plan(*self.tasks, authority=STACKS)  # what the owner's kickoff answer allowed, so no wider than it
         self.ok("sync", seen=False)
         op = self.merge()["operation"]["id"]
         self.rule("msg-1", "merge", f"origin/{INTO}", "--deny")

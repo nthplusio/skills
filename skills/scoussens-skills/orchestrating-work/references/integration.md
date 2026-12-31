@@ -8,7 +8,7 @@ Create the integration branch from the observed commit of `baseBranch` before th
 
 ## Back up committed work separately from private recovery
 
-Commit each checked integration on the lead branch. Before pushing, inspect the outgoing history for private records, credentials and unrelated changes. Confirm the kickoff answer or a grant covers the branch. The default and base branches always take a grant. A backup request alone does not select `main`. Without permission, report the local commit and what remains uncommitted.
+Commit each checked integration on the lead branch. Before pushing, inspect the outgoing history for private records, credentials and unrelated changes. The kickoff answer covers one named branch of this run, and only commits already there, commits `integrate` recorded and the run's plan record commits. Record your own fix as a task's work first. The default and base branches always take a grant. A backup request alone does not select `main`. Without permission, report the local commit and what remains uncommitted.
 
 For an authorized backup, follow [the effect protocol](lifecycle.md) with `--intend push --target <remote>/<branch> --commit <full SHA>`. Push only that SHA after `--check`. A pending push blocks another to the same target. After settlement, a different SHA can have its own intent if permission still applies. After a push or an interrupted attempt, read back the branch before settling:
 
@@ -65,13 +65,16 @@ The receipt compares the paths those commits changed with the task's `pathsAllow
 
 ## Merge a stacked branch
 
-With `authority.mergeStack`, merge a branch into one this run pushed once `integrate` has recorded every task on it, each has a passed independent check and CI passed on its head. Follow [the effect protocol](lifecycle.md) with:
+With `authority.mergeStack`, merge a branch into one this run pushed once `integrate` has recorded every task on it, passed independent checks that name full commits hold everything it brings, and CI passed on its head. After a merge into it, check its new head. Follow [the effect protocol](lifecycle.md) with:
 
 ```
---intend merge --target <integration branch> --source <branch> --commit <its head SHA> --ci-passed "<link>"
+--intend merge --target <integration branch> --source <branch> --commit <its head SHA> \
+  --ci-passed '{"commit": "<its head SHA>", "source": "<link>", "checks": {"tests": "passed", "lint": "passed"}}'
 ```
 
-Merge exactly that commit after `--check`.
+Read the results for that commit from your CI service, or run its commands and name the saved log as `source`. List every check with its real result; only `passed` counts.
+
+After `--check`, merge exactly that commit and push the result under this effect.
 
 ## Bind the final check to a commit
 

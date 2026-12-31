@@ -3,14 +3,21 @@
 lifecycle.authorize decides grants and prohibitions. This module adds what a grant never needed: a target the kickoff
 answers cannot reach, every spelling a prohibition may use, and the proof a merge of stacked work rests on."""
 
+import json
 import re
+from pathlib import Path
 
 import lifecycle
+import repo_plan
 import run as recorder
 import verification
 
-ACTIONS = ("push", "open-pr", "merge")
+FLAGS = {"push": "pushBranches", "open-pr": "openPullRequest", "merge": "mergeStack"}
 NEEDS_GRANT = "that takes the owner's grant"
+ONE_BRANCH = f"name the one branch of this run to push as --target; for anything else, {NEEDS_GRANT}"
+UNREAD = ("the remote does not say which branch is its default; check that it can be read, name it as <remote>/<branch> "
+          "when there are several, or ask for the owner's grant")
+CI = '{"commit": "<full head SHA>", "source": "<link>", "checks": {"<name>": "passed"}}'
 
 
 def counts(run):
@@ -25,7 +32,7 @@ def remotes(top):
 
 def bare(target, known):
     """A branch without the remote or ref prefix it was named with."""
-    name = re.sub(r"^refs/(heads|remotes)/", "", target or "")
+    name = re.sub(r"^refs/(heads/|remotes/[^/]+/)", "", target or "")
     first, _, rest = name.partition("/")
     return rest if rest and first in {"origin", *known} else name
 
@@ -36,50 +43,119 @@ def remote_of(target, known):
     return first if first in known else "origin" if "origin" in known else known[0] if len(known) == 1 else None
 
 
-def spellings(target, known):
-    name = bare(target, known)
-    return dict.fromkeys([target, name, f"refs/heads/{name}", *(f"{r}/{name}" for r in ("origin", *known))]) if name else {}
+def hits(grant, action, target, known):
+    """Whether a prohibition or revoked grant speaks of this branch, in any spelling. An unknown first part of the
+    owner's target may be a remote this checkout lacks, so the rest counts too."""
+    known = {*known, "upstream"}
+    named = {grant["target"], bare(grant["target"], known)}
+    named |= {rest for name in named if (rest := name.partition("/")[2]) and not rest.startswith("*")}
+    return lifecycle.covers(grant["action"], action) and any(
+        lifecycle.covers(pattern.casefold(), name.casefold()) for pattern in named for name in (target, bare(target, known)))
 
 
-def heads(top, remote, *names):
-    """({branch: commit} on the remote, its default branch, that branch's commit), read now, or None. A remote that
-    shows no HEAD has no default branch yet; one that hides which branch HEAD is gives False."""
-    found = recorder.git(top, "ls-remote", "--symref", remote, "HEAD", *(f"refs/heads/{n}" for n in names))
-    if found is None:
-        return None
+def heads(top, remote, *tags):
+    """({branch: commit} on the remote, its default branch, which of these tags it has), read now, or None when it cannot
+    be read or does not say which branch is its default."""
+    found = recorder.git(top, "ls-remote", "--symref", remote, "HEAD", "refs/heads/*", *(f"refs/tags/{t}" for t in tags)) \
+        if remote else None
     default, refs = None, {}
-    for value, ref in (line.split("\t") for line in found.splitlines()):
-        if value.startswith("ref: "):
+    for value, ref in (line.split("\t") for line in (found or "").splitlines()):
+        if ref == "HEAD" and value.startswith("ref: refs/heads/"):
             default = value[len("ref: refs/heads/"):]
-        else:
+        elif not value.startswith("ref: "):
             refs[ref] = value
-    head = refs.pop("HEAD", None)
-    return {ref[len("refs/heads/"):]: value for ref, value in refs.items()}, default or (False if head else None), head
+    return default and ({ref[len("refs/heads/"):]: value for ref, value in refs.items() if ref.startswith("refs/heads/")},
+                        default, [t for t in tags if f"refs/tags/{t}" in refs])
 
 
 def reserved(run, name, known, default):
-    """Why only the owner lets work into this branch, or None."""
+    """Why only the owner lets work into this branch, or None. Some hosts and disks ignore case in a name."""
     guarded = [(default, "the repository's default branch"), (run.plan.get("baseBranch"), "the plan's base branch"),
                (run.plan.get("prBase"), "the branch the final pull request targets")]
     return next((f"{name} is {what}; {NEEDS_GRANT}" for branch, what in guarded if branch
-                 and (name == bare(branch, known) or name.endswith(f"/{bare(branch, known)}"))), None)
+                 and f"/{name}".casefold().endswith(f"/{bare(branch, known)}".casefold())), None)
 
 
-def push_fault(run, top, target, known):
+def ours(run, data, remote, known):
+    """The branches this run pushed to the remote or its plan gives a task."""
+    return ({bare(op["target"], known) for op in data["operations"] if op["action"] == "push" and op["status"] == "done"
+             and remote_of(op["target"], known) == remote}, {bare(row["branch"], known) for row in run.rows.values()})
+
+
+def landed(run, top, row):
+    """The commits integrate recorded for a task's latest attempt."""
+    kept = row["integration"] if run.integrated(row) else None
+    return [c for c in (recorder.commit_of(top, ref) for ref in ((kept or {}).get("tip"), (kept or {}).get("commit"))) if c]
+
+
+def outside(top, commit, inside_of):
+    """The commits that commit brings beyond those, newest first, or None when Git cannot say."""
+    found = recorder.git(top, "rev-list", commit, *(f"^{c}" for c in inside_of))
+    return None if found is None else found.split()
+
+
+def plan_record_only(run, top, commit):
+    """Whether a commit changes nothing but the run's own plan record files."""
+    try:
+        files = repo_plan.Records(run, run.limits and run.limits["decision"]).files
+        prefix = Path(run.meta["root"]).resolve().relative_to(Path(top).resolve())
+    except (OSError, ValueError):
+        return False
+    found = recorder.git(top, "diff-tree", "--no-commit-id", "--name-only", "--no-renames", "-r", "-m", "--root", "-z", commit)
+    return found is not None and {p for p in found.split("\0") if p} <= {(prefix / name).as_posix() for name in files}
+
+
+def push_fault(run, data, top, target, known, commit):
     """Why the kickoff answer does not cover this push, or None. Pushing to a branch the owner merges into is a merge."""
-    if re.search(r"^\+|[\s:*?\[\\^~]|^refs/(?!heads/|remotes/)|(^|/)HEAD$", target):
-        return f"name the one branch to push as --target; for anything but a branch, {NEEDS_GRANT}"
     remote, name = remote_of(target, known), bare(target, known)
-    _, default, _ = (heads(top, remote) if remote else None) or ({}, None, None)
-    # Where no remote says which branch is its default, the usual names stand in for it.
-    return reserved(run, name, known, default or (name if name in ("main", "master") else None))
+    if (re.match(r"[-+]|@$|(head$|(refs|heads|tags|remotes)/)", name, re.I)
+            or target not in (name, f"refs/heads/{name}", f"{remote}/{name}", f"refs/remotes/{remote}/{name}")
+            or not top or recorder.git(top, "check-ref-format", f"refs/heads/{name}") is None):
+        return ONE_BRANCH if top else f"this run's root is not a Git repository, so nothing shows what a push brings; {NEEDS_GRANT}"
+    if not (seen := heads(top, remote, name)):
+        return UNREAD
+    refs, default, tags = seen
+    if why := reserved(run, name, known, default):
+        return why
+    pushed, planned = ours(run, data, remote, known)
+    there = [branch for branch in refs if branch.casefold() == name.casefold()]
+    if tags or recorder.commit_of(top, f"refs/tags/{name}") or there and (name not in there or name not in pushed | planned):
+        return f"{name} is a tag or a branch on {remote} that this run neither pushed nor plans; {ONE_BRANCH}"
+    if not commit or recorder.commit_of(top, commit) != commit:
+        return "name the full commit to push with --commit"
+    # A new branch starts from what the remote's default and base branches already hold.
+    base = [refs[name]] if name in refs else [refs[b] for b in (default, bare(run.plan.get("baseBranch"), known)) if b in refs]
+    if not all(recorder.commit_of(top, c) for c in base):
+        return f"fetch from {remote} first, so the commits this push brings can be told from those already there"
+    extra = outside(top, commit, base + [c for row in run.rows.values() for c in landed(run, top, row)])
+    late = "unknown" if extra is None else next((c for c in extra if not plan_record_only(run, top, c)), None)
+    return late and (f"this push brings {late[:12]}, which no task's work holds. Record it as a task's work with integrate, "
+                     f"bring a checked branch in with --intend merge, or ask for the owner's grant")
+
+
+def ci_fault(text, head):
+    """Why this is not CI's result for the head with every check passed, or None."""
+    def once(pairs):
+        if len(dict(pairs)) != len(pairs):
+            raise ValueError("a name given twice")
+        return dict(pairs)
+    try:
+        found = json.loads(text or "", object_pairs_hook=once)
+    except ValueError:
+        found = None
+    found = found if isinstance(found, dict) else {}
+    checks, source = found.get("checks"), found.get("source")
+    if (found.get("commit") == head and isinstance(source, str) and source.strip() and isinstance(checks, dict) and checks
+            and all(result == "passed" for result in checks.values())):
+        return None
+    return f"give the CI result that shows every check of {head[:12]} passed with --ci-passed, as {CI}"
 
 
 def checked(run, row, tip, top):
-    """Whether a verifier that did none of the task's work passed its latest attempt, at a commit that holds tip."""
+    """The full commits holding tip at which a verifier that did none of the task's work passed its latest attempt."""
     if not run.passed(row):
-        return False
-    workers = {entry["agentId"] for entry in row["history"]}
+        return []
+    workers, found = {entry["agentId"] for entry in row["history"]}, []
     for check in run.rows.values():
         if (check["type"] != "verifier" or check["status"] != "handed-off" or check["resultStatus"] != "success"
                 or check["name"] not in run.tasks or row["name"] not in verification.covers(run, check["name"])
@@ -90,9 +166,9 @@ def checked(run, row, tip, top):
             named = recorder.read_handoff((run.workspace / check["handoffPath"]).read_text(encoding="utf-8"), True)["checked"]
         except (OSError, TypeError, UnicodeError):
             continue
-        if not (named and tip) or inside(top, tip, recorder.commit_of(top, named)):
-            return True
-    return False
+        if named and recorder.commit_of(top, named) == named and inside(top, tip, named):
+            found.append(named)
+    return found
 
 
 def inside(top, commit, head):
@@ -109,15 +185,14 @@ def merge_fault(run, data, top, target, known, merge):
         return why
     if not source or not head or source == into:
         return "name the branch to merge with --source and its full head commit with --commit"
-    if not (merge.get("ci") or "").strip():
-        return f"give the CI result that shows {head[:12]} passed with --ci-passed"
-    seen = heads(top, remote, into, source) if remote else None
-    if seen is None or seen[1] is False:
-        return "the remote does not say which branches it holds and which is its default; check it, or ask for the owner's grant"
-    refs, default, trunk = seen
+    if why := ci_fault(merge.get("ci"), head):
+        return why
+    if not (seen := heads(top, remote)):
+        return UNREAD
+    refs, default, _ = seen
     if why := reserved(run, into, known, default):
         return why
-    pushed = {bare(op["target"], known) for op in data["operations"] if op["action"] == "push" and op["status"] == "done"}
+    pushed = ours(run, data, remote, known)[0]
     pushed |= {bare(row["branch"], known) for row in run.rows.values() if row["whereabouts"] == "branch"}
     if into not in pushed or into not in refs:
         return f"{into} is not a branch this run pushed; {NEEDS_GRANT}"
@@ -127,7 +202,7 @@ def merge_fault(run, data, top, target, known, merge):
         return f"fetch {source} and {into} from {remote} first"
     if (recorder.git(top, "rev-parse", "--is-shallow-repository") or "").strip() != "false":
         return "this checkout lacks the full history; run git fetch --unshallow first"
-    owned = []
+    owned, proven = False, []
     for name, row in run.rows.items():
         task, landed = run.tasks.get(name), row["integration"] or {}
         tip = recorder.commit_of(top, landed.get("tip") or row["headCommit"])
@@ -139,38 +214,42 @@ def merge_fault(run, data, top, target, known, merge):
             continue  # It read this commit and changed nothing.
         if not run.integrated(row):
             return f"{source} holds the work of {name}, which is not recorded as integrated"
-        if not checked(run, row, tip, top):
-            return f"{source} holds the work of {name}, which has no passed independent check of that work on record"
-        owned += [commit for commit in (tip, merged) if commit]
+        if not (named := checked(run, row, tip, top)):
+            return (f"{source} holds the work of {name}, which has no passed independent check of that work on record that "
+                    "names the full commit it checked; have the head checked")
+        owned, proven = True, proven + named
     if not owned:
         return f"{source} holds no commit this run recorded for a task; {NEEDS_GRANT}"
-    base = next((c for c in (recorder.commit_of(top, ref) for ref in (f"{remote}/{bare(run.plan.get('baseBranch'), known)}",
-                                                                      run.plan.get("baseBranch"))) if c), None)
-    known_work = [f"^{c}" for c in (refs[into], base, recorder.commit_of(top, trunk), *owned) if c]
-    extra = recorder.git(top, "rev-list", "--no-merges", head, *known_work)
-    if extra is None or extra.split():
-        return (f"{source} holds commits no checked task recorded, such as {(extra or 'unknown')[:12]}; have them "
-                "checked and integrated, or ask for the owner's grant")
+    extra = outside(top, head, [refs[into], *proven])
+    if extra is None or extra:
+        return (f"{source} brings {(extra or ['unknown'])[0][:12]}, which is inside no commit a passed check named; have an "
+                f"independent check pass at the head {head}, or ask for the owner's grant")
     return None
 
 
-def authorize(run, data, action, target, grants, merge=None):
+def authorize(run, data, action, target, grants, merge):
     """lifecycle.authorize for the lead's own effects, with the kickoff answers. (allowed, why, grant ID)."""
-    if action not in ACTIONS or not counts(run):
+    if action not in FLAGS or not counts(run):
         return lifecycle.authorize(None, action, target, grants)
     top = recorder.top_of(run.meta["root"])
     known = remotes(top)
-    denials = [g for g in grants if g["effect"] == "deny"]
-    for name in {**spellings(target, known), **spellings((merge or {}).get("source"), known)}:
-        allowed, why, grant = lifecycle.authorize(None, action, name, denials)
-        if grant:
-            return allowed, why, grant
+    reach = [(action, target)]
+    if action == "merge":  # A merge into a branch pushes to it.
+        reach += [("merge", merge["source"] or target), ("push", target)]
+    for effect, branch in reach:
+        for grant in grants:
+            if grant["effect"] == "deny" and hits(grant, effect, branch, known):
+                allowed, why, ident = lifecycle.authorize(None, effect, grant["target"], [grant])
+                if ident:
+                    return allowed, why, ident
+    grants = [{**g, "target": target} if g["effect"] == "allow" and g["revoked"] and hits(g, action, target, known) else g
+              for g in grants]
     allowed, why, grant = lifecycle.authorize(None, action, target, grants, legacy=run.meta["authority"])
     if not allowed and action == "merge" and run.meta["authority"].get("mergeStack") is not True:
         why = f"plan.json authority.mergeStack is not true, and {why}"
     if allowed and not grant:
-        fault = (merge_fault(run, data, top, target, known, merge or {}) if action == "merge" else
-                 push_fault(run, top, target, known) if action == "push" else None)
+        fault = (merge_fault(run, data, top, target, known, merge) if action == "merge" else
+                 push_fault(run, data, top, target, known, merge["commit"]) if action == "push" else None)
         if fault:
             return False, fault, None
     return allowed, why, grant

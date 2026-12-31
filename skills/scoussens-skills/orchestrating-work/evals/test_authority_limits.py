@@ -1,0 +1,219 @@
+"""Where the owner's kickoff answers stop: one named branch of this run, commits the run recorded, a check that names a
+commit, CI results for the head, and nothing the owner did not answer."""
+
+import json
+import unittest
+
+import test_kickoff_authority as authority
+from test_kickoff_authority import ALLOWS, INTO, STACKS, TOP, task
+from test_lifecycle import OWNER
+from test_run import BRIEF
+import quality  # test_run puts the skill's scripts on the path
+
+
+class PushTarget(authority.Effects):
+    def setUp(self):
+        super().setUp()
+        self.start(task("a"), authority=ALLOWS, baseBranch="develop", prBase="release/next")
+
+    def test_only_one_named_branch_of_this_run_is_covered(self):
+        self.git("tag", "v1.0")
+        self.git("push", "-q", "origin", "main:refs/heads/someone/else", "main:refs/tags/v2.0", "main:refs/heads/orch/demo/a")
+        for target in ("@", "HEAD", "head", "--all", "--mirror", "--force", "--delete", ".", "v1.0", "v2.0", "tags/v3", "work/",
+                       "heads/work", "refs/heads/origin/work", "a..b", "Main", "origin/MAIN", "Develop", "release/Next",
+                       "someone/else", "origin/someone/else", "Someone/Else", "orch/demo/A"):
+            with self.subTest(target):
+                self.assertRegex(self.denied("push", target), "takes the owner's grant")
+        # A branch the plan gives a task, a new branch, and that branch once this run pushed it.
+        for target in ("orch/demo/a", "origin/work", "refs/heads/work2"):
+            with self.subTest(target):
+                self.effect("push", target)
+        self.pushed("work3", self.second)
+        self.effect("push", "refs/heads/work3")
+
+    def test_a_push_waits_until_the_remote_says_which_branch_is_its_default(self):
+        self.effect("push", "work")
+        self.git("remote", "set-url", "origin", self.remote + "-gone")
+        self.assertIn("which branch is its default", self.denied("push", "other"))
+        self.git("remote", "set-url", "origin", self.remote)
+        self.git("remote", "rename", "origin", "one")
+        self.git("remote", "add", "two", self.remote)
+        self.assertIn("which branch is its default", self.denied("push", "other"))
+        self.effect("push", "one/other")
+        self.assertIn("default branch", self.denied("push", "two/main"))
+
+    def test_a_remote_with_no_branch_yet_names_no_default_so_the_push_waits(self):
+        self.git("init", "--bare", "-q", self.remote + "/empty")
+        self.git("remote", "set-url", "origin", self.remote + "/empty")
+        self.assertIn("which branch is its default", self.denied("push", "work"))
+
+
+class PushCommits(authority.Stack):
+    def test_a_push_brings_only_recorded_work(self):
+        self.git("checkout", "-q", "-b", "lead", "main")
+        self.git("merge", "-q", "--no-ff", "-m", "by hand", TOP)
+        by_hand = self.git("rev-parse", "HEAD")
+        for target in (INTO, "orch/demo/new"):
+            why = self.denied("push", target, "--commit", by_hand)
+            for way in ("integrate", "--intend merge", "grant"):
+                self.assertIn(way, why)
+        self.assertIn("full commit", self.effect("push", INTO, "--commit", by_hand[:12], call=self.refused))
+        self.check()
+        self.integrate("a", "--commit", by_hand, "--ref", TOP)
+        self.pushed(INTO, by_hand)
+        # The lead's own late commit, and a merge that slips a file in, are not task work.
+        self.write("packages/a/late.py")
+        late = self.commit("late")
+        self.assertIn(late[:12], self.denied("push", INTO, "--commit", late))
+
+    def test_an_intent_without_a_commit_says_what_is_missing(self):
+        done = self.refused("effect", "--intend", "push", "--target", "orch/demo/new", *self.write_args())
+        self.assertIn("--commit", done)
+
+    def test_the_runs_own_plan_record_goes_along_and_nothing_beside_it(self):
+        plan = "docs/plans/demo.md"
+        self.write(plan, "the plan\n")
+        self.git("checkout", "-q", "-b", "lead", "main")
+        record = self.commit("docs: plan", plan)
+        self.pushed(INTO, record)
+        self.write(plan, "the plan, later\n")
+        self.write("packages/a/beside.py")
+        mixed = self.commit("docs: plan and more", plan, "packages/a/beside.py")
+        self.assertIn(mixed[:12], self.denied("push", INTO, "--commit", mixed))
+
+
+class MergeProof(authority.Stack):
+    def final(self, name, branch, commit):
+        """A check of recorded work, which lists it in dependsOn."""
+        brief = self.brief(name, text=BRIEF + f"The integration candidate is {commit}.\n")
+        self.dispatch(name, "--handle-kind", "thread", "--brief", str(brief), "--candidate-ref", commit)
+        self.finish(name, f"## Verification\nunit-test-verified\n## Target\n`{branch}` at `{commit}`\n")
+
+    def test_every_commit_a_merge_brings_is_inside_a_commit_a_check_named_in_full(self):
+        self.check()
+        self.record()
+        self.git("checkout", "-q", "-b", "side", "main")
+        self.write("packages/b/side.py")
+        self.commit("side")
+        self.git("checkout", "-q", TOP)
+        self.git("merge", "-q", "--no-ff", "--no-commit", "side")
+        self.write("packages/a/slipped.py")
+        head = self.commit("a merge that adds a file")
+        # What the other side brought is on the target already, so the merge commit alone is new.
+        self.git("push", "-q", "origin", TOP, f"side:refs/heads/{INTO}")
+        why = self.held(commit=head)
+        self.assertIn(head[:12], why)
+        self.assertIn("check", why)
+        self.tasks.append(task("check-head", "verifier", dependsOn=["a"]))
+        self.plan(*self.tasks, authority=STACKS)
+        self.ok("sync", seen=False)
+        self.final("check-head", TOP, head)
+        self.merge(commit=head)
+
+    def test_a_check_that_names_no_full_commit_covers_nothing(self):
+        self.check()
+        self.record()
+        path = self.workspace / self.row("check")["handoffPath"]
+        named = path.read_text()
+        for at in ("", f" at `{TOP}`", f" at `{self.tip[:12]}`"):
+            with self.subTest(at):
+                path.write_text(named.replace(f" at `{self.tip}`", at))
+                self.assertIn("no passed independent check", self.held())
+        path.write_text(named)
+        self.merge()
+
+    def test_the_verifier_brief_asks_for_the_full_commit(self):
+        self.assertIn("`<task name>` at `<full commit>`", quality.VERIFIER_HANDOFF)
+
+    def test_ci_evidence_shows_the_head_with_every_check_passed(self):
+        self.check()
+        self.record()
+        good = json.loads(self.ci())
+        bad = ("", "failed", "trust me", "https://ci.example.org/runs/1", "[]", "7", self.ci(commit=self.first),
+               self.ci(commit=self.tip[:12]), self.ci(tests="failed"), self.ci(tests="passed", lint="running"),
+               self.ci(tests=""), self.ci(tests=True), self.ci(tests=["passed"]), json.dumps({**good, "checks": {}}),
+               json.dumps({**good, "checks": "passed"}), json.dumps({**good, "source": " "}),
+               json.dumps({k: v for k, v in good.items() if k != "source"}),
+               self.ci(tests="passed").replace('"tests"', '"tests": "failed", "tests"'))
+        for ci in bad:
+            with self.subTest(ci):
+                self.assertIn('"checks"', self.held(ci=ci))
+        self.assertEqual(self.merge()["operation"]["ci"], self.ci())
+
+    def test_the_kickoff_answers_alone_carry_two_stacked_branches_to_a_merge(self):
+        self.tasks = [task("a"), task("b", dependsOn=["a"]), task("check-a", "verifier", dependsOn=["a"]),
+                      task("check-b", "verifier", dependsOn=["a", "b"])]
+        self.plan(*self.tasks, authority=STACKS)
+        self.ok("sync", seen=False)
+        self.record("a")
+        self.dispatch("b", "--handle-kind", "thread", "--route", "push", "--start-commit", self.tip)
+        tip = self.branch("orch/demo/b", self.tip, "packages/b/new.py")
+        self.finish("b", authority.PASS.replace("feature/actual", "orch/demo/b"))
+        self.record("b", tip)
+        self.pushed(TOP, self.tip)
+        self.pushed("orch/demo/b", tip)
+        self.settle(self.effect("open-pr", "orch/demo/b")["operation"]["id"])
+        self.held(target=TOP, source="orch/demo/b", commit=tip)
+        self.final("check-a", TOP, self.tip)
+        self.final("check-b", "orch/demo/b", tip)
+        # A link alone shows nothing about the head; the results for it do.
+        self.assertIn('"checks"', self.held(target=TOP, source="orch/demo/b", commit=tip, ci="https://ci.example.org/runs/1"))
+        op = self.merge(target=TOP, source="orch/demo/b", commit=tip)["operation"]
+        self.assertTrue(self.ok("effect", "--check", op["id"], *self.write_args())["authorized"])
+        self.git("push", "-q", "origin", f"{tip}:refs/heads/{TOP}")
+        self.settle(op["id"])
+        self.assertEqual({o["grant"] for o in self.lifecycle()["operations"]}, {None})
+        self.assertEqual(self.lifecycle()["grants"], [])
+
+
+class Limits(authority.Stack):
+    def test_a_cancelled_goal_authorizes_nothing(self):
+        self.check()
+        self.record()
+        self.rule("msg-1", "push", "granted")
+        ops = [self.effect("push", "work")["operation"]["id"], self.effect("open-pr", TOP)["operation"]["id"],
+               self.merge()["operation"]["id"]]
+        self.original("stop", "cancel", "Stop")
+        self.ok("record", "--kind", "cancel", "--principal", "owner", "--source-ref", "stop", "--authenticated", "--text", "Stop",
+                *self.write_args())
+        for why in (self.denied("push", "other"), self.denied("push", "granted"), self.denied("open-pr", "other"),
+                    self.merge(source="orch/demo/b", call=self.refused),
+                    *(self.refused("effect", "--check", op, *self.write_args()) for op in ops)):
+            self.assertIn("cancelled this goal", why)
+
+    def test_a_prohibition_and_a_revoked_grant_hold_under_every_spelling(self):
+        self.git("remote", "add", "fork", self.remote)
+
+        def spelled(name):
+            return (name, f"origin/{name}", f"refs/heads/{name}", f"refs/remotes/origin/{name}", f"fork/{name}",
+                    f"upstream/{name}", name.capitalize())
+
+        for index in range(len(spelled("x"))):
+            name, denied = f"x{index}", spelled(f"x{index}")[index]
+            # Each action meets the plain name; the other spellings take turns, since every pair would take minutes.
+            actions = ("push", "open-pr", "merge")
+            for action in actions if index == 0 else (actions[index % 3],):
+                self.rule(f"{action}-{index}", action, denied, "--deny")
+                for target in {name, spelled(name)[-1 - index]}:
+                    with self.subTest(action=action, denied=denied, target=target):
+                        self.assertIn(f"prohibited {action}", self.denied(action, target))
+        self.permission("given", "push", "gone")
+        grant = self.ok("grant", *OWNER, "--action", "push", "--target", "gone", "--source-ref", "given",
+                        *self.write_args())["grant"]["id"]
+        self.original("taken", "revoke", "Revoked", grant=grant)
+        self.ok("grant", *OWNER, "--revoke", grant, "--source-ref", "taken", *self.write_args())
+        for target in spelled("gone"):
+            with self.subTest(revoked=target):
+                self.assertIn("was revoked", self.denied("push", target))
+        self.effect("push", "feature/x0")  # another branch, whose name only ends the same
+
+    def test_a_prohibited_push_also_stops_a_merge_into_the_branch(self):
+        self.check()
+        self.record()
+        op = self.merge()["operation"]["id"]
+        self.rule("late", "push", f"refs/remotes/origin/{INTO}", "--deny")
+        self.assertIn("prohibited push", self.refused("effect", "--check", op, *self.write_args()))
+
+
+if __name__ == "__main__":
+    unittest.main()
