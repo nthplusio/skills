@@ -1,4 +1,4 @@
-<!-- orchestration-plan: decision-records-build cd5a0e8a388aa3c1a5634b36e13f2a46bfe7d43f6b88e2189be949d64ee70aba -->
+<!-- orchestration-plan: decision-records-build 12a883acabf6e87e5f1fd2b875cca9fddd7d891ec6a46bb30e25c8fde7c60cd9 -->
 # Decisions become checked records any agent can look up
 
 orchestrate the work
@@ -84,7 +84,7 @@ orchestrate the work
   - Each new regression test fails on the starting commit, the five copies of decisions.py are byte-identical, and `npm run verify` exits 0 on the task's head commit.
   - Verify: `rg -n 'decisions.py add|"add"' skills scripts` and read each hit; run every skill's unittest discovery and `npm run verify`; count words with `cat &lt;files> | wc -w`.
   - Commit: 32b2903a92a2229e018e8397da29e743de593018
-- trials-pr2 (pending): Run the orchestrating-work and decision-needed trials on pull request 2's merged branch and on main, and report each side's score per case so the lead can tell whether agents following the changed skills do worse.
+- trials-pr2 (running): Run the orchestrating-work and decision-needed trials on pull request 2's merged branch and on main, and report each side's score per case so the lead can tell whether agents following the changed skills do worse.
   - Depends on: callers, card-findings, exact-options
   - The handoff gives, for each trial case of each skill run, the result on the pull request's commit and on origin/main, the model and effort that ran them, and where results.json is.
   - Every case that the pull request's side fails and origin/main passes was repeated three times, and the handoff says how many of the three failed.
@@ -94,7 +94,7 @@ orchestrate the work
   - The handoff gives a verdict with the command run and what it printed for run criteria 2, 3, 4, 6 and 9 and for every criterion of record-files, forms, own-words and callers, on the commit named in the brief.
   - The handoff reports the result of `npm run verify` on that commit, the trial results against main, and the word total of the two skills against 53,813.
   - The handoff names each case tried beyond the workers' own tests, including an interrupted migration, a hand-edited record and an older script copy reading a version 8 ledger, with what happened in each.
-- lookups (running): Add bounded lookups to the ledger script, `find`, `show`, `trace` and `for-task`, so no agent needs to print the whole ledger, and stop the skills telling agents to run `list` before every ask.
+- lookups (integrated): Add bounded lookups to the ledger script, `find`, `show`, `trace` and `for-task`, so no agent needs to print the whole ledger, and stop the skills telling agents to run `list` before every ask.
   - Depends on: callers
   - On a generated ledger of 900 decisions, `find`, `show`, `trace` and `for-task` each print at most 4,000 characters by default, and each one that leaves a match out says how many it left out.
   - `trace` on a decision with one part superseded names the part, the later decision and what now holds, and reports the decision as in force; on a wholly superseded decision it names the replacement.
@@ -103,7 +103,8 @@ orchestrate the work
   - No SKILL.md or reference file in decision-needed or orchestrating-work tells an agent to run `list` or read the whole ledger before an ask, and the handoff gives the two skills' word counts before and after, with the total no higher than at the starting commit.
   - Each new regression test fails on the starting commit, the five copies of decisions.py are byte-identical, and `npm run verify` exits 0 on the task's head commit.
   - Verify: Run the unittest discovery for the five skills that ship decisions.py and `npm run verify`. By hand: build the 900-decision ledger with the test generator and run each lookup, measuring `wc -c`.
-- brief-snapshot (pending): Make a worker's brief carry the text of the decisions its task needs, found by `for-task`, in a snapshot that goes stale only when a decision it quotes changes, and let a worker propose a decision in its handoff for the lead to record or reject.
+  - Commit: 1c80eb140749d95fb1f998407fcba74ef8c5f608
+- brief-snapshot (running): Make a worker's brief carry the text of the decisions its task needs, found by `for-task`, in a snapshot that goes stale only when a decision it quotes changes, and let a worker propose a decision in its handoff for the lead to record or reject.
   - Depends on: lookups
   - A brief for a task with a tagged blocking decision carries that decision's question and what holds in a snapshot outside the criteria block, capped at 4,000 characters with the left-out count.
   - After a new ruling under the same tag that supersedes none of the quoted decisions, the sent brief is still reported current; after a ruling that supersedes a quoted decision, or a named part of one, it is reported stale and names the decision.
@@ -165,12 +166,13 @@ orchestrate the work
   - The new or changed regression test fails on the plain merge of the two branches, and `npm run verify` exits 0 on the task's head commit.
   - Verify: Run `python3 -B -m unittest discover -s skills/scoussens-skills/orchestrating-work/evals` and `npm run verify`. By hand in a scratch run: add a card with `--recommend b`, answer it 'All recommended', and print the brief.
   - Commit: 7c6663eede2e9ea2434a07178b953c1ba8bf4466
-- card-findings (running): Fix two shortcomings the card work reported: a long recommended option leaves almost no room for the reason, and the tracking-projects overview drops the reason or prints 'None.'.
+- card-findings (integrated): Fix two shortcomings the card work reported: a long recommended option leaves almost no room for the reason, and the tracking-projects overview drops the reason or prints 'None.'.
   - Depends on: callers
   - A card whose recommended option is 30 words long saves with a 25-word reason on a version 7 and on a version 8 ledger, a 26-word reason is refused naming the cap, and a card already in a ledger prints byte-identical text.
   - The tracking-projects overview shows the recommended option's text with its reason, and for a card with no recommendation it gives the stated reason in place of 'Recommended: None.'.
   - Each new regression test fails on the starting commit, the five copies of decisions.py are byte-identical, and `npm run verify` exits 0 on the task's head commit.
   - Verify: Run the unittest discovery for decision-needed and tracking-projects, then `npm run verify`. By hand: submit a card with a 30-word recommended option and a 25-word reason, and render the tracking overview for it.
+  - Commit: 30858535dc59447244dd1940f04589367242954f
 - claim-release (integrated): In the lead's own conversation, let a claimed card that was never validly shown be released so the lead can show it again or replace it, and let the owner veto a choice the lead made by replying there.
   - Depends on: decided-delivery
   - After a claimed question's only display since the claim is a message the reader refuses, `reconcile-card` with that message settles the claim as not delivered, the entry stays unshown, and `claim-card` for the same card succeeds again.
@@ -238,17 +240,17 @@ orchestrate the work
 - O2 · current (planned) · R5 · One answer command records a ruling and the whole decision it supersedes · cards, check-pr1
 - O3 · current (planned) · R8 · A brief gives each ruling as its question and what holds, and briefs already sent stay current · brief-lines, check-pr1
 - O4 · current (planned) · R13 · Pull request 1 is open with full verification passing and trials no worse than main · trials-pr1, check-pr1
-- O5 · upcoming (planned) · R2 · The recommendation is a flag on one option with its reason inside (pull request 2: option objects in schema 8) · forms, check-pr2 · waits on trials-pr2, card-findings
-- O6 · upcoming (planned) · R3, A3 · Every decision is written through one of five checked templates with `new` and `submit` (pull request 2) · forms, callers, check-pr2 · waits on trials-pr2, card-findings
-- O7 · upcoming (planned) · R4, A4 · Each decision is one script-written JSON file behind the same `load()`, with a token over the records (pull request 2) · record-files, check-pr2 · waits on trials-pr2, card-findings
-- O8 · upcoming (planned) · R6 · An answer in the owner's own words is kept verbatim with one `holds` sentence shown once (pull request 2) · own-words, check-pr2 · waits on trials-pr2, card-findings
-- O9 · upcoming (planned) · R9 · A ledger changes format only through an explicit `migrate`, rehearsed on the copy (pull request 2) · record-files, forms, check-pr2 · waits on trials-pr2, card-findings
+- O5 · upcoming (planned) · R2 · The recommendation is a flag on one option with its reason inside (pull request 2: option objects in schema 8) · forms, check-pr2 · waits on trials-pr2
+- O6 · upcoming (planned) · R3, A3 · Every decision is written through one of five checked templates with `new` and `submit` (pull request 2) · forms, callers, check-pr2 · waits on trials-pr2
+- O7 · upcoming (planned) · R4, A4 · Each decision is one script-written JSON file behind the same `load()`, with a token over the records (pull request 2) · record-files, check-pr2 · waits on trials-pr2
+- O8 · upcoming (planned) · R6 · An answer in the owner's own words is kept verbatim with one `holds` sentence shown once (pull request 2) · own-words, check-pr2 · waits on trials-pr2
+- O9 · upcoming (planned) · R9 · A ledger changes format only through an explicit `migrate`, rehearsed on the copy (pull request 2) · record-files, forms, check-pr2 · waits on trials-pr2
 - O10 · current (planned) · R7, A2 · Bounded lookups `find`, `show`, `trace` and `for-task`, with partial supersession traced (pull request 3) · lookups, brief-snapshot, check-final
-- O11 · upcoming (planned) · R10 · `check --docs` reports citations of superseded decisions (pull request 4) · doc-check, check-final · waits on brief-snapshot, trials-pr2, lookups, trials-pr3, doc-check, trials-final, close-without-store, card-findings, reader-recorded, check-neutral
-- O12 · upcoming (planned) · R11 · `stop-check` holds the lead until a new ruling has a follow-up or a recorded 'nothing follows' (pull request 4) · ruling-follow-up, check-final · waits on trials-pr2, lookups, brief-snapshot, trials-pr3, doc-check, trials-final, close-without-store, card-findings, reader-recorded, check-neutral
-- O13 · current (planned) · R12 · The two skills' reading load on the last pull request's head is within 10% of main · callers, lookups, check-final
-- O14 · current (planned) · R5 · A ruling supersedes a named part of an earlier decision in the same save, and `trace` shows that history (pull requests 2 and 3) · forms, lookups, check-final
-- O15 · upcoming (planned) · R13 · Pull requests 2, 3 and 4 are open with full verification passing and trials no worse than main · trials-pr2, trials-pr3, trials-final, check-pr2, check-final · waits on card-findings, brief-snapshot, doc-check, close-without-store, reader-recorded, trials-pr2, lookups, trials-pr3, trials-final, check-neutral
+- O11 · upcoming (planned) · R10 · `check --docs` reports citations of superseded decisions (pull request 4) · doc-check, check-final · waits on brief-snapshot, trials-pr2, trials-pr3, doc-check, trials-final, close-without-store, reader-recorded, check-neutral
+- O12 · upcoming (planned) · R11 · `stop-check` holds the lead until a new ruling has a follow-up or a recorded 'nothing follows' (pull request 4) · ruling-follow-up, check-final · waits on trials-pr2, brief-snapshot, trials-pr3, doc-check, trials-final, close-without-store, reader-recorded, check-neutral
+- O13 · upcoming (planned) · R12 · The two skills' reading load on the last pull request's head is within 10% of main · callers, lookups, check-final · waits on trials-pr2, brief-snapshot, trials-pr3, doc-check, trials-final, close-without-store, reader-recorded, check-neutral
+- O14 · upcoming (planned) · R5 · A ruling supersedes a named part of an earlier decision in the same save, and `trace` shows that history (pull requests 2 and 3) · forms, lookups, check-final · waits on trials-pr2, brief-snapshot, trials-pr3, doc-check, trials-final, close-without-store, reader-recorded, check-neutral
+- O15 · current (planned) · R13 · Pull requests 2, 3 and 4 are open with full verification passing and trials no worse than main · trials-pr2, trials-pr3, trials-final, check-pr2, check-final
 
 ## Decisions
 
@@ -265,8 +267,8 @@ orchestrate the work
 
 ## Planning coverage
 
-- A1 · How a card with more than six options is laid out · research: card-findings
-- A2 · How `find` ranks decisions that match · research: lookups
+- A1 · How a card with more than six options is laid out · research: check-pr2
+- A2 · How `find` ranks decisions that match · research: brief-snapshot
 - A3 · The names of new flags and fields beyond those the plan gives · settled: forms chose them at 09324bf and its handoff lists every flag and field: new --template and --from, submit --edit, --replace and --at, answer --choice and --supersedes-part, and the form fields
 - A4 · How the recorder's token is computed once entries are separate files · settled: record-files chose it at 2dc63f0: the token hashes the settings file and every record, never a notes file, and on a one-file ledger it is the same digest as before
 - R1 · A card can hold more than four options, and the owner can answer any of them by letter. · decision: D75
@@ -275,7 +277,7 @@ orchestrate the work
 - R4 · Each decision is one script-written JSON file holding its card, ruling, tags, dependencies and supersession links, and every skill still reads one ledger per repository. · decision: D74
 - R5 · A ruling and what it supersedes are recorded in one save, for a whole earlier decision or for a part of one named in a few words, and `trace` shows that history. · settled: The approved plan fixes the command as answer ID --supersedes OLD, refusing wherever supersede refuses; the part-of-a-decision half is built with pull request 2
 - R6 · An answer in the owner's own words is recorded with their words unchanged and one sentence for what now holds. Briefs quote that sentence as settled only after it is recorded as shown to the owner, with a link to where. · research: check-pr2
-- R7 · The new lookups never print the whole ledger and never hide a match silently: `find`, `show`, `trace` and `for-task` each return at most 4,000 characters unless asked for more and say how many matches they left out. The skills stop telling agents to run `list` before every ask. · research: lookups
+- R7 · The new lookups never print the whole ledger and never hide a match silently: `find`, `show`, `trace` and `for-task` each return at most 4,000 characters unless asked for more and say how many matches they left out. The skills stop telling agents to run `list` before every ask. · research: brief-snapshot
 - R8 · A worker's brief gives each ruling as its question and what holds, and a brief already sent is not reported stale because the line format changed. · research: brief-snapshot
 - R9 · A ledger changes format only through an explicit `migrate` command, which refuses while a card is claimed and leaves the printed text of every open card already shown byte-identical. · decision: D78
 - R10 · A document or an active criterion that cites a superseded decision is reported with its file or criterion, its line and the replacement. A citation of a partly superseded decision is listed with the part named and does not fail the check. · research: doc-check
