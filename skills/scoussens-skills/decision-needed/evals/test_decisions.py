@@ -111,6 +111,11 @@ class CliTest(unittest.TestCase):
         return self.run_cli(verb, *rest[:place], "-", *rest[place:], stdin=json.dumps(form).encode("utf-8"), **run)
 
     def sent(self, form, *command, **run):
+        """As send, for a form that must save. A submit with no ledger yet starts from an empty version 7 file, the
+        format most of these tests are about; a new ledger's own version is test_forms.py's."""
+        if (not command or command[0] == "submit") and run.get("ledger", True) and not self.ledger.exists():
+            self.write_ledger({"schemaVersion": 7, "published": None, "notesPublished": None, "links": [], "nextId": 1,
+                               "entries": []})
         result = self.send(form, *command, **run)
         self.assertEqual((result.code, result.err), (0, ""), f"{command} {form}")
         return result.out.strip()
@@ -710,10 +715,11 @@ class Files(CliTest):
         self.assertFalse(self.ledger.parent.exists())
 
     def test_the_first_save_creates_the_directory_and_leaves_no_scratch_file(self):
-        self.add("A?")
-        self.assertEqual(sorted(p.name for p in self.ledger.parent.iterdir()), ["decisions.json", "decisions.md"])
-        self.assertEqual(self.data()["schemaVersion"], 7)
-        self.assertEqual(list(self.data()), ["schemaVersion", "published", "notesPublished", "links", "nextId", "entries"])
+        self.assertEqual(self.send(self.form("A?")).code, 0)
+        self.assertEqual(sorted(p.name for p in self.ledger.parent.iterdir()),
+                         ["decisions", "decisions.json", "decisions.md"])
+        self.assertEqual(list(self.data()), ["schemaVersion", "published", "notesPublished", "links"])
+        self.assertEqual([p.name for p in (self.ledger.parent / "decisions").iterdir()], ["D1.json"])
         self.assertTrue(self.ledger.read_bytes().endswith(b"\n"))
 
     def test_each_save_keeps_the_file_before_it_as_a_backup(self):
@@ -783,7 +789,7 @@ class Where(CliTest):
         target = repo / ".nthplusio-skills/decisions.json"
         self.refused(self.run_cli("summary", "--ledger", str(target), cwd=self.work, ledger=False), "harness-discovery")
         self.sent(self.form("Next?"), "submit", "--ledger", str(target), cwd=self.work, ledger=False)
-        self.assertEqual(len(json.loads(target.read_text())["entries"]), 2)
+        self.assertEqual(sorted(p.name for p in target.with_suffix("").iterdir()), ["D1.json", "D2.json"])
         self.assertFalse((self.work / ".nthplusio-skills").exists())
 
     def test_discovery_requires_a_destination_and_config_owns_the_only_path(self):
@@ -840,7 +846,8 @@ class Where(CliTest):
                 for cwd in (repository, nested):
                     self.sent(self.form(f"From {cwd.name}?"), ledger=False, cwd=cwd)
                 expected = repository / ".nthplusio-skills" / "decisions.json"
-                self.assertEqual([e["question"] for e in json.loads(expected.read_text())["entries"]],
+                records = sorted(expected.with_suffix("").glob("D*.json"))
+                self.assertEqual([json.loads(record.read_text())["ask"]["question"] for record in records],
                                  ["From repo?", "From deep?"])
                 self.assertFalse((nested / ".nthplusio-skills").exists())
                 (expected.parent / "config.json").write_text(json.dumps(
@@ -1214,12 +1221,13 @@ class Card(CliTest):
     def test_card_needs_ids_or_unshown_and_writes_nothing(self):
         self.add("A?")
         before = self.ledger.read_bytes()
+        names = sorted(p.name for p in self.ledger.parent.iterdir())
         self.refused(self.run_cli("card"), "--unshown")
         self.refused(self.run_cli("card", "D1", "--unshown"), "not both")
         self.refused(self.run_cli("card", "D9"), "D9", "D1")
         self.ok("card", "D1")
         self.assertEqual(self.ledger.read_bytes(), before)
-        self.assertEqual(sorted(p.name for p in self.ledger.parent.iterdir()), ["decisions.json", "decisions.md"])
+        self.assertEqual(sorted(p.name for p in self.ledger.parent.iterdir()), names)
 
 
 class ManyOptions(CliTest):

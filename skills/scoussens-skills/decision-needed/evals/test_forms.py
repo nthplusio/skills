@@ -51,6 +51,7 @@ class FormsTest(RecordsTest):
     def start(self, version):
         """A ledger that holds one decision in force, D1, at this version."""
         self.fresh(f"version-{version}")
+        self.write_ledger(DECISIONS.empty())  # an existing ledger, which only migrate moves
         self.saved(FILLED["direction"])
         if version == 8:
             self.ok("migrate")
@@ -251,6 +252,21 @@ class Version8(FormsTest):
         self.saved({**FILLED["direction"], "supersedes": ["D1"]})
         self.assertEqual(self.record("D1")["supersededBy"]["by"], "D4")
         self.assertEqual(self.record("D4")["ruling"]["words"], FILLED["direction"]["words"])
+
+
+class NewLedger(FormsTest):
+    def test_the_first_submit_starts_at_version_8_and_migrate_still_moves_an_older_one(self):
+        self.fresh("new")
+        form = self.choice(tags=["release"])
+        self.assertIn("tags", json.loads(self.ok("new", "--template", "choice").out))
+        self.assertEqual(self.saved(form), "D1")
+        self.assertEqual((self.data()["schemaVersion"], self.record("D1")["tags"]), (8, ["release"]))
+        self.assertIn("Ship now", self.card("D1"))
+        self.ok("check")
+        self.assertIn("already version 8", self.ok("migrate").out)
+        self.start(7)
+        self.assertEqual((self.data()["schemaVersion"], self.records()), (7, {}))
+        self.refused(self.submit(form), "tags", "run migrate first")
 
 
 class Imported(FormsTest):

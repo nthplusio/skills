@@ -77,7 +77,7 @@ the whole form, names every fault in one refusal and saves nothing on a fault. A
 happens if the owner picks it, and on at most one of them `recommended`, with `because` and `gives_up`; a form that flags
 none gives `no_recommendation`. No text names an option by its letter. `new --from ID` prints the form that holds a
 decision's card; `edit ID FILE` puts it back in place of an unseen card, and `replace ID FILE` gives a shown one
-the next id. A version 8 record keeps the form as it was filled, and prints the recommendation from the flagged option's
+the next id. A new ledger starts at version 8 with its first submit. A version 8 record keeps the form as it was filled, and prints the recommendation from the flagged option's
 text and because; `tags`, `supersedes_part` and an option's `in_example` need one. A version 7 ledger stores each option
 as its text followed by its then, and the recommendation as that option's letter and text, then its because. On a
 version 8 ledger, words that only pick one option, such as "D4b", store it and `holds`, its text. `answer` refuses any
@@ -1171,6 +1171,8 @@ def write_changed(path, ledger):
         if found := record_problems(record):
             raise Refusal(f"nothing was saved: {record['id']}'s {listed_first(found)}; report this as a fault in "
                           "decisions.py")
+    if not path.exists():  # a new ledger's settings go first, since records without them are refused
+        write_atomically(path, encoded(ordered(settings)), keep_previous=False)
     for record in sorted(changed, key=lambda r: (r["id"] in ledger.held, bool(r.get("supersededBy")))):
         file = record_path(path, record["id"])
         if record["id"] in ledger.held:
@@ -2207,7 +2209,7 @@ def in_two(option):
 
 def cmd_new(args):
     path = ledger_path(args)
-    in_parts = in_records(path)
+    in_parts = in_records(path) or not path.exists()
     if (args.template is None) == (args.source is None):
         raise Refusal(f"new needs --template with one of {', '.join(FORMS)}, or --from ID for a form that holds a "
                       "decision's card")
@@ -2261,6 +2263,8 @@ def form_from(args):
 def cmd_submit(args):
     path = ledger_path(args)
     ledger = load(path)
+    if not path.exists():  # a new ledger starts with one record per decision; only migrate moves an existing one
+        ledger = Ledger(ledger, {}, {})
     in_parts = isinstance(ledger, Ledger)
     template, form = form_from(args)
     hints = hints_in(blank_form(template, True)) | hints_in(blank_form(template, False))
