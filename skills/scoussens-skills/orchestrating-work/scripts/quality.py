@@ -1725,7 +1725,7 @@ def main(argv=None):
     p.add_argument("--decision", action="append")
     p.add_argument("--findings", metavar="JSON")
     p.add_argument("--addresses", action="append")
-    p.add_argument("--control", nargs=2, action="append", default=[], metavar=("EXPECTED", "OBSERVED"))
+    p.add_argument("--control", nargs=2, action=recorder().Values, default=[], metavar=("EXPECTED", "OBSERVED"))
     p = sub.add_parser("report")
     p.add_argument("workspace")
     p.add_argument("--writer", required=True)

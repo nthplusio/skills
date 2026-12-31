@@ -274,6 +274,23 @@ class Workspace(unittest.TestCase):
         (self.root / ".nthplusio-skills" / "discovery.json").write_text(json.dumps(saved))
 
 
+class FlagsAreNotValues(unittest.TestCase):
+    def test_an_option_of_several_values_never_takes_the_flag_that_follows(self):
+        """Some Python versions hand such an option the flag after its earlier values, which would then be saved."""
+        for script, command, option, values in (
+                ("run.py", "review-decisions", "--area", ("D1", "affects", "--defer=D2")),
+                ("run.py", "review-decisions", "--change", ("D1", "abc", "retain", "--defer=D2")),
+                ("run.py", "review-decisions", "--reconsider", ("D1", "retain", "-h")),
+                ("run.py", "observe", "--inbox", ("T-1", "--scope=workers")),
+                ("quality.py", "check", "--control", ("a refusal", "--method=ran it"))):
+            with self.subTest(option=option):
+                done = subprocess.run([sys.executable, "-B", str(SCRIPT.with_name(script)), command, "nowhere",
+                                       "--writer", "lead", option, *values], capture_output=True, text=True)
+                self.assertEqual(done.returncode, 2, done.stdout + done.stderr)
+                count = len(values)  # an older argparse stops at the flag itself and says so in its own words
+                self.assertRegex(done.stderr, f"{option}(: expected {count} arguments| takes {count} values)")
+
+
 class PlanRules(Workspace):
     def test_a_seat_that_names_no_model_stops_the_run(self):
         for model in ("inherit", "Default", "", None):

@@ -3410,6 +3410,16 @@ def plan_or_refuse(plan, settings, depth, kinds=None, run=None):
     return warnings
 
 
+class Values(argparse.Action):
+    """A repeatable option of several values, none of them a flag. Some Python versions hand such an option the flag
+    that follows its earlier values, which would then be stored as the last."""
+
+    def __call__(self, parser, namespace, values, option_string=None):
+        if any(value.startswith("--") or value.startswith("-") and " " not in value for value in values):
+            parser.error(f"{option_string} takes {len(values)} values, {', '.join(self.metavar)}, and none is a flag")
+        setattr(namespace, self.dest, [*(getattr(namespace, self.dest) or []), values])
+
+
 def cmd_init(args):
     workspace = Path(args.workspace)
     plan = read_json(workspace / "plan.json", "plan.json")
@@ -6386,9 +6396,9 @@ def build_parser():
     command("next", cmd_next)
     command("plan-record", cmd_plan_record, writes=True)
     p = command("review-decisions", cmd_review_decisions, writes=True)
-    p.add_argument("--area", nargs=3, action="append", default=[], metavar=("ID", "KIND", "DETAIL"))
-    p.add_argument("--change", nargs=4, action="append", default=[], metavar=("ID", "DIGEST", "ACTION", "REASON"))
-    p.add_argument("--reconsider", nargs=3, action="append", default=[], metavar=("ID", "ACTION", "REASON"))
+    p.add_argument("--area", nargs=3, action=Values, default=[], metavar=("ID", "KIND", "DETAIL"))
+    p.add_argument("--change", nargs=4, action=Values, default=[], metavar=("ID", "DIGEST", "ACTION", "REASON"))
+    p.add_argument("--reconsider", nargs=3, action=Values, default=[], metavar=("ID", "ACTION", "REASON"))
     p.add_argument("--impact", required=True)
     p.add_argument("--defer", action="append", default=[])
     p = command("keep-citation", cmd_keep_citation, writes=True)
@@ -6609,7 +6619,7 @@ def build_parser():
     p = command("observe", cmd_observe, writes=True)
     p.add_argument("--source", required=True, help="what showed the workers, such as the host tool that listed them")
     p.add_argument("--file", required=True, help="JSON: the workers as the host listed them")
-    p.add_argument("--inbox", nargs=2, action="append", default=[], metavar=("HANDLE", "FILE"),
+    p.add_argument("--inbox", nargs=2, action=Values, default=[], metavar=("HANDLE", "FILE"),
                    help="recover an unprepared start with the unedited brief saved by this worker")
     p.add_argument("--partial", action="store_true", help="the listing missed pages or workers the host could not show")
     p.add_argument("--scope", default="workers", help="workers for every related worker, or handle:<id> for one")
