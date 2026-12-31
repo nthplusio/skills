@@ -1298,6 +1298,14 @@ class Run:
                 review_run, entries, areas, labels, proposals, sibling("directives").inputs(self), plan_digest)
         except ValueError as err:
             return {"fault": str(err)}
+        # A new ruling may replace decisions it never linked, so the review reconsiders the likely ones with it.
+        # An answered ask cannot be edited, so a change to a decision that holds a ruling is that ruling arriving.
+        ruled = {e["id"] for e in (self.ledger or {}).get("entries", []) if e.get("ruling") and not e.get("supersededBy")}
+        # They are only listed: a likeness in words holds no card or task, as something the change affects would.
+        for change in changes:
+            if prior and change["id"] in ruled:  # the first review lists nothing to reconsider
+                likely = sibling("decisions").link_candidates(self.ledger, self.ledger_file, change["id"])
+                change["candidates"] = [ident for ident, _ in likely]
         ids = {c["id"] for c in changes}
         due, recorded, fresh = [], {}, set()
         for change in changes:
@@ -1310,6 +1318,7 @@ class Run:
                 due.append(change)
         due_ids = {c["id"] for c in due}
         reached = {key for c in due for key in c["affected"]} if prior else set()
+        likely = {key for c in due for key in c.get("candidates", [])}
         moved = sorted(key[len(planning.PROGRESS):] for key in ids if key.startswith(planning.PROGRESS) and prior)
         unread = {name: path for name, path in proposals.items() if "proposal:" + name in ids}
         display = {value: key for key, value in labels.items()}
@@ -1365,7 +1374,7 @@ class Run:
                     break
         held = sorted({b[len(self.prefix):] for e in entries if e["id"] in due_ids | reached and e["status"] != "open"
                        for b in e["blocks"] if self.prefix and b.startswith(self.prefix)}) if prior else []
-        return {"snapshot": snapshot, "changes": due, "reconsider": sorted(reached - due_ids - fresh),
+        return {"snapshot": snapshot, "changes": due, "reconsider": sorted((reached | likely) - due_ids - fresh),
                 "recorded": recorded, "heldCards": held_cards,
                 "directiveLinks": snapshot["links"], "unresolvedDirectives": unresolved,
                 "reviewRequired": review, "proposals": unread,

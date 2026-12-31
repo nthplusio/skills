@@ -680,6 +680,30 @@ class Reviews(checkpoint.Checkpoint):
         self.ok(*batch("D2"), "--reconsider", "D3", "retain", "Wording fits both answers")
         self.assertFalse(self.ok("next")["decisionQueue"]["reviewRequired"])
 
+    def test_a_new_ruling_reconsiders_what_it_cites_and_the_three_closest_by_words(self):
+        for number, question in enumerate(("Which paint goes on the shed?", "Which delimiter splits the export columns?",
+                                           "Which header names the export columns?", "Which order sorts export columns?",
+                                           "Who buys lunch on Friday?"), 1):
+            self.decide(*asked(question))
+            self.decide("shown", f"D{number}", "--where", "reply 1")
+            self.decide("answer", f"D{number}", "--source", "owner", "--where", "message", "--ruling", "Go ahead")
+        self.decide(*asked("Which encoding do the export columns take, given D1?"))
+        self.seated_review(task("report"), decisionIds=["D6"])
+        self.decide("shown", "D6", "--where", "reply 2")
+        self.decide("answer", "D6", "--source", "owner", "--where", "message", "--ruling", "Unicode")
+        self.link_answer("D6", "design")
+        out = self.ok("next")
+        queue = out["decisionQueue"]
+        self.assertEqual(queue["reconsider"], ["D1", "D2", "D3", "D4"])
+        self.assertEqual((queue["heldForReview"], queue["heldCards"]), ([], {}))
+        review = ("review-decisions", "--impact", "Exports are Unicode",
+                  *(part for c in queue["changes"] for part in ("--change", c["id"], c["digest"], "retain",
+                                                                 "The ruling stands as given")))
+        self.assertIn("D2", self.refused(*review))
+        self.ok(*review, *(part for ident in queue["reconsider"]
+                           for part in ("--reconsider", ident, "retain", "Nothing about it changes")))
+        self.assertEqual(self.ok("next")["decisionQueue"]["reconsider"], [])
+
     def test_work_on_one_outcome_leaves_other_work_under_the_same_area_alone(self):
         self.seated_review(task("report"), task("notes"), decisionAreas=["Format"],
                            outcomes=[{"outcome": "Report", "criteria": ["A1"], "tasks": ["report"]},
