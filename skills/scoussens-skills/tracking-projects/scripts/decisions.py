@@ -2,6 +2,8 @@
 """Keep a ledger of the decisions an agent needs from its owner, and say how many are open in one line.
 
 Usage:
+  decisions.py new (--template choice|approval|action|direction|decided | --from ID) [--ledger PATH]
+  decisions.py submit FILE [--edit ID | --replace ID] [--at TIME] [DETERMINATION] [--ledger PATH]
   decisions.py add --question TEXT RECOMMENDATION --why TEXT --now TEXT (--option TEXT... | --step TEXT...
                    [--if-wait TEXT]) [--example TEXT] [--tradeoff TEXT] [--block NAME]... [--after ID]... [--at TIME]
                    [DETERMINATION] [--ledger PATH]
@@ -72,6 +74,18 @@ named in another's `after` is placed before it. The task counts come from the de
 orchestrating-work's recorder keeps in each run's workspace, .orchestrate/<run>/ beside the ledger's directory;
 without one, a block counts only as a block. With more than one ask open, each card carries a Priority line that
 gives its place and the counts behind it.
+
+A decision is written on a form. `new --template NAME` prints one with a hint in each field: `choice` between two or
+more options, `approval` with exactly two, `action` for steps only the owner can take, `direction` for what the owner
+said unprompted, which is recorded as answered, and `decided` for a choice made without asking. `submit FILE` checks
+the whole form, names every fault in one refusal and saves nothing on a fault. An option holds its `text`, `then`, what
+happens if the owner picks it, and on at most one of them `recommended`, with `because` and `gives_up`; a form that flags
+none gives `no_recommendation`. No text names an option by its letter. `new --from ID` prints the form that holds a
+decision's card; `submit FILE --edit ID` puts it back in place of an unseen card, and `--replace ID` gives a shown one
+the next id. A version 8 record keeps the form as it was filled, and prints the recommendation from the flagged option's
+text and because; `tags`, `supersedes_part` and an option's `in_example` need one. A version 7 ledger stores each option
+as its text followed by its then, and the recommendation as add builds it. `answer` on a version 8 ledger also stores the
+option the owner's words or --choice name, and `holds`, that option's text.
 
 An entry holds only what the owner reads in order to decide, as fields: the question, the recommendation, why it
 is asked, where things stand now, an optional example, the options (or the steps of an action only the owner can
@@ -191,7 +205,54 @@ NOTES_PAGE_NOTE = ("_Rendered from the notes file of each decision and replaced 
                    "on this page is lost._")
 TEMPLATE_LINE = "The owner's page does not show this file."  # opens a notes file; the notes page leaves it out
 LETTERED = re.compile(r"^\(([a-z])\)\s*(?=\S)")
+# The forms a decision is written on: for each template, the fields its form has and those it cannot go without.
+ASK_FIELDS = ("question", "why", "now", "example")
+LINK_FIELDS = ("blocks", "after", "supersedes", "supersedes_part")
+FORMS = {
+    "choice": (*ASK_FIELDS, "options", "no_recommendation", *LINK_FIELDS),
+    "approval": (*ASK_FIELDS, "options", "no_recommendation", *LINK_FIELDS),
+    "action": (*ASK_FIELDS, "steps", "if_wait", "recommended", "no_recommendation", *LINK_FIELDS),
+    "direction": ("words", "where", "at", "holds", "supersedes", "supersedes_part"),
+    "decided": ("decided", "by", "why", "undo"),
+}
+NEEDED = {"choice": ("question", "why", "now", "options"), "approval": ("question", "why", "now", "options"),
+          "action": ("question", "why", "now", "steps", "if_wait"), "direction": ("words", "where", "holds"),
+          "decided": ("decided", "by", "why", "undo")}
+RECORDS_ONLY = ("tags", "supersedes_part", "in_example")  # what a version 7 ledger has no place for
 PART_CAP = 12  # words that name the part of a decision a later one replaces
+# What an unfilled field of a form holds. submit reads one left as it was as not given.
+HINTS = {
+    "tags": "<optional: a word others would look this up by>",
+    "question": f"<the question, readable on its own and ending in a question mark; at most {CAPS['question']} words>",
+    "why": f"<what made this a question and who raised it; at most {CAPS['why']} words>",
+    "now": f"<where things stand today; at most {CAPS['now']} words>",
+    "example": f"<optional: one real input the options treat differently; at most {CAPS['example']} words>",
+    "text": f"<what the owner would pick, as one sentence; with then, at most {ITEM_CAPS['options'][1]} words>",
+    "then": "<what happens if they pick it>",
+    "in_example": "<optional: what it does to the example>",
+    "because": "<on the option you recommend and no other: why, in one clause>",
+    "gives_up": f"<optional: what that costs and why it is acceptable; at most {CAPS['tradeoff']} words>",
+    "no_recommendation": "<only when you flag no option: why you cannot recommend one>",
+    "steps": f"<one exact step, saying where to do it; at most {ITEM_CAPS['steps'][1]} words>",
+    "if_wait": f"<what happens if the owner waits; at most {CAPS['ifWait']} words>",
+    "blocks": "<optional: work that waits on the answer; <rootSlug>/<task> for a task of a run>",
+    "after": "<optional: the id of an open ask to answer first>",
+    "supersedes": "<optional: the id of a decision this replaces once ruled on>",
+    "id": "<optional: the id of a decision this replaces only in part>",
+    "part": "<that part, in a few words>",
+    "words": "<the owner's own words, unchanged>",
+    "where": "<a link to the owner's message>",
+    "at": "<optional: when they said it, with its offset; now when left out>",
+    "holds": f"<what is now true, as one sentence; at most {CAPS['question']} words>",
+    "decided": f"<the choice, as one sentence; at most {CAPS['question']} words>",
+    "by": "<who made it>",
+    "undo": "<how to undo it>",
+}
+DECIDED_WHY = f"<why; at most {CAPS['why']} words with by and undo>"
+HOLD_HINTS = {"text": "<the option to hold, such as Hold.>", "then": HINTS["then"], "in_example": HINTS["in_example"]}
+# An option named by its letter, as (b), option b or D4b.
+LETTER_NAMED = re.compile(r"(?<!\w)\((?P<alone>[a-zA-Z])\)|\b[Oo]ption (?P<told>[b-zA-HJ-Z]|a(?=[.,;:?!]|$))\b"
+                          r"|(?<!\w)D[1-9][0-9]*[a-z]\b")
 # What a ruling set in motion, kept apart from the ruling. A consequence id is its decision's id and a number.
 CONSEQUENCE_KINDS = ("work", "referral", "none")
 OPEN_STATES = ("open", "implemented")  # a consequence in one of these is still owed
@@ -1448,7 +1509,6 @@ def entry_problems(entry):
     if entry["legacy"]:
         return []
     out, ask = [], entry["kind"] == "ask"
-    notes = "keep what the owner needs in order to choose and put the rest in the entry's notes file (decisions.py notes <id>)"
     if ask:
         if not entry["question"].rstrip().endswith(("?", "\uff1f")):
             out.append("the --question of an ask ends with a question mark, so it reads as the thing to answer")
@@ -1474,16 +1534,23 @@ def entry_problems(entry):
         if extra:
             out.append(f"a choice made without asking takes --question and --why, not {', '.join(extra)}; when the "
                        "owner has to choose, record it as an ask")
+    return out + cap_problems(entry, lambda name, index=None: "the recommendation built from its option and --because"
+                              if name == "recommendation" and entry["options"] else
+                              FLAGS[name] + ("" if index is None else f" {index + 1}"))
+
+
+def cap_problems(entry, called):
+    """Each field of an entry that is over its word cap. called(name, index) is what the writer calls the field."""
+    out, ask = [], entry["kind"] == "ask"
+    notes = "keep what the owner needs in order to choose and put the rest in the entry's notes file (decisions.py notes <id>)"
     for name, cap in CAPS.items():
         if words(entry[name]) > cap:
-            what = "the recommendation built from its option and --because" \
-                if name == "recommendation" and entry["options"] else FLAGS[name]
-            out.append(f"{what} is {words(entry[name])} words and a card gives it {cap}; {notes}")
+            out.append(f"{called(name)} is {words(entry[name])} words and a card gives it {cap}; {notes}")
     for name, (most, cap) in ITEM_CAPS.items():
         if len(entry[name]) > most:
-            out.append(f"{len(entry[name])} {FLAGS[name]} were passed and a card holds {most}; merge or drop the "
+            out.append(f"{len(entry[name])} {called(name)} were passed and a card holds {most}; merge or drop the "
                        "ones the owner would not pick")
-        out += [f"{FLAGS[name]} {index + 1} is {words(item)} words and a card gives each {cap}; {notes}"
+        out += [f"{called(name, index)} is {words(item)} words and a card gives each {cap}; {notes}"
                 for index, item in enumerate(entry[name]) if words(item) > cap]
     total = sum(words(entry[name]) for name in TEXT_FIELDS) + sum(words(item) for name in LIST_FIELDS for item in entry[name])
     cap = CARD_CAP_WITH_EXAMPLE if entry["example"].strip() else CARD_CAP
@@ -1946,6 +2013,274 @@ def cmd_add(args):
     print(entry["id"])
 
 
+def blank_form(template, in_parts):
+    """The form of one template with a hint in every field. in_parts: whether the ledger is version 8."""
+    def hinted(names, hints=HINTS):
+        return {name: hints[name] for name in names if in_parts or name not in RECORDS_ONLY}
+
+    form = {"template": template, **({"tags": [HINTS["tags"]]} if in_parts else {})}
+    for name in FORMS[template]:
+        if name == "options":
+            option = hinted(("text", "then", "in_example"))
+            form[name] = [{**option, "recommended": hinted(("because", "gives_up"))},
+                          option if template == "choice" else hinted(HOLD_HINTS, HOLD_HINTS)]
+        elif name == "recommended":
+            form[name] = dict(hinted(("gives_up",)), because="<why you recommend that the owner does it>")
+        elif name == "supersedes_part":
+            form.update({name: [hinted(("id", "part"))]} if in_parts else {})
+        elif name in ("steps", "blocks", "after", "supersedes"):
+            if in_parts or name != "supersedes" or template == "direction":
+                form[name] = [HINTS[name]]
+        else:
+            form[name] = DECIDED_WHY if name == "why" and template == "decided" else HINTS[name]
+    return form
+
+
+def hints_in(value):
+    parts = value.values() if isinstance(value, dict) else value if isinstance(value, list) else ()
+    return {value} if isinstance(value, str) else {hint for part in parts for hint in hints_in(part)}
+
+
+def filled(value, hints, name=None):
+    """What a form's writer filled in: value without the hints left in it, the empty fields and the space around a
+    text. None when nothing is left. The owner's words stay as given, and an option stays so its gaps are named."""
+    if isinstance(value, str):
+        text = value if name == "words" else value.strip()
+        return None if text in hints or not text.strip() else text
+    if isinstance(value, dict):
+        return {key: kept for key, item in value.items() if (kept := filled(item, hints, key)) is not None} or None
+    if isinstance(value, list):
+        kept = [filled(item, hints) for item in value]
+        return [item or {} for item in kept] if name == "options" else [item for item in kept if item is not None] or None
+    return value
+
+
+def texts_in(value, path=()):
+    """(path, text) for each text in a form."""
+    if isinstance(value, str):
+        yield path, value
+    for key, item in value.items() if isinstance(value, dict) else enumerate(value) if isinstance(value, list) else ():
+        yield from texts_in(item, (*path, key))
+
+
+def told(template, name):
+    """What a field a form lacks should hold, from its hint."""
+    hint = DECIDED_WHY if name == "why" and template == "decided" else HINTS[name]
+    return hint.strip("<>").removeprefix("optional: ").partition(";")[0]
+
+
+def form_problems(template, form, in_parts):
+    """Every rule of its template that a filled form breaks, each as one sentence. Values that are not what their
+    field takes are named and taken out of form, so the rest of it can still be checked."""
+    rules, out, named = schema()["$defs"], [], set()
+    options = form.get("options") if isinstance(form.get("options"), list) else []
+    flags = [index for index, option in enumerate(options) if isinstance(option, dict) and "recommended" in option]
+    known = {**rules["record"]["properties"]["ask"]["properties"], "tags": rules["record"]["properties"]["tags"],
+             "words": rules["text"], "where": rules["text"], "at": rules["moment"], "holds": rules["text"]}
+    for name in [name for name in form if name not in ("tags", *FORMS[template])]:
+        out.append(f"the {template} form has no field {name}; its fields are {', '.join(('tags', *FORMS[template]))}")
+        del form[name]
+    if not in_parts:
+        held = [name for name in RECORDS_ONLY if name in form or any(isinstance(o, dict) and name in o for o in options)]
+        if held:
+            out.append(f"a version {SCHEMA_VERSION} ledger has no place for {', '.join(held)}; run migrate first, or "
+                       "leave it out")
+        if "supersedes" in form and template != "direction":
+            out.append(f"a version {SCHEMA_VERSION} ledger records what an ask supersedes with its ruling; leave out "
+                       "supersedes and pass --supersedes to answer, or run migrate first")
+    for path, message in problems(form, {"properties": known}):
+        out.append(f"{dotted(path)} {message}")
+        named.add(path)
+        *above, last = path
+        holder = functools.reduce(lambda value, key: value[key], above, form)
+        if isinstance(holder, list):
+            holder[last] = {} if path[0] in ("options", "supersedes_part") else ""
+        else:
+            holder.pop(last, None)
+    out += [f"{name} is missing: {told(template, name)}" for name in NEEDED[template]
+            if not form.get(name) and name != "options" and (name,) not in named]
+    if "options" in NEEDED[template] and ("options",) not in named:
+        if template == "choice" and len(options) < 2:
+            out.append(f"a choice has two or more options, and this form has {len(options)}; add each real alternative, "
+                       "or record a choice you made yourself on the decided form")
+        if template == "approval" and len(options) != 2:
+            out.append(f"an approval has exactly two options, approve and hold, and this form has {len(options)}; use "
+                       "the choice form for more")
+        out += [f'options[{index}] has no "then"; say what happens if the owner picks it'
+                for index, option in enumerate(form["options"] if template == "choice" and options else [])
+                if "then" not in option and not {("options", index), ("options", index, "then")} & named]
+    if len(flags) > 1:
+        out.append(" and ".join(f"options[{index}]" for index in flags) + f" are {'both' if len(flags) == 2 else 'all'} "
+                   "recommended; flag one, or none with no_recommendation")
+    chosen_one = flags or "recommended" in form or ("recommended",) in named
+    if "no_recommendation" in FORMS[template] and ("no_recommendation",) not in named:
+        if chosen_one and "no_recommendation" in form:
+            out.append("the form both recommends and gives no_recommendation; keep one of the two")
+        if not chosen_one and "no_recommendation" not in form:
+            what = "recommended with because" if template == "action" else "one option as recommended with because"
+            out.append(f"nothing is recommended; give {what}, or no_recommendation with the reason")
+    if not form.get("example") and ("example",) not in named and any(option.get("in_example") for option in form.get("options", [])):
+        out.append("an option has in_example and the form has no example; give the example it is about")
+    for path, text in texts_in({key: value for key, value in form.items() if key not in ("tags", "words", "where", "at",
+                                                                                      "blocks", "after", "supersedes")}):
+        for found in LETTER_NAMED.finditer(text):
+            letter_named = found["alone"] or found["told"]
+            if not letter_named or ord(letter_named.lower()) - ord("a") < len(options):
+                out.append(f"{dotted(path)} names an option by its letter, {found[0]}; say what that option is instead")
+                break
+    if "question" in form and not form["question"].endswith(("?", "\uff1f")):
+        out.append("question ends with a question mark, so it reads as the thing to answer")
+    out += [f"supersedes_part[{index}].part is {words(item['part'])} words; name the part in at most {PART_CAP}"
+            for index, item in enumerate(form.get("supersedes_part", [])) if words(item.get("part", "")) > PART_CAP]
+    return out
+
+
+def link_problems(ledger, path, entry, detail):
+    """Why what a new decision says it supersedes cannot stand."""
+    out, parts = [], [item["id"] for item in detail["supersedes_part"] if "id" in item]
+    for name, ids in (("supersedes", detail["supersedes"]), ("supersedes_part", parts)):
+        for ident in dict.fromkeys(filter(None, ids)):
+            try:
+                old = find(ledger, ident, path)
+            except Refusal as refusal:
+                out.append(f"{name}: {refusal}")
+                continue
+            if old["id"] == entry["id"] or not in_force(old):
+                out.append(f"{name} names {old['id']}, which is {'this decision' if old['id'] == entry['id'] else 'not in force'}; "
+                           "only a ruling or a standing choice is superseded")
+    if both := sorted(set(parts) & set(detail["supersedes"])):
+        out.append(f"{', '.join(both)} is superseded both whole and in part; keep one")
+    return out
+
+
+def in_one_string(entry):
+    """An entry written on a form as a version 7 ledger holds it: each option its text and its then in one string, and
+    the recommendation built from that string, as add builds it."""
+    options = [str(option) for option in entry["options"]]
+    named = flagged(entry["recommendation"], entry["options"]) if options and \
+        not entry["recommendation"].startswith(NO_RECOMMENDATION + " ") else None
+    said = f"{recommendation_start(named[0], options[named[0]])} {named[1]}" if named else entry["recommendation"]
+    return {**entry, "options": options, "recommendation": said}
+
+
+def cmd_new(args):
+    path = ledger_path(args)
+    in_parts = in_records(path)
+    if (args.template is None) == (args.source is None):
+        raise Refusal(f"new needs --template with one of {', '.join(FORMS)}, or --from ID for a form that holds a "
+                      "decision's card")
+    form = blank_form(args.template, in_parts) if args.template else None
+    if args.source:
+        ledger = load(path)
+        entry = find(ledger, args.source, path)
+        detail = getattr(ledger, "details", {}).get(entry["id"], {})
+        ask = record_from(entry, detail)["ask"]
+        template = detail.get("template") or ("decided" if entry["kind"] == "decided" else
+                                              "action" if entry["steps"] else "choice")
+        form = blank_form(template, in_parts)
+        form.update({name: value for name, value in {**ask, "tags": detail.get("tags")}.items() if value and name in form})
+        if ask.get("options"):
+            form["options"] = [{"text": option["text"], "then": HINTS["then"], **option} for option in ask["options"]]
+    print(json.dumps(form, indent=2, ensure_ascii=False))
+
+
+def form_from(args):
+    """The JSON object in the file submit was given."""
+    try:
+        raw = sys.stdin.buffer.read() if args.file == "-" else Path(args.file).read_bytes()
+        form = json.loads(raw.decode("utf-8"))
+    except (OSError, ValueError) as err:
+        raise Refusal(f"nothing was saved: {args.file} is not a form this script can read "
+                      f"({getattr(err, 'strerror', None) or err}); print one with new --template NAME")
+    template = form.get("template") if isinstance(form, dict) else None
+    if not isinstance(template, str) or template not in FORMS:
+        raise Refusal(f"nothing was saved: a form names its template, one of {', '.join(FORMS)}; print one with new "
+                      "--template NAME")
+    return template, form
+
+
+def cmd_submit(args):
+    path = ledger_path(args)
+    ledger = load(path)
+    in_parts = isinstance(ledger, Ledger)
+    template, form = form_from(args)
+    hints = hints_in(blank_form(template, True)) | hints_in(blank_form(template, False))
+    form = filled({key: value for key, value in form.items() if key != "template"}, hints) or {}
+    faults = form_problems(template, form, in_parts)
+    args.kind = "decided" if template == "decided" else "ask"
+    old = find(ledger, args.edit or args.replace, path) if args.edit or args.replace else None
+    if old:
+        faults += revision_problems(old, template, args)
+    tags = list(dict.fromkeys(form.pop("tags", [])))
+    given = {key: form.pop(key, None) for key in ("words", "where", "at", "holds")}
+    if any("in_example" in option for option in form.get("options", [])):
+        form["example"] = sentence(form.get("example", ""))
+    args.at = args.at or given["at"]
+    at = noted(faults, moment_from, args)
+    direct = template == "direction"
+    record = {"id": old["id"] if old else f"D{ledger['nextId']}", "kind": args.kind, "template": template, "tags": tags,
+              "status": "answered" if direct else "standing" if template == "decided" else "open",
+              "ask": {**({name: form.get(name, "") for name in ("decided", "by", "why", "undo")} if template == "decided"
+                         else form), **{name: list(dict.fromkeys(form[name])) for name in ("after", "supersedes") if name in form},
+                      "options": [{**option, "text": option.get("text", "")} for option in form.get("options", [])]},
+              "determination": noted(faults, determination_from, args), "shown": None,
+              "ruling": {"words": given["words"] or "", "where": given["where"], "at": at} if direct else None,
+              "holds": given["holds"] or "", "consequences": [], "added": at}
+    for option in record["ask"]["options"]:
+        option.get("recommended", {}).setdefault("because", "")
+    entry, detail = entry_from(record), detail_from(record)
+    if template == "decided":
+        detail["decided"].pop("options")
+    if not in_parts:
+        entry = in_one_string(entry)
+    names = {"question": "decided" if template == "decided" else "holds" if direct else "question", "ifWait": "if_wait",
+             "why": "why, with by and undo," if template == "decided" else "why", "tradeoff": "gives_up",
+             "recommendation": "because" if template == "action" else "the recommendation, the flagged option and because,"}
+    faults += cap_problems(entry, lambda name, index=None: names.get(name, name) + ("" if index is None else f"[{index}]"))
+    if old:
+        entry = {**old, **{key: entry[key] for key in (*SHOWN_FIELDS, "blocks", "after")}, "legacy": False,
+                 "determination": entry["determination"] or old["determination"]}
+        if args.replace and all(entry[key] == old[key] for key in SHOWN_FIELDS):
+            faults.append(f"the form is {old['id']}'s card as it is; change a field, or use edit for blocks or after alone")
+    faults += [fault.replace("--after", "after") for fault in after_problems(ledger, entry)]
+    faults += [f"determination{fault.partition('determination')[2]}" for fault in shape_problems(entry, 0)
+               if "].determination" in fault]
+    faults += link_problems(ledger, path, entry, detail)
+    if faults:
+        raise Refusal(f"nothing was saved: {listed(faults)}")
+    if args.edit:
+        old.update(entry)
+    else:
+        if args.replace:
+            entry.update(id=f"D{ledger['nextId']}", replaces=old["id"], shown=None, added=at)
+            close_replaced(ledger, old, entry)
+        ledger["entries"].append(entry)
+        ledger["nextId"] += 1
+    if in_parts:
+        ledger.details[entry["id"]] = detail
+    if direct:
+        supersede_declared(ledger, path, entry, detail["supersedes"], detail["supersedes_part"])
+    save(path, ledger)
+    print(f"{entry['id']} edited; its card is not yet shown" if args.edit else entry["id"])
+    if direct:
+        print(f"note: show the owner once how you read their words: {entry['id']}: {sentence(entry['question'])}",
+              file=sys.stderr)
+
+
+def revision_problems(old, template, args):
+    """Why a form cannot take the place of the card of the decision old."""
+    if template == "direction" or (template == "decided") != (old["kind"] == "decided"):
+        return [f"{old['id']} is {'a choice made without asking' if old['kind'] == 'decided' else 'an ask'}, which the "
+                f"{template} form does not hold"]
+    if args.replace and (old["kind"] != "ask" or old["status"] != "open"):
+        return [f"--replace needs an open ask, and {old['id']} is {old['status']}"]
+    if args.edit and (old["status"] not in ACTIVE or old["shown"]):
+        what = "was shown" if old["status"] in ACTIVE else f"is {old['status']}"
+        return [f"{old['id']} {what}, so its card cannot change; " + (f"use --replace {old['id']}" if old["status"] == "open"
+                                                                    else "submit a new decision")]
+    return []
+
+
 def cmd_import(args):
     """A decision that was closed before the ledger held it, as one entry: what was decided, and the owner's
     words or the reason it was dropped. It asks for none of the fields of a card, since nobody rules on it again."""
@@ -2260,6 +2595,11 @@ def cmd_edit(args):
     if changes.get("blocks") and entry["kind"] == "decided":
         faults.append(f"{entry['id']} is a choice the agent made, which holds nothing up, so it takes no --block")
     changed = [FLAGS[key] for key in SHOWN_FIELDS if key in changes and entry[key] != changes[key]]
+    detail = getattr(ledger, "details", {}).get(entry["id"], {})
+    if changed and detail.get("template"):
+        way = "replace" if replacing or entry["shown"] else "edit"
+        raise Refusal(f"nothing was changed: {entry['id']} was written on a form, so its card changes on one: print it "
+                      f"with new --from {entry['id']}, change it, and pass it to submit FILE --{way} {entry['id']}")
     if replacing and not changed and not faults:
         faults.append("replace needs a changed card field; use edit for --block or --after alone")
     if changed and entry["shown"] and not replacing:
@@ -2295,6 +2635,8 @@ def cmd_edit(args):
         close_replaced(ledger, entry, revised)
         ledger["entries"].append(revised)
         ledger["nextId"] += 1
+        if detail:
+            ledger.details[revised["id"]] = dict(detail)
     else:
         entry.update(revised)
     save(path, ledger)
@@ -2975,7 +3317,27 @@ def build_parser():
         p.add_argument("--at", help="when the owner said it, with its offset; defaults to now")
         p.add_argument("--where", help="where the owner said it, such as a message or a link")
 
+    def determination_flags(p):
+        p.add_argument("--level", help="the determination level that routed the choice: low, balanced or high")
+        p.add_argument("--row", help="the row of the determination table that applied, as determination.py names it")
+        p.add_argument("--policy-version", type=int, help="the version of the determination table that applied")
+        p.add_argument("--criterion", dest="criteria", action="append", metavar="ID",
+                       help="the stable id of an acceptance criterion the choice affects; repeat for each")
+        p.add_argument("--evidence", action="append", metavar="TEXT",
+                       help="what the routing rests on, such as why the choice can be undone; repeat for each")
+
     at_help = "when it happened, with its offset, such as 2026-12-14T09:30:00-06:00; defaults to now"
+    p = command("new", cmd_new, help="print a form to fill for one decision")
+    p.add_argument("--template", choices=FORMS, help="choice: between options. approval: yes or hold. action: only the "
+                   "owner can do it. direction: the owner said it unprompted. decided: a choice you made")
+    p.add_argument("--from", dest="source", metavar="ID", help="the form that holds this decision's card, to change")
+    p = command("submit", cmd_submit, help="check a filled form and save it as a decision")
+    p.add_argument("file", metavar="FILE", help="the filled form (- for standard input)")
+    into = p.add_mutually_exclusive_group()
+    into.add_argument("--edit", metavar="ID", help="put it in place of this card, which the owner has not seen")
+    into.add_argument("--replace", metavar="ID", help="close this open ask and give the form the next id")
+    p.add_argument("--at", help=at_help)
+    determination_flags(p)
     p = command("add", cmd_add)
     p.add_argument("--kind", choices=("ask", "decided"), default="ask")
     p.add_argument("--at", help=at_help)
@@ -2988,13 +3350,7 @@ def build_parser():
                    help="an open ask the owner should answer before this one, because its answer may settle or "
                         "change this one; repeat for each")
     card_flags(p)
-    p.add_argument("--level", help="the determination level that routed the choice: low, balanced or high")
-    p.add_argument("--row", help="the row of the determination table that applied, as determination.py names it")
-    p.add_argument("--policy-version", type=int, help="the version of the determination table that applied")
-    p.add_argument("--criterion", dest="criteria", action="append", metavar="ID",
-                   help="the stable id of an acceptance criterion the choice affects; repeat for each")
-    p.add_argument("--evidence", action="append", metavar="TEXT",
-                   help="what the routing rests on, such as why the choice can be undone; repeat for each")
+    determination_flags(p)
     p = command("import", cmd_import)
     p.add_argument("--kind", choices=("ask", "decided"), default="ask", help="ask for a question the owner answered "
                    "or that was dropped; decided for a choice of the agent's that the owner vetoed")
