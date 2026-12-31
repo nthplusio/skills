@@ -63,7 +63,7 @@ class OwnerDecisionTests(unittest.TestCase):
         return output.getvalue().strip()
 
     def ask(self, words=None, key="adr:183"):
-        ident = self.shared("add", "--kind", "ask", "--question", "Accept ADR 183?", "--recommendation", WORDS,
+        ident = self.shared("add", "--kind", "ask", "--question", "Accept ADR 183?", "--recommend", "a", "--because", WORDS,
                             "--why", "The author needs a ruling.", "--now", "Review is blocked.",
                             "--block", f"review:{key}", "--option", "accept: unblock", "--option", "reject: keep blocked")
         self.publish()

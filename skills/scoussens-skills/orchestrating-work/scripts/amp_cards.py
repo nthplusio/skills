@@ -476,7 +476,8 @@ def batch_keys(lead, host, reply):
 
 def recommended(entry):
     recommendation = entry["recommendation"].strip()
-    labels = [chr(97 + i) for i, option in enumerate(entry["options"]) if option.strip() == recommendation]
+    labels = [chr(97 + i) for i, option in enumerate(entry["options"]) if option.strip() == recommendation
+              or recommendation.startswith(decisions.recommendation_start(i, option) + " ")]
     if len(labels) == 1:
         return labels[0]
     if label := re.fullmatch(LETTER + r"\.?", recommendation, re.I):

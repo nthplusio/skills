@@ -65,7 +65,7 @@ Your memory of a long thread drifts. Before you write the card:
 Each field is a flag of `add`, `edit` and `replace`, and a refusal names every fault. Cut a field over its word cap to what the choice turns on. Moving the overflow into another field leaves the card as long as it was.
 
 - `--question`: the question, ending in a question mark and readable on its own.
-- `--recommendation`: the option's letter, the answer spelled out, and its effect in one clause, as in "(b) Ship Friday and backfill next week." The card letters the options (a), (b), (c) in the order you pass them. When you have no recommendation, say why.
+- `--recommend LETTER --because TEXT`: the option you recommend, and its effect or your reason in one clause. The card letters the options (a), (b), (c) in the order you pass them and prints that option's text before your clause. When you have no recommendation, pass `--no-recommendation REASON`.
 - `--why`: what made this a question, and who raised it: a conflict, such as "two files now claim S3's one ID", a request, a finding, your own brief, or a subagent's suggestion.
 - `--now`: where things stand today.
 - `--example`: one real or realistic input, such as a file name, row, or request, traced through each option by its letter. Pass it whenever the options change what happens to data, files, or people; leave it out for a yes-or-no approval of a fixed action.
@@ -74,7 +74,7 @@ Each field is a flag of `add`, `edit` and `replace`, and a refusal names every f
 - `--block`, once per piece of work that waits. The card lists them under **Holding up**, and they set the decision's place among the open ones, so list what really waits and nothing else.
 - `--after`, once per open decision whose answer may settle or change this one, by its id. That decision is then listed ahead of this one, and this card says to answer it first.
 
-When the ask is an action only the user can take, such as signing in, granting access, or approving a spend, make the question the request ("Will you sign in to the staging account so the migration test can run?"). In place of `--option`, pass `--step` for each exact step, saying where to do it, and `--if-wait` for what happens if they wait.
+When the ask is an action only the user can take, such as signing in, granting access, or approving a spend, make the question the request ("Will you sign in to the staging account so the migration test can run?"). In place of `--option`, pass `--step` for each exact step, saying where to do it, `--if-wait` for what happens if they wait, and `--recommendation` in your own words.
 
 **What stays out of the card.** Before a sentence goes in a field, ask whether the user would choose differently without it. If they would not, it goes in the notes file: citations and links, the user's earlier rulings quoted word for word, every measurement but the one the choice turns on, what was ruled out and why, what is already settled, which files or tasks each answer changes, and anything written for the agent that will act on the answer.
 

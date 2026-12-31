@@ -17,7 +17,7 @@ SKILL = Path(__file__).resolve().parent.parent
 SCRIPT = SKILL / "scripts" / "determination.py"
 DECISIONS = SKILL / "scripts" / "decisions.py"
 REFERENCE = SKILL / "references" / "determination.md"
-ASK_FIELDS = ("--recommendation", "Take the first.", "--why", "The lead cannot settle it.", "--now", "Nothing started.",
+ASK_FIELDS = ("--recommend", "a", "--because", "It comes first.", "--why", "The lead cannot settle it.", "--now", "Nothing started.",
               "--option", "first", "--option", "second")
 
 # The policy as the plan states it: who settles each row at low, balanced and high.

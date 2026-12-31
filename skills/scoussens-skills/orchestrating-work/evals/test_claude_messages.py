@@ -375,7 +375,7 @@ class ClaudeCards(ClaudeSession):
 
     def ask(self, question="Which time zone?", options=options):
         """Record, claim and return the next card, without showing it."""
-        self.ledger("add", "--question", question, "--recommendation", options[0], "--why", "Dates differ",
+        self.ledger("add", "--question", question, *test_intake.advice(options[0]), "--why", "Dates differ",
                     "--now", "Unsettled", "--option", options[0], "--option", options[1], "--block", "one/dates")
         self.ledger("render")
         self.key = "D" + str(len(json.loads((self.root / ".nthplusio-skills/decisions.json").read_text())["entries"]))
@@ -441,7 +441,7 @@ class ClaudeCards(ClaudeSession):
             return call("link-ruling", "--decision", "D1", "--part", "D1", "--purpose", "design", "--source-ref", ref,
                         "--principal", "local-user", *self.writer())
 
-        self.ledger("add", "--question", "Which time zone?", "--recommendation", "Use UTC", "--why", "Dates differ",
+        self.ledger("add", "--question", "Which time zone?", *test_intake.advice("Use UTC"), "--why", "Dates differ",
                     "--now", "Unsettled", "--option", "Use UTC", "--option", "Keep local time", "--block", "one/dates")
         self.ledger("render")
         card = self.show(self.ledger("card", "D1"))
@@ -527,7 +527,7 @@ class ClaudeCards(ClaudeSession):
         done = self.quality(*amend, "--text", new)
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertIn("already made its change", self.quality(*amend, "--text", new).stderr)
-        self.ledger("add", "--question", "Change requirement R1?", "--recommendation", "Yes", "--why", "Sources differ", "--now",
+        self.ledger("add", "--question", "Change requirement R1?", *test_intake.advice(old), "--why", "Sources differ", "--now",
                     "Unsettled", "--option", f"Change to: {old}", "--option", f"Keep: {new}", "--block", "one/dates")
         self.ledger("render")
         self.assertIn("run <workspace>", self.refused("claim-card", "--decision", "D2", *self.writer()))

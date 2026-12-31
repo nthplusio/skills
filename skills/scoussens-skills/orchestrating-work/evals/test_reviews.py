@@ -280,7 +280,8 @@ class Cards(goals.GoalRuns):
         self.start(self.research, self.review, decisionIds=["D1"])
         self.ok("review-decisions", "--impact", "Question needs the owner", "--area", "R1", "research", "dates")
         old = self.claim("D1")
-        self.decide("replace", "D1", "--option", "Publish today", "--option", "Publish next month")
+        self.decide("replace", "D1", "--option", "Publish today", "--option", "Publish next month",
+                    "--recommend", "a", "--because", "Readers are waiting.")
         self.reconcile(old, self.delivery(old))
         self.assertIsNone(json.loads(self.ledger.read_bytes())["entries"][1]["shown"])
         self.ok("review-decisions", "--impact", "Publish dates now differ")

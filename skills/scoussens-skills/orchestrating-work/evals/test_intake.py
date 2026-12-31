@@ -24,6 +24,14 @@ import test_run
 from test_run import SCRIPT, ago
 
 
+def advice(option):
+    """The flags that recommend a card's first option. An upgrade test writes with an older decisions.py, which takes
+    the option as free text instead."""
+    if test_run.DECISIONS != test_run.SKILL / "scripts" / "decisions.py":
+        return ["--recommendation", option]
+    return ["--recommend", "a", "--because", "It fits."]
+
+
 class AmpFixture(GoalRuns):
     def setUp(self):
         super().setUp()
@@ -176,8 +184,9 @@ class CardFixture(RequestFixture):
 
     def show(self, key="D1", options=("Use UTC", "Keep local time"), *, at=None, question="Which time zone?",
              claim=False, block="one/dates"):
-        self.ledger("add", "--question", question, "--recommendation", options[0], "--why", "Dates differ",
-                    "--now", "Unsettled", "--option", options[0], "--option", options[1], "--block", block)
+        self.ledger("add", "--question", question, *advice(options[0]), "--why", "Dates differ",
+                    "--now", "Unsettled", *(arg for option in options for arg in ("--option", option)),
+                    "--block", block)
         self.ledger("render")
         if claim:
             self.ok("review-decisions", "--impact", "Check the dates", "--area", "R1", "research", "dates")
@@ -198,6 +207,13 @@ class CardFixture(RequestFixture):
                 "protocolMessageVersion": 1, "createdAt": datetime.now(timezone.utc).isoformat(),
                 "content": [{"type": "text", "text": words},
                 {"type": "text", "text": pointer, "hidden": True}], **fields}
+
+    def offer(self, card, *lines):
+        message = deepcopy(card)
+        block = message["content"][1]
+        block["text"] = "\n".join(["Status update.", "", block["text"], "", "One question open.", "",
+                                   "<suggested-replies>", *lines, "</suggested-replies>"])
+        return message
 
     def record_answer(self, words, key="D1", **kwargs):
         self.ledger("answer", key, "--source", "owner", "--where", kwargs.get("where", "lead"), "--ruling", words,
@@ -804,6 +820,14 @@ class NumberedReplies(CardFixture):
 
 class HistoricalCards(CardFixture):
     previous = "39ffefa13e2c2ae4aaf3484a95255cd424715b99"
+    upgraded = False
+
+    def show(self, *args, **kwargs):
+        """Until the upgrade, the earlier version writes the card, with its recommendation as free text."""
+        if self.upgraded:
+            return super().show(*args, **kwargs)
+        with patch.object(test_run, "DECISIONS", self.old / "scripts/decisions.py"):
+            return super().show(*args, **kwargs)
 
     def begin(self, slug):
         self.old = Path(self.briefs.name) / "previous"
@@ -827,6 +851,7 @@ class HistoricalCards(CardFixture):
     def upgrade(self):
         subprocess.check_output([sys.executable, "-B", SCRIPT.with_name("recover.py"), "migrate", "--root", self.root,
                                  "--handle", "lead", "--previous-skill", self.old, "--apply", "--cutover"], env=self.env)
+        self.upgraded = True
         self.enter()
 
 
@@ -960,7 +985,7 @@ class RecordedBatches(unittest.TestCase):
                     "--text", new + "b", *case.writer())
             case.ledger("supersede", other, "--by", new, "--drop-open")
         if action == "replace":
-            case.ledger("replace", other, "--now", "New information")
+            case.ledger("replace", other, "--now", "New information", "--recommend", "a", "--because", "It fits.")
             case.ledger("render")
         for item in case.ok("next")["intake"]:
             case.ok("route", "--request", item["id"], "--role", "lead", "--disposition", "clarification",
@@ -1018,7 +1043,7 @@ class RecordedBatches(unittest.TestCase):
             case.ok(*call, "2", *case.writer())
         case.upgrade()
         self.assertIn("one button", case.refused(*call, "3", *case.writer()))
-        case.ledger("replace", "D1", "--now", "Changed")
+        case.ledger("replace", "D1", "--now", "Changed", "--recommend", "a", "--because", "It fits.")
         case.ledger("render")
         case.enter()
         self.assertEqual(case.ok(*call, "2", *case.writer())["receipt"]["decision"], "D2")
@@ -1082,13 +1107,6 @@ class VoiceCalls(CardFixture):
 
 
 class AmpCardButtons(CardFixture):
-    def offer(self, card, *lines):
-        message = deepcopy(card)
-        block = message["content"][1]
-        block["text"] = "\n".join(["Status update.", "", block["text"], "", "One question open.", "",
-                                   "<suggested-replies>", *lines, "</suggested-replies>"])
-        return message
-
     def accept(self, card, answer):
         self.publish(card, answer)
         self.enter()
@@ -1237,7 +1255,7 @@ class AmpCardButtons(CardFixture):
         question = f"Worker start limit for goal {self.goal}?"
         limit, release = self.launch_options(5)
         self.ledger("add", "--question", question, "--why", "Plan work", "--now", "Unsettled", "--block", "one/dates",
-                    "--recommendation", limit, "--option", limit, "--option", "Remove the worker start limit.")
+                    *advice(limit), "--option", limit, "--option", "Remove the worker start limit.")
         for option in ("Remove the worker start limit.", self.launch_options(goal=self.goal + "-extra")[1], release):
             self.ledger("edit", "D1", "--option", limit, "--option", option)
             self.ledger("render")
@@ -1693,7 +1711,7 @@ class AmpCardFormats(CardFixture):
         self.publish()
         self.enter()
         self.observe()
-        self.ledger("add", "--question", "Choose ~~local~~ time?", "--recommendation", "UTC", "--why", "Dates differ",
+        self.ledger("add", "--question", "Choose ~~local~~ time?", *advice("UTC"), "--why", "Dates differ",
                     "--now", "Unsettled", "--option", "UTC", "--option", "Local", "--block", "one/dates")
         self.ledger("render")
         self.ok("review-decisions", "--impact", "Check dates", "--area", "R1", "research", "dates")
@@ -2479,7 +2497,7 @@ class CardGaps(CardFixture):
 
     def test_a_refused_claim_names_what_it_waits_for(self):
         card = self.show(claim=True)
-        self.ledger("add", "--question", "Which calendar?", "--recommendation", "Solar", "--why", "Dates differ", "--now", "Unsettled",
+        self.ledger("add", "--question", "Which calendar?", *advice("Solar"), "--why", "Dates differ", "--now", "Unsettled",
                     "--option", "Solar", "--option", "Lunar", "--block", "one/dates")
         self.ledger("render")
         self.publish(card)
@@ -2645,7 +2663,7 @@ class RequirementCards(CardFixture):
         self.enter()
         change, keep = f"Change to: {self.new}", f"Keep: {self.second}"
         ask, add = f"Change requirement R1 in run one for goal {self.goal}?", f"Add a requirement to run one for goal {self.goal}?"
-        self.ledger("add", "--question", ask, "--recommendation", change, "--why", "Sources differ", "--now", "Unsettled",
+        self.ledger("add", "--question", ask, *advice(change), "--why", "Sources differ", "--now", "Unsettled",
                     "--option", change, "--option", keep, "--block", "one/dates")
         for question, *options in (("Change requirement R1?", change, keep), (ask.replace("run one", "run two"), change, keep),
                                    (ask.replace(self.goal, self.goal + "-extra"), change, keep), (ask.replace("R1", "R9"), change, keep),
@@ -2653,7 +2671,8 @@ class RequirementCards(CardFixture):
                                    (ask, change, "Keep: Cite four sources."), (ask, f"Change to: {self.second}", keep),
                                    (ask, "Retire all of R2.", keep), (add, "Add: Name each source.", "Skip it."), (ask, change, keep)):
             with self.subTest(question=question, options=options):
-                self.ledger("edit", "D1", "--question", question, *(arg for option in options for arg in ("--option", option)))
+                self.ledger("edit", "D1", "--question", question, *(arg for option in options for arg in ("--option", option)),
+                            "--recommend", "a", "--because", "It fits.")
                 self.ledger("render")
                 self.ok("review-decisions", "--impact", "Review sources", "--area", "R1", "research", "dates")
                 claim = self.ok if (question, options) == (ask, [change, keep]) else self.refused

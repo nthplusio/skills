@@ -2133,7 +2133,8 @@ class Run:
             notices.append(f"{(self.workspace / LEDGER).resolve()} is not read: the recorder reads the repository's "
                            f"ledger now, {self.ledger_file or 'which needs the run root in a Git repository'}. Move "
                            f"each entry there by hand with `{self.decisions_cli('add')}` and its field flags "
-                           f"(--question, --recommendation, --why, --now, and --option or --step), writing each "
+                           f"(--question, --why, --now, and --option with --recommend and --because, or --step with "
+                           f"--recommendation), writing each "
                            f"block of a task as {self.prefix or '<rootSlug>/'}<task>, then delete the old file.")
         for r in reserved:
             reason = preflight[r["name"]]["fresh"]

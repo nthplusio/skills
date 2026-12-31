@@ -167,7 +167,7 @@ Record every result in the ledger with
 `python3 -B <this skill>/scripts/decisions.py`, never in the record;
 [`references/document.md`](references/document.md#decisions) maps each case to
 its command. Add an ask with `add` and its field flags: `--question`,
-`--recommendation`, `--why` (what made it a question and who raised it),
+`--recommend` with `--because`, `--why` (what made it a question and who raised it),
 `--now` (where things stand today), one `--option` for each real alternative,
 and `--tradeoff`. The fields hold only what the owner needs in order to
 choose, and the script refuses a field over its word cap. Sources checked,
