@@ -4,6 +4,7 @@ reader never takes the lead's word, whatever the environment holds."""
 
 import json
 import os
+from pathlib import Path
 import re
 import shlex
 import subprocess
@@ -144,6 +145,19 @@ class Unobserved(goals.GoalRuns):
         self.assertNotRegex(told, r"reply-card|host receipt|observation")
         return told
 
+    def assert_word_refused(self):
+        key = self.ask()
+        claim = self.claim(key)
+        before = self.recorded()
+        self.reconcile(claim, "message-1", call=self.refused)
+        self.reconcile(claim, "absent", call=self.refused)
+        self.assertEqual(self.recorded(), before)
+        self.decide("shown", self.ask("Which calendar?", block="one/review"), "--where", "message-1")
+        self.decide("answer", "D2", "--ruling", "(a)", "--source", "owner", "--where", "message-2")
+        before = self.recorded()
+        self.link("D2", call=self.refused)
+        self.assertEqual(self.recorded(), before)
+
     def held(self):
         report = json.loads(self.run_cli("stop-check").stdout)
         return [a["subject"] for a in report["refusals"] if a["type"] == "ruling-follow-up"]
@@ -234,7 +248,7 @@ class NoReader(Unobserved):
         self.decide("veto", line, "--ruling", "Keep the older date.")
         self.link(line, where="message-2")
 
-    def test_an_inherited_variable_or_adapter_file_changes_nothing(self):
+    def test_an_inherited_variable_or_a_path_to_no_adapter_changes_nothing(self):
         for name, value in (("AMP_CURRENT_THREAD_ID", "other"), ("CLAUDE_CODE_SESSION_ID", "other"),
                             ("ORCHESTRATE_OBSERVATIONS", str(self.host_file))):
             with self.subTest(name=name):
@@ -271,19 +285,6 @@ class NoReader(Unobserved):
 class Reader(Unobserved):
     """A run set up for a harness with a reader, and then none of its session variables."""
     harness = "Claude Code"
-
-    def assert_word_refused(self):
-        key = self.ask()
-        claim = self.claim(key)
-        before = self.recorded()
-        self.reconcile(claim, "message-1", call=self.refused)
-        self.reconcile(claim, "absent", call=self.refused)
-        self.assertEqual(self.recorded(), before)
-        self.decide("shown", self.ask("Which calendar?", block="one/review"), "--where", "message-1")
-        self.decide("answer", "D2", "--ruling", "(a)", "--source", "owner", "--where", "message-2")
-        before = self.recorded()
-        self.link("D2", call=self.refused)
-        self.assertEqual(self.recorded(), before)
 
     def test_the_leads_word_is_refused_whatever_the_environment_holds(self):
         for name in (None, "CLAUDE_CODE_SESSION_ID", "AMP_CURRENT_THREAD_ID"):
@@ -326,6 +327,57 @@ class Reader(Unobserved):
                     path.write_text(json.dumps(state))
                 self.assertNotIn("reader", self.state()["run"])
                 self.assert_word_refused()
+
+
+class OwnAdapter(Unobserved):
+    """A harness with no reader built into the recorder, but an adapter of its own: the adapter is asked."""
+    harness = "Tidewater"
+
+    def name_adapter(self, lead="lead"):
+        """Name, as a harness's adapter does, a file for this lead that lists no delivery and no owner message."""
+        path = Path(self.briefs.name) / "own.json"
+        path.write_text(json.dumps({"host": "Tidewater", "lead": lead, "lineage": "first", "ownershipRevision": 1,
+                                    "owners": {}, "messages": []}))
+        self.env["ORCHESTRATE_OBSERVATIONS"] = str(path)
+
+    def use_current_adapter(self):
+        self.original("hello", "status", "Hi")  # an adapter file that fits the run as it now is
+        self.env["ORCHESTRATE_OBSERVATIONS"] = str(self.host_file)
+
+    def set_up_again(self, slug, before):
+        """A second run, set up after before() has prepared what init can see. Returns what it recorded."""
+        goal = json.loads((self.workspace / "parent.json").read_text())["goal"]
+        self.use(slug)
+        self.plan(self.research, self.review, rootSlug=slug, repoUrl=None, baseBranch=None,
+                  acceptanceCriteria=["Do not invent a date"])
+        before()
+        self.ok("init", "--goal", goal)
+        return self.state()["run"]["reader"]
+
+    def test_an_adapter_file_at_setup_records_a_reader(self):
+        self.assertIs(self.set_up_again("two", self.name_adapter), True)
+
+    def test_an_adapter_recorded_in_discovery_is_a_reader(self):
+        (self.root / ".nthplusio-skills/discovery.json").write_text(json.dumps(
+            {"schema_version": 2, "harnesses": {"Tidewater": {"evidence": {"adapter": "tidewater-originals"}}}}))
+        self.assertIs(self.set_up_again("two", lambda: None), True)
+
+    def test_an_adapter_for_another_lead_is_not_this_runs(self):
+        self.assertIs(self.set_up_again("two", lambda: self.name_adapter("someone-else")), False)
+
+    def test_an_adapter_is_still_asked_wherever_one_exists(self):
+        self.assertIs(self.state()["run"]["reader"], False)  # recorded before the adapter was there
+        self.use_current_adapter()
+        self.assert_word_refused()
+        self.assertNotIn(LEADS_WORD, json.dumps(self.ok("next")) + self.resume_card())
+
+    def test_a_word_taken_before_the_adapter_was_there_no_longer_counts(self):
+        key = self.answered()
+        self.link(key)
+        self.use_current_adapter()
+        brief = self.quality("brief", "--task", "dates", "--decision", key)
+        self.assertEqual(brief.returncode, 1, brief.stdout)
+        self.assertIn("rests on the lead's word", brief.stderr)
 
 
 class SiblingRuns(Unobserved):
