@@ -391,6 +391,14 @@ class HandedOn(Unobserved):
                 self.assertIs(self.state()["run"]["reader"], True)
                 self.assertNotIn(LEADS_WORD, json.dumps(self.ok("next")))
 
+    def test_the_new_writers_first_command_in_its_own_session_ends_the_leads_word(self):
+        self.take_over()  # run from a conversation the recorder cannot read
+        self.assertIs(self.state()["run"]["reader"], False)
+        self.env["CLAUDE_CODE_SESSION_ID"] = "new"
+        self.ok("next")
+        del self.env["CLAUDE_CODE_SESSION_ID"]
+        self.assertIs(self.state()["run"]["reader"], True)
+
     def test_a_lead_that_cannot_be_read_still_has_its_word_taken(self):
         self.take_over(CLAUDE_CODE_SESSION_ID="someone-else")
         self.assertIs(self.state()["run"]["reader"], False)

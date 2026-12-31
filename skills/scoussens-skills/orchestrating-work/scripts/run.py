@@ -681,15 +681,19 @@ def reader_again(run):
 
 
 def keep_reader(workspace):
-    """A run that has read an adapter file for its lead has a reader from then on, whatever names the file later.
-    Called before a command reads the run, so the token and checkpoint it prints are of the run as saved."""
+    """Once a run's writer is a session this command can read, or an adapter file for its lead is there, the run has
+    a reader from then on. Called before a command reads the run, so the token and checkpoint it prints are of the run
+    as saved."""
     path = Path(workspace) / "state.json"
     try:
-        if "ORCHESTRATE_OBSERVATIONS" not in os.environ or json.loads(path.read_bytes())["run"].get("reader") is not False:
+        meta, intake = json.loads(path.read_bytes())["run"], sibling("intake")
+        if meta.get("reader") is not False or not (
+                "ORCHESTRATE_OBSERVATIONS" in os.environ or intake.session_host(meta["writer"])):
             return
         with Lock(workspace):
             run = Run(workspace)
-            if sibling("intake").own_adapter(run.meta["root"], getattr(run, "lead", {}).get("id")):
+            if (intake.session_host(run.meta["writer"])
+                    or intake.own_adapter(run.meta["root"], getattr(run, "lead", {}).get("id"))):
                 run.meta["reader"] = True
                 run.save()
     except (Refusal, sibling("persistence").Refusal, OSError, ValueError, KeyError, TypeError, AttributeError):
