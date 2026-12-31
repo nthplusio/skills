@@ -16,8 +16,8 @@ Usage:
   decisions.py shown (ID... | --all) --where TEXT [--at TIME] [--ledger PATH]
   decisions.py shown ID... --claim [--at TIME] [--ledger PATH]
   decisions.py refer ID --party TEXT --where TEXT [--ledger PATH]
-  decisions.py answer ID --source owner --where TEXT (--ruling TEXT | --ruling-file FILE) [--supersedes OLD]...
-                   [--at TIME] [--ledger PATH]
+  decisions.py answer ID --source owner --where TEXT (--ruling TEXT | --ruling-file FILE) [--choice LETTER]
+                   [--supersedes OLD]... [--supersedes-part OLD PART]... [--at TIME] [--ledger PATH]
   decisions.py veto ID (--ruling TEXT | --ruling-file FILE) [--at TIME] [--where TEXT] [--ledger PATH]
   decisions.py withdraw ID --reason TEXT [--at TIME] [--ledger PATH]
   decisions.py consequence ID --kind work|referral|none --what TEXT [--task NAME]... [--party TEXT] [--next TEXT]
@@ -93,7 +93,8 @@ is responsible and the next action, or `none` when the ruling needs no follow-up
 (the outcome). Either can be dropped. An answered ask stays answered while its referral is unresolved, so the owner
 counts never include a follow-up, and `obligations` and the summary line show what is still owed. A later ruling
 supersedes a decision in force with `supersede`, or with `answer --supersedes` in the same save as the ruling,
-never by editing it. An answered ask that held tasks up and
+never by editing it. `answer --supersedes-part OLD PART` records that a ruling replaces only a named part of OLD,
+which stays in force; the link is kept on the later decision. An answered ask that held tasks up and
 records no consequence is flagged as missing its action link; a ruling recorded before follow-ups were tracked is not.
 
 `summary` prints the one line an agent puts in a reply:
@@ -190,6 +191,7 @@ NOTES_PAGE_NOTE = ("_Rendered from the notes file of each decision and replaced 
                    "on this page is lost._")
 TEMPLATE_LINE = "The owner's page does not show this file."  # opens a notes file; the notes page leaves it out
 LETTERED = re.compile(r"^\(([a-z])\)\s*(?=\S)")
+PART_CAP = 12  # words that name the part of a decision a later one replaces
 # What a ruling set in motion, kept apart from the ruling. A consequence id is its decision's id and a number.
 CONSEQUENCE_KINDS = ("work", "referral", "none")
 OPEN_STATES = ("open", "implemented")  # a consequence in one of these is still owed
@@ -2123,19 +2125,70 @@ def cmd_answer(args):
     if args.source != "owner" or not (args.where or "").strip():
         raise Refusal("answer needs --source owner and --where naming the owner's message; use refer for advice")
     entry["status"] = "answered"
-    replaced_ids = []
-    for ident in dict.fromkeys(one.strip().upper() for one in args.supersedes or []):
-        hint = f"answer without --supersedes {ident}, then run supersede {ident} --drop-open --by"
-        try:
-            old, _ = superseding(ledger, path, ident, entry, entry["ruling"]["at"], drop_hint=hint)
-        except Refusal as refusal:
-            raise Refusal(f"nothing was saved: {refusal}")
-        replaced_ids.append(old["id"])
+    whole = list(dict.fromkeys(one.strip().upper() for one in args.supersedes or []))
+    parts = [{"id": ident.strip().upper(), "part": one_line(part)} for ident, part in args.supersedes_part or []]
+    said = ""
+    if isinstance(ledger, Ledger):
+        detail = ledger.details.setdefault(entry["id"], {})
+        if entry["options"]:
+            index = choice_from(args.choice, entry)
+            detail.update({} if index is None else chosen(entry, index))
+            said = "; its words name no option, so none is recorded as chosen" if index is None else \
+                f": ({letter(index)}) {one_line(detail['holds']).rstrip('.')}"
+        elif args.choice:
+            raise Refusal(f"nothing was saved: {entry['id']} has no options, so it takes no --choice")
+        declared = [ident for ident in detail.get("supersedes", []) if in_force(find(ledger, ident, path, history=True))]
+        named = {item["id"] for item in parts}
+        parts += [item for item in detail.get("supersedes_part", []) if item["id"] not in named
+                  and in_force(find(ledger, item["id"], path, history=True))]
+        detail["supersedes_part"] = parts
+        supersede_declared(ledger, path, entry, [ident for ident in declared if ident not in whole], [])
+    elif args.choice or parts:
+        raise Refusal(f"nothing was saved: a version {SCHEMA_VERSION} ledger has no place for "
+                      f"{'--choice' if args.choice else '--supersedes-part'}; run migrate first, or leave it out")
+    else:
+        declared = []
+    supersede_declared(ledger, path, entry, whole, parts, "answer without --supersedes {0}, then run supersede {0} "
+                       "--drop-open --by")
+    whole = list(dict.fromkeys([*declared, *whole]))
+    if isinstance(ledger, Ledger):
+        detail["supersedes"] = whole
     save(path, ledger)
-    print(f"{entry['id']} answered" + (f"; superseded {', '.join(replaced_ids)}" if replaced_ids else ""))
+    print(f"{entry['id']} answered{said}" + (f"; superseded {', '.join(whole)}" if whole else "")
+          + "".join(f"; superseded in part {item['id']}, which stays in force: {item['part']}" for item in parts))
     status = publication_status(ledger, path)
     if not status["ready"]:
         print(f"Answer saved. {status['action']}", file=sys.stderr)
+
+
+def choice_from(given, entry):
+    """The position of the option an answer picks: the one --choice gives, or the one the owner's words name."""
+    index = choice_named(entry["id"], entry["ruling"]["text"], entry["options"])
+    if given is None:
+        return index
+    found = re.fullmatch(r"\(?([a-z])\)?", given.strip(), re.I)
+    at = ord(found[1].lower()) - ord("a") if found else -1
+    if not 0 <= at < len(entry["options"]):
+        raise Refusal(f"nothing was saved: --choice {given} names no option; {entry['id']} has (a) to "
+                      f"({letter(len(entry['options']) - 1)})")
+    if index not in (None, at):
+        raise Refusal(f"nothing was saved: --choice {given} is not what the owner's words name, ({letter(index)}); "
+                      "leave --choice out")
+    return at
+
+
+def supersede_declared(ledger, path, entry, whole, parts, drop_hint="drop them as replaced by"):
+    """Mark each decision in whole as superseded by the ruling entry, and check that it may replace each part in
+    parts, whose decisions stay in force."""
+    try:
+        for ident in whole:
+            superseding(ledger, path, ident, entry, entry["ruling"]["at"], drop_hint=drop_hint.format(ident))
+        for item in parts:
+            if not item["part"].strip() or words(item["part"]) > PART_CAP:
+                raise Refusal(f"--supersedes-part {item['id']} names the part replaced, in 1 to {PART_CAP} words")
+            replaceable(ledger, path, item["id"], entry)
+    except Refusal as refusal:
+        raise Refusal(f"nothing was saved: {refusal}")
 
 
 def cmd_veto(args):
@@ -2428,6 +2481,22 @@ def superseding(ledger, path, ident, new, at, reason="", drop_open=False,
                 drop_hint="pass --drop-open to drop them as replaced by"):
     """Mark the decision ident as superseded by the ruling new, in memory, or refuse and say why. Returns the
     superseded entry and the ids of the follow-ups dropped with it."""
+    old = replaceable(ledger, path, ident, new)
+    owed = [item for item in old["consequences"] or [] if item["state"] in OPEN_STATES]
+    if owed and not drop_open:
+        raise Refusal(f"{old['id']} still owes {', '.join(item['id'] for item in owed)}; settle each with verified, "
+                      f"resolve or drop, or {drop_hint} {new['id']}, then record what {new['id']} sets in motion "
+                      "with consequence")
+    for item in owed:
+        item.update(state="dropped", dropped={"at": at, "reason": f"Replaced by {new['id']}."})
+    old["supersededBy"] = {"by": new["id"], "at": at, "reason": reason.strip()}
+    if old["status"] == "standing":
+        old["status"] = "superseded"
+    return old, [item["id"] for item in owed]
+
+
+def replaceable(ledger, path, ident, new):
+    """The decision ident, once it is sure that the ruling new may supersede it; a Refusal that says why not."""
     old = find(ledger, ident, path)
     if old["id"] == new["id"]:
         raise Refusal(f"{old['id']} cannot supersede itself; name the later ruling with --by")
@@ -2443,17 +2512,7 @@ def superseding(ledger, path, ident, new, at, reason="", drop_open=False,
     if parse_moment(new["ruling"]["at"]) < parse_moment(ruled_at(old)):
         raise Refusal(f"{new['id']} was ruled on {new['ruling']['at']}, before {old['id']} on {ruled_at(old)}, so it "
                       "is not the later ruling; check which decision replaces which")
-    owed = [item for item in old["consequences"] or [] if item["state"] in OPEN_STATES]
-    if owed and not drop_open:
-        raise Refusal(f"{old['id']} still owes {', '.join(item['id'] for item in owed)}; settle each with verified, "
-                      f"resolve or drop, or {drop_hint} {new['id']}, then record what {new['id']} sets in motion "
-                      "with consequence")
-    for item in owed:
-        item.update(state="dropped", dropped={"at": at, "reason": f"Replaced by {new['id']}."})
-    old["supersededBy"] = {"by": new["id"], "at": at, "reason": reason.strip()}
-    if old["status"] == "standing":
-        old["status"] = "superseded"
-    return old, [item["id"] for item in owed]
+    return old
 
 
 def cmd_supersede(args):
@@ -2971,6 +3030,10 @@ def build_parser():
     p.add_argument("--source", help="owner for a direct ruling; use refer for advice or evidence")
     p.add_argument("--supersedes", action="append", metavar="ID", help="an earlier decision this ruling replaces, "
                    "marked superseded in the same save; repeat for each")
+    p.add_argument("--supersedes-part", action="append", nargs=2, metavar=("ID", "PART"), help="an earlier decision this "
+                   "ruling replaces only in part, and that part in a few words; it stays in force; repeat for each")
+    p.add_argument("--choice", metavar="LETTER", help="the option the owner chose, when their words do not name it by "
+                   "its letter")
     ruling_flags(command("veto", cmd_veto))
     p = command("withdraw", cmd_withdraw)
     p.add_argument("id")
