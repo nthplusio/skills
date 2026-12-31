@@ -10,7 +10,7 @@ import uuid
 
 from test_acceptance import GoalRuns
 import test_intake
-from test_run import DECISIONS, SCRIPT, action, asked
+from test_run import DECISIONS, SCRIPT, action, asked, decided, revised
 
 SESSION = "11111111-1111-4111-8111-111111111111"
 HUMAN = {"kind": "human"}
@@ -407,7 +407,7 @@ class ClaudeCards(ClaudeSession):
         return super().brief(*args, **kwargs)
 
     def test_a_line_for_a_choice_made_without_asking_is_confirmed_like_a_card(self):
-        self.ledger("add", "--kind", "decided", "--question", "Keep the newer date.", "--why", "Sources agree.")
+        self.ledger(*decided("Keep the newer date.", "Sources agree."))
         self.plan(self.research, self.review, rootSlug="one", repoUrl=None, baseBranch=None,
                   acceptanceCriteria=["Do not invent a date"], decisionIds=["D1"])
         self.ok("sync", seen=False)
@@ -424,7 +424,7 @@ class ClaudeCards(ClaudeSession):
         self.assertEqual(entry["shown"]["where"], ref)
 
     def test_a_typed_veto_of_a_shown_line_is_recorded(self):
-        self.ledger("add", "--kind", "decided", "--question", "Keep the newer date.", "--why", "Sources agree.")
+        self.ledger(*decided("Keep the newer date.", "Sources agree."))
         self.plan(self.research, self.review, rootSlug="one", repoUrl=None, baseBranch=None,
                   acceptanceCriteria=["Do not invent a date"], decisionIds=["D1"])
         self.ok("sync", seen=False)
@@ -477,7 +477,7 @@ class ClaudeCards(ClaudeSession):
     def test_a_claim_on_a_replaced_question_blocks_nothing(self):
         self.ask()
         stale = self.claim
-        self.key = self.ledger("replace", "D1", "--now", "A third source turned up.")
+        self.key = revised(self.ledger, "replace", "D1", now="A third source turned up.")
         self.ledger("render")
         self.ok("review-decisions", "--impact", "Check the dates", "--area", "R1", "research", "dates")
         self.assertNotIn(("reconcile", stale), self.owed())

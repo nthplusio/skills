@@ -2602,7 +2602,7 @@ class ChoiceLines(CardFixture):
 
     def choose(self, *questions, why="Sources agree."):
         for question in questions:
-            self.ledger("add", "--kind", "decided", "--question", question, "--why", why)
+            self.ledger(*test_run.decided(question, why))
 
     def claim(self, *keys, call=None):
         """Link the decisions to the run, then claim them."""
@@ -2672,8 +2672,7 @@ class ChoiceLines(CardFixture):
                 self.assertIn(claim["id"], self.owed())
 
     def test_one_message_confirms_a_question_and_two_lines(self):
-        self.ledger("add", "--question", "Which time zone?", *advice("Use UTC"), "--why", "Dates differ",
-                    "--now", "Unsettled", "--option", "Use UTC", "--option", "Keep local time", "--block", "one/dates")
+        self.ledger(*ask_card("Which time zone?", ["Use UTC", "Keep local time"]))
         self.choose("Keep the newer date.", "Drop the appendix.")
         self.ledger("notes", "D2")
         claims = self.claim("D1", "D2", "D3")
@@ -2824,8 +2823,7 @@ class UnseenClaims(CardFixture):
         self.assertEqual(self.reconcile("plain", again)["receipt"]["state"], "delivered")
 
     def test_a_replaced_or_withdrawn_question_holds_no_other_card(self):
-        self.ledger("add", "--question", "Which calendar?", *advice("Solar"), "--why", "Dates differ",
-                    "--now", "Unsettled", "--option", "Solar", "--option", "Lunar", "--block", "one/dates")
+        self.ledger(*ask_card("Which calendar?", ["Solar", "Lunar"]))
 
         def settle():
             self.ledger("render")
@@ -2838,7 +2836,7 @@ class UnseenClaims(CardFixture):
         settle()
         self.assertNotIn(self.claim, self.owed())
         second = self.claimed("D2")
-        replacement = self.ledger("replace", "D2", "--now", "A third source turned up.")
+        replacement = revised(self.ledger, "replace", "D2", now="A third source turned up.")
         settle()
         self.assertNotIn(second, self.owed())
         self.claimed(replacement)

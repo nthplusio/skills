@@ -10,7 +10,7 @@ import sys
 import test_acceptance as goals
 import test_continuation as checkpoint
 import test_reviews
-from test_run import FIELDS, SCRIPT, ago
+from test_run import SCRIPT, ago, asked, decided
 
 
 class RulingFollowUp(goals.GoalRuns):
@@ -31,7 +31,7 @@ class RulingFollowUp(goals.GoalRuns):
                   acceptanceCriteria=["Do not invent a date"], **more)
 
     def ask(self, question="Which time zone?"):
-        return self.decide("add", "--question", question, *FIELDS, "--block", "one/dates")
+        return self.decide(*asked(question, blocks=["one/dates"]))
 
     def show(self, key):
         self.ok("review-decisions", "--impact", "Compare dates", "--area", "R1", "research", "dates")
@@ -118,7 +118,7 @@ class RulingFollowUp(goals.GoalRuns):
         self.assertEqual(self.held(), {})
 
     def test_a_veto_and_a_deferral_are_not_rulings(self):
-        choice = self.decide("add", "--kind", "decided", "--question", "Use UTC.", "--why", "Dates agree.")
+        choice = self.decide(*decided("Use UTC.", "Dates agree."))
         self.plan_run(decisionIds=[choice])  # a choice holds no task, so the plan names it
         self.ok("sync", seen=False)
         self.reply(self.show(choice), "objection", "Use local time", kind="veto")
