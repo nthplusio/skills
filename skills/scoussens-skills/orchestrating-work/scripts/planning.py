@@ -307,7 +307,10 @@ def review(run, entries, areas, labels, proposals, directives, digest):
     scoped = {e["id"] for e in entries}
     for entry in prerequisites(run, entries):
         key = entry["id"]
-        inputs[key] = digest({k: v for k, v in entry.items() if k not in ("shown", "consequences")})
+        fields = {k: v for k, v in entry.items() if k not in ("shown", "consequences", "reading")}
+        if vetoed := entry.get("reading", {}).get("vetoed"):  # showing a reading changes nothing to review
+            fields["vetoed"] = len(vetoed)
+        inputs[key] = digest(fields)
         for parent in entry["after"]:
             edges[parent].add(key)
         if entry.get("supersededBy"):

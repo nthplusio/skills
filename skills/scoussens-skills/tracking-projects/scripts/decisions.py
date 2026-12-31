@@ -18,8 +18,9 @@ Usage:
   decisions.py shown (ID... | --all) --where TEXT [--at TIME] [--ledger PATH]
   decisions.py shown ID... --claim [--at TIME] [--ledger PATH]
   decisions.py refer ID --party TEXT --where TEXT [--ledger PATH]
-  decisions.py answer ID --source owner --where TEXT (--ruling TEXT | --ruling-file FILE) [--choice LETTER]
-                   [--supersedes OLD]... [--supersedes-part OLD PART]... [--at TIME] [--ledger PATH]
+  decisions.py answer ID --source owner --where TEXT (--ruling TEXT | --ruling-file FILE) [--choice LETTER|other]
+                   [--holds SENTENCE] [--supersedes OLD]... [--supersedes-part OLD PART]... [--at TIME] [--ledger PATH]
+  decisions.py answer ID --holds SENTENCE [--ledger PATH]
   decisions.py veto ID (--ruling TEXT | --ruling-file FILE) [--at TIME] [--where TEXT] [--ledger PATH]
   decisions.py withdraw ID --reason TEXT [--at TIME] [--ledger PATH]
   decisions.py consequence ID --kind work|referral|none --what TEXT [--task NAME]... [--party TEXT] [--next TEXT]
@@ -85,7 +86,10 @@ decision's card; `submit FILE --edit ID` puts it back in place of an unseen card
 the next id. A version 8 record keeps the form as it was filled, and prints the recommendation from the flagged option's
 text and because; `tags`, `supersedes_part` and an option's `in_example` need one. A version 7 ledger stores each option
 as its text followed by its then, and the recommendation as add builds it. `answer` on a version 8 ledger also stores the
-option the owner's words or --choice name, and `holds`, that option's text.
+option the owner's words or --choice name, and `holds`, that option's text. An answer in the owner's own words (one
+that names no option, or --choice other) and a direction are To confirm: the words are kept as given, and nothing is
+in force until `shown ID --where` records that the owner saw the sentence `holds`, which --holds writes. A veto of
+that sentence waits for another one.
 
 An entry holds only what the owner reads in order to decide, as fields: the question, the recommendation, why it
 is asked, where things stand now, an optional example, the options (or the steps of an action only the owner can
@@ -220,6 +224,9 @@ NEEDED = {"choice": ("question", "why", "now", "options"), "approval": ("questio
           "decided": ("decided", "by", "why", "undo")}
 RECORDS_ONLY = ("tags", "supersedes_part", "in_example")  # what a version 7 ledger has no place for
 PART_CAP = 12  # words that name the part of a decision a later one replaces
+HOLDS_CAP = 40  # words in the sentence --holds gives for an answer in the owner's own words
+# Where a second sentence starts: an end mark, then more text. The abbreviations end no sentence.
+SECOND_SENTENCE = re.compile(r"(?<!\be\.g)(?<!\bi\.e)(?<!\bvs)(?<!\betc)[.!?][\"'”’)\]]*\s+\S|[。！？]\s*\S")
 # What an unfilled field of a form holds. submit reads one left as it was as not given.
 HINTS = {
     "tags": "<optional: a word others would look this up by>",
@@ -437,11 +444,21 @@ def message_reference(value):
     return None
 
 
+def ruled(entry):
+    """Whether a ruling or a standing choice is recorded and not replaced, confirmed or not."""
+    return entry["status"] in ("answered", "standing") and not entry.get("supersededBy")
+
+
+def to_confirm(entry):
+    """Whether the owner answered in their own words and has not yet seen the sentence that says what now holds."""
+    return ruled(entry) and bool(entry.get("reading")) and not entry["reading"]["shown"]
+
+
 def in_force(entry):
     """Whose decision work may rest on: the owner's "ruling", the lead's standing "choice", or None."""
-    if entry.get("supersededBy"):
+    if not ruled(entry) or to_confirm(entry):
         return None
-    return {"answered": "ruling", "standing": "choice"}.get(entry["status"])
+    return {"answered": "ruling", "standing": "choice"}[entry["status"]]
 
 
 def claimed(entry):
@@ -510,6 +527,11 @@ def structure_problems(ledger):
     states it can, a referral names its party and next action, and a superseding ruling is another entry."""
     found, known = [], {entry["id"]: entry for entry in ledger["entries"]}
     for index, entry in enumerate(ledger["entries"]):
+        if reading := entry.get("reading"):
+            if entry["status"] != "answered":
+                found.append((("entries", index, "reading"), "goes only with an answered decision"))
+            elif reading["shown"] and not reading["holds"]:
+                found.append((("entries", index, "reading", "holds"), "is empty, and the owner was shown it"))
         advice = entry.get("consultation")
         if advice and entry["ruling"]:
             source = one_line(entry["ruling"]["where"] or "").casefold()
@@ -607,6 +629,8 @@ def details(ledger, ident):
     In a version 7 ledger each is empty or None, and an option is only its text."""
     entry = next(e for e in ledger["entries"] if e["id"] == ident)
     known = getattr(ledger, "details", {}).get(ident, {})
+    if "reading" in entry:  # the entry's own sentence is the current one
+        known = {**known, "holds": entry["reading"]["holds"] or None}
     return {"template": None, "tags": [], "supersedes": [], "supersedes_part": [], "choice": None, "holds": None,
             **{key: value for key, value in known.items() if key != "decided"},
             "options": [getattr(option, "parts", None) or {"text": option} for option in entry["options"]]}
@@ -678,10 +702,12 @@ def entry_from(record):
     """The entry a version 7 ledger would hold for a version 8 record, which every caller reads."""
     ask, ruling = record["ask"], record["ruling"]
     options = [option_from(part) for part in ask.get("options", [])]
+    # A direction is named by its sentence; after a veto it has none, so its words name it.
+    spoken = " ".join(ruling["words"].split()) if ruling and "reading" in record else ""
     flag = next((part["recommended"] for part in ask.get("options", []) if "recommended" in part),
                 ask.get("recommended", {}))
     entry = {"id": record["id"], "kind": record["kind"],
-             "question": ask.get("question") or ask.get("decided") or record.get("holds", ""),
+             "question": ask.get("question") or ask.get("decided") or record.get("holds") or spoken,
              "recommendation": ask.get("recommendation_as_written", recommendation_of(ask, options)),
              "why": decided_why(ask) if "decided" in ask else ask.get("why", ""), "now": ask.get("now", ""),
              "example": traced(ask.get("example", ""), options), "options": options, "steps": ask.get("steps", []),
@@ -692,6 +718,8 @@ def entry_from(record):
              "status": record["status"],
              "ruling": ruling and {"text": ruling["words"], "at": ruling["at"], "where": ruling["where"]},
              "withdrawn": record.get("withdrawn"), "shown": record["shown"], "added": record["added"]}
+    if "reading" in record:
+        entry["reading"] = {"holds": record.get("holds", ""), **record["reading"]}
     return {**entry, **{key: record[key] for key in ("replaces", "consultation") if key in record}}
 
 
@@ -742,10 +770,13 @@ def record_from(entry, detail):
                                   "at": entry["ruling"]["at"]}
     if ruling and detail.get("choice") is not None:
         ruling = {"choice": detail["choice"], **ruling}
+    reading = entry.get("reading")
+    holds = reading["holds"] if reading else detail.get("holds")
     return {"id": entry["id"], "kind": entry["kind"], "template": detail.get("template"),
             "tags": detail.get("tags", []), "status": entry["status"], "ask": ask,
             **{key: entry[key] for key in ("determination", "consultation") if entry.get(key)},
-            "shown": entry["shown"], "ruling": ruling, **({"holds": detail["holds"]} if detail.get("holds") else {}),
+            "shown": entry["shown"], "ruling": ruling, **({"holds": holds} if holds else {}),
+            **({"reading": {key: reading[key] for key in ("shown", "vetoed")}} if reading else {}),
             "consequences": entry["consequences"],
             **{key: entry[key] for key in ("supersededBy", "replaces", "withdrawn", "legacy") if entry.get(key)},
             "added": entry["added"]}
@@ -1290,12 +1321,15 @@ def counts(ledger):
 
 
 def invalidated(ledger):
-    """Map criteria to vetoed or replaced rulings that require a fresh check."""
+    """Map criteria to vetoed or replaced rulings that require a fresh check. A decision is listed once more for
+    each veto of the sentence that said what it holds."""
     out = {}
     for entry in ledger["entries"]:
-        if not replaced_ask(entry) and (entry["status"] == "vetoed" or entry["supersededBy"]) and entry["determination"]:
+        times = len(entry.get("reading", {}).get("vetoed", []))
+        times += not replaced_ask(entry) and bool(entry["status"] == "vetoed" or entry["supersededBy"])
+        if times and entry["determination"]:
             for criterion in entry["determination"]["criteria"]:
-                out.setdefault(criterion, []).append(entry["id"])
+                out.setdefault(criterion, []).extend([entry["id"]] * times)
     return out
 
 
@@ -1774,7 +1808,8 @@ def render(ledger, path=None):
             elif entry["status"] == "superseded":
                 ruling, when = replaced(entry).strip(), entry["supersededBy"]["at"]
             else:
-                word = "Answered" if entry["status"] == "answered" else "Vetoed"
+                word = "Answered, to confirm" if to_confirm(entry) else \
+                    "Answered" if entry["status"] == "answered" else "Vetoed"
                 ruling, when = (f"{word}: \u201c{cell(entry['ruling']['text'], 160)}\u201d" + replaced(entry),
                                 entry["ruling"]["at"])
                 if entry['ruling']['where']:
@@ -1793,6 +1828,8 @@ def render(ledger, path=None):
 def ruling_label(entry):
     if entry["supersededBy"]:
         return f"Superseded by {entry['supersededBy']['by']}"
+    if to_confirm(entry):
+        return "Answered, to confirm"
     return "Answered" if entry["status"] == "answered" else "Vetoed"
 
 
@@ -2145,7 +2182,7 @@ def link_problems(ledger, path, entry, detail):
             except Refusal as refusal:
                 out.append(f"{name}: {refusal}")
                 continue
-            if old["id"] == entry["id"] or not in_force(old):
+            if old["id"] == entry["id"] or not ruled(old):
                 out.append(f"{name} names {old['id']}, which is {'this decision' if old['id'] == entry['id'] else 'not in force'}; "
                            "only a ruling or a standing choice is superseded")
     if both := sorted(set(parts) & set(detail["supersedes"])):
@@ -2237,6 +2274,10 @@ def cmd_submit(args):
              "why": "why, with by and undo," if template == "decided" else "why", "tradeoff": "gives_up",
              "recommendation": "because" if template == "action" else "the recommendation, the flagged option and because,"}
     faults += cap_problems(entry, lambda name, index=None: names.get(name, name) + ("" if index is None else f"[{index}]"))
+    if direct and in_parts:
+        entry["reading"] = {"holds": record["holds"], "shown": None, "vetoed": []}
+        if given["holds"] and SECOND_SENTENCE.search(given["holds"].strip()):
+            faults.append("holds is one sentence; say what now holds in one")
     if old:
         entry = {**old, **{key: entry[key] for key in (*SHOWN_FIELDS, "blocks", "after")}, "legacy": False,
                  "determination": entry["determination"] or old["determination"]}
@@ -2262,7 +2303,9 @@ def cmd_submit(args):
         supersede_declared(ledger, path, entry, detail["supersedes"], detail["supersedes_part"])
     save(path, ledger)
     print(f"{entry['id']} edited; its card is not yet shown" if args.edit else entry["id"])
-    if direct:
+    if to_confirm(entry):
+        print(f"note: To confirm. {confirm_step(entry)}", file=sys.stderr)
+    elif direct:
         print(f"note: show the owner once how you read their words: {entry['id']}: {sentence(entry['question'])}",
               file=sys.stderr)
 
@@ -2414,10 +2457,18 @@ def cmd_shown(args):
             raise Refusal(f"nothing was marked: run {claim['run']} claimed {entry['id']} and is still open, so only its "
                           f"reconcile-card --claim {claim['id']} --receipt <the message's ID> can confirm the delivery. "
                           "Marked by hand, the owner's answer could not be recorded")
-    if chosen:
+    readings = [e for e in chosen if to_confirm(e)]
+    if unwritten := [e["id"] for e in readings if not e["reading"]["holds"]]:
+        raise Refusal(f"nothing was marked: {', '.join(unwritten)} has no sentence for what now holds, so there is "
+                      f"nothing to have shown; write it with answer {unwritten[0]} --holds SENTENCE")
+    if len(chosen) > len(readings):  # a line that says what holds is not on the page yet
         require_publication(ledger, path)
     for entry in chosen:
-        entry["shown"] = {"at": stamp, "where": CLAIMED if args.claim else args.where}
+        stamped = {"at": stamp, "where": CLAIMED if args.claim else args.where}
+        if to_confirm(entry):
+            entry["reading"]["shown"] = stamped  # the card's own showing stays as recorded
+        else:
+            entry["shown"] = stamped
     if chosen:
         save(path, ledger)
     print(("claimed: " if args.claim else "marked shown: ") + (", ".join(e["id"] for e in chosen) or "nothing was waiting"))
@@ -2444,9 +2495,13 @@ def cmd_answer(args):
     if entry["kind"] != "ask":
         raise Refusal(f"{entry['id']} is a choice the agent made, which the owner vetoes; run veto {entry['id']} "
                       "with the owner's words")
+    if to_confirm(entry) and args.holds is not None:
+        reword(args, path, ledger, entry)
+        return
     if entry["status"] == "answered":
+        how = f"; to say what now holds before the owner sees it, pass --holds alone" if to_confirm(entry) else ""
         raise Refusal(f"{entry['id']} was answered on {entry['ruling']['at']} and an ask is answered once; if the "
-                      "owner changed their mind, add a new ask that says what changed")
+                      f"owner changed their mind, add a new ask that says what changed{how}")
     if entry["status"] == "withdrawn":
         raise Refusal(f"{entry['id']} was withdrawn on {entry['withdrawn']['at']}; if it still needs an answer, add "
                       "a new ask")
@@ -2456,6 +2511,14 @@ def cmd_answer(args):
                       f"your reply, or this thread's link or id>, then answer")
     if claimed(entry):
         raise Refusal(f"{unconfirmed(entry['id'])}, then answer")
+    own = args.choice == "other" or args.holds is not None
+    if own and not isinstance(ledger, Ledger):
+        raise Refusal(f"nothing was saved: a version {SCHEMA_VERSION} ledger has no place for "
+                      f"{'--choice other' if args.choice == 'other' else '--holds'}; run migrate first, or record "
+                      "the owner's words with answer without it")
+    holds = "" if args.holds is None else holds_from(args.holds)
+    if args.choice == "other":
+        args.source = args.source or "owner"  # it says these are the owner's own words
     entry["ruling"] = ruling_from(args, "answer", entry["id"])
     if args.source != "owner" or not (args.where or "").strip():
         raise Refusal("answer needs --source owner and --where naming the owner's message; use refer for advice")
@@ -2465,20 +2528,29 @@ def cmd_answer(args):
     said = ""
     if isinstance(ledger, Ledger):
         detail = ledger.details.setdefault(entry["id"], {})
-        if entry["options"]:
-            index = choice_from(args.choice, entry)
-            detail.update({} if index is None else chosen(entry, index))
-            said = "; its words name no option, so none is recorded as chosen" if index is None else \
-                f": ({letter(index)}) {one_line(detail['holds']).rstrip('.')}"
-        elif args.choice:
-            raise Refusal(f"nothing was saved: {entry['id']} has no options, so it takes no --choice")
-        declared = [ident for ident in detail.get("supersedes", []) if in_force(find(ledger, ident, path, history=True))]
+        index = None
+        if args.choice != "other":
+            if entry["options"]:
+                index = choice_from(args.choice, entry)
+            elif args.choice:
+                raise Refusal(f"nothing was saved: {entry['id']} has no options, so it takes no --choice")
+        if index is not None:
+            if args.holds is not None:
+                raise Refusal(f"nothing was saved: the words pick ({letter(index)}), whose text is what holds; leave "
+                              "--holds out, or pass --choice other when the answer says more than the pick")
+            detail.update(chosen(entry, index))
+            said = f": ({letter(index)}) {one_line(detail['holds']).rstrip('.')}"
+        elif entry["options"] or own:  # in the owner's own words, so not in force until they see what holds
+            entry["reading"] = {"holds": holds, "shown": None, "vetoed": []}
+            if args.choice != "other":
+                said = "; its words name no option, so none is recorded as chosen"
+        declared = [ident for ident in detail.get("supersedes", []) if ruled(find(ledger, ident, path, history=True))]
         named = {item["id"] for item in parts}
         parts += [item for item in detail.get("supersedes_part", []) if item["id"] not in named
-                  and in_force(find(ledger, item["id"], path, history=True))]
+                  and ruled(find(ledger, item["id"], path, history=True))]
         detail["supersedes_part"] = parts
         supersede_declared(ledger, path, entry, [ident for ident in declared if ident not in whole], [])
-    elif args.choice or parts:
+    elif args.choice or parts:  # --choice other and --holds were refused above
         raise Refusal(f"nothing was saved: a version {SCHEMA_VERSION} ledger has no place for "
                       f"{'--choice' if args.choice else '--supersedes-part'}; run migrate first, or leave it out")
     else:
@@ -2490,15 +2562,60 @@ def cmd_answer(args):
         detail["supersedes"] = whole
     save(path, ledger)
     print(f"{entry['id']} answered{said}" + (f"; superseded {', '.join(whole)}" if whole else "")
-          + "".join(f"; superseded in part {item['id']}, which stays in force: {item['part']}" for item in parts))
+          + "".join(f"; superseded in part {item['id']}, which stays in force: {item['part']}" for item in parts)
+          + (f". To confirm. {confirm_step(entry)}" if to_confirm(entry) else ""))
     status = publication_status(ledger, path)
     if not status["ready"]:
         print(f"Answer saved. {status['action']}", file=sys.stderr)
 
 
+def holds_from(text):
+    """The sentence --holds gives, or a Refusal when it is not one sentence within its cap."""
+    text = text.strip()
+    if not text or "\n" in text or SECOND_SENTENCE.search(text) or words(text) > HOLDS_CAP:
+        raise Refusal(f"nothing was saved: --holds is one sentence of at most {HOLDS_CAP} words, saying what now "
+                      "holds")
+    return text
+
+
+def read_line(entry):
+    """The line that shows the owner once how their own words were read."""
+    return f"{entry['id']}: I read your answer as: {sentence(entry['reading']['holds'])} Reply 'no' to correct it."
+
+
+def confirm_step(entry):
+    """What is left before a decision answered in the owner's own words is in force."""
+    ident = entry["id"]
+    if not entry["reading"]["holds"]:
+        return f"Write what now holds with answer {ident} --holds SENTENCE, then show it once."
+    return f'Show once:\n  "{read_line(entry)}"\nThen record where with shown {ident} --where LINK.'
+
+
+def rewritten(ledger, entry, holds):
+    """Put holds, or nothing, in place of the sentence of a decision to confirm. A direction is named by it."""
+    entry["reading"].update(holds=holds, shown=None)
+    if ledger.details.get(entry["id"], {}).get("template") == "direction":
+        entry["question"] = holds or one_line(entry["ruling"]["text"])
+
+
+def reword(args, path, ledger, entry):
+    """answer ID --holds on a decision to confirm: the sentence changes, and the owner's words stay as recorded."""
+    kept = ("ruling", "ruling_file", "where", "at", "supersedes", "supersedes_part")
+    if any(getattr(args, name) is not None for name in kept) or args.choice not in (None, "other"):
+        raise Refusal(f"nothing was saved: {entry['id']} already holds the owner's words and where they said them; "
+                      "pass --holds alone")
+    rewritten(ledger, entry, holds_from(args.holds))
+    save(path, ledger)
+    print(f"{entry['id']}: To confirm. {confirm_step(entry)}")
+
+
 def choice_from(given, entry):
     """The position of the option an answer picks: the one --choice gives, or the one the owner's words name."""
     index = choice_named(entry["id"], entry["ruling"]["text"], entry["options"])
+    said = entry["ruling"]["text"].strip().removesuffix(".").casefold().split()
+    if index is None and said == ["all", "recommended"] and not entry["recommendation"].startswith(NO_RECOMMENDATION + " "):
+        named = flagged(entry["recommendation"], entry["options"])
+        index = named and named[0]
     if given is None:
         return index
     found = re.fullmatch(r"\(?([a-z])\)?", given.strip(), re.I)
@@ -2530,6 +2647,9 @@ def cmd_veto(args):
     path = ledger_path(args)
     ledger = load(path)
     entry = find(ledger, args.id, path)
+    if entry["kind"] != "decided" and "reading" in entry:
+        veto_reading(args, path, ledger, entry)
+        return
     if entry["kind"] != "decided":
         raise Refusal(f"{entry['id']} is an ask, which the owner answers; run answer {entry['id']} with the owner's "
                       "words")
@@ -2545,6 +2665,22 @@ def cmd_veto(args):
     criteria = (entry["determination"] or {}).get("criteria")
     print(f"{entry['id']} vetoed" + (f"; work resting on {', '.join(criteria)} is invalid until checked again"
                                      if criteria else ""))
+
+
+def veto_reading(args, path, ledger, entry):
+    """The owner says no to the sentence their answer was read as: keep it with their objection, and wait for a new
+    one. Their answer stands as recorded."""
+    if entry["supersededBy"]:
+        raise Refusal(f"{entry['id']} was superseded by {entry['supersededBy']['by']}, so nothing rests on its "
+                      "sentence")
+    if not entry["reading"]["holds"]:
+        raise Refusal(f"{entry['id']} has no sentence to veto; write one with answer {entry['id']} --holds SENTENCE")
+    ruling = ruling_from(args, "veto", entry["id"])
+    entry["reading"]["vetoed"].append({"holds": entry["reading"]["holds"], "words": ruling["text"],
+                                       "where": ruling["where"], "at": ruling["at"]})
+    rewritten(ledger, entry, "")
+    save(path, ledger)
+    print(f"{entry['id']}: the sentence is vetoed. To confirm. {confirm_step(entry)}")
 
 
 def cmd_withdraw(args):
@@ -3099,6 +3235,7 @@ def cmd_list(args):
             " claimed, delivery unconfirmed;" if claimed(e) else " not yet shown;"
         owing = sum(1 for item in e["consequences"] or [] if item["state"] in OPEN_STATES)
         owed = f" {several(owing, 'follow-up')} owed;" if owing else ""
+        owed += " to confirm;" if to_confirm(e) else ""
         replaced_by = f" superseded by {e['supersededBy']['by']};" if e["supersededBy"] else ""
         if replaced_ask(e):
             replaced_by, blocks = f" replaced by {e['supersededBy']['by']};", ""
@@ -3312,7 +3449,7 @@ def build_parser():
 
     def ruling_flags(p):
         p.add_argument("id")
-        p.add_argument("--ruling", help="the owner's own words, stored exactly as given")
+        p.add_argument("--ruling", "--words", help="the owner's own words, stored exactly as given")
         p.add_argument("--ruling-file", help="read the owner's words from this file (- for standard input)")
         p.add_argument("--at", help="when the owner said it, with its offset; defaults to now")
         p.add_argument("--where", help="where the owner said it, such as a message or a link")
@@ -3389,7 +3526,9 @@ def build_parser():
     p.add_argument("--supersedes-part", action="append", nargs=2, metavar=("ID", "PART"), help="an earlier decision this "
                    "ruling replaces only in part, and that part in a few words; it stays in force; repeat for each")
     p.add_argument("--choice", metavar="LETTER", help="the option the owner chose, when their words do not name it by "
-                   "its letter")
+                   "its letter; other when they answered in their own words")
+    p.add_argument("--holds", metavar="SENTENCE", help=f"with an answer in their own words: what now holds, as one "
+                   f"sentence of at most {HOLDS_CAP} words. Alone, it rewrites a sentence they have not seen")
     ruling_flags(command("veto", cmd_veto))
     p = command("withdraw", cmd_withdraw)
     p.add_argument("id")

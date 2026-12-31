@@ -194,6 +194,97 @@ class Version8(FormsTest):
         self.assertEqual(self.record("D4")["ruling"]["words"], FILLED["direction"]["words"])
 
 
+class OwnWords(FormsTest):
+    """An answer the owner gave in their own words is in force once they have seen what it holds."""
+
+    WORDS = 'Neither. "This quarter" first,\nthe rest can wait. '
+    HOLDS = "Backfill this quarter's orders before the release, e.g. October, and the rest next week."
+
+    def asked(self, version=8, **changes):
+        self.start(version)
+        self.saved(self.choice(**changes))
+        self.ok("shown", "D2", "--where", "reply 1")
+
+    def force(self, ident="D2"):
+        return DECISIONS.in_force(DECISIONS.find(DECISIONS.load(self.ledger), ident, self.ledger))
+
+    def own(self, *args, holds=HOLDS):
+        return self.run_cli("answer", "D2", "--choice", "other", "--words", self.WORDS, "--where", "message 2",
+                            *(("--holds", holds) if holds else ()), *args)
+
+    def test_the_words_are_kept_and_the_showing_puts_the_sentence_in_force(self):
+        self.asked()
+        done = self.own()
+        self.assertEqual(done.code, 0, done.err)
+        self.assertIn(f'"D2: I read your answer as: {self.HOLDS} Reply \'no\' to correct it."', done.out)
+        record = self.record("D2")
+        self.assertEqual((record["ruling"]["words"], record["holds"], record["ruling"].get("choice")),
+                         (self.WORDS, self.HOLDS, None))
+        self.assertIsNone(self.force())
+        self.assertIn("to confirm", self.ok("list").out)
+        self.ok("shown", "D2", "--where", "reply 3")
+        record = self.record("D2")
+        self.assertEqual((record["shown"]["where"], record["reading"]["shown"]["where"], self.force()),
+                         ("reply 1", "reply 3", "ruling"))
+        self.refused(self.run_cli("answer", "D2", "--holds", "Something else."), "answered once")
+
+    def test_a_veto_keeps_the_words_and_waits_for_a_new_sentence(self):
+        self.asked()
+        self.own()
+        self.ok("shown", "D2", "--where", "reply 3")
+        self.ok("veto", "D2", "--words", "No, only Ohio.", "--where", "message 4")
+        record = self.record("D2")
+        self.assertEqual((record["ruling"]["words"], record.get("holds"), record["reading"]["shown"], self.force()),
+                         (self.WORDS, None, None, None))
+        self.assertEqual([(v["holds"], v["words"]) for v in record["reading"]["vetoed"]],
+                         [(self.HOLDS, "No, only Ohio.")])
+        before = self.files()
+        self.refused(self.run_cli("shown", "D2", "--where", "reply 5"), "no sentence", "--holds")
+        self.refused(self.run_cli("answer", "D2", "--holds", "Ohio only.", "--words", "Other words."), "--holds alone")
+        self.assertEqual(self.files(), before)
+        self.assertEqual(self.run_cli("answer", "D2", "--holds", "Backfill Ohio's orders.").code, 0)
+        self.assertIsNone(self.force())
+        self.ok("shown", "D2", "--where", "reply 5")
+        self.assertEqual((self.record("D2")["holds"], self.force()), ("Backfill Ohio's orders.", "ruling"))
+
+    def test_the_sentence_is_one_of_at_most_40_words_and_a_version_7_ledger_takes_none(self):
+        self.asked()
+        before = self.files()
+        for holds in ("Backfill now. Ship later.", "Backfill now? ship later", "Backfill now.\nShip later.",
+                      "word " * 41, " "):
+            with self.subTest(holds=holds):
+                self.refused(self.own(holds=holds), "nothing was saved", "one sentence of at most 40 words")
+                self.assertEqual(self.files(), before)
+        self.assertEqual(self.own(holds="word " * 39 + "3.5.").code, 0)
+        self.asked(version=7)
+        before = self.files()
+        for args, needle in (((), "--choice other"), (("--choice", "a", "--holds", "Ship."), "--holds")):
+            done = self.run_cli("answer", "D2", "--source", "owner", "--where", "message 2", "--words", "x",
+                                *(args or ("--choice", "other")))
+            self.refused(done, needle, "run migrate first")
+        self.assertEqual(self.files(), before)
+        self.ok("answer", "D2", "--source", "owner", "--where", "message 2", "--words", "Do what you think.")
+        self.assertEqual(self.force(), "ruling")
+
+    def test_an_answer_that_names_no_option_waits_and_all_recommended_does_not(self):
+        self.asked()
+        done = self.ok("answer", "D2", "--source", "owner", "--where", "message 2", "--words", "Do this quarter first.")
+        self.assertIn("answer D2 --holds", done.out)
+        self.assertIsNone(self.force())
+        self.saved(self.choice())
+        self.ok("shown", "D3", "--where", "reply 1")
+        self.ok("answer", "D3", "--source", "owner", "--where", "message 3", "--words", "All recommended.")
+        self.assertEqual((self.record("D3")["ruling"]["choice"], self.force("D3")), (1, "ruling"))
+
+    def test_a_direction_waits_too_and_a_later_decision_can_still_replace_one_that_waits(self):
+        self.asked()
+        self.own()
+        self.saved({**FILLED["direction"], "supersedes": ["D2"]})
+        self.assertEqual((self.record("D2")["supersededBy"]["by"], self.force("D3")), ("D3", None))
+        self.ok("veto", "D3", "--words", "Not that.")
+        self.assertEqual(DECISIONS.load(self.ledger)["entries"][-1]["question"], FILLED["direction"]["words"].strip())
+
+
 class Version7(FormsTest):
     def test_a_choice_is_stored_in_todays_shape(self):
         self.start(7)

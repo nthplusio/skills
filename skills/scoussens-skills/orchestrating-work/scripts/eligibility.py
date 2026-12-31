@@ -304,9 +304,13 @@ def first_refusal(snapshot, assignment, handle, stage, at):
                       "delete its hold, run sync and then next")
     if asks := assignment["asks"]:
         which = "; ".join(f"{ask['id']} ({' '.join(ask['question'].split())})" for ask in asks)
+        ids = [ask["id"] for ask in asks]
+        if all(ask.get("toConfirm") for ask in asks):
+            return refuse("decision", f"{name} waits on decision {which}, answered in the owner's own words and not "
+                          f"yet confirmed; {stop}follow the step next gives for it first", decisions=ids)
         return refuse("decision", f"{name} waits on decision {which}, which the owner has to answer first; "
                       f"{stop}see it with `{snapshot['listDecisions']}`, and once the owner has answered it, run next",
-                      decisions=[ask["id"] for ask in asks])
+                      decisions=ids)
     if name in snapshot["heldForReview"]:
         return refuse("decision-review", f"{name} depends on a changed decision; {stop}review-decisions before launching")
     if authority := snapshot["authorityHolds"].get(name):

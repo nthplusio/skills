@@ -898,7 +898,7 @@ def proof(run, host, source, principal, *, decision=None, part=None, words=None,
     if part is not None and decision not in scoped(run):
         raise Refusal("Check the decision's task blocks or plan.decisionIds in the correct run.")
     entry, ref, at = shown[decision]
-    if entry["status"] != "open" and decisions.in_force(entry) != "ruling":
+    if entry["status"] != "open" and not (entry["status"] == "answered" and decisions.ruled(entry)):
         raise Refusal("Check the current decision and ask about the replacement instead.")
     label = picks[decision]
     option = reply["text"] if label in ("command", "done") else entry["options"][ord(label) - 97]
