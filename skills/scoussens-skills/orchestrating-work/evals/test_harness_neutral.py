@@ -122,7 +122,7 @@ class NoReader(goals.GoalRuns):
 
     def assert_asks_nothing_impossible(self):
         told = self.told()
-        self.assertNotRegex(told, r"reply-card|host receipt")
+        self.assertNotRegex(told, r"reply-card|host receipt|observation")
         return told
 
     def held(self):

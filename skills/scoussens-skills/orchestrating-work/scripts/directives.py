@@ -65,7 +65,8 @@ def authority(run, decision, purpose, **fields):
     link = getattr(run, "goal", {}).get("rulings", {}).get(decision)
     if not link or link["ruling"] != quality.fingerprint(run.ledger, decision):
         card = f". {amp_cards.REQUIREMENT_FORM}" if purpose == "amend" and intake.lead_host(run) else ""
-        raise Refusal(f"{decision} needs a current original observation; use link-ruling --purpose {purpose}{card}")
+        lacks = "needs a current original observation" if intake.has_adapter() else "is not linked to this goal"
+        raise Refusal(f"{decision} {lacks}; use link-ruling --purpose {purpose}{card}")
     old = link["observation"]
     if purpose == "amend" and "ampStamp" in old["permission"] and old["permission"].get("purpose") != purpose:
         raise Refusal(f"{decision} does not approve a change to a requirement. {amp_cards.REQUIREMENT_FORM}")
