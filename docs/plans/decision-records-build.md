@@ -1,4 +1,4 @@
-<!-- orchestration-plan: decision-records-build 3e6ea7a1b3e8630a80b67e1611da8293b696bbdf7307119c23f55aab073c535e -->
+<!-- orchestration-plan: decision-records-build 9951c0079290a2232f4f4d4648786e3caa2baa1a54144ff5cd568bb87aec43bf -->
 # Decisions become checked records any agent can look up
 
 orchestrate the work
@@ -144,7 +144,7 @@ orchestrate the work
   - The handoff gives a verdict with the command run and what it printed for each of the thirteen run criteria on the head commit of pull request 4, and names that commit.
   - The handoff reports the result of `npm run verify` on that commit, the trial results against main, and the word total of the two skills against the 59,194 that criterion 12 allows.
   - The handoff says, for each of the four pull requests, which checkboxes in docs/plans/decision-records.md hold and which do not.
-- close-without-store (success): Let the lead close a finished worker whose result is already safe without first setting up a durable store for the run's records, while every effect that a lost record could not explain still waits for one.
+- close-without-store (running): Let the lead close a finished worker whose result is already safe without first setting up a durable store for the run's records, while every effect that a lost record could not explain still waits for one.
   - In a run with local-only storage, a finished worker whose task is integrated, whose handoff is saved and which holds no unique evidence is listed under `next.toClose`, and recording the archive effect and its closure succeeds.
   - In the same run a worker with unintegrated file changes, one holding unique evidence, one under `retain`, and any worker when `closeWorkers` is false are each still not closable, with the reason named.
   - With local-only storage, push, open-pr, delete and transfer effects are still refused with the durable-checkpoint message, and with a current store every effect behaves as it does at the starting commit.
@@ -262,13 +262,14 @@ orchestrate the work
   - The handoff gives the word count of decision-needed's and orchestrating-work's SKILL.md and references before and after, and the total has not grown.
   - Verify: Run every skill's unittest discovery on Python 3.12 with the session variables unset, then `npm run verify` on 3.12 and on 3.11.
   - Commit: e91b15b39d40e35077017d0b38585a83872c1cc5
-- pr1-shallow-tests (running): Make pull request 1's branch pass its own tests in a checkout without Git history, which is how CI runs them, without changing what the tests prove when history is present.
+- pr1-shallow-tests (integrated): Make pull request 1's branch pass its own tests in a checkout without Git history, which is how CI runs them, without changing what the tests prove when history is present.
   - Depends on: brief-recommended
   - In a `git clone --depth 1` of the task's head commit, every test in orchestrating-work/evals/test_upgrade.py passes on Python 3.12 and on Python 3.11; the handoff holds both summaries, and the 16 failures and 2 errors reproduced on the starting commit the same way.
   - In a checkout with full history, orchestrating-work's whole test discovery passes on the head commit and runs the same number of tests as on the starting commit, with none newly skipped.
   - The change touches only files under skills/scoussens-skills/orchestrating-work/evals/.
   - `npm run verify` exits 0 in a `git clone --depth 1` of the head commit after `npm ci`, with Python 3.12 as `python3`; the handoff holds its JSON result.
   - Verify: In a depth-1 clone of the head: test_upgrade.py on Python 3.12 and 3.11, then `npm run verify` on 3.12. In the full checkout: orchestrating-work's discovery.
+  - Commit: 7c6878802015d2a0db786f6390a55344e6567848
 - kickoff-authority (pending): Let a run do what its owner settled at kickoff without typed permission lines: push its branches, open its pull request, keep its records, and merge its own stacked branches into its integration branch once each has passed its independent check and CI, while merging into the default branch stays the owner's.
   - Depends on: review-fixes, check-close
   - In a run whose plan has `authority.pushBranches` and `openPullRequest` true and no grants, `effect --intend push` and `effect --intend open-pr` are authorized; with either false and no grant the same effect is refused; a live owner prohibition refuses it even when the plan says true. Tests cover all three and fail on the starting commit where the behaviour changed.
@@ -311,11 +312,11 @@ orchestrate the work
 - O7 · current (planned) · R4, A4 · Each decision is one script-written JSON file behind the same `load()`, with a token over the records (pull request 2) · record-files, check-pr2
 - O8 · current (planned) · R6 · An answer in the owner's own words is kept verbatim with one `holds` sentence shown once (pull request 2) · own-words, check-pr2
 - O9 · current (planned) · R9 · A ledger changes format only through an explicit `migrate`, rehearsed on the copy (pull request 2) · record-files, forms, check-pr2
-- O10 · upcoming (planned) · R7, A2 · Bounded lookups `find`, `show`, `trace` and `for-task`, with partial supersession traced (pull request 3) · lookups, brief-snapshot, check-final · waits on trials-final, close-without-store, reader-recorded, check-neutral, pr1-shallow-tests, check-authority, neutral-findings
-- O11 · upcoming (planned) · R10 · `check --docs` reports citations of superseded decisions (pull request 4) · doc-check, check-final · waits on trials-final, close-without-store, reader-recorded, check-neutral, pr1-shallow-tests, check-authority, neutral-findings
-- O12 · upcoming (planned) · R11 · `stop-check` holds the lead until a new ruling has a follow-up or a recorded 'nothing follows' (pull request 4) · ruling-follow-up, check-final · waits on trials-final, close-without-store, reader-recorded, check-neutral, pr1-shallow-tests, check-authority, neutral-findings
-- O13 · upcoming (planned) · R12 · The two skills' reading load on the last pull request's head is within 10% of main · callers, lookups, check-final · waits on trials-final, close-without-store, reader-recorded, check-neutral, pr1-shallow-tests, check-authority, neutral-findings
-- O14 · upcoming (planned) · R5 · A ruling supersedes a named part of an earlier decision in the same save, and `trace` shows that history (pull requests 2 and 3) · forms, lookups, check-final · waits on trials-final, close-without-store, reader-recorded, check-neutral, pr1-shallow-tests, check-authority, neutral-findings
+- O10 · upcoming (planned) · R7, A2 · Bounded lookups `find`, `show`, `trace` and `for-task`, with partial supersession traced (pull request 3) · lookups, brief-snapshot, check-final · waits on trials-final, close-without-store, reader-recorded, check-neutral, check-authority, neutral-findings
+- O11 · upcoming (planned) · R10 · `check --docs` reports citations of superseded decisions (pull request 4) · doc-check, check-final · waits on trials-final, close-without-store, reader-recorded, check-neutral, check-authority, neutral-findings
+- O12 · upcoming (planned) · R11 · `stop-check` holds the lead until a new ruling has a follow-up or a recorded 'nothing follows' (pull request 4) · ruling-follow-up, check-final · waits on trials-final, close-without-store, reader-recorded, check-neutral, check-authority, neutral-findings
+- O13 · upcoming (planned) · R12 · The two skills' reading load on the last pull request's head is within 10% of main · callers, lookups, check-final · waits on trials-final, close-without-store, reader-recorded, check-neutral, check-authority, neutral-findings
+- O14 · upcoming (planned) · R5 · A ruling supersedes a named part of an earlier decision in the same save, and `trace` shows that history (pull requests 2 and 3) · forms, lookups, check-final · waits on trials-final, close-without-store, reader-recorded, check-neutral, check-authority, neutral-findings
 - O15 · current (planned) · R13 · Pull requests 2, 3 and 4 are open with full verification passing and trials no worse than main · trials-pr2, trials-pr3, trials-final, check-pr2, check-final
 
 ## Decisions
