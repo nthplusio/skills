@@ -761,6 +761,7 @@
                   "text": {"$ref": "#/$defs/text"},
                   "then": {"$ref": "#/$defs/text", "description": "what happens if the owner picks it"},
                   "in_example": {"$ref": "#/$defs/text", "description": "what it does to the example"},
+                  "grant": {"$ref": "#/$defs/grant"},
                   "recommended": {"$ref": "#/$defs/recommended"}
                 }
               }
@@ -841,6 +842,21 @@
       "properties": {
         "because": {"type": "string", "description": "why, in one clause; empty only on a card from version 7 that gave no reason"},
         "gives_up": {"type": "string", "description": "what choosing it costs, and why that is acceptable"}
+      }
+    },
+    "grant": {
+      "type": "object",
+      "description": "the permission the owner gives by picking this option, which the card prints after its text. orchestrating-work's recorder records it from the verified answer",
+      "required": ["action", "target"],
+      "additionalProperties": false,
+      "properties": {
+        "action": {
+          "enum": ["publish", "spend", "disclose", "delete", "change-access", "archive", "push", "open-pr", "merge", "monitor", "launch"],
+          "errorMessage": "must be one of publish, spend, disclose, delete, change-access, archive, push, open-pr, merge, monitor, launch; the owner types any other permission, such as a transfer",
+          "description": "a guarded action of orchestrating-work's lifecycle.py, except transfer"
+        },
+        "target": {"type": "string", "pattern": "^[^\\s`]+$", "errorMessage": "must be one name without spaces or backticks"},
+        "until": {"$ref": "#/$defs/moment"}
       }
     },
     "consequence": {
