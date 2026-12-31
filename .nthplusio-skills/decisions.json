@@ -1,9 +1,9 @@
 {
-  "schemaVersion": 6,
+  "schemaVersion": 7,
   "published": "https://ampcode.com/artifacts/skills-decisions-0ea8492d-e084-41ef-83ce-7b7bb6dd58b2",
   "notesPublished": null,
   "links": [],
-  "nextId": 74,
+  "nextId": 78,
   "entries": [
     {
       "consequences": null,
@@ -2205,10 +2205,142 @@
         "where": "https://ampcode.com/threads/T-01a28aed-6818-752c-aa1a-ea61ad2dd7e9 (lead reply after the owner chose (a), 21 December)"
       },
       "added": "2026-12-21T19:52:50.752+00:00"
+    },
+    {
+      "id": "D74",
+      "kind": "ask",
+      "question": "Replace your 14 December ruling that every skill uses one decisions file, so that each decision becomes its own file under one ledger per repository?",
+      "recommendation": "(a) Replace it. Each repository keeps one ledger that every skill reads; only its entries move to one file each.",
+      "why": "Your 30 December plan gives each decision its own file. On 14 December you ruled that every skill uses one decisions file. The two conflict, and the goal you approved lists this ruling as owed.",
+      "now": "Pull request 1, which changes no stored format, is being built. Pull requests 2 to 4 wait on this answer.",
+      "example": "",
+      "options": [
+        "Replace it: one ledger per repository, one file per decision. Pull requests 2 to 4 go ahead.",
+        "Keep one file. The run ends with pull request 1 alone: more options and fuller briefs, but no per-decision files, lookups or upgrade command."
+      ],
+      "steps": [],
+      "ifWait": "",
+      "tradeoff": "A large ledger becomes hundreds of small files, and every installed copy of the script must be updated before a ledger is upgraded.",
+      "blocks": [],
+      "after": [],
+      "determination": {
+        "actor": "owner",
+        "level": "balanced",
+        "policyVersion": 1,
+        "row": "irreversible",
+        "criteria": [
+          "R4"
+        ],
+        "evidence": [
+          "D4 is the owner's 14 December ruling that every skill uses one decisions file; the approved goal lists its replacement as an input the owner still owes"
+        ]
+      },
+      "consequences": [],
+      "supersededBy": null,
+      "legacy": false,
+      "status": "open",
+      "ruling": null,
+      "withdrawn": null,
+      "shown": {
+        "at": "2026-12-31T00:16:46.632000+00:00",
+        "where": "M-035NwPojjvwzoagJ45gfXI"
+      },
+      "added": "2026-12-31T00:02:03.720+00:00"
+    },
+    {
+      "id": "D75",
+      "kind": "decided",
+      "question": "A card's total word cap grows by 30 words for each option beyond the fourth; every field and option keeps its own cap.",
+      "recommendation": "",
+      "why": "The lead chose this on 31 December, replacing D38's fixed totals of 170 and 210: the approved goal requires a twelve-option card. Undo by restoring two constants in decisions.py.",
+      "now": "",
+      "example": "",
+      "options": [],
+      "steps": [],
+      "ifWait": "",
+      "tradeoff": "",
+      "blocks": [],
+      "after": [],
+      "determination": {
+        "actor": "lead",
+        "level": "balanced",
+        "policyVersion": 1,
+        "row": "minor-one",
+        "criteria": [
+          "R1"
+        ],
+        "evidence": [
+          "The cap is two constants in decisions.py; changing them back alters no stored card",
+          "Approved criterion 1 requires a twelve-option card, which cannot fit D38's fixed 170 words"
+        ]
+      },
+      "consequences": [],
+      "supersededBy": null,
+      "legacy": false,
+      "status": "standing",
+      "ruling": null,
+      "withdrawn": null,
+      "shown": {
+        "at": "2026-12-31T00:08:37.290000+00:00",
+        "where": "Claimed for delivery; no receipt yet"
+      },
+      "added": "2026-12-31T00:02:09.459+00:00"
+    },
+    {
+      "id": "D76",
+      "kind": "ask",
+      "question": "Will you allow me to push this run's pull request branches to nthplusio/skills?",
+      "recommendation": "Send the line in the step. It covers only branches whose names start with feat/decision-records- and permits no merge.",
+      "why": "The goal you approved ends with four pull requests open, but the recorder lets the lead push only on your own message naming the action and the target.",
+      "now": "Workers may already push their own task branches. Pull request 1's combined branch stays in my checkout until you send this.",
+      "example": "",
+      "options": [],
+      "steps": [
+        "Send `Allow push on origin/feat/decision-records-* for goal decision-records-build-20261231T000254` as a message with nothing else in it."
+      ],
+      "ifWait": "Pull request 1 is built and checked locally but cannot be pushed, so it cannot open and pull request 2's workers cannot start from it.",
+      "tradeoff": "",
+      "blocks": [],
+      "after": [],
+      "determination": null,
+      "consequences": [],
+      "supersededBy": null,
+      "legacy": false,
+      "status": "open",
+      "ruling": null,
+      "withdrawn": null,
+      "shown": null,
+      "added": "2026-12-31T00:05:51.147+00:00"
+    },
+    {
+      "id": "D77",
+      "kind": "ask",
+      "question": "Will you allow me to open this run's pull requests on nthplusio/skills?",
+      "recommendation": "Send the line in the step. It permits opening pull requests on that repository for this goal and no merge.",
+      "why": "The goal you approved ends with four pull requests open, but the recorder lets the lead open one only on your own message naming the action and the target.",
+      "now": "No pull request exists for this run yet. Pull request 1 is being built.",
+      "example": "",
+      "options": [],
+      "steps": [
+        "Send `Allow open-pr on nthplusio/skills for goal decision-records-build-20261231T000254` as a message with nothing else in it."
+      ],
+      "ifWait": "Finished branches sit on the remote with no pull request, so CI does not run on them and nothing reaches you for review.",
+      "tradeoff": "",
+      "blocks": [],
+      "after": [],
+      "determination": null,
+      "consequences": [],
+      "supersededBy": null,
+      "legacy": false,
+      "status": "open",
+      "ruling": null,
+      "withdrawn": null,
+      "shown": null,
+      "added": "2026-12-31T00:05:51.253+00:00"
     }
   ],
   "documentRequired": true,
-  "publishedRevision": "cc98c6bd3e56b33ac6f32f30f39faf0ec0fbfebe80ebba9b535e03d19d7efbcf",
+  "publishedRevision": "5fbcff79ae7e71de67b8ff794010e97d5a546bc30344f740fc235cf201aa5c1a",
   "publishedBlockers": [
     "66690c66601ea3d017a021ec6857588a510547bd435c4e94d01561c7744a440f",
     "2e17d4783c76f0c9e17d7060ac1b4af7874d08c275ec8673c84c1d5b925a7661",
