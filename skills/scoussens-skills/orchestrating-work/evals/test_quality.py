@@ -134,7 +134,7 @@ class Quality(Workspace):
 
     def ask(self, ruling=None, block=None):
         """An owner ask, answered when ruling is given. Returns its id."""
-        args = ["add", "--question", "Which way?", "--recommendation", "This way, which is faster.",
+        args = ["add", "--question", "Which way?", "--recommend", "a", "--because", "It is faster.",
                 "--why", "The lead raised it.", "--now", "Nothing is built.", "--option", "this way",
                 "--option", "that way"] + (["--block", block] if block else [])
         self.decide(*args)

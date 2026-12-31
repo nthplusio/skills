@@ -27,7 +27,7 @@ FIXTURE = SKILL / "evals" / "fixtures" / "ledger-all-statuses.json"
 VERSION_1 = SKILL / "evals" / "fixtures" / "ledger-version-1.json"  # the shape that held a free-form card
 VERSION_4 = SKILL / "evals" / "fixtures" / "ledger-version-4.json"  # before follow-ups and supersession
 # The fields every ask needs, for a test that is about something else.
-ASK = ("--recommendation", "Take the first.", "--why", "The owner asked.", "--now", "Nothing has started.",
+ASK = ("--recommend", "a", "--because", "It comes first.", "--why", "The owner asked.", "--now", "Nothing has started.",
        "--option", "first", "--option", "second")
 WHY = ("--why", "Chosen by the lead.")
 MOMENT = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(\+|-)\d{2}:\d{2}$")
@@ -90,7 +90,9 @@ class CliTest(unittest.TestCase):
         """One entry with the least a card needs; more holds further flags by field name, such as tradeoff."""
         args = ["add", "--kind", kind, "--question", question, "--why", why]
         if kind == "ask":
-            args += ["--recommendation", recommendation, "--now", now]
+            args += ["--recommend", "a", "--because", "It comes first."] if options else \
+                ["--recommendation", recommendation]
+            args += ["--now", now]
             for option in options:
                 args += ["--option", option]
         for name in blocks:
@@ -352,8 +354,9 @@ class Lifecycle(CliTest):
         self.assertEqual(self.entry("D1")["blocks"], names)
 
     def test_options_and_recommendation_are_stored(self):
-        self.add("A?", options=["one", "two words"], recommendation="Take one.")
-        self.assertEqual((self.entry("D1")["options"], self.entry("D1")["recommendation"]), (["one", "two words"], "Take one."))
+        self.add("A?", options=["one", "two words"])
+        self.assertEqual((self.entry("D1")["options"], self.entry("D1")["recommendation"]),
+                         (["one", "two words"], "(a) one. It comes first."))
         self.add("B", kind="decided")
         self.assertEqual((self.entry("D2")["options"], self.entry("D2")["recommendation"], self.entry("D2")["blocks"]), ([], "", []))
 
@@ -385,7 +388,7 @@ class Lifecycle(CliTest):
 class Edit(CliTest):
     def setUp(self):
         super().setUp()
-        self.add("Q?", options=["a", "b"], recommendation="rec", blocks=["x"])
+        self.add("Q?", options=["a", "b"], blocks=["x"])
         self.ok("shown", "D1", "--where", "reply 1")
 
     def test_a_shown_card_refuses_changes_to_each_field(self):
@@ -418,12 +421,14 @@ class Edit(CliTest):
         before = self.ledger.read_bytes()
         original = self.entry("D1")
         at = "2026-12-21T12:00:00+00:00"
-        self.assertEqual(self.ok("replace", "D1", "--option", "x", "--option", "y", "--at", at).out, "D2\n")
+        self.assertEqual(self.ok("replace", "D1", "--option", "x", "--option", "y", "--recommend", "b", "--because",
+                                 "It is newer.", "--at", at).out, "D2\n")
         self.assertEqual(self.ledger.with_suffix(".json.bak").read_bytes(), before)
         old, new = self.data()["entries"]
         self.assertEqual(old["supersededBy"]["by"], "D2")
         self.assertEqual(old, dict(original, status="superseded", supersededBy=old["supersededBy"]))
-        self.assertEqual(new, dict(original, id="D2", replaces="D1", options=["x", "y"], shown=None, added=at))
+        self.assertEqual(new, dict(original, id="D2", replaces="D1", options=["x", "y"],
+                                   recommendation="(b) y. It is newer.", shown=None, added=at))
         self.assertEqual(json.loads(self.ok("list", "--unshown", "--json").out), [new])
         self.assertIn("D1 ask superseded; replaced by D2; Q?", self.ok("list").out)
         self.assertIn("D1 replaced by D2", self.ok("check").out)
@@ -511,13 +516,13 @@ class Edit(CliTest):
 
     def test_a_value_that_does_not_change_keeps_shown(self):
         shown = self.entry("D1")["shown"]
-        self.ok("edit", "D1", "--question", "Q?", "--recommendation", "rec", "--option", "a", "--option", "b",
-                "--why", "The owner asked.")
+        self.ok("edit", "D1", "--question", "Q?", "--recommend", "a", "--because", "It comes first.", "--option", "a",
+                "--option", "b", "--why", "The owner asked.")
         self.assertEqual(self.entry("D1")["shown"], shown)
 
     def test_edit_replaces_options_wholesale(self):
         self.add("Unseen?")
-        self.ok("edit", "D2", "--option", "c", "--option", "d")
+        self.ok("edit", "D2", "--option", "c", "--option", "d", "--recommend", "b", "--because", "It is newer.")
         self.assertEqual(self.entry("D2")["options"], ["c", "d"])
 
     def test_edit_refuses_what_it_cannot_do(self):
@@ -1098,7 +1103,7 @@ class Card(CliTest):
 
     def test_an_ask_reads_question_recommendation_then_what_the_owner_needs(self):
         self.ok("add", "--question", "Backfill before Friday, or ship with new orders only?",
-                "--recommendation", "Ship Friday and backfill next week.", "--why", "Finance asked for a tax region.",
+                "--recommend", "b", "--because", "The release stays on Friday.", "--why", "Finance asked for a tax region.",
                 "--now", "Only new orders fill the column.", "--example", "Order 88231 waits a week with (b).",
                 "--option", "Backfill first. The release moves to Monday.",
                 "--option", "Ship now and backfill next week.", "--tradeoff", "A week of incomplete reports.",
@@ -1106,7 +1111,7 @@ class Card(CliTest):
         self.assertEqual(self.ok("card", "D1").out, "\n".join([
             "**D1. Backfill before Friday, or ship with new orders only?**",
             "",
-            "**Recommendation:** Ship Friday and backfill next week.",
+            "**Recommendation:** (b) Ship now and backfill next week. The release stays on Friday.",
             "",
             "- **Why it's asked:** Finance asked for a tax region.",
             "- **Now:** Only new orders fill the column.",
@@ -1156,6 +1161,130 @@ class Card(CliTest):
         self.assertEqual(sorted(p.name for p in self.ledger.parent.iterdir()), ["decisions.json", "decisions.md"])
 
 
+class ManyOptions(CliTest):
+    """A card holds up to 26 options, and its recommendation is one of them."""
+
+    def card(self, count, *flags, recommend="b"):
+        options = [flag for index in range(count) for flag in ("--option", f"Choice number {index + 1}.")]
+        return ["add", "--question", "Which one?", "--why", "Two teams differ.", "--now", "Nothing has started.",
+                "--recommend", recommend, "--because", "It costs least.", *options, *flags]
+
+    def test_five_and_twelve_options_print_one_letter_each(self):
+        for count, letters in ((5, "abcde"), (12, "abcdefghijkl")):
+            with self.subTest(count=count):
+                ident = self.ok(*self.card(count, recommend=letters[-1])).out.strip()
+                printed = self.ok("card", ident).out
+                for index, letter in enumerate(letters):
+                    self.assertIn(f"  - ({letter}) Choice number {index + 1}.\n", printed)
+                self.assertEqual(self.entry(ident)["recommendation"],
+                                 f"({letters[-1]}) Choice number {count}. It costs least.")
+
+    def test_the_whole_card_cap_grows_only_past_four_options(self):
+        def add(count, tradeoff):
+            # One word of question, 10 each of why and now, 29 of recommendation: 50 before the options, which
+            # hold 20 words and then 30 each.
+            options = [flag for index in range(count) for flag in ("--option", sentence(30 if index else 20))]
+            return self.run_cli("add", "--question", "A?", "--why", sentence(10), "--now", sentence(10),
+                                "--recommend", "a", "--because", sentence(8), "--tradeoff", sentence(tradeoff),
+                                *options)
+
+        for count, cap in ((4, 170), (5, 200), (12, 410)):
+            with self.subTest(count=count):
+                self.refused(add(count, 11), f"the card is {cap + 1} words", f"holds {cap}")
+                self.assertEqual(add(count, 10).code, 0)
+
+    def test_the_recommendation_is_built_from_the_option_it_names(self):
+        self.ok(*self.card(3))
+        self.assertEqual(self.entry("D1")["recommendation"], "(b) Choice number 2. It costs least.")
+        self.ok("edit", "D1", "--recommend", "C", "--because", "It is safest.")
+        self.assertEqual(self.entry("D1")["recommendation"], "(c) Choice number 3. It is safest.")
+        self.ok("edit", "D1", "--no-recommendation", "Finance has not priced any.")
+        self.assertIn("**Recommendation:** None. Finance has not priced any.\n", self.ok("card", "D1").out)
+
+    def test_a_recommendation_apart_from_the_options_is_refused_and_nothing_is_saved(self):
+        self.ok(*self.card(3))
+        before = self.ledger.read_bytes()
+        free = ["add", "--question", "B?", "--why", "w", "--now", "n", "--option", "x", "--option", "y"]
+        for call, needles in (
+                (self.card(3, recommend="d"), ["--recommend d names no option", "(a) to (c)"]),
+                ([*free, "--recommendation", "Take y."], ["--recommend LETTER --because", "--no-recommendation"]),
+                (["edit", "D1", "--recommendation", "Take the last."], ["--recommend LETTER --because"]),
+                (["edit", "D1", "--recommend", "a"], ["--because"]),
+                (["edit", "D1", "--option", "New one.", "--option", "Other one."], ["restate"]),
+                (["replace", "D1", "--option", "New one.", "--option", "Other one."], ["restate"]),
+                (["edit", "D1", "--no-options", "--step", "Sign in."], ["restate", "--recommendation TEXT"])):
+            with self.subTest(call=call[:2]):
+                self.refused(self.run_cli(*call), *needles)
+                self.assertEqual(self.ledger.read_bytes(), before)
+
+    def test_one_refusal_names_every_fault(self):
+        self.ok(*self.card(2))
+        before = self.ledger.read_bytes()
+        self.refused(self.run_cli("add", "--question", "A statement.", "--why", sentence(41), "--recommend", "z",
+                                  "--because", "r", "--option", "x", "--option", sentence(31), "--after", "D9",
+                                  "--at", "today", "--level", "low"),
+                     "question mark", "--why is 41 words", "names no option", "--option 2 is 31 words", "D9",
+                     "--at today", "--row", "an ask needs --now")
+        self.refused(self.run_cli("edit", "D1", "--why", sentence(41), "--now", sentence(41), "--option", "one"),
+                     "--why is 41 words", "--now is 41 words", "at least two --option", "restate")
+        self.refused(self.run_cli("add", "--question", "B?", "--why", "w", "--now", "n", "--recommendation", "r",
+                                  "--step", " ", "--block", ""),
+                     "entries[1].steps[0]", "entries[1].blocks[0]")
+        self.assertEqual(self.ledger.read_bytes(), before)
+
+    def test_a_fault_only_the_save_would_find_is_named_with_the_rest(self):
+        self.add("Which one?")
+        before = self.ledger.read_bytes()
+        self.refused(self.run_cli("add", "--kind", "decided", "--question", "Kept it.", "--why", sentence(41),
+                                  "--level", "low", "--row", "material-one", "--policy-version", "1"),
+                     "--why is 41 words", "requires the owner")
+        self.refused(self.run_cli("add", "--why", sentence(41)), "--question", "--why is 41 words")
+        self.refused(self.run_cli("replace", "D1", "--why", sentence(41), "--at", "today"),
+                     "--why is 41 words", "--at today")
+        self.assertEqual(self.ledger.read_bytes(), before)
+
+
+class AnswerSupersedes(CliTest):
+    """A ruling and the decisions it replaces are one save."""
+
+    def ruled(self, question, *flags):
+        ident = self.add(question)
+        self.ok("shown", ident, "--where", "reply")
+        self.ok("answer", ident, "--ruling", "yes", *flags)
+        return ident
+
+    def test_one_command_records_the_ruling_and_what_it_replaces(self):
+        self.ruled("One?")
+        self.add("A choice", kind="decided")
+        self.add("Three?")
+        self.ok("shown", "D3", "--where", "reply")
+        self.assertEqual(self.ok("answer", "D3", "--ruling", "no", "--supersedes", "D1", "--supersedes", "d2").out,
+                         "D3 answered; superseded D1, D2\n")
+        self.assertEqual([self.entry(i)["supersededBy"]["by"] for i in ("D1", "D2")], ["D3", "D3"])
+        self.assertEqual([self.entry(i)["status"] for i in ("D1", "D2", "D3")], ["answered", "superseded", "answered"])
+        self.assertEqual(self.entry("D1")["supersededBy"]["at"], self.entry("D3")["ruling"]["at"])
+
+    def test_it_refuses_wherever_supersede_does_and_saves_nothing(self):
+        self.ruled("In force?")  # D1
+        self.ruled("Replaced already?")  # D2
+        self.ruled("Its successor?", "--supersedes", "D2")  # D3
+        self.add("Still open?")  # D4
+        self.ruled("Owes work?")  # D5
+        self.ok("consequence", "D5", "--kind", "work", "--what", "Change the form.", "--task", "one/form")
+        self.ruled("Ruled later?", "--at", "2999-01-01T00:00:00Z")  # D6
+        self.add("The new one?")  # D7
+        self.ok("shown", "D7", "--where", "reply")
+        before = self.ledger.read_bytes()
+        for old, needle in (("D7", "cannot supersede itself"), ("D4", "only a decision in force"),
+                            ("D2", "superseded by D3"), ("D5", "still owes D5.1"), ("D6", "not the later ruling"),
+                            ("D99", "no entry")):
+            with self.subTest(old=old):
+                result = self.run_cli("answer", "D7", "--source", "owner", "--where", "message", "--ruling", "no",
+                                      "--supersedes", "D1", "--supersedes", old)
+                self.refused(result, "nothing was saved", needle)
+                self.assertEqual(self.ledger.read_bytes(), before)
+
+
 def sentence(count, end="."):
     return " ".join(["word"] * (count - 1) + ["end" + end])
 
@@ -1171,7 +1300,11 @@ class Limits(CliTest):
         out = []
         for name, value in fields.items():
             out += ["--" + name, value]
-        return out + (["--step", "Sign in."] if "if-wait" in changed else ["--option", "first", "--option", "second"])
+        if "if-wait" in changed or "recommendation" in changed:  # only a card with steps takes free text
+            return out + ["--step", "Sign in."]
+        at = out.index("--recommendation")
+        out[at:at + 2] = ["--recommend", "a", "--because", "It comes first."]
+        return out + ["--option", "first", "--option", "second"]
 
     def test_each_field_takes_its_cap_and_not_a_word_more(self):
         for name, cap in self.CAPS.items():
@@ -1184,20 +1317,23 @@ class Limits(CliTest):
                 self.assertEqual(self.ok("add", *self.flags(**{name: sentence(cap, end)})).out, "D1\n")
 
     def test_options_and_steps_are_few_and_short(self):
-        base = ["add", "--question", "A?", "--recommendation", "r", "--why", "w", "--now", "n"]
-        five = [flag for index in range(5) for flag in ("--option", f"choice {index}")]
-        self.refused(self.run_cli(*base, *five), "5 --option", "holds 4")
+        card = ["add", "--question", "A?", "--why", "w", "--now", "n"]
+        base = [*card, "--recommend", "a", "--because", "r"]
+        many = [flag for index in range(27) for flag in ("--option", f"choice {index}")]
+        self.refused(self.run_cli(*base, *many), "27 --option", "holds 26")
         self.refused(self.run_cli(*base, "--option", "short", "--option", sentence(31)), "--option 2 is 31 words", "30")
-        self.refused(self.run_cli(*base, "--step", sentence(41)), "--step 1 is 41 words", "40")
+        steps = [*card, "--recommendation", "r"]
+        self.refused(self.run_cli(*steps, "--step", sentence(41)), "--step 1 is 41 words", "40")
         six = [flag for index in range(6) for flag in ("--step", f"step {index}")]
-        self.refused(self.run_cli(*base, *six), "6 --step", "holds 5")
+        self.refused(self.run_cli(*steps, *six), "6 --step", "holds 5")
         self.assertFalse(self.ledger.exists())
-        self.ok(*base, *five[:8])
+        self.ok(*base, *many[:52])
         self.ok(*base, "--option", "short", "--option", sentence(30))
 
     def test_the_whole_card_has_a_cap_and_an_example_raises_it(self):
         # The question is 1 word; with 35 + 40 + 40 + 40 and two options of 7, the card is 170 words.
-        fields = self.flags(recommendation=sentence(35), why=sentence(40), now=sentence(40), tradeoff=sentence(40))[:-4]
+        fields = ["--question", "A?", "--recommend", "a", "--because", sentence(27), "--why", sentence(40),
+                  "--now", sentence(40), "--tradeoff", sentence(40)]  # (a), 7 words of its option and 27 more
         at_cap = ["--option", sentence(7), "--option", sentence(7)]
         over = ["--option", sentence(7), "--option", sentence(8)]
         self.refused(self.run_cli("add", *fields, *over), "the card is 171 words", "holds 170", "decisions.py notes")
@@ -1206,12 +1342,14 @@ class Limits(CliTest):
         self.refused(self.run_cli("add", *fields, *over, "--example", sentence(40)), "211 words", "holds 210")
 
     def test_an_ask_needs_what_the_owner_rules_from(self):
-        whole = dict(zip(("question", "recommendation", "why", "now"), ("A?", "r", "w", "n")))
-        for missing in ("recommendation", "why", "now"):
+        whole = {"question": ["--question", "A?"], "recommend": ["--recommend", "a", "--because", "r"],
+                 "why": ["--why", "w"], "now": ["--now", "n"]}
+        for missing in ("recommend", "why", "now"):
             with self.subTest(missing=missing):
-                flags = [flag for name, value in whole.items() if name != missing for flag in ("--" + name, value)]
+                flags = [flag for name, pair in whole.items() if name != missing for flag in pair]
                 self.refused(self.run_cli("add", *flags, "--option", "a", "--option", "b"), f"an ask needs --{missing}")
-        base = [flag for name, value in whole.items() for flag in ("--" + name, value)]
+        base = [flag for name, pair in whole.items() if name != "recommend" for flag in pair]
+        base += ["--recommendation", "r"]
         self.refused(self.run_cli("add", *base), "at least two --option", "--step")
         self.refused(self.run_cli("add", *base, "--option", "only one"), "at least two --option")
         self.refused(self.run_cli("add", *base, "--option", "a", "--option", "b", "--step", "s"), "not both")
@@ -1773,7 +1911,8 @@ class EarlierShape(CliTest):
         self.refused(self.run_cli("edit", "D1", "--tradeoff", "A cost."), "replace D1")
         self.refused(self.run_cli("replace", "D1", "--tradeoff", "A cost."), "recorded before cards had fields", "--why")
         self.assertEqual(self.ledger.read_bytes(), before)
-        self.ok("replace", "D1", "--why", "Two branches are active.", "--now", "No pull request is open.")
+        self.ok("replace", "D1", "--why", "Two branches are active.", "--now", "No pull request is open.",
+                "--recommend", "a", "--because", "It is the default.")
         new = self.entry("D7")
         self.assertEqual((new["legacy"], new["shown"], new["options"]), (False, None, ["main", "release"]))
         self.assertIn("- **Why it's asked:** Two branches are active.", self.ok("card", "D7").out)  # and no note

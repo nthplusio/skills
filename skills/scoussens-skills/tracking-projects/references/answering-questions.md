@@ -38,7 +38,7 @@ owner says a person is no longer asked, record the rule with its date.
    it is asked, where things stand, the options and the tradeoff, with each
    thing it holds up as `--block`. Put the sources checked in the notes file
    from `decisions.py notes <id>`. A question goes to the owner even when research
-   could not recommend anything; say why in `--recommendation`.
+   could not recommend anything; say why in `--no-recommendation`.
 
 Several questions can be researched at once. Track each research thread in
 **Lane work** until it reports. [`decisions.md`](decisions.md) gives every

@@ -10,7 +10,7 @@ The editor passes the fields; `add` prints the id:
 ```bash
 D=<this skill>/scripts/decisions.py
 python3 -B $D add --question "Should a saved layout show the latest version of a Book, or the version it was saved with?" \
-  --recommendation "Always show the latest published version, never a draft." \
+  --recommend a --because "A layout then never shows a stale Book." \
   --why "Books are becoming their own saved definitions so they can be reused, and lane 5 needs a rule for which version a layout shows." \
   --now "The definitions reader returns the latest published version. No meeting and no design source rules on versions." \
   --option "Always the latest published version, never a draft. A Book edit reaches every layout at once." \

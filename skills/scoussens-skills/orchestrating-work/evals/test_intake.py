@@ -3,7 +3,7 @@
 from contextlib import contextmanager, redirect_stderr, redirect_stdout
 from copy import deepcopy
 from datetime import datetime, timezone
-from itertools import product
+from itertools import count, product
 import io
 import json
 import os
@@ -22,6 +22,14 @@ import test_acceptance
 from test_acceptance import GoalRuns
 import test_run
 from test_run import SCRIPT, ago
+
+
+def advice(option):
+    """The flags that recommend a card's first option. An upgrade test writes with an older decisions.py, which takes
+    the option as free text instead."""
+    if test_run.DECISIONS != test_run.SKILL / "scripts" / "decisions.py":
+        return ["--recommendation", option]
+    return ["--recommend", "a", "--because", "It fits."]
 
 
 class AmpFixture(GoalRuns):
@@ -176,8 +184,9 @@ class CardFixture(RequestFixture):
 
     def show(self, key="D1", options=("Use UTC", "Keep local time"), *, at=None, question="Which time zone?",
              claim=False, block="one/dates"):
-        self.ledger("add", "--question", question, "--recommendation", options[0], "--why", "Dates differ",
-                    "--now", "Unsettled", "--option", options[0], "--option", options[1], "--block", block)
+        self.ledger("add", "--question", question, *advice(options[0]), "--why", "Dates differ",
+                    "--now", "Unsettled", *(arg for option in options for arg in ("--option", option)),
+                    "--block", block)
         self.ledger("render")
         if claim:
             self.ok("review-decisions", "--impact", "Check the dates", "--area", "R1", "research", "dates")
@@ -198,6 +207,13 @@ class CardFixture(RequestFixture):
                 "protocolMessageVersion": 1, "createdAt": datetime.now(timezone.utc).isoformat(),
                 "content": [{"type": "text", "text": words},
                 {"type": "text", "text": pointer, "hidden": True}], **fields}
+
+    def offer(self, card, *lines):
+        message = deepcopy(card)
+        block = message["content"][1]
+        block["text"] = "\n".join(["Status update.", "", block["text"], "", "One question open.", "",
+                                   "<suggested-replies>", *lines, "</suggested-replies>"])
+        return message
 
     def record_answer(self, words, key="D1", **kwargs):
         self.ledger("answer", key, "--source", "owner", "--where", kwargs.get("where", "lead"), "--ruling", words,
@@ -311,6 +327,28 @@ class AmpCardReplies(CardFixture):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertNotIn("Use UTC", result.stdout)
         return {p["part"]: p["choice"] for p in json.loads(result.stdout) if p["kind"] == "ruling"}
+
+    def test_a_card_is_answered_by_every_letter_it_has_and_by_no_other(self):
+        for key, count in (("D1", 5), ("D2", 12)):
+            options = [f"Wait {n} h." for n in range(1, count + 1)]
+            last, past = chr(96 + count), chr(97 + count)
+            card = self.show(key, options, question=f"Which wait for {key}?")
+            with self.subTest(count=count):
+                for words in (f"{key}{last}", f"{key[1:]} {last.upper()}."):
+                    self.assertEqual(self.rulings(card, self.answer(words)), {key: last})
+                self.assertEqual(self.rulings(card, self.answer(f"{key}{past}")), {})
+                named = self.offer(card, f"**{key}{last}**", f"**{key}{past}**")
+                self.assertEqual(self.rulings(named, self.answer(f"{key}{last}")), {key: last})
+                self.assertEqual(self.rulings(named, self.answer(f"{key}{past}")), {})
+                # The quoted option's own "12 h" is not a second choice.
+                quoted = f"{key}{last}. {options[-1]}"
+                offered = self.offer(card, f"**{key}{last}.** {options[-1]}")
+                self.assertEqual(self.rulings(offered, self.answer(quoted)), {key: last})
+        self.publish(card, self.answer("D2l"))
+        self.enter()
+        self.refused("reply-card", *self.source, "--text", "D2m", *self.writer())
+        receipt = self.ok("reply-card", *self.source, "--text", "D2l", *self.writer())
+        self.assertIn('"choice": "l"', json.dumps(receipt))
 
     def test_generated_last_display_per_decision(self):
         cards = {"D1": self.show(), "D2": self.show("D2", question="Which second date?")}
@@ -804,6 +842,14 @@ class NumberedReplies(CardFixture):
 
 class HistoricalCards(CardFixture):
     previous = "39ffefa13e2c2ae4aaf3484a95255cd424715b99"
+    upgraded = False
+
+    def show(self, *args, **kwargs):
+        """Until the upgrade, the earlier version writes the card, with its recommendation as free text."""
+        if self.upgraded:
+            return super().show(*args, **kwargs)
+        with patch.object(test_run, "DECISIONS", self.old / "scripts/decisions.py"):
+            return super().show(*args, **kwargs)
 
     def begin(self, slug):
         self.old = Path(self.briefs.name) / "previous"
@@ -827,6 +873,7 @@ class HistoricalCards(CardFixture):
     def upgrade(self):
         subprocess.check_output([sys.executable, "-B", SCRIPT.with_name("recover.py"), "migrate", "--root", self.root,
                                  "--handle", "lead", "--previous-skill", self.old, "--apply", "--cutover"], env=self.env)
+        self.upgraded = True
         self.enter()
 
 
@@ -960,7 +1007,7 @@ class RecordedBatches(unittest.TestCase):
                     "--text", new + "b", *case.writer())
             case.ledger("supersede", other, "--by", new, "--drop-open")
         if action == "replace":
-            case.ledger("replace", other, "--now", "New information")
+            case.ledger("replace", other, "--now", "New information", "--recommend", "a", "--because", "It fits.")
             case.ledger("render")
         for item in case.ok("next")["intake"]:
             case.ok("route", "--request", item["id"], "--role", "lead", "--disposition", "clarification",
@@ -1018,7 +1065,7 @@ class RecordedBatches(unittest.TestCase):
             case.ok(*call, "2", *case.writer())
         case.upgrade()
         self.assertIn("one button", case.refused(*call, "3", *case.writer()))
-        case.ledger("replace", "D1", "--now", "Changed")
+        case.ledger("replace", "D1", "--now", "Changed", "--recommend", "a", "--because", "It fits.")
         case.ledger("render")
         case.enter()
         self.assertEqual(case.ok(*call, "2", *case.writer())["receipt"]["decision"], "D2")
@@ -1082,13 +1129,6 @@ class VoiceCalls(CardFixture):
 
 
 class AmpCardButtons(CardFixture):
-    def offer(self, card, *lines):
-        message = deepcopy(card)
-        block = message["content"][1]
-        block["text"] = "\n".join(["Status update.", "", block["text"], "", "One question open.", "",
-                                   "<suggested-replies>", *lines, "</suggested-replies>"])
-        return message
-
     def accept(self, card, answer):
         self.publish(card, answer)
         self.enter()
@@ -1237,7 +1277,7 @@ class AmpCardButtons(CardFixture):
         question = f"Worker start limit for goal {self.goal}?"
         limit, release = self.launch_options(5)
         self.ledger("add", "--question", question, "--why", "Plan work", "--now", "Unsettled", "--block", "one/dates",
-                    "--recommendation", limit, "--option", limit, "--option", "Remove the worker start limit.")
+                    *advice(limit), "--option", limit, "--option", "Remove the worker start limit.")
         for option in ("Remove the worker start limit.", self.launch_options(goal=self.goal + "-extra")[1], release):
             self.ledger("edit", "D1", "--option", limit, "--option", option)
             self.ledger("render")
@@ -1693,7 +1733,7 @@ class AmpCardFormats(CardFixture):
         self.publish()
         self.enter()
         self.observe()
-        self.ledger("add", "--question", "Choose ~~local~~ time?", "--recommendation", "UTC", "--why", "Dates differ",
+        self.ledger("add", "--question", "Choose ~~local~~ time?", *advice("UTC"), "--why", "Dates differ",
                     "--now", "Unsettled", "--option", "UTC", "--option", "Local", "--block", "one/dates")
         self.ledger("render")
         self.ok("review-decisions", "--impact", "Check dates", "--area", "R1", "research", "dates")
@@ -2479,7 +2519,7 @@ class CardGaps(CardFixture):
 
     def test_a_refused_claim_names_what_it_waits_for(self):
         card = self.show(claim=True)
-        self.ledger("add", "--question", "Which calendar?", "--recommendation", "Solar", "--why", "Dates differ", "--now", "Unsettled",
+        self.ledger("add", "--question", "Which calendar?", *advice("Solar"), "--why", "Dates differ", "--now", "Unsettled",
                     "--option", "Solar", "--option", "Lunar", "--block", "one/dates")
         self.ledger("render")
         self.publish(card)
@@ -2533,6 +2573,264 @@ class CardGaps(CardFixture):
         self.refused("reply-card", *self.source, "--text", "D1a", *self.writer())
         self.publish(early, late, self.answer("D1a"))
         self.ok("reply-card", *self.source, "--text", "D1a", *self.writer())
+
+
+class ChoiceLines(CardFixture):
+    """A choice made without asking reaches the owner as one line, which reconcile-card confirms like a card."""
+
+    def setUp(self):
+        super().setUp()
+        self.publish()
+        self.enter()
+
+    def choose(self, *questions, why="Sources agree."):
+        for question in questions:
+            self.ledger("add", "--kind", "decided", "--question", question, "--why", why)
+
+    def claim(self, *keys, call=None):
+        """Link the decisions to the run, then claim them."""
+        self.plan(self.research, self.review, rootSlug="one", repoUrl=None, baseBranch=None,
+                  acceptanceCriteria=["Do not invent a date"], decisionIds=list(keys))
+        self.ok("sync", seen=False)
+        self.enter()
+        self.ledger("render")
+        self.ok("review-decisions", "--impact", "Check the dates", "--area", "R1", "research", "dates")
+        flags = [flag for key in keys for flag in ("--decision", key)]
+        done = (call or self.ok)("claim-card", *flags, *self.writer())
+        return done if call else {item["decision"]: item for item in done["receipt"]}
+
+    def sent(self, ref, text, at=None):
+        return {"role": "assistant", "state": {"type": "complete"}, "protocolMessageID": ref,
+                "protocolMessageVersion": 1, "createdAt": at or ago(0), "content": [{"type": "text", "text": text}]}
+
+    def reconcile(self, claim, ref, call=None):
+        return (call or self.ok)("reconcile-card", "--claim", claim["id"], "--receipt", ref, *self.writer())
+
+    def shown(self):
+        entries = json.loads((self.root / ".nthplusio-skills/decisions.json").read_text())["entries"]
+        return {e["id"]: e["shown"]["where"] for e in entries if e["shown"]}
+
+    def owed(self):
+        """What stop-check still asks the lead to do, by subject."""
+        return [a["subject"] for a in json.loads(self.run_cli("stop-check").stdout)["refusals"]]
+
+    def listed(self):
+        done = self.lookup()
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertNotIn("newer date", done.stdout)
+        return [(row["id"], row["part"]) for row in json.loads(done.stdout) if row["kind"] == "card"]
+
+    def test_a_line_the_lead_sent_is_confirmed_and_no_longer_holds_the_turn(self):
+        self.choose("Keep the newer date.")
+        claim = self.claim("D1")["D1"]
+        self.assertIn(claim["id"], self.owed())
+        line = self.sent("report", "Status update.\n\n" + self.ledger("card", "D1"))
+        self.publish(line)
+        self.ledger("notes", "D1")  # the line now ends with a Detail the sent one did not have
+        self.assertEqual(self.listed(), [("report", "D1")])
+        self.assertEqual(self.reconcile(claim, "report")["receipt"]["state"], "delivered")
+        self.assertEqual(self.shown(), {"D1": "report"})
+        self.assertNotIn(claim["id"], self.owed())
+
+    def test_only_the_leads_exact_line_sent_after_the_claim_counts(self):
+        self.choose("Keep the newer date.")
+        claim = self.claim("D1")["D1"]
+        exact = self.ledger("card", "D1")
+        messages = [self.sent("early", exact, at=ago(5)),
+                    self.sent("reworded", exact.replace("newer", "older")),
+                    self.sent("added", exact + " Unless you object."),
+                    self.sent("fenced", "```\n" + exact + "\n```"),
+                    self.sent("other", "Status update."),
+                    self.owner(exact, protocolMessageID="quoted", createdAt=ago(0))]
+        self.publish(*messages)
+        self.assertEqual(self.listed(), [("early", "D1")])
+        ledger = self.root / ".nthplusio-skills/decisions.json"
+        before = ledger.read_bytes()
+        for ref, reason in (("early", "predates the claim"), ("reworded", "differs from the ledger's words"),
+                            ("added", "differs from the ledger's words"), ("fenced", "cannot read"),
+                            ("other", "holds no line for D1"), ("quoted", "not a message of the lead's")):
+            with self.subTest(ref=ref):
+                self.assertIn(reason, self.reconcile(claim, ref, call=self.refused))
+                self.assertEqual(ledger.read_bytes(), before)
+                self.assertIn(claim["id"], self.owed())
+
+    def test_one_message_confirms_a_question_and_two_lines(self):
+        self.ledger("add", "--question", "Which time zone?", *advice("Use UTC"), "--why", "Dates differ",
+                    "--now", "Unsettled", "--option", "Use UTC", "--option", "Keep local time", "--block", "one/dates")
+        self.choose("Keep the newer date.", "Drop the appendix.")
+        self.ledger("notes", "D2")
+        claims = self.claim("D1", "D2", "D3")
+        text = self.ledger("card", "D1", "D2", "D3")
+        self.assertIn("**Decided without you**", text)
+        self.assertIn("Detail:", text)
+        self.publish(self.sent("report", text))
+        self.assertEqual(self.listed(), [("report", "D1"), ("report", "D2"), ("report", "D3")])
+        for claim in claims.values():
+            self.assertEqual(self.reconcile(claim, "report")["receipt"]["state"], "delivered")
+        self.assertEqual(self.shown(), dict.fromkeys(claims, "report"))
+        self.assertFalse({claim["id"] for claim in claims.values()} & set(self.owed()))
+
+    def test_a_lone_veto_of_a_line_the_owner_was_shown_is_recorded(self):
+        self.choose("Keep the newer date.", "Drop the appendix.")
+        claims = self.claim("D1", "D2")
+        report = self.sent("report", self.ledger("card", "D1"))
+        self.publish(report)
+        self.reconcile(claims["D1"], "report")
+        ledger = self.root / ".nthplusio-skills/decisions.json"
+        before = ledger.read_bytes()
+
+        number, conversation = count(), [report]  # the export only grows, as a real one does
+
+        def veto(words, *, before=False, call=None):
+            ref = f"reply-{next(number)}"
+            conversation.append(self.answer(words, protocolMessageID=ref,
+                                            **({"createdAt": ago(3)} if before else {})))
+            self.publish(*conversation)
+            self.enter()
+            done = (call or self.ok)("reply-card", "--source-ref", ref, "--principal", "owner", "--text", words,
+                                     *self.writer())
+            return done if call else ref
+
+        for words, when in (("veto D1, it is wrong", False), ("please veto D1", False), ("veto D1 and D2", False),
+                            ("veto D2", False), ("veto D1", True)):
+            with self.subTest(words=words, before_the_line=when):
+                self.assertIn("Ambiguous or qualified answer", veto(words, before=when, call=self.refused))
+                self.assertEqual(ledger.read_bytes(), before)
+        ref = veto("VETO d1.")
+        entry = json.loads(ledger.read_text())["entries"][0]
+        self.assertEqual((entry["status"], entry["ruling"]["text"], entry["ruling"]["where"]),
+                         ("vetoed", "VETO d1.", ref))
+        rows = [(r["kind"], r["part"]) for r in json.loads(self.lookup().stdout) if r["kind"] in ("ruling", "veto")]
+        self.assertEqual(rows, [("veto", "D1")])
+        self.ok("review-decisions", "--impact", "Reopen the date work", "--area", "R1", "research", "dates")
+        self.assertFalse(self.ok("next")["decisionQueue"]["reviewRequired"])
+
+    def test_a_listing_releases_an_unsent_line_but_not_one_the_conversation_shows(self):
+        self.choose("Keep the newer date.")
+        claim = self.claim("D1")["D1"]
+        lead = json.loads((self.workspace.parent / "leads/lead.json").read_text())
+        self.host_file.write_text(json.dumps({
+            "host": "Amp", "lead": lead["id"], "lineage": lead["lineage"],
+            "ownershipRevision": lead["ownershipRevision"], "owners": {self.goal: ["owner"]},
+            "deliveries": [{"id": "listing", "claim": claim["id"], "to": "lead", "card": claim["card"],
+                            "at": ago(0), "state": "absent", "complete": True}]}))
+        self.env["ORCHESTRATE_OBSERVATIONS"] = str(self.host_file)
+        self.publish(self.sent("report", self.ledger("card", "D1")))
+        self.assertIn("report shows the line", self.reconcile(claim, "listing", call=self.refused))
+        self.publish()
+        self.assertEqual(self.reconcile(claim, "listing")["receipt"]["state"], "absent")
+        self.assertNotIn(claim["id"], self.owed())
+
+    def test_a_line_no_receipt_could_confirm_is_refused_before_it_is_claimed(self):
+        self.choose("Keep the newer date.", why="The <b>later</b> source is newer.")
+        self.assertIn("HTML tag", self.claim("D1", call=self.refused))
+        lead = json.loads((self.workspace.parent / "leads/lead.json").read_text())
+        self.assertEqual(lead.get("presentations", []), [])
+
+
+class UnseenClaims(CardFixture):
+    """A claimed question the owner never validly saw can be shown again or replaced."""
+
+    def setUp(self):
+        super().setUp()
+        self.publish()
+        self.enter()
+        self.body = self.show(claim=True)["content"][1]["text"]
+
+    def sent(self, ref, text):
+        return {"role": "assistant", "state": {"type": "complete"}, "protocolMessageID": ref,
+                "protocolMessageVersion": 1, "createdAt": ago(0), "content": [{"type": "text", "text": text}]}
+
+    def reconcile(self, ref, claim=None, call=None):
+        return (call or self.ok)("reconcile-card", "--claim", claim or self.claim, "--receipt", ref, *self.writer())
+
+    def claimed(self, key="D1", call=None):
+        done = (call or self.ok)("claim-card", "--decision", key, *self.writer())
+        return done if call else done["receipt"][0]["id"]
+
+    def lead(self):
+        return json.loads((self.workspace.parent / "leads/lead.json").read_text())
+
+    def owed(self):
+        return [a["subject"] for a in json.loads(self.run_cli("stop-check").stdout)["refusals"]]
+
+    def listing(self):
+        """A saved adapter listing that says the destination is complete and never got the claim."""
+        lead = self.lead()
+        claim = lead["presentations"][0]
+        self.host_file.write_text(json.dumps({
+            "host": "Amp", "lead": lead["id"], "lineage": lead["lineage"],
+            "ownershipRevision": lead["ownershipRevision"], "owners": {self.goal: ["owner"]},
+            "deliveries": [{"id": "listing", "claim": claim["id"], "to": "lead", "card": claim["card"],
+                            "at": ago(0), "state": "absent", "complete": True}]}))
+        self.env["ORCHESTRATE_OBSERVATIONS"] = str(self.host_file)
+
+    def test_a_card_whose_only_display_is_refused_can_be_claimed_and_sent_again(self):
+        ledger = self.root / ".nthplusio-skills/decisions.json"
+        linked = self.sent("linked", "See <https://example.org/notes>\n\n" + self.body)
+        self.publish(linked)
+        why = self.reconcile("linked", call=self.refused)
+        self.assertIn("HTML tag", why)
+        self.assertIn("claim it again", why)
+        claim = self.lead()["presentations"][0]
+        self.assertEqual(claim["state"], "refused")
+        self.assertIn("HTML tag", claim["refused"])
+        self.assertEqual(json.loads(ledger.read_text())["entries"][0]["shown"]["where"],
+                         "Claimed for delivery; no receipt yet")
+        self.assertNotIn(self.claim, self.owed())
+        early = self.answer("D1a")
+        self.publish(linked, early)
+        self.enter()
+        before = ledger.read_bytes()
+        self.refused("reply-card", *self.source, "--text", "D1a", *self.writer())
+        self.assertEqual(ledger.read_bytes(), before)
+        again = self.claimed()
+        plain = self.sent("plain", self.body)
+        self.publish(linked, early, plain)
+        self.refused("reply-card", *self.source, "--text", "D1a", *self.writer())
+        self.assertIn("claimed again", self.reconcile("linked", call=self.refused))
+        self.assertEqual(self.reconcile("plain", again)["receipt"]["state"], "delivered")
+        self.publish(linked, plain, self.answer("D1a"))
+        self.enter()
+        self.ok("reply-card", *self.source, "--text", "D1a", *self.writer())
+
+    def test_a_complete_listing_releases_a_question_the_conversation_never_showed(self):
+        self.listing()
+        for text in (self.body, "<!--\n" + self.body + "\n-->"):
+            self.publish(self.sent("plain", text))
+            self.assertIn("plain shows the card", self.reconcile("listing", call=self.refused))
+        self.publish()
+        self.assertEqual(self.reconcile("listing")["receipt"]["state"], "absent")
+        self.assertNotIn(self.claim, self.owed())
+        again = self.claimed()
+        self.publish(self.sent("plain", self.body))
+        self.assertEqual(self.reconcile("plain", again)["receipt"]["state"], "delivered")
+
+    def test_a_replaced_or_withdrawn_question_holds_no_other_card(self):
+        self.ledger("add", "--question", "Which calendar?", *advice("Solar"), "--why", "Dates differ",
+                    "--now", "Unsettled", "--option", "Solar", "--option", "Lunar", "--block", "one/dates")
+
+        def settle():
+            self.ledger("render")
+            self.ok("review-decisions", "--impact", "Check the dates", "--area", "R1", "research", "dates")
+
+        settle()
+        self.assertIn("still due for D1", self.claimed("D2", call=self.refused))
+        self.assertIn(self.claim, self.owed())
+        self.ledger("withdraw", "D1", "--reason", "The sources now agree.")
+        settle()
+        self.assertNotIn(self.claim, self.owed())
+        second = self.claimed("D2")
+        replacement = self.ledger("replace", "D2", "--now", "A third source turned up.")
+        settle()
+        self.assertNotIn(second, self.owed())
+        self.claimed(replacement)
+
+    def test_a_rewritten_card_is_sent_to_a_new_number(self):
+        self.publish(self.sent("rewritten", self.body.replace("Keep local time", "Keep the local time")))
+        why = self.reconcile("rewritten", call=self.refused)
+        self.assertIn("decisions.py replace D1", why)
+        self.assertNotIn("claim it again", why)
 
 
 class RequirementCards(CardFixture):
@@ -2645,7 +2943,7 @@ class RequirementCards(CardFixture):
         self.enter()
         change, keep = f"Change to: {self.new}", f"Keep: {self.second}"
         ask, add = f"Change requirement R1 in run one for goal {self.goal}?", f"Add a requirement to run one for goal {self.goal}?"
-        self.ledger("add", "--question", ask, "--recommendation", change, "--why", "Sources differ", "--now", "Unsettled",
+        self.ledger("add", "--question", ask, *advice(change), "--why", "Sources differ", "--now", "Unsettled",
                     "--option", change, "--option", keep, "--block", "one/dates")
         for question, *options in (("Change requirement R1?", change, keep), (ask.replace("run one", "run two"), change, keep),
                                    (ask.replace(self.goal, self.goal + "-extra"), change, keep), (ask.replace("R1", "R9"), change, keep),
@@ -2653,7 +2951,8 @@ class RequirementCards(CardFixture):
                                    (ask, change, "Keep: Cite four sources."), (ask, f"Change to: {self.second}", keep),
                                    (ask, "Retire all of R2.", keep), (add, "Add: Name each source.", "Skip it."), (ask, change, keep)):
             with self.subTest(question=question, options=options):
-                self.ledger("edit", "D1", "--question", question, *(arg for option in options for arg in ("--option", option)))
+                self.ledger("edit", "D1", "--question", question, *(arg for option in options for arg in ("--option", option)),
+                            "--recommend", "a", "--because", "It fits.")
                 self.ledger("render")
                 self.ok("review-decisions", "--impact", "Review sources", "--area", "R1", "research", "dates")
                 claim = self.ok if (question, options) == (ask, [change, keep]) else self.refused

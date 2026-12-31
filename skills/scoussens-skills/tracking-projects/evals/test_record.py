@@ -33,11 +33,11 @@ sys.path.insert(0, str(SKILL / "scripts"))
 from record import overview, parse, problems  # noqa: E402
 
 # The fields decisions.py asks of every ask, for a test that reads none of them.
-ASK = ["--recommendation", "Yes, as planned.", "--why", "A lane asked before starting its next piece.",
+ASK = ["--recommend", "a", "--because", "The plan holds.", "--why", "A lane asked before starting its next piece.",
        "--now", "Nothing has changed yet.", "--option", "Yes, as planned.", "--option", "No, wait a week."]
 # The ask the tests read most closely, as an editor passes it to decisions.py add.
 ID_LINK = ["--question", "Which ID does a document's object link hold?",
-           "--recommendation", "Keep the document linked to the shared Object and store the source record in a separate column.",
+           "--recommend", "a", "--because", "The document stays linked to the shared Object.",
            "--why", "Lane 2 found the local column points at the Object, but the current system writes the source record's ID.",
            "--now", "2 of 32 documents are linked, and both hold source-record IDs.",
            "--option", "Keep the column pointing at the Object, and add a separate reference to the source record.",
@@ -70,7 +70,7 @@ class Scratch(unittest.TestCase):
         """An open ask that blocks something, one that blocks nothing, a standing choice, an answered ask, a
         vetoed choice and a withdrawn ask. The blocking ask is added second, so order comes from blocks."""
         self.decide("add", "--question", "Should bars change from 4 cards to 6 that snap only to 0, 1 or 6?",
-                    "--recommendation", "Keep 4 cards and the current snapping; treat a change as its own later piece.",
+                    "--recommend", "a", "--because", "Treat a change as its own later piece.",
                     "--why", "The design reference uses 6 and the meetings give 4, 6 and 7 at different times.",
                     "--now", "Bars are authored at 4 cards and snap to 0, 1 or 4 and up.",
                     "--option", "Keep 4 cards and the current snapping.", "--option", "Change to 6 cards.",
@@ -80,7 +80,7 @@ class Scratch(unittest.TestCase):
                     "--why", "Decided by the editor: a Spine shows one Book at a time for now. Reversible: the "
                     "definition format allows more later.", "--at", "2026-11-03T09:00:00-06:00")
         reset = self.decide("add", "--question", "Do saved layouts survive a local reset?",
-                            "--recommendation", "No; promote the ones that matter into the baseline.",
+                            "--recommend", "a", "--because", "Promote the ones that matter into the baseline.",
                             "--why", "Lane 1 asked while writing the reset script.",
                             "--now", "A local reset rebuilds the database from the stored baseline.",
                             "--option", "No: a reset clears them.", "--option", "Yes: the reset script restores them.",
@@ -483,9 +483,9 @@ class NoSecondCopy(Scratch):
         ask = next(l for l in lines if "Which ID does a document" in l)
         flags = re.findall(r"(--[a-z-]+) \"<([^<>]+)>\"", ask)
         self.assertEqual([flag for flag, _ in flags],
-                         ["--recommendation", "--why", "--now", "--option", "--option", "--tradeoff", "--block"])
+                         ["--recommend", "--because", "--why", "--now", "--option", "--option", "--tradeoff", "--block"])
         said = dict(flags)
-        for flag, field in [("--recommendation", "Recommendation"), ("--why", "Context"), ("--now", "Context"),
+        for flag, field in [("--recommend", "Recommendation"), ("--because", "Recommendation"), ("--why", "Context"), ("--now", "Context"),
                             ("--option", "Option"), ("--tradeoff", "Why"), ("--block", "Holding up")]:
             with self.subTest(flag=flag):
                 self.assertIn(field, said[flag])
@@ -514,6 +514,8 @@ class NoSecondCopy(Scratch):
                         return fills[text]
                     if "as a question ending with a question mark" in text:
                         return text.split(",")[0] + "?"
+                    if text.startswith("the letter"):
+                        return "a"
                     return fills["when"] if text.startswith("when") else "filled in"
                 args = shlex.split(re.sub(r"\"?<([^<>]+)>\"?", lambda m: shlex.quote(blank(m)), step))[1:]
                 printed = self.decide(*args)
@@ -630,7 +632,8 @@ class OpenAskFields(Scratch):
                                  "Holding up"])
         self.assertEqual(drawn, printed)
         card = seen(card_on_page(self.page(), "D1"))
-        for text in ["Recommendation Keep the document linked to the shared Object",
+        for text in ["Recommendation (a) Keep the column pointing at the Object, and add a separate reference to the "
+                     "source record. The document stays linked to the shared Object.",
                      "Why it's asked Lane 2 found the local column points at the Object",
                      "Now 2 of 32 documents are linked", "Example Document 14 keeps its Object link",
                      "Options (a) Keep the column pointing at the Object, and add a separate reference to the "
@@ -762,7 +765,7 @@ class OpenAskFields(Scratch):
         failed = [l for l in done.stdout.splitlines() if l.startswith("FAIL")]
         self.assertEqual(len(failed), 1, failed)  # the answered ask and the standing choice are not named
         self.assertRegex(failed[0], r'^FAIL D1 "Ship on Friday\?": .*recorded before cards had fields.*'
-                                    r"decisions\.py edit D1 --recommendation, --why, --now")
+                                    r"decisions\.py edit D1 --recommend and --because, --why, --now")
         card = seen(card_on_page(self.page(), "D1"))
         for text in ["D1. Ship on Friday?", "Recommendation Ship Friday and backfill next week.",
                      "Options (a) Backfill first. (b) Ship now and backfill next week.",
@@ -850,12 +853,14 @@ class OwnerLosesNothing(Scratch):
         self.assertNotIn(str(self.tmp), self.html)
 
     def test_bare_option_letter_is_spelled_out(self):
-        self.decide("edit", "D2", "--recommendation", "(a)")
+        ledger = json.loads(self.ledger.read_text())  # an older ledger kept a recommendation such as this
+        next(e for e in ledger["entries"] if e["id"] == "D2")["recommendation"] = "(a)"
+        self.ledger.write_text(json.dumps(ledger))
         self.assertIn("Recommended: (a) Keep the column pointing at the Object", panel(self.page(), "overview"))
 
     def test_text_is_escaped_and_only_web_links_render(self):
         self.decide("edit", "D1", "--question", "<script>alert(1)</script> [x](javascript:alert(1))?",
-                    "--recommendation", "[x](javascript:alert(1)) <b>no</b>")
+                    "--recommend", "a", "--because", "[x](javascript:alert(1)) <b>no</b>")
         page = self.page()
         self.assertNotIn("<script>alert", page)
         self.assertNotIn('href="javascript', page)

@@ -111,7 +111,7 @@ on it again, and `--id D19` keeps a number the owner already knows it by.
 
 An older item that is still open maps its fields to the flags of `add`: Context to `--why` and
 `--now`, each of its Options to one `--option`, Recommendation to
-`--recommendation`, Why to `--tradeoff`, and Holding up to `--block`. Its
+`--recommend` and `--because`, Why to `--tradeoff`, and Holding up to `--block`. Its
 Sources checked go in the entry's notes file: run `notes ID` and write them in
 the file it prints.
 
@@ -139,7 +139,7 @@ field over its word cap; `add --help` gives each cap.
 | Card label | Flag | Holds | Required |
 | --- | --- | --- | --- |
 | Title | `--question` | The question in plain words, ending with `?`. The card puts the id before it | yes |
-| Recommendation | `--recommendation` | The answer and its effect, spelled out rather than only an option letter. When research could not form one, why not | yes |
+| Recommendation | `--recommend`, `--because` | The letter of one option, then why. When research could not form one, `--no-recommendation` with why not; with steps, `--recommendation` | yes |
 | Why it's asked | `--why` | What made this a question and who raised it | yes |
 | Now | `--now` | Where things stand today | yes |
 | Example | `--example` | One real input traced through each option by its letter | no |

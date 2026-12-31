@@ -265,8 +265,10 @@ def parse(text: str) -> dict:
 
 
 # The flags of `decisions.py add` that an ask takes from a decision written in an older record: its Context becomes
-# --why and --now, each of its Options one --option, its Recommendation --recommendation and its Why --tradeoff.
-ASK_FLAGS = ('--recommendation "<its Recommendation, spelled out>" '
+# --why and --now, each of its Options one --option, its Recommendation --recommend and --because, and its Why
+# --tradeoff.
+ASK_FLAGS = ('--recommend "<the letter of the Option its Recommendation picks>" '
+             '--because "<why its Recommendation picks that one>" '
              '--why "<its Context: what made this a question and who raised it>" '
              '--now "<its Context: where things stand today>" '
              '--option "<its first Option, without its letter>" '
@@ -477,8 +479,9 @@ def ledger_problems(ledger: dict) -> list[str]:
     incomplete or over-long ask when it is written, so a card with fields needs no check here."""
     return [f"{e['id']} \"{e['question'][:60]}\": open ask was recorded before cards had fields, so its card lacks "
             f"them; give it its fields with decisions.py {'replace' if e['shown'] else 'edit'} {e['id']} "
-            "--recommendation, --why, --now and one "
-            "--option for each alternative (or one --step for each step only the owner can take), then show the "
+            "--recommend and --because, --why, --now and one "
+            "--option for each alternative (or --recommendation and one --step for each step only the owner can take), "
+            "then show the "
             f"owner what decisions.py card {'<new id>' if e['shown'] else e['id']} prints"
             for e in ledger["entries"] if e["status"] == "open" and e["legacy"]]
 

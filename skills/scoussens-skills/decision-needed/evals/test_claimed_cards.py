@@ -34,7 +34,7 @@ class ClaimedCards(unittest.TestCase):
             {"schema_version": 1, "sections": {"decisions": {"publication": "file"}}}))
         self.run_ok("git", "init", "-q")
         self.decide("add", "--kind", "decided", "--question", "Keep three retries.", "--why", "Chosen by the lead.")
-        self.decide("add", "--question", "Accept ADR 183?", "--recommendation", "(a) Accept it.", "--why", "It is due.",
+        self.decide("add", "--question", "Accept ADR 183?", "--recommend", "a", "--because", "It is ready.", "--why", "It is due.",
                     "--now", "Review waits.", "--option", "accept: unblock", "--option", "reject: keep blocked",
                     "--block", "review:adr:183")
         self.decide("shown", "D1", "D2", "--where", "reply 1")
