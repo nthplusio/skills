@@ -41,13 +41,18 @@ Usage:
   decisions.py list [--status STATUS]... [--unshown] [--not-shown-in WHERE] [--json] [--ledger PATH]
   decisions.py check [--ledger PATH]
   decisions.py renumber ID [--ledger PATH]
+  decisions.py migrate [--ledger PATH]
   decisions.py summary [--ledger PATH]
 
 The ledger is one JSON file, described by ../assets/decisions.schema.json, which this script reads to check the
 file every time it loads or saves it. With no --ledger it is .nthplusio-skills/decisions.json at the root of the
 Git repository the command runs in; outside Git, or for a confidential boundary kept apart from the repository's,
 pass the ledger's own path. A ledger that does not exist yet holds no decisions. A save writes a scratch file, keeps
-the previous file as <ledger>.bak and replaces. No file it writes is more open than the ledger: chmod the ledger
+the previous file as <ledger>.bak and replaces. `migrate`, and no other command, moves a ledger to schemaVersion 8:
+the file then holds only the page's settings, and each entry is a record of its own, decisions/<id>.json beside its
+notes file. Every command reads and writes either layout. A save then writes only the records that changed, and keeps
+no .bak: Git holds them. A new decision takes its number by creating its record, so two branches that each add one
+conflict on that file, and `renumber` gives a record the number of its file name. No file it writes is more open than the ledger: chmod the ledger
 once, and its backup, notes and rendered pages keep the same permissions.
 
 An entry is an `ask` (open, answered, withdrawn or superseded) or a `decided` choice (standing, vetoed or
@@ -124,7 +129,7 @@ A ledger written before cards had fields (schemaVersion 1) is still read. Its en
 and the first save rewrites the file in today's shape and moves each earlier card, as the owner saw it, into that
 entry's notes file. `check` names the open legacy asks; give each its fields with `edit` if unseen, otherwise `replace`.
 
-Another script imports the functions load, delivered, claimed, counts, summary_line, open_asks, ranked, invalidated, follow_ups,
+Another script imports the functions load, stored, split, in_records, ledger_files, record_path, delivered, claimed, counts, summary_line, open_asks, ranked, invalidated, follow_ups,
 default_path, card_lines, recommendation_start, notes_path, shown_from_root, notes_shown, linked, one_line, render and Refusal. Importing this file does nothing else. A refusal prints one line starting `error: ` on stderr, says
 what to do next and exits 1. Only the Python standard library is used.
 """
@@ -541,15 +546,19 @@ def split(settings):
     return same(settings.get("schemaVersion"), RECORDS_VERSION)
 
 
+def in_records(path):
+    """Whether the ledger at path is version 8, one record per decision."""
+    try:
+        settings = json.loads(Path(path).read_bytes())
+    except (OSError, ValueError):
+        return False
+    return isinstance(settings, dict) and split(settings)
+
+
 def ledger_files(path):
     """Every file that holds the ledger at path: the file itself and, at version 8, each record. A decision's
     notes file is not part of the ledger."""
-    path = Path(path)
-    try:
-        settings = json.loads(path.read_bytes())
-    except (OSError, ValueError):
-        return [path]
-    return [path, *record_paths(path).values()] if isinstance(settings, dict) and split(settings) else [path]
+    return [Path(path), *(record_paths(path).values() if in_records(path) else [])]
 
 
 def joined(settings, records):
@@ -678,6 +687,9 @@ def load(path):
     path = Path(path)
     ledger = stored(path)
     if ledger is None:
+        if left := next(iter(record_paths(path).values()), None):
+            raise Refusal(f"{path} is missing, but the ledger's records, such as {left}, are here; restore {path.name} "
+                          "from Git")
         return empty()
     version = ledger.get("schemaVersion", SCHEMA_VERSION)
     if type(version) is int and version in OLDER_VERSIONS:
@@ -2525,6 +2537,74 @@ def cmd_check(args):
                  else f"record one with consequence {item['decision']} --kind work, referral or none"))
 
 
+def older_copies(root):
+    """Every decisions.py installed under root that cannot read a version 8 ledger. A linked skills folder counts,
+    since harnesses share one that way."""
+    found = set()
+    for folder, names, _ in os.walk(root):
+        here = Path(folder)
+        names[:] = [name for name in names if name not in (".git", "node_modules")]
+        linked = [link for link in map(here.joinpath, names) if link.is_symlink()]
+        for skill in [here, *linked, *(child for link in linked for child in link.glob("*"))]:
+            script = skill / "scripts" / Path(__file__).name
+            if script.is_file() and (skill / "assets" / SCHEMA_FILE.name).is_file():
+                reads = re.findall(r"^(?:SCHEMA|RECORDS)_VERSION = (\d+)", script.read_text(encoding="utf-8"), re.M)
+                if max(map(int, reads), default=0) < RECORDS_VERSION:
+                    found.add(script)
+    return sorted(found)
+
+
+def shown_cards(ledger, path):
+    """{id: the printed card} of every open ask and standing choice the owner has seen. The recorder matches a
+    reply to this text."""
+    places = {item["id"]: item for item in ranked(ledger, path)}
+    return {e["id"]: "\n".join(card_lines(e, notes_shown(ledger, path, e), place=places.get(e["id"])))
+            for e in ledger["entries"] if e["status"] in ACTIVE and delivered(e)}
+
+
+def cmd_migrate(args):
+    """Move a ledger from one file to one record per decision. Every check runs before the first write."""
+    path = ledger_path(args)
+    old = load(path)
+    if isinstance(old, Ledger):
+        print(f"{path} is already version {RECORDS_VERSION}; nothing changed")
+        return
+    if not path.exists():
+        raise Refusal(f"there is no ledger at {path} to migrate")
+    why = []
+    if earlier_cards(path):
+        why.append("it is version 1, whose first save moves each earlier card to a notes file, and that changes what "
+                   "a shown card prints. Record the next decision or answer, then run migrate")
+    held = [e["id"] for e in old["entries"] if e["status"] in ACTIVE and claimed(e)]
+    if held:
+        why += [f"{unconfirmed(ident)}, then run migrate" for ident in held]
+    root = repository(path.parent) or (path.parent.parent if path.parent.name == DEFAULT_LEDGER.parent.name else None)
+    behind = older_copies(root) if root else []
+    if behind:
+        why.append(f"these copies cannot read version {RECORDS_VERSION}: {', '.join(map(str, behind))}. Update the "
+                   "skills they belong to, here and in every other checkout that uses this ledger, then run migrate")
+    known = {entry["id"] for entry in old["entries"]}
+    stray = [str(file) for ident, file in record_paths(path).items() if ident not in known]
+    if stray:
+        why.append(f"the ledger has no entry for {', '.join(stray)}, which would join it; move each away")
+    if why:
+        raise Refusal("nothing was migrated: " + ". ".join(why))
+    settings, records = (json.loads(encoded(part)) for part in divided(old))
+    new = joined(settings, records)
+    before, after = shown_cards(old, path), shown_cards(new, path)
+    changed = [ident for ident in {**before, **after} if before.get(ident) != after.get(ident)]
+    if changed:
+        raise Refusal(f"nothing was migrated: the card of {', '.join(changed)}, which the owner has seen, would print "
+                      "other text; report this as a fault in decisions.py")
+    if new != old:
+        raise Refusal("nothing was migrated: the records would not give back the same ledger; report this as a fault "
+                      "in decisions.py")
+    lay_out(path, old)
+    print(f"{path} is version {RECORDS_VERSION}: {several(len(records), 'record')} in {record_path(path, 'D1').parent}, "
+          f"{several(len(before), 'shown card')} unchanged. {path.name}.bak holds the ledger as it was. Commit "
+          f"{path.name} and the records together")
+
+
 def cmd_renumber(args):
     """Give a record the number its file name holds, after a merge left it with another decision's. The file name
     decides: it is what the script took the number by and what Git kept apart, so the repair needs no new number."""
@@ -2778,6 +2858,7 @@ def build_parser():
                    "--where does not contain WHERE, such as this thread's id")
     p.add_argument("--json", action="store_true", help="print the full entries, every field included")
     command("check", cmd_check)
+    command("migrate", cmd_migrate)
     p = command("renumber", cmd_renumber)
     p.add_argument("id", metavar="ID", help="the number in the record's file name, which the record will take")
     command("summary", cmd_summary)
