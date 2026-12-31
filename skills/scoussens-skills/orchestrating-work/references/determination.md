@@ -48,10 +48,10 @@ A difficult method still belongs to the lead, which means a judgment worker or s
 
 ## Record it in the shared ledger
 
-`assess` prints `record` and `ledgerFlags`. Append the flags to `decisions.py add` together with the card fields `decision-needed` asks for, and pass the ledger's own path every time. Inside or outside Git, the path is explicit:
+`assess` prints `record` and `ledgerFlags`. Fill the form `decision-needed` asks for, pass the flags to `decisions.py submit`, and pass the ledger's own path every time. Inside or outside Git, the path is explicit:
 
 ```
-python3 -B <this skill>/scripts/decisions.py add --question "…" --why "…" <card fields> <ledgerFlags> --ledger <path>
+python3 -B <this skill>/scripts/decisions.py submit <form> <ledgerFlags> --ledger <path>
 ```
 
 - `record: ask` puts the choice to the owner. Work that depends on it waits for the answer.

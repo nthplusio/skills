@@ -167,7 +167,7 @@ class SiblingFollowUps(acceptance.GoalRuns):
         self.use("first")
         self.assertTrue(self.wide()["accepted"])
         self.ledger = self.root / ".nthplusio-skills/decisions.json"
-        ident = self.decide("add", "--question", "Export both dates?", *base.FIELDS).split()[0]
+        ident = self.decide(*base.asked("Export both dates?")).split()[0]
         self.decide("shown", ident, "--where", "reply 1")
         self.decide("answer", ident, "--source", "owner", "--where", "reply 2", "--ruling", "Export both.")
         owed = self.decide("consequence", ident, "--kind", "work", "--what", "Export both dates",

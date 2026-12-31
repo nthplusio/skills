@@ -13,12 +13,17 @@ import sys
 import tempfile
 import unittest
 
+from test_run import asked, decided
+
 SKILL = Path(__file__).resolve().parent.parent
 SCRIPT = SKILL / "scripts" / "determination.py"
 DECISIONS = SKILL / "scripts" / "decisions.py"
 REFERENCE = SKILL / "references" / "determination.md"
-ASK_FIELDS = ("--recommend", "a", "--because", "It comes first.", "--why", "The lead cannot settle it.", "--now", "Nothing started.",
-              "--option", "first", "--option", "second")
+
+def two_way(question):
+    return asked(question, ("first", "second"), because="It comes first.", why="The lead cannot settle it.",
+                 now="Nothing started.")
+
 
 # The policy as the plan states it: who settles each row at low, balanced and high.
 POLICY = {
@@ -140,14 +145,14 @@ class Classification(CliTest):
 class Rulings(CliTest):
     def setUp(self):
         super().setUp()
-        self.decisions("add", "--question", "Which date wins?", *ASK_FIELDS)  # D1 stays open
-        self.decisions("add", "--question", "Which title?", *ASK_FIELDS)  # D2 is answered
+        self.decisions(*two_way("Which date wins?"))  # D1 stays open
+        self.decisions(*two_way("Which title?"))  # D2 is answered
         self.decisions("shown", "D2", "--where", "reply")
         self.decisions("answer", "D2", "--ruling", "The short one.", "--source", "owner", "--where", "reply")
-        self.decisions("add", "--kind", "decided", "--question", "Kept the newer date", "--why", "Lead chose.")  # D3
-        self.decisions("add", "--kind", "decided", "--question", "Dropped the appendix", "--why", "Lead chose.")  # D4
+        self.decisions(*decided("Kept the newer date", "Lead chose."))  # D3
+        self.decisions(*decided("Dropped the appendix", "Lead chose."))  # D4
         self.decisions("veto", "D4", "--ruling", "Keep it.")
-        self.decisions("add", "--question", "Which colour?", *ASK_FIELDS)  # D5 is withdrawn
+        self.decisions(*two_way("Which colour?"))  # D5 is withdrawn
         self.decisions("withdraw", "D5", "--reason", "The brief settles it.")
 
     def assess(self, ruling):
@@ -188,8 +193,8 @@ class Ledger(CliTest):
         lead = self.ok("assess", "--level", "balanced", *CHOICES["minor-one"])
         worker = self.ok("assess", "--level", "balanced", *CHOICES["routine-method"])
         self.assertEqual(worker["ledgerFlags"], [])
-        ask = self.decisions("add", "--question", "Which date wins?", *ASK_FIELDS, *owner["ledgerFlags"])
-        choice = self.decisions("add", "--question", "Kept the newer date", "--why", "Lead chose.",
+        ask = self.decisions(*two_way("Which date wins?"), *owner["ledgerFlags"])
+        choice = self.decisions(*decided("Kept the newer date", "Lead chose."),
                                 *lead["ledgerFlags"])
         entries = {e["id"]: e for e in json.loads(self.ledger.read_text(encoding="utf-8"))["entries"]}
         self.assertEqual((entries[ask]["kind"], entries[ask]["determination"]),

@@ -2139,10 +2139,10 @@ class Run:
         if os.path.lexists(self.workspace / LEDGER):
             notices.append(f"{(self.workspace / LEDGER).resolve()} is not read: the recorder reads the repository's "
                            f"ledger now, {self.ledger_file or 'which needs the run root in a Git repository'}. Move "
-                           f"each entry there by hand with `{self.decisions_cli('add')}` and its field flags "
-                           f"(--question, --why, --now, and --option with --recommend and --because, or --step with "
-                           f"--recommendation), writing each "
-                           f"block of a task as {self.prefix or '<rootSlug>/'}<task>, then delete the old file.")
+                           "each entry there by hand: print a form with "
+                           f"`{self.decisions_cli('new', '--template <name>')}`, fill it, writing each block of a task as "
+                           f"{self.prefix or '<rootSlug>/'}<task>, save it with "
+                           f"`{self.decisions_cli('submit', '<the form>')}`, then delete the old file.")
         for r in reserved:
             reason = preflight[r["name"]]["fresh"]
             if reason["kind"] != "reserved" or "operation" in reason:

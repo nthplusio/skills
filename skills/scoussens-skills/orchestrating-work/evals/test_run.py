@@ -2737,11 +2737,57 @@ class VersionThreeRun(Workspace):
 
 
 DECISIONS = SKILL / "scripts" / "decisions.py"
-# The fields decisions.py asks of every ask, besides its question.
-FIELDS = ("--recommend", "a", "--because", "The work ships with the next release.",
-          "--why", "The plan names no branch, and the lead found two in use.", "--now", "Nothing is merged yet.",
-          "--option", "Target main: it ships with the next release.",
-          "--option", "Target a release branch: it ships when that branch does.")
+# What the forms below say for an ask, besides its question.
+BECAUSE = "The work ships with the next release."
+WHY, NOW = "The plan names no branch, and the lead found two in use.", "Nothing is merged yet."
+OPTIONS = ("Target main: it ships with the next release.",
+           "Target a release branch: it ships when that branch does.")
+FORMS = tempfile.TemporaryDirectory()  # the filled forms the tests submit
+
+
+def filed(form):
+    """The path of a new file that holds a filled form."""
+    handle, path = tempfile.mkstemp(suffix=".json", dir=FORMS.name)
+    with open(handle, "w", encoding="utf-8") as file:
+        json.dump(form, file)
+    return path
+
+
+def choices(options, because, recommend=0):
+    """The options of a form, one of them recommended."""
+    return [{"text": text, **({"recommended": {"because": because}} if index == recommend else {})}
+            for index, text in enumerate(options)]
+
+
+def asked(question, options=OPTIONS, *, because=BECAUSE, recommend=0, why=WHY, now=NOW, blocks=(), after=()):
+    """The arguments that save an ask: submit and its form. Two options go on the approval form, which keeps each as
+    given. More go on the choice form, which wants a then for each: the last sentence of the option."""
+    template, listed = "approval", choices(options, because, recommend)
+    if len(listed) > 2:
+        template = "choice"
+        for option in listed:
+            option["text"], option["then"] = option["text"].rsplit(". ", 1)
+    return ("submit", filed({"template": template, "question": question, "why": why, "now": now, "options": listed,
+                             "blocks": list(blocks), "after": list(after)}))
+
+
+def action(question, *steps, because, why, now, if_wait="The work stays where it is.", blocks=()):
+    """The arguments that save an ask for steps only the owner can take."""
+    return ("submit", filed({"template": "action", "question": question, "why": why, "now": now, "steps": list(steps),
+                             "if_wait": if_wait, "recommended": {"because": because}, "blocks": list(blocks)}))
+
+
+def decided(choice, why):
+    """The arguments that save a choice made without asking."""
+    return ("submit", filed({"template": "decided", "decided": choice, "by": "the lead", "why": why,
+                             "undo": "Reverse it."}))
+
+
+def revised(run, verb, ident, *flags, **fields):
+    """Run edit or replace with the form that holds the decision's card, the named fields changed; a field set to
+    None is left out. run runs decisions.py and returns what it printed."""
+    form = {**json.loads(run("new", "--from", ident)), **fields}
+    return run(verb, ident, filed({name: value for name, value in form.items() if value is not None}), *flags)
 
 
 class Decisions(Workspace):
@@ -2773,8 +2819,7 @@ class Decisions(Workspace):
     def ask(self, *tasks, question="Which branch?", blocks=()):
         """An ask that holds each of this run's tasks named, plus each raw block given exactly."""
         names = [f"demo/{name}" for name in tasks] + list(blocks)
-        flags = [part for name in names for part in ("--block", name)]
-        return self.decide("add", "--question", question, *FIELDS, *flags)
+        return self.decide(*asked(question, blocks=names))
 
     def answer(self, ident, words):
         """The owner saw the card, then ruled."""
@@ -2861,7 +2906,7 @@ class Decisions(Workspace):
         self.start(task("a"), task("b"))
         inside = self.root / "packages" / "deep"
         inside.mkdir(parents=True)
-        self.decide("add", "--question", "Which branch?", *FIELDS, "--block", "demo/b", cwd=inside, ledger=False)
+        self.decide(*asked("Which branch?", blocks=["demo/b"]), cwd=inside, ledger=False)
         self.assertTrue(self.ledger.exists())
         found = self.ok("next")
         self.assertEqual(found["decisions"]["ledger"], str(self.ledger))
@@ -2889,7 +2934,7 @@ class Decisions(Workspace):
         self.start(task("a"), task("b"))
         self.ask(blocks=["other/a"], question="Another run's ask?")  # D1
         self.ask("b")  # D2
-        self.decide("add", "--kind", "decided", "--question", "Picked a name.", "--why", "Chosen.")  # D3
+        self.decide(*decided("Picked a name.", "Chosen."))  # D3
         found = self.ok("next")
         ledger = found["decisions"]
         self.assertEqual(ledger["summary"], self.decide("summary"))  # the whole ledger's line, unchanged
@@ -2939,7 +2984,7 @@ class Decisions(Workspace):
         self.start(task("a"), task("b"), task("c"))
         self.assertEqual(self.ask("b", blocks=["the push to a remote"]), "D1")
         self.ask(question="Name the owner in the report?")
-        self.decide("add", "--kind", "decided", "--question", "Name the file decisions.json.", "--why", "Chosen.")
+        self.decide(*decided("Name the file decisions.json.", "Chosen."))
         self.ask("c", question="Keep the old names?")
         self.answer("D4", "Keep them.")
         self.ask("b", question="Which remote?")
@@ -3021,7 +3066,7 @@ class Decisions(Workspace):
         self.start(task("a"), task("b"))
         self.ask("a")
         self.ask("b", question="Independent?")
-        self.decide("add", "--question", "Child?", *FIELDS, "--after", "D1", "--block", "demo/a")
+        self.decide(*asked("Child?", after=["D1"], blocks=["demo/a"]))
         self.decide("shown", "D1", "--where", "reply 1")
         self.assertIn("already shown", self.refused("review-decisions", "--impact", "Later", "--defer", "D2"))
         self.assertIn("reply-card", self.refused("review-decisions", "--impact", "Later", "--defer", "D1"))
@@ -3063,7 +3108,7 @@ class Decisions(Workspace):
 
     def test_route_requires_replanning_before_promoting_a_linked_card(self):
         self.ask("a")
-        self.decide("add", "--question", "Who reviews?", *FIELDS, "--after", "D1", "--block", "demo/b")
+        self.decide(*asked("Who reviews?", after=["D1"], blocks=["demo/b"]))
         self.start(task("a"), task("b"), task("c"), decisionRoutes=[{"topic": "Release timing", "after": ["D1"]}])
         self.ok("review-decisions", "--impact", "Timing depends on the branch")
         current = self.ok("next")
@@ -3081,7 +3126,8 @@ class Decisions(Workspace):
         self.assertEqual(queue["reviewIds"], ["D1", "D2"])
         self.plan(task("a"), task("b"), task("c"))
         self.ok("sync", seen=False)
-        self.decide("edit", "D2", "--question", "Who reviews main?")
+        # D1 is answered, so the revised form no longer names it in after.
+        revised(self.decide, "edit", "D2", question="Who reviews main?", after=None)
         self.ok("review-decisions", "--impact", "Main has a fixed release window; updated reviewers")
         self.assertEqual(self.ok("next")["decisionQueue"]["askNext"], "D2")
         self.plan(task("a"), task("b"), task("c"), goal="Prepare a preview only")
@@ -3096,7 +3142,7 @@ class Decisions(Workspace):
         self.start(task("a"), task("b"), decisionIds=["D3"])
         self.ask("a")
         self.ask("b", question="Ship the docs?")
-        self.decide("add", "--kind", "decided", "--question", "Skip the browser tests.", "--why", "No browser.")
+        self.decide(*decided("Skip the browser tests.", "No browser."))
         self.ask(blocks=["other/a"], question="Unrelated?")
         self.ok("review-decisions", "--impact", "Both questions are independent")
         found = self.ok("next")
@@ -3121,7 +3167,7 @@ class Decisions(Workspace):
         printed = self.shell(card).stdout  # the text the lead puts in front of the owner
         self.assertNotIn("Ship the docs?", printed)
         for part in ("**D1. Which branch?**", "**Recommendation:** (a) Target main",
-                     "(b) Target a release branch", "`demo/a`", "**D3.** Skip the browser tests. No browser."):
+                     "(b) Target a release branch", "`demo/a`", "**D3.** Skip the browser tests. Decided by the lead. No browser. To undo: Reverse it."):
             self.assertIn(part, printed)
         self.assertFalse(any("Wait for the running agents" in step for step in steps))
         for item in claims:
@@ -3160,11 +3206,11 @@ class Decisions(Workspace):
 
     def test_every_change_to_the_ledger_makes_the_token_stale(self):
         self.start(task("a"), task("b"))
-        changes = (lambda: self.ask("b"), lambda: self.decide("edit", "D1", "--question", "Which remote?"),
+        changes = (lambda: self.ask("b"), lambda: revised(self.decide, "edit", "D1", question="Which remote?"),
                    lambda: self.decide("shown", "D1", "--where", "reply 2"),
                    lambda: self.decide("answer", "D1", "--source", "owner", "--where", "owner message", "--ruling", "origin"),
                    # another skill, writing the repository's ledger from its root with no --ledger
-                   lambda: self.decide("add", "--question", "Another skill's?", *FIELDS, cwd=self.root,
+                   lambda: self.decide(*asked("Another skill's?"), cwd=self.root,
                                        ledger=False))
         for change in changes:
             seen = self.ok("next")["token"]
@@ -3179,12 +3225,12 @@ class Decisions(Workspace):
         self.ask("b")
         self.ask(question="Which remote?")
         self.decide("shown", "D2", "--where", "reply 1")
-        changes = (("migrate",), ("edit", "D1", "--question", "Which host?"), ("shown", "D1", "--where", "reply 2"),
+        changes = (("migrate",), ("edit", "D1", asked("Which host?", blocks=["demo/b"])[1]), ("shown", "D1", "--where", "reply 2"),
                    ("answer", "D1", "--source", "owner", "--where", "owner message", "--ruling", "D1a"),
                    ("answer", "D2", "--source", "owner", "--where", "owner message 2", "--ruling", "D2a"),
                    ("supersede", "D1", "--by", "D2"),
                    ("consequence", "D2", "--kind", "none", "--what", "Nothing follows."),
-                   ("add", "--question", "Another?", *FIELDS), ("link", "Archive", "https://example.test/a"))
+                   asked("Another?"), ("link", "Archive", "https://example.test/a"))
         for change in changes:
             with self.subTest(change=change[0]):
                 seen = self.ok("next")["token"]
@@ -3266,7 +3312,7 @@ class Decisions(Workspace):
     def test_the_report_gives_the_decisions_in_place_of_what_it_could_not_know(self):
         self.start(task("a"), task("b"))
         self.ask("b", blocks=["the push"])
-        self.decide("add", "--kind", "decided", "--question", "Name the file decisions.json.", "--why", "Chosen.")
+        self.decide(*decided("Name the file decisions.json.", "Chosen."))
         self.decide("shown", "D2", "--where", "reply 4")
         self.ask("a", question="Keep the old names?")
         self.answer("D3", "Keep them.")
@@ -3293,7 +3339,7 @@ class Decisions(Workspace):
         self.decide("shown", "D1", "--where", "reply 1")
         self.decide("answer", "D1", "--source", "owner", "--where", "owner message",
                     "--ruling-file", ruling, "--at", "2026-12-15T09:30:00-06:00")
-        self.decide("add", "--kind", "decided", "--question", "Skip the browser tests.", "--why", "No browser.")
+        self.decide(*decided("Skip the browser tests.", "No browser."))
         self.decide("veto", "D2", "--ruling", "No, run them.", "--at", "2026-12-15T10:00:00-06:00")
         self.ask(question="Which remote?")
         long = "Push to origin, " + "and tell me first, " * 12 + "every time."
@@ -3400,7 +3446,7 @@ class DecisionText(unittest.TestCase):
                 self.assertIsNone(re.search(r"run's (decision )?ledger", body))
                 self.assertIsNone(re.search(r"ledger is `<workspace>/decisions\.json`", body))
         decisions = (SKILL / "references" / "decisions.md").read_text(encoding="utf-8")
-        for part in (".nthplusio-skills/decisions.json", "--block <rootSlug>/<task>", "not read", "by hand",
+        for part in (".nthplusio-skills/decisions.json", "List in `blocks` each task of this run", "`<rootSlug>/<task>`", "not read", "by hand",
                      "`card --unshown`", "`notes <id>`", "`.nthplusio-skills/decisions/<id>.md`", "<workspace>/handoffs/"):
             self.assertIn(part, decisions)
         self.assertIn("<rootSlug>/<name>", (SKILL / "references" / "plan.md").read_text(encoding="utf-8"))
@@ -3437,7 +3483,7 @@ class LedgerInTheCheckout(Repository):
         self.start(task("a"))
         self.dispatch("a", "--route", "shared")
         self.write("packages/a/new.py")
-        self.decide(("add", "--question", "Q?", *FIELDS), ("add", "--question", "R?", *FIELDS), ("render",),
+        self.decide(asked("Q?"), asked("R?"), ("render",),
                     ("render", "--notes"))
         names = sorted(p.name for p in (self.root / ".nthplusio-skills").iterdir())
         self.assertTrue({"decisions.json", "decisions.json.bak", "decisions.md", "decisions-notes.md"} <= set(names),
@@ -3455,7 +3501,7 @@ class LedgerInTheCheckout(Repository):
         self.dispatch("a", "--route", "shared")
         self.write("packages/a/new.py")
         self.finish("a", "## Status\nsuccess\n")
-        self.decide(("add", "--question", "Q?", *FIELDS), ("notes", "D1"), ("render", "--notes"))
+        self.decide(asked("Q?"), ("notes", "D1"), ("render", "--notes"))
         out = self.ok("next")
         self.assertEqual(out["decisions"]["ledger"], str(path.with_name("decisions-team.json")))
         found = self.ok("receipt", "--task", "a", "--in-place", seen=out["token"])
@@ -3465,7 +3511,7 @@ class LedgerInTheCheckout(Repository):
         self.start(task("a"))
         self.dispatch("a", "--route", "shared")
         self.write("packages/a/new.py")
-        notes = Path(self.decide(("add", "--question", "Q?", *FIELDS), ("notes", "D1")).splitlines()[-1])
+        notes = Path(self.decide(asked("Q?"), ("notes", "D1")).splitlines()[-1])
         self.assertEqual(notes, self.root.resolve() / ".nthplusio-skills" / "decisions" / "D1.md")
         with notes.open("a") as file:  # the lead fills the file in
             file.write("Option (a) dispatches demo/a again.\n")
