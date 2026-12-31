@@ -855,7 +855,7 @@
           "errorMessage": "must be one of publish, spend, disclose, delete, change-access, archive, push, open-pr, merge, monitor, launch; the owner types any other permission, such as a transfer",
           "description": "a guarded action of orchestrating-work's lifecycle.py, except transfer"
         },
-        "target": {"type": "string", "pattern": "^[^\\s`]+$", "errorMessage": "must be one name without spaces or backticks"},
+        "target": {"type": "string", "pattern": "^[^\\s`*?\\[]+$", "errorMessage": "must be one name without spaces, backticks or wildcards; the owner types a wider permission"},
         "until": {"$ref": "#/$defs/moment"}
       }
     },
