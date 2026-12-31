@@ -530,6 +530,24 @@ def finish_replacements(ledger):
     return found
 
 
+def finish_supersessions(ledger, path):
+    """Complete each ruling whose save wrote its own record and stopped before the record of a decision it
+    supersedes. A list that leaves out a decision its ruling did close is left alone: renumber can leave a record
+    naming the number that moved."""
+    closed = {}
+    for entry in ledger["entries"]:
+        if entry["supersededBy"]:
+            closed.setdefault(entry["supersededBy"]["by"], set()).add(entry["id"])
+    for later in ledger["entries"]:
+        listed = ledger.details.get(later["id"], {}).get("supersedes", [])
+        if later["ruling"] and closed.get(later["id"], set()) <= set(listed):
+            for ident in listed:
+                try:
+                    superseding(ledger, path, ident, later, later["ruling"]["at"])
+                except Refusal:  # already closed, or not one this ruling may close
+                    pass
+
+
 def structure_problems(ledger):
     """The rules about follow-ups and supersession that the schema cannot state, as (path, message) pairs, for a
     ledger that fits the schema: a consequence id belongs to its entry and is used once, a kind reaches only the
@@ -918,6 +936,16 @@ def misnamed(path, records):
                                "the file" if found else "")
 
 
+def file_repair(path, text):
+    """What to do about a ledger file that holds Git's conflict markers. A version 8 one holds no decision."""
+    if '"entries"' in text or not re.search(rf'"schemaVersion":\s*{RECORDS_VERSION}\b', text):
+        return MERGE_REPAIR.format(markers=" and delete the marker lines")
+    folder = shlex.quote(str(path.parent))
+    return (f"each decision of this ledger is in its own record, so {path.name} holds only the page's settings: keep one "
+            f"side with git -C {folder} checkout --ours {path.name}, or --theirs, add back with link, publish or "
+            "publish-notes what only the other side had, keep the higher nextIdFloor, then run check")
+
+
 def read_object(path, conflict=None):
     """The JSON object in one of the ledger's files; None when there is no file. conflict gives the repair for a
     file that holds Git's conflict markers."""
@@ -933,8 +961,7 @@ def read_object(path, conflict=None):
         found = json.loads(text)
     except ValueError as err:
         if CONFLICT.search(text):
-            raise Refusal(f"{path} holds Git's conflict markers; "
-                          + (conflict() if conflict else MERGE_REPAIR.format(markers=" and delete the marker lines")))
+            raise Refusal(f"{path} holds Git's conflict markers; " + (conflict() if conflict else file_repair(path, text)))
         raise Refusal(f"{path} is not valid JSON ({err}); {restore_hint(path)}")
     if not isinstance(found, dict):
         raise Refusal(f"{path} is not a ledger: it must hold one JSON object; {restore_hint(path)}")
@@ -1007,6 +1034,8 @@ def load(path):
             raise Refusal(f"{file}: {found[0][at.end():]}{more}; {restore_hint(file)}")
         hint = MERGE_REPAIR.format(markers="") if looks_merged(ledger) else restore_hint(path)
         raise Refusal(f"{path}: {found[0]}{more}; {hint}")
+    if isinstance(ledger, Ledger):
+        finish_supersessions(ledger, path)
     return ledger
 
 
@@ -3685,6 +3714,16 @@ class Parser(argparse.ArgumentParser):
         raise Refusal(f"{message}; see {self.prog} --help")
 
 
+class TwoValues(argparse.Action):
+    """An option that takes two values, neither of them a flag. Some Python versions hand such an option the flag that
+    follows its first value, which would then be stored as the second."""
+
+    def __call__(self, parser, namespace, values, option_string=None):
+        if any(value.startswith("--") or value.startswith("-") and " " not in value for value in values):
+            parser.error(f"{option_string} takes two values, {' and '.join(self.metavar)}, and neither is a flag")
+        setattr(namespace, self.dest, [*(getattr(namespace, self.dest) or []), values])
+
+
 def cmd_add_gone(args):
     raise Refusal("add is gone: print a form with new --template NAME, fill it, and save it with submit FILE")
 
@@ -3767,7 +3806,7 @@ def build_parser():
     p.add_argument("--source", help="owner for a direct ruling; use refer for advice or evidence")
     p.add_argument("--supersedes", action="append", metavar="ID", help="an earlier decision this ruling replaces, "
                    "marked superseded in the same save; repeat for each")
-    p.add_argument("--supersedes-part", action="append", nargs=2, metavar=("ID", "PART"), help="an earlier decision this "
+    p.add_argument("--supersedes-part", action=TwoValues, nargs=2, metavar=("ID", "PART"), help="an earlier decision this "
                    "ruling replaces only in part, and that part in a few words; it stays in force; repeat for each")
     p.add_argument("--choice", metavar="LETTER", help="the option the owner chose, when their words do not name it by "
                    "its letter; other when they answered in their own words")
