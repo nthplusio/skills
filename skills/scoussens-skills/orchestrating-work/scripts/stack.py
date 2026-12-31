@@ -22,9 +22,9 @@ NEEDS_GRANT = "that takes the owner's grant"
 ONE_BRANCH = f"name the one branch of this run to push as --target; for anything else, {NEEDS_GRANT}"
 UNREAD = ("the remote does not say which branch is its default; check that it can be read, name it as <remote>/<branch> "
           "when there are several, or ask for the owner's grant")
-ASK_AGAIN = ("plan.json allows more than the owner's kickoff answer, which an edit cannot widen. Put the S4 options that "
-             "kickoff.py questions prints on a decision card word for word, record the owner's answer with reply-card or "
-             "link-ruling --purpose design, then sync; or record a typed line with grant")
+ON_A_CARD = ("Put the S4 options that kickoff.py questions prints on a decision card word for word, record the owner's answer "
+             "with reply-card or link-ruling --purpose design, then sync; or record a typed line with grant")
+ASK_AGAIN = f"plan.json allows more than the owner's kickoff answer, which an edit cannot widen. {ON_A_CARD}"
 CI = '{"commit": "<full head SHA>", "source": "<link>", "checks": {"<name>": "passed"}}'
 
 
@@ -324,7 +324,10 @@ def merge_fault(run, data, top, target, known, merge):
 def authorize(run, data, action, target, grants, merge):
     """lifecycle.authorize for the lead's own effects, with the kickoff answers. (allowed, why, grant ID)."""
     if action not in FLAGS or answers(run) is None:
-        return lifecycle.authorize(None, action, target, grants)
+        allowed, why, grant = lifecycle.authorize(None, action, target, grants)
+        if action in FLAGS and not allowed and not grant:
+            why += f". This run began before kickoff answers counted. {ON_A_CARD}"
+        return allowed, why, grant
     top = recorder.top_of(run.meta["root"])
     known = remotes(top)
     reach = [(action, target)]

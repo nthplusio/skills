@@ -372,7 +372,9 @@ class SecondRun(authority.Effects):
         self.from_before()
         self.again("next", authority=STACKS)
         for action in ("push", "open-pr"):
-            self.assertIn("no authenticated grant", self.denied(action, "work"))
+            why = self.denied(action, "work")
+            self.assertIn("no authenticated grant", why)
+            self.assertIn("S4 options", why)
         self.assertIn("name a concrete guarded action", self.denied("merge", "work"))
 
 
