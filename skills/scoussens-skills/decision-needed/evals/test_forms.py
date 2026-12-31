@@ -134,13 +134,13 @@ class Version8(FormsTest):
         written = json.loads(self.ok("new", "--from", "D2").out)
         self.assertEqual((written["options"], written["blocks"], written["tags"]), (form["options"], ["demo/ship"], ["release"]))
         written["options"][1]["text"] = "Ship on Friday."
-        self.refused(self.run_cli("edit", "D2", "--why", "It moved."), "new --from D2", "--edit D2")
-        self.saved(written, "--edit", "D2")
+        self.refused(self.run_cli("edit", "D2", "--why", "It moved."), "--why")
+        self.sent(written, "edit", "D2")
         self.assertIn("**Recommendation:** (b) Ship on Friday. The release stays on date.\n", self.card("D2"))
         self.ok("shown", "D2", "--where", "reply 1")
-        self.refused(self.submit(written, "--edit", "D2"), "--replace D2")
+        self.refused(self.send(written, "edit", "D2"), "replace D2")
         written["options"][1]["text"] = "Ship on Monday."
-        self.assertEqual(self.saved(written, "--replace", "D2"), "D3")
+        self.assertEqual(self.sent(written, "replace", "D2"), "D3")
         self.assertIn("Replaces D2.", self.card("D3"))
 
     def test_an_answer_stores_the_option_and_what_holds(self):
@@ -298,8 +298,8 @@ class Version7(FormsTest):
         self.assertEqual(entry["recommendation"], "(b) Ship now and backfill next week. Reports are incomplete for a "
                                                   "week. The release stays on date.")
         self.assertEqual((self.data()["schemaVersion"], self.records()), (7, {}))
-        added = self.entry(self.add())
-        self.assertEqual(entry.keys(), added.keys())
+        written_before_forms = json.loads(base.FIXTURE.read_text(encoding="utf-8"))["entries"][1]
+        self.assertEqual(entry.keys(), written_before_forms.keys())
         example = self.choice(example="Order 88231.")
         example["options"][0]["in_example"] = "Counted on day one."
         before = self.files()
@@ -313,6 +313,119 @@ class Version7(FormsTest):
         for flags in (("--choice", "b"), ("--supersedes-part", "D1", "the hour")):
             self.refused(self.run_cli("answer", "D2", "--source", "owner", "--where", "message 2", "--ruling", "D2b", *flags),
                          flags[0], "migrate")
+        self.assertEqual(self.files(), before)
+
+class AddIsGone(FormsTest):
+    def test_add_names_the_form_commands_and_saves_nothing(self):
+        old = ("--question", "Ship?", "--recommend", "a", "--because", "It is ready.", "--why", "It is due.", "--now",
+               "Review waits.", "--option", "yes", "--option", "no")
+        for args in ((), old, ("--kind", "decided", "--question", "Kept.", "--why", "Cheap."), ("--help",)):
+            for ledger in (True, False):
+                with self.subTest(args=args, ledger=ledger):
+                    result = self.run_cli("add", *args, ledger=ledger)
+                    self.refused(result, "new --template", "submit")
+                    self.assertFalse(self.ledger.parent.exists())
+                    self.assertEqual(list(self.work.iterdir()), [])
+
+
+class ChangingACard(FormsTest):
+    """A card changes on a filled form, given to edit or replace."""
+
+    def give(self, verb, ident, form):
+        return self.run_cli(verb, ident, "-", stdin=json.dumps(form).encode())
+
+    def test_edit_puts_a_form_over_an_unseen_card_and_replace_gives_a_shown_ask_the_next_id(self):
+        for version in (7, 8):
+            with self.subTest(version=version):
+                self.start(version)
+                self.saved(self.choice())
+                form = json.loads(self.ok("new", "--from", "D2").out)
+                done = self.give("edit", "D2", dict(form, question="Backfill before the release?"))
+                self.assertEqual((done.code, done.out), (0, "D2 edited; its card is not yet shown\n"), done.err)
+                self.assertIn("**D2. Backfill before the release?**", self.card("D2"))
+                self.ok("shown", "D2", "--where", "reply 1")
+                done = self.give("replace", "D2", dict(form, question="Backfill after the release?"))
+                self.assertEqual((done.code, done.out), (0, "D3\n"), done.err)
+                old, new = self.entry_of("D2"), self.entry_of("D3")
+                self.assertEqual((old["status"], old["question"], old["supersededBy"]["by"]),
+                                 ("superseded", "Backfill before the release?", "D3"))
+                self.assertEqual((new["replaces"], new["question"], new["shown"]),
+                                 ("D2", "Backfill after the release?", None))
+
+    def entry_of(self, ident):
+        return next(e for e in DECISIONS.load(self.ledger)["entries"] if e["id"] == ident)
+
+    def test_edit_and_replace_take_no_card_field_flag(self):
+        for version in (7, 8):
+            self.start(version)
+            self.saved(self.choice())
+            before = self.files()
+            for args in (("edit", "D2", "--question", "Ship on Friday?"), ("replace", "D2", "--why", "It moved.")):
+                with self.subTest(version=version, args=args):
+                    self.refused(self.run_cli(*args), args[2])
+                    self.assertEqual(self.files(), before)
+
+    def test_a_card_written_before_forms_prints_the_same_after_its_form_is_saved_back(self):
+        # The fixture's D2, unseen, with each option one string and the recommendation as `add --recommend` built it.
+        for options, said in (
+                (["Name the owner.", "Leave the line out."], "(a) Name the owner. A reader knows whom to ask."),
+                (["Name the owner. A reader can ask them.", "Leave the line out. The report stays short."],
+                 "(a) Name the owner. A reader can ask them. It helps the reader.")):
+            with self.subTest(options=options):
+                self.fresh(f"old-{len(options[0])}")
+                ledger = json.loads(base.FIXTURE.read_text(encoding="utf-8"))
+                ledger["entries"][1].update(options=options, recommendation=said)
+                self.write_ledger(ledger)
+                self.ok("render")
+                card, entry = self.card("D2"), self.entry("D2")
+                self.assertIn(f"**Recommendation:** {said}\n", card)
+                done = self.give("edit", "D2", json.loads(self.ok("new", "--from", "D2").out))
+                self.assertEqual((done.code, done.out), (0, "D2 edited; its card is not yet shown\n"), done.err)
+                self.assertEqual(self.card("D2"), card)
+                self.assertEqual(self.entry("D2"), entry)
+
+    def test_a_form_saves_back_what_its_own_card_holds(self):
+        # One option of two sentences and one of one, as a card that quotes the current words offers them.
+        options = [{"text": "Keep: Ship daily. Never on Friday."}, {"text": "Retire it."}]
+        for version in (7, 8):
+            with self.subTest(version=version):
+                self.start(version)
+                self.saved(FILLED["approval"])
+                self.saved(dict(FILLED["approval"], options=options, after=["D2"]))
+                self.answer("D2", "Hold.")  # D3 still names D2, which now orders nothing
+                card = self.card("D3")
+                done = self.give("edit", "D3", json.loads(self.ok("new", "--from", "D3").out))
+                self.assertEqual(done.code, 0, done.err)
+                self.assertEqual(self.card("D3"), card)
+
+    def test_a_recommendation_that_names_no_option_is_never_saved_as_its_opposite(self):
+        # The fixture's D2 recommends in free text, as `add --recommendation` used to record it.
+        self.fresh("free-text")
+        self.write_ledger(json.loads(base.FIXTURE.read_text(encoding="utf-8")))
+        self.ok("render")
+        card = self.card("D2")
+        done = self.run_cli("new", "--from", "D2")
+        self.assertIn("Name the owner, so a reader knows whom to ask.", done.err)
+        self.refused(self.give("edit", "D2", json.loads(done.out)), "nothing is recommended")
+        self.assertEqual(self.card("D2"), card)
+
+    def test_a_choice_made_without_asking_survives_its_form_on_both_versions(self):
+        for version in (7, 8):
+            with self.subTest(version=version):
+                self.start(version)
+                self.saved(FILLED["decided"])
+                card = self.card("D2")
+                done = self.give("edit", "D2", json.loads(self.ok("new", "--from", "D2").out))
+                self.assertEqual(done.code, 0, done.err)
+                self.assertEqual(self.card("D2"), card)
+
+    def test_a_lettered_option_and_a_stray_determination_flag_are_refused(self):
+        self.start(7)
+        lettered = dict(FILLED["approval"], options=[{"text": "(c) Delete it."}, {"text": "(d) Hold."}])
+        self.refused(self.submit(lettered), "without its letter")
+        self.saved(self.choice())
+        before = self.files()
+        self.refused(self.run_cli("edit", "D2", "--block", "lint", "--level", "high"), "determination flags")
         self.assertEqual(self.files(), before)
 
 

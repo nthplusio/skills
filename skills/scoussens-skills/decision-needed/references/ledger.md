@@ -44,23 +44,17 @@ Either way, move a replacement chain in order, so each successor has a higher nu
 A flag value that starts with `-` needs the `--flag=VALUE` form. Ids are `D1`, `D2` and so on, never reused. Each command exits 0 on success and 1 on a refusal.
 
 - `new --template NAME` prints a JSON form with a hint in each field; a hint you leave in counts as not given.
-  - `choice`: two or more options. `approval`: exactly two, approve and hold. `action`: steps only the owner can take. `direction`: what the owner said unprompted, with your `holds` sentence. `decided`: a choice you made without asking.
-  - Each option has its `text` and `then`, what happens if the owner picks it. Put `recommended`, with `because` and `gives_up`, on at most one; with none, give `no_recommendation`. Never name an option by its letter: what one does to the example goes in its own `in_example`.
-- `submit FILE [--edit ID | --replace ID] [--at TIME] [determination flags]` checks the form and prints the new id. One refusal names every fault, and nothing is saved. To change a card, print it with `new --from ID`, then submit it with `--edit`, or with `--replace` once shown. On version 8 `edit` and `replace` send you here for a card written on a form.
-- `add --question TEXT [--kind ask|decided] [--recommend LETTER --because TEXT | --no-recommendation REASON | --recommendation TEXT] [--why TEXT] [--now TEXT] [--example TEXT] [--option TEXT]... [--step TEXT]... [--if-wait TEXT] [--tradeoff TEXT] [--block NAME]... [--after ID]... [--at TIME]` records a decision and prints its id, such as `D4`, and nothing else. `--kind` defaults to `ask`.
-  - An ask needs a `--question` ending in a question mark, `--why`, `--now`, and either two to 26 `--option` or one or more `--step`, never both. Write each option without a letter; the card letters them (a) to (z) in the order passed.
-  - With options, recommend one by `--recommend LETTER --because TEXT`, stored as its letter, its text and the reason, or pass `--no-recommendation REASON`. With steps, pass `--recommendation`, and `--if-wait` if waiting matters.
-  - A `decided` entry, a choice you made without asking, takes `--question`, holding the choice as one sentence, and `--why`, and no other field and no `--block`.
-  - Repeat `--block` for each piece of work that waits on the answer. Write a task of an orchestrated run as `<rootSlug>/<task>`, such as `decision-ledger/final-check`, since every run in the repository has a `final-check`.
-  - Repeat `--after` for each open ask the owner should answer before this one, because its answer may settle or change this one. It names another open ask, and two asks cannot wait on each other.
-  - `--level LEVEL --row ROW --policy-version N [--criterion ID]... [--evidence TEXT]...` record how `orchestrating-work`'s determination policy routed the choice; its `determination.py assess` prints exactly these flags, with `--kind`. The first three go together. The entry's `determination` holds them with the actor, `owner` for an ask and `lead` for a decided entry, and `--why` holds the rationale. `list --json` shows it. An entry added without them has a `determination` of null.
-  - An entry that breaks these rules or a [word cap](#word-caps) is refused once, naming every fault.
+  - `choice`: two or more options, each with its `then`. `approval`: exactly two, approve and hold, where `then` is optional. `action`: steps only the owner can take. `direction`: what the owner said unprompted, with your `holds` sentence. `decided`: a choice you made without asking.
+  - Flag at most one option `recommended`, with `because`; with none, give `no_recommendation`. Never name an option by its letter: what one does to the example goes in its own `in_example`.
+  - `blocks` names each piece of work that waits, a task of a run as `<rootSlug>/<task>`, such as `decision-ledger/final-check`, since every run has a `final-check`. `after` names open asks the owner should answer first.
+  - `new --from ID` prints the form that holds a decision's card.
+- `submit FILE [--at TIME] [determination flags]` checks the form, `-` for standard input, and prints the new id. One refusal names every fault, and nothing is saved. The determination flags, `--level LEVEL --row ROW --policy-version N [--criterion ID]... [--evidence TEXT]...`, are those `orchestrating-work`'s `determination.py assess` prints; the first three go together. The entry's `determination` holds them with the actor, `owner` for an ask and `lead` for a decided entry.
 - `import --question TEXT (--ruling TEXT | --ruling-file FILE | --withdrawn REASON) --at TIME [--kind ask|decided] [--id ID] [--where TEXT]` records a decision that was closed before the ledger held it, such as one on a page kept by hand, and prints its id. It takes none of a card's fields, since nobody rules on it again; the page shows it as one row under Rulings.
   - `--question` is what was decided, as one sentence of at most 30 words. `--ruling` holds the owner's own words, and the entry is `answered`, or `vetoed` with `--kind decided`. `--withdrawn` holds the reason an ask was dropped unanswered.
   - `--at` is required: when the owner ruled, with its offset.
   - `--id D19` keeps the number the owner already knows the decision by. It must not be in the ledger. Later ids continue above the highest one.
   - Put the old card and its evidence in the notes file `notes ID` prints, when you will need them again.
-  - A decision still open, or a choice that still stands, is recorded with `add`.
+  - A decision still open, or a choice that still stands, goes on a form.
 - `card (ID... | --unshown)` prints the card of each entry, built from its fields, with the open asks in [priority order](#priority-order) whatever order the ids come in; put that text in the reply unchanged. With more than one ask open, each open ask's card has a **Priority** line, such as `2 of 3. Holds up 1 thing.`, and an **Answer first** line when its `--after` names an ask that is still open. `--unshown` prints every open ask and standing choice not yet shown. Asks come first, then choices made without asking, one line each under **Decided without you**. It leaves out claimed cards and names each in a `note:` line on standard error. A card whose entry has a notes file ends with a **Detail** line naming it.
 - `notes ID` creates the entry's notes file with the headings Evidence, Ruled out, and What each answer sets in motion, and prints its path. A file that exists is left as it is. It does not change the ledger, so the card stays shown.
 - `shown (ID... | --all) --where TEXT [--at TIME]` marks cards as put in front of the owner, now or at `--at`. `--where` is required and names the place: a link to the reply, the thread's link or id, or the published page's address. `--all` marks every open ask and standing choice not yet shown or claimed. It refuses a card that a run still open has claimed.
@@ -70,14 +64,14 @@ A flag value that starts with `-` needs the `--flag=VALUE` form. Ids are `D1`, `
 - `veto ID (--ruling TEXT | --ruling-file FILE) [--at TIME] [--where TEXT]` records the owner's veto of a choice you made, in their words. When the choice recorded the criteria it affects, the command names them, as in `D3 vetoed; work resting on C1, C2 is invalid until checked again`: reopen every check that covers them. On an answer in their own words, it drops your sentence.
 - `withdraw ID --reason TEXT [--at TIME]` closes an open ask that no longer matters.
 
-`--at` on `add`, `replace`, `shown`, `answer`, `veto` and `withdraw` records when it happened, such as when you move an older record's decisions into the ledger. It must carry an offset, such as `2026-12-14T09:30:00-06:00` or `2026-12-14T15:30:00Z`, and defaults to now.
+`--at` on `submit`, `replace`, `shown`, `answer`, `veto` and `withdraw` records when it happened, such as when you move an older record's decisions into the ledger. It must carry an offset, such as `2026-12-14T09:30:00-06:00` or `2026-12-14T15:30:00Z`, and defaults to now.
 - `consequence ID --kind work|referral|none --what TEXT [--task NAME]... [--party TEXT] [--next TEXT] [--at TIME]` records what a ruling set in motion and prints its id, such as `D4.1`. See [Follow-ups and supersession](#follow-ups-and-supersession).
 - `update CID [--what TEXT] [--task NAME]... [--no-tasks] [--party TEXT] [--next TEXT]` changes an open or implemented follow-up. `--task` replaces the whole list.
 - `implemented CID --evidence TEXT [--at TIME]`, `verified CID --evidence TEXT [--at TIME]`, `resolve CID --outcome TEXT [--at TIME]` and `drop CID --reason TEXT [--at TIME]` move a follow-up along.
 - `supersede ID --by ID [--reason TEXT] [--drop-open] [--at TIME]` records that a later ruling replaced a decision in force.
 - `obligations [--json]` prints what is still owed after a ruling, or the data a project report reads.
-- `edit ID [--question TEXT] [recommendation flags] [--why TEXT] [--now TEXT] [--example TEXT] [--option TEXT]... [--no-options] [--step TEXT]... [--no-steps] [--if-wait TEXT] [--tradeoff TEXT] [--block NAME]... [--no-blocks] [--after ID]... [--no-after]` changes an unseen open ask or standing choice. After `shown`, only `blocks` and `after` on open asks can change. `--option`, `--step`, `--block` and `--after` replace the whole list; `--no-options`, `--no-steps`, `--no-blocks` and `--no-after` empty it. Pass an empty value, as in `--example=`, to clear a text field.
-- `replace ID <edit flags> [--at TIME]` revises an open ask. For example, `replace D4 --option "Ship now" --option "Wait for review" --recommend a --because "Nothing waits."` keeps the other fields and prints the next number. New options, or an older free-text recommendation, need it restated. In one save it closes D4 without a ruling, links `supersededBy.by` on D4 to the new ask and `replaces` back to D4, and moves open asks waiting on D4 to the new number. Publish, print `card` for the new number, show it and record `shown`. A reply to D4 cannot answer this new question. For a shown standing choice, record a later owner ruling and use `supersede`.
+- `edit ID FILE` puts a filled form in place of an unseen open ask or standing choice. `edit ID [--block NAME]... [--no-blocks] [--after ID]... [--no-after]` changes what an open ask holds or waits on, even after `shown`; each flag replaces the whole list.
+- `replace ID FILE [--at TIME]` revises an open ask: in one save it closes D4 without a ruling, gives the form the next number, links `supersededBy.by` on D4 and `replaces` back, and moves open asks waiting on D4 to the new number. Publish, show the new card and record `shown`. A reply to D4 cannot answer it. For a shown standing choice, record a later owner ruling and use `supersede`.
 - `publication [--document | --file] [--check]` returns the file path, its content revision, the last published revision, URL, readiness and next action. Use `--file` when discovery finds only local delivery. `--check` refuses a missing or outdated page. If the ledger changed during upload, publish the latest file to the same destination and retry.
 - `publish URL --revision HASH` confirms the adapter uploaded the exact file identified by `publication`. `publish (URL | --clear)` only sets or clears the address. Replace the whole page after changes and never edit it by hand or add status to it.
 - `publish-notes (URL | --clear)` records where the owner can open the notes, so the page and each card link them. Until then both give a notes file's path as text, since a link to a file opens nothing on a published page. Pass the address of the one page `render --notes` writes, or an address holding `{id}` where a host serves each file, such as `https://example.test/repo/decisions/{id}.md`; the decision's id takes that place.
@@ -139,19 +133,16 @@ You set nothing in this order by hand. To move a decision up, record what really
 
 ## Word caps
 
-A card is read in a minute, so `add`, `edit` and `replace` refuse a field with more words than its cap:
+A card is read in a minute, so `submit` and `edit` refuse a field with more words than its cap:
 
-- `--question`: 30
-- `--recommendation`: 35
-- `--why`: 40
-- `--now`: 40
-- `--example`: 60
-- `--tradeoff`: 40
-- `--if-wait`: 40
-- `--option`: 30 each, at most 26
-- `--step`: 40 each, at most 5
+- `question`: 30
+- `why`, `now`, `gives_up`, `if_wait`: 40
+- `example`: 60
+- an option, its `text` and `then` together: 30, at most 26 options
+- the recommendation, the flagged option and its `because`: 35
+- a step: 40, at most 5
 
-A recommendation built from an option and `--because` has the `--recommendation` cap. All the fields of an ask together hold at most 170 words, or 210 with an example, plus 30 for each option beyond the fourth. On a refusal, cut the named field to what the choice turns on and move the rest to the notes file.
+All the fields of an ask together hold at most 170 words, or 210 with an example, plus 30 for each option beyond the fourth.
 
 ## A ledger from an earlier version
 
@@ -161,7 +152,7 @@ Every command still reads versions 1 to 6, and the first command that saves rewr
 
 Version 1 stored each card as free text. Every command still reads such a file. The first command that saves rewrites it as version 7, moves each earlier card into that entry's notes file under "Card as first shown", and prints one `note:` line on standard error; `decisions.json.bak` holds the file as it was. Commit the rewritten ledger and the new notes files together.
 
-The earlier entries keep their question, options, status and rulings. The owner can answer an ask they saw as it stands. To complete a legacy ask flagged by `check`, pass all missing fields together, including `--why` and `--now`. Use `edit` if unseen or `replace` if shown. Show the resulting card under its own number.
+The earlier entries keep their question, options, status and rulings. The owner can answer an ask they saw as it stands. To complete a legacy ask flagged by `check`, fill what its `new --from ID` form lacks, then `edit` it if unseen or `replace` it if shown. Show the resulting card under its own number.
 
 ## The summary line
 
@@ -181,9 +172,9 @@ The earlier entries keep their question, options, status and rulings. The owner 
 A refusal is one line on standard error starting `error: `. If the message says the ledger was saved but the page failed, repair the destination and run `render` without repeating the change.
 
 - `answer` on an ask not recorded as shown: show the card, run `shown ID --where …`, then record the owner's answer to that card. If a reply names a replaced number, get a fresh answer for the current number the refusal names.
-- `answer` on an answered ask: the owner changed their mind. `add` a new ask, or record a new standing choice whose `--why` says the owner changed the ruling, and quote the new ruling in its notes file.
+- `answer` on an answered ask: the owner changed their mind. submit a new ask, or record a new standing choice whose `why` says the owner changed the ruling, and quote the new ruling in its notes file.
 - `answer` on a `decided` entry, or `veto` on an ask: use the other command.
-- `edit` on an answered, withdrawn or vetoed entry: `add` a new entry instead.
+- `edit` on an answered, withdrawn or vetoed entry: `submit` a new one instead.
 - `answer D1 needs the owner's own words`: pass the ruling; blank text counts as missing.
 - A ledger that does not fit the schema, or is not valid JSON: the message names the field at fault and, when one exists, the `.bak` copy from before the last save. Restore that copy rather than editing the file by hand.
 - A repeated id, a record that says it is another decision, a `nextId` not above every id, or Git's conflict markers: a merge did this. Follow the message and [After a merge](#after-a-merge).
@@ -192,9 +183,8 @@ A refusal is one line on standard error starting `error: `. If the message says 
 - `D4.1 is open; work is verified only after it is implemented`: run `implemented` first. `implemented` and `verified` take work; `resolve` takes a referral.
 - `D4 still owes D4.1`: settle each follow-up the old decision owes, or pass `--drop-open` to `supersede`. `D12 is not the later ruling`: the replacing ruling is dated before the decision it would replace; check the pair.
 - `shown needs --where`: pass the place the owner saw the cards.
-- `--after D9 names no entry`, `names an entry that is answered` or `would make a circle`: `--after` takes the id of another open ask that does not already wait on this one. Leave out one that is closed; it orders nothing.
-- `--why is 52 words and a card gives it 40`, or another message naming a flag: cut that field, or pass the missing one, and run the command again. See [Word caps](#word-caps).
+- `after D9 names no entry`, `names an entry that is answered` or `would make a circle`: `after` takes the id of another open ask that does not already wait on this one. Leave out one that is closed; it orders nothing.
+- `why is 52 words and a card gives it 40`, or another message naming a field: cut or fill it and run again. See [Word caps](#word-caps).
 - `the page carries at most 5 links`: drop one with `link LABEL --remove`. A label over 8 words names the page too fully; what it says goes in a notes file.
-- `add no longer takes a card`: pass the fields; the script builds the card.
-- `import needs --at`, or `import needs how the decision was closed`: `import` records only a closed decision. Pass when it closed and the owner's words or the reason it was dropped; record one that is still open with `add`.
+- `import needs --at`, or `import needs how the decision was closed`: `import` records only a closed decision. Pass when it closed and the owner's words or the reason it was dropped; put one that is still open on a form.
 - `... is not inside a Git repository`: pass `--ledger` with a `decisions.json` path, such as one in your working directory.

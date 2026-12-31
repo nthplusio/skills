@@ -19,7 +19,8 @@ CONFIRM = ("Show the current card and ask for a fresh direct reply without other
            "and offer the exact option as a button, including its number, letter and goal ID.")
 REQUIREMENT_FORM = ("Ask 'Change requirement R1 in run <workspace> for goal <goal-id>?' with the options 'Keep: ' and the current "
                     "sentences, then 'Change to: ' and the new ones or 'Retire all of R1.' To add one, ask 'Add a requirement "
-                    "to run <workspace> for goal <goal-id>?' with 'Add: ' and its text, and 'Add nothing.'")
+                    "to run <workspace> for goal <goal-id>?' with 'Add: ' and its text, and 'Add nothing.' Submit it on the "
+                    "approval form with no then.")
 HEADING = re.compile(r"^\*\*(D[1-9][0-9]*)\. ", re.M)
 FIELD = re.compile(r"\W*(?:Recommendation|Options|Holding up|Why it's asked|Now|Example):", re.I)
 DISPLAY = re.compile(r"\W*(D[1-9][0-9]*)(?![a-z0-9])", re.I)

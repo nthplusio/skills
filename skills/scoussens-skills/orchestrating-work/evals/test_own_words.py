@@ -8,7 +8,7 @@ import sys
 import test_acceptance as goals
 import test_reviews
 from test_quality import Quality
-from test_run import DECISIONS, FIELDS, task
+from test_run import DECISIONS, asked, task
 
 QUESTION = "Backfill the existing orders before the release, or ship with new orders only?"
 WORDS = 'Neither. "This quarter" first, the rest can wait.'
@@ -25,9 +25,8 @@ class Briefs(Quality):
         super().setUp()
         self.start(task("a"), task("b"))
         self.q_ok("freeze")
-        self.decide("add", "--question", QUESTION, "--recommend", "a", "--because", "It is faster.", "--why",
-                    "Finance asked.", "--now", "Nothing is built.", "--option", "Backfill first.", "--option",
-                    "Ship now.", "--block", "demo/a")
+        self.decide(*asked(QUESTION, ("Backfill first.", "Ship now."), because="It is faster.", why="Finance asked.",
+                           now="Nothing is built.", blocks=["demo/a"]))
         self.decide("migrate")
         self.decide("shown", "D1", "--where", "reply 1")
         self.decide("answer", "D1", "--choice", "other", "--words", WORDS, "--holds", HOLDS, "--where", "message 2")
@@ -97,7 +96,7 @@ class Replies(goals.GoalRuns):
 
     def test_next_asks_for_the_sentence_and_the_original_reply_still_authorizes_the_work(self):
         self.begin("one")
-        self.decide("add", "--question", "Calendar for one?", *FIELDS, "--block", "one/dates")
+        self.decide(*asked("Calendar for one?", blocks=["one/dates"]))
         self.decide("migrate")
         self.ok("review-decisions", "--impact", "Confirm the calendar", "--area", "R1", "research", "dates")
         card = self.claim("D1")

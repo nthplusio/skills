@@ -173,7 +173,7 @@ class Recovery(test_run.Repository):
                            env=self.env, capture_output=True)
 
         for question in ("Which branch?", "Which remote?"):
-            decide("add", "--question", question, *test_run.FIELDS)
+            decide(*test_run.asked(question))
         decide("migrate")
         whole = decisions.load(ledger)
         self.save()

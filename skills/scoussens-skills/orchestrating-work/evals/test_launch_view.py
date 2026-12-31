@@ -13,7 +13,7 @@ from unittest.mock import patch
 
 from test_acceptance import GoalRuns, HANDOFF, WORKER
 from test_operations import ENV, FIT
-from test_run import DECISIONS, FIELDS, SCRIPT, task
+from test_run import DECISIONS, SCRIPT, asked, task
 import test_denials
 import test_operations
 import test_planning
@@ -48,8 +48,8 @@ class Launches(GoalRuns):
         self.assertEqual(refusal is None, terms is not None)
         return refusal and refusal.get("kind", refusal["message"])
 
-    def ask(self, *flags):
-        done = subprocess.run([sys.executable, "-B", str(DECISIONS), "add", "--question", "Which branch?", *FIELDS, *flags,
+    def ask(self, *blocks):
+        done = subprocess.run([sys.executable, "-B", str(DECISIONS), *asked("Which branch?", blocks=blocks),
                                "--ledger", str(self.root / ".nthplusio-skills/decisions.json")],
                               env=self.env, capture_output=True, text=True)
         self.assertEqual(done.returncode, 0, done.stderr)
@@ -92,7 +92,7 @@ class Attempts(Launches):
 
     def test_plan_and_owner_holds(self):
         self.start(task("held", hold="vendor access"), task("old", supersededBy=["new"]), task("new"), task("asked"))
-        self.ask("--block", "demo/asked")
+        self.ask("demo/asked")
         for name, kind in {"held": "plan-hold", "old": "superseded", "asked": "decision", "new": None}.items():
             with self.subTest(name):
                 self.assertEqual(self.kind(name), kind)
@@ -102,7 +102,7 @@ class Attempts(Launches):
         self.ok("reserve", "--task", "a")
         self.assertEqual(self.kind("a"), "reserved")
         self.assertIsNone(self.kind("a", "dispatch", "T-a", **SEND))
-        self.ask("--block", "demo/a")
+        self.ask("demo/a")
         refusal, _ = self.view().check("a")
         self.assertEqual((refusal["kind"], refusal["blockedBy"]["kind"]), ("unused", "decision"))
 
@@ -160,7 +160,7 @@ class Scope(Launches):
         self.start(*self.pair())
         self.enter()
         self.inventory()
-        self.ask("--block", "demo/dates")
+        self.ask("demo/dates")
         self.ok("review-decisions", "--impact", "Nothing decided yet", "--area", "R1", "settled",
                 "Neither source provides a reliable date")
         for args in (("shown", "D1", "--where", "reply 1"),

@@ -14,7 +14,7 @@ from test_acceptance import GoalRuns
 import test_continuation
 import test_run
 from test_quality import Quality
-from test_run import DEFECT, FIELDS, PASS, SCRIPT, SKILL, task
+from test_run import DEFECT, PASS, SCRIPT, SKILL, asked, task
 
 sys.path.insert(0, str(SCRIPT.parent))
 import decisions  # noqa: E402
@@ -231,7 +231,7 @@ class Overruled(Quality):
         self.launch("check")
         self.fail("check", "old")
         for name in ("later", "check"):
-            self.decide("add", "--question", f"How should {name} go?", *FIELDS, "--block", f"demo/{name}")
+            self.decide(*asked(f"How should {name} go?", blocks=[f"demo/{name}"]))
         self.reject("check@1:old")
         self.assertEqual(self.ok("next")["decisions"]["priority"], ["D2", "D1"])
 

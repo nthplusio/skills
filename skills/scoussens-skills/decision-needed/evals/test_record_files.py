@@ -103,10 +103,11 @@ class Saving(RecordsTest):
                             (("edit", "D2", "--block", "demo/ship"), ["D2.json"]),
                             (("consequence", "D1", "--kind", "none", "--what", "It was only a name."), ["D1.json"]),
                             (("supersede", "D3", "--by", "D1"), ["D3.json"]),
-                            (("replace", "D2", "--why", "The date moved."), ["D2.json", "D4.json"]),
+                            (("replace", "D2", "-"), ["D2.json", "D4.json"]),
                             (("link", "Archive", "https://example.test/archive"), ["decisions.json"])):
             with self.subTest(command=args[0]):
-                self.assertEqual(self.changed(*args), names)
+                form = json.dumps(self.card_form("D2", why="The date moved.")).encode() if args[-1] == "-" else None
+                self.assertEqual(self.changed(*args, stdin=form), names)
         self.assertEqual(json.loads(self.ledger.read_text())["schemaVersion"], 8)
         self.ok("check")
 
@@ -121,7 +122,7 @@ class Saving(RecordsTest):
     def test_a_replacement_cut_short_is_finished_by_the_next_command(self):
         self.ok("edit", "D1", "--after", "D2")
         before = self.records()
-        self.ok("replace", "D2", "--why", "The date moved.")
+        self.sent(self.card_form("D2", why="The date moved."), "replace", "D2")
         whole = DECISIONS.load(self.ledger)
         for name in ("D1.json", "D2.json"):  # the new ask was written, and nothing after it
             (self.ledger.with_suffix("") / name).write_bytes(before[name])
@@ -230,7 +231,7 @@ class AfterAMerge(RecordsTest):
     def test_both_branches_replaced_an_ask_they_added(self):
         def branch(name):
             self.add(f"{name}?")
-            self.ok("replace", "D2", "--question", f"{name}, again?")
+            self.sent(self.card_form("D2", question=f"{name}, again?"), "replace", "D2")
 
         for order in (("D4", "D5"), ("D5", "D4")):
             with self.subTest(order=order):
@@ -315,8 +316,8 @@ class Migrate(RecordsTest):
         self.assertEqual([("recommendation_as_written" in ask) for ask in asks], [True, True, False, True, False, True])
         self.assertEqual([(record["ruling"].get("choice"), record.get("holds")) for record in records[3:5]],
                          [(1, "Wait a week."), (None, None)])
-        files = self.files()  # its options have no then, and only a new card is held to a form
-        self.ok("edit", "D6", "--why", "It is asked again.")
+        files = self.files()  # its options have no then, and the approval form takes two options without one
+        self.sent(self.card_form("D6", why="It is asked again."), "edit", "D6")
         self.ok("check")
         self.assertEqual([name for name, data in self.files().items() if files[name] != data], ["D6.json"])
 
@@ -324,12 +325,13 @@ class Migrate(RecordsTest):
         for number in range(3):
             self.add(f"Question {number}?")
         self.ok("shown", "--all", "--where", "reply 1")
+        moved = json.dumps(self.card_form("D3", why="It moved.")).encode()
         for command in (("edit", "D1", "--block", "demo/a"), ("answer", "D1", "--ruling", "D1a"),
                         ("consequence", "D1", "--kind", "none", "--what", "Nothing follows."),
                         ("answer", "D2", "--ruling", "D2a"), ("supersede", "D1", "--by", "D2"),
-                        ("replace", "D3", "--why", "It moved."), ("render",), ("check",), ("notes", "D1")):
+                        ("replace", "D3", "-"), ("render",), ("check",), ("notes", "D1")):
             with self.subTest(command=command[0]):
-                self.ok(*command)
+                self.ok(*command, stdin=moved if command[-1] == "-" else None)
                 self.assertEqual((self.version(), self.records()), (7, {}))
         self.assertEqual(list(self.data()), ["schemaVersion", "published", "notesPublished", "links", "nextId", "entries"])
         self.ok("migrate")

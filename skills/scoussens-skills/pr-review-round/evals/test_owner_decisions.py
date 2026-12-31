@@ -63,9 +63,13 @@ class OwnerDecisionTests(unittest.TestCase):
         return output.getvalue().strip()
 
     def ask(self, words=None, key="adr:183"):
-        ident = self.shared("add", "--kind", "ask", "--question", "Accept ADR 183?", "--recommend", "a", "--because", WORDS,
-                            "--why", "The author needs a ruling.", "--now", "Review is blocked.",
-                            "--block", f"review:{key}", "--option", "accept: unblock", "--option", "reject: keep blocked")
+        form = Path(self.files) / "ask.json"
+        form.write_text(json.dumps({
+            "template": "approval", "question": "Accept ADR 183?", "why": "The author needs a ruling.",
+            "now": "Review is blocked.", "blocks": [f"review:{key}"],
+            "options": [{"text": "accept: unblock", "recommended": {"because": WORDS}},
+                        {"text": "reject: keep blocked"}]}))
+        ident = self.shared("submit", str(form))
         self.publish()
         self.shared("shown", ident, "--where", "thread-1")
         if words:

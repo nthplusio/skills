@@ -156,8 +156,9 @@ def claim(run, args):
             if not amp_cards.matches(entry, body):
                 raise Refusal("ambiguous card heading")
         except Refusal as error:
-            raise Refusal(f"{key}: the recorder cannot read the card: {error}. Use decisions.py edit to simplify the Markdown, "
-                          "render and publish again, then retry claim-card.") from error
+            raise Refusal(f"{key}: the recorder cannot read the card: {error}. Simplify the Markdown on the form "
+                          f"decisions.py new --from {key} prints, save it with decisions.py edit {key} FILE, render and "
+                          "publish again, then retry claim-card.") from error
     destination = run.lead["handle"]
     presenter_host = None
     if args.role != "lead":

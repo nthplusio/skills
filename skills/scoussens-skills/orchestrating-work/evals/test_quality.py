@@ -9,7 +9,7 @@ import sys
 
 import test_acceptance as goals
 from test_receipts import with_inboxes
-from test_run import DEFECT, PASS, SCRIPT, Workspace, task
+from test_run import DEFECT, PASS, SCRIPT, Workspace, asked, decided, task
 
 QUALITY = Path(__file__).resolve().parent.parent / "scripts" / "quality.py"
 DECISIONS = Path(__file__).resolve().parent.parent / "scripts" / "decisions.py"
@@ -134,10 +134,8 @@ class Quality(Workspace):
 
     def ask(self, ruling=None, block=None):
         """An owner ask, answered when ruling is given. Returns its id."""
-        args = ["add", "--question", "Which way?", "--recommend", "a", "--because", "It is faster.",
-                "--why", "The lead raised it.", "--now", "Nothing is built.", "--option", "this way",
-                "--option", "that way"] + (["--block", block] if block else [])
-        self.decide(*args)
+        self.decide(*asked("Which way?", ("this way", "that way"), because="It is faster.", why="The lead raised it.",
+                           now="Nothing is built.", blocks=[block] if block else []))
         ident = f"D{self.ledger()['nextId'] - 1}"
         if ruling:
             self.decide("shown", ident, "--where", "this thread")
@@ -145,8 +143,7 @@ class Quality(Workspace):
         return ident
 
     def decided(self):
-        self.decide("add", "--kind", "decided", "--question", "The lead chose the faster way.",
-                    "--why", "The lead chose it for speed.")
+        self.decide(*decided("The lead chose the faster way.", "The lead chose it for speed."))
         return f"D{self.ledger()['nextId'] - 1}"
 
     def ledger(self):
