@@ -2862,6 +2862,8 @@ class UnseenClaims(CardFixture):
         self.publish(self.sent("rewritten", self.body.replace("Keep local time", "Keep the local time")))
         why = self.reconcile("rewritten", call=self.refused)
         self.assertIn("decisions.py replace D1", why)
+        self.assertIn("decisions.py new --from D1", why)
+        self.assertIn("decisions.py replace D1 FILE", why)
         self.assertNotIn("claim it again", why)
 
 
