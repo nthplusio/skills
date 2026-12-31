@@ -475,7 +475,8 @@ class Migrate(RecordsTest):
                          [[None, "Wait. It costs least."], [None, None], [None, None], [None, ""],
                           ["It is ready.", None], [None, "Wait, since nothing is due."]])
         self.assertEqual([ask.get("no_recommendation") for ask in asks],
-                         [None, "Ask finance first.", "The cost is unknown.", None, None, None])
+                         [None, None, "The cost is unknown.", None, None, None])
+        self.assertEqual(asks[1]["recommendation_as_written"], "Ask finance first.")
         self.assertEqual(asks[0]["options"][1]["recommended"]["gives_up"], "A week.")
         self.assertEqual([("recommendation_as_written" in ask) for ask in asks], [True, True, False, True, False, True])
         self.assertEqual([(record["ruling"].get("choice"), record.get("holds")) for record in records[3:5]],

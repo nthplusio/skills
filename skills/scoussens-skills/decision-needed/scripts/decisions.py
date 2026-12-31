@@ -772,7 +772,8 @@ def record_from(entry, detail):
             (ask if named[0] is None else options[named[0]])["recommended"] = flag
         else:
             ask["tradeoff"] = gives_up
-            if reason := said[len(NO_RECOMMENDATION) + 1:] if said.startswith(NO_RECOMMENDATION + " ") else said:
+            # Only an entry that had none says so; other words that flag no option are kept as written, below.
+            if said.startswith(NO_RECOMMENDATION + " ") and (reason := said[len(NO_RECOMMENDATION) + 1:]):
                 ask["no_recommendation"] = reason
         if said != recommendation_of(ask, entry["options"]):
             ask["recommendation_as_written"] = said
@@ -2222,9 +2223,7 @@ def cmd_new(args):
             options = [in_two({**option, "text": LETTERED.sub("", option["text"])}) for option in options]
         said = ask.get("recommendation_as_written")
         if said and options and not any("recommended" in option for option in options):
-            # No option is named, so no field can hold these words as they are; as a reason for none they would
-            # read as its opposite.
-            ask.pop("no_recommendation", None)
+            # No option is named, so no field can hold these words as they are.
             print(f'note: {entry["id"]} recommends "{said}" without naming an option; flag the one it means as '
                   "recommended with because, or give no_recommendation", file=sys.stderr)
         # A version 7 ledger keeps a choice made without asking as one line; take its three fields back out of it.
