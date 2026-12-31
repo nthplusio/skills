@@ -1,4 +1,4 @@
-<!-- orchestration-plan: decision-records-build 47b7a2d835f4d0f6d43ce6a18dc2702daefdd6d5e7dda1ca8bc1eb17a0d2ef26 -->
+<!-- orchestration-plan: decision-records-build 1bd392642c9452c895374727395923460f3b60f1a05770e4fd2b51d01369acde -->
 # Decisions become checked records any agent can look up
 
 orchestrate the work
@@ -144,7 +144,7 @@ orchestrate the work
   - The handoff gives a verdict with the command run and what it printed for each of the thirteen run criteria on the head commit of pull request 4, and names that commit.
   - The handoff reports the result of `npm run verify` on that commit, the trial results against main, and the word total of the two skills against the 59,194 that criterion 12 allows.
   - The handoff says, for each of the four pull requests, which checkboxes in docs/plans/decision-records.md hold and which do not.
-- close-without-store (running): Let the lead close a finished worker whose result is already safe without first setting up a durable store for the run's records, while every effect that a lost record could not explain still waits for one.
+- close-without-store (success): Let the lead close a finished worker whose result is already safe without first setting up a durable store for the run's records, while every effect that a lost record could not explain still waits for one.
   - In a run with local-only storage, a finished worker whose task is integrated, whose handoff is saved and which holds no unique evidence is listed under `next.toClose`, and recording the archive effect and its closure succeeds.
   - In the same run a worker with unintegrated file changes, one holding unique evidence, one under `retain`, and any worker when `closeWorkers` is false are each still not closable, with the reason named.
   - With local-only storage, push, open-pr, delete and transfer effects are still refused with the durable-checkpoint message, and with a current store every effect behaves as it does at the starting commit.
@@ -213,7 +213,7 @@ orchestrate the work
   - For each case the handoff says drop, no drop, or fails on both sides, by the rule in the brief, and for any drop gives the path of each failing reply.
   - No repository file changed, and copies of the results and failing replies are under .amp/in/trials-pr1-sonnet/ in the worker's checkout.
   - Verify: Read each results.json and the saved replies; rerun `python3 scripts/trial.py grade` on each directory.
-- reader-recorded (running): Make a run decide whether the lead's conversation can be read from what the run recorded when it was set up, so the lead's word is taken for delivery and design rulings only in runs set up without a reader, and say so to whoever resumes the run.
+- reader-recorded (success): Make a run decide whether the lead's conversation can be read from what the run recorded when it was set up, so the lead's word is taken for delivery and design rulings only in runs set up without a reader, and say so to whoever resumes the run.
   - Depends on: harness-neutral
   - In a run set up for a harness with no reader, with AMP_CURRENT_THREAD_ID or CLAUDE_CODE_SESSION_ID set in the environment to another handle, `reconcile-card` on the lead's word and `link-ruling --purpose design` from the ledger both succeed.
   - In a run set up for a harness that has a reader, with those variables unset, `reconcile-card` with a bare message link and `link-ruling --purpose design` from the ledger alone are both refused with nothing saved, and a run set up before this code behaves as it did at commit dee2641.
@@ -291,8 +291,8 @@ orchestrate the work
   - For each attempt to exceed what the owner allowed, the handoff gives the commands and the recorder's refusal, or a defect naming the run and commands where it was accepted.
   - The handoff shows a scratch run that pushes two stacked branches, records an open-pr intent and merges the upper branch into the lower with kickoff answers only and no typed line, or names the step that still demanded one.
   - The handoff shows a run recorded before the change behaving as before for push, open-pr, archive and merge.
-- neutral-findings (pending): Close the gaps the independent check found around the reader decision, so a run is never looser than its harness allows and any lead, on any harness, is told what to do in words that fit it.
-  - Depends on: reader-recorded, review-fixes
+- neutral-findings (running): Close the gaps the independent check found around the reader decision, so a run is never looser than its harness allows and any lead, on any harness, is told what to do in words that fit it.
+  - Depends on: review-fixes
   - A run set up without a reader, transferred or taken over by a lead whose conversation the recorder can read, then refuses delivery and a design ruling on the lead's word; a run set up with a reader stays strict after a transfer to a lead without one. A test for each fails on the starting commit where behaviour changed.
   - `init` refuses a harness name the saved discovery facts do not know, including an empty one, and says what to run; a harness discovery recorded as having no reader still sets up a run that takes the lead's word.
   - The report and status the owner is shown carry the lead's-word line for a run without a reader, naming the run, and the line says goal approval rested on the lead's word; a run with a reader shows no such line.
