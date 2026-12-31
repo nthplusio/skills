@@ -6370,7 +6370,7 @@ def build_parser():
         p = sub.add_parser(name)
         p.add_argument("workspace")
         if writes:
-            p.add_argument("--writer", required=True, help="the lead's own handle, such as its thread ID")
+            p.add_argument("--writer", required=True, help="the lead's own handle, such as its conversation ID")
             if name != "init":
                 p.add_argument("--seen", metavar="TOKEN",
                                help="the token the latest next printed, proving you read the run as it is now")
@@ -6542,7 +6542,7 @@ def build_parser():
     p.add_argument("--message", required=True)
     p = command("status", cmd_status)
     p.add_argument("--out")
-    p.add_argument("--link-prefix", help="URL that a thread handle is appended to, such as https://ampcode.com/threads")
+    p.add_argument("--link-prefix", help="URL that an agent's handle is appended to, such as https://host.example/conversations")
     p = command("adopt", cmd_adopt, writes=True)
     p.add_argument("--handle-id", required=True, help="an open agent that belongs to this work and that no dispatch recorded")
     p.add_argument("--handle-kind", help="the harness's name for the agent; defaults to its one delegate kind")

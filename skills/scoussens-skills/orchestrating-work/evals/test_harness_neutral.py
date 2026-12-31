@@ -53,7 +53,8 @@ class SharedProse(unittest.TestCase):
 # Words for one harness's interface. A message any lead can be shown uses the pack's terms instead.
 ONE_INTERFACE = re.compile(
     r"Amp (answer|hook|account|owner|thread)|amp threads export|lead thread|this thread's|\borb\b|Claude Code session|"
-    r"retry (amp|claude)-sources|\b(one|a|as a|this) button\b|authenticated Amp|Amp hook only", re.I)
+    r"retry (amp|claude)-sources|\b(one|a|as a|this) button\b|authenticated Amp|Amp hook only|thread's link|thread ID|"
+    r"thread and message|ampcode\.com", re.I)
 
 
 class SharedMessages(unittest.TestCase):
