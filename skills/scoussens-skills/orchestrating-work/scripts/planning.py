@@ -410,12 +410,13 @@ def review(run, entries, areas, labels, proposals, directives, digest):
         path = run.workspace / row["handoffPath"]
         inputs[key] = hashlib.sha256(path.read_bytes()).hexdigest() if path.is_file() else "missing"
         edges[key].add(PROGRESS + name)
-    for name, path in proposals.items():
-        inputs["proposal:" + name] = digest([path, inputs["result:" + name]])
+    for name, proposed in proposals.items():  # a support task's whole handoff, or one decision a handoff proposes
+        inputs["proposal:" + name] = digest([proposed, inputs["result:" + name]] if isinstance(proposed, str) else proposed)
     for key, finding in quality.get("findings", {}).items():
         inputs["finding:" + key] = digest(finding["report"])
         edges["finding:" + key].update(finding["report"]["criteria"])
-    snapshot = {"goal": goal, "inputs": inputs, "proposals": proposals, "links": links,
+    handoffs = {name: path for name, path in proposals.items() if isinstance(path, str)}
+    snapshot = {"goal": goal, "inputs": inputs, "proposals": handoffs, "links": links,
                 "edges": {k: sorted(v) for k, v in edges.items()}}
     for source, targets in prior.get("edges", {}).items():
         edges[source].update(targets)

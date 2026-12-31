@@ -1062,8 +1062,9 @@ def inbox_issue(run, row, slot, state):
         matching_terms = [b for b in eligible if b.get("criteria") == inbox.get("criteria")] or eligible
         matches = [binding["issued"]] if binding.get("issued") in matching_terms else matching_terms
     # Identical text can still have different final inputs. Do not break a tie by draft order.
-    # The block format is not a difference: a block without rulings reads the same in each.
-    terms = [{k: v for k, v in b.items() if k not in ("at", "assignmentDigest", "blockFormat")} for b in matches]
+    # The block format is not a difference: a block without rulings reads the same in each. Neither is a change to a
+    # quoted decision past the point where the brief cut it.
+    terms = [{k: v for k, v in b.items() if k not in ("at", "assignmentDigest", "blockFormat", "snapshot")} for b in matches]
     return matches[0] if matches and all(t == terms[0] for t in terms) else {}
 
 
@@ -1283,6 +1284,10 @@ class Run:
                      if self.tasks.get(name, {}).get("support") and not self.superseded(name)
                      and not coordination.is_monitor(self.tasks[name])
                      and row["status"] == "handed-off" and row["handoffPath"]}
+        # A handoff cannot write the ledger, so each decision it proposes waits here for the lead to record or reject.
+        proposals.update({f"{source}:{item['id']}": {**item, "handoff": entry["handoffPath"]}
+                          for source, _, entry in sibling("findings").attempts(self)
+                          for item in entry.get("proposedDecisions", [])})
         # The ledger preserves the original words. An edited source must invalidate the same descendants as an edit there.
         review_run = self
         rulings = getattr(self, "goal", {}).get("rulings", {})
@@ -2131,6 +2136,11 @@ class Run:
                 notices.append(f"{r['name']} is running, and open decision {', '.join(asks)} names it in blocks. The "
                                "recorder lets it run and holds only its next launch; whether to stop it until the "
                                "owner answers is your call.")
+            if self.quality and not self.ledger_fault:
+                briefs = sibling("quality")
+                if changes := briefs.quote_changes(self.ledger, briefs.attempt_brief(self.quality, r).get("snapshot", {})):
+                    notices.append(f"{r['name']} is running on a brief that quotes {changes}. Its agent cannot see "
+                                   "that, so tell it what changed.")
         ledger = self.decisions()
         linked = set(queue.get("decisions", []))
         moment = sibling("decisions").parse_moment
@@ -3116,8 +3126,13 @@ def read_handoff(text, verifier=False, target=None, bound=False):
         reports = findings.handoff(text, verdict == "verifier-failed")
     except findings.Invalid as err:
         problems.append(str(err))
+    proposed = []
+    try:
+        proposed = findings.proposals(text)
+    except findings.Invalid as err:
+        problems.append(str(err))
     pull = re.search(r"/pull/(\d+)", text)
-    return {"findings": reports, "status": status, "verification": verdict, "branch": branch, "commit": commit, "unpushed": unpushed,
+    return {"findings": reports, "decisions": proposed, "status": status, "verification": verdict, "branch": branch, "commit": commit, "unpushed": unpushed,
             "checked": checked, "prNumber": int(pull.group(1)) if pull else None, "problems": problems}
 
 
@@ -3588,6 +3603,13 @@ def cmd_review_decisions(args):
         if missing and not batch:
             raise Refusal("review each planning area with --area ID KIND DETAIL: " + ", ".join(missing))
         dispositions, waiting = sibling("planning").dispositions(queue, args.change, args.reconsider, not prior)
+        recorded = {e["id"] for e in (run.ledger or {}).get("entries", [])}
+        for key, item in dispositions.items():
+            proposed = queue["proposals"].get(key.removeprefix("proposal:")) if key.startswith("proposal:") else None
+            if (isinstance(proposed, dict) and item["action"] != "retire"
+                    and not recorded.intersection(sibling("decisions").MENTION.findall(item["reason"]))):
+                raise Refusal(f"{key}: record the decision first and name it in the reason, as in 'recorded as D12', "
+                              "or reject it with retire and say why")
         run.meta["decisionReview"] = {**sibling("planning").reviewed(queue, prior, waiting), "impact": impact,
                                       "changes": [c for c in queue["changes"] if c["id"] in dispositions],
                                       "dispositions": dispositions,
@@ -4234,6 +4256,8 @@ def cmd_complete(args):
             attempt.setdefault("findingIds", []).extend(new)
         status = {"finished": "handed-off", "error": "error", "cancelled": "cancelled"}[args.result]
         unreadable = args.result == "finished" and found["problems"]
+        if found["decisions"] and not unreadable:
+            attempt["proposedDecisions"] = found["decisions"]
         row.update(status=status, finishedAt=now(), lastUpdate=now(),
                    handoffPath=str(stored.relative_to(run.workspace)) if stored else None,
                    prNumber=None if unreadable else found["prNumber"])
@@ -4905,7 +4929,7 @@ def cmd_handoff(args):
         raise Refusal("pass --findings with a JSON array, [] only if there are no reports")
     for heading, lines in parts:
         if heading == "Notes":
-            lines.insert(0, f"Findings: {args.findings}")
+            lines[:0] = [f"Findings: {args.findings}", *([f"Decisions: {args.decisions}"] if args.decisions else [])]
     text = "\n\n".join("\n".join([f"## {heading}", *lines]) for heading, lines in parts) + "\n"
     found, problems = handoff_problems(text, bool(args.verifier), None, args.candidate)
     if problems:
@@ -6354,6 +6378,7 @@ def build_parser():
     q.add_argument("--ran", action="append", default=[], help="a line for What I ran; repeat")
     q.add_argument("--finding", action="append", default=[], help="a line for Findings; repeat")
     q.add_argument("--findings", metavar="JSON", help="structured reports; [] if none")
+    q.add_argument("--decisions", metavar="JSON", help="decisions the work proposes, for the lead to record or reject")
     p.set_defaults(func=cmd_handoff)
     p = command("diagnostic", cmd_diagnostic, writes=True)
     p.add_argument("--action", required=True)

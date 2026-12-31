@@ -502,6 +502,8 @@ MONITOR_RULES = """Keep checking the latest watch list until the lead suspends o
 
 FINDING_RULE = """Under Notes include one `Findings: ` line with a JSON array, [] only if you found no defects or advisories. A verifier-failed verdict needs a defect. Give each a stable local id, claim, evidence, criteria (IDs, or [] for an advisory that concerns none of them), severity (defect or advisory), role responsible for repair and exact result. Example: {"id":"movement","claim":"Missed a step","evidence":"Step 3 absent in trace","criteria":["R1"],"severity":"defect","role":"verifier","result":{"kind":"revision","of":"run","ref":"<full commit>"}}. For a file use {"kind":"file","path":"<absolute path>","digest":"<SHA-256>"}. Report defects even if a replay passed. Call something a defect only when you can show it: a failing run, a wrong result, or a statement this work made false. Run the same check on the starting version. If it already failed there, report an `advisory` with both runs, unless this work copies the problem, newly reaches it, or a criterion requires it fixed."""
 
+DECISION_RULE = """If you made or need a decision that this brief does not settle and later work would rest on, propose it on one more line under Notes, `Decisions: ` with a JSON array. Leave the line out otherwise. Example: [{"id":"retention","question":"How long do exports stay on disk?","holds":"Seven days, then the nightly job deletes them.","why":"The disk fills after nine."}]. This proposes it and records nothing: the lead decides or asks the owner."""
+
 WORKER_HANDOFF = """Your final message is your handoff; the lead reads nothing else. Use exactly these headings, each on its own line with its value on the next line.
 
 ## Status
@@ -518,7 +520,7 @@ live-ui-verified | unit-test-verified | type-check-only | not-verified
 
 ## Notes
 Findings: <JSON array>
-- <assumptions, surprises, decisions you made, anything that broke, your view of how the task was scoped>
+- <assumptions, surprises, anything that broke, your view of how the task was scoped>
 
 ## Suggested follow-ups
 - <tasks the lead should consider>
@@ -557,7 +559,56 @@ def where(row):
     return (row.get("integration") or {}).get("commit") or row.get("headCommit") or row.get("branch")
 
 
-def brief_text(record, plan, ledger, meta, rows, name, report, save_to, candidate=None, excludes=(), needs=None):
+SNAPSHOT = "## Decisions this task rests on"
+SNAPSHOT_RULE = ("These are the decisions in force when this brief was written. The lead keeps the ledger, and your "
+                 "checkout may not hold it, so work from this text.")
+
+
+def quote_marks(ledger, idents):
+    """{id: a digest of what quoting that decision rests on}: its ruling, the sentence that holds, and what replaced it
+    or a part of it. How a line is worded, and why it was listed, are not part of it."""
+    parts = decisions.part_links(ledger) if ledger else {}
+    return {ident: sha([basis(ledger, ident), ((entry(ledger, ident) or {}).get("reading") or {}).get("holds"),
+                        [[later["id"], part] for later, part in parts.get(ident, [])]])[:12] for ident in idents}
+
+
+def snapshot(plan, ledger, name):
+    """(the section that gives a worker the decisions its task needs, the marks of those it quotes)."""
+    if not ledger:
+        return "", {}
+    scopes, _ = task_scopes(plan, name)
+    why = decisions.for_task(ledger, {f"{plan.get('rootSlug')}/{scope}" for scope in scopes[1:]}, decisions.plan_ids(plan))
+    held = [(found, reason) for ident, reason in why.items() if decisions.in_force(found := entry(ledger, ident))]
+    if not held:
+        return "", {}
+    parts = decisions.part_links(ledger)
+
+    def line(found, reason, width):
+        shown = f" Shown to the owner: {found['reading']['shown']['where']}" if found.get("reading") else ""
+        return f"- {decisions.lookup_line(ledger, found, parts, width, f' ({reason})')}{shown}"
+
+    for width in (None, decisions.LINE_WIDTH):  # long texts are cut only when the whole ones do not fit
+        lines = [line(found, reason, width) for found, reason in held]
+        text, kept = decisions.bounded([SNAPSHOT, SNAPSHOT_RULE], lines, decisions.LOOKUP_CAP, lambda left: (
+            f"{left} more not shown. Ask the lead if your work touches something these do not settle." if left else None))
+        if kept == len(lines):
+            break
+    return text, quote_marks(ledger, [found["id"] for found, _ in held[:kept]])
+
+
+def quote_changes(ledger, marks):
+    """What happened to each decision a brief quotes that no longer stands as quoted."""
+    current, parts, changes = quote_marks(ledger, marks), decisions.part_links(ledger) if ledger else {}, []
+    for ident in marks:
+        if current[ident] != marks[ident]:
+            found = entry(ledger, ident)
+            state = decisions.state_of(found, parts) if found else "missing from the ledger"
+            changes.append(f"{ident}, " + ("which changed" if state == "in force" else f"now {state}"))
+    return "; ".join(changes)
+
+
+def brief_text(record, plan, ledger, meta, rows, name, report, save_to, candidate=None, excludes=(), needs=None,
+               quoted=""):
     """The whole brief for a task's next attempt, generated from the plan and the frozen criteria."""
     scopes, task = task_scopes(plan, name)
     row = rows.get(name, {})
@@ -631,6 +682,8 @@ def brief_text(record, plan, ledger, meta, rows, name, report, save_to, candidat
         if target.get("verify"):
             out.append(f"Its recipe: {target['verify']}")
     out += ["", block(record, plan, ledger, name).rstrip("\n")]
+    if quoted:
+        out += ["", quoted]
     if needs:
         out += ["", f"Evidence this check needs: {needs}. A weaker label does not pass. Report a label only when everything listed for it was checked that way."]
     if task.get("verify"):
@@ -647,7 +700,7 @@ def brief_text(record, plan, ledger, meta, rows, name, report, save_to, candidat
     handoff = VERIFIER_HANDOFF if task["type"] == "verifier" else WORKER_HANDOFF
     if candidate:
         handoff = handoff.replace("`<task name>` at `<branch or commit>`", f"`<integration branch>` at `{candidate}`")
-    out.extend([FINDING_RULE, "", handoff])
+    out.extend([FINDING_RULE, "", *([] if monitor else [DECISION_RULE, ""]), handoff])
     return "\n".join(out)
 
 
@@ -668,11 +721,17 @@ def brief_problem(record, plan, ledger, name, text, workspace, brief=None):
         same = any(form in text for form in forms)
     else:  # Its own criteria and rulings decide. The run-wide digest also moves when another task gains criteria.
         same = any(form.rsplit(" (criteria ", 1)[0] + " (criteria " in text for form in forms)
+    fix = f"generate it again with `{CLI} brief {workspace} --task {name}`"
     if same and headings:
+        # A newer draft may be on record, so the marks are those of the issue this text is. One without the section
+        # predates it or was written by hand, and quotes nothing.
+        issues = record.get("issuedBriefs", {}).get(name, {}).get(sha(text.rstrip().encode()), [brief])
+        marks = issues[-1].get("snapshot", {}) if SNAPSHOT in text.splitlines() else {}
+        if changes := quote_changes(ledger, marks):
+            return f"the brief for {name} quotes {changes}. Send the agent a current brief; {fix}"
         return None
     expected = forms[0]
     current = expected.rsplit(MARKER, 1)[1].split()[0]
-    fix = f"generate it again with `{CLI} brief {workspace} --task {name}`"
     if carried == [current]:
         actual = text[text.find("## Criteria"):].splitlines(keepends=True)
         for i, line in enumerate(expected.splitlines(keepends=True)):
@@ -1029,6 +1088,8 @@ def verifier_change(run, row, observed=None):
         if brief.get("criteria") and row["name"] in run.tasks and not run.ledger_fault:
             if brief["criteria"] != sha(block(record, run.plan, run.ledger, row["name"], brief)):
                 return "the criteria or rulings changed since the final brief"
+        if not run.ledger_fault and (changes := quote_changes(run.ledger, brief.get("snapshot", {}))):
+            return f"the final brief quotes {changes}"
         if brief.get("inputs") and brief["inputs"] != final_inputs(run):
             return "the goal or integrated result changed since the final brief"
         if brief.get("result") != integrated_result(run, row, observed):
@@ -1340,10 +1401,13 @@ def cmd_brief(args):
                     args.candidate_ref or recorder().commit_of(top, ref)):
                 brief["candidate"] = run.candidate_for(top, args.task, ref, None)
                 candidate = brief["candidate"]["commit"]
+            quoted, marks = ("", {}) if coordination.is_monitor(task) else snapshot(run.plan, run.ledger, args.task)
+            if marks:
+                brief["snapshot"] = marks
             text = brief_text(record, run.plan, run.ledger, run.meta, run.rows, args.task,
                               args.report, save_to, candidate,
                               (recorder().sibling("goal_gate").limits(getattr(run, "goal", None)) or {}).get("excludes", ()),
-                              verifying(run, args.task) if row["type"] == "verifier" else None)
+                              verifying(run, args.task) if row["type"] == "verifier" else None, quoted)
         brief.update(digest=sha(text.rstrip().encode()), attempt=row["attempts"] + 1,
                      plan=run.meta["planDigest"], writer=run.meta["writer"])
         if not args.block_only:
