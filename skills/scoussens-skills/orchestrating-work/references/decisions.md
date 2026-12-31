@@ -45,7 +45,7 @@ For example, record the audience and deadline as independent asks. Keep translat
 
 ## One presenter per revision
 
-**Use one number for one wording.** `claim-card` locks the card as shown before delivery. For changed wording on a claimed or shown open ask, run `decisions.py replace D7 --question '…'` with every changed field. This closes D7 without a ruling. Publish and claim the new number, then send its exact card including `Replaces D7.` If the owner replies to D7, record none of that answer and point them to the current number. The Amp reader can miss a hand-typed rewrite and bind a design reply to the earlier wording. Never restate the choices by hand.
+**Use one number for one wording.** `claim-card` locks the card as shown before delivery. For changed wording on a claimed or shown open ask, run `decisions.py replace D7` with the changed `new --from D7` form. This closes D7 without a ruling. Publish and claim the new number, then send its exact card including `Replaces D7.` If the owner replies to D7, record none of that answer and point them to the current number. The Amp reader can miss a hand-typed rewrite and bind a design reply to the earlier wording. Never restate the choices by hand.
 
 Ask for a numbered choice such as `D7a`, even for a single card. For several design cards, offer one button listing each recommended choice, such as `D7a, D8b`. Without buttons, show the same line as the reply format. If the owner accepts recommendations without naming the choices, record nothing and ask for the numbered answers. Never infer a choice from display order.
 
