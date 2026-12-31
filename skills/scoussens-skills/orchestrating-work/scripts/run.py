@@ -2379,7 +2379,7 @@ class Run:
                          "collect": row["history"][-1]["collect"]} for item, row in zip(out["running"], running)],
             "effects": operations, "effectTargets": {target for _, target, _ in operations.values()},
             "followUps": {i["id"]: self.follow_up_step(i) for i in follow if i["state"] == "actionable"},
-            "unfollowed": unfollowed, "adapter": sibling("intake").has_adapter(),
+            "unfollowed": unfollowed, "reader": not sibling("intake").takes_leads_word(self),
             "referrals": {i["id"]: f"Record the answer with `{self.decisions_cli('resolve', i['id'], '--outcome <answer>')}`."
                           for i in follow if i["state"] == "referred"},
             "steps": self.steps(out), "ledgerCheck": self.decisions_cli("check"), "retireHold": RECOVERY_HOLD,
@@ -2778,7 +2778,7 @@ class Run:
             waits = "; ".join(f"{ident} holds {', '.join(names)}"
                               for ident, names in sorted(holds.items(), key=lambda held: order.index(held[0])))
             record = f"`{cli('reply-card')} --principal <owner> --source-ref <message> --text <their words>`"
-            if not sibling("intake").has_adapter():
+            if sibling("intake").takes_leads_word(self):
                 answer = self.decisions_cli("answer", "<id>", "--source owner --where <message> --ruling <their words>")
                 record = (f"`{answer}` and then `{cli('link-ruling')} --decision <id> --purpose design "
                           "--source-ref <message> --principal <owner>`")
@@ -3269,6 +3269,7 @@ def cmd_init(args):
     sibling("kickoff").apply(settings, plan)
     root = Path(args.root).resolve()
     agents, warning = read_agents(root, args.harness)
+    reader = sibling("intake").reader_for(args.harness, (discovered(root) or {}).get("harnesses", {}), args.writer)
     warnings = plan_or_refuse(plan, settings, args.depth, agents["kinds"]) + renamed
     snapshot_policy(settings, plan, root)
     settings["seatPlan"] = any(t.get("seat") for t in plan["tasks"])
@@ -3286,7 +3287,8 @@ def cmd_init(args):
                      "writer": args.writer, "harness": args.harness, "depth": args.depth,
                      "startedAt": now(), "revision": 0, "settings": settings, "settingsRevision": revision,
                      "root": str(root), "authority": plan["authority"], "agents": agents, "baseline": baseline,
-                     "planDigest": plan_digest(plan), **saved_facts(root, args.harness)},
+                     "planDigest": plan_digest(plan), **saved_facts(root, args.harness),
+                     **({} if reader is None else {"reader": reader})},
              "tasks": [new_row(resolved_task(t, settings), plan) for t in plan["tasks"]], "adopted": [], "attention": []}
     sibling("planning").assign_keys(state["run"], plan)
     state["run"]["policyRevision"] = binding.policy_revision(state["run"])
@@ -5130,7 +5132,7 @@ def standing_rules(workspace):
             "Every write needs --seen with the token from a next run after the last change.",
             "Ask the owner anything only through the decision-needed skill.",
             f"Decisions: `{record}`. Use claim-card before sending, reconcile-card after delivery and "
-            f"{'reply-card' if sibling('intake').has_adapter() else 'decisions.py answer then link-ruling'} "
+            f"{'decisions.py answer then link-ruling' if meta.get('reader') is False else 'reply-card'} "
             "for answers. Give the summary line.",
             authority_line(authority),
             f"If you no longer hold the skill's text, read {SKILL_TEXT} before your next step."]

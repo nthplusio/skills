@@ -12,6 +12,7 @@ from pathlib import Path
 import re
 import subprocess
 
+import harness_facts
 import lifecycle
 import persistence as store
 from persistence import Refusal
@@ -321,7 +322,10 @@ READERS = {CLAUDE: claude_snapshot, "Amp": amp_snapshot}
 
 def lead_host(run):
     """The host whose own record of the lead conversation this command can read, or None."""
-    handle = getattr(run, "lead", {}).get("handle")
+    return session_host(getattr(run, "lead", {}).get("handle"))
+
+
+def session_host(handle):
     if text(handle):
         if os.getenv("CLAUDE_CODE_SESSION_ID") == handle:
             return CLAUDE
@@ -329,14 +333,27 @@ def lead_host(run):
             return "Amp"
 
 
-# Where neither a built-in reader's session nor an adapter's file is set, nothing can show what was said. Delivery and
-# design rulings then rest on the lead's word, recorded under this host. It never carries a grant, control or limit.
+def reader_for(harness, saved, writer):
+    """What init records as the run's reader: whether this recorder can read the lead's conversation there. None,
+    which takes nothing on the lead's word, when init was not told the harness."""
+    if session_host(writer):  # one is reading it now, whatever the harness was called
+        return True
+    if harness == "unknown":
+        return None
+    key = harness_facts.find(saved, harness)
+    known = {harness_facts.slug(harness), *(harness_facts.names(key, saved[key]) if key else ())}
+    return any(harness_facts.slug(name) in known for name in READERS)
+
+
+def takes_leads_word(run):
+    """Whether delivery and design rulings rest on the lead's word here. The run decided it when it was set up, so
+    nothing in the environment changes it. A run with no record takes neither."""
+    return run.meta.get("reader") is False
+
+
+# What rests on the lead's word is recorded under this host. It never carries a grant, control or limit.
 LEDGER = "ledger"
 NEVER_SENT = "absent"  # as a receipt: the claimed message was never sent
-
-
-def has_adapter():
-    return any(map(os.getenv, ("ORCHESTRATE_OBSERVATIONS", "CLAUDE_CODE_SESSION_ID", "AMP_CURRENT_THREAD_ID")))
 
 
 def listed(claim, ref):
@@ -345,12 +362,13 @@ def listed(claim, ref):
             "where": ref, "state": "absent" if ref == NEVER_SENT else "delivered", "complete": True}
 
 
-def ledger_proof(run, entry, principal, conversation, part):
+def ledger_proof(run, entry, principal, conversation, part, source):
     """The ledger's own record of an answer or a veto, for --purpose design and nothing else."""
     ruling = entry["ruling"]
     conversation = conversation or run.lead["handle"]
-    return {"id": identity(LEDGER, conversation, ruling["where"], part), "host": LEDGER, "conversation": conversation,
-            "source": ruling["where"], "part": part, "author": principal, "at": ruling["at"],
+    source = ruling["where"] or source  # an import or veto may not say where
+    return {"id": identity(LEDGER, conversation, source, part), "host": LEDGER, "conversation": conversation,
+            "source": source, "part": part, "author": principal, "at": ruling["at"],
             "observedAt": datetime.now(timezone.utc).isoformat(), "revision": "0",
             "digest": hashlib.sha256(ruling["text"].encode()).hexdigest(),
             "ownershipRevision": run.lead["ownershipRevision"], "restrictions": None,

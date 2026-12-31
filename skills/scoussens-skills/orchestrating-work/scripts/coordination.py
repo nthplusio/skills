@@ -509,7 +509,7 @@ def evaluate(snapshot, now):
         need("reconcile", proof["id"], f"finish recording the reply to {reply['decision']}",
              f"Run reply-card again with the original {proof['source']} from {proof['conversation']}. Do not resend.", reply)
     for claim in queue.get("reconcileCards", []):
-        receipt = "<host receipt>" if snapshot["adapter"] else "<a link or ID of your message, or absent if never sent>"
+        receipt = "<host receipt>" if snapshot["reader"] else "<a link or ID of your message, or absent if never sent>"
         need("reconcile", claim["id"], f"check delivery of {claim['decision']} in {claim['destination']}",
              f"Inspect {claim['destination']} before resending. Record delivery or confirmed absence with "
              f"`{snapshot['reconcileCard']} --claim {claim['id']} --receipt {receipt}`.", claim)
@@ -528,7 +528,7 @@ def evaluate(snapshot, now):
                  "Run next and ask the next question in this reply.", snapshot["review"],
                  repairsChecks=snapshot["repairAsk"])
     if active and cards and not stale and not queue.get("fault"):
-        receipts = "each host receipt" if snapshot["adapter"] else "a link or ID of your message as --receipt"
+        receipts = "each host receipt" if snapshot["reader"] else "a link or ID of your message as --receipt"
         need("present", cards[0], f"the owner has not seen {', '.join(cards)}",
              f"Claim {', '.join(cards)} with `{snapshot['claimCard']}` before sending `{snapshot['card']}` once. "
              f"After delivery, use reconcile-card with {receipts}.", [cards, snapshot["review"]],
@@ -621,7 +621,7 @@ def evaluate(snapshot, now):
             "heldChecks": [name for operation, name, *_ in postponed if operation == "launch"],
             "collection": {"workers": workers, "watch": watch, "deadline": deadline, "notes": notes, "referrals": referrals,
                            "next": snapshot["next"], "holdRecovery": snapshot["holdRecovery"],
-                           "adapter": snapshot["adapter"]}}
+                           "reader": snapshot["reader"]}}
 
 
 def accepted(out):
@@ -699,9 +699,9 @@ def verdict(out, local_commands=(), wake=None, until=None, authorized_by=None, a
         summary = (ledger or {}).get("summary")
         step = ("Give the owner" + (f" the summary line ({summary})" if summary else " the open asks") +
                 ", then end your turn. Record each answer in their words with " +
-                ("run.py reply-card, or with " if collection["adapter"] else "") +
+                ("run.py reply-card, or with " if collection["reader"] else "") +
                 "decisions.py answer <id> --source owner --where <message> --ruling <their words> and then "
-                "run.py link-ruling" + ("." if collection["adapter"] else " --purpose design."))
+                "run.py link-ruling" + ("." if collection["reader"] else " --purpose design."))
     elif held or referrals or any(g["kind"] == "external" for g in gates):
         if wake == "schedule":
             verdict = "awaiting_event"
