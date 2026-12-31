@@ -320,6 +320,9 @@ def reply(run, args):
         pending[key] = {"decision": key, "observation": proof, "ledger": intake.digest(run.ledger), "run": run.workspace.name}
         intake.save(run, "intend-reply")
         verb = ["answer", key, "--source", "owner"] if kind == "ruling" else ["veto", key]
+        label = proof["permission"].get("choice")
+        if kind == "ruling" and entry["options"] and label and decisions.in_records(run.ledger_file):
+            verb += ["--choice", label]  # the option the reply selects, as in "All recommended"
         write(run, *verb, "--where", proof["source"], "--at", proof["at"], "--ruling=" + args.text)
     else:
         ruling = entry.get("ruling")

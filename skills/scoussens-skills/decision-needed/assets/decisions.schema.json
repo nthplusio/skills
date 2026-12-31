@@ -18,7 +18,7 @@
     },
     "schemaVersion": {
       "const": 7,
-      "description": "decisions.py reads versions 1 through 6 and rewrites them on the first save. Version 7 adds replacement links between asks without recording a ruling. Version 8 is this same ledger in separate files: decisions.json holds every property here but nextId and entries, plus those of $defs/layout, and each entry is a record, decisions/<id>.json beside its notes file. decisions.py reads it back as this shape and checks it as version 7."
+      "description": "decisions.py reads versions 1 through 6 and rewrites them on the first save. Version 7 adds replacement links between asks without recording a ruling. Version 8 is this same ledger in separate files: decisions.json holds every property here but nextId and entries, plus those of $defs/layout, and each entry is a record, decisions/<id>.json beside its notes file, in the shape of $defs/record. decisions.py reads it back as this shape and checks it as version 7."
     },
     "publishedRevision": {
       "type": "string",
@@ -705,6 +705,110 @@
           }
         }
       ]
+    },
+    "ids": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "^D[1-9][0-9]*$",
+        "errorMessage": "must be D1, D2 and so on"
+      }
+    },
+    "record": {
+      "type": "object",
+      "description": "One decision of a version 8 ledger, decisions/<id>.json. decisions.py reads it back as $defs/entry, with each option as its text followed by its then and the recommendation built from the flagged option, and gives the fields an entry lacks through details().",
+      "required": ["id", "kind", "template", "tags", "status", "ask", "shown", "ruling", "consequences", "added"],
+      "additionalProperties": false,
+      "properties": {
+        "id": {"$ref": "#/$defs/entry/properties/id"},
+        "kind": {"$ref": "#/$defs/entry/properties/kind"},
+        "template": {
+          "enum": ["choice", "approval", "action", "direction", "decided", null],
+          "description": "the form it was written on, whose rules every change to the card is held to. null when it was written with add or import or came from version 7: its options may have no then, so no form's rules apply"
+        },
+        "tags": {"type": "array", "items": {"$ref": "#/$defs/text"}},
+        "status": {"$ref": "#/$defs/entry/properties/status"},
+        "ask": {
+          "type": "object",
+          "description": "what the agent wrote, fixed once the card is shown. A choice made without asking holds decided, why, by and undo; a direction holds only what it supersedes",
+          "additionalProperties": false,
+          "properties": {
+            "question": {"$ref": "#/$defs/text"},
+            "decided": {"$ref": "#/$defs/text"},
+            "by": {"$ref": "#/$defs/text"},
+            "undo": {"$ref": "#/$defs/text"},
+            "why": {"type": "string"},
+            "now": {"type": "string"},
+            "example": {"type": "string"},
+            "options": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": ["text"],
+                "additionalProperties": false,
+                "properties": {
+                  "text": {"$ref": "#/$defs/text"},
+                  "then": {"$ref": "#/$defs/text", "description": "what happens if the owner picks it"},
+                  "in_example": {"$ref": "#/$defs/text", "description": "what it does to the example"},
+                  "recommended": {"$ref": "#/$defs/recommended"}
+                }
+              }
+            },
+            "steps": {"type": "array", "items": {"$ref": "#/$defs/text"}},
+            "if_wait": {"type": "string"},
+            "recommended": {"$ref": "#/$defs/recommended", "description": "on an action, which has no option to flag: why the owner should take it"},
+            "no_recommendation": {"type": "string", "description": "why no option is flagged"},
+            "recommendation_as_written": {"type": "string", "description": "only on a card from version 7 whose recommendation read otherwise than the flag prints: the card keeps the text the owner saw"},
+            "tradeoff": {"type": "string", "description": "only on a card from version 7 that flags no option; otherwise it is the flag's gives_up"},
+            "blocks": {"type": "array", "items": {"$ref": "#/$defs/text"}},
+            "after": {"$ref": "#/$defs/ids"},
+            "supersedes": {"$ref": "#/$defs/ids", "description": "the decisions this one replaces once it is ruled on"},
+            "supersedes_part": {
+              "type": "array",
+              "description": "the decisions this one replaces in part once it is ruled on; each stays in force",
+              "items": {
+                "type": "object",
+                "required": ["id", "part"],
+                "additionalProperties": false,
+                "properties": {
+                  "id": {"$ref": "#/$defs/entry/properties/id"},
+                  "part": {"$ref": "#/$defs/text", "description": "the part replaced, in a few words"}
+                }
+              }
+            }
+          }
+        },
+        "determination": {"$ref": "#/$defs/entry/properties/determination"},
+        "consultation": {"$ref": "#/$defs/entry/properties/consultation"},
+        "shown": {"$ref": "#/$defs/entry/properties/shown"},
+        "ruling": {
+          "type": ["object", "null"],
+          "required": ["words", "where", "at"],
+          "additionalProperties": false,
+          "properties": {
+            "choice": {"type": "integer", "minimum": 0, "description": "the position in options of the one the owner chose; absent when their words chose none"},
+            "words": {"$ref": "#/$defs/text", "description": "the owner's own words, which win over holds where the two differ"},
+            "where": {"type": ["string", "null"]},
+            "at": {"$ref": "#/$defs/moment"}
+          }
+        },
+        "holds": {"$ref": "#/$defs/text", "description": "what is true now, in one sentence: the chosen option's text, or a direction as the lead read it"},
+        "consequences": {"$ref": "#/$defs/entry/properties/consequences"},
+        "supersededBy": {"$ref": "#/$defs/entry/properties/supersededBy"},
+        "replaces": {"$ref": "#/$defs/entry/properties/replaces"},
+        "withdrawn": {"$ref": "#/$defs/entry/properties/withdrawn"},
+        "legacy": {"$ref": "#/$defs/entry/properties/legacy"},
+        "added": {"$ref": "#/$defs/moment"}
+      }
+    },
+    "recommended": {
+      "type": "object",
+      "required": ["because"],
+      "additionalProperties": false,
+      "properties": {
+        "because": {"type": "string", "description": "why, in one clause; empty only on a card from version 7 that gave no reason"},
+        "gives_up": {"type": "string", "description": "what choosing it costs, and why that is acceptable"}
+      }
     },
     "consequence": {
       "type": "object",

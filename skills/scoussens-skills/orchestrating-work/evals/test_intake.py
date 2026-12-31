@@ -502,6 +502,18 @@ class AmpCardReplies(CardFixture):
             result = self.ok("reply-card", *self.source, "--part", key, "--text", "1a and 2b", *self.writer())
             self.assertEqual(result["receipt"]["observation"]["permission"]["choice"], letter)
 
+    def test_a_reply_stores_the_option_it_picks_when_each_decision_is_its_own_file(self):
+        one, two = self.show(), self.show("D2", question="Which second date?")
+        self.ledger("migrate")
+        words = "1 and D2 both b"  # the words name no option beside D1's number, so only the reply's reader knows
+        self.publish(one, two, self.answer(words))
+        self.enter()
+        for key in ("D1", "D2"):
+            self.ok("reply-card", *self.source, "--part", key, "--text", words, *self.writer())
+            record = json.loads((self.root / f".nthplusio-skills/decisions/{key}.json").read_text())
+            self.assertEqual((record["ruling"]["choice"], record["ruling"]["words"], record["holds"]),
+                             (1, words, "Keep local time"))
+
     def test_only_original_visible_answers_after_the_card(self):
         card = self.show()
         answer = self.answer("1a")

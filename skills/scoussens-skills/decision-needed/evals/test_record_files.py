@@ -271,13 +271,14 @@ class Migrate(RecordsTest):
                 if json.loads(file.read_text())["schemaVersion"] == 1:
                     self.refused(self.run_cli("migrate"), "version 1", "then run migrate")
                     self.assertEqual(self.run_cli("edit", "D1", "--block", "release").code, 0)
-                raw, whole, listed = self.ledger.read_bytes(), DECISIONS.load(self.ledger), self.ok("list", "--json").out
+                raw, whole = self.ledger.read_bytes(), DECISIONS.load(self.ledger)
+                listed = json.loads(self.ok("list", "--json").out)
                 self.ok("render")
                 cards = self.run_cli("card", "D1", "D5").out
                 self.assertIn("D5", cards)
                 self.assertIn("decisions.json.bak", self.ok("migrate").out)
                 self.assertEqual(DECISIONS.load(self.ledger), whole)
-                self.assertEqual((self.ok("list", "--json").out, self.run_cli("card", "D1", "D5").out), (listed, cards))
+                self.assertEqual((json.loads(self.ok("list", "--json").out), self.run_cli("card", "D1", "D5").out), (listed, cards))
                 self.assertEqual(self.ledger.with_name("decisions.json.bak").read_bytes(), raw)
                 files = self.files()
                 self.assertIn("already version 8", self.ok("migrate").out)
@@ -285,6 +286,39 @@ class Migrate(RecordsTest):
                 self.ok("edit", "D1", "--no-blocks")  # a later save keeps the backup of the whole ledger
                 self.ok("link", "Archive", "https://example.test/a")
                 self.assertEqual(self.ledger.with_name("decisions.json.bak").read_bytes(), raw)
+
+    def test_migrate_turns_recommendations_and_replies_into_fields(self):
+        for number in range(6):
+            self.add(f"Question {number}?", options=("Ship now.", "Wait a week."), tradeoff="A week.")
+        self.ok("shown", "D1", "D2", "D3", "D4", "D5", "--where", "reply 1")
+        self.ok("answer", "D4", "--ruling", "D4b")
+        self.ok("answer", "D5", "--ruling", "Keep both.")
+        data = self.data()
+        for entry, said in zip(data["entries"], ("(b) Wait. It costs least.", "Ask finance first.", "None. The cost is unknown.",
+                                                 "b", "(a) Ship now. It is ready.", "B. Wait, since nothing is due.")):
+            entry["recommendation"] = said
+        self.write_ledger(data)
+        self.ok("render")
+        whole, cards = DECISIONS.load(self.ledger), {ident: self.ok("card", ident).out for ident in ("D1", "D2", "D3")}
+        self.assertIn("**Recommendation:** (b) Wait. It costs least.\n", cards["D1"])
+        self.ok("migrate")
+        self.assertEqual({ident: self.ok("card", ident).out for ident in cards}, cards)
+        self.assertEqual(DECISIONS.load(self.ledger), whole)
+        records = [json.loads(self.records()[f"D{number}.json"]) for number in range(1, 7)]
+        asks = [record["ask"] for record in records]
+        self.assertEqual([[option.get("recommended", {}).get("because") for option in ask["options"]] for ask in asks],
+                         [[None, "Wait. It costs least."], [None, None], [None, None], [None, ""],
+                          ["It is ready.", None], [None, "Wait, since nothing is due."]])
+        self.assertEqual([ask.get("no_recommendation") for ask in asks],
+                         [None, "Ask finance first.", "The cost is unknown.", None, None, None])
+        self.assertEqual(asks[0]["options"][1]["recommended"]["gives_up"], "A week.")
+        self.assertEqual([("recommendation_as_written" in ask) for ask in asks], [True, True, False, True, False, True])
+        self.assertEqual([(record["ruling"].get("choice"), record.get("holds")) for record in records[3:5]],
+                         [(1, "Wait a week."), (None, None)])
+        files = self.files()  # its options have no then, and only a new card is held to a form
+        self.ok("edit", "D6", "--why", "It is asked again.")
+        self.ok("check")
+        self.assertEqual([name for name, data in self.files().items() if files[name] != data], ["D6.json"])
 
     def test_only_migrate_moves_a_ledger(self):
         for number in range(3):
