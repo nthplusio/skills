@@ -25,9 +25,9 @@ from test_run import SCRIPT, ago
 
 
 def advice(option):
-    """The flags that recommend a card's first option. An upgrade test writes with an older decisions.py, which takes
-    the option as free text instead."""
-    if test_run.DECISIONS != test_run.SKILL / "scripts" / "decisions.py":
+    """The flags that recommend a card's first option. An upgrade test may write with an older decisions.py, which has
+    no --recommend and takes the option as free text instead."""
+    if '"--recommend"' not in Path(test_run.DECISIONS).read_text(encoding="utf-8"):
         return ["--recommendation", option]
     return ["--recommend", "a", "--because", "It fits."]
 
