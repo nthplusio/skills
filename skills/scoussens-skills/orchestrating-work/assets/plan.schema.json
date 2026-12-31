@@ -92,6 +92,7 @@
       "properties": {
         "pushBranches": {"type": "boolean", "description": "true when workers may push branches to the remote, false when they may not"},
         "openPullRequest": {"type": "boolean", "description": "true when the lead may open a pull request, false when it may not"},
+        "mergeStack": {"type": "boolean", "description": "true when the lead may merge this run's own checked branches into the integration branch it pushed; false, or absent, when every merge needs the owner's grant"},
         "closeWorkers": {
           "type": "boolean",
           "description": "false when the lead asks the owner before it closes a worker's agent; true, or absent, when it closes each one on its own once nothing more is needed from it"

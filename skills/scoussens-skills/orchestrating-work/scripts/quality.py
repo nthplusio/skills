@@ -701,6 +701,9 @@ def brief_text(record, plan, ledger, meta, rows, name, report, save_to, candidat
     if plan.get("baseBranch"):
         may_push = authority.get("pushBranches") and not task.get("support")
         out.append(f"- Pushing branches is {'allowed' if may_push else 'not allowed'}.")
+    if authority.get("mergeStack"):
+        out.append("- The lead merges this run's branches into its integration branch once each passes its check and CI. "
+                   "Merging into the default or base branch stays the owner's.")
     if authority.get("offLimits"):
         out.append(f"- Do not touch: {', '.join(authority['offLimits'])}")
     out += [f"- Not part of this goal: {text}" for text in excludes]

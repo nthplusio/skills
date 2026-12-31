@@ -4768,8 +4768,9 @@ def authority_line(authority):
         return "No authority on record: ask the owner before you push, open a pull request or close an agent."
     limits = ", ".join(authority["offLimits"]) or "none named"
     close = "only after the owner agrees" if authority.get("closeWorkers") is False else "yourself"
+    merge = "Merge only checked stacked branches." if authority.get("mergeStack") else "Merging needs a grant."
     return (f"Authority: push branches {yes(authority.get('pushBranches'))}; open a pull request "
-            f"{yes(authority.get('openPullRequest'))}; off limits: {limits}; close finished workers {close}.")
+            f"{yes(authority.get('openPullRequest'))}; off limits: {limits}; close finished workers {close}. {merge}")
 
 
 def report_text(run, out):
@@ -5898,8 +5899,15 @@ def cmd_effect(args):
                         "look it up on the host and settle it before running it again" if op["status"] == "uncertain"
                         else "it needs no execution"))
             action, target = (op["action"], op["target"]) if op else (args.intend, args.target)
-            if action not in lc.GUARDED:
-                raise Refusal("name a concrete guarded action before acting")
+            stack = sibling("stack")
+            if action not in lc.GUARDED or (action == "merge" and not stack.counts(run)):
+                raise Refusal("name a concrete guarded action before acting" + (
+                    "; this run began before merge was one, so record the owner's answer as authority.mergeStack in "
+                    "plan.json and sync" if action == "merge" else ""))
+            if action != "merge" and (args.source or args.ci_passed):
+                raise Refusal("--source and --ci-passed only apply to a merge")
+            merge = {key: op.get(key) for key in ("source", "commit", "ci")} if op else \
+                {"source": args.source, "commit": args.commit, "ci": args.ci_passed}
             needs_store = run.tracks_closeout or action == "delete"
             if op and needs_store and not (storage := sibling("persistence").run_health(run.workspace) or {}).get("current"):
                 raise Refusal("hold the effect until its intent has a verified durable checkpoint. "
@@ -5930,7 +5938,7 @@ def cmd_effect(args):
                     raise Refusal(why)
             else:
                 grants = list(sibling("intake").current_grants(run, data))
-                allowed, why, grant = sibling("stack").authorize(run, action, target, grants)
+                allowed, why, grant = stack.authorize(run, data, action, target, grants, merge)
                 if not allowed:
                     raise Refusal(why)
             if op:
@@ -5959,8 +5967,8 @@ def cmd_effect(args):
                 return {"ok": True, "operation": op, "authorized": True,
                         "next": f"execute it now with the host, then settle {op['id']} with what the host shows"}
             if args.commit:
-                if action != "push":
-                    raise Refusal("--commit only applies to a push")
+                if action not in ("push", "merge"):
+                    raise Refusal("--commit only applies to a push or a merge")
                 check_product_commit(top_of(run.meta["root"]), args.commit)
             title = None
             if action == "launch":
@@ -5969,7 +5977,8 @@ def cmd_effect(args):
                     title = row["reserved"]["title"]
                 elif row["status"] == "pending" or run.retry_reason(row):
                     title = lifecycle().launch_title(run.meta["runId"], row)
-            op, new = lc.intend(data, action, target, grant, detail=args.detail, commit=args.commit, title=title)
+            op, new = lc.intend(data, action, target, grant, detail=args.detail, commit=args.commit, title=title,
+                                source=args.source, ci=args.ci_passed)
             if new and action == "launch":
                 launch_gate(run, target, "launch", effect=op["id"])
             if new and action == "delete":
@@ -6679,7 +6688,10 @@ def build_parser():
     p.add_argument("--revoke", metavar="GRANT", help="revoke a recorded grant")
     p = command("effect", cmd_effect, writes=True)
     p.add_argument("--intend", metavar="ACTION", help="save the intent of an effect before it runs")
-    p.add_argument("--commit", help="full local commit ID for a push to a named target")
+    p.add_argument("--commit", help="full local commit ID for a push to a named target, or the head of the branch a merge "
+                                    "takes in")
+    p.add_argument("--source", metavar="BRANCH", help="the pushed branch a merge takes into --target")
+    p.add_argument("--ci-passed", metavar="EVIDENCE", help="where CI shows that it passed on --commit, for a merge")
     p.add_argument("--target")
     p.add_argument("--detail")
     p.add_argument("--check", metavar="OP", help="check authority and freshness again right before executing OP")

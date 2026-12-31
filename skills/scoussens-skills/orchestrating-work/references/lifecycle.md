@@ -98,7 +98,7 @@ run.py grant <workspace> --writer <you> --seen <token> --principal <owner> --act
   --source-channel owner-direct --authenticated --source-ref <link to the owner's message> [--until <ISO time>]
 ```
 
-Actions are `publish`, `spend`, `disclose`, `delete`, `change-access`, `archive`, `push`, `open-pr`, `transfer`, `monitor` and `launch`, or `*`. A target ending in `*` covers a prefix. `--deny` records a prohibition, which wins over every grant.
+Actions are `publish`, `spend`, `disclose`, `delete`, `change-access`, `archive`, `push`, `open-pr`, `merge`, `transfer`, `monitor` and `launch`, or `*`. A target ending in `*` covers a prefix. `--deny` records a prohibition, which wins over every grant.
 
 Only the issuer can revoke a grant. For an owner prohibition, use `grant <workspace> --writer <you> --seen <token> --revoke <grant-id> --principal <owner> --source-channel owner-direct --authenticated --source-ref <release-message>`. A host rule cannot lift it.
 

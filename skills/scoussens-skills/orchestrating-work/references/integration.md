@@ -63,6 +63,16 @@ When the owner's process lands each task through its own pull request, the base 
 
 The receipt compares the paths those commits changed with the task's `pathsAllowed` and `pathsForbidden`, and refuses a commit that is not on the base branch or that the task already started from. It cannot show that all of the branch landed, so read the pull request's own state for that. Start dependent tasks from the landed commit.
 
+## Merge a stacked branch
+
+With `authority.mergeStack`, merge a branch into one this run pushed once `integrate` has recorded every task on it, each has a passed independent check and CI passed on its head. Follow [the effect protocol](lifecycle.md) with:
+
+```
+--intend merge --target <integration branch> --source <branch> --commit <its head SHA> --ci-passed "<link>"
+```
+
+Merge exactly that commit after `--check`.
+
 ## Bind the final check to a commit
 
 A final check passes for one commit, not for a branch. When the run's root is in a Git repository, `dispatch` records the commit the check was sent to check, its candidate, and the recorder judges the pass against that commit.
