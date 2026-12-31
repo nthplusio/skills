@@ -1,4 +1,4 @@
-<!-- orchestration-plan: decision-records-build 1e283909eee668f13ac89acea44b42ce562b43050a4fbadf56881b96a5ddcb7d -->
+<!-- orchestration-plan: decision-records-build 6cab1e640de37ed76f6ad46328210385ccd0ec90e645687c33aef135d419e3c5 -->
 # Decisions become checked records any agent can look up
 
 orchestrate the work
@@ -119,20 +119,21 @@ orchestrate the work
   - With an active criterion citing a superseded decision, `next` names the criterion's id and the replacement, and the notice clears once the criterion is amended.
   - Each new regression test fails on the starting commit, the five copies of decisions.py are byte-identical, and `npm run verify` exits 0 on the task's head commit.
   - Verify: Run the unittest discovery for the five skills that ship decisions.py and `npm run verify`. By hand: write a scratch docs folder with one citation of each kind and run `check --docs` on it.
-- ruling-follow-up (running): Make the recorder's `stop-check` refuse to let the lead end a turn in which an owner's ruling was recorded until that ruling has a follow-up or a recorded reason that nothing follows.
+- ruling-follow-up (integrated): Make the recorder's `stop-check` refuse to let the lead end a turn in which an owner's ruling was recorded until that ruling has a follow-up or a recorded reason that nothing follows.
   - After `reply-card` records an owner's ruling, `stop-check` exits 1 with verdict `continue`, names the decision and prints the `consequence` commands that clear it.
   - After `consequence ID --kind work --task RUN/TASK`, and separately after `consequence ID --kind none --what WHY`, the same `stop-check` no longer refuses on that ruling.
   - A ruling recorded before the last `resume`, a ruling in the ledger that this run did not record, a veto and a deferral each leave `stop-check` unrefused on this rule.
   - The words in orchestrating-work's SKILL.md and references/*.md total no more than at the starting commit.
   - Each new regression test fails on the starting commit, and `npm run verify` exits 0 on the task's head commit.
   - Verify: Run `python3 -B -m unittest discover -s skills/scoussens-skills/orchestrating-work/evals` and `npm run verify`. By hand in a scratch run built with the test helpers: record a ruling, run `stop-check`, record each kind of follow-up, run it again.
+  - Commit: f3f06aa77e8daf7512f36ce74f368e3583428833
 - trials-final (pending): Run the orchestrating-work and decision-needed trials on pull request 4's merged branch and on main, and report each side's score per case so the lead can tell whether agents following the changed skills do worse.
-  - Depends on: doc-check, ruling-follow-up, close-without-store, decided-delivery, claim-release
+  - Depends on: doc-check, ruling-follow-up, close-without-store, decided-delivery, claim-release, follow-up-holds
   - The handoff gives, for each trial case of each skill run, the result on the pull request's commit and on origin/main, the model and effort that ran them, and where results.json is.
   - Every case that the pull request's side fails and origin/main passes was repeated three times, and the handoff says how many of the three failed.
   - Verify: Read results.json and the saved replies; rerun `python3 scripts/trial.py grade --out /tmp/trial`.
 - check-final (pending): On the head of pull request 4, which holds all four pull requests, use the ledger script and the recorder as a lead, a worker and an owner would across one small invented run, and try to break them: confirm all thirteen run criteria, every task criterion not already confirmed by an earlier check on unchanged code, that `npm run verify` passes, and that the trials show no drop against main.
-  - Depends on: cards, brief-lines, trials-pr1, record-files, forms, own-words, callers, trials-pr2, lookups, brief-snapshot, trials-pr3, doc-check, ruling-follow-up, trials-final, close-without-store, decided-delivery, card-findings, claim-release, brief-recommended
+  - Depends on: cards, brief-lines, trials-pr1, record-files, forms, own-words, callers, trials-pr2, lookups, brief-snapshot, trials-pr3, doc-check, ruling-follow-up, trials-final, close-without-store, decided-delivery, card-findings, claim-release, follow-up-holds, brief-recommended
   - The handoff gives a verdict with the command run and what it printed for each of the thirteen run criteria on the head commit of pull request 4, and names that commit.
   - The handoff reports the result of `npm run verify` on that commit, the trial results against main, and the word total of the two skills against the 59,194 that criterion 12 allows.
   - The handoff says, for each of the four pull requests, which checkboxes in docs/plans/decision-records.md hold and which do not.
@@ -179,6 +180,14 @@ orchestrate the work
   - The handoff gives, for each condition the change relies on, a scratch run where the condition is false and the command that shows the worker still cannot be closed, or a defect naming the run where it could.
   - The handoff shows push, open-pr, delete and transfer each still refused with no store, and all effects behaving at dea07b8 as at 07df1ba when a store is current.
   - The handoff states, with its reasoning, whether a closed worker's record can be recovered or observed again after the workspace is lost.
+- follow-up-holds (running): Keep a recorded ruling held until it has a follow-up, even when the lead runs `resume` in between, and stop the recorder telling the lead to record an owner's answer in a way the hold does not see.
+  - Depends on: ruling-follow-up, claim-release
+  - After `reply-card` or `link-ruling` records an owner's ruling and `resume` then runs once or twice, `stop-check` still exits 1 with verdict `continue`, names the decision and prints the `consequence` commands, and `next` lists it under `doNow`, until the ruling has a live follow-up.
+  - A ruling with no `recordedIn` mark is not held: a run whose ledger holds an answered ask recorded before this code, with no follow-up, ends its turn exactly as at the starting commit.
+  - A held ruling is released by `consequence` of kind `work`, `referral` or `none`, and by its entry being superseded or withdrawn; dropping its only follow-up holds it again, also after a later `resume`.
+  - No text that `stop-check`, `next` or the turn-end hook prints tells the lead to record an owner's answer with `decisions.py answer` alone; the step for a run that awaits the owner names `reply-card` or `link-ruling`.
+  - Each new regression test fails on the starting commit after the merge, the words in orchestrating-work's SKILL.md and references/*.md total no more than at that commit, and `npm run verify` exits 0 on the task's head commit.
+  - Verify: Run `npm run verify`, which runs the orchestrating-work tests in parallel. By hand in a scratch run: record a ruling with `reply-card`, run `resume` with the hook arguments, run `stop-check`, then clear it with `consequence --kind none` and run `stop-check` again.
 
 ## Outcomes
 
@@ -191,12 +200,12 @@ orchestrate the work
 - O7 · current (planned) · R4, A4 · Each decision is one script-written JSON file behind the same `load()`, with a token over the records (pull request 2) · record-files, check-pr2
 - O8 · upcoming (planned) · R6 · An answer in the owner's own words is kept verbatim with one `holds` sentence shown once (pull request 2) · own-words, check-pr2 · waits on forms, record-files, own-words, callers, trials-pr2, card-findings
 - O9 · current (planned) · R9 · A ledger changes format only through an explicit `migrate`, rehearsed on the copy (pull request 2) · record-files, forms, check-pr2
-- O10 · upcoming (planned) · R7, A2 · Bounded lookups `find`, `show`, `trace` and `for-task`, with partial supersession traced (pull request 3) · lookups, brief-snapshot, check-final · waits on callers, lookups, trials-pr1, record-files, forms, own-words, trials-pr2, brief-snapshot, trials-pr3, doc-check, ruling-follow-up, trials-final, close-without-store, card-findings
-- O11 · upcoming (planned) · R10 · `check --docs` reports citations of superseded decisions (pull request 4) · doc-check, check-final · waits on brief-snapshot, trials-pr1, record-files, forms, own-words, callers, trials-pr2, lookups, trials-pr3, doc-check, ruling-follow-up, trials-final, close-without-store, card-findings
-- O12 · current (planned) · R11 · `stop-check` holds the lead until a new ruling has a follow-up or a recorded 'nothing follows' (pull request 4) · ruling-follow-up, check-final
-- O13 · upcoming (planned) · R12 · The two skills' reading load on the last pull request's head is within 10% of main · callers, lookups, check-final · waits on own-words, callers, trials-pr1, record-files, forms, trials-pr2, lookups, brief-snapshot, trials-pr3, doc-check, ruling-follow-up, trials-final, close-without-store, card-findings
-- O14 · upcoming (planned) · R5 · A ruling supersedes a named part of an earlier decision in the same save, and `trace` shows that history (pull requests 2 and 3) · forms, lookups, check-final · waits on record-files, callers, trials-pr1, forms, own-words, trials-pr2, lookups, brief-snapshot, trials-pr3, doc-check, ruling-follow-up, trials-final, close-without-store, card-findings
-- O15 · upcoming (planned) · R13 · Pull requests 2, 3 and 4 are open with full verification passing and trials no worse than main · trials-pr2, trials-pr3, trials-final, check-pr2, check-final · waits on callers, card-findings, brief-snapshot, doc-check, ruling-follow-up, close-without-store, record-files, forms, own-words, trials-pr2, trials-pr1, lookups, trials-pr3, trials-final
+- O10 · upcoming (planned) · R7, A2 · Bounded lookups `find`, `show`, `trace` and `for-task`, with partial supersession traced (pull request 3) · lookups, brief-snapshot, check-final · waits on callers, lookups, trials-pr1, record-files, forms, own-words, trials-pr2, brief-snapshot, trials-pr3, doc-check, trials-final, close-without-store, card-findings, follow-up-holds
+- O11 · upcoming (planned) · R10 · `check --docs` reports citations of superseded decisions (pull request 4) · doc-check, check-final · waits on brief-snapshot, trials-pr1, record-files, forms, own-words, callers, trials-pr2, lookups, trials-pr3, doc-check, trials-final, close-without-store, card-findings, follow-up-holds
+- O12 · upcoming (planned) · R11 · `stop-check` holds the lead until a new ruling has a follow-up or a recorded 'nothing follows' (pull request 4) · ruling-follow-up, check-final · waits on trials-pr1, record-files, forms, own-words, callers, trials-pr2, lookups, brief-snapshot, trials-pr3, doc-check, trials-final, close-without-store, card-findings, follow-up-holds
+- O13 · upcoming (planned) · R12 · The two skills' reading load on the last pull request's head is within 10% of main · callers, lookups, check-final · waits on own-words, callers, trials-pr1, record-files, forms, trials-pr2, lookups, brief-snapshot, trials-pr3, doc-check, trials-final, close-without-store, card-findings, follow-up-holds
+- O14 · upcoming (planned) · R5 · A ruling supersedes a named part of an earlier decision in the same save, and `trace` shows that history (pull requests 2 and 3) · forms, lookups, check-final · waits on record-files, callers, trials-pr1, forms, own-words, trials-pr2, lookups, brief-snapshot, trials-pr3, doc-check, trials-final, close-without-store, card-findings, follow-up-holds
+- O15 · upcoming (planned) · R13 · Pull requests 2, 3 and 4 are open with full verification passing and trials no worse than main · trials-pr2, trials-pr3, trials-final, check-pr2, check-final · waits on callers, card-findings, brief-snapshot, doc-check, close-without-store, follow-up-holds, record-files, forms, own-words, trials-pr2, trials-pr1, lookups, trials-pr3, trials-final
 
 ## Decisions
 
@@ -226,6 +235,6 @@ orchestrate the work
 - R8 · A worker's brief gives each ruling as its question and what holds, and a brief already sent is not reported stale because the line format changed. · research: brief-snapshot
 - R9 · A ledger changes format only through an explicit `migrate` command, which refuses while a card is claimed and leaves the printed text of every open card already shown byte-identical. · decision: D78
 - R10 · A document or an active criterion that cites a superseded decision is reported with its file or criterion, its line and the replacement. A citation of a partly superseded decision is listed with the part named and does not fail the check. · research: doc-check
-- R11 · The lead cannot end a turn in which a ruling was recorded without giving that ruling a follow-up or a recorded reason that nothing follows. The recorder's existing `stop-check`, which the skill already requires before every stop, enforces it. · research: ruling-follow-up
+- R11 · The lead cannot end a turn in which a ruling was recorded without giving that ruling a follow-up or a recorded reason that nothing follows. The recorder's existing `stop-check`, which the skill already requires before every stop, enforces it. · research: follow-up-holds
 - R12 · The work adds no reading load: the words in every SKILL.md and reference file of `decision-needed` and `orchestrating-work` total no more than 10% above the 53,813 they hold on main today. · research: check-final
 - R13 · Each pull request passes the repository's full verification, and agents following the changed orchestration skill do no worse on its trials than on main. · settled: The repository fixes the checks: npm run verify and the trial.py steps in distribution/agent-evaluation.md
