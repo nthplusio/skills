@@ -13,8 +13,32 @@ import test_intake
 import test_quality
 from test_run import DECISIONS, FIELDS, SCRIPT, task
 
+# The harnesses' own references may name them. Every other file of the skill speaks the pack's terms.
+ADAPTER_PROSE = ("amp.md", "claude-code.md", "codex.md", "cursor.md", "stop.md")
+# A harness's name, or a tool only one harness has.
+ONE_HARNESS = re.compile(
+    r"\b(Amp|Claude|Codex|Cursor|Grok|Gemini|Copilot|orb)\b|\b(amp|claude)-(sources|code)\b|\b(AMP|CLAUDE|CODEX|CURSOR)_[A-Z]|"
+    r"send_thread_message|create_thread|read_thread|find_thread|update_thread|get_thread_status|wait_for_threads|"
+    r"ask_user_choice|subagent_stop|download_thread_changes|SendMessage|ListAgents|AskUserQuestion|notify_when_idle|"
+    r"coordinatorAgentId|ampStamp|ampTimeline")
+# How many lines of each shared file held one at commit c935dd1. Every file not listed held none.
+HELD = {"references/briefs.md": 1, "references/decisions.md": 2, "references/intake.md": 3,
+        "references/lifecycle.md": 1, "references/quality.md": 1, "references/recovery.md": 4}
 # Every variable an adapter or a built-in reader starts from. Without them the recorder can see no conversation.
 ADAPTERS = ("ORCHESTRATE_OBSERVATIONS", "AMP_CURRENT_THREAD_ID", "AMP_USER_ID", "CLAUDE_CODE_SESSION_ID")
+
+
+class SharedProse(unittest.TestCase):
+    def test_the_shared_files_name_no_harness_more_often(self):
+        skill = SCRIPT.parent.parent
+        for path in [skill / "SKILL.md", *sorted((skill / "references").glob("*.md"))]:
+            if path.name in ADAPTER_PROSE:
+                continue
+            name = path.relative_to(skill).as_posix()
+            found = [line for line in path.read_text().splitlines() if ONE_HARNESS.search(line)]
+            with self.subTest(name):
+                self.assertLessEqual(len(found), HELD.get(name, 0),
+                                     "\n".join(["move what is new to that harness's reference:", *found]))
 
 
 class AmpReply(test_intake.CardFixture):
