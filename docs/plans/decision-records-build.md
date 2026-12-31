@@ -1,4 +1,4 @@
-<!-- orchestration-plan: decision-records-build 3f3fb5b27f8312be539edc5553dbdce5bd1c809f412dc7bf7cdf4e0367be3647 -->
+<!-- orchestration-plan: decision-records-build 2245f819b6800db5dd904495f796393ce2d154bb31cc2bdce52d3d187ed698ed -->
 # Decisions become checked records any agent can look up
 
 orchestrate the work
@@ -329,13 +329,14 @@ orchestrate the work
   - `npm run verify` exits 0 on the head commit on Python 3.12 and on 3.11; the handoff holds both JSON results and the word counts of the two skills before and after, with growth of at most 150 words.
   - Verify: orchestrating-work's and decision-needed's unittest discovery on Python 3.12 and 3.11 with the session variables unset, then `npm run verify` on both.
   - Commit: bd6330540ff7fca6364af27450eb824dc4385719
-- pr2-shallow-upgrade (running): Make pull request 2's branch pass its own tests in a checkout without Git history, which is how CI runs them, now that a new ledger starts at version 8, without changing what the tests prove when history is present.
+- pr2-shallow-upgrade (integrated): Make pull request 2's branch pass its own tests in a checkout without Git history, which is how CI runs them, now that a new ledger starts at version 8, without changing what the tests prove when history is present.
   - Depends on: pr2-check-fixes
   - In a `git clone --depth 1` of the task's head commit, every test in orchestrating-work/evals/test_upgrade.py passes on Python 3.12 and on Python 3.11; the handoff holds both summaries, and the three failures reproduced on the starting commit the same way.
   - In a checkout with full history, `npm run verify` exits 0 on the head commit and orchestrating-work runs the same number of tests as on the starting commit, with none newly skipped.
   - The change touches only files under skills/scoussens-skills/orchestrating-work/evals/.
   - `npm run verify` exits 0 in a `git clone --depth 1` of the head commit with Python 3.12 as `python3`; the handoff holds its JSON result.
   - Verify: In a depth-1 clone of the head: test_upgrade.py on Python 3.12 and 3.11, then `npm run verify` on 3.12. In the full checkout: `npm run verify`.
+  - Commit: 42f4ec08e78a758170e87fe8238b8574de5e03eb
 - authority-fixes (running): Close every way the independent check found for a lead to push, merge or gain authority beyond what the owner allowed, while the path the owner did allow still works without a typed line.
   - Depends on: kickoff-authority
   - On the kickoff answer alone, `effect --intend push` is refused for `@`, `HEAD`, `--all`, `--mirror`, `--force`, `--delete`, `.`, a tag, a name ending in `/`, a name that differs from the default, base or pull-request base branch only in case, and a branch that exists on the remote which this run neither pushed nor names in its plan; a push to a branch this run already pushed and the first push of a new branch are authorized.
@@ -350,7 +351,7 @@ orchestrate the work
   - In a scratch repository with a bare remote, a run with kickoff answers only and no typed line pushes two stacked branches, records an open-pr intent, has each checked at a named commit, and merges the upper into the lower; a run recorded before the change behaves as on 04ec485 for push, open-pr, archive and merge. Every new test fails on the starting commit.
   - `npm run verify` exits 0 on the head commit on Python 3.12 and on 3.11, and in a `git clone --depth 1` of the head on 3.12; the handoff holds the three JSON results and the word counts before and after, with growth of at most 150 words.
   - Verify: orchestrating-work's and decision-needed's tests through `npm run verify` on Python 3.12 and 3.11 with the session variables unset, and in a depth-1 clone on 3.12.
-- intake-quick-reply (pending): Let the reader of the lead conversation pass over a message the host writes itself, a tool result with a hidden note about a quick reply, so a run is no longer refused on it for good, while every message that could hold the owner's words is still read or refused as before.
+- intake-quick-reply (running): Let the reader of the lead conversation pass over a message the host writes itself, a tool result with a hidden note about a quick reply, so a run is no longer refused on it for good, while every message that could hold the owner's words is still read or refused as before.
   - Depends on: reader-followups
   - An export of a lead conversation that holds a user-role message with `meta` `{}`, no `fromUserID`, one `tool_result` block and one hidden text block starting with a newline and `&lt;amp_quick_reply>` is read without a refusal; that message yields no request, ruling, grant or card reply, and the owner's ordinary messages before and after it are returned as on the starting commit. The same test fails on the starting commit with `inspect the non-text original in the lead conversation`.
   - With such a message in the lead conversation after a launch ruling, `reserve` is accepted where the starting commit refuses it with the launch-budget refusal; the handoff holds both outputs.
@@ -366,17 +367,17 @@ orchestrate the work
 - O2 · current (planned) · R5 · One answer command records a ruling and the whole decision it supersedes · cards, check-pr1
 - O3 · current (planned) · R8 · A brief gives each ruling as its question and what holds, and briefs already sent stay current · brief-lines, check-pr1
 - O4 · current (planned) · R13 · Pull request 1 is open with full verification passing and trials no worse than main · trials-pr1, check-pr1
-- O5 · upcoming (planned) · R2 · The recommendation is a flag on one option with its reason inside (pull request 2: option objects in schema 8) · forms, check-pr2 · waits on trials-pr2-head, pr2-shallow-upgrade
-- O6 · upcoming (planned) · R3, A3 · Every decision is written through one of five checked templates with `new` and `submit` (pull request 2) · forms, callers, check-pr2 · waits on trials-pr2-head, pr2-shallow-upgrade
-- O7 · upcoming (planned) · R4, A4 · Each decision is one script-written JSON file behind the same `load()`, with a token over the records (pull request 2) · record-files, check-pr2 · waits on trials-pr2-head, pr2-shallow-upgrade
-- O8 · upcoming (planned) · R6 · An answer in the owner's own words is kept verbatim with one `holds` sentence shown once (pull request 2) · own-words, check-pr2 · waits on trials-pr2-head, pr2-shallow-upgrade
-- O9 · upcoming (planned) · R9 · A ledger changes format only through an explicit `migrate`, rehearsed on the copy (pull request 2) · record-files, forms, check-pr2 · waits on trials-pr2-head, pr2-shallow-upgrade
-- O10 · upcoming (planned) · R7, A2 · Bounded lookups `find`, `show`, `trace` and `for-task`, with partial supersession traced (pull request 3) · lookups, brief-snapshot, check-final · waits on trials-final, kickoff-authority, check-authority, pr2-shallow-upgrade, authority-fixes, intake-quick-reply
-- O11 · upcoming (planned) · R10 · `check --docs` reports citations of superseded decisions (pull request 4) · doc-check, check-final · waits on trials-final, kickoff-authority, check-authority, pr2-shallow-upgrade, authority-fixes, intake-quick-reply
-- O12 · upcoming (planned) · R11 · `stop-check` holds the lead until a new ruling has a follow-up or a recorded 'nothing follows' (pull request 4) · ruling-follow-up, check-final · waits on trials-final, kickoff-authority, check-authority, pr2-shallow-upgrade, authority-fixes, intake-quick-reply
-- O13 · upcoming (planned) · R12 · The two skills' reading load on the last pull request's head is within 10% of main · callers, lookups, check-final · waits on trials-final, kickoff-authority, check-authority, pr2-shallow-upgrade, authority-fixes, intake-quick-reply
-- O14 · upcoming (planned) · R5 · A ruling supersedes a named part of an earlier decision in the same save, and `trace` shows that history (pull requests 2 and 3) · forms, lookups, check-final · waits on trials-final, kickoff-authority, check-authority, pr2-shallow-upgrade, authority-fixes, intake-quick-reply
-- O15 · upcoming (planned) · R13 · Pull requests 2, 3 and 4 are open with full verification passing and trials no worse than main · trials-pr2, trials-pr3, trials-final, check-pr2, check-final · waits on kickoff-authority, check-authority, pr2-shallow-upgrade, authority-fixes, intake-quick-reply, trials-pr2-head, trials-final
+- O5 · upcoming (planned) · R2 · The recommendation is a flag on one option with its reason inside (pull request 2: option objects in schema 8) · forms, check-pr2 · waits on trials-pr2-head
+- O6 · upcoming (planned) · R3, A3 · Every decision is written through one of five checked templates with `new` and `submit` (pull request 2) · forms, callers, check-pr2 · waits on trials-pr2-head
+- O7 · upcoming (planned) · R4, A4 · Each decision is one script-written JSON file behind the same `load()`, with a token over the records (pull request 2) · record-files, check-pr2 · waits on trials-pr2-head
+- O8 · upcoming (planned) · R6 · An answer in the owner's own words is kept verbatim with one `holds` sentence shown once (pull request 2) · own-words, check-pr2 · waits on trials-pr2-head
+- O9 · upcoming (planned) · R9 · A ledger changes format only through an explicit `migrate`, rehearsed on the copy (pull request 2) · record-files, forms, check-pr2 · waits on trials-pr2-head
+- O10 · upcoming (planned) · R7, A2 · Bounded lookups `find`, `show`, `trace` and `for-task`, with partial supersession traced (pull request 3) · lookups, brief-snapshot, check-final · waits on trials-final, kickoff-authority, check-authority, authority-fixes, intake-quick-reply
+- O11 · upcoming (planned) · R10 · `check --docs` reports citations of superseded decisions (pull request 4) · doc-check, check-final · waits on trials-final, kickoff-authority, check-authority, authority-fixes, intake-quick-reply
+- O12 · upcoming (planned) · R11 · `stop-check` holds the lead until a new ruling has a follow-up or a recorded 'nothing follows' (pull request 4) · ruling-follow-up, check-final · waits on trials-final, kickoff-authority, check-authority, authority-fixes, intake-quick-reply
+- O13 · upcoming (planned) · R12 · The two skills' reading load on the last pull request's head is within 10% of main · callers, lookups, check-final · waits on trials-final, kickoff-authority, check-authority, authority-fixes, intake-quick-reply
+- O14 · upcoming (planned) · R5 · A ruling supersedes a named part of an earlier decision in the same save, and `trace` shows that history (pull requests 2 and 3) · forms, lookups, check-final · waits on trials-final, kickoff-authority, check-authority, authority-fixes, intake-quick-reply
+- O15 · upcoming (planned) · R13 · Pull requests 2, 3 and 4 are open with full verification passing and trials no worse than main · trials-pr2, trials-pr3, trials-final, check-pr2, check-final · waits on kickoff-authority, check-authority, authority-fixes, intake-quick-reply, trials-pr2-head, trials-final
 
 ## Decisions
 
