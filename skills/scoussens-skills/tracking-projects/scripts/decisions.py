@@ -3301,9 +3301,38 @@ def cmd_list(args):
         print(f"{e['id']} {e['kind']} {e['status']};{replaced_by}{priority}{blocks}{owed}{shown} {one_line(e['question'], 100)}")
 
 
+def contradictions(path, records):
+    """What is wrong between version 8 records, or inside one, when each fits the schema: {id: record}."""
+    found = []
+    for ident, record in records.items():
+        ask, ruling, faults = record["ask"], record["ruling"] or {}, []
+        named = [*ask.get("supersedes", []), *(item["id"] for item in ask.get("supersedes_part", [])),
+                 *([record["supersededBy"]["by"]] if record.get("supersededBy") else [])]
+        faults += [f"it names {other}, which has no record" for other in dict.fromkeys(named) if other not in records]
+        options = ask.get("options", [])
+        if (choice := ruling.get("choice")) is not None:
+            if not 0 <= choice < len(options):
+                faults.append(f"ruling.choice {choice} is none of its {len(options)} options, counted from 0")
+            elif "reading" not in record and record.get("holds") != options[choice]["text"]:
+                faults.append(f"holds is not the text of the option ruling.choice names, ({letter(choice)})")
+        flagged_at = [index for index, option in enumerate(options) if "recommended" in option]
+        if len(flagged_at) > 1:
+            faults.append(f"two options are flagged recommended, ({letter(flagged_at[0])}) and "
+                          f"({letter(flagged_at[1])})")
+        elif flagged_at and "recommendation_as_written" in ask:
+            typed = flagged(ask["recommendation_as_written"], entry_from(record)["options"])
+            if typed is None or typed[0] != flagged_at[0]:
+                faults.append(f"recommendation_as_written is not about ({letter(flagged_at[0])}), the option flagged "
+                              "recommended, and the card prints it")
+        found += [f"{record_path(path, ident)}: {fault}" for fault in faults]
+    return found
+
+
 def cmd_check(args):
     path = ledger_path(args)
     ledger = load(path)
+    if isinstance(ledger, Ledger) and (found := contradictions(path, ledger.held)):
+        raise Refusal(". ".join(found) + ". Only decisions.py writes these files, so restore each from Git")
     c = counts(ledger)
     print(f"ok: {path} holds {c['total']} entries, {c['open']} open" if path.exists() else f"ok: no ledger at {path}, "
           "so no decisions")

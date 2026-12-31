@@ -182,6 +182,68 @@ class Saving(RecordsTest):
         self.assertEqual(self.files(), before)
 
 
+class CheckedRecords(RecordsTest):
+    """Records that each fit the schema and still contradict themselves or one another."""
+
+    def setUp(self):
+        super().setUp()
+        for question in ("First?", "Second?", "Third?"):
+            self.add(question)
+        self.ok("shown", "--all", "--where", "reply 1")
+        self.lay_out()
+        self.ok("answer", "D1", "--ruling", "D1a")
+        self.ok("answer", "D2", "--ruling", "D2a", "--supersedes-part", "D1", "the hour")
+        self.ok("answer", "D3", "--ruling", "Neither.", "--choice", "other", "--holds", "Keep neither.")
+
+    def file(self, ident):
+        return self.ledger.with_suffix("") / f"{ident}.json"
+
+    def test_a_ledger_with_none_of_them_passes(self):
+        self.ok("check")
+
+    def test_each_contradiction_is_reported_with_its_file(self):
+        def both(record):
+            for option in record["ask"]["options"][:2]:
+                option["recommended"] = {"because": "It is safe."}
+
+        def typed(record):
+            record["ask"]["options"][0]["recommended"] = {"because": "It is safe."}
+            record["ask"].pop("no_recommendation", None)
+            record["ask"]["recommendation_as_written"] = "(b) Ship it."
+
+        def part(record):
+            record["ask"]["supersedes_part"] = [{"id": "D9", "part": "the hour"}]
+
+        def whole(record):
+            record["ask"]["supersedes"] = ["D9"]
+
+        for ident, fault, needle in (
+                ("D2", part, "D9, which has no record"), ("D2", whole, "D9, which has no record"),
+                ("D2", lambda record: record["ruling"].update(choice=9), "choice 9"),
+                ("D2", lambda record: record.update(holds="Something else."), "holds"),
+                ("D1", both, "two options"), ("D1", typed, "recommendation_as_written")):
+            with self.subTest(needle=needle):
+                file = self.file(ident)
+                before = file.read_text()
+                record = json.loads(before)
+                fault(record)
+                file.write_text(json.dumps(record))
+                self.refused(self.run_cli("check"), str(file), needle)
+                file.write_text(before)
+
+    def test_a_deleted_or_renamed_record_that_another_names_is_reported(self):
+        for name in (None, "D01.json", "d1.json"):
+            with self.subTest(name=name):
+                before = self.file("D1").read_bytes()
+                self.file("D1").unlink()
+                if name:
+                    self.file("D1").with_name(name).write_bytes(before)
+                self.refused(self.run_cli("check"), str(self.file("D2")), "D1, which has no record")
+                self.file("D1").write_bytes(before)
+                if name:
+                    self.file("D1").with_name(name).unlink()
+
+
 class AfterAMerge(RecordsTest):
     """Two branches that each add a decision meet in one file name, and one command repairs what is left."""
 
