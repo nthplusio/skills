@@ -100,6 +100,8 @@ run.py grant <workspace> --writer <you> --seen <token> --principal <owner> --act
 
 Actions are `publish`, `spend`, `disclose`, `delete`, `change-access`, `archive`, `push`, `open-pr`, `merge`, `transfer`, `monitor` and `launch`, or `*`. A target ending in `*` covers a prefix. `--deny` records a prohibition, which wins over every grant.
 
+**Let the owner give a permission by letter.** On an `approval` card, add `"grant": {"action": "push", "target": "release/2"}`, and `until` if it should end, to the option that allows it. Name the target in that option's text; the card prints exactly what the letter allows. When you record the verified answer with `reply-card` or `link-ruling`, it returns the `grant`, which covers the goal. This needs a version 8 ledger and a run that reads the owner's messages. Without either, and for `*`, a transfer, a revoke or a prohibition, ask for the typed line.
+
 Only the issuer can revoke a grant. For an owner prohibition, use `grant <workspace> --writer <you> --seen <token> --revoke <grant-id> --principal <owner> --source-channel owner-direct --authenticated --source-ref <release-message>`. A host rule cannot lift it.
 
 If the release changes or disappears, the prohibition applies again. Restore the exact original or record a newer release from the issuer with a fresh reference. A release lifts only the named prohibition. Revoked permission stays revoked until the issuer gives a new grant.

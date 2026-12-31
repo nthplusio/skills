@@ -617,6 +617,58 @@ def grant_source(run, args):
     return proof
 
 
+def letter_terms(run, proof):
+    """The grant stored on the option an answer picks, or None. The card printed it, so the owner read it."""
+    import amp_cards
+    import decisions
+    import quality
+    permission = proof["permission"]
+    entry = quality.entry(run.ledger, permission.get("decision"))
+    if permission["kind"] != "ruling" or not entry or decisions.in_force(entry) != "ruling":
+        return None
+    letter = permission.get("choice")
+    if letter is None and proof["host"] == LEDGER:
+        chosen = decisions.details(run.ledger, entry["id"])["choice"]
+        letter = None if chosen is None else decisions.letter(chosen)
+    elif letter is None:  # an adapter that names no option: only a reply that is nothing but choices picks one
+        try:
+            letter = amp_cards.choices(entry["ruling"]["text"]).get(entry["id"])
+        except Refusal:
+            return None
+    option = next((o for i, o in enumerate(entry["options"]) if decisions.letter(i) == letter), None)
+    return getattr(option, "parts", {}).get("grant")
+
+
+def typed_line(run, terms):
+    return (f"`Allow {terms['action']} on {terms['target']} for goal {run.goal['id']}"
+            + (f" until {terms['until']}`" if "until" in terms else "`"))
+
+
+def check_letter_card(run, entry):
+    """Refuse a card whose letter could give nothing here, before the owner sees it."""
+    lines = [typed_line(run, option.parts["grant"]) for option in (entry or {}).get("options", [])
+             if getattr(option, "parts", {}).get("grant")]
+    if lines and run.meta.get("reader") is False:
+        raise Refusal(f"{entry['id']}: this run cannot read the owner's messages, so a letter gives no permission here. "
+                      f"Leave the grant out of the card and ask the owner to send this line alone: {' or '.join(lines)}")
+
+
+def grant_by_letter(run, data, proof):
+    """Record in data the grant a verified answer gives, as the owner's typed line would. Returns what to report."""
+    if not (terms := letter_terms(run, proof)):
+        return {}
+    action, target, until = terms["action"], terms["target"], terms.get("until")
+    if until and lifecycle.moment(until) <= datetime.now(timezone.utc):
+        return {"noGrant": f"{action} on {target} was allowed until {until}, which has passed; ask again if it is still needed"}
+    if run.meta.get("reader") is False or proof["host"] in LOOKUP and "ampStamp" not in proof["permission"]:
+        raise Refusal("the recorder cannot check this answer in the owner's own message, so the letter gives no permission. "
+                      f"Ask the owner to send this line alone and record it with grant: {typed_line(run, terms)}. To settle "
+                      f"the question itself, ask it on a card without the grant and supersede {proof['permission']['decision']}")
+    source = {"channel": "owner-direct", "ref": proof["source"], "observation": proof}
+    return {"grant": lifecycle.record_grant(data, proof["author"], action, target, source, until=until,
+                                            authenticated=True)[1]}
+
+
 def current_grants(run, data):
     """Verify whichever observation permits acting: the grant itself or the release of a prohibition."""
     host = None
@@ -631,14 +683,22 @@ def current_grants(run, data):
         if old := record.get("observation"):
             ref = record["source"] if denial else source["ref"]
             try:
-                host = host or adapter(run)
-                proof = observe(run, ref, old["conversation"], old["part"], grant["principal"],
-                                rule=source["channel"] == "host-rule", host=host)
-                if denial:
-                    lifecycle.check_revocation(grant, proof)
+                if old["permission"]["kind"] == "ruling":  # given by a card's letter
+                    import presentation
+                    proof = presentation.refresh(run, old)
+                    terms = letter_terms(run, proof) or {}
+                    if any(terms.get(k) != grant[held] for k, held in
+                           (("action", "action"), ("target", "target"), ("until", "validUntil"))):
+                        raise Refusal("the answer no longer gives this grant")
                 else:
-                    require(proof, kind="grant", action=grant["action"], target=grant["target"],
-                            recipient=grant["scope"], until=grant["validUntil"], effect=grant["effect"])
+                    host = host or adapter(run)
+                    proof = observe(run, ref, old["conversation"], old["part"], grant["principal"],
+                                    rule=source["channel"] == "host-rule", host=host)
+                    if denial:
+                        lifecycle.check_revocation(grant, proof)
+                    else:
+                        require(proof, kind="grant", action=grant["action"], target=grant["target"],
+                                recipient=grant["scope"], until=grant["validUntil"], effect=grant["effect"])
                 valid = same(old, proof)
             except (Refusal, lifecycle.LifecycleError):
                 valid = False

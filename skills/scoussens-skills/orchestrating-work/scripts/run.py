@@ -5390,6 +5390,7 @@ def cmd_intake(args):
             for key in args.decision:
                 entry = sibling("quality").entry(run.ledger, key)
                 sibling("amp_cards").check_launch_card(entry, run.goal["id"])
+                intake.check_letter_card(run, entry)
                 if intake.lead_host(run):
                     sibling("amp_cards").check_requirement_card(run, entry)
         data = lifecycle_data(run) if args.command == "assign-role" else None
@@ -5397,8 +5398,13 @@ def cmd_intake(args):
         result = args.transition(run, args, data) if data else args.transition(run, args)
         for key in run.goal.get("rulings", {}).keys() - linked:  # reply-card or link-ruling recorded it just now
             run.goal["rulings"][key]["recordedIn"] = {"run": run.workspace.resolve().name}
+        given = {}
+        if args.command in ("reply-card", "link-ruling") and "observation" in result:
+            grants = lifecycle_data(run)
+            given = intake.grant_by_letter(run, grants, result["observation"])
+            data = grants if "grant" in given else None
         changed = intake.save(run, args.command, data=data)
-        return {"ok": True, "unchanged": not changed, "receipt": result}
+        return {"ok": True, "unchanged": not changed, "receipt": result, **given}
 
 
 def cmd_record(args):
