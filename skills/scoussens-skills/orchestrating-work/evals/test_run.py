@@ -586,8 +586,8 @@ class TrustedState(Workspace):
         ("rootSlug", lambda s: s.clear()),
     ]
 
-    def refused_in_one_line(self, command, *args):
-        said = self.refused(command, *args)
+    def refused_in_one_line(self, command, *args, **kwargs):
+        said = self.refused(command, *args, **kwargs)
         self.assertEqual(len(said.strip().splitlines()), 1, said)
         self.assertNotIn("Traceback", said)
         return said
@@ -634,7 +634,7 @@ class TrustedState(Workspace):
 
     def test_nothing_is_saved_that_would_be_refused_on_the_way_back(self):
         self.plan(task("a"))
-        self.assertIn("run.harness must not be empty", self.refused_in_one_line("init", "--harness", ""))
+        self.assertIn("run.writer must not be empty", self.refused_in_one_line("init", writer=""))
         self.assertFalse((self.workspace / "state.json").exists())
 
     def test_the_schema_file_is_the_one_definition_the_script_checks_against(self):
@@ -994,9 +994,9 @@ class AgentKinds(Workspace):
                 self.assertEqual(started["handleKinds"], ["background-agent", "task", "lead"])
         self.setUp()
         (self.root / ".nthplusio-skills" / "discovery.json").write_text(json.dumps(saved))
-        self.harness = "Grok"
-        warnings = self.start(task("a"))["warnings"]
-        self.assertTrue(any("harness-discovery has not been run for Grok" in w for w in warnings), warnings)
+        self.harness = None
+        self.plan(task("a"))  # part of an alias is another harness, which discovery has no record of
+        self.assertIn("no harness named 'Grok'", self.refused("init", "--harness", "Grok"))
 
     def test_with_two_delegate_kinds_the_dispatch_must_name_one(self):
         self.discover("Claude Code", delegate=[agent("background-agent"), agent("teammate")])

@@ -3416,8 +3416,14 @@ def cmd_init(args):
     persistence = sibling("persistence")
     lead = persistence.find_lead(persistence.records_of(workspace), args.writer)[0]
     adapter = sibling("intake").own_adapter(root, lead["id"] if lead else persistence.lead_id(args.writer))
-    reader = sibling("intake").reader_for(args.harness, (discovered(root) or {}).get("harnesses", {}), args.writer,
-                                          adapter)
+    saved = (discovered(root) or {}).get("harnesses", {})
+    reader = sibling("intake").reader_for(args.harness, saved, args.writer, adapter)
+    # A misspelt name must not pass for a harness without a reader.
+    if not (args.harness == "unknown" or sibling("intake").built_in(args.harness, saved)
+            or harness_facts.find(saved, args.harness) is not None):
+        names = f" ({', '.join(saved)})" if saved else ""
+        raise Refusal(f"discovery has no harness named {args.harness!r}, so nothing was set up: run harness-discovery "
+                      f"for this harness, or pass --harness with the name it saved{names}")
     warnings = plan_or_refuse(plan, settings, args.depth, agents["kinds"]) + renamed
     snapshot_policy(settings, plan, root)
     settings["seatPlan"] = any(t.get("seat") for t in plan["tasks"])

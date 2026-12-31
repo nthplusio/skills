@@ -361,6 +361,18 @@ class Reader(Unobserved):
         self.ok("takeover", "--from", "lead", writer="new")
         self.assertIs(self.state()["run"]["reader"], True)
 
+    def test_init_refuses_a_name_discovery_never_saved(self):
+        goal = self.goal()
+        for number, name in enumerate(("Claude", "ClaudeCode", "Amp CLI", "Tidewatr", "", " ")):
+            with self.subTest(name=name):
+                self.harness = None
+                self.use(f"refused{number}")
+                self.plan(self.research, self.review, rootSlug=f"refused{number}", repoUrl=None, baseBranch=None,
+                          acceptanceCriteria=["Do not invent a date"])
+                why = self.refused("init", "--goal", goal, "--harness", name)
+                self.assertIn("harness-discovery", why)
+                self.assertFalse((self.workspace / "state.json").exists())
+
     def test_a_session_that_reads_the_lead_outranks_the_name_it_was_given(self):
         with patch.dict(os.environ, {"CLAUDE_CODE_SESSION_ID": "lead"}):
             self.assertIs(intake.reader_for("claude", {}, "lead"), True)
@@ -483,6 +495,8 @@ class NoReaderVeto(test_quality.Quality):
         super().setUp()
         for name in ADAPTERS:
             self.env.pop(name, None)
+        (self.root / ".nthplusio-skills/discovery.json").write_text(json.dumps(
+            {"schema_version": 2, "harnesses": {"Codex": {}}}))
 
     def link(self, key, where):
         self.ok("link-ruling", "--decision", key, "--purpose", "design", "--source-ref", where, "--principal", "owner",
