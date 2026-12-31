@@ -483,9 +483,11 @@ def dispositions(queue, changes, reconsider, first):
     if first or not given:
         missing = sorted(wanted.keys() - result.keys())
     else:
-        later = {key for item in queue["changes"] if item["id"] in waiting for key in item["affected"]}
-        missing = sorted({key for item in given for key in item["affected"]}.intersection(queue["reconsider"])
-                         - later - result.keys())
+        def reaches(items):
+            return {key for item in items for key in (*item["affected"], *item.get("candidates", []))}
+
+        later = reaches(item for item in queue["changes"] if item["id"] in waiting)
+        missing = sorted(reaches(given).intersection(queue["reconsider"]) - later - result.keys())
     if missing:
         raise Refusal("supply --change ID DIGEST ACTION REASON for each changed input and --reconsider ID ACTION REASON "
                       "for each affected descendant: " + ", ".join(missing))
