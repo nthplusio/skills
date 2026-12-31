@@ -280,7 +280,7 @@ class Briefs(Quality):
         self.assertIn("quotes criteria digest", said)
         new = self.brief_file("a")
         self.assertIn("- R1: it works on staging\n", new.read_text())
-        self.assertIn(f"- {ruling} answered", new.read_text())
+        self.assertIn(f"- {ruling} Which way? Holds: Staging is enough. [", new.read_text())
         self.ok("dispatch", "--task", "a", "--handle-id", "T-a", "--brief", new)
 
     def test_a_brief_without_the_block_or_after_a_veto_does_not_dispatch(self):
@@ -290,11 +290,11 @@ class Briefs(Quality):
         self.assertIn("lacks its criteria block", said)
         choice = self.decided()
         cited = self.brief_file("a", "--decision", choice)
-        self.assertIn(f"- {choice} standing", cited.read_text())
+        self.assertIn(f"- {choice} The lead chose the faster way. Holds unless", cited.read_text())
         self.decide("veto", choice, "--ruling", "Not that way.")
         self.assertIn("quotes criteria digest", self.refused("dispatch", "--task", "a", "--handle-id", "T-a",
                                                              "--brief", cited))
-        self.assertIn(f"- {choice} vetoed", self.brief_file("a").read_text())
+        self.assertIn(f"- {choice} The lead chose the faster way. Vetoed", self.brief_file("a").read_text())
 
     def test_a_brief_survives_new_criteria_for_other_tasks_but_a_final_check_does_not(self):
         review = task("final", "verifier", dependsOn=["a"])
