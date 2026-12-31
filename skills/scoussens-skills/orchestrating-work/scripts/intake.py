@@ -381,6 +381,14 @@ def built_in(harness, saved):
     return next((name for name in READERS if harness_facts.slug(name) in known), None)
 
 
+def adapter_fact(saved, harness):
+    """(the saved key that name means, what discovery records there as evidence.adapter), either None when it has none."""
+    key = harness_facts.find(saved, harness)
+    facts = saved[key] if key else None
+    evidence = facts.get("evidence") if isinstance(facts, dict) else None
+    return key, evidence.get("adapter") if isinstance(evidence, dict) else None
+
+
 def set_up_for(run):
     """The built-in reader of the harness init recorded, or None for another harness. A run that recorded no name,
     as one set up without --harness, means Amp's: its reader was tried before runs recorded one."""
@@ -407,10 +415,7 @@ def reader_for(harness, saved, writer, adapter=None):
         return True
     if harness == "unknown":
         return None
-    key = harness_facts.find(saved, harness)
-    facts = saved[key] if key else None
-    evidence = facts.get("evidence") if isinstance(facts, dict) else None
-    if isinstance(evidence, dict) and text(evidence.get("adapter")):
+    if text(adapter_fact(saved, harness)[1]):
         return True
     return built_in(harness, saved) is not None
 

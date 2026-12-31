@@ -596,6 +596,23 @@ class OwnAdapter(Unobserved):
         self.assertEqual(brief.returncode, 1, brief.stdout)
         self.assertIn("is for another lead", brief.stderr)
 
+    def test_a_discovery_fact_that_is_null_is_no_adapter(self):
+        (self.root / ".nthplusio-skills/discovery.json").write_text(json.dumps(
+            {"schema_version": 2, "harnesses": {"Tidewater": {"evidence": {"adapter": None}}}}))
+        self.assertIs(self.set_up_again("two", lambda: None), False)
+
+    def test_init_refuses_an_adapter_fact_that_names_nothing(self):
+        goal = json.loads((self.workspace / "parent.json").read_text())["goal"]
+        for number, fact in enumerate((True, False, 42, ["tidewater-originals"], {"name": "tidewater"})):
+            with self.subTest(fact=fact):
+                (self.root / ".nthplusio-skills/discovery.json").write_text(json.dumps(
+                    {"schema_version": 2, "harnesses": {"Tidewater": {"evidence": {"adapter": fact}}}}))
+                self.use(f"refused{number}")
+                self.plan(self.research, self.review, rootSlug=f"refused{number}", repoUrl=None, baseBranch=None,
+                          acceptanceCriteria=["Do not invent a date"])
+                self.assertIn("harnesses.Tidewater.evidence.adapter", self.refused("init", "--goal", goal))
+                self.assertFalse((self.workspace / "state.json").exists())
+
     def test_a_word_taken_before_the_adapter_was_there_no_longer_counts(self):
         key = self.answered()
         self.link(key)

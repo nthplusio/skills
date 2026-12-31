@@ -3452,6 +3452,10 @@ def cmd_init(args):
         names = f" ({', '.join(saved)})" if saved else ""
         raise Refusal(f"discovery has no harness named {args.harness!r}, so nothing was set up: run harness-discovery "
                       f"for this harness, or pass --harness with the name it saved{names}")
+    key, fact = sibling("intake").adapter_fact(saved, args.harness)
+    if not isinstance(fact, (str, type(None))):  # read as no adapter, it would leave the run on the lead's word
+        raise Refusal(f"discovery.json harnesses.{key}.evidence.adapter must be the adapter's name or null, so nothing "
+                      "was set up; run harness-discovery again")
     warnings = plan_or_refuse(plan, settings, args.depth, agents["kinds"]) + renamed
     snapshot_policy(settings, plan, root)
     settings["seatPlan"] = any(t.get("seat") for t in plan["tasks"])
