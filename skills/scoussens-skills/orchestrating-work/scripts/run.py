@@ -2236,6 +2236,8 @@ class Run:
             "attention": self.state["attention"], "notices": notices,
         }
         for item in out["toClose"]:
+            if self.tracks_closeout and (why := store_hold(self, "archive", item["agentId"], storage)):
+                item["storeHold"] = why
             if self.tracks_closeout or item["askOwner"]:
                 block = item["closureBlock"] = self.closure_block(item)
                 item["closureAsks"] = [e["id"] for e in (self.ledger or {}).get("entries", [])
@@ -5353,6 +5355,31 @@ RECOVERY_HOLD = ("Hold external effects until a verified durable checkpoint exis
                  "--store outside the workspace or repair the existing store and run checkpoint.")
 
 
+def store_hold(run, action, target, storage, hold=RECOVERY_HOLD):
+    """Why this effect waits for a current store, or None. Local-only recovery lets one effect through: archiving
+    a worker whose result the run already holds, since the host still shows whether it happened if the record is
+    lost. archive_gate has the other closing rules, unique evidence among them."""
+    if storage and storage.get("current"):
+        return None
+    if action != "archive" or not storage or storage.get("class") != "local-only":
+        return hold
+    uses = {r["name"]: (r, e) for r in run.rows.values() for e in r["history"] if e["agentId"] == target}  # latest wins
+    why = None if uses else "no task of this run was dispatched to it"
+    for name, (row, entry) in uses.items():
+        task = run.tasks.get(name)
+        path = entry.get("handoffPath") or (row["handoffPath"] if entry is row["history"][-1] else None)
+        # What the attempt was allowed to change outlasts a task that has left plan.json.
+        paths = entry.get("reservation", {}).get("paths")
+        wrote = row["type"] != "verifier" and (changes_files(task or {}) or (bool(paths[0]) if paths else task is None))
+        if entry.get("result") != "finished":
+            why = f"{name} attempt {entry['attempt']} did not finish"
+        elif not (path and (run.workspace / path).is_file()):
+            why = f"{name} attempt {entry['attempt']} has no saved handoff"
+        elif wrote and not (run.integrated(row) and row["integration"]["attempt"] == entry["attempt"]):
+            why = f"{name} attempt {entry['attempt']} changed files and is not recorded as integrated"
+    return why and f"{target} cannot close without a durable store: {why}. {RECOVERY_HOLD}"
+
+
 def reconcile_host(run, data, storage, view):
     lc = lifecycle()
     at = run.at.isoformat()
@@ -5369,7 +5396,7 @@ def reconcile_host(run, data, storage, view):
                 reason = str(err)
         elif action["do"] == "archive":
             why, _ = archive_gate(run, data, action["handle"], at)
-            reason = view.pause or why or (run.tracks_closeout and not storage.get("current") and RECOVERY_HOLD)
+            reason = view.pause or why or (run.tracks_closeout and store_hold(run, "archive", action["handle"], storage))
         elif action["do"] == "record-close":
             action["command"] = (f"{CLI} record-close {shell_word(run.workspace.resolve())} "
                                  f"--writer {shell_word(run.meta['writer'])} --seen {run.token} --evidence {action['evidence']}")
@@ -5628,8 +5655,10 @@ def cmd_effect(args):
             if action not in lc.GUARDED:
                 raise Refusal("name a concrete guarded action before acting")
             needs_store = run.tracks_closeout or action == "delete"
-            if op and needs_store and not (sibling("persistence").run_health(run.workspace) or {}).get("current"):
-                raise Refusal("hold the effect until its intent has a verified durable checkpoint")
+            if op and needs_store and (why := store_hold(
+                    run, action, target, sibling("persistence").run_health(run.workspace),
+                    "hold the effect until its intent has a verified durable checkpoint")):
+                raise Refusal(why)
             if not target:
                 raise Refusal("--intend needs --target")
             if action == "archive":
@@ -5703,8 +5732,9 @@ def cmd_effect(args):
                 return {"ok": True, "operation": op, "duplicate": True,
                         "advice": f"{op['id']} is already on record as {op['status']}; do not run the effect again. "
                                   + ("Settle it with what the host shows." if op["status"] != "done" else "")}
-            if needs_store and not (sibling("persistence").run_health(run.workspace) or {}).get("current"):
-                raise Refusal(RECOVERY_HOLD)
+            if needs_store and (why := store_hold(run, action, target,
+                                                  sibling("persistence").run_health(run.workspace))):
+                raise Refusal(why)
             lc.save(run.workspace, data)
             return {"ok": True, "operation": op, "duplicate": False,
                     "next": f"run effect --check {op['id']} right before you execute it, then settle it"}

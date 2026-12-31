@@ -112,15 +112,15 @@ Follow [original authority](intake.md) before granting, revoking or acting. Only
 
 ## Each effect runs once: intent, check, execute, settle
 
-**Already archived:** follow `reconcile` to record the receipt. One command records every known inactive worker whose latest fresh, complete observation is this listing and shows `archived: true`. It also settles matching archive intents. For a single pending intent, `reconcile` offers `effect --settle` directly. Neither path requires releasing retention, proving an empty inventory, getting permission or calling the host again. Repeating the record with a current token makes no second close. Resolve active assignments and unknown identities separately.
+**Already archived:** follow `reconcile` to record the receipt. One command records every known inactive worker whose latest fresh, complete observation is this listing and shows `archived: true`. It also settles matching archive intents. For a single pending intent, `reconcile` offers `effect --settle` directly. Neither needs released retention, empty inventory, permission or another host call. Repeating it with a current token closes nothing twice. Resolve active assignments and unknown identities separately.
 
 ```
 run.py record-close <workspace> --writer <you> --seen <token> --evidence <observation id>
 ```
 
-**New effects:** check `next.storage.current`. If recovery is local-only, use `resume --store` with an approved [private store](recovery.md) and observe again. Without one, report the held targets and remaining capacity.
+**New effects:** check `next.storage.current`. With local-only recovery, `archive` still works for a dispatched worker whose attempts finished, whose handoffs are saved, which holds no unique evidence and whose work is integrated or changed no files. Otherwise use `resume --store` with an approved [private store](recovery.md) and observe again, or report held targets and remaining capacity.
 
-You can archive a worker this run dispatched once `reconcile` offers `archive`. Preserve its handoffs and unique evidence first. A fresh, complete observation must show `state: "idle"`, `archived: false` and `uniqueEvidence: []`. Adopted workers and plans with `"closeWorkers": false` require the owner's verified grant. Respect prohibitions and host restrictions even with a grant. Permission to archive does not authorize reassignment.
+Archive a dispatched worker once `reconcile` offers `archive`, preserving handoffs and unique evidence first. A fresh, complete observation must show `state: "idle"`, `archived: false` and `uniqueEvidence: []`. Adopted workers and `"closeWorkers": false` plans need the owner's verified grant, which never overrides prohibitions or host restrictions. Archiving permission never authorizes reassignment.
 
 ```
 run.py effect <workspace> --writer <you> --seen <token> --intend archive --target T-abc
@@ -129,7 +129,7 @@ run.py effect <workspace> --writer <you> --seen <token> --check <op>        # ri
 run.py effect <workspace> --writer <you> --seen <token> --settle <op> --outcome done --evidence "<observation id>"
 ```
 
-`--intend` checks authority and, for `archive`, that the worker is done, known and freshly observed. A second intent on the same action and target returns the first operation, so you never run the effect twice. Settling an archive as `done` needs a fresh observation showing `archived: true`, and it records the close in `state.json`. After an interruption, `reconcile` says how to settle each uncertain operation from what the host shows: `done` when the effect happened, or `absent` when it did not. Only after `absent` may you intend the effect again. `close` still works for runs that keep no lifecycle records.
+`--intend` checks authority and, for `archive`, that the worker is done, known and freshly observed. A second intent on the same action and target returns the first operation, so you never run the effect twice. Settling an archive as `done` needs a fresh observation showing `archived: true`, and it records the close in `state.json`. After an interruption, `reconcile` says how to settle each uncertain operation from what the host shows: `done` if it happened, `absent` if not. Only `absent` lets you intend it again. `close` still works for runs that keep no lifecycle records.
 
 For `effect --intend launch --target <task>`, refresh the original grant, any owner ceiling and, for seated work, the listing of all workers first. `--intend` applies the same launch rules as `reserve` and records nothing when one fails. `--check` applies them again, then takes the task's existing slot or reserves one. It consumes permission before returning `operation.title`. Launch once under that title. For seated work, ask only for acknowledgement, settle the launch and follow the seated dispatch steps above.
 

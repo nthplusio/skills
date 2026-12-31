@@ -378,7 +378,7 @@ def evaluate(snapshot, now):
                     "Batch pending approvals. " +
                     ("For a new archive confirm uniqueEvidence: [] first, then use effect --intend archive, "
                      "--check, observe and --settle. Never infer closure from idle."
-                     if out["storage"].get("current") else snapshot["retireHold"]))
+                     if any("storeHold" not in item for item in items) else snapshot["retireHold"]))
         return " ".join(f"Close {item['agentId']} ({item['task'] or 'adopted: ' + str(item['adopted'])}): fetch what "
                         "closing.retain names, close it with the harness's own tool as closing.how says, then "
                         f"`{snapshot['close']} --handle-id {shlex.quote(item['agentId'])}`." for item in items)
