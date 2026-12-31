@@ -920,6 +920,16 @@ def misnamed(path, records):
                                "the file" if found else "")
 
 
+def file_repair(path, text):
+    """What to do about a ledger file that holds Git's conflict markers. A version 8 one holds no decision."""
+    if '"entries"' in text or not re.search(rf'"schemaVersion":\s*{RECORDS_VERSION}\b', text):
+        return MERGE_REPAIR.format(markers=" and delete the marker lines")
+    folder = shlex.quote(str(path.parent))
+    return (f"each decision of this ledger is in its own record, so {path.name} holds only the page's settings: keep one "
+            f"side with git -C {folder} checkout --ours {path.name}, or --theirs, add back with link, publish or "
+            "publish-notes what only the other side had, keep the higher nextIdFloor, then run check")
+
+
 def read_object(path, conflict=None):
     """The JSON object in one of the ledger's files; None when there is no file. conflict gives the repair for a
     file that holds Git's conflict markers."""
@@ -935,8 +945,7 @@ def read_object(path, conflict=None):
         found = json.loads(text)
     except ValueError as err:
         if CONFLICT.search(text):
-            raise Refusal(f"{path} holds Git's conflict markers; "
-                          + (conflict() if conflict else MERGE_REPAIR.format(markers=" and delete the marker lines")))
+            raise Refusal(f"{path} holds Git's conflict markers; " + (conflict() if conflict else file_repair(path, text)))
         raise Refusal(f"{path} is not valid JSON ({err}); {restore_hint(path)}")
     if not isinstance(found, dict):
         raise Refusal(f"{path} is not a ledger: it must hold one JSON object; {restore_hint(path)}")
