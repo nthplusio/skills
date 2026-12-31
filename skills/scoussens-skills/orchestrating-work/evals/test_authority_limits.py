@@ -3,6 +3,7 @@ commit, CI results for the head, and nothing the owner did not answer."""
 
 import json
 import unittest
+from pathlib import Path
 
 import test_grant_by_letter
 import test_intake
@@ -424,6 +425,55 @@ class SecondLevel(authority.Effects):
                 self.assertIn(f"shows no task dispatched to {writer}", self.left_out(done))
                 self.denied("push", "work")
                 self.workspace = above
+
+
+class StoppedAbove(authority.Stack):
+    """The stacked run as the second-level run of another lead, whose goal the owner cancels."""
+
+    def start(self, *tasks, **top):
+        below = self.workspace
+        self.above = self.workspace = below.parent / "above"
+        self.above.mkdir()
+        self.plan(task("slice"), rootSlug="above", authority=STACKS)
+        self.ok("init", writer="boss")
+        self.ok("dispatch", "--task", "slice", "--handle-id", "lead", "--handle-kind", "thread", writer="boss")
+        self.workspace = below
+        self.plan(*tasks, **top)
+        (below / "goal.json").unlink()
+        return self.ok("init", "--depth", 2, "--parent-run", self.above)
+
+    def cancel_above(self):
+        """The owner's word reaches the other lead, whose host this suite stands in for."""
+        lead, = [record for path in self.above.parent.glob("leads/*.json")
+                 if (record := json.loads(path.read_text()))["handle"] == "boss"]
+        goal = json.loads((self.above / "parent.json").read_text())["goal"]
+        host = Path(self.briefs.name) / "boss.json"
+        host.write_text(json.dumps({
+            "host": "fixture", "lead": "boss", "lineage": lead["lineage"], "ownershipRevision": 1, "owners": {goal: ["owner"]},
+            "messages": [{"conversation": "boss", "id": "stop", "author": "owner", "text": "Stop", "at": ago(1), "observedAt": ago(0),
+                          "revision": "v1", "parts": {"1": {"kind": "cancel", "goal": goal, "scope": "goal"}}}]}))
+        below, env, self.workspace = self.workspace, self.env, self.above
+        self.env = {**env, "ORCHESTRATE_OBSERVATIONS": str(host)}
+        self.ok("record", "--kind", "cancel", "--principal", "owner", "--source-ref", "stop", "--authenticated", "--text", "Stop",
+                "--writer", "boss", "--seen", self.ok("next")["token"])
+        self.workspace, self.env = below, env
+
+    def test_a_cancel_above_stops_the_run_below_with_and_without_a_grant(self):
+        self.check()
+        self.record()
+        ops = [self.effect("push", "work"), self.effect("open-pr", TOP), self.merge()]
+        self.assertEqual({op["operation"]["grant"] for op in ops}, {None})
+        for action in ("push", "open-pr", "merge"):
+            self.rule(f"msg-{action}", action, "granted")
+            ops.append(self.effect(action, "granted"))
+            self.assertTrue(ops[-1]["operation"]["grant"])
+        self.cancel_above()
+        for why in (*(self.denied(action, target) for action in ("push", "open-pr") for target in ("other", "granted")),
+                    self.merge(source="orch/demo/b", call=self.refused), self.denied("merge", "granted"),
+                    *(self.refused("effect", "--check", op["operation"]["id"], *self.write_args()) for op in ops)):
+            self.assertIn("cancelled the goal of the run above", why)
+        (self.above / "state.json").write_text("{")
+        self.assertIn("cannot be read", self.denied("push", "granted"))
 
 
 class SecondRun(authority.Effects):

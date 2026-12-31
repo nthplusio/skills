@@ -246,6 +246,10 @@
           "type": "boolean",
           "description": "Whether the lead's conversation can be read, by the recorder or an adapter, decided by init. false lets delivery and design rulings rest on the lead's word while no adapter file for the lead is there. Absent in a run that predates the record, which takes neither."
         },
+        "above": {
+          "type": "string",
+          "description": "the workspace of the run a second-level run named with init --parent-run. A cancel of that run's goal stops this run's pushes, pull requests and merges."
+        },
         "kickoffAuthority": {
           "type": "object",
           "description": "what the owner's kickoff answers let the lead do without a separate grant, recorded by init. plan.json's authority counts only within it, or within a later answer linked to the goal. Absent in a run that predates it, which needs a grant for each.",

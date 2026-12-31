@@ -3464,9 +3464,9 @@ def cmd_init(args):
     if args.goal:  # The owner answered for the goal, so another run of it starts within those answers.
         held = stack.goal_answers(persistence.runs_of(records, {args.goal})[0])
         answers = None if held is None else {flag: True for flag in answers if held.get(flag)}
-    above = None
+    above, readable = None, False
     if args.depth > 1:  # A lead below holds at most what the run above it does.
-        held, above = stack.handed_down(args.parent_run, args.writer)
+        held, above, readable = stack.handed_down(args.parent_run, args.writer)
         answers = {flag: True for flag in answers or {} if held.get(flag)}
     elif args.parent_run:
         raise Refusal("--parent-run names the run above a second-level lead's; it goes with --depth 2")
@@ -3476,6 +3476,7 @@ def cmd_init(args):
                      "startedAt": now(), "revision": 0, "settings": settings, "settingsRevision": revision,
                      "root": str(root), "authority": plan["authority"], "agents": agents, "baseline": baseline,
                      "planDigest": plan_digest(plan), **({} if answers is None else {"kickoffAuthority": answers}),
+                     **({"above": str(Path(args.parent_run).resolve())} if readable else {}),
                      **saved_facts(root, args.harness),
                      **({} if reader is None else {"reader": reader})},
              "tasks": [new_row(resolved_task(t, settings), plan) for t in plan["tasks"]], "adopted": [], "attention": []}
@@ -5937,8 +5938,8 @@ def cmd_effect(args):
                         "look it up on the host and settle it before running it again" if op["status"] == "uncertain"
                         else "it needs no execution"))
             action, target = (op["action"], op["target"]) if op else (args.intend, args.target)
-            if action in stack.FLAGS and getattr(run, "goal", {}).get("status") == "cancelled":
-                raise Refusal("the owner cancelled this goal, so nothing is pushed, opened or merged for it")
+            if action in stack.FLAGS and (why := stack.cancelled(run)):
+                raise Refusal(why)
             if action not in lc.GUARDED or (action == "merge" and stack.answers(run) is None):
                 raise Refusal("name a concrete guarded action before acting" + (
                     f"; this run began before merge was one. {stack.ASK_AGAIN}" if action == "merge" else ""))

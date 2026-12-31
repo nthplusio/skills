@@ -59,21 +59,35 @@ def read_above(workspace):
 
 
 def handed_down(workspace, handle):
-    """(what a second-level run led by handle may hold, why no more): the permissions
+    """(what a second-level run led by handle may hold, why no more, whether the run above could be read): the permissions
     the run above has on record now, when it dispatched a task to that handle. An older one holds none without a grant, and
     a grant is not handed down."""
     if not workspace:
-        return {}, "Name the run above with --parent-run"
+        return {}, "Name the run above with --parent-run", False
     above, fault = read_above(workspace)
     if fault:
-        return {}, f"The record of --parent-run {workspace} {fault}"
+        return {}, f"The record of --parent-run {workspace} {fault}", False
     if not any(row["agentId"] == handle and row["handleTerm"] != "lead" for row in above.rows.values()):
-        return {}, f"The record of --parent-run {workspace} shows no task dispatched to {handle}"
-    if above.goal["status"] == "cancelled":
-        return {}, f"The owner cancelled the goal of --parent-run {workspace}"
+        return {}, f"The record of --parent-run {workspace} shows no task dispatched to {handle}", True
+    if cancelled(above):
+        return {}, f"The owner cancelled the goal of --parent-run {workspace}", True
     allowed = answers(above, live=False) or {}
     return ({flag: True for flag in FLAGS.values() if allowed.get(flag) and above.meta["authority"].get(flag)},
-            f"The run above, {workspace}, holds no more")
+            f"The run above, {workspace}, holds no more", True)
+
+
+def cancelled(run):
+    """Why the owner's cancel of this goal, or of the goal of a run above, stops every push, pull request and merge. None
+    when no goal is cancelled. A run above that can no longer be read may be cancelled, so it stops them too."""
+    if getattr(run, "goal", {}).get("status") == "cancelled":
+        return "the owner cancelled this goal, so nothing is pushed, opened or merged for it"
+    if not (workspace := run.meta.get("above")):
+        return None
+    above, fault = read_above(workspace)
+    if fault:
+        return f"the record of the run above, {workspace}, {fault}. Restore it first, since its goal may be cancelled"
+    return cancelled(above) and (f"the owner cancelled the goal of the run above, {workspace}, so nothing is pushed, opened or "
+                                 "merged below it")
 
 
 def within(run, wanted):
