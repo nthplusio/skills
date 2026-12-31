@@ -21,6 +21,7 @@ REQUIREMENT_FORM = ("Ask 'Change requirement R1 in run <workspace> for goal <goa
                     "sentences, then 'Change to: ' and the new ones or 'Retire all of R1.' To add one, ask 'Add a requirement "
                     "to run <workspace> for goal <goal-id>?' with 'Add: ' and its text, and 'Add nothing.'")
 HEADING = re.compile(r"^\*\*(D[1-9][0-9]*)\. ", re.M)
+DECIDED = re.compile(r"^- \*\*(D[1-9][0-9]*)\.\*\* .*$", re.M)  # the one line of a choice made without asking
 FIELD = re.compile(r"\W*(?:Recommendation|Options|Holding up|Why it's asked|Now|Example):", re.I)
 DISPLAY = re.compile(r"\W*(D[1-9][0-9]*)(?![a-z0-9])", re.I)
 # A lettered choice inside a sentence. Past (d), a word before it makes it a plural, as in "file(s)".
@@ -162,9 +163,10 @@ def check_tildes(lines, protected):
                 opened.setdefault(marker, i)
 
 
-def check_card(body):
-    """Check the complete Markdown, both before claiming and on receipt. Never quote refused text."""
-    if not HEADING.search(body):
+def check_card(body, *, choices_only=False):
+    """Check the complete Markdown, both before claiming and on receipt. Never quote refused text. With choices_only
+    the message is read for its lines of choices made without asking, which need no card heading."""
+    if not choices_only and not HEADING.search(body):
         raise Refusal("missing or malformed card heading")
     prose, marker, buttons = body.partition(BUTTONS)
     if marker:
@@ -210,7 +212,7 @@ def check_card(body):
             raise Refusal("decision text may continue a list; separate it with a blank line")
         if HEADING.match(line):
             in_card = True
-        if in_card or line.startswith(("- **Priority:**", "- **Answer first:**", "- **Detail:**", "- **Card as first shown:**")):
+        if in_card or choices_only and DECIDED.match(line) or line.startswith(("- **Priority:**", "- **Answer first:**", "- **Detail:**", "- **Card as first shown:**")):
             protected.add(i)
         if line.startswith("- **Holding up:** "):
             in_card = False
@@ -319,6 +321,7 @@ def wordings(body, keys):
 def timeline(messages, ids, owner, thread, silent_calls=()):
     """Snapshot the last possible display per ID at each answer. A refusal replaces evidence, too."""
     cards, replies, latest, prior, refused = [], {}, {}, {}, {}
+    said = {}  # every message of the lead's, with its choice lines and why they cannot be read
     first, conflicts = {}, set()
     history = hashlib.sha256()
     # Older receipts counted some newly readable displays as breaks, even before unrelated answers.
@@ -345,6 +348,16 @@ def timeline(messages, ids, owner, thread, silent_calls=()):
             body = "\n".join(b["text"] for b in text if intake.text(b.get("text")))
             raw = "\n".join([body, *(b for b in blocks if isinstance(b, str))])
             keys = list(possible_headings(raw))
+            if intake.text(ref):
+                lines = [(m[1], m[0]) for m in DECIDED.finditer(body.partition(BUTTONS)[0])]
+                unreadable_because = None
+                if lines:  # read apart from the question cards, whose evidence these lines never change
+                    try:
+                        check_message(message, ids, text, owner)
+                        check_card(body, choices_only=True)
+                    except Refusal as error:
+                        unreadable_because = str(error)
+                said[ref] = (at, lines, unreadable_because)
         try:
             # A recognized resume pointer is context, not part of the owner's answer.
             check_message(message, ids, text if role == "assistant" else blocks[:1], owner)
@@ -398,7 +411,7 @@ def timeline(messages, ids, owner, thread, silent_calls=()):
         start = len(cards)
         old_start = old_count
     return {"cards": cards, "replies": replies, "latest": latest, "prior": prior, "refused": refused,
-            "boundaries": boundaries}
+            "boundaries": boundaries, "said": said}
 
 
 def matches(entry, body):
@@ -408,6 +421,44 @@ def matches(entry, body):
     expected = "\n".join(lines[:-1])
     return (not body.startswith(REVIEW) and list(possible_headings(body)).count(entry["id"]) == 1
             and re.search(r"^" + re.escape(expected) + r"\n- \*\*Holding up:\*\* ", body, re.M) is not None)
+
+
+def shows_line(entry, line):
+    """Whether line is what decisions.py card prints for this choice. The Detail it may end with names the notes
+    file, which can appear or be published after the line was sent."""
+    ident = entry["id"]
+    detail = rf"(?: Detail: (?:`(?:[^`]*/)?{ident}\.md`|\[{ident} notes\]\([^\s()]+\)))?"
+    return any(re.fullmatch(re.escape(decisions.card_lines(as_sent)[0]) + detail, line.rstrip())
+               for as_sent in (entry, {**entry, "supersededBy": None}))
+
+
+def exact_lines(timeline, entries):
+    """Each readable line of the lead's that words a choice as the ledger does, as (message, time, decision)."""
+    for ref, (at, lines, unreadable_because) in timeline["said"].items():
+        for key, line in lines:
+            entry = entries.get(key)
+            if not unreadable_because and entry and entry["kind"] == "decided" and shows_line(entry, line):
+                yield ref, at, key
+
+
+def line_receipt(timeline, entry, ref, since):
+    """When the lead's message ref showed this choice's line, or a refusal that says why it does not count."""
+    key = entry["id"]
+    again = f"send what decisions.py card {key} prints in a plain message, then reconcile that one"
+    if ref not in timeline["said"]:
+        raise Refusal(f"{key}: {ref} is not a message of the lead's in this conversation; name the one that holds "
+                      "the line")
+    at, lines, unreadable_because = timeline["said"][ref]
+    found = [line for named, line in lines if named == key]
+    if not found:
+        raise Refusal(f"{key}: {ref} holds no line for {key}; name the message that does, or {again}")
+    if unreadable_because:
+        raise Refusal(f"{key}: the recorder cannot read {ref}: {unreadable_because}; {again}")
+    if not any(shows_line(entry, line) for line in found):
+        raise Refusal(f"{key}: the line in {ref} differs from the ledger's words; {again}")
+    if intake.moment(at) < intake.moment(since):
+        raise Refusal(f"{key}: {ref} predates the claim, so the claimed line has not been sent; {again}")
+    return at
 
 
 def offered(body, words):
@@ -934,6 +985,9 @@ def sources(run, host):
     for ref, at, body in timeline["cards"]:
         for key in HEADING.findall(body):
             yield {"id": ref, "at": at, "kind": "card", "part": key}
+    entries = {e["id"]: e for e in (run.ledger or {}).get("entries", [])}
+    for ref, at, key in dict.fromkeys(exact_lines(timeline, entries)):
+        yield {"id": ref, "at": at, "kind": "card", "part": key}
     for source, reply in timeline["replies"].items():
         if not reply["count"]:
             continue

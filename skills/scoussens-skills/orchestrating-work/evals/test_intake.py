@@ -2575,6 +2575,124 @@ class CardGaps(CardFixture):
         self.ok("reply-card", *self.source, "--text", "D1a", *self.writer())
 
 
+class ChoiceLines(CardFixture):
+    """A choice made without asking reaches the owner as one line, which reconcile-card confirms like a card."""
+
+    def setUp(self):
+        super().setUp()
+        self.publish()
+        self.enter()
+
+    def choose(self, *questions, why="Sources agree."):
+        for question in questions:
+            self.ledger("add", "--kind", "decided", "--question", question, "--why", why)
+
+    def claim(self, *keys, call=None):
+        """Link the decisions to the run, then claim them."""
+        self.plan(self.research, self.review, rootSlug="one", repoUrl=None, baseBranch=None,
+                  acceptanceCriteria=["Do not invent a date"], decisionIds=list(keys))
+        self.ok("sync", seen=False)
+        self.enter()
+        self.ledger("render")
+        self.ok("review-decisions", "--impact", "Check the dates", "--area", "R1", "research", "dates")
+        flags = [flag for key in keys for flag in ("--decision", key)]
+        done = (call or self.ok)("claim-card", *flags, *self.writer())
+        return done if call else {item["decision"]: item for item in done["receipt"]}
+
+    def sent(self, ref, text, at=None):
+        return {"role": "assistant", "state": {"type": "complete"}, "protocolMessageID": ref,
+                "protocolMessageVersion": 1, "createdAt": at or ago(0), "content": [{"type": "text", "text": text}]}
+
+    def reconcile(self, claim, ref, call=None):
+        return (call or self.ok)("reconcile-card", "--claim", claim["id"], "--receipt", ref, *self.writer())
+
+    def shown(self):
+        entries = json.loads((self.root / ".nthplusio-skills/decisions.json").read_text())["entries"]
+        return {e["id"]: e["shown"]["where"] for e in entries if e["shown"]}
+
+    def owed(self):
+        """What stop-check still asks the lead to do, by subject."""
+        return [a["subject"] for a in json.loads(self.run_cli("stop-check").stdout)["refusals"]]
+
+    def listed(self):
+        done = self.lookup()
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertNotIn("newer date", done.stdout)
+        return [(row["id"], row["part"]) for row in json.loads(done.stdout) if row["kind"] == "card"]
+
+    def test_a_line_the_lead_sent_is_confirmed_and_no_longer_holds_the_turn(self):
+        self.choose("Keep the newer date.")
+        claim = self.claim("D1")["D1"]
+        self.assertIn(claim["id"], self.owed())
+        line = self.sent("report", "Status update.\n\n" + self.ledger("card", "D1"))
+        self.publish(line)
+        self.ledger("notes", "D1")  # the line now ends with a Detail the sent one did not have
+        self.assertEqual(self.listed(), [("report", "D1")])
+        self.assertEqual(self.reconcile(claim, "report")["receipt"]["state"], "delivered")
+        self.assertEqual(self.shown(), {"D1": "report"})
+        self.assertNotIn(claim["id"], self.owed())
+
+    def test_only_the_leads_exact_line_sent_after_the_claim_counts(self):
+        self.choose("Keep the newer date.")
+        claim = self.claim("D1")["D1"]
+        exact = self.ledger("card", "D1")
+        messages = [self.sent("early", exact, at=ago(5)),
+                    self.sent("reworded", exact.replace("newer", "older")),
+                    self.sent("added", exact + " Unless you object."),
+                    self.sent("fenced", "```\n" + exact + "\n```"),
+                    self.sent("other", "Status update."),
+                    self.owner(exact, protocolMessageID="quoted", createdAt=ago(0))]
+        self.publish(*messages)
+        self.assertEqual(self.listed(), [("early", "D1")])
+        ledger = self.root / ".nthplusio-skills/decisions.json"
+        before = ledger.read_bytes()
+        for ref, reason in (("early", "predates the claim"), ("reworded", "differs from the ledger's words"),
+                            ("added", "differs from the ledger's words"), ("fenced", "cannot read"),
+                            ("other", "holds no line for D1"), ("quoted", "not a message of the lead's")):
+            with self.subTest(ref=ref):
+                self.assertIn(reason, self.reconcile(claim, ref, call=self.refused))
+                self.assertEqual(ledger.read_bytes(), before)
+                self.assertIn(claim["id"], self.owed())
+
+    def test_one_message_confirms_a_question_and_two_lines(self):
+        self.ledger("add", "--question", "Which time zone?", *advice("Use UTC"), "--why", "Dates differ",
+                    "--now", "Unsettled", "--option", "Use UTC", "--option", "Keep local time", "--block", "one/dates")
+        self.choose("Keep the newer date.", "Drop the appendix.")
+        self.ledger("notes", "D2")
+        claims = self.claim("D1", "D2", "D3")
+        text = self.ledger("card", "D1", "D2", "D3")
+        self.assertIn("**Decided without you**", text)
+        self.assertIn("Detail:", text)
+        self.publish(self.sent("report", text))
+        self.assertEqual(self.listed(), [("report", "D1"), ("report", "D2"), ("report", "D3")])
+        for claim in claims.values():
+            self.assertEqual(self.reconcile(claim, "report")["receipt"]["state"], "delivered")
+        self.assertEqual(self.shown(), dict.fromkeys(claims, "report"))
+        self.assertFalse({claim["id"] for claim in claims.values()} & set(self.owed()))
+
+    def test_a_listing_releases_an_unsent_line_but_not_one_the_conversation_shows(self):
+        self.choose("Keep the newer date.")
+        claim = self.claim("D1")["D1"]
+        lead = json.loads((self.workspace.parent / "leads/lead.json").read_text())
+        self.host_file.write_text(json.dumps({
+            "host": "Amp", "lead": lead["id"], "lineage": lead["lineage"],
+            "ownershipRevision": lead["ownershipRevision"], "owners": {self.goal: ["owner"]},
+            "deliveries": [{"id": "listing", "claim": claim["id"], "to": "lead", "card": claim["card"],
+                            "at": ago(0), "state": "absent", "complete": True}]}))
+        self.env["ORCHESTRATE_OBSERVATIONS"] = str(self.host_file)
+        self.publish(self.sent("report", self.ledger("card", "D1")))
+        self.assertIn("report shows the line", self.reconcile(claim, "listing", call=self.refused))
+        self.publish()
+        self.assertEqual(self.reconcile(claim, "listing")["receipt"]["state"], "absent")
+        self.assertNotIn(claim["id"], self.owed())
+
+    def test_a_line_no_receipt_could_confirm_is_refused_before_it_is_claimed(self):
+        self.choose("Keep the newer date.", why="The <b>later</b> source is newer.")
+        self.assertIn("HTML tag", self.claim("D1", call=self.refused))
+        lead = json.loads((self.workspace.parent / "leads/lead.json").read_text())
+        self.assertEqual(lead.get("presentations", []), [])
+
+
 class RequirementCards(CardFixture):
     first, second, third = "Do not invent a date.", "Cite two sources.", "Use local time."
     new = "Cite three sources."
