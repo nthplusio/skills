@@ -12,6 +12,18 @@ from test_run import SCRIPT, task
 
 ORDERS = "Backfill the 41,200 existing orders before Friday's release, or ship with new orders only?"
 SHIP, BACKFILL = "Ship now and backfill next week.", "Backfill every order before the release."
+BECAUSE = "The release stays on date."
+
+
+def answer_only(e, mark):
+    """A ruling's line before briefs recorded a block format."""
+    return f"- {e['id']} answered [{mark}]: {e['ruling']['text']}"
+
+
+def second_format(e, mark):
+    """A ruling's line in block format 2, for the answers these tests give."""
+    holds = f"(b) {SHIP} {BECAUSE} Option (b): {SHIP}" if e["ruling"]["text"] == "All recommended" else SHIP
+    return f"- {e['id']} {ORDERS} Holds: {holds} [{mark}]"
 
 
 def sha(value):
@@ -19,14 +31,14 @@ def sha(value):
 
 
 class RulingLines(Quality):
-    def question(self, words, block=None, options=(BACKFILL, SHIP)):
-        self.decide("add", "--question", ORDERS, "--recommendation", SHIP, "--why", "The release is on Friday.",
-                    "--now", "Only new orders are converted.", *(a for o in options for a in ("--option", o)),
+    def question(self, words, block=None, link=True):
+        self.decide("add", "--question", ORDERS, "--recommend", "b", "--because", BECAUSE, "--why", "The release is on Friday.",
+                    "--now", "Only new orders are converted.", "--option", BACKFILL, "--option", SHIP,
                     *(("--block", block) if block else ()))
         ident = f"D{self.ledger()['nextId'] - 1}"
         self.decide("shown", ident, "--where", "this thread")
         self.decide("answer", ident, "--ruling", words.format(ident), "--source", "owner", "--where", f"reply-{ident}")
-        if not block:
+        if link and not block:
             self.link_answer(ident, purpose="design")
         return ident
 
@@ -34,8 +46,9 @@ class RulingLines(Quality):
         found, = [line for line in self.q_ok("brief", "--task", name, *args).splitlines() if line.startswith(f"- {ident} ")]
         return found
 
-    def issued_before(self, name, *args):
-        """The brief as the recorder issued it before it recorded a block format, in the file and in the record."""
+    def issued_before(self, name, *args, form=None):
+        """The brief as the recorder issued it in an earlier block format, in the file and in the record."""
+        wording = second_format if form else answer_only
         path = self.brief_file(name, *args)
         start, rest = path.read_text().split("## Criteria\n", 1)
         body, rest = rest.split("\nCriteria digest: ", 1)
@@ -43,8 +56,7 @@ class RulingLines(Quality):
         lines = body.split("\n")
         for e in self.ledger()["entries"]:
             mark = sha({k: e[k] for k in ("id", "kind", "status", "ruling", "question")})[:12]
-            lines = [f"- {e['id']} answered [{mark}]: {e['ruling']['text']}" if line.startswith(f"- {e['id']} ") else line
-                     for line in lines]
+            lines = [wording(e, mark) if line.startswith(f"- {e['id']} ") else line for line in lines]
         body = "## Criteria\n" + "\n".join(lines)
         block = f"{body}\nCriteria digest: {sha(body)[:16]} (criteria {ending.rsplit(' (criteria ', 1)[1]}\n"
         path.write_text(start + block + rest)
@@ -53,6 +65,8 @@ class RulingLines(Quality):
         record = json.loads(file.read_text())
         brief = record["briefs"][name]
         del brief["blockFormat"]
+        if form:
+            brief["blockFormat"] = form
         brief.update(criteria=sha(block), digest=digest)
         record["issuedBriefs"][name] = {digest: [{k: v for k, v in brief.items() if k not in ("first", "previous")}]}
         file.write_text(json.dumps(record))
@@ -75,9 +89,15 @@ class RulingLines(Quality):
         self.start(task("a"))
         self.q_ok("freeze")
         ident = self.question("All recommended", block="demo/a")
-        self.assertIn(f"Holds: {SHIP} [", self.line(ident))
-        ident = self.question("{}z", block="demo/a")
+        self.assertIn(f"- {ident} {ORDERS} Holds: {SHIP} [", self.line(ident))
         path = self.root / ".nthplusio-skills/decisions.json"
+        ledger = self.ledger()
+        for text, holds in ((SHIP, SHIP), ("Ship, but tell support first.", "Ship, but tell support first."),
+                            ("(b), for new orders only.", f"(b), for new orders only. Option (b): {SHIP}")):
+            ledger["entries"][0]["recommendation"] = text  # as on a card written before recommendations were built
+            path.write_text(json.dumps(ledger))
+            self.assertIn(f"Holds: {holds} [", self.line(ident))
+        ident = self.question("{}z", block="demo/a")
         ledger = self.ledger()
         ledger["entries"][-1]["options"] = [f"Ship on day {n}." for n in range(1, 27)]
         path.write_text(json.dumps(ledger))
@@ -129,6 +149,26 @@ class RulingLines(Quality):
         self.decide("supersede", ident, "--by", self.question("{}b"))
         self.assertIn("quotes criteria digest", self.refused("dispatch", "--task", "b", "--handle-id", "T-b",
                                                              "--brief", old["b"]))
+
+    def test_a_brief_sent_with_the_recommendation_spelled_out_stays_current_until_its_ruling_changes(self):
+        self.start(task("a"), task("b"), task("c"))
+        self.q_ok("freeze")
+        accepted = self.question("All recommended", link=False)
+        cited = self.question("{}b")  # its brief also quotes the ask it came after
+        ledger = self.ledger()
+        ledger["entries"][-1]["after"] = [accepted]
+        (self.root / ".nthplusio-skills/decisions.json").write_text(json.dumps(ledger))
+        old = {name: self.issued_before(name, "--decision", cited, form=2) for name in ("a", "b", "c")}
+        self.assertIn(f"Holds: (b) {SHIP} {BECAUSE} Option (b): {SHIP} [", old["a"].read_text())
+        self.ok("reserve", "--task", "a")
+        self.dispatch("a", "--brief", old["a"])
+        self.assertIn(f"Holds: {SHIP} [", self.line(accepted, "b"))  # a newer draft, in today's wording
+        self.dispatch("b", "--brief", old["b"])
+        for name in ("a", "b"):
+            self.assertNotIn("staleBrief", self.row(name)["history"][-1]["reservation"])
+        self.decide("supersede", accepted, "--by", self.question("{}a"))
+        self.assertIn("quotes criteria digest", self.refused("dispatch", "--task", "c", "--handle-id", "T-c",
+                                                             "--brief", old["c"]))
 
     def test_a_changed_ruling_changes_the_digest(self):
         self.start(task("a"))
