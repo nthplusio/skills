@@ -3802,6 +3802,16 @@ class Parser(argparse.ArgumentParser):
         raise Refusal(f"{message}; see {self.prog} --help")
 
 
+class TwoValues(argparse.Action):
+    """An option that takes two values, neither of them a flag. Some Python versions hand such an option the flag that
+    follows its first value, which would then be stored as the second."""
+
+    def __call__(self, parser, namespace, values, option_string=None):
+        if any(value.startswith("--") or value.startswith("-") and " " not in value for value in values):
+            parser.error(f"{option_string} takes two values, {' and '.join(self.metavar)}, and neither is a flag")
+        setattr(namespace, self.dest, [*(getattr(namespace, self.dest) or []), values])
+
+
 def cmd_add_gone(args):
     raise Refusal("add is gone: print a form with new --template NAME, fill it, and save it with submit FILE")
 
@@ -3884,7 +3894,7 @@ def build_parser():
     p.add_argument("--source", help="owner for a direct ruling; use refer for advice or evidence")
     p.add_argument("--supersedes", action="append", metavar="ID", help="an earlier decision this ruling replaces, "
                    "marked superseded in the same save; repeat for each")
-    p.add_argument("--supersedes-part", action="append", nargs=2, metavar=("ID", "PART"), help="an earlier decision this "
+    p.add_argument("--supersedes-part", action=TwoValues, nargs=2, metavar=("ID", "PART"), help="an earlier decision this "
                    "ruling replaces only in part, and that part in a few words; it stays in force; repeat for each")
     p.add_argument("--choice", metavar="LETTER", help="the option the owner chose, when their words do not name it by "
                    "its letter; other when they answered in their own words")
