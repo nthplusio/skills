@@ -486,6 +486,20 @@ class Migrate(RecordsTest):
         self.ok("check")
         self.assertEqual([name for name, data in self.files().items() if files[name] != data], ["D6.json"])
 
+    def test_migrate_chooses_only_where_an_old_reply_just_picks_and_counts_the_rest(self):
+        replies = ("D1b", "b: no. c: yes.", "a, no - b", "Keep both.")
+        for number in range(len(replies)):
+            self.add(f"Question {number}?", options=("Ship now.", "Wait a week."))
+        self.add("Still open?")
+        self.ok("shown", "--all", "--where", "reply 1")
+        for number, words in enumerate(replies, 1):
+            self.ok("answer", f"D{number}", "--ruling", words)
+        card = self.ok("card", "D5").out
+        self.assertIn("3 rulings left without a choice", self.ok("migrate").out)
+        self.assertEqual([json.loads(self.records()[f"D{number}.json"])["ruling"].get("choice") for number in range(1, 5)],
+                         [1, None, None, None])
+        self.assertEqual(self.ok("card", "D5").out, card)
+
     def test_only_migrate_moves_a_ledger(self):
         for number in range(3):
             self.add(f"Question {number}?")

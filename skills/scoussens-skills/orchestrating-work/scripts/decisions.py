@@ -3492,8 +3492,11 @@ def cmd_migrate(args):
         raise Refusal("nothing was migrated: the records would not give back the same ledger; report this as a fault "
                       "in decisions.py")
     lay_out(path, old)
+    unchosen = sum(1 for record in records.values()
+                   if record["ruling"] and record["ask"].get("options") and "choice" not in record["ruling"])
     print(f"{path} is version {RECORDS_VERSION}: {several(len(records), 'record')} in {record_path(path, 'D1').parent}, "
-          f"{several(len(before), 'shown card')} unchanged. {path.name}.bak holds the ledger as it was. Commit "
+          f"{several(len(before), 'shown card')} unchanged, {several(unchosen, 'ruling')} left without a choice. "
+          f"{path.name}.bak holds the ledger as it was. Commit "
           f"{path.name} and the records together")
 
 
