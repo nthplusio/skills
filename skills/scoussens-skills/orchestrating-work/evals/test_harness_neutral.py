@@ -420,6 +420,25 @@ class Reader(Unobserved):
                 self.assertIn("harness-discovery", why)
                 self.assertFalse((self.workspace / "state.json").exists())
 
+    def test_another_harnesses_variable_does_not_send_the_run_to_that_reader(self):
+        claim = self.claim(self.ask())
+        self.env["AMP_CURRENT_THREAD_ID"] = "other"
+        why = self.reconcile(claim, "message-1", call=self.refused)
+        self.assertIn("original host observation unavailable", why)
+        self.assertNotRegex(why, ONE_HARNESS)
+
+    def test_a_run_set_up_for_that_reader_is_still_sent_to_it(self):
+        for harness in ("Amp", "amp"):
+            with self.subTest(harness=harness):
+                self.harness = harness
+                self.doCleanups()
+                self.setUp()
+                claim = self.claim(self.ask())
+                self.env["AMP_CURRENT_THREAD_ID"] = "other"
+                why = self.reconcile(claim, "message-1", call=self.refused)
+                self.assertIn("requires the active lead in its own authenticated", why)
+                del self.env["AMP_CURRENT_THREAD_ID"]
+
     def test_a_session_that_reads_the_lead_outranks_the_name_it_was_given(self):
         with patch.dict(os.environ, {"CLAUDE_CODE_SESSION_ID": "lead"}):
             self.assertIs(intake.reader_for("claude", {}, "lead"), True)

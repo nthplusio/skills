@@ -348,6 +348,31 @@ def own_adapter(root, lead):
         return host
 
 
+def built_in(harness, saved):
+    """The reader of this recorder's own that the harness name means, by the names discovery saved, or None."""
+    key = harness_facts.find(saved, harness)
+    known = {harness_facts.slug(harness), *(harness_facts.names(key, saved[key]) if key else ())}
+    return next((name for name in READERS if harness_facts.slug(name) in known), None)
+
+
+def set_up_for(run):
+    """The built-in reader of the harness init recorded, or None for another harness. A run that recorded no name,
+    as one set up without --harness, means Amp's: its reader was tried before runs recorded one."""
+    harness = run.meta.get("harness")
+    try:
+        if harness is None:  # the lead's one inbox reads a view of its runs, which carries no harness
+            harness = json.loads((Path(run.workspace) / "state.json").read_bytes())["run"]["harness"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return "Amp"
+    if harness == "unknown":
+        return "Amp"
+    try:
+        saved = (harness_facts.load(run.meta["root"]) or {}).get("harnesses", {})
+    except ValueError:
+        saved = {}
+    return built_in(harness, saved)
+
+
 def reader_for(harness, saved, writer, adapter=None):
     """What init records as the run's reader: whether the lead's conversation can be read there, by this recorder or
     through the harness's adapter, which adapter is when init found its file. None, which takes nothing on the lead's
@@ -361,8 +386,7 @@ def reader_for(harness, saved, writer, adapter=None):
     evidence = facts.get("evidence") if isinstance(facts, dict) else None
     if isinstance(evidence, dict) and text(evidence.get("adapter")):
         return True
-    known = {harness_facts.slug(harness), *(harness_facts.names(key, facts) if key else ())}
-    return any(harness_facts.slug(name) in known for name in READERS)
+    return built_in(harness, saved) is not None
 
 
 def takes_leads_word(run):
@@ -401,7 +425,9 @@ def ledger_proof(run, entry, principal, conversation, part, source):
 def adapter(run):
     """Only the lead's adapter sets this environment. No command accepts a path or a claim of authorship."""
     live = lead_host(run)
-    if "ORCHESTRATE_OBSERVATIONS" not in os.environ and (live or os.getenv("AMP_CURRENT_THREAD_ID")):
+    # A variable another conversation left behind sends no run of another harness to that harness's reader.
+    inherited = not live and os.getenv("AMP_CURRENT_THREAD_ID") and set_up_for(run) == "Amp"
+    if "ORCHESTRATE_OBSERVATIONS" not in os.environ and (live or inherited):
         return READERS[live or "Amp"](run)
     path = Path(os.getenv("ORCHESTRATE_OBSERVATIONS", ""))
     try:
