@@ -32,6 +32,8 @@ Two branches can each add `D7`. Every command then refuses the ledger and names 
 
 **Version 8**, one record per decision: the branches conflict on `decisions/D7.json`. Run the commands the refusal prints: they keep one decision as `D7` and save the other under the next free number, then `renumber` it. `renumber D9` gives the record `D9.json` the number of its file name, with its follow-ups and replacement link, and names the records that still cite the old number. Change the ones that meant the moved decision.
 
+**One side migrated:** `decisions.json` conflicts. The refusal's commands keep the records and add the decisions only the version 7 file holds, with `migrate --merge`.
+
 **Version 7**, one file: repair the file itself.
 
 1. Delete any conflict-marker lines and keep the entries of both sides. Give each entry from the branch merged in that repeats an id the next free number above the highest id. Renumber its follow-ups (`D7.1` becomes `D9.1`) and that branch's `after`, `supersededBy.by` and `replaces` references.

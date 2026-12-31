@@ -38,7 +38,7 @@ Usage:
   decisions.py list [--status STATUS]... [--unshown] [--not-shown-in WHERE] [--json] [--ledger PATH]
   decisions.py check [--ledger PATH]
   decisions.py renumber ID [--ledger PATH]
-  decisions.py migrate [--ledger PATH]
+  decisions.py migrate [--merge FILE FILE] [--ledger PATH]
   decisions.py summary [--ledger PATH]
 
 The ledger is one JSON file, described by ../assets/decisions.schema.json, which this script reads to check the
@@ -950,12 +950,25 @@ def misnamed(path, records):
 
 def file_repair(path, text):
     """What to do about a ledger file that holds Git's conflict markers. A version 8 one holds no decision."""
-    if '"entries"' in text or not re.search(rf'"schemaVersion":\s*{RECORDS_VERSION}\b', text):
+    if not re.search(rf'"schemaVersion":\s*{RECORDS_VERSION}\b', text):
         return MERGE_REPAIR.format(markers=" and delete the marker lines")
+    if '"entries"' in text:
+        return mixed_repair(path)
     folder = shlex.quote(str(path.parent))
     return (f"each decision of this ledger is in its own record, so {path.name} holds only the page's settings: keep one "
             f"side with git -C {folder} checkout --ours {path.name}, or --theirs, add back with link, publish or "
             "publish-notes what only the other side had, keep the higher nextIdFloor, then run check")
+
+
+def mixed_repair(path):
+    """What to do when one side of a merge moved the ledger to version 8 and the other added to the one file."""
+    folder, name = shlex.quote(str(path.parent)), shlex.quote("./" + path.name)
+    sides = [shlex.quote(str(path.parent / f"merge-{stage}.json")) for stage in (2, 3)]
+    steps = [f"git -C {folder} show :{stage}:{name} > {side}" for stage, side in zip((2, 3), sides)]
+    steps.append(f"decisions.py migrate --merge {' '.join(sides)} --ledger {shlex.quote(str(path))}")
+    return (f"one side of this merge moved the ledger to version {RECORDS_VERSION} and the other added to the version "
+            f"{SCHEMA_VERSION} file, so keep the records and add to them what only that file holds. Run "
+            f"{' && '.join(steps)}, then delete both merge files, run check and commit {path.name} with the records")
 
 
 def read_object(path, conflict=None):
@@ -3383,9 +3396,68 @@ def shown_cards(ledger, path):
             for e in ledger["entries"] if e["status"] in ACTIVE and delivered(e)}
 
 
+def merge_layouts(path, files):
+    """After a merge of a branch that moved the ledger to version 8 with one that added to the version 7 file: keep
+    the version 8 settings and records, and add each decision that only the file holds."""
+    sides = [read_object(Path(file)) for file in files]
+    settings = [side for side in sides if side is not None and split(side) and "entries" not in side]
+    whole = [file for file, side in zip(files, sides) if side is not None and not split(side)]
+    if len(settings) != 1 or len(whole) != 1:
+        raise Refusal(f"nothing was changed: --merge takes the two sides of the conflict, one a version "
+                      f"{RECORDS_VERSION} ledger's own file and one a version {SCHEMA_VERSION} file")
+    other = load(Path(whole[0]))
+    if not in_records(path):
+        write_atomically(path, encoded(ordered(settings[0])), keep_previous=True)
+    ledger = load(path)
+    here = {entry["id"]: entry for entry in ledger["entries"]}
+    held = {(entry["added"], entry["question"]) for entry in ledger["entries"]}
+    free = max(ledger["nextId"], other["nextId"])
+    new, differs, moved = [], {}, {}
+    for entry in other["entries"]:
+        kept = here.get(entry["id"])
+        if kept and (kept["added"], kept["question"]) == (entry["added"], entry["question"]):
+            differs[entry["id"]] = entry
+        elif (entry["added"], entry["question"]) not in held:  # else an earlier run added it
+            if kept:
+                moved[entry["id"]], free = f"D{free}", free + 1
+            new.append(entry)
+
+    def now(ident):
+        return moved.get(ident, ident)
+
+    for entry in new:
+        entry.update(id=now(entry["id"]), after=[now(ident) for ident in entry["after"]])
+        if entry["supersededBy"]:
+            entry["supersededBy"] = {**entry["supersededBy"], "by": now(entry["supersededBy"]["by"])}
+        if entry.get("replaces"):
+            entry["replaces"] = now(entry["replaces"])
+        for item in entry["consequences"] or []:
+            item["id"] = f"{entry['id']}.{item['id'].partition('.')[2]}"
+    added = {entry["id"] for entry in new}
+    for ident, entry in differs.items():  # a decision the added ones replaced or superseded is closed here too
+        by = entry["supersededBy"] and now(entry["supersededBy"]["by"])
+        if by in added and not here[ident]["supersededBy"]:
+            here[ident].update(status=entry["status"], withdrawn=entry["withdrawn"],
+                               supersededBy={**entry["supersededBy"], "by": by})
+    for entry in new:
+        ledger["entries"].append(entry)
+        ledger.details[entry["id"]] = settled(entry)
+    ledger["nextId"] = free
+    save(path, ledger)
+    print(f"{path}: added {', '.join(entry['id'] for entry in new) or 'nothing'}"
+          + "".join(f"; {new_id} was {old} in the file, so rename its notes file" for old, new_id in moved.items()))
+    for ident, entry in differs.items():
+        if fields := [key for key, value in entry.items() if here[ident].get(key) != value]:
+            print(f"note: the file reads otherwise for {ident} ({', '.join(fields)}) and the record is kept; record "
+                  "again what only the file holds", file=sys.stderr)
+
+
 def cmd_migrate(args):
     """Move a ledger from one file to one record per decision. Every check runs before the first write."""
     path = ledger_path(args)
+    if args.merge:
+        merge_layouts(path, args.merge)
+        return
     old = load(path)
     if isinstance(old, Ledger):
         print(f"{path} is already version {RECORDS_VERSION}; nothing changed")
@@ -3681,7 +3753,9 @@ def build_parser():
                    "--where does not contain WHERE, such as this thread's id")
     p.add_argument("--json", action="store_true", help="print the full entries, every field included")
     command("check", cmd_check)
-    command("migrate", cmd_migrate)
+    p = command("migrate", cmd_migrate)
+    p.add_argument("--merge", nargs=2, metavar="FILE", help="the two sides of a merge conflict between a version 8 "
+                   "ledger and a version 7 file, as check prints them")
     p = command("renumber", cmd_renumber)
     p.add_argument("id", metavar="ID", help="the number in the record's file name, which the record will take")
     command("summary", cmd_summary)

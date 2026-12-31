@@ -363,6 +363,59 @@ class AfterAMerge(RecordsTest):
                 self.git("branch", "-qD", "theirs")
 
 
+class MergeAcrossLayouts(RecordsTest):
+    """One branch moves the ledger to version 8 while another adds to the version 7 file."""
+
+    git, merge, shell, questions = AfterAMerge.git, AfterAMerge.merge, AfterAMerge.shell, AfterAMerge.questions
+
+    def setUp(self):
+        super().setUp()
+        self.ledger = self.root / "repo/.nthplusio-skills/decisions.json"
+        self.ledger.parent.mkdir(parents=True)
+        self.ledger.with_name("config.json").write_text(json.dumps(
+            {"schema_version": 1, "sections": {"decisions": {"publication": "file"}}}))
+        self.folder = self.ledger.with_suffix("")
+        self.git("init", "-qb", "main", "..")
+        self.add("Shared?")
+        self.ok("shown", "D1", "--where", "reply 1")
+        self.commit("start")
+
+    def commit(self, message):
+        self.git("add", "-A", "decisions.json", *(["decisions"] if self.folder.is_dir() else []))
+        self.git("commit", "-qm", message)
+
+    def test_the_refusal_names_the_case_and_its_steps_keep_both_sides(self):
+        def moved():
+            self.ok("migrate")
+            self.add("Moved?")
+
+        def added():
+            self.add("Added?")
+            self.add("Then?", after=["D2"])
+            self.ok("answer", "D1", "--ruling", "D1a")
+
+        for name, ours, theirs in (("ours-moved", moved, added), ("theirs-moved", added, moved)):
+            with self.subTest(name):
+                self.git("checkout", "-qf", "main")
+                if name == "theirs-moved":
+                    self.git("reset", "-q", "--hard", "HEAD~1")
+                    self.git("branch", "-qD", "theirs")
+                    self.git("clean", "-qfd", "decisions")
+                self.assertIn("decisions.json", self.merge(ours, theirs))
+                said = self.run_cli("check")
+                self.refused(said, "version 8", "version 7", "migrate --merge")
+                for command in said.err.partition("Run ")[2].partition(", then ")[0].split(" && "):
+                    self.shell(command)
+                self.ok("check")
+                self.assertEqual(json.loads(self.ledger.read_text())["schemaVersion"], 8)
+                found = self.questions()
+                self.assertEqual(sorted(found.values()), ["Added?", "Moved?", "Shared?", "Then?"])
+                by_question = {question: ident for ident, question in found.items()}
+                after = DECISIONS.load(self.ledger)["entries"]
+                self.assertEqual(next(e for e in after if e["question"] == "Then?")["after"], [by_question["Added?"]])
+                self.assertEqual(self.add("Next?"), "D5")
+
+
 class Migrate(RecordsTest):
     def version(self):
         return json.loads(self.ledger.read_text(encoding="utf-8"))["schemaVersion"]
