@@ -354,6 +354,11 @@ def ruling_line(ledger, ident, form):
     return f"- {ident} {found['status']} [{fingerprint(ledger, ident)}]: {one_line(said)}{note}"
 
 
+def vetoed_sentences(found):
+    """How often the owner has vetoed the sentence that said what their own-words answer holds."""
+    return len(found.get("reading", {}).get("vetoed", []))
+
+
 def apply_vetoes(record, ledger):
     """Reconstruct each affected criterion without relying on vetoed amendments."""
     if not record or not ledger:
@@ -363,7 +368,8 @@ def apply_vetoes(record, ledger):
         ruling = entry(ledger, change["decision"])
         if not ruling or change.get("void"):
             continue
-        if ruling["status"] != "vetoed" and not ruling.get("supersededBy"):
+        reworded = vetoed_sentences(ruling) > change.get("sentencesVetoed", 0)
+        if ruling["status"] != "vetoed" and not ruling.get("supersededBy") and not reworded:
             continue
         item = by_id[change["criterion"]]
         change["void"] = True
@@ -1306,7 +1312,7 @@ def cmd_amend(args):
         record["amendments"].append({"id": ident, "action": action, "criterion": item["id"], "scope": scope,
                                      "from": before, "to": None if args.retire else item["text"],
                                      "decision": args.decision, "ruling": fingerprint(run.ledger, args.decision),
-                                     "source": source, "at": now()})
+                                     "sentencesVetoed": vetoed_sentences(ruling), "source": source, "at": now()})
         save(run.workspace, record)
         return {"ok": True, "amendment": ident, "criterion": item["id"], "criteriaDigest": criteria_digest(record),
                 "originalDigest": record["originalDigest"], "drift": drift(record, run.plan),
