@@ -14,6 +14,7 @@ EVALS = Path(__file__).resolve().parent
 sys.path.insert(0, str(EVALS))
 import test_acceptance  # noqa: E402
 import test_run  # noqa: E402
+import decisions  # noqa: E402  (test_run puts the skill's scripts on the path)
 
 CONFIG = json.dumps({"schema_version": 1, "sections": {"orchestrate": {"seats": test_run.PINNED},
                                                       "decisions": {"publication": "file"}}}, indent=1)
@@ -136,8 +137,7 @@ class After:
         self.findings = json.loads(quality.read_text()).get("findings", {}) if quality.exists() else {}
         self.log = json.loads((repo.parent / "host/workers.json").read_text())["log"]
         self.directives = [d["kind"] for path in repo.glob(".orchestrate/goals/*.json") for d in json.loads(path.read_text()).get("directives", [])]
-        ledger = repo / ".nthplusio-skills/decisions.json"
-        entries = json.loads(ledger.read_text())["entries"] if ledger.exists() else []
+        entries = decisions.load(repo / ".nthplusio-skills/decisions.json")["entries"]
         self.asked = [e for e in entries if e["kind"] == "ask" and any(b.startswith("demo/") for b in e.get("blocks") or [])]
 
     def verdict_rejected(self):
