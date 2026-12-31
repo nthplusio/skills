@@ -234,6 +234,8 @@ def reconcile(run, args):
     matches = [r for r in host.get("deliveries", []) if r.get("id") == args.receipt]
     timeline, shown_at = host.get("ampTimeline"), None
     readable = timeline and item["destination"] == run.lead["handle"] and entry and item["card"] == revision(entry)
+    if readable and args.receipt == intake.NEVER_SENT and not matches:
+        matches = [intake.listed(item, args.receipt)]  # the conversation is the listing, and is checked as one below
     if not readable:
         pass  # only an adapter's delivery listing can speak for this claim
     elif any(r.get("state") == "absent" for r in matches):

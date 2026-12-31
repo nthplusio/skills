@@ -79,11 +79,11 @@ A `gap` means a recorded message is missing from the session file altogether, or
 
 ## Link a card answer
 
-The recorder reads back the card you showed and the answer typed after it. Follow [one presenter per revision](decisions.md#one-presenter-per-revision) with these steps:
+Follow [one presenter per revision](decisions.md#one-presenter-per-revision) with these steps:
 
-1. Run `claim-card`, then send the exact `card` output as ordinary message text, outside code blocks and quotes. Claude Code has no reply buttons, so end with the line to type, such as `Reply D7a, D8b`. Put that line after a blank line. Use message text instead of `AskUserQuestion`: the recorder cannot verify an answer given in that dialog.
-2. Run `claude-sources`. Pass the `id` of the `card` row whose `part` is the decision as `--receipt` to `reconcile-card`. A card that ended your turn can be reconciled when the owner answers.
-3. Find the `ruling` rows for the owner's message. For each, run `run.py reply-card <workspace> --part D7 --source-ref <id> --principal local-user --text '<exact message>'`. For an ask the ledger already holds as answered, use `link-ruling --decision D7 --part D7 --purpose design` with the same source.
+1. Run `claim-card`, then send the exact `card` output as ordinary message text, outside code blocks and quotes. With no reply buttons, end with the line to type, such as `Reply D7a, D8b`, after a blank line. Never use `AskUserQuestion`: the recorder cannot verify its answers.
+2. Run `claude-sources`. Pass the `id` of the `card` row whose `part` is the decision as `--receipt` to `reconcile-card`, a choice line too, or `absent` for one you never sent. Reconcile a card that ended your turn once the owner answers.
+3. Find the `ruling` or `veto` rows for the owner's message. For each, run `run.py reply-card <workspace> --part D7 --source-ref <id> --principal local-user --text '<exact message>'`. For an ask the ledger already holds as answered, use `link-ruling --decision D7 --part D7 --purpose design` with the same source.
 
 An answer must name every number and letter, such as `D7a`, `7 a. 8 b.` or `7a and 8b`, and nothing else. When no `ruling` row appears for an answer, record nothing and ask for a numbered reply. An answer typed before its card appeared does not count, even if it reached you afterwards.
 
