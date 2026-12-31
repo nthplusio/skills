@@ -40,7 +40,7 @@ Usage:
   decisions.py for-task RUN/TASK [--max N | --full] [--ledger PATH]
   decisions.py link-candidates ID [--max N | --full] [--ledger PATH]
   decisions.py list [--status STATUS]... [--unshown] [--not-shown-in WHERE] [--json] [--ledger PATH]
-  decisions.py check [--ledger PATH]
+  decisions.py check [--docs PATH] [--ledger PATH]
   decisions.py renumber ID [--ledger PATH]
   decisions.py migrate [--ledger PATH]
   decisions.py summary [--ledger PATH]
@@ -157,7 +157,12 @@ blocks the task, what the run's plan.json lists and the decisions in force shari
 `link-candidates` prints what ID cites and the three closest by words, of the decisions that can still be
 superseded.
 
-Another script imports the functions link_candidates, load, details, stored, split, in_records, ledger_files, record_path, entry_from, record_problems, delivered, claimed, counts, summary_line, open_asks, ranked, invalidated, follow_ups,
+`check --docs` reads the Markdown at or under PATH for decision ids, D4 or the pick D4b and not the follow-up D4.1,
+and prints file, line and what replaced each superseded one. It exits 1 when one was superseded whole; a part is only
+listed. A line that also names the replacement is history. Rendered pages, notes files and runs' records are skipped.
+`answer --supersedes` and `supersede` print what still cites the old decision in the ledger's repository.
+
+Another script imports the functions citation_reader, link_candidates, load, details, stored, split, in_records, ledger_files, record_path, entry_from, record_problems, delivered, claimed, counts, summary_line, open_asks, ranked, invalidated, follow_ups,
 default_path, card_lines, recommendation_start, notes_path, shown_from_root, notes_shown, linked, one_line, render and Refusal. Importing this file does nothing else. A refusal prints one line starting `error: ` on stderr, says
 what to do next and exits 1. Only the Python standard library is used.
 """
@@ -2538,6 +2543,7 @@ def cmd_answer(args):
     print(f"{entry['id']} answered{said}" + (f"; superseded {', '.join(whole)}" if whole else "")
           + "".join(f"; superseded in part {item['id']}, which stays in force: {item['part']}" for item in parts)
           + (f". To confirm. {confirm_step(entry)}" if to_confirm(entry) else ""))
+    resting_on(ledger, path, whole)
     status = publication_status(ledger, path)
     if not status["ready"]:
         print(f"Answer saved. {status['action']}", file=sys.stderr)
@@ -2937,6 +2943,7 @@ def cmd_supersede(args):
     old, dropped = superseding(ledger, path, args.id, new, moment_from(args), args.reason or "", args.drop_open)
     save(path, ledger)
     print(f"{old['id']} superseded by {new['id']}" + (f"; dropped {', '.join(dropped)}" if dropped else ""))
+    resting_on(ledger, path, [old["id"]])
 
 
 def cmd_obligations(args):
@@ -3184,6 +3191,16 @@ def cmd_list(args):
 def cmd_check(args):
     path = ledger_path(args)
     ledger = load(path)
+    if args.docs:
+        docs = Path(args.docs)
+        if not docs.exists():
+            raise Refusal(f"--docs {args.docs} names no file or directory")
+        found = document_citations(ledger, path, docs)
+        for file, at, ident, _, became in found:
+            print(f"{file}:{at}  cites {ident}, {became}")
+        if not found:
+            print(f"ok: no document under {args.docs} cites a superseded decision")
+        return int(any(whole for _, _, _, whole, _ in found))  # a part superseded is listed and fails nothing
     c = counts(ledger)
     print(f"ok: {path} holds {c['total']} entries, {c['open']} open" if path.exists() else f"ok: no ledger at {path}, "
           "so no decisions")
@@ -3680,6 +3697,89 @@ def cmd_link_candidates(args):
     print_bounded(head, lines, cap, more)
 
 
+# Citations of superseded decisions, in documents and in the lines other scripts hold.
+
+CITATION = re.compile(MENTION.pattern + r"(?!\.[0-9])")  # D4 and the pick D4b cite D4; the follow-up D4.1 does not
+UNREAD_DIRS = (".git", "node_modules", RUNS_DIR)  # where check --docs looks for no document
+
+
+def citation_reader(ledger):
+    """A function of one line of text that gives the superseded decisions it cites, by number, as (id, whole, what
+    became of it): whole says that all of the decision was superseded, not a part. A citation on a line that also
+    names what replaced it is history and is not given."""
+    by_id, parts = {entry["id"]: entry for entry in ledger["entries"]}, part_links(ledger)
+
+    def since(ident):
+        """What has stood in ident's place, in turn."""
+        while link := by_id[ident]["supersededBy"]:
+            ident = link["by"]
+            yield ident
+
+    def read(line):
+        named, found = set(CITATION.findall(line)), []
+        for ident in sorted(named & by_id.keys(), key=number):
+            if chain := list(since(ident)):
+                if not named.intersection(chain):
+                    verb = "replaced" if replaced_ask(by_id[ident]) else "superseded"
+                    now = f"; {chain[-1]} now stands in its place" if len(chain) > 1 else ""
+                    found.append((ident, True, f"which {chain[0]} {verb}{now}"))
+                continue
+            for later, part in parts.get(ident, []):
+                if not named.intersection([later["id"], *since(later["id"])]):
+                    found.append((ident, False, f"which {later['id']} superseded in part: {one_line(part)}"))
+        return found
+
+    return read
+
+
+def document_citations(ledger, path, docs):
+    """(file, line number, id, whole, what became of it) for each such citation in the Markdown at or under docs,
+    leaving out the pages rendered from the ledger at path, its notes files and what a run records."""
+    read, path = citation_reader(ledger), Path(path).resolve()
+    rendered = {path.parent / RENDERED_NAME, path.parent / NOTES_PAGE_NAME}
+    notes = notes_path(path, "D1").parent
+    files = [docs] if docs.is_file() else []
+    for folder, names, found in os.walk(docs):
+        names[:] = [name for name in names if name not in UNREAD_DIRS]
+        files += [Path(folder, name) for name in found if name.lower().endswith((".md", ".markdown"))]
+    out = []
+    for file in sorted(files):
+        where = file.resolve()
+        if not file.is_file() or where in rendered or where.parent == notes:  # a broken link is no document
+            continue
+        text = file.read_text(encoding="utf-8", errors="replace")
+        if text.rstrip().endswith((PAGE_NOTE, NOTES_PAGE_NOTE)):  # a page rendered to another file
+            continue
+        out += [(file, at, *cited) for at, line in enumerate(text.splitlines(), 1) for cited in read(line)]
+    return out
+
+
+def resting_on(ledger, path, idents):
+    """Print, for each decision in idents that a ruling has just superseded whole, what still rests on it: the lines
+    of the repository's Markdown that cite it, and the follow-ups still owed that do."""
+    read, found = citation_reader(ledger), {ident: [] for ident in idents}
+    path = Path(path).resolve()
+    root = repository(path.parent) or (path.parent.parent if path.parent.name == DEFAULT_LEDGER.parent.name else None)
+    if root and idents:
+        try:
+            for file, at, ident, whole, _ in document_citations(ledger, path, root):
+                if whole and ident in found:
+                    found[ident].append(f"  {file.relative_to(root).as_posix()}:{at} cites {ident}")
+        except OSError as err:  # the ruling is saved by now, so this must not read as a refusal
+            print(f"note: the documents were not searched ({err}); run check --docs on them", file=sys.stderr)
+    for entry in ledger["entries"]:
+        for item in entry["consequences"] or []:
+            if item["state"] in OPEN_STATES:
+                said = " ".join(filter(None, (item["what"], item.get("next"))))
+                for ident, whole, _ in read(said):
+                    if whole and ident in found:
+                        found[ident].append(f'  {item["id"]} "{one_line(item["what"], LINE_WIDTH)}" is {item["state"]}')
+    for ident, lines in found.items():
+        if lines:
+            print_bounded([f"Still resting on {ident}:"], lines, LOOKUP_CAP, lambda left:
+                          f"  {left} more not shown; run check --docs on the repository." if left else None)
+
+
 class Parser(argparse.ArgumentParser):
     def error(self, message):
         raise Refusal(f"{message}; see {self.prog} --help")
@@ -3858,7 +3958,9 @@ def build_parser():
     p.add_argument("--not-shown-in", metavar="WHERE", help="only open asks and standing choices whose last showing's "
                    "--where does not contain WHERE, such as this thread's id")
     p.add_argument("--json", action="store_true", help="print the full entries, every field included")
-    command("check", cmd_check)
+    p = command("check", cmd_check, help="check the ledger, or with --docs what cites a superseded decision")
+    p.add_argument("--docs", metavar="PATH", help="list each superseded decision the Markdown at or under PATH "
+                   "cites, and exit 1 when one is superseded whole")
     command("migrate", cmd_migrate)
     p = command("renumber", cmd_renumber)
     p.add_argument("id", metavar="ID", help="the number in the record's file name, which the record will take")
@@ -3896,7 +3998,7 @@ def main(argv=None):
         return 0
     try:
         args = build_parser().parse_args(argv)
-        args.func(args)
+        return args.func(args) or 0
     except Refusal as refusal:
         print("error: " + " ".join(str(refusal).split()), file=sys.stderr)
         return 1
@@ -3908,7 +4010,6 @@ def main(argv=None):
         print("error: " + " ".join(f"{err.filename or ''} cannot be written or read ({err.strerror or err}); check "
                                    "the path and permissions, then repeat the command".split()), file=sys.stderr)
         return 1
-    return 0
 
 
 if __name__ == "__main__":
