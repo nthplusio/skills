@@ -20,7 +20,7 @@ class WakePolicy(unittest.TestCase):
         manual = {"uncollected-command", "ledger-fault", "quality-fault", "queue-fault", "member-fault"}
         eligible = {"freeze", "add-checks", "restore-checks", "observe", "effect", "classify", "reconcile",
                     "reservation", "resend", "lead-task", "stalled-worker", "unverified-worker", "uninspected-worker",
-                    "stale-worker", "unverified-wake", "plan-fix", "follow-up", "ruling-follow-up", "link-ruling", "retained-capacity", "close-worker",
+                    "stale-worker", "unverified-wake", "plan-fix", "follow-up", "ruling-follow-up", "link-ruling", "stale-citation", "retained-capacity", "close-worker",
                     "ask-closure", "integrate", "locate", "launch", "reuse", "plan", "reassess", "review-decisions", "present",
                     "evidence", "report", "diagnose", "finding", "legacy-review", "intake", "directive",
                     "confirm-reading"}

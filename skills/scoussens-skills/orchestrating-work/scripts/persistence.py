@@ -1196,7 +1196,7 @@ def obligations(lead, runs):
                           "review-decisions", "plan"):
                 items.append((kind, slug))
             elif kind in ("diagnose", "reconcile", "retained-capacity", "locate", "plan-fix", "follow-up", "integrate", "reuse",
-                          "finding", "legacy-review", "directive", "intake"):
+                          "finding", "legacy-review", "directive", "intake", "stale-citation"):
                 items.append((kind, f"{slug}/{action['subject']}"))
             elif kind in ("report", "launch") and "lifecycle" in out:
                 items.append((kind, f"{slug}/{action['subject']}"))
