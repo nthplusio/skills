@@ -2737,6 +2737,15 @@ class VersionThreeRun(Workspace):
 
 
 DECISIONS = SKILL / "scripts" / "decisions.py"
+
+
+def keep_version_7(argv, ledger):
+    """Before a test's first submit, give the repository an empty version 7 ledger. A new ledger starts at version 8
+    with that submit, and most tests read and edit the one file of an existing ledger."""
+    if "submit" in argv and not Path(ledger).exists():
+        Path(ledger).parent.mkdir(parents=True, exist_ok=True)
+        Path(ledger).write_text(json.dumps({"schemaVersion": 7, "published": None, "notesPublished": None, "links": [],
+                                            "nextId": 1, "entries": []}))
 # What the forms below say for an ask, besides its question.
 BECAUSE = "The work ships with the next release."
 WHY, NOW = "The plan names no branch, and the lead found two in use.", "Nothing is merged yet."
@@ -2811,6 +2820,7 @@ class Decisions(Workspace):
 
     def decide(self, *args, cwd=None, ledger=True):
         where = ["--ledger", str(self.ledger)] if ledger else []
+        keep_version_7(args, self.ledger)
         done = subprocess.run([sys.executable, "-B", str(DECISIONS), *map(str, args), *where],
                               capture_output=True, text=True, env=self.env, cwd=cwd or self.cwd)
         self.assertEqual(done.returncode, 0, done.stderr)
@@ -3453,7 +3463,7 @@ class DecisionText(unittest.TestCase):
         page = next(line for line in decisions.splitlines() if line.startswith("- **The owner's page.**"))
         for part in ("`render`", "whole", "`run.py report`"):
             self.assertIn(part, page)
-        self.assertIn("`import --question", decisions)
+        self.assertIn("`import <filled form>", decisions)
         self.assertRegex((SKILL / "SKILL.md").read_text(encoding="utf-8"),
                          r"one home of the run's progress[^\n]*decisions page")
         amp = next(line for line in (SKILL / "references" / "amp.md").read_text(encoding="utf-8").splitlines()
@@ -3472,6 +3482,8 @@ class LedgerInTheCheckout(Repository):
         """Run each decisions.py command as the lead does, from the repository's root; what they printed."""
         said = ""
         for args in commands:
+            settings = json.loads((self.root / ".nthplusio-skills/config.json").read_text())["sections"]["decisions"]
+            keep_version_7(args, self.root / ".nthplusio-skills" / settings.get("ledger", "decisions.json"))
             done = subprocess.run([sys.executable, "-B", str(DECISIONS), *args], capture_output=True, text=True,
                                   env=self.env, cwd=self.root)
             self.assertEqual(done.returncode, 0, done.stderr)

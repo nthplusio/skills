@@ -123,6 +123,7 @@ class AmpSavedFile(SavedFile, AmpFixture):
     host, lead, principal = "Amp", "lead", "owner"
 
     def ledger(self, *args):
+        test_run.keep_version_7(args, self.root / ".nthplusio-skills/decisions.json")
         subprocess.run([sys.executable, "-B", test_run.DECISIONS, *args, "--ledger",
                         self.root / ".nthplusio-skills/decisions.json"], env=self.env, capture_output=True, check=True)
 
@@ -180,6 +181,7 @@ class CardFixture(RequestFixture):
         return f"Limit goal {goal} to {limit} worker {starts}.", f"Remove the worker start limit for goal {goal}."
 
     def ledger(self, *args):
+        test_run.keep_version_7(args, self.root / ".nthplusio-skills/decisions.json")
         return subprocess.check_output([sys.executable, "-B", test_run.DECISIONS, *args, "--ledger",
                                         self.root / ".nthplusio-skills/decisions.json"], env=self.env, text=True).strip()
 
