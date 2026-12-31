@@ -2516,7 +2516,8 @@ class Run:
             "linking": {held for _, held in unlinked.values()},
             "referrals": {i["id"]: f"Record the answer with `{self.decisions_cli('resolve', i['id'], '--outcome <answer>')}`."
                           for i in follow if i["state"] == "referred"},
-            "steps": self.steps(out), "ledgerCheck": self.decisions_cli("check"), "retireHold": RECOVERY_HOLD,
+            "steps": self.steps(out), "ledgerCheck": self.decisions_cli("check"),
+            "retireHold": recovery_hold(self, out.get("storage")),
             **{key: f"{CLI} {command} {ws} --writer {shell_word(writer)} --seen {self.token}" for key, command in (
                 ("inspect", "inspect"), ("close", "close"), ("reviewDecisions", "review-decisions"))},
             "reconcile": f"{CLI} reconcile {ws}",
@@ -5587,8 +5588,39 @@ def shared_capacity(run, pool, claims=None, disposals=None, paths=None):
     return {**lifecycle().capacity(runs, pool), "unreadable": unreadable}
 
 
-RECOVERY_HOLD = ("Hold external effects until a verified durable checkpoint exists. Resume with an owner-approved "
-                 "--store outside the workspace or repair the existing store and run checkpoint.")
+STORE_LINE = re.compile(r"^- \*\*Store\.\*\* Where `(\w+)` is set, `([^`]+)`", re.M)
+
+
+def store_folder(run):
+    """Where this lead keeps its checkpoints when nobody named a folder: the one its harness's reference names for
+    this host, else one in the user's own state folder."""
+    harness, intake = run.meta["harness"], sibling("intake")
+    try:
+        saved = (harness_facts.load(run.meta["root"] or ".") or {}).get("harnesses", {})
+    except ValueError:
+        saved = {}
+    key = harness_facts.find(saved, harness)
+    known = {harness_facts.slug(name) for name in (harness, intake.session_host(run.meta["writer"])) if name}
+    for name in sorted(known | (harness_facts.names(key, saved[key]) if key else set())):
+        path = SKILL / "references" / f"{name}.md"
+        named = STORE_LINE.search(path.read_text(encoding="utf-8")) if path.is_file() else None
+        if named and os.environ.get(named[1]):
+            return Path(run.meta["root"]) / named[2]
+    root = Path(run.meta["root"] or run.workspace.parent.parent).resolve()  # one lead may work in two repositories
+    return (Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state") / "orchestrate"
+            / f"{root.name}-{hashlib.sha256(str(root).encode()).hexdigest()[:8]}")
+
+
+def recovery_hold(run, storage):
+    """Why an effect waits for a checkpoint, and the one command that makes it. The lead runs it without asking."""
+    who = f"--root {shell_word(run.workspace.resolve().parent.parent)} --handle {shell_word(run.meta['writer'])}"
+    hold = "Hold external effects until a verified durable checkpoint exists. Run"
+    if (storage or {}).get("class") == "durable":
+        return f"{hold} `{CLI} checkpoint {who}` yourself" + (f" ({storage['fault']})." if storage.get("fault") else ".")
+    store = sibling("persistence")
+    folder = store.store_dir(os.environ.get(store.STORE_ENV)) or store_folder(run)
+    return (f"{hold} `{CLI} resume {who} --store {shell_word(folder)}` yourself; where the run keeps its records is "
+            "your choice. Then observe the workers again.")
 
 
 def reconcile_host(run, data, storage, view):
@@ -5607,7 +5639,8 @@ def reconcile_host(run, data, storage, view):
                 reason = str(err)
         elif action["do"] == "archive":
             why, _ = archive_gate(run, data, action["handle"], at)
-            reason = view.pause or why or (run.tracks_closeout and not storage.get("current") and RECOVERY_HOLD)
+            reason = view.pause or why or (run.tracks_closeout and not storage.get("current")
+                                            and recovery_hold(run, storage))
         elif action["do"] == "record-close":
             action["command"] = (f"{CLI} record-close {shell_word(run.workspace.resolve())} "
                                  f"--writer {shell_word(run.meta['writer'])} --seen {run.token} --evidence {action['evidence']}")
@@ -5868,8 +5901,9 @@ def cmd_effect(args):
             if action not in lc.GUARDED:
                 raise Refusal("name a concrete guarded action before acting")
             needs_store = run.tracks_closeout or action == "delete"
-            if op and needs_store and not (sibling("persistence").run_health(run.workspace) or {}).get("current"):
-                raise Refusal("hold the effect until its intent has a verified durable checkpoint")
+            if op and needs_store and not (storage := sibling("persistence").run_health(run.workspace) or {}).get("current"):
+                raise Refusal("hold the effect until its intent has a verified durable checkpoint. "
+                              + recovery_hold(run, storage))
             if not target:
                 raise Refusal("--intend needs --target")
             if action == "archive":
@@ -5944,8 +5978,8 @@ def cmd_effect(args):
                 return {"ok": True, "operation": op, "duplicate": True,
                         "advice": f"{op['id']} is already on record as {op['status']}; do not run the effect again. "
                                   + ("Settle it with what the host shows." if op["status"] != "done" else "")}
-            if needs_store and not (sibling("persistence").run_health(run.workspace) or {}).get("current"):
-                raise Refusal(RECOVERY_HOLD)
+            if needs_store and not (storage := sibling("persistence").run_health(run.workspace) or {}).get("current"):
+                raise Refusal(recovery_hold(run, storage))
             lc.save(run.workspace, data)
             return {"ok": True, "operation": op, "duplicate": False,
                     "next": f"run effect --check {op['id']} right before you execute it, then settle it"}

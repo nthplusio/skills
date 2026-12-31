@@ -1,8 +1,16 @@
 """What the owner's kickoff answers let the lead do without another grant: push and open a pull
-request."""
+request. And the one command that lets an effect run when no checkpoint protects it yet."""
+
+import json
+import shlex
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
 
 from test_lifecycle import OWNER
-from test_run import Workspace, task
+from test_run import SCRIPT, Workspace, task
+import test_workspace
 
 ALLOWS = {"pushBranches": True, "openPullRequest": True, "offLimits": []}
 
@@ -62,3 +70,60 @@ class Answers(Effects):
             self.assertIn("no authenticated grant", self.denied(action, "feature"))
         self.rule("msg-1", "push", "feature")
         self.effect("push", "feature")
+
+class Store(Effects):
+    """A seated run, whose effects wait for a checkpoint."""
+
+    def setUp(self):
+        super().setUp()
+        self.state_home = tempfile.TemporaryDirectory()
+        self.addCleanup(self.state_home.cleanup)
+        self.env["XDG_STATE_HOME"] = self.state_home.name
+        for name in ("ORCHESTRATE_STORE", "AMP_ORB"):
+            self.env.pop(name, None)
+
+    def command(self, words):
+        command, = [part for part in words.split("`") if " --handle " in part]
+        return shlex.split(command)
+
+    def run_command(self, words):
+        done = subprocess.run(self.command(words), capture_output=True, text=True, env=self.env)
+        self.assertEqual(done.returncode, 0, done.stderr)
+
+    def test_the_hold_names_one_command_and_a_push_follows_it(self):
+        self.start(test_workspace.Assignment.research, authority=ALLOWS)
+        why = self.denied("push", "feature")
+        self.assertIn("until a verified durable checkpoint exists", why)
+        self.assertNotIn("owner", why)
+        self.assertTrue(self.command(why)[-1].startswith(str(Path(self.state_home.name) / "orchestrate")))
+        self.assertEqual(self.ok("next")["pendingEffects"], [])
+        self.run_command(why)
+        self.assertTrue(self.ok("next")["storage"]["current"])
+        op = self.effect("push", "feature")["operation"]["id"]
+        # The protection stands: without a current checkpoint the same effect waits again.
+        for path in Path(self.state_home.name).rglob("checkpoints/*/*.json"):
+            path.write_text("{}")
+        self.assertIn("checkpoint --root", self.refused("effect", "--check", op, *self.write_args()))
+        self.assertIn("until a verified durable checkpoint exists", self.denied("push", "other"))
+
+    def test_the_folder_is_the_one_the_environment_or_the_adapter_names(self):
+        self.harness = "Amp"
+        self.start(test_workspace.Assignment.research, authority=ALLOWS)
+        self.env["AMP_ORB"] = "1"
+        self.assertIn(str((self.root / ".amp/in/orb-backup").resolve()), [str(Path(w).resolve()) for w in
+                                                                        self.command(self.denied("push", "feature"))])
+        self.env["ORCHESTRATE_STORE"] = str(self.root / "named")
+        self.assertIn(str((self.root / "named").resolve()), self.command(self.denied("push", "feature")))
+
+    def test_a_held_close_names_the_command_too(self):
+        self.start(test_workspace.Assignment.research, authority={**ALLOWS, "closeWorkers": False})
+        self.run_command(f"`{sys.executable} -B {SCRIPT} resume --root {self.root} --handle lead`")
+        self.ok("adopt", "--handle-id", "T-old", "--note", "Work retained in the report")
+        self.rule("msg-1", "archive", "T-old")
+        listing = Path(self.briefs.name) / "listing.json"
+        listing.write_text(json.dumps({"workers": [{"handle": "T-old", "state": "idle", "archived": False, "uniqueEvidence": []}]}))
+        self.ok("observe", "--source", "host", "--file", listing, *self.write_args())
+        hold, = self.ok("reconcile")["holds"]
+        step, = [s for s in self.ok("next")["doNow"] if "T-old" in s]
+        for words in (hold["why"], step, self.denied("archive", "T-old")):
+            self.assertIn("resume", self.command(words))
