@@ -1,4 +1,4 @@
-<!-- orchestration-plan: decision-records-build e92a871a4fc23e74996448bf410a9b29ab83ac471e28eeb9684ab9926ad43f83 -->
+<!-- orchestration-plan: decision-records-build cd5a0e8a388aa3c1a5634b36e13f2a46bfe7d43f6b88e2189be949d64ee70aba -->
 # Decisions become checked records any agent can look up
 
 orchestrate the work
@@ -165,7 +165,7 @@ orchestrate the work
   - The new or changed regression test fails on the plain merge of the two branches, and `npm run verify` exits 0 on the task's head commit.
   - Verify: Run `python3 -B -m unittest discover -s skills/scoussens-skills/orchestrating-work/evals` and `npm run verify`. By hand in a scratch run: add a card with `--recommend b`, answer it 'All recommended', and print the brief.
   - Commit: 7c6663eede2e9ea2434a07178b953c1ba8bf4466
-- card-findings (pending): Fix two shortcomings the card work reported: a long recommended option leaves almost no room for the reason, and the tracking-projects overview drops the reason or prints 'None.'.
+- card-findings (running): Fix two shortcomings the card work reported: a long recommended option leaves almost no room for the reason, and the tracking-projects overview drops the reason or prints 'None.'.
   - Depends on: callers
   - A card whose recommended option is 30 words long saves with a 25-word reason on a version 7 and on a version 8 ledger, a 26-word reason is refused naming the cap, and a card already in a ledger prints byte-identical text.
   - The tracking-projects overview shows the recommended option's text with its reason, and for a card with no recommendation it gives the stated reason in place of 'Recommended: None.'.
@@ -223,13 +223,14 @@ orchestrate the work
   - The handoff gives, for delivery and for design rulings, a scratch run set up with a reader where the lead's word is refused under each thing tried, or a defect naming the run and commands where it was accepted.
   - The handoff shows a requirement change, a limitation, a launch limit, a grant, a goal approval and a lead transfer each refused on the lead's word in a run with no reader, and a run set up before the change behaving as at dee2641.
   - The handoff gives, for Claude Code, Codex, Cursor and an invented harness name, the commands walked from claim to `stop-check` and whether any step demanded something the harness cannot produce.
-- exact-options (running): Make a launch-limit or requirement card with three or more exact options writable on a checked form again, by letting the approval form take two or more options.
+- exact-options (integrated): Make a launch-limit or requirement card with three or more exact options writable on a checked form again, by letting the approval form take two or more options.
   - Depends on: callers
   - A launch-limit card and a requirement card with three options are each written through `new` and `submit` on the approval form, on a version 7 and on a version 8 ledger, and the recorder records the owner's answer to the third option as it does for the first two.
   - The approval form refuses a single option, and the choice form still refuses an option without `then`.
   - No test in the pack writes a three-option requirement or launch-limit card by editing the ledger file.
   - Each new regression test fails on the starting commit, the five copies of decisions.py are byte-identical, the words in the two skills' SKILL.md and references total no more than at the starting commit, and `npm run verify` exits 0 on the task's head commit.
   - Verify: Run the unittest discovery for decision-needed and orchestrating-work's test_intake, then `npm run verify`. By hand: submit a three-option launch-limit card on the approval form on both ledger versions.
+  - Commit: fa6d70daf3f0d8d5b5781239331f435e68878152
 
 ## Outcomes
 
@@ -237,17 +238,17 @@ orchestrate the work
 - O2 · current (planned) · R5 · One answer command records a ruling and the whole decision it supersedes · cards, check-pr1
 - O3 · current (planned) · R8 · A brief gives each ruling as its question and what holds, and briefs already sent stay current · brief-lines, check-pr1
 - O4 · current (planned) · R13 · Pull request 1 is open with full verification passing and trials no worse than main · trials-pr1, check-pr1
-- O5 · upcoming (planned) · R2 · The recommendation is a flag on one option with its reason inside (pull request 2: option objects in schema 8) · forms, check-pr2 · waits on trials-pr2, card-findings, exact-options
-- O6 · upcoming (planned) · R3, A3 · Every decision is written through one of five checked templates with `new` and `submit` (pull request 2) · forms, callers, check-pr2 · waits on trials-pr2, card-findings, exact-options
-- O7 · upcoming (planned) · R4, A4 · Each decision is one script-written JSON file behind the same `load()`, with a token over the records (pull request 2) · record-files, check-pr2 · waits on trials-pr2, card-findings, exact-options
-- O8 · upcoming (planned) · R6 · An answer in the owner's own words is kept verbatim with one `holds` sentence shown once (pull request 2) · own-words, check-pr2 · waits on trials-pr2, card-findings, exact-options
-- O9 · upcoming (planned) · R9 · A ledger changes format only through an explicit `migrate`, rehearsed on the copy (pull request 2) · record-files, forms, check-pr2 · waits on trials-pr2, card-findings, exact-options
+- O5 · upcoming (planned) · R2 · The recommendation is a flag on one option with its reason inside (pull request 2: option objects in schema 8) · forms, check-pr2 · waits on trials-pr2, card-findings
+- O6 · upcoming (planned) · R3, A3 · Every decision is written through one of five checked templates with `new` and `submit` (pull request 2) · forms, callers, check-pr2 · waits on trials-pr2, card-findings
+- O7 · upcoming (planned) · R4, A4 · Each decision is one script-written JSON file behind the same `load()`, with a token over the records (pull request 2) · record-files, check-pr2 · waits on trials-pr2, card-findings
+- O8 · upcoming (planned) · R6 · An answer in the owner's own words is kept verbatim with one `holds` sentence shown once (pull request 2) · own-words, check-pr2 · waits on trials-pr2, card-findings
+- O9 · upcoming (planned) · R9 · A ledger changes format only through an explicit `migrate`, rehearsed on the copy (pull request 2) · record-files, forms, check-pr2 · waits on trials-pr2, card-findings
 - O10 · current (planned) · R7, A2 · Bounded lookups `find`, `show`, `trace` and `for-task`, with partial supersession traced (pull request 3) · lookups, brief-snapshot, check-final
-- O11 · upcoming (planned) · R10 · `check --docs` reports citations of superseded decisions (pull request 4) · doc-check, check-final · waits on brief-snapshot, trials-pr2, lookups, trials-pr3, doc-check, trials-final, close-without-store, card-findings, reader-recorded, check-neutral, exact-options
-- O12 · upcoming (planned) · R11 · `stop-check` holds the lead until a new ruling has a follow-up or a recorded 'nothing follows' (pull request 4) · ruling-follow-up, check-final · waits on trials-pr2, lookups, brief-snapshot, trials-pr3, doc-check, trials-final, close-without-store, card-findings, reader-recorded, check-neutral, exact-options
+- O11 · upcoming (planned) · R10 · `check --docs` reports citations of superseded decisions (pull request 4) · doc-check, check-final · waits on brief-snapshot, trials-pr2, lookups, trials-pr3, doc-check, trials-final, close-without-store, card-findings, reader-recorded, check-neutral
+- O12 · upcoming (planned) · R11 · `stop-check` holds the lead until a new ruling has a follow-up or a recorded 'nothing follows' (pull request 4) · ruling-follow-up, check-final · waits on trials-pr2, lookups, brief-snapshot, trials-pr3, doc-check, trials-final, close-without-store, card-findings, reader-recorded, check-neutral
 - O13 · current (planned) · R12 · The two skills' reading load on the last pull request's head is within 10% of main · callers, lookups, check-final
 - O14 · current (planned) · R5 · A ruling supersedes a named part of an earlier decision in the same save, and `trace` shows that history (pull requests 2 and 3) · forms, lookups, check-final
-- O15 · upcoming (planned) · R13 · Pull requests 2, 3 and 4 are open with full verification passing and trials no worse than main · trials-pr2, trials-pr3, trials-final, check-pr2, check-final · waits on card-findings, exact-options, brief-snapshot, doc-check, close-without-store, reader-recorded, trials-pr2, lookups, trials-pr3, trials-final, check-neutral
+- O15 · upcoming (planned) · R13 · Pull requests 2, 3 and 4 are open with full verification passing and trials no worse than main · trials-pr2, trials-pr3, trials-final, check-pr2, check-final · waits on card-findings, brief-snapshot, doc-check, close-without-store, reader-recorded, trials-pr2, lookups, trials-pr3, trials-final, check-neutral
 
 ## Decisions
 
