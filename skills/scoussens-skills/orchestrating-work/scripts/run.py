@@ -5364,6 +5364,9 @@ def store_hold(run, action, target, storage, hold=RECOVERY_HOLD):
         return None
     if action != "archive" or not storage or storage.get("class") != "local-only":
         return hold
+    if os.environ.get(sibling("persistence").STORE_ENV):
+        return (f"{target} cannot close yet: {sibling('persistence').STORE_ENV} names a store this run does not use "
+                f"yet; run resume. {hold}")
     uses = {r["name"]: (r, e) for r in run.rows.values() for e in r["history"] if e["agentId"] == target}  # latest wins
     why = None if uses else "no task of this run was dispatched to it"
     for name, (row, entry) in uses.items():

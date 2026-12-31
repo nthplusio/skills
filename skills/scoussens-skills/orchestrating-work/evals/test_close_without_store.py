@@ -227,6 +227,19 @@ class Held(Closing):
                 self.work(name, branch=branch, checks=None if who == "reader" else "done")
                 self.assertHeld(f"T-{name}", f"{name} attempt 1 changed no files, so its handoff is its only result")
 
+    def test_a_store_the_environment_names_but_the_lead_has_not_resumed_with(self):
+        self.open(build("done"))
+        self.safe()
+        store = tempfile.TemporaryDirectory()
+        self.addCleanup(store.cleanup)
+        self.env["ORCHESTRATE_STORE"] = store.name
+        offered, holds = self.offered()
+        self.assertEqual(offered, set())
+        for why in (holds["T-done"], self.intend("T-done", call=self.refused)):
+            self.assertIn("ORCHESTRATE_STORE names a store this run does not use yet; run resume", why)
+            self.assertIn("Hold external effects until a verified durable checkpoint exists", why)
+        self.assertEqual(list(Path(store.name).iterdir()), [])
+
     def test_an_adopted_worker_even_with_the_owner_agreeing(self):
         self.open(build("done"))
         self.safe()
