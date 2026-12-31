@@ -145,19 +145,24 @@ def claim(run, args):
                       f"{'; '.join(obstacles(run, view, refused))}. Inspect existing claims before resending")
     if not decisions.publication_status(run.ledger, run.ledger_file)["ready"]:
         raise Refusal("publish the current decision page before claiming a card")
-    if args.role == "lead" and intake.lead_host(run) and view["askNext"] in args.decision:
-        key = view["askNext"]
-        entry = quality.entry(run.ledger, key)
-        place = next((p for p in decisions.ranked(run.ledger, run.ledger_file) if p["id"] == key), None)
-        detail = decisions.notes_shown(run.ledger, run.ledger_file, entry)
-        body = "\n".join(decisions.card_lines(entry, detail, place=place))
-        try:
-            amp_cards.check_card(body)
-            if not amp_cards.matches(entry, body):
-                raise Refusal("ambiguous card heading")
-        except Refusal as error:
-            raise Refusal(f"{key}: the recorder cannot read the card: {error}. Use decisions.py edit to simplify the Markdown, "
-                          "render and publish again, then retry claim-card.") from error
+    if args.role == "lead" and intake.lead_host(run):
+        places = {p["id"]: p for p in decisions.ranked(run.ledger, run.ledger_file)}
+        for key in args.decision:  # a claim locks the words, so refuse what no receipt could later confirm
+            entry = quality.entry(run.ledger, key)
+            detail = decisions.notes_shown(run.ledger, run.ledger_file, entry)
+            body = "\n".join(decisions.card_lines(entry, detail, place=places.get(key)))
+            try:
+                if entry["kind"] == "ask":
+                    amp_cards.check_card(body)
+                    readable = amp_cards.matches(entry, body)
+                else:
+                    amp_cards.check_card(body, choices_only=True)
+                    readable = amp_cards.shows_line(entry, body)
+                if not readable:
+                    raise Refusal("ambiguous card heading or line")
+            except Refusal as error:
+                raise Refusal(f"{key}: the recorder cannot read the card: {error}. Use decisions.py edit to simplify "
+                              "the Markdown, render and publish again, then retry claim-card.") from error
     destination = run.lead["handle"]
     presenter_host = None
     if args.role != "lead":

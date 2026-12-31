@@ -2686,6 +2686,12 @@ class ChoiceLines(CardFixture):
         self.assertEqual(self.reconcile(claim, "listing")["receipt"]["state"], "absent")
         self.assertNotIn(claim["id"], self.owed())
 
+    def test_a_line_no_receipt_could_confirm_is_refused_before_it_is_claimed(self):
+        self.choose("Keep the newer date.", why="The <b>later</b> source is newer.")
+        self.assertIn("HTML tag", self.claim("D1", call=self.refused))
+        lead = json.loads((self.workspace.parent / "leads/lead.json").read_text())
+        self.assertEqual(lead.get("presentations", []), [])
+
 
 class RequirementCards(CardFixture):
     first, second, third = "Do not invent a date.", "Cite two sources.", "Use local time."
