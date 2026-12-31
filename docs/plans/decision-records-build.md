@@ -1,4 +1,4 @@
-<!-- orchestration-plan: decision-records-build 4a27468607df0f584ade95319474d118e8486a0cd3cd159e0371a0e87878e97f -->
+<!-- orchestration-plan: decision-records-build 3e6ea7a1b3e8630a80b67e1611da8293b696bbdf7307119c23f55aab073c535e -->
 # Decisions become checked records any agent can look up
 
 orchestrate the work
@@ -213,7 +213,7 @@ orchestrate the work
   - For each case the handoff says drop, no drop, or fails on both sides, by the rule in the brief, and for any drop gives the path of each failing reply.
   - No repository file changed, and copies of the results and failing replies are under .amp/in/trials-pr1-sonnet/ in the worker's checkout.
   - Verify: Read each results.json and the saved replies; rerun `python3 scripts/trial.py grade` on each directory.
-- reader-recorded (success): Make a run decide whether the lead's conversation can be read from what the run recorded when it was set up, so the lead's word is taken for delivery and design rulings only in runs set up without a reader, and say so to whoever resumes the run.
+- reader-recorded (running): Make a run decide whether the lead's conversation can be read from what the run recorded when it was set up, so the lead's word is taken for delivery and design rulings only in runs set up without a reader, and say so to whoever resumes the run.
   - Depends on: harness-neutral
   - In a run set up for a harness with no reader, with AMP_CURRENT_THREAD_ID or CLAUDE_CODE_SESSION_ID set in the environment to another handle, `reconcile-card` on the lead's word and `link-ruling --purpose design` from the ledger both succeed.
   - In a run set up for a harness that has a reader, with those variables unset, `reconcile-card` with a bare message link and `link-ruling --purpose design` from the ledger alone are both refused with nothing saved, and a run set up before this code behaves as it did at commit dee2641.
@@ -253,7 +253,7 @@ orchestrate the work
   - The handoff gives the word count of decision-needed's and orchestrating-work's SKILL.md and references before and after, and the total has not grown.
   - Verify: Run the changed skills' unittest discovery with the session variables unset, then `npm run verify`.
   - Commit: cc97c535aced5b4637a1e2629976f532d334e832
-- review-fixes (running): Make the stack pass CI on Python 3.12 and settle each claim the automated review raised on pull requests 2 to 4: reproduce it with a failing test and fix it, or show why it does not hold.
+- review-fixes (integrated): Make the stack pass CI on Python 3.12 and settle each claim the automated review raised on pull requests 2 to 4: reproduce it with a failing test and fix it, or show why it does not hold.
   - Depends on: due-fixes
   - `npm run verify` exits 0 on the task's head commit, which descends from the starting commit, once with Python 3.12 as `python3` and once with Python 3.11; the handoff holds both JSON results and the Python version of each.
   - The first commit makes `--supersedes-part` with one value refused by name on Python 3.11 and 3.12, stores no flag as a part, and changes only the five decisions.py copies and files under decision-needed/evals.
@@ -261,6 +261,7 @@ orchestrate the work
   - Each claim that reproduced has a test that fails on the starting commit and passes on the head.
   - The handoff gives the word count of decision-needed's and orchestrating-work's SKILL.md and references before and after, and the total has not grown.
   - Verify: Run every skill's unittest discovery on Python 3.12 with the session variables unset, then `npm run verify` on 3.12 and on 3.11.
+  - Commit: e91b15b39d40e35077017d0b38585a83872c1cc5
 - pr1-shallow-tests (running): Make pull request 1's branch pass its own tests in a checkout without Git history, which is how CI runs them, without changing what the tests prove when history is present.
   - Depends on: brief-recommended
   - In a `git clone --depth 1` of the task's head commit, every test in orchestrating-work/evals/test_upgrade.py passes on Python 3.12 and on Python 3.11; the handoff holds both summaries, and the 16 failures and 2 errors reproduced on the starting commit the same way.
@@ -310,11 +311,11 @@ orchestrate the work
 - O7 · current (planned) · R4, A4 · Each decision is one script-written JSON file behind the same `load()`, with a token over the records (pull request 2) · record-files, check-pr2
 - O8 · current (planned) · R6 · An answer in the owner's own words is kept verbatim with one `holds` sentence shown once (pull request 2) · own-words, check-pr2
 - O9 · current (planned) · R9 · A ledger changes format only through an explicit `migrate`, rehearsed on the copy (pull request 2) · record-files, forms, check-pr2
-- O10 · upcoming (planned) · R7, A2 · Bounded lookups `find`, `show`, `trace` and `for-task`, with partial supersession traced (pull request 3) · lookups, brief-snapshot, check-final · waits on trials-final, close-without-store, reader-recorded, check-neutral, review-fixes, pr1-shallow-tests, check-authority, neutral-findings
-- O11 · upcoming (planned) · R10 · `check --docs` reports citations of superseded decisions (pull request 4) · doc-check, check-final · waits on trials-final, close-without-store, reader-recorded, check-neutral, review-fixes, pr1-shallow-tests, check-authority, neutral-findings
-- O12 · upcoming (planned) · R11 · `stop-check` holds the lead until a new ruling has a follow-up or a recorded 'nothing follows' (pull request 4) · ruling-follow-up, check-final · waits on trials-final, close-without-store, reader-recorded, check-neutral, review-fixes, pr1-shallow-tests, check-authority, neutral-findings
-- O13 · upcoming (planned) · R12 · The two skills' reading load on the last pull request's head is within 10% of main · callers, lookups, check-final · waits on trials-final, close-without-store, reader-recorded, check-neutral, review-fixes, pr1-shallow-tests, check-authority, neutral-findings
-- O14 · upcoming (planned) · R5 · A ruling supersedes a named part of an earlier decision in the same save, and `trace` shows that history (pull requests 2 and 3) · forms, lookups, check-final · waits on trials-final, close-without-store, reader-recorded, check-neutral, review-fixes, pr1-shallow-tests, check-authority, neutral-findings
+- O10 · upcoming (planned) · R7, A2 · Bounded lookups `find`, `show`, `trace` and `for-task`, with partial supersession traced (pull request 3) · lookups, brief-snapshot, check-final · waits on trials-final, close-without-store, reader-recorded, check-neutral, pr1-shallow-tests, check-authority, neutral-findings
+- O11 · upcoming (planned) · R10 · `check --docs` reports citations of superseded decisions (pull request 4) · doc-check, check-final · waits on trials-final, close-without-store, reader-recorded, check-neutral, pr1-shallow-tests, check-authority, neutral-findings
+- O12 · upcoming (planned) · R11 · `stop-check` holds the lead until a new ruling has a follow-up or a recorded 'nothing follows' (pull request 4) · ruling-follow-up, check-final · waits on trials-final, close-without-store, reader-recorded, check-neutral, pr1-shallow-tests, check-authority, neutral-findings
+- O13 · upcoming (planned) · R12 · The two skills' reading load on the last pull request's head is within 10% of main · callers, lookups, check-final · waits on trials-final, close-without-store, reader-recorded, check-neutral, pr1-shallow-tests, check-authority, neutral-findings
+- O14 · upcoming (planned) · R5 · A ruling supersedes a named part of an earlier decision in the same save, and `trace` shows that history (pull requests 2 and 3) · forms, lookups, check-final · waits on trials-final, close-without-store, reader-recorded, check-neutral, pr1-shallow-tests, check-authority, neutral-findings
 - O15 · current (planned) · R13 · Pull requests 2, 3 and 4 are open with full verification passing and trials no worse than main · trials-pr2, trials-pr3, trials-final, check-pr2, check-final
 
 ## Decisions
