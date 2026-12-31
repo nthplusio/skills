@@ -2188,8 +2188,10 @@ def cmd_submit(args):
     in_parts = isinstance(ledger, Ledger)
     template, form = form_from(args)
     hints = hints_in(blank_form(template, True)) | hints_in(blank_form(template, False))
+    blank = isinstance(form.get("blocks"), list) and any(str(name).strip() == "" for name in form["blocks"])
     form = filled({key: value for key, value in form.items() if key != "template"}, hints) or {}
     faults = form_problems(template, form, in_parts)
+    faults += ["blocks holds a blank name; name the work that waits, or leave it out"] if blank else []
     args.kind = "decided" if template == "decided" else "ask"
     old = find(ledger, args.edit or args.replace, path) if args.edit or args.replace else None
     if old:

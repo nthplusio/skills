@@ -414,6 +414,14 @@ class ChangingACard(FormsTest):
                 self.assertEqual(done.code, 0, done.err)
                 self.assertEqual(self.card("D2"), card)
 
+    def test_a_blank_block_is_refused_rather_than_clearing_what_waits(self):
+        self.start(7)
+        self.saved(self.choice(blocks=["lint"]))
+        self.ok("shown", "D2", "--where", "reply 1")
+        before = self.files()
+        self.refused(self.give("replace", "D2", self.choice(why="It moved.", blocks=[" "])), "blank name")
+        self.assertEqual(self.files(), before)
+
     def test_a_recommendation_that_names_no_option_is_never_saved_as_its_opposite(self):
         # The fixture's D2 recommends in free text, as `add --recommendation` used to record it.
         self.fresh("free-text")
