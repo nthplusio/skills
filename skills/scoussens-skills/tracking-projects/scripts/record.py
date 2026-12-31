@@ -697,13 +697,16 @@ def overview(record: dict, ledger: dict | None = None) -> str:
 
     def question_summary(e, linked_title=False):
         hold = ", ".join(one_line(b) for b in e["blocks"]) or "nothing yet"
-        rec = spell_option(one_line(e["recommendation"]), e["options"])
+        said = plain(spell_option(one_line(e["recommendation"]), e["options"]))
+        none = decisions_module().NO_RECOMMENDATION + " "  # what follows it is why nothing is recommended
+        advice = f"No recommendation: {said.removeprefix(none)}" if said.startswith(none) else \
+            f"Recommended: {said or 'No recommendation yet.'}"
         title = html.escape(title_of(e))
         if linked_title:
             title = f'<button type="button" class="card-link" data-target="decision-{e["id"]}">{title}</button>'
         return (
             f'<span class="ask"><strong>{title}</strong>'
-            f'<span class="rec">Recommended: {html.escape(first_sentence(plain(rec))) if plain(rec) else "No recommendation yet."}</span></span>'
+            f'<span class="rec">{html.escape(advice)}</span></span>'
             f'<span class="hold"><span class="lbl">Holding up</span>{html.escape(one_line(hold, 160))}</span>'
         )
 
