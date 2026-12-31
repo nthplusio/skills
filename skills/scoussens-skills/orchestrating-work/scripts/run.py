@@ -1062,8 +1062,9 @@ def inbox_issue(run, row, slot, state):
         matching_terms = [b for b in eligible if b.get("criteria") == inbox.get("criteria")] or eligible
         matches = [binding["issued"]] if binding.get("issued") in matching_terms else matching_terms
     # Identical text can still have different final inputs. Do not break a tie by draft order.
-    # The block format is not a difference: a block without rulings reads the same in each.
-    terms = [{k: v for k, v in b.items() if k not in ("at", "assignmentDigest", "blockFormat")} for b in matches]
+    # The block format is not a difference: a block without rulings reads the same in each. Neither is a change to a
+    # quoted decision past the point where the brief cut it.
+    terms = [{k: v for k, v in b.items() if k not in ("at", "assignmentDigest", "blockFormat", "snapshot")} for b in matches]
     return matches[0] if matches and all(t == terms[0] for t in terms) else {}
 
 
@@ -1116,6 +1117,9 @@ class Run:
         self.pause = self.pauses.get("goal") or self.pauses.get(self.workspace.name)
         # In the ledger's priority order, which every list of asks below keeps.
         self.asks = sibling("decisions").open_asks(self.ledger, self.ledger_file) if self.ledger else []
+        # Answered in the owner's own words and not yet read back to them: a task waits on one as on an open ask.
+        self.to_confirm = [{"id": e["id"], "question": e["question"], "blocks": e["blocks"], "toConfirm": True}
+                           for e in (self.ledger or {}).get("entries", []) if sibling("decisions").to_confirm(e)]
         slug = self.plan.get("rootSlug")
         self.prefix = f"{slug}/" if isinstance(slug, str) else None  # a block names this run's task after it
         self.limits = None
@@ -1138,8 +1142,9 @@ class Run:
         return " ".join([DECISIONS_CLI, command, *rest, *where])
 
     def holds(self, name):
-        """The open asks whose blocks name this run's task name, as <rootSlug>/<name>."""
-        return [ask for ask in self.asks if self.prefix and self.prefix + name in ask["blocks"]]
+        """The open asks, and the decisions to confirm, whose blocks name this run's task name, as
+        <rootSlug>/<name>."""
+        return [ask for ask in self.asks + self.to_confirm if self.prefix and self.prefix + name in ask["blocks"]]
 
     def decision_hold(self, row):
         """The open asks that hold row back: each one whose blocks names it, while it has an attempt still to
@@ -1279,6 +1284,10 @@ class Run:
                      if self.tasks.get(name, {}).get("support") and not self.superseded(name)
                      and not coordination.is_monitor(self.tasks[name])
                      and row["status"] == "handed-off" and row["handoffPath"]}
+        # A handoff cannot write the ledger, so each decision it proposes waits here for the lead to record or reject.
+        proposals.update({f"{source}:{item['id']}": {**item, "handoff": entry["handoffPath"]}
+                          for source, _, entry in sibling("findings").attempts(self)
+                          for item in entry.get("proposedDecisions", [])})
         # The ledger preserves the original words. An edited source must invalidate the same descendants as an edit there.
         review_run = self
         rulings = getattr(self, "goal", {}).get("rulings", {})
@@ -1294,6 +1303,14 @@ class Run:
                 review_run, entries, areas, labels, proposals, sibling("directives").inputs(self), plan_digest)
         except ValueError as err:
             return {"fault": str(err)}
+        # A new ruling may replace decisions it never linked, so the review reconsiders the likely ones with it.
+        # An answered ask cannot be edited, so a change to a decision that holds a ruling is that ruling arriving.
+        ruled = {e["id"] for e in (self.ledger or {}).get("entries", []) if e.get("ruling") and not e.get("supersededBy")}
+        # They are only listed: a likeness in words holds no card or task, as something the change affects would.
+        for change in changes:
+            if prior and change["id"] in ruled:  # the first review lists nothing to reconsider
+                likely = sibling("decisions").link_candidates(self.ledger, self.ledger_file, change["id"])
+                change["candidates"] = [ident for ident, _ in likely]
         ids = {c["id"] for c in changes}
         due, recorded, fresh = [], {}, set()
         for change in changes:
@@ -1306,6 +1323,7 @@ class Run:
                 due.append(change)
         due_ids = {c["id"] for c in due}
         reached = {key for c in due for key in c["affected"]} if prior else set()
+        likely = {key for c in due for key in c.get("candidates", [])}
         moved = sorted(key[len(planning.PROGRESS):] for key in ids if key.startswith(planning.PROGRESS) and prior)
         unread = {name: path for name, path in proposals.items() if "proposal:" + name in ids}
         display = {value: key for key, value in labels.items()}
@@ -1361,7 +1379,7 @@ class Run:
                     break
         held = sorted({b[len(self.prefix):] for e in entries if e["id"] in due_ids | reached and e["status"] != "open"
                        for b in e["blocks"] if self.prefix and b.startswith(self.prefix)}) if prior else []
-        return {"snapshot": snapshot, "changes": due, "reconsider": sorted(reached - due_ids - fresh),
+        return {"snapshot": snapshot, "changes": due, "reconsider": sorted((reached | likely) - due_ids - fresh),
                 "recorded": recorded, "heldCards": held_cards,
                 "directiveLinks": snapshot["links"], "unresolvedDirectives": unresolved,
                 "reviewRequired": review, "proposals": unread,
@@ -1375,6 +1393,8 @@ class Run:
                 "changed": sorted(i for i in ids if planning.DECISION.fullmatch(i)), "reviewIds": review_ids,
                 "lastImpact": prior.get("impact"), "routes": routes, "revisit": revisit,
                 "open": list(waiting), "waitingOn": {i: ids for i, ids in waiting.items() if ids},
+                "toConfirm": [{"id": e["id"], "holds": e["reading"]["holds"]} for e in entries
+                              if decisions.to_confirm(e)],
                 "awaitingReply": shown, "ready": ready,
                 **sibling("presentation").queue(self, scoped, goal_ids, ready, held_cards)}
 
@@ -2159,6 +2179,11 @@ class Run:
                 notices.append(f"{r['name']} is running, and open decision {', '.join(asks)} names it in blocks. The "
                                "recorder lets it run and holds only its next launch; whether to stop it until the "
                                "owner answers is your call.")
+            if self.quality and not self.ledger_fault:
+                briefs = sibling("quality")
+                if changes := briefs.quote_changes(self.ledger, briefs.attempt_brief(self.quality, r).get("snapshot", {})):
+                    notices.append(f"{r['name']} is running on a brief that quotes {changes}. Its agent cannot see "
+                                   "that, so tell it what changed.")
         ledger = self.decisions()
         linked = set(queue.get("decisions", []))
         moment = sibling("decisions").parse_moment
@@ -2176,10 +2201,10 @@ class Run:
         if os.path.lexists(self.workspace / LEDGER):
             notices.append(f"{(self.workspace / LEDGER).resolve()} is not read: the recorder reads the repository's "
                            f"ledger now, {self.ledger_file or 'which needs the run root in a Git repository'}. Move "
-                           f"each entry there by hand with `{self.decisions_cli('add')}` and its field flags "
-                           f"(--question, --why, --now, and --option with --recommend and --because, or --step with "
-                           f"--recommendation), writing each "
-                           f"block of a task as {self.prefix or '<rootSlug>/'}<task>, then delete the old file.")
+                           "each entry there by hand: print a form with "
+                           f"`{self.decisions_cli('new', '--template <name>')}`, fill it, writing each block of a task as "
+                           f"{self.prefix or '<rootSlug>/'}<task>, save it with "
+                           f"`{self.decisions_cli('submit', '<the form>')}`, then delete the old file.")
         for r in reserved:
             reason = preflight[r["name"]]["fresh"]
             if reason["kind"] != "reserved" or "operation" in reason:
@@ -2647,7 +2672,20 @@ class Run:
         def cli(command, *rest, writes=True):
             return " ".join([CLI, command, ws] + (["--writer", shell_word(writer), "--seen", self.token] if writes else [])
                             + list(rest))
-        steps = {kind: {} for kind in ("reservation", "reassess", "stalled-worker", "resend", "launch", "integrate")}
+        steps = {kind: {} for kind in ("reservation", "reassess", "stalled-worker", "resend", "launch", "integrate",
+                                       "confirm-reading")}
+        decisions = sibling("decisions")
+        for item in out["decisionQueue"].get("toConfirm", []):
+            ident = item["id"]
+            shown = self.decisions_cli("shown", ident, "--where <link to your message>")
+            line = decisions.read_line(sibling("quality").entry(self.ledger, ident)) if item["holds"] else None
+            steps["confirm-reading"][ident] = (
+                f'Show the owner once: "{line}" Then record where '
+                f"with `{shown}`. If they say no, record it with "
+                f"`{self.decisions_cli('veto', ident, '--ruling <their words>')}`."
+                if item["holds"] else
+                f"Write what {ident} now holds in one sentence of at most {decisions.HOLDS_CAP} words with "
+                f"`{self.decisions_cli('answer', ident, '--holds <sentence>')}`, then show it to the owner once.")
         for item in out["reserved"]:
             name, row = item["task"], self.rows[item["task"]]
             if item.get("reuse"):
@@ -2794,12 +2832,12 @@ class Run:
                 steps.append(f"Link to {links} without repeating the question. Continue independent work.")
             elif queue["waitingOn"]:
                 steps.append("Check the upstream run for the open prerequisites in decisionQueue.waitingOn.")
-        if out["awaitingDecision"] and not (out["running"] or out["reserved"] or out["launchable"]):
-            holds = {}
-            for name, asks in out["awaitingDecision"].items():
-                for ident in asks:
-                    holds.setdefault(ident, []).append(name)
-            order = [ask["id"] for ask in self.asks]
+        order = [ask["id"] for ask in self.asks]
+        holds = {}
+        for name, asks in out["awaitingDecision"].items():
+            for ident in set(asks).intersection(order):  # one to confirm has its own action
+                holds.setdefault(ident, []).append(name)
+        if holds and not (out["running"] or out["reserved"] or out["launchable"]):
             waits = "; ".join(f"{ident} holds {', '.join(names)}"
                               for ident, names in sorted(holds.items(), key=lambda held: order.index(held[0])))
             record = f"`{cli('reply-card')} --principal <owner> --source-ref <message> --text <their words>`"
@@ -2819,7 +2857,8 @@ class Run:
         once = (f" --seen {self.token} holds for one write only: after each write, run `{cli('next', writes=False)}` "
                 "again and take the next command, with its new token, from the doNow it prints.")
         if (out["settled"] and not out["gates"] and not (local - {"report"}) and out.get("goalWide", {}).get("accepted", True)
-                and not (queue.get("fault") or queue["reviewRequired"] or queue["open"] or queue["disclose"])):
+                and not (queue.get("fault") or queue["reviewRequired"] or queue["open"] or queue["disclose"]
+                         or queue["toConfirm"])):
             steps.append(f"The run is settled: `{cli('report', writes=False)}` writes the base of your final report."
                          + (once if steps else ""))
         elif steps:
@@ -2910,7 +2949,7 @@ def writer_check(run, writer):
 
 def run_token(workspace, ledger=None):
     """A short digest of state.json, plan.json and, when there is one, the repository's decision ledger, as they
-    are now. Any recorder write, plan edit or ledger change changes it, another skill's included, so a writing
+    are now, in every file that holds the ledger. A decision's notes file is not one. Any recorder write, plan edit or ledger change changes it, another skill's included, so a writing
     command that passes the token next printed proves it read the run as it stands. Without a ledger it is the
     digest of the first two alone, so tokens from before the ledger existed stay valid."""
     digest = hashlib.sha256()
@@ -2935,11 +2974,14 @@ def run_token(workspace, ledger=None):
         for parent in sibling("persistence").lineage(workspace):
             digest.update(sibling("persistence").encode(parent))
     if ledger is not None and os.path.lexists(ledger):
-        try:
-            digest.update(ledger.read_bytes())
-        except OSError as err:
-            digest.update(f"unreadable: {err}".encode())
-        digest.update(b"\0")
+        for file in sibling("decisions").ledger_files(ledger):
+            if file != ledger:
+                digest.update(file.name.encode() + b"\0")
+            try:
+                digest.update(file.read_bytes())
+            except OSError as err:
+                digest.update(f"unreadable: {err}".encode())
+            digest.update(b"\0")
     return digest.hexdigest()[:10]
 
 
@@ -2991,9 +3033,9 @@ def ledger_path(root):
 
 def read_ledger(path):
     """(the decision ledger, why it cannot be trusted). Both are None when there is none."""
-    if path is None or not os.path.lexists(path):
-        return None, None
     decisions = sibling("decisions")
+    if path is None or not (os.path.lexists(path) or decisions.record_paths(path)):
+        return None, None
     try:
         return decisions.load(path), None
     except decisions.Refusal as err:
@@ -3135,8 +3177,13 @@ def read_handoff(text, verifier=False, target=None, bound=False):
         reports = findings.handoff(text, verdict == "verifier-failed")
     except findings.Invalid as err:
         problems.append(str(err))
+    proposed = []
+    try:
+        proposed = findings.proposals(text)
+    except findings.Invalid as err:
+        problems.append(str(err))
     pull = re.search(r"/pull/(\d+)", text)
-    return {"findings": reports, "status": status, "verification": verdict, "branch": branch, "commit": commit, "unpushed": unpushed,
+    return {"findings": reports, "decisions": proposed, "status": status, "verification": verdict, "branch": branch, "commit": commit, "unpushed": unpushed,
             "checked": checked, "prNumber": int(pull.group(1)) if pull else None, "problems": problems}
 
 
@@ -3609,6 +3656,13 @@ def cmd_review_decisions(args):
         if missing and not batch:
             raise Refusal("review each planning area with --area ID KIND DETAIL: " + ", ".join(missing))
         dispositions, waiting = sibling("planning").dispositions(queue, args.change, args.reconsider, not prior)
+        recorded = {e["id"] for e in (run.ledger or {}).get("entries", [])}
+        for key, item in dispositions.items():
+            proposed = queue["proposals"].get(key.removeprefix("proposal:")) if key.startswith("proposal:") else None
+            if (isinstance(proposed, dict) and item["action"] != "retire"
+                    and not recorded.intersection(sibling("decisions").MENTION.findall(item["reason"]))):
+                raise Refusal(f"{key}: record the decision first and name it in the reason, as in 'recorded as D12', "
+                              "or reject it with retire and say why")
         run.meta["decisionReview"] = {**sibling("planning").reviewed(queue, prior, waiting), "impact": impact,
                                       "changes": [c for c in queue["changes"] if c["id"] in dispositions],
                                       "dispositions": dispositions,
@@ -3675,7 +3729,7 @@ def run_gaps(out):
     gaps += [item["what"] for item in out["actions"]]
     gaps += [item.get("what") or item["condition"] for item in out["gates"]]
     queue = out.get("decisionQueue", {})
-    if queue.get("reviewRequired") or queue.get("open") or queue.get("disclose") or queue.get("fault"):
+    if any(queue.get(key) for key in ("reviewRequired", "open", "disclose", "toConfirm", "fault")):
         gaps.append("its decision queue is not settled")
     if (out.get("lifecycle") or {}).get("observationGap"):
         gaps.append("its workers have not been observed in this epoch")
@@ -4255,6 +4309,8 @@ def cmd_complete(args):
             attempt.setdefault("findingIds", []).extend(new)
         status = {"finished": "handed-off", "error": "error", "cancelled": "cancelled"}[args.result]
         unreadable = args.result == "finished" and found["problems"]
+        if found["decisions"] and not unreadable:
+            attempt["proposedDecisions"] = found["decisions"]
         row.update(status=status, finishedAt=now(), lastUpdate=now(),
                    handoffPath=str(stored.relative_to(run.workspace)) if stored else None,
                    prNumber=None if unreadable else found["prNumber"])
@@ -4926,7 +4982,7 @@ def cmd_handoff(args):
         raise Refusal("pass --findings with a JSON array, [] only if there are no reports")
     for heading, lines in parts:
         if heading == "Notes":
-            lines.insert(0, f"Findings: {args.findings}")
+            lines[:0] = [f"Findings: {args.findings}", *([f"Decisions: {args.decisions}"] if args.decisions else [])]
     text = "\n\n".join("\n".join([f"## {heading}", *lines]) for heading, lines in parts) + "\n"
     found, problems = handoff_problems(text, bool(args.verifier), None, args.candidate)
     if problems:
@@ -6379,6 +6435,7 @@ def build_parser():
     q.add_argument("--ran", action="append", default=[], help="a line for What I ran; repeat")
     q.add_argument("--finding", action="append", default=[], help="a line for Findings; repeat")
     q.add_argument("--findings", metavar="JSON", help="structured reports; [] if none")
+    q.add_argument("--decisions", metavar="JSON", help="decisions the work proposes, for the lead to record or reject")
     p.set_defaults(func=cmd_handoff)
     p = command("diagnostic", cmd_diagnostic, writes=True)
     p.add_argument("--action", required=True)

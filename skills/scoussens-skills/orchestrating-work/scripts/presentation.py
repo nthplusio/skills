@@ -170,8 +170,9 @@ def claim(run, args):
                 if not readable:
                     raise Refusal("ambiguous card heading or line")
             except Refusal as error:
-                raise Refusal(f"{key}: the recorder cannot read the card: {error}. Use decisions.py edit to simplify "
-                              "the Markdown, render and publish again, then retry claim-card.") from error
+                raise Refusal(f"{key}: the recorder cannot read the card: {error}. Simplify the Markdown on the form "
+                              f"decisions.py new --from {key} prints, save it with decisions.py edit {key} FILE, render "
+                              "and publish again, then retry claim-card.") from error
     destination = run.lead["handle"]
     presenter_host = None
     if args.role != "lead":
@@ -369,6 +370,9 @@ def reply(run, args):
         pending[key] = {"decision": key, "observation": proof, "ledger": intake.digest(run.ledger), "run": run.workspace.name}
         intake.save(run, "intend-reply")
         verb = ["answer", key, "--source", "owner"] if kind == "ruling" else ["veto", key]
+        label = proof["permission"].get("choice")
+        if kind == "ruling" and entry["options"] and label and decisions.in_records(run.ledger_file):
+            verb += ["--choice", label]  # the option the reply selects, as in "All recommended"
         write(run, *verb, "--where", proof["source"], "--at", proof["at"], "--ruling=" + args.text)
     else:
         ruling = entry.get("ruling")

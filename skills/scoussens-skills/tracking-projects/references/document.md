@@ -93,15 +93,15 @@ script; [`decisions.md`](decisions.md) gives the commands an editor uses.
 Each place a decision sat in a record written before the ledger maps to one
 state:
 
-| Where it sat | In the ledger | Command |
+| Where it sat | In the ledger | How |
 | --- | --- | --- |
-| Needs the owner, open | an ask, status `open` | `add` with the field flags and `[--block NAME]...` |
-| Holding up | the ask's `blocks`, one name each | `add --block NAME`, or `edit ID --block NAME` / `--no-blocks` |
-| Decided by the editor (`decided by me`) | a decided entry, status `standing`, open to veto | `add --kind decided --question <the choice> --why <who chose and why> --at <its date>` |
-| Answered by research, open to veto | a decided entry, status `standing` | `add --kind decided --question <the answer> --why <what settled it> --at <its date>`, then `notes ID` for its sources |
+| Needs the owner, open | an ask, status `open` | `new --template choice`, fill it, `submit` |
+| Holding up | the ask's `blocks`, one name each | the form's `blocks`; later `edit ID --block NAME` / `--no-blocks` |
+| Decided by the editor (`decided by me`) | a decided entry, status `standing`, open to veto | `new --template decided`, then `submit FILE --at <its date>` |
+| Answered by research, open to veto | a decided entry, status `standing` | `new --template decided`, `by` research; then `notes ID` for sources |
 | Owner ruled (an item checked off with its ruling) | an ask, status `answered`, the owner's words in `ruling` | `import --question <what was decided> --ruling-file <words> --at <time> --where <message>` |
 | Decisions already approved | an ask, status `answered` | `import --question <what was decided>` with the approval's words and date |
-| Vetoed (an answer the owner overturned) | a decided entry, status `vetoed` | `import --kind decided --question <the choice> --ruling-file <words> --at <time>`; `add` a new ask when the question is still open |
+| Vetoed (an answer the owner overturned) | a decided entry, status `vetoed` | `import --kind decided --question <the choice> --ruling-file <words> --at <time>`; submit a new ask when the question is still open |
 | Stopped | an ask, status `withdrawn`, with the reason | `import --question <what was asked> --withdrawn <why, and what replaced it> --at <its date>` |
 | Ruling row in Done | the `ruling` of the entry it settled | `answer <id> --source owner --where <message> --ruling-file <words>` or `veto` on that entry, or `import` when the ledger lacks the decision |
 
@@ -109,48 +109,46 @@ state:
 decided and how it closed. It takes none of a card's fields, since nobody rules
 on it again, and `--id D19` keeps a number the owner already knows it by.
 
-An older item that is still open maps its fields to the flags of `add`: Context to `--why` and
-`--now`, each of its Options to one `--option`, Recommendation to
-`--recommend` and `--because`, Why to `--tradeoff`, and Holding up to `--block`. Its
-Sources checked go in the entry's notes file: run `notes ID` and write them in
-the file it prints.
+An older item that is still open maps its fields to the `choice` form: Context
+to `why` and `now`, each of its Options to an entry of `options`,
+Recommendation to `recommended.because` on the option it picks, Why to
+`gives_up` there, and Holding up to `blocks`. Its Sources checked go in the
+file `notes ID` prints.
 
-A `--block` name is a plain name, such as `lane 2 write-back`, except for a task
+A blocked name is a plain name, such as `lane 2 write-back`, except for a task
 of an orchestrated run: name it `<rootSlug>/<task>`, the form the run's recorder
 reads to hold that task. Use plain names for everything else.
 
-Pass `--at` to `add` and `import` with the date the record gives each moved
+Pass `--at` to `submit` and `import` with the date the record gives each moved
 item, so the overview dates it then and not on the day of the move;
 `record.py check` prints both.
 
 The ledger keeps what the overview needs: the fields of each card, what it
 blocks, its status, the owner's words with when and where, and when the card
-was shown. It has no field for which of "research" or "decided by me" settled
-a standing choice, so its `--why` opens with it, as in
-`--why "Decided by me: a Spine shows one Book at a time for now."`.
+was shown. A standing choice's why opens with its `by`, as in "Decided by
+research."
 
 #### The card
 
-`decisions.py` builds an ask's card from the fields passed to `add`, and
+`decisions.py` builds an ask's card from its filled form, and
 `decisions.py card ID` prints it. Show the owner that text; never write a card
-yourself. `add`, `edit` and `replace` refuse an ask that lacks a required field, and any
-field over its word cap; `add --help` gives each cap.
+yourself. `submit`, `edit` and `replace` refuse a form that lacks a required
+field, and any field over its word cap, which the blank form gives.
 
-| Card label | Flag | Holds | Required |
+| Card label | Form field | Holds | Required |
 | --- | --- | --- | --- |
-| Title | `--question` | The question in plain words, ending with `?`. The card puts the id before it | yes |
-| Recommendation | `--recommend`, `--because` | The letter of one option, then why. When research could not form one, `--no-recommendation` with why not; with steps, `--recommendation` | yes |
-| Why it's asked | `--why` | What made this a question and who raised it | yes |
-| Now | `--now` | Where things stand today | yes |
-| Example | `--example` | One real input traced through each option by its letter | no |
-| Options | `--option`, one each | The real alternatives, each with its consequence, written without letters. The card letters them (a), (b) | two or more, unless the ask has steps |
-| What you do, If you wait | `--step`, one each, and `--if-wait` | For an action only the owner can take: the exact steps in order, and what happens if they wait | in place of options |
-| Tradeoff | `--tradeoff` | What the recommendation gives up and why that is acceptable | no |
-| Holding up | `--block`, one each | Each thing that waits on the ruling. The card prints "nothing yet" without one | no |
+| Title | `question` | The question in plain words, ending with `?`. The card puts the id before it | yes |
+| Recommendation | `recommended.because` | Why, on one option; the card adds its letter and text. When research could not form one, `no_recommendation` with why not | yes |
+| Why it's asked | `why` | What made this a question and who raised it | yes |
+| Now | `now` | Where things stand today | yes |
+| Example | `example` | One real input the options treat differently | no |
+| Options | `options`: `text`, `then` | The real alternatives and consequences, written without letters. The card letters them (a), (b). `approval` takes two or more, and `then` is optional | two or more, unless the ask has steps |
+| What you do, If you wait | `steps`, `if_wait` | On the `action` form, for what only the owner can take: the exact steps in order, and what happens if they wait | in place of options |
+| Tradeoff | `recommended.gives_up` | What the recommendation gives up and why that is acceptable | no |
+| Holding up | `blocks` | Each thing that waits on the ruling. The card prints "nothing yet" without one | no |
 
-A standing choice takes two fields: `--question`, the choice as one sentence,
-and `--why`, who chose and why, and why it is reversible or what research
-settled it.
+A standing choice takes the `decided` form: `decided`, the choice as one
+sentence; `by`, who chose; `why`, including what settled it; and `undo`.
 
 The fields hold only what the owner needs in order to choose. Everything else
 goes in the entry's notes file, `.nthplusio-skills/decisions/<id>.md` beside
@@ -163,8 +161,8 @@ The card and the overview name that file in one line and never print it.
 When feedback arrives, keep its identity, original words and receipt with the
 ruling: `--where` names the source message, and `--ruling-file` keeps the
 words unedited. A question the owner asks back leaves the ask open. If the
-clarification changes the card, run `replace ID` with the changed fields and
-show the owner the new number and card before recording an answer.
+clarification changes the card, change the form `new --from ID` prints, run
+`replace ID <form>` and show the owner the new number and card before recording an answer.
 
 ### Lane work
 

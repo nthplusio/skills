@@ -19,7 +19,8 @@ import test_run as base
 from test_intake import CardFixture
 
 # The same ask for the decisions.py of an earlier version, which takes the recommendation as free text.
-OLD_FIELDS = ("--recommendation", "Target main, so the work ships with the next release.", *base.FIELDS[4:])
+OLD_FIELDS = ("--recommendation", "Target main, so the work ships with the next release.", "--why", base.WHY,
+              "--now", base.NOW, *(arg for option in base.OPTIONS for arg in ("--option", option)))
 
 
 class UpgradeStart(test_intake.HistoricalCards):
@@ -485,7 +486,9 @@ class Upgrade(base.Workspace):
                   decisionAreas=["Medium", "Timing"], decisionIds=["D1"],
                   outcomes=[{"outcome": "Write", "tasks": ["a"], "criteria": ["A1"]},
                             {"outcome": "Send", "tasks": ["b"], "criteria": ["A2"]}])
-        self.decision("add", "--question", "When should it ship?", *OLD_FIELDS, skill=self.old)
+        question = "When should it ship?"
+        first = ("add", "--question", question, *OLD_FIELDS) if self.legacy else base.asked(question)
+        self.decision(*first, skill=self.old)
         self.cli("init", self.workspace, "--writer", "lead", "--root", self.root, "--watchdog", skill=self.old)
         self.write("review-decisions", "--impact", "Record the basis", "--area", "A1", "settled", "Use the same format",
                    "--area", "A2", "decision", "D1", skill=self.old)

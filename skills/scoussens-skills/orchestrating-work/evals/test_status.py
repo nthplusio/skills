@@ -10,7 +10,7 @@ import sys
 import tempfile
 import unittest
 
-from test_run import CLOSES, DECISIONS, FIELDS, OPUS, RENDERER, Workspace, ago, kind, task
+from test_run import CLOSES, DECISIONS, OPUS, RENDERER, Workspace, ago, asked, kind, task
 
 SHARED = ("--handle-kind", "thread", "--route", "shared")
 
@@ -258,8 +258,8 @@ class Asked(Views):
         self.ledger = self.root.resolve() / ".nthplusio-skills" / "decisions.json"
 
     def ask(self, name):
-        done = subprocess.run([sys.executable, "-B", str(DECISIONS), "add", "--question", "Which branch?", *FIELDS,
-                               "--block", f"demo/{name}", "--ledger", str(self.ledger)],
+        done = subprocess.run([sys.executable, "-B", str(DECISIONS), *asked("Which branch?", blocks=[f"demo/{name}"]),
+                               "--ledger", str(self.ledger)],
                               capture_output=True, text=True, env=self.env, cwd=tempfile.gettempdir())
         self.assertEqual(done.returncode, 0, done.stderr)
 

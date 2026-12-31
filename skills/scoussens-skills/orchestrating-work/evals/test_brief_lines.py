@@ -8,7 +8,7 @@ import sys
 import test_acceptance as goals
 from test_quality import Quality
 from test_receipts import with_inboxes
-from test_run import SCRIPT, task
+from test_run import SCRIPT, asked, task
 
 ORDERS = "Backfill the 41,200 existing orders before Friday's release, or ship with new orders only?"
 SHIP, BACKFILL = "Ship now and backfill next week.", "Backfill every order before the release."
@@ -32,9 +32,8 @@ def sha(value):
 
 class RulingLines(Quality):
     def question(self, words, block=None, link=True):
-        self.decide("add", "--question", ORDERS, "--recommend", "b", "--because", BECAUSE, "--why", "The release is on Friday.",
-                    "--now", "Only new orders are converted.", "--option", BACKFILL, "--option", SHIP,
-                    *(("--block", block) if block else ()))
+        self.decide(*asked(ORDERS, (BACKFILL, SHIP), recommend=1, because=BECAUSE, why="The release is on Friday.",
+                           now="Only new orders are converted.", blocks=[block] if block else []))
         ident = f"D{self.ledger()['nextId'] - 1}"
         self.decide("shown", ident, "--where", "this thread")
         self.decide("answer", ident, "--ruling", words.format(ident), "--source", "owner", "--where", f"reply-{ident}")
@@ -43,7 +42,8 @@ class RulingLines(Quality):
         return ident
 
     def line(self, ident, name="a", *args):
-        found, = [line for line in self.q_ok("brief", "--task", name, *args).splitlines() if line.startswith(f"- {ident} ")]
+        block = self.q_ok("brief", "--task", name, *args).split("Criteria digest:")[0]
+        found, = [line for line in block.splitlines() if line.startswith(f"- {ident} ")]
         return found
 
     def issued_before(self, name, *args, form=None):

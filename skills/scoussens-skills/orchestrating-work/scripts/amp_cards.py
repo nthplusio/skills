@@ -19,7 +19,8 @@ CONFIRM = ("Show the current card and ask for a fresh direct reply without other
            "and offer the exact option as a button, including its number, letter and goal ID.")
 REQUIREMENT_FORM = ("Ask 'Change requirement R1 in run <workspace> for goal <goal-id>?' with the options 'Keep: ' and the current "
                     "sentences, then 'Change to: ' and the new ones or 'Retire all of R1.' To add one, ask 'Add a requirement "
-                    "to run <workspace> for goal <goal-id>?' with 'Add: ' and its text, and 'Add nothing.'")
+                    "to run <workspace> for goal <goal-id>?' with 'Add: ' and its text, and 'Add nothing.' Submit it on the "
+                    "approval form with no then.")
 HEADING = re.compile(r"^\*\*(D[1-9][0-9]*)\. ", re.M)
 DECIDED = re.compile(r"^- \*\*(D[1-9][0-9]*)\.\*\* .*$", re.M)  # the one line of a choice made without asking
 FIELD = re.compile(r"\W*(?:Recommendation|Options|Holding up|Why it's asked|Now|Example):", re.I)
@@ -992,7 +993,8 @@ def proof(run, host, source, principal, *, decision=None, part=None, words=None,
         raise Refusal("Check the decision's task blocks or plan.decisionIds in the correct run.")
     entry, ref, at = shown[decision]
     label = picks[decision]
-    if label != "veto" and entry["status"] != "open" and decisions.in_force(entry) != "ruling":
+    if (label != "veto" and entry["status"] != "open"
+            and not (entry["status"] == "answered" and decisions.ruled(entry))):
         raise Refusal("Check the current decision and ask about the replacement instead.")
     whole = label in ("command", "done", "veto")  # the reply names no lettered option
     option = reply["text"] if whole else entry["options"][ord(label) - 97]

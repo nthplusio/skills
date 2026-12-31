@@ -28,9 +28,9 @@ followed. Otherwise the choice is classified:
   --level       the level of each run the choice spans; the least delegated applies.
 
 The JSON holds actor (worker, lead, owner or ruling), level, policyVersion, row, rowText, reason, record (ask,
-decided or null) and ledgerFlags, the flags to append to decision-needed's `decisions.py add` with the question
-and why: an owner row is recorded as an ask, a lead row as a choice the owner sees once and may veto, and a worker
-row is not recorded. Determination never grants permission to publish, spend, disclose, delete, change access or
+decided or null) and ledgerFlags, the flags to append to decision-needed's `decisions.py submit`: an owner row is
+recorded on the choice, approval or action form, a lead row on the decided form, which the owner sees once and may
+veto, and a worker row is not recorded. Determination never grants permission to publish, spend, disclose, delete, change access or
 archive workers.
 
 `table` prints the policy table as Markdown. Another script imports LEVELS, POLICY_VERSION, ROWS, determine,
@@ -188,8 +188,7 @@ def cmd_assess(args):
     out = determine(level, args.impact, coupling, ruling, args.reversible)
     flags = []
     if out["record"]:
-        flags = ["--kind", out["record"], "--level", out["level"], "--row", out["row"], "--policy-version",
-                 str(out["policyVersion"])]
+        flags = ["--level", out["level"], "--row", out["row"], "--policy-version", str(out["policyVersion"])]
         for criterion in criteria:
             flags += ["--criterion", criterion]
         for item in ([args.reversible] if args.reversible and args.reversible.strip() else []) + (args.evidence or []):

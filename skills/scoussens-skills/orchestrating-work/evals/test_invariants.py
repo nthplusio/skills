@@ -23,7 +23,7 @@ from test_acceptance import GoalRuns, HANDOFF, WORKER
 from test_denials import OWNER
 from test_operations import ENV, FIT
 import test_reviews
-from test_run import SCRIPT, task
+from test_run import SCRIPT, decided, task
 
 
 def sequence(seed):
@@ -113,7 +113,7 @@ class Machine(GoalRuns):
         self.use("demo")
         cli("reconcile", self.workspace, "--entry", "--writer", "lead")
         self.limit(3, 1)
-        cli("add", "--kind", "decided", "--question", "Use UTC", "--why", "Compare dates", "--ledger", self.ledger,
+        cli(*decided("Use UTC", "Compare dates"), "--ledger", self.ledger,
             main=decisions.main)
         self.permission("allow", "launch", "dates")
         self.write_cmd("grant", *OWNER, "--action", "launch", "--target", "dates", "--source-ref", "allow")
@@ -544,7 +544,7 @@ class ReviewMachine(Machine):
         self.setUp()
         os.environ.update(self.env)
         self.ledger = self.root / ".nthplusio-skills/decisions.json"
-        self.decide("add", "--kind", "decided", "--question", "Use UTC", "--why", "Sources agree")
+        self.decide(*decided("Use UTC", "Sources agree"))
         primary = self.start({**self.research, "pathsAllowed": ["result.md"]}, self.review,
                              decisionIds=["D1"], repoUrl=None, baseBranch=None)
         self.enter()

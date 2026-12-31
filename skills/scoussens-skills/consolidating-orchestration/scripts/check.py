@@ -2,7 +2,6 @@
 
 import argparse
 from hashlib import sha256
-import json
 from pathlib import Path
 import re
 import subprocess
@@ -93,7 +92,7 @@ def check(plan, directory):
     if not rows:
         return
 
-    ledger = json.loads(ledger_path.read_text(encoding='utf-8'))
+    ledger = decision_ledger.stored(ledger_path)
     require(isinstance(ledger, dict) and isinstance(ledger.get('entries'), list), 'expected ledger entries')
     for ident, detail in rows.items():
         matches = [e for e in ledger['entries'] if isinstance(e, dict) and e.get('id') == ident]

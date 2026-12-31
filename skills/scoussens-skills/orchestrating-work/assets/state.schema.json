@@ -857,6 +857,21 @@
           }
         },
         "newInput": {"type": "boolean"},
+        "proposedDecisions": {
+          "type": "array",
+          "description": "the decisions this attempt's handoff proposed on its Decisions: line; the ledger holds none of them until the lead records it",
+          "items": {
+            "type": "object",
+            "required": ["id", "question", "holds", "why"],
+            "additionalProperties": false,
+            "properties": {
+              "id": {"type": "string"},
+              "question": {"type": "string"},
+              "holds": {"type": "string"},
+              "why": {"type": "string"}
+            }
+          }
+        },
         "modelProfile": {"enum": ["primary", "backup"]},
         "reservation": {"type": "object"},
         "claim": {"type": "object"},

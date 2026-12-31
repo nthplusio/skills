@@ -81,8 +81,7 @@ class Checkpoint(base.Workspace):
         return done.stdout.strip()
 
     def ask(self, *tasks):
-        flags = [part for name in tasks for part in ("--block", f"demo/{name}")]
-        ident = self.decide("add", "--question", "Which branch?", *base.FIELDS, *flags)
+        ident = self.decide(*base.asked("Which branch?", blocks=[f"demo/{name}" for name in tasks]))
         return ident.split()[0]
 
     def show(self, ident):
@@ -672,13 +671,13 @@ class Gates(Checkpoint):
         report = self.check(safe=False)
         self.assertEqual(self.kinds_of(report), ["pending-closure"])
         self.assertIn("takes the owner's leave", report["refusals"][0]["what"])
-        other = self.decide("add", "--question", "Which tone?", *base.FIELDS, "--block", "other/copy").split()[0]
+        other = self.decide(*base.asked("Which tone?", blocks=["other/copy"])).split()[0]
         self.show(other)
         self.assertIn(["close-worker", "demo/T-look"], self.resumed_items())
         self.assertEqual(self.kinds_of(self.check(safe=False)), ["pending-closure"])
         self.assertTrue(Watchdog.wakes(self))
         block = self.ok("next")["toClose"][0]["closureBlock"]
-        ident = self.decide("add", "--question", "Close the research worker?", *base.FIELDS, "--block", block).split()[0]
+        ident = self.decide(*base.asked("Close the research worker?", blocks=[block])).split()[0]
         self.check(safe=False)  # the owner has not seen the question yet
         self.show(ident)
         wait = self.check()

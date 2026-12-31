@@ -4,7 +4,7 @@ import json
 import subprocess
 import sys
 import tempfile
-from test_run import DECISIONS, FIELDS, SCRIPT, Repository
+from test_run import DECISIONS, SCRIPT, Repository, asked, decided
 import test_workspace
 
 
@@ -36,9 +36,9 @@ class Backup(Repository):
             subprocess.run([sys.executable, "-B", DECISIONS, *args], cwd=self.root,
                            env=self.env, check=True, capture_output=True)
 
-        decide("add", "--question", "Which date?", *FIELDS, "--block", "demo/dates")
-        decide("add", "--question", "Other run?", *FIELDS, "--block", "other/dates")
-        decide("add", "--kind", "decided", "--question", "Use UTC", "--why", "Compare dates consistently")
+        decide(*asked("Which date?", blocks=["demo/dates"]))
+        decide(*asked("Other run?", blocks=["other/dates"]))
+        decide(*decided("Use UTC", "Compare dates consistently"))
         self.plan({**test_workspace.Assignment.research, "brief": "private instructions"}, decisionIds=["D3"],
                   decisionAreas=["Date selection"])
         self.ok("sync", seen=False)
@@ -55,7 +55,7 @@ class Backup(Repository):
         decide("shown", "D1", "--where", "reply 1")
         decide("answer", "D1", "--source", "owner", "--where", "reply 2", "--ruling", "Use the earlier date")
         decide("notes", "D1")
-        decide("add", "--question", "Change the date?", *FIELDS)
+        decide(*asked("Change the date?"))
         decide("shown", "D4", "--where", "reply 3")
         decide("answer", "D4", "--source", "owner", "--where", "reply 4", "--ruling", "Use the later date")
         decide("supersede", "D1", "--by", "D4")

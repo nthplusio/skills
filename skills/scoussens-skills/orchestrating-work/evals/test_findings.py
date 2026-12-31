@@ -14,9 +14,10 @@ from test_acceptance import GoalRuns
 import test_continuation
 import test_run
 from test_quality import Quality
-from test_run import DEFECT, FIELDS, PASS, SCRIPT, SKILL, task
+from test_run import DEFECT, PASS, SCRIPT, SKILL, asked, task
 
 sys.path.insert(0, str(SCRIPT.parent))
+import decisions  # noqa: E402
 import findings  # noqa: E402
 import run  # noqa: E402
 
@@ -230,7 +231,7 @@ class Overruled(Quality):
         self.launch("check")
         self.fail("check", "old")
         for name in ("later", "check"):
-            self.decide("add", "--question", f"How should {name} go?", *FIELDS, "--block", f"demo/{name}")
+            self.decide(*asked(f"How should {name} go?", blocks=[f"demo/{name}"]))
         self.reject("check@1:old")
         self.assertEqual(self.ok("next")["decisions"]["priority"], ["D2", "D1"])
 
@@ -649,6 +650,51 @@ class StopRules(GoalRuns, Quality):
         merge = self.git("commit-tree", "HEAD^{tree}", "-p", tip, "-p", revision, "-m", "ledger-only merge")
         self.git("switch", "--detach", merge)
         self.assertEqual(self.ok("next")["delivery"], "open")
+
+
+class StopRulesInRecords(StopRules):
+    """The same closing records and history when each decision is its own file. A commit of the ledger here is a
+    commit of its settings and every record."""
+
+    def ask(self, *args, **kwargs):
+        found = super().ask(*args, **kwargs)
+        self.decide("migrate")
+        if decisions.to_confirm(decisions.find(self.ledger(), found, "ledger")):  # answered on version 8, in words
+            self.decide("answer", found, "--holds", "Stop and document the uncertain date.")
+            self.decide("shown", found, "--where", "reply 2")
+        return found
+
+    def ledger(self):
+        return decisions.load(self.root / ".nthplusio-skills/decisions.json")
+
+    def git(self, *args):
+        ledger = ".nthplusio-skills/decisions.json"
+        if ledger in map(str, args) or self.root / ledger in args:
+            args = (*args, *(path for path in decisions.ledger_files(self.root / ledger)[1:] if str(path) not in args))
+        return super().git(*args)
+
+    def test_only_a_saved_stop_survives_a_linear_history_of_ledger_updates(self):
+        decision = self.ask()  # a decision this run never cites
+        plan = self.close_records()
+        record = self.root / ".nthplusio-skills/decisions/D2.json"
+        self.assertEqual(self.ok("next")["repositoryPlan"]["decisionIds"], ["D2"])
+        self.decide("edit", decision, "--block", "other/task")
+        self.git("commit", "-qm", "another run's decision", "--", self.root / ".nthplusio-skills/decisions.json")
+        self.assertEqual(self.ok("next")["delivery"], "accepted-with-limits")
+        tip, good = self.git("rev-parse", "HEAD"), record.read_bytes()
+        changed = json.loads(good)
+        changed["ruling"]["text"] = "Continue instead"
+        record.write_text(json.dumps(changed))
+        self.git("commit", "-qm", "different ruling", "--", record)
+        self.assertEqual(self.ok("next")["delivery"], "open")
+        record.write_bytes(good)
+        self.git("commit", "-qm", "restore ruling", "--", record)
+        self.assertEqual(self.ok("next")["delivery"], "open")  # a net diff would hide the other ruling
+        self.git("switch", "--detach", tip)
+        record.write_bytes(good + b"\n")
+        self.assertEqual(self.ok("next")["delivery"], "open")  # the record does not match HEAD
+        record.write_bytes(good)
+        self.consolidate(plan)
 
 
 class Delivery(GoalRuns):

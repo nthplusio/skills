@@ -10,7 +10,7 @@ import uuid
 
 from test_acceptance import GoalRuns
 import test_intake
-from test_run import DECISIONS, SCRIPT
+from test_run import DECISIONS, SCRIPT, action, asked
 
 SESSION = "11111111-1111-4111-8111-111111111111"
 HUMAN = {"kind": "human"}
@@ -375,8 +375,7 @@ class ClaudeCards(ClaudeSession):
 
     def ask(self, question="Which time zone?", options=options):
         """Record, claim and return the next card, without showing it."""
-        self.ledger("add", "--question", question, *test_intake.advice(options[0]), "--why", "Dates differ",
-                    "--now", "Unsettled", "--option", options[0], "--option", options[1], "--block", "one/dates")
+        self.ledger(*test_intake.ask_card(question, options))
         self.ledger("render")
         self.key = "D" + str(len(json.loads((self.root / ".nthplusio-skills/decisions.json").read_text())["entries"]))
         self.ok("review-decisions", "--impact", "Check the dates", "--area", "R1", "research", "dates")
@@ -536,8 +535,7 @@ class ClaudeCards(ClaudeSession):
             return call("link-ruling", "--decision", "D1", "--part", "D1", "--purpose", "design", "--source-ref", ref,
                         "--principal", "local-user", *self.writer())
 
-        self.ledger("add", "--question", "Which time zone?", *test_intake.advice("Use UTC"), "--why", "Dates differ",
-                    "--now", "Unsettled", "--option", "Use UTC", "--option", "Keep local time", "--block", "one/dates")
+        self.ledger(*test_intake.ask_card("Which time zone?", ("Use UTC", "Keep local time")))
         self.ledger("render")
         card = self.show(self.ledger("card", "D1"))
         self.ledger("shown", "D1", "--where", card, "--at", self.rows[-1]["timestamp"])
@@ -622,15 +620,15 @@ class ClaudeCards(ClaudeSession):
         done = self.quality(*amend, "--text", new)
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertIn("already made its change", self.quality(*amend, "--text", new).stderr)
-        self.ledger("add", "--question", "Change requirement R1?", *test_intake.advice(old), "--why", "Sources differ", "--now",
-                    "Unsettled", "--option", f"Change to: {old}", "--option", f"Keep: {new}", "--block", "one/dates")
+        self.ledger(*asked("Change requirement R1?", (f"Change to: {old}", f"Keep: {new}"), because="It fits.",
+                           why="Sources differ", now="Unsettled", blocks=["one/dates"]))
         self.ledger("render")
         self.assertIn("run <workspace>", self.refused("claim-card", "--decision", "D2", *self.writer()))
 
     def test_a_card_can_ask_for_one_exact_command(self):
         words = f"Allow push on feature for goal {self.goal} run one"
-        self.ledger("add", "--question", "Allow the push?", "--recommendation", "Allow it", "--why", "The branch is ready",
-                    "--now", "Not pushed", "--step", f"Send `{words}`.", "--if-wait", "It stays local", "--block", "one/dates")
+        self.ledger(*action("Allow the push?", f"Send `{words}`.", because="Allow it", why="The branch is ready",
+                            now="Not pushed", if_wait="It stays local", blocks=["one/dates"]))
         self.ledger("render")
         self.ok("review-decisions", "--impact", "Check the dates", "--area", "R1", "research", "dates")
         self.claim = self.ok("claim-card", "--decision", "D1", *self.writer())["receipt"][0]["id"]
@@ -641,8 +639,8 @@ class ClaudeCards(ClaudeSession):
         self.reply(ref, words)
 
     def test_done_answers_a_card_of_steps(self):
-        self.ledger("add", "--question", "Can the check read the branch?", "--recommendation", "Grant access", "--why",
-                    "The check needs it", "--now", "Refused", "--step", "Grant read access", "--block", "one/dates")
+        self.ledger(*action("Can the check read the branch?", "Grant read access", because="Grant access",
+                            why="The check needs it", now="Refused", blocks=["one/dates"]))
         self.ledger("render")
         self.ok("review-decisions", "--impact", "Check the dates", "--area", "R1", "research", "dates")
         claim = self.ok("claim-card", "--decision", "D1", *self.writer())["receipt"][0]

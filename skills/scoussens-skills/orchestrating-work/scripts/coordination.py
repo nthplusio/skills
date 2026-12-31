@@ -17,7 +17,7 @@ WAKES = {
     "integrate": True, "locate": True, "launch": True, "reuse": True, "plan": True, "reassess": True,
     "review-decisions": True, "present": True, "evidence": True, "report": True, "diagnose": True,
     "finding": True, "legacy-review": True,
-    "directive": True, "intake": True,
+    "directive": True, "intake": True, "confirm-reading": True,
 }
 
 
@@ -111,7 +111,7 @@ def completion(out, holding):
     retired = out["withdrawn"] or out["delivery"] in ("cancelled", "accepted-with-limits")
     queue = out["decisionQueue"]
     proof = (not retired and out["allPassed"] and out["quality"].get("allCovered") and not queue.get("fault")
-             and not queue["reviewRequired"] and not queue["open"] and not queue["disclose"]
+             and not queue["reviewRequired"] and not queue["open"] and not queue["disclose"] and not queue["toConfirm"]
              and not queue.get("reconcileCards") and not queue.get("pendingReplies")
              and not out["awaitingDecision"] and not out["toIntegrate"] and not out["unlocated"]
              and not any(item["gatesGoal"] for item in out["obligations"]["followUps"])
@@ -538,8 +538,15 @@ def evaluate(snapshot, now):
              f"Claim {', '.join(cards)} with `{snapshot['claimCard']}` before sending `{snapshot['card']}` once. "
              f"After delivery, use reconcile-card with {receipts}.", [cards, snapshot["review"]],
              repairsChecks=snapshot["repairAsk"])
+    for item in queue.get("toConfirm", []) if active else []:
+        ident = item["id"]
+        need("confirm-reading", ident,
+             f"the owner has not seen what {ident} holds" if item["holds"] else
+             f"{ident} was answered in the owner's own words and has no holds sentence",
+             steps["confirm-reading"][ident], item)
     for name, asks in out["awaitingDecision"].items():
-        gates.append({"kind": "owner", "what": f"{name} waits on the owner's answer", "asks": asks})
+        if asks := [ident for ident in asks if ident not in steps["confirm-reading"]]:
+            gates.append({"kind": "owner", "what": f"{name} waits on the owner's answer", "asks": asks})
     outstanding = set(queue.get("awaitingReply", [])) - {i for gate in gates for i in gate.get("asks", [])}
     if active and outstanding:
         gates.append({"kind": "owner", "what": "outstanding design choices", "asks": sorted(outstanding)})
