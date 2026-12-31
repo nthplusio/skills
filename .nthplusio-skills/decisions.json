@@ -2488,7 +2488,10 @@
       "status": "open",
       "ruling": null,
       "withdrawn": null,
-      "shown": null,
+      "shown": {
+        "at": "2026-12-31T01:41:48.834000+00:00",
+        "where": "M-035NyVFXEfo8zumCO0Yvs0"
+      },
       "added": "2026-12-31T01:39:57.249+00:00",
       "replaces": "D76"
     }

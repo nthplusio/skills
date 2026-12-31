@@ -1,4 +1,4 @@
-<!-- orchestration-plan: decision-records-build 6c43b93ab9fc163e0f5d0c553d1cd64c3f8d8afd95eb0c8c81b27fb324e86bf4 -->
+<!-- orchestration-plan: decision-records-build 49654a7ddc8699aa400c22b15d6131064816bd74e0fe83921a96a036f618b75e -->
 # Decisions become checked records any agent can look up
 
 orchestrate the work
@@ -127,12 +127,12 @@ orchestrate the work
   - Each new regression test fails on the starting commit, and `npm run verify` exits 0 on the task's head commit.
   - Verify: Run `python3 -B -m unittest discover -s skills/scoussens-skills/orchestrating-work/evals` and `npm run verify`. By hand in a scratch run built with the test helpers: record a ruling, run `stop-check`, record each kind of follow-up, run it again.
 - trials-final (pending): Run the orchestrating-work and decision-needed trials on pull request 4's merged branch and on main, and report each side's score per case so the lead can tell whether agents following the changed skills do worse.
-  - Depends on: doc-check, ruling-follow-up, close-without-store, decided-delivery
+  - Depends on: doc-check, ruling-follow-up, close-without-store, decided-delivery, claim-release
   - The handoff gives, for each trial case of each skill run, the result on the pull request's commit and on origin/main, the model and effort that ran them, and where results.json is.
   - Every case that the pull request's side fails and origin/main passes was repeated three times, and the handoff says how many of the three failed.
   - Verify: Read results.json and the saved replies; rerun `python3 scripts/trial.py grade --out /tmp/trial`.
 - check-final (pending): On the head of pull request 4, which holds all four pull requests, use the ledger script and the recorder as a lead, a worker and an owner would across one small invented run, and try to break them: confirm all thirteen run criteria, every task criterion not already confirmed by an earlier check on unchanged code, that `npm run verify` passes, and that the trials show no drop against main.
-  - Depends on: cards, brief-lines, trials-pr1, record-files, forms, own-words, callers, trials-pr2, lookups, brief-snapshot, trials-pr3, doc-check, ruling-follow-up, trials-final, close-without-store, decided-delivery, card-findings, brief-recommended
+  - Depends on: cards, brief-lines, trials-pr1, record-files, forms, own-words, callers, trials-pr2, lookups, brief-snapshot, trials-pr3, doc-check, ruling-follow-up, trials-final, close-without-store, decided-delivery, card-findings, claim-release, brief-recommended
   - The handoff gives a verdict with the command run and what it printed for each of the thirteen run criteria on the head commit of pull request 4, and names that commit.
   - The handoff reports the result of `npm run verify` on that commit, the trial results against main, and the word total of the two skills against the 59,194 that criterion 12 allows.
   - The handoff says, for each of the four pull requests, which checkboxes in docs/plans/decision-records.md hold and which do not.
@@ -143,7 +143,7 @@ orchestrate the work
   - The words in orchestrating-work's SKILL.md and references/*.md total no more than at the starting commit.
   - Each new regression test fails on the starting commit, and `npm run verify` exits 0 on the task's head commit.
   - Verify: Run `python3 -B -m unittest discover -s skills/scoussens-skills/orchestrating-work/evals` and `npm run verify`. By hand in a scratch run built with the test helpers and no store: finish and integrate a task, run `next` and close the worker; then try a push effect and read the refusal.
-- decided-delivery (running): Make the recorder confirm that the owner was shown a choice the lead made without asking, in the lead's own conversation, the way it already confirms a question, so a shown choice stops being reported as claimed and unconfirmed.
+- decided-delivery (integrated): Make the recorder confirm that the owner was shown a choice the lead made without asking, in the lead's own conversation, the way it already confirms a question, so a shown choice stops being reported as claimed and unconfirmed.
   - Depends on: cards
   - After a decided entry is claimed and a later lead message in the faked Amp conversation holds its exact line, `reconcile-card` with that message marks the entry shown there, the claim reads delivered and `stop-check` no longer refuses on it.
   - `reconcile-card` refuses and marks nothing when the message was sent before the claim, and when the line in it differs from the ledger's by one word; each refusal says which.
@@ -151,6 +151,7 @@ orchestrate the work
   - The handoff says whether the Claude Code path had the same gap, with the fix and its test, or a finding naming what its reader lacks.
   - Each new regression test fails on the starting commit, the words in orchestrating-work's SKILL.md and references/*.md total no more than at the starting commit, and `npm run verify` exits 0 on the task's head commit.
   - Verify: Run `python3 -B -m unittest discover -s skills/scoussens-skills/orchestrating-work/evals` and `npm run verify`. By hand in a scratch run with a faked Amp export: claim a decided entry, add a lead message with its line, run `reconcile-card`, then `stop-check`.
+  - Commit: 4ec9bc553ac62bc6b0552fdccb077481058a54bc
 - brief-recommended (running): Make a brief's ruling line give the chosen option's own text once when the owner accepted a recommendation that was built from an option, and move the brief-line tests to the new flags, so pull request 1's two halves pass together.
   - Depends on: cards, brief-lines
   - On a branch holding both the cards and the brief-lines work, a brief for an 'All recommended' answer to a card written with `--recommend b --because TEXT` gives `Holds:` followed by option b's own text once, with no letter, no reason and no repeated option.
@@ -164,6 +165,14 @@ orchestrate the work
   - The tracking-projects overview shows the recommended option's text with its reason, and for a card with no recommendation it gives the stated reason in place of 'Recommended: None.'.
   - Each new regression test fails on the starting commit, the five copies of decisions.py are byte-identical, and `npm run verify` exits 0 on the task's head commit.
   - Verify: Run the unittest discovery for decision-needed and tracking-projects, then `npm run verify`. By hand: submit a card with a 30-word recommended option and a 25-word reason, and render the tracking overview for it.
+- claim-release (running): In the lead's own conversation, let a claimed card that was never validly shown be released so the lead can show it again or replace it, and let the owner veto a choice the lead made by replying there.
+  - Depends on: decided-delivery
+  - After a claimed question's only display since the claim is a message the reader refuses, `reconcile-card` with that message settles the claim as not delivered, the entry stays unshown, and `claim-card` for the same card succeeds again.
+  - With a complete listing that holds no display since the claim, a claimed question in the lead's own conversation is released as absent; with a display the reader accepts, it is confirmed as today.
+  - A claim whose decision was replaced or withdrawn does not stop `claim-card` for another card and is not listed by `stop-check`.
+  - `reply-card` records the owner's lone reply `veto D1` as a veto of a delivered decided line in the lead's own conversation, and refuses it with nothing saved when the line was never shown or other words surround it.
+  - Each new regression test fails on the starting commit, the words in orchestrating-work's SKILL.md and references/*.md total no more than at the starting commit, and `npm run verify` exits 0 on the task's head commit.
+  - Verify: Run `python3 -B -m unittest discover -s skills/scoussens-skills/orchestrating-work/evals` and `npm run verify`. By hand in a scratch run with a faked Amp export: claim a question, add a lead message that carries its card after a line with an HTML tag, run `reconcile-card`, then `claim-card` again.
 
 ## Outcomes
 
@@ -176,12 +185,12 @@ orchestrate the work
 - O7 · current (planned) · R4, A4 · Each decision is one script-written JSON file behind the same `load()`, with a token over the records (pull request 2) · record-files, check-pr2
 - O8 · upcoming (planned) · R6 · An answer in the owner's own words is kept verbatim with one `holds` sentence shown once (pull request 2) · own-words, check-pr2 · waits on forms, record-files, own-words, callers, trials-pr2, card-findings
 - O9 · current (planned) · R9 · A ledger changes format only through an explicit `migrate`, rehearsed on the copy (pull request 2) · record-files, forms, check-pr2
-- O10 · upcoming (planned) · R7, A2 · Bounded lookups `find`, `show`, `trace` and `for-task`, with partial supersession traced (pull request 3) · lookups, brief-snapshot, check-final · waits on callers, lookups, trials-pr1, record-files, forms, own-words, trials-pr2, brief-snapshot, trials-pr3, doc-check, ruling-follow-up, trials-final, close-without-store, decided-delivery, card-findings, brief-recommended
-- O11 · upcoming (planned) · R10 · `check --docs` reports citations of superseded decisions (pull request 4) · doc-check, check-final · waits on brief-snapshot, trials-pr1, record-files, forms, own-words, callers, trials-pr2, lookups, trials-pr3, doc-check, ruling-follow-up, trials-final, close-without-store, decided-delivery, card-findings, brief-recommended
+- O10 · upcoming (planned) · R7, A2 · Bounded lookups `find`, `show`, `trace` and `for-task`, with partial supersession traced (pull request 3) · lookups, brief-snapshot, check-final · waits on callers, lookups, trials-pr1, record-files, forms, own-words, trials-pr2, brief-snapshot, trials-pr3, doc-check, ruling-follow-up, trials-final, close-without-store, card-findings, claim-release, brief-recommended
+- O11 · upcoming (planned) · R10 · `check --docs` reports citations of superseded decisions (pull request 4) · doc-check, check-final · waits on brief-snapshot, trials-pr1, record-files, forms, own-words, callers, trials-pr2, lookups, trials-pr3, doc-check, ruling-follow-up, trials-final, close-without-store, card-findings, claim-release, brief-recommended
 - O12 · current (planned) · R11 · `stop-check` holds the lead until a new ruling has a follow-up or a recorded 'nothing follows' (pull request 4) · ruling-follow-up, check-final
-- O13 · upcoming (planned) · R12 · The two skills' reading load on the last pull request's head is within 10% of main · callers, lookups, check-final · waits on own-words, callers, trials-pr1, record-files, forms, trials-pr2, lookups, brief-snapshot, trials-pr3, doc-check, ruling-follow-up, trials-final, close-without-store, decided-delivery, card-findings, brief-recommended
-- O14 · upcoming (planned) · R5 · A ruling supersedes a named part of an earlier decision in the same save, and `trace` shows that history (pull requests 2 and 3) · forms, lookups, check-final · waits on record-files, callers, trials-pr1, forms, own-words, trials-pr2, lookups, brief-snapshot, trials-pr3, doc-check, ruling-follow-up, trials-final, close-without-store, decided-delivery, card-findings, brief-recommended
-- O15 · upcoming (planned) · R13 · Pull requests 2, 3 and 4 are open with full verification passing and trials no worse than main · trials-pr2, trials-pr3, trials-final, check-pr2, check-final · waits on callers, card-findings, brief-snapshot, doc-check, ruling-follow-up, close-without-store, decided-delivery, record-files, forms, own-words, trials-pr2, trials-pr1, lookups, trials-pr3, trials-final, brief-recommended
+- O13 · upcoming (planned) · R12 · The two skills' reading load on the last pull request's head is within 10% of main · callers, lookups, check-final · waits on own-words, callers, trials-pr1, record-files, forms, trials-pr2, lookups, brief-snapshot, trials-pr3, doc-check, ruling-follow-up, trials-final, close-without-store, card-findings, claim-release, brief-recommended
+- O14 · upcoming (planned) · R5 · A ruling supersedes a named part of an earlier decision in the same save, and `trace` shows that history (pull requests 2 and 3) · forms, lookups, check-final · waits on record-files, callers, trials-pr1, forms, own-words, trials-pr2, lookups, brief-snapshot, trials-pr3, doc-check, ruling-follow-up, trials-final, close-without-store, card-findings, claim-release, brief-recommended
+- O15 · upcoming (planned) · R13 · Pull requests 2, 3 and 4 are open with full verification passing and trials no worse than main · trials-pr2, trials-pr3, trials-final, check-pr2, check-final · waits on callers, card-findings, brief-snapshot, doc-check, ruling-follow-up, close-without-store, claim-release, record-files, forms, own-words, trials-pr2, trials-pr1, lookups, trials-pr3, trials-final, brief-recommended
 
 ## Decisions
 
