@@ -2736,7 +2736,7 @@ class VersionThreeRun(Workspace):
 
 DECISIONS = SKILL / "scripts" / "decisions.py"
 # The fields decisions.py asks of every ask, besides its question.
-FIELDS = ("--recommendation", "Target main, so the work ships with the next release.",
+FIELDS = ("--recommend", "a", "--because", "The work ships with the next release.",
           "--why", "The plan names no branch, and the lead found two in use.", "--now", "Nothing is merged yet.",
           "--option", "Target main: it ships with the next release.",
           "--option", "Target a release branch: it ships when that branch does.")
@@ -3118,7 +3118,7 @@ class Decisions(Workspace):
         self.assertIn(f"{DECISIONS} card D1 D3", card)
         printed = self.shell(card).stdout  # the text the lead puts in front of the owner
         self.assertNotIn("Ship the docs?", printed)
-        for part in ("**D1. Which branch?**", "**Recommendation:** Target main",
+        for part in ("**D1. Which branch?**", "**Recommendation:** (a) Target main",
                      "(b) Target a release branch", "`demo/a`", "**D3.** Skip the browser tests. No browser."):
             self.assertIn(part, printed)
         self.assertFalse(any("Wait for the running agents" in step for step in steps))

@@ -18,6 +18,9 @@ import test_operations
 import test_run as base
 from test_intake import CardFixture
 
+# The same ask for the decisions.py of an earlier version, which takes the recommendation as free text.
+OLD_FIELDS = ("--recommendation", "Target main, so the work ships with the next release.", *base.FIELDS[4:])
+
 
 class UpgradeStart(test_intake.HistoricalCards):
     previous = "2126327610db91f273f44a804bb5d2c06da7e201"
@@ -316,7 +319,7 @@ class UpgradeEarlierReferences(test_intake.HistoricalCards):
         if kind == "directive":
             self.ok("record", "--kind", kind, "--source-ref", source, "--principal", "owner", "--text", words, *self.writer())
         key = f"D{number}"
-        self.ledger("add", "--at", at, "--question", f"What did message {number} settle?", *base.FIELDS,
+        self.ledger("add", "--at", at, "--question", f"What did message {number} settle?", *OLD_FIELDS,
                     "--block", "one/dates" if kind == "directive" else "Launches")
         self.ledger("render")
         self.ledger("shown", key, "--where", "lead", "--at", at)
@@ -395,7 +398,7 @@ class UpgradeEarlierReferences(test_intake.HistoricalCards):
         with self.previous_writer():
             self.env["ORCHESTRATE_OBSERVATIONS"] = str(self.host_file)
             self.publish()
-            self.ledger("add", "--question", "Which date?", *base.FIELDS, "--block", "one/dates")
+            self.ledger("add", "--question", "Which date?", *OLD_FIELDS, "--block", "one/dates")
             self.ledger("render")
             self.ledger("shown", "D1", "--where", "lead", "--at", base.ago(0))
             pause = say(1, "pause", "Pause work", release="Owner says go")
@@ -482,7 +485,7 @@ class Upgrade(base.Workspace):
                   decisionAreas=["Medium", "Timing"], decisionIds=["D1"],
                   outcomes=[{"outcome": "Write", "tasks": ["a"], "criteria": ["A1"]},
                             {"outcome": "Send", "tasks": ["b"], "criteria": ["A2"]}])
-        self.decision("add", "--question", "When should it ship?", *base.FIELDS, skill=self.old)
+        self.decision("add", "--question", "When should it ship?", *OLD_FIELDS, skill=self.old)
         self.cli("init", self.workspace, "--writer", "lead", "--root", self.root, "--watchdog", skill=self.old)
         self.write("review-decisions", "--impact", "Record the basis", "--area", "A1", "settled", "Use the same format",
                    "--area", "A2", "decision", "D1", skill=self.old)

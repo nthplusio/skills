@@ -20,13 +20,13 @@ could sit in an older record to its state here.
 
 1. Run `list` and read the open asks and rulings, so you never ask again what
    is open or answered.
-2. `add --question "<the question?>" --recommendation "<the answer, spelled out>" --why "<what made it a question, and who raised it>" --now "<where things stand today>" --option "<an alternative and its consequence>" --option "<the next one>" --tradeoff "<what the recommendation gives up>" --block <name>`
+2. `add --question "<the question?>" --recommend <letter> --because "<why>" --why "<what made it a question, and who raised it>" --now "<where things stand today>" --option "<an alternative and its consequence>" --option "<the next one>" --tradeoff "<what the recommendation gives up>" --block <name>`
    with one `--option` per real alternative, written without a letter, and one
    `--block` per thing it holds up. It prints the id, such as `D4`. A `--block`
    is `<rootSlug>/<task>` for a task of an orchestrated run and a plain name
    for everything else; leave it out when the ask holds nothing up. For an
    action only the owner can take, pass one `--step` per step and `--if-wait`
-   in place of the options.
+   and `--recommendation` in place of the options.
 3. The fields hold only what the owner needs in order to choose. `add` refuses
    an ask that lacks a recommendation, why, now, or its options or steps, and a
    field over its word cap, and names what to pass or cut. Run `notes D4` and

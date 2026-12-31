@@ -23,16 +23,18 @@ REQUIREMENT_FORM = ("Ask 'Change requirement R1 in run <workspace> for goal <goa
 HEADING = re.compile(r"^\*\*(D[1-9][0-9]*)\. ", re.M)
 FIELD = re.compile(r"\W*(?:Recommendation|Options|Holding up|Why it's asked|Now|Example):", re.I)
 DISPLAY = re.compile(r"\W*(D[1-9][0-9]*)(?![a-z0-9])", re.I)
+# A lettered choice inside a sentence. Past (d), a word before it makes it a plural, as in "file(s)".
+INLINE_LETTER = r"(?:\([a-d]\)|(?<!\w)\([e-z]\))"
 # Without fields, keep the source cues for cut-off titles and ambiguous inline offers.
 PARTIAL = re.compile(r"""
     (?: ^(?:[^\w\n\[]|_)* | (?:\*\*|__|>) [\t ]* (?=D\d+\.) )
     (D[1-9][0-9]*)(?![a-z0-9])
     (?= [\t ]*(?: \. | [:–—-](?:[\t ]|$) | $ )   # separator or cut-off title
-      | [^\n]*\([a-d]\)[^\n]*\([a-d]\)           # multiple inline choices
+      | [^\n]*""" + INLINE_LETTER + r"""[^\n]*""" + INLINE_LETTER + r"""   # multiple inline choices
     )
 """, re.I | re.X)
 FORMATTING = str.maketrans("", "", "*_#`[]\\")
-LETTER = r"(?:option\s+)?(?:\(([a-d])\)|([a-d]))"
+LETTER = r"(?:option\s+)?(?:\(([a-z])\)|([a-z]))"  # a card says how many of these it has
 CHOICE = re.compile(r"D?([1-9][0-9]*)\s*(?:[:=.-]\s*)?" + LETTER, re.I)
 BUTTON_CHOICE = re.compile(r"(?<!\w)" + CHOICE.pattern + r"(?!\w)", re.I)
 DONE = re.compile(r"D([1-9][0-9]*) (?:is )?done\.?", re.I)
@@ -305,7 +307,7 @@ def wordings(body, keys):
             question = text[title.end():].lstrip(".: ")
             if heading := HEADING.match(line):
                 question = line[heading.end():].removesuffix("**")
-            options = [] if re.search(r"\([a-d]\).*\([a-d]\)", question, re.I) else None
+            options = [] if re.search(INLINE_LETTER + ".*" + INLINE_LETTER, question, re.I) else None
         elif key in keys and re.match(r"\W*Options:", text, re.I):
             options = [line]
         elif key in keys and options is not None:
@@ -424,6 +426,17 @@ def quotes_option(entry, letter, suffix):
                                and option.startswith(words + " "))
 
 
+def has_letter(entry, letter):
+    """Past (d), a lone letter is a choice only when the card has it, so "k" or "5 s timeouts" stays text."""
+    return letter <= "d" or bool(entry) and ord(letter) - 97 < len(entry["options"])
+
+
+def another_choice(words, start, shown):
+    """Whether words choose again after start."""
+    return any(has_letter(shown.get("D" + match[1], [None])[0], (match[2] or match[3]).lower())
+               for match in BUTTON_CHOICE.finditer(words, start))
+
+
 def reject_replaced(ledger, keys):
     entries = {e["id"]: e for e in (ledger or {}).get("entries", [])}
     for key in keys:
@@ -476,7 +489,8 @@ def batch_keys(lead, host, reply):
 
 def recommended(entry):
     recommendation = entry["recommendation"].strip()
-    labels = [chr(97 + i) for i, option in enumerate(entry["options"]) if option.strip() == recommendation]
+    labels = [chr(97 + i) for i, option in enumerate(entry["options"]) if option.strip() == recommendation
+              or recommendation.startswith(decisions.recommendation_start(i, option) + " ")]
     if len(labels) == 1:
         return labels[0]
     if label := re.fullmatch(LETTER + r"\.?", recommendation, re.I):
@@ -502,7 +516,7 @@ def refused_buttons(run, host, ref):
     result = []
     for line in card[2].partition(BUTTONS)[2].partition(END_BUTTONS)[0].split("\n"):
         words = re.sub(r"\*\*([^*]+)\*\*", r"\1", line).strip()
-        named = {key.upper() for key in re.findall(r"\bD[1-9][0-9]*(?=[a-d]?\b)", words, re.I)}
+        named = {key.upper() for key in re.findall(r"\bD[1-9][0-9]*(?=[a-z]?\b)", words, re.I)}
         # A card in the same message still needs its own receipt. Its reconcile-card checks the shared button.
         if not (named or intake.all_recommended(words)) or named & claimed:
             continue
@@ -518,7 +532,7 @@ def refused_buttons(run, host, ref):
 def choices(words):
     """Parse the whole reply. No substring, trailing qualifier or caller-supplied decision can resolve ambiguity."""
     words = words.strip().removesuffix(".").strip()
-    both = re.fullmatch(r"d?([1-9][0-9]*)\s+and\s+d?([1-9][0-9]*)\s+both\s+([a-d])", words.lower())
+    both = re.fullmatch(r"d?([1-9][0-9]*)\s+and\s+d?([1-9][0-9]*)\s+both\s+([a-z])", words.lower())
     if both and both[1] != both[2]:
         return {"D" + both[1]: both[3], "D" + both[2]: both[3]}
     picks = {}
@@ -701,8 +715,9 @@ def confirmation(run, keys, latest):
 
 def recorded_choice(entry, words):
     """Read an existing ruling against its own card. Never infer a target from the display order."""
-    if letter := re.fullmatch(LETTER, words.strip().removesuffix(".").strip(), re.I):
-        return (letter[1] or letter[2]).lower()
+    found = re.fullmatch(LETTER, words.strip().removesuffix(".").strip(), re.I)
+    if found and has_letter(entry, letter := (found[1] or found[2]).lower()):
+        return letter
     if intake.all_recommended(words):
         return recommended(entry)
 
@@ -779,13 +794,13 @@ def selections(run, host, source, *, recorded=None):
     limit = shown.get(numbered) and shown[numbered][0]["question"].startswith(LIMIT)
     if numbered:
         reject_replaced(run.ledger, [numbered])
-    named_button = offers and re.fullmatch(r"D[1-9][0-9]*[a-d](?:, D[1-9][0-9]*[a-d])*", reply["text"], re.I)
+    named_button = offers and re.fullmatch(r"D[1-9][0-9]*[a-z](?:, D[1-9][0-9]*[a-z])*", reply["text"], re.I)
     if done:
         picks = {"D" + done[1]: "done"}
     elif named_button:
         picks = choices(reply["text"])
     elif limit or offers:
-        if (not match or (not limit and BUTTON_CHOICE.search(reply["text"], match.end()))
+        if (not match or (not limit and another_choice(reply["text"], match.end(), shown))
                 or re.match(r"\s*(?:/|,|&|or\b|and\b)\s*" + LETTER + r"(?!\w)", reply["text"][match.end():], re.I)):
             raise Refusal("A button must start with one numbered choice. " + CONFIRM)
         picks = {numbered: (match[2] or match[3]).lower()}
