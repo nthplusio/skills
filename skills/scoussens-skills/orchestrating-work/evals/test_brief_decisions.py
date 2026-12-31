@@ -115,6 +115,20 @@ class Snapshots(Quality):
                                                  "in force, partly superseded by {}")
         self.assertIn(f"- {later} (replaces part of {quoted}: the weekend reader)", section)
 
+    def test_an_edited_brief_is_held_to_what_it_quotes_whatever_a_newer_draft_quotes(self):
+        self.begin()
+        self.settle("When do the reports close?", blocks=["demo/a"])
+        related = self.settle("When do late orders close?")  # quoted by its tag, outside the criteria block
+        old = self.q_ok("brief", "--task", "a")
+        self.settle("When do late orders close now?", "--supersedes", related)
+        new = self.q_ok("brief", "--task", "a")  # a newer draft, which quotes what holds now
+        path = self.root / "edited.brief.md"
+        path.write_text(old + "\nStart with the index.\n")
+        said = self.refused("dispatch", "--task", "a", "--handle-id", "T-a", "--brief", path)
+        self.assertIn(f"quotes {related}", said)
+        path.write_text(new + "\nStart with the index.\n")
+        self.dispatch("a", "--brief", path)
+
     def outlasts(self, version):
         """A brief issued before briefs quoted decisions is current whatever a newer draft quotes."""
         self.begin(version)
