@@ -31,6 +31,7 @@ HELD = {"references/briefs.md": 1, "references/decisions.md": 2, "references/int
         "references/lifecycle.md": 1, "references/quality.md": 1, "references/recovery.md": 4}
 # Every variable an adapter or a built-in reader starts from. Without them the recorder can see no conversation.
 ADAPTERS = ("ORCHESTRATE_OBSERVATIONS", "AMP_CURRENT_THREAD_ID", "AMP_USER_ID", "CLAUDE_CODE_SESSION_ID")
+LEADS_WORD = "rest on the lead's word"
 
 
 class SharedProse(unittest.TestCase):
@@ -123,6 +124,11 @@ class Unobserved(goals.GoalRuns):
         files = [self.root / ".nthplusio-skills/decisions.json", *records.glob("goals/*.json"),
                  *records.glob("leads/*.json")]
         return {str(path): path.read_bytes() for path in files}
+
+    def resume_card(self):
+        done = subprocess.run([sys.executable, "-B", SCRIPT, "resume", "--root", self.root, "--handle", "lead"],
+                              env=self.env, capture_output=True, text=True, check=True)
+        return done.stdout
 
     def told(self):
         """Every instruction stop-check and next print."""
@@ -234,6 +240,12 @@ class NoReader(Unobserved):
                 self.link(key, where=f"reply-{key}")
                 del self.env[name]
 
+    def test_resume_and_next_say_that_the_leads_word_is_taken(self):
+        self.env["CLAUDE_CODE_SESSION_ID"] = "other"
+        line, = [n for n in self.ok("next")["notices"] if LEADS_WORD in n]
+        self.assertNotRegex(line, ONE_HARNESS)
+        self.assertEqual(json.loads(self.resume_card())["leadsWord"], line)
+
 class Reader(Unobserved):
     """A run set up for a harness with a reader, and then none of its session variables."""
     harness = "Claude Code"
@@ -261,6 +273,7 @@ class Reader(Unobserved):
                 self.assert_word_refused()
                 report = json.loads(self.run_cli("stop-check").stdout)
                 self.assertNotIn("link-ruling", [a["type"] for a in report["refusals"]])
+                self.assertNotIn(LEADS_WORD, json.dumps(self.ok("next")) + self.resume_card())
 
     def test_the_other_reader_and_an_alias_of_one_are_readers(self):
         (self.root / ".nthplusio-skills/discovery.json").write_text(json.dumps(

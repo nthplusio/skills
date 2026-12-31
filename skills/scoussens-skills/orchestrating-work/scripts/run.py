@@ -2102,7 +2102,7 @@ class Run:
         elapsed = round(hours_since(self.meta["startedAt"], self.at), 2)
         live = [r for r in self.rows.values() if r["status"] != "pruned"]
         active = [r for r in live if not self.superseded(r["name"])]  # a superseded task's replacements carry its work
-        notices = []
+        notices = [sibling("persistence").LEADS_WORD] if sibling("intake").takes_leads_word(self) else []
         if budget and budget["reason"]:
             notices.append(budget["reason"] + " Record the owner's ruling with budget --decision D#.")
         if self.upgraded:
