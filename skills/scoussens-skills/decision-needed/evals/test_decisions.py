@@ -1244,11 +1244,11 @@ class ManyOptions(CliTest):
 
     def test_the_whole_card_cap_grows_only_past_four_options(self):
         def add(count, tradeoff):
-            # One word of question, 10 each of why and now, 29 of recommendation: 50 before the options, which
-            # hold 20 words and then 30 each, the then being one of them.
+            # One word of question, 31 of why, 10 of now, 8 of reason: 50 before the options, which hold 20 words
+            # and then 30 each, the then being one of them.
             options = [{"text": sentence(29 if index else 19), "then": "end."} for index in range(count)]
             options[0]["recommended"] = {"because": sentence(8), "gives_up": sentence(tradeoff)}
-            return self.send({"template": "choice", "question": "A?", "why": sentence(10), "now": sentence(10),
+            return self.send({"template": "choice", "question": "A?", "why": sentence(31), "now": sentence(10),
                               "options": options})
 
         for count, cap in ((4, 170), (5, 200), (12, 410)):
@@ -1407,15 +1407,16 @@ class Limits(CliTest):
         self.sent(self.form("A?", options=["short", sentence(30)]))
 
     def test_the_whole_card_has_a_cap_and_an_example_raises_it(self):
-        # The question is 1 word; with 35 + 40 + 40 + 40 and two options of 7, the card is 170 words.
-        def card(second, **more):  # (a), 7 words of its option and 27 more
-            return self.form("A?", options=[sentence(7), sentence(second)], because=sentence(27), why=sentence(40),
+        # The question is 1 word; with 25 + 40 + 40 + 40 and options of 7 and 17, the card is 170 words. The
+        # recommended option's 7 words are counted once, not again in the recommendation.
+        def card(second, **more):
+            return self.form("A?", options=[sentence(7), sentence(second)], because=sentence(25), why=sentence(40),
                              now=sentence(40), tradeoff=sentence(40), **more)
 
-        self.refused(self.send(card(8)), "the card is 171 words", "holds 170", "decisions.py notes")
-        self.sent(card(7))
-        self.sent(card(7, example=sentence(40)))  # 210 with an example
-        self.refused(self.send(card(8, example=sentence(40))), "211 words", "holds 210")
+        self.refused(self.send(card(18)), "the card is 171 words", "holds 170", "decisions.py notes")
+        self.sent(card(17))
+        self.sent(card(17, example=sentence(40)))  # 210 with an example
+        self.refused(self.send(card(18, example=sentence(40))), "211 words", "holds 210")
 
     def test_an_ask_needs_what_the_owner_rules_from(self):
         def whole():
@@ -2327,6 +2328,7 @@ class Text(unittest.TestCase):
             line = (rf"- the recommendation\b[^\n]*: {cap}" if name == "recommendation" else
                     rf"- (`\w+`, )*`{called}`(, `\w+`)*: {cap}")
             self.assertRegex(body, re.compile(f"^{line}$", re.M), name)
+        self.assertRegex(body, re.compile(rf"^- an option's `because`: {module.REASON_CAP}$", re.M))
         (options, option_cap), (steps, step_cap) = module.ITEM_CAPS["options"], module.ITEM_CAPS["steps"]
         self.assertRegex(body, re.compile(rf"^- an option\b[^\n]*: {option_cap}, at most {options}\b", re.M))
         self.assertRegex(body, re.compile(rf"^- a step: {step_cap}, at most {steps}$", re.M))

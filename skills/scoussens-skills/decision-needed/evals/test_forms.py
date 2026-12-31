@@ -108,6 +108,28 @@ class Checks(FormsTest):
                     self.assertNotIn("<", self.card(ident))
             self.ok("check")
 
+    def test_the_reason_has_its_own_cap_beside_a_recommended_option_at_its_cap(self):
+        long = self.choice()
+        long["options"][1].update(text=base.sentence(20), then=base.sentence(10),
+                                  recommended={"because": base.sentence(25)})
+        over = copy.deepcopy(long)
+        over["options"][1]["recommended"]["because"] = base.sentence(26)
+        # A card saved earlier with a short option and a longer reason, within the recommendation's 35 words.
+        earlier = self.choice(options=[{"text": "Ship.", "then": "Done.", "recommended": {"because": "Seeded."}},
+                                       {"text": "Hold.", "then": "Done."}])
+        for version in (7, 8):
+            with self.subTest(version=version):
+                self.start(version)
+                self.refused(self.submit(over), "because is 26 words and a card gives it 25")
+                self.assertEqual(self.saved(long), "D2")
+                self.saved(earlier)
+                path = self.ledger if version == 7 else self.ledger.with_suffix("") / "D3.json"
+                reason = base.sentence(30)
+                path.write_text(path.read_text().replace("Seeded.", reason))
+                self.ok("render")
+                self.assertIn(f" {reason}\n", self.card("D3"))
+                self.assertNotIn("would refuse", self.ok("check").out)
+
     def test_letters_are_refused_only_where_they_can_mean_an_option(self):
         self.start(8)
         for text, named in (("Take option b.", True), ("D4b settled it.", True), ("Then (C) follows.", True),
