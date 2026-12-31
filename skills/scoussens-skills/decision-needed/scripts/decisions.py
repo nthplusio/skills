@@ -535,6 +535,24 @@ def finish_replacements(ledger):
     return found
 
 
+def finish_supersessions(ledger, path):
+    """Complete each ruling whose save wrote its own record and stopped before the record of a decision it
+    supersedes. A list that leaves out a decision its ruling did close is left alone: renumber can leave a record
+    naming the number that moved."""
+    closed = {}
+    for entry in ledger["entries"]:
+        if entry["supersededBy"]:
+            closed.setdefault(entry["supersededBy"]["by"], set()).add(entry["id"])
+    for later in ledger["entries"]:
+        listed = ledger.details.get(later["id"], {}).get("supersedes", [])
+        if later["ruling"] and closed.get(later["id"], set()) <= set(listed):
+            for ident in listed:
+                try:
+                    superseding(ledger, path, ident, later, later["ruling"]["at"])
+                except Refusal:  # already closed, or not one this ruling may close
+                    pass
+
+
 def structure_problems(ledger):
     """The rules about follow-ups and supersession that the schema cannot state, as (path, message) pairs, for a
     ledger that fits the schema: a consequence id belongs to its entry and is used once, a kind reaches only the
@@ -1029,6 +1047,8 @@ def load(path):
             raise Refusal(f"{file}: {found[0][at.end():]}{more}; {restore_hint(file)}")
         hint = MERGE_REPAIR.format(markers="") if looks_merged(ledger) else restore_hint(path)
         raise Refusal(f"{path}: {found[0]}{more}; {hint}")
+    if isinstance(ledger, Ledger):
+        finish_supersessions(ledger, path)
     return ledger
 
 

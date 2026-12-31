@@ -92,11 +92,48 @@ class BothLayouts(RecordsTest):
 class Saving(RecordsTest):
     def setUp(self):
         super().setUp()
+        self.setUp_ledger()
+
+    def setUp_ledger(self):
         self.add("First?", blocks=["demo/build"])
         self.add("Second?")
         self.add("Keep the cache for a day.", kind="decided")
         self.ok("shown", "--all", "--where", "reply 1")
         self.lay_out()
+
+    def stopped_after_the_ruling(self, *unwritten):
+        """D1 answered, then D2 answered superseding D1 and D3, with the records named left as they were before."""
+        folder = self.ledger.with_suffix("")
+        self.ok("answer", "D1", "--ruling", "D1a")
+        before = {name: (folder / name).read_bytes() for name in unwritten}
+        self.ok("answer", "D2", "--ruling", "D2a", "--supersedes", "D1", "--supersedes", "D3")
+        for name, data in before.items():
+            (folder / name).write_bytes(data)
+
+    def superseded(self):
+        return {e["id"]: (e["supersededBy"] or {}).get("by") for e in DECISIONS.load(self.ledger)["entries"]}
+
+    def test_a_save_that_stopped_after_the_ruling_still_supersedes(self):
+        for unwritten in (("D1.json", "D3.json"), ("D3.json",)):
+            with self.subTest(unwritten=unwritten):
+                self.fresh(f"left-{len(unwritten)}")
+                self.setUp_ledger()
+                self.stopped_after_the_ruling(*unwritten)
+                self.assertEqual(self.superseded(), {"D1": "D2", "D2": None, "D3": "D2"})
+                self.assertEqual(DECISIONS.load(self.ledger)["entries"][2]["status"], "superseded")
+                # the next save writes what the stopped one did not
+                self.assertEqual(self.changed("consequence", "D2", "--kind", "none", "--what", "Only a name."),
+                                 sorted(("D2.json", *unwritten)))
+                self.ok("check")
+
+    def test_a_list_left_naming_another_number_closes_nothing(self):
+        self.ok("answer", "D1", "--ruling", "D1a")
+        self.ok("answer", "D2", "--ruling", "D2a", "--supersedes", "D3")
+        file = self.ledger.with_suffix("") / "D2.json"
+        record = json.loads(file.read_text())
+        record["ask"]["supersedes"] = ["D1"]  # as renumber leaves a record that named the decision it moved
+        file.write_text(json.dumps(record))
+        self.assertEqual(self.superseded(), {"D1": None, "D2": None, "D3": "D2"})
 
     def test_a_save_writes_only_the_records_that_changed(self):
         for args, names in ((("answer", "D1", "--ruling", "D1a"), ["D1.json"]),
