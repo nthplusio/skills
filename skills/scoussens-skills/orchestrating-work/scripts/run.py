@@ -3464,6 +3464,17 @@ def cmd_init(args):
     if args.goal:  # The owner answered for the goal, so another run of it starts within those answers.
         held = stack.goal_answers(persistence.runs_of(records, {args.goal})[0])
         answers = None if held is None else {flag: True for flag in answers if held.get(flag)}
+    above = None
+    if args.depth > 1:  # A lead below holds at most what the run above it does.
+        held, above = {}, "Name the run above with --parent-run"
+        if args.parent_run:
+            try:
+                held, above = stack.handed_down(Run(args.parent_run)), f"The run above, {args.parent_run}, holds no more"
+            except (Refusal, persistence.Refusal, OSError, ValueError, KeyError, TypeError) as err:
+                above = f"The record of --parent-run {args.parent_run} cannot be read: {err}"
+        answers = {flag: True for flag in answers or {} if held.get(flag)}
+    elif args.parent_run:
+        raise Refusal("--parent-run names the run above a second-level lead's; it goes with --depth 2")
     state = {"rootSlug": plan["rootSlug"],
              "run": {"schemaVersion": SCHEMA_VERSION, "runId": args.run_id or f"{plan['rootSlug']}-{now()[:10]}",
                      "writer": args.writer, "harness": args.harness, "depth": args.depth,
@@ -3488,12 +3499,13 @@ def cmd_init(args):
     with Lock(workspace):
         sibling("persistence").changed(workspace)
         authority = plan["authority"]
-        if args.goal:
+        if args.goal or above:
             run = Run(workspace)
             authority, wider = stack.within(run, authority)
             if wider:
                 run.meta["authority"] = authority
-                warnings.append(f"{stack.left_out(wider)}. If a card already answered S4 for this goal, run resume, then sync")
+                warnings.append(f"{stack.left_out(wider)}. " + (
+                    above or "If a card already answered S4 for this goal, run resume, then sync"))
                 run.attention(f"init: {warnings[-1]}")
                 run.save()
     return {"ok": True, "runId": state["run"]["runId"], "lead": lead, "goal": goal, "tasks": len(state["tasks"]),
@@ -6448,6 +6460,8 @@ def build_parser():
     p.add_argument("--root", default=".", help="repository whose orchestrate settings, saved discovery and working tree apply")
     p.add_argument("--models", metavar="FILE", help=MODELS_HELP)
     p.add_argument("--depth", type=int, default=1, help="1 for the lead the owner invoked, 2 for a lead it spawned")
+    p.add_argument("--parent-run", metavar="WORKSPACE", help="with --depth 2, the workspace of the run above, whose "
+                                                             "authority limits this one's; without it this run has none")
     p.add_argument("--goal", help="an open goal of yours this run continues; without it, init records a new goal")
     p.add_argument("--store", help="a folder that survives losing this workspace, where every transition is "
                                    "checkpointed; defaults to ORCHESTRATE_STORE, else recovery is local-only")

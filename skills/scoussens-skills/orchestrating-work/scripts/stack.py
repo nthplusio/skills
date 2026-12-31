@@ -28,9 +28,10 @@ ASK_AGAIN = ("plan.json allows more than the owner's kickoff answer, which an ed
 CI = '{"commit": "<full head SHA>", "source": "<link>", "checks": {"<name>": "passed"}}'
 
 
-def answers(run):
+def answers(run, live=True):
     """What the owner's answer to S4 allows, as {flag: true}: the newest one linked from a decision card, else the one init
-    recorded. None in a run from before kickoff answers counted. A newest answer that cannot be verified allows nothing."""
+    recorded. None in a run from before kickoff answers counted. A newest answer that cannot be verified allows nothing.
+    Without live, the answer counts as the run recorded it: a lead below cannot read the owner's messages again."""
     texts, linked = dict(kickoff.PUBLISH), []
     for key in getattr(run, "goal", {}).get("rulings", {}):
         entry = quality.entry(run.ledger, key)
@@ -39,12 +40,23 @@ def answers(run):
     if not linked:
         return run.meta.get("kickoffAuthority")
     try:
-        proof = directives.authority(run, max(linked)[1], "design")
-        if intake.on_leads_word(run, proof):
+        newest = max(linked)[1]
+        link = run.goal["rulings"][newest]
+        proof = directives.authority(run, newest, "design") if live else link["observation"]
+        if link["ruling"] != quality.fingerprint(run.ledger, newest) or intake.on_leads_word(run, proof):
             return {}
         return texts.get(intake.option_text(intake.picked(run, proof)), {})
     except Refusal:
         return {}
+
+
+def handed_down(above):
+    """What a second-level run may hold: the permissions its parent run has on record now. An older parent holds none
+    without a grant, and a grant is not handed down."""
+    if above.goal["status"] == "cancelled":
+        return {}
+    allowed = answers(above, live=False) or {}
+    return {flag: True for flag in FLAGS.values() if allowed.get(flag) and above.meta["authority"].get(flag)}
 
 
 def within(run, wanted):

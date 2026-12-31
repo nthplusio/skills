@@ -280,6 +280,63 @@ class Started(authority.Stack):
         self.pushed(INTO, self.tip)
 
 
+class SecondLevel(authority.Effects):
+    """A second-level lead's run gets at most what the run above it holds."""
+
+    def below(self, slug, *flags, **allowed):
+        self.above = self.workspace
+        self.workspace = self.workspace.parent / slug
+        self.workspace.mkdir()
+        self.plan(task(slug), rootSlug=slug, authority=allowed or STACKS)
+        (self.workspace / "goal.json").unlink()  # it works inside a goal the owner already approved
+        done = self.ok("init", "--depth", 2, *flags, writer="sublead")
+        self.assertIsNone(done["approval"])
+        return done
+
+    def write_args(self):
+        return "--writer", self.ok("next")["writer"], "--seen", self.ok("next")["token"]
+
+    def left_out(self, done):
+        return " ".join(w for w in done["warnings"] if "not taken" in w)
+
+    def test_it_holds_what_the_named_run_holds_and_no_more(self):
+        push_only = {**ALLOWS, "openPullRequest": False}
+        self.start(task("a"), authority=push_only)
+        done = self.below("slice", "--parent-run", self.workspace)
+        self.assertEqual(done["authority"], {**push_only, "mergeStack": False})
+        self.assertIn("openPullRequest, mergeStack not taken", self.left_out(done))
+        self.assertIsNone(self.effect("push", "work")["operation"]["grant"])
+        for action in ("open-pr", "merge"):
+            self.assertIn("no authenticated grant", self.denied(action, "work"))
+        self.ok("sync", writer="sublead")
+        self.denied("open-pr", "work")
+
+    def test_it_holds_nothing_without_a_run_above_whose_record_can_be_read(self):
+        self.start(task("a"), authority=STACKS)
+        above = self.workspace
+        broken = self.root / "broken"
+        broken.mkdir()
+        (broken / "state.json").write_text("{")
+        for slug, flags in (("none", ()), ("gone", ("--parent-run", above / "nowhere")), ("bad", ("--parent-run", broken))):
+            with self.subTest(slug):
+                done = self.below(slug, *flags)
+                self.assertIn("pushBranches, openPullRequest, mergeStack not taken", self.left_out(done))
+                self.assertIn("--parent-run", self.left_out(done))
+                self.denied("push", "work")
+                self.workspace = above
+
+    def test_a_cancelled_or_older_run_above_gives_nothing(self):
+        self.start(task("a"), authority=STACKS)
+        above = self.workspace
+        self.original("stop", "cancel", "Stop")
+        self.ok("record", "--kind", "cancel", "--principal", "owner", "--source-ref", "stop", "--authenticated", "--text", "Stop",
+                *self.write_args())
+        self.assertFalse(self.below("late", "--parent-run", above)["authority"]["pushBranches"])
+        self.workspace = above
+        self.from_before()
+        self.assertFalse(self.below("later", "--parent-run", above)["authority"]["pushBranches"])
+
+
 class SecondRun(authority.Effects):
     """Another run of a goal whose kickoff answers are on record."""
 
@@ -453,6 +510,18 @@ class AskedAgain(test_intake.CardFixture):
         self.enter()
         self.assertEqual(self.ok("sync")["authority"], {**wider, "mergeStack": False})
         self.open_pr(self.ok)
+
+    def test_a_second_level_run_gets_what_a_linked_answer_gave_the_run_above(self):
+        self.ask("D2", *S4)
+        self.say("D2", "D2c")
+        self.assertTrue(self.ok("sync")["authority"]["openPullRequest"])
+        above = self.workspace
+        self.use("slice")
+        wider = {"pushBranches": True, "openPullRequest": True, "mergeStack": True, "offLimits": []}
+        self.plan(self.research, self.review, rootSlug="slice", repoUrl=None, baseBranch=None,
+                  acceptanceCriteria=["Do not invent a date"], authority=wider)
+        done = self.ok("init", "--depth", 2, "--parent-run", above, writer="sublead")
+        self.assertEqual(done["authority"], {**wider, "mergeStack": False})
 
     def test_a_run_from_before_comes_under_these_rules_by_the_same_answer(self):
         self.edit_state(lambda state: state["run"].pop("kickoffAuthority"))
