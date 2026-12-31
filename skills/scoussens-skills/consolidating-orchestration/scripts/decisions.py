@@ -129,7 +129,7 @@ A ledger written before cards had fields (schemaVersion 1) is still read. Its en
 and the first save rewrites the file in today's shape and moves each earlier card, as the owner saw it, into that
 entry's notes file. `check` names the open legacy asks; give each its fields with `edit` if unseen, otherwise `replace`.
 
-Another script imports the functions load, stored, split, in_records, ledger_files, record_path, delivered, claimed, counts, summary_line, open_asks, ranked, invalidated, follow_ups,
+Another script imports the functions load, details, stored, split, in_records, ledger_files, record_path, entry_from, record_problems, delivered, claimed, counts, summary_line, open_asks, ranked, invalidated, follow_ups,
 default_path, card_lines, recommendation_start, notes_path, shown_from_root, notes_shown, linked, one_line, render and Refusal. Importing this file does nothing else. A refusal prints one line starting `error: ` on stderr, says
 what to do next and exits 1. Only the Python standard library is used.
 """
@@ -519,6 +519,34 @@ class Ledger(dict):
     def __init__(self, ledger, settings, held):
         super().__init__(ledger)
         self.settings, self.held = settings, held
+        self.details = {ident: detail_from(record) for ident, record in held.items()}
+
+
+class Option(str):
+    """An option of a version 8 card: the one string every caller reads, its text followed by its then, that also
+    keeps the parts it was built from."""
+
+    parts = {}
+
+
+def option_from(parts):
+    """An option object as the string a version 7 ledger holds."""
+    text, then = parts["text"], parts.get("then")
+    option = Option(f"{sentence(text)} {one_line(then)}" if then else text)
+    option.parts = {key: value for key, value in parts.items() if key != "recommended"}
+    return option
+
+
+def details(ledger, ident):
+    """What a version 8 record says of a decision that its entry has no field for: `template`, `tags`, `options`
+    (each with `text`, `then` and `in_example` where it has them), `supersedes`, `supersedes_part` (each an `id` and
+    a `part`), `choice`, the position of the option the owner chose or None, and `holds`, what is true now or None.
+    In a version 7 ledger each is empty or None, and an option is only its text."""
+    entry = next(e for e in ledger["entries"] if e["id"] == ident)
+    known = getattr(ledger, "details", {}).get(ident, {})
+    return {"template": None, "tags": [], "supersedes": [], "supersedes_part": [], "choice": None, "holds": None,
+            **{key: value for key, value in known.items() if key != "decided"},
+            "options": [getattr(option, "parts", None) or {"text": option} for option in entry["options"]]}
 
 
 RECORD_NAME = re.compile(r"^(D[1-9][0-9]*)\.json$")
@@ -539,6 +567,125 @@ def record_paths(path):
     folder = record_path(path, "D1").parent
     names = [RECORD_NAME.match(name) for name in (os.listdir(folder) if folder.is_dir() else [])]
     return {found[1]: folder / found[0] for found in sorted(filter(None, names), key=lambda m: number(m[1]))}
+
+
+def traced(example, options):
+    """A card's example, then what each option does to it, by the option's letter."""
+    each = [f"({letter(index)}) {sentence(option.parts['in_example'])}" for index, option in enumerate(options)
+            if getattr(option, "parts", {}).get("in_example")]
+    return " ".join([sentence(example), *each]) if each else example
+
+
+def decided_why(ask):
+    """The one line a standing choice gives as its why: who chose, why, and how to undo it."""
+    return " ".join([*([f"Decided by {sentence(ask['by'])}"] if ask.get("by") else []), ask.get("why", ""),
+                     *([f"To undo: {sentence(ask['undo'])}"] if ask.get("undo") else [])])
+
+
+# A recommendation written before it was built from an option, such as "(b) Ship now", "b. Ship" or "Option b, since".
+NAMES_OPTION = re.compile(r"(?:option\s+)?\(([a-z])\)[.:,]?\s*|(?:option\s+)?([a-z])(?:[.:,)](?:\s+|$)|$)|option\s+([a-z])\b\s*",
+                          re.I)
+
+
+def flagged(recommendation, options):
+    """(the position of the option a recommendation is for, the reason after it), or None when it names none."""
+    for index, option in enumerate(options):
+        if recommendation.startswith(start := recommendation_start(index, option) + " "):
+            return index, recommendation[len(start):]
+    found = NAMES_OPTION.match(recommendation)
+    index = ord(next(filter(None, found.groups())).lower()) - ord("a") if found else len(options)
+    return (index, recommendation[found.end():]) if index < len(options) else None
+
+
+def recommendation_of(ask, options):
+    """The recommendation a card prints: the flagged option's text and why, or why none is flagged."""
+    if "no_recommendation" in ask:
+        return f"{NO_RECOMMENDATION} {ask['no_recommendation']}"
+    for index, part in enumerate(ask.get("options", [])):
+        if flag := part.get("recommended"):
+            return f"{recommendation_start(index, options[index])} {flag['because']}".rstrip()
+    return ask.get("recommended", {}).get("because", "")
+
+
+ASKED = ("question", "why", "now", "example", "options", "steps", "if_wait", "blocks", "after")  # what an entry also holds
+IN_ENTRY = {"if_wait": "ifWait"}  # the one name that differs
+
+
+def entry_from(record):
+    """The entry a version 7 ledger would hold for a version 8 record, which every caller reads."""
+    ask, ruling = record["ask"], record["ruling"]
+    options = [option_from(part) for part in ask.get("options", [])]
+    flag = next((part["recommended"] for part in ask.get("options", []) if "recommended" in part),
+                ask.get("recommended", {}))
+    entry = {"id": record["id"], "kind": record["kind"],
+             "question": ask.get("question") or ask.get("decided") or record.get("holds", ""),
+             "recommendation": ask.get("recommendation_as_written", recommendation_of(ask, options)),
+             "why": decided_why(ask) if "decided" in ask else ask.get("why", ""), "now": ask.get("now", ""),
+             "example": traced(ask.get("example", ""), options), "options": options, "steps": ask.get("steps", []),
+             "ifWait": ask.get("if_wait", ""), "tradeoff": flag.get("gives_up", ask.get("tradeoff", "")),
+             "blocks": ask.get("blocks", []), "after": ask.get("after", []),
+             "determination": record.get("determination"), "consequences": record["consequences"],
+             "supersededBy": record.get("supersededBy"), "legacy": record.get("legacy", False),
+             "status": record["status"],
+             "ruling": ruling and {"text": ruling["words"], "at": ruling["at"], "where": ruling["where"]},
+             "withdrawn": record.get("withdrawn"), "shown": record["shown"], "added": record["added"]}
+    return {**entry, **{key: record[key] for key in ("replaces", "consultation") if key in record}}
+
+
+def detail_from(record):
+    """What a version 8 record holds that entry_from() has no field for."""
+    ask = record["ask"]
+    detail = {"template": record["template"], "tags": record["tags"], "supersedes": ask.get("supersedes", []),
+              "supersedes_part": ask.get("supersedes_part", []), "choice": (record["ruling"] or {}).get("choice"),
+              "holds": record.get("holds")}
+    return {**detail, "decided": ask} if "decided" in ask else detail
+
+
+def record_from(entry, detail):
+    """The version 8 record of an entry: entry_from() and detail_from() give both back unchanged."""
+    ask, options = {}, [dict(getattr(option, "parts", None) or {"text": option}) for option in entry["options"]]
+    if entry["kind"] == "decided":
+        ask = detail.get("decided", {})
+        if decided_why(ask) != entry["why"] or ask.get("decided") != entry["question"]:
+            ask = {"decided": entry["question"], "why": entry["why"]}
+            for name in ("now", "example", "if_wait", "tradeoff", "after"):  # as one from version 1 can hold
+                if entry[IN_ENTRY.get(name, name)]:
+                    ask[name] = entry[IN_ENTRY.get(name, name)]
+            if entry["recommendation"]:
+                ask["recommendation_as_written"] = entry["recommendation"]
+    elif detail.get("template") != "direction":
+        ask = {name: entry[IN_ENTRY.get(name, name)] for name in ASKED}
+        added = traced(".", entry["options"])[1:]  # what traced() put after the example
+        if added and entry["example"].endswith(added):
+            ask["example"] = entry["example"][:-len(added)]
+        ask["options"], said, gives_up = options, entry["recommendation"], entry["tradeoff"]
+        if not entry["options"]:
+            named = None if said.startswith(NO_RECOMMENDATION + " ") or not said else (None, said)
+        else:
+            named = flagged(said, entry["options"])
+        if named:
+            flag = {"because": named[1], **({"gives_up": gives_up} if gives_up else {})}
+            (ask if named[0] is None else options[named[0]])["recommended"] = flag
+        else:
+            ask["tradeoff"] = gives_up
+            if reason := said[len(NO_RECOMMENDATION) + 1:] if said.startswith(NO_RECOMMENDATION + " ") else said:
+                ask["no_recommendation"] = reason
+        if said != recommendation_of(ask, entry["options"]):
+            ask["recommendation_as_written"] = said
+        ask = {key: value for key, value in ask.items() if value or key in ("question", "why", "now", "blocks", "after")}
+    if entry["kind"] == "ask":
+        ask.update(supersedes=detail.get("supersedes", []), supersedes_part=detail.get("supersedes_part", []))
+    ruling = entry["ruling"] and {"words": entry["ruling"]["text"], "where": entry["ruling"]["where"],
+                                  "at": entry["ruling"]["at"]}
+    if ruling and detail.get("choice") is not None:
+        ruling = {"choice": detail["choice"], **ruling}
+    return {"id": entry["id"], "kind": entry["kind"], "template": detail.get("template"),
+            "tags": detail.get("tags", []), "status": entry["status"], "ask": ask,
+            **{key: entry[key] for key in ("determination", "consultation") if entry.get(key)},
+            "shown": entry["shown"], "ruling": ruling, **({"holds": detail["holds"]} if detail.get("holds") else {}),
+            "consequences": entry["consequences"],
+            **{key: entry[key] for key in ("supersededBy", "replaces", "withdrawn", "legacy") if entry.get(key)},
+            "added": entry["added"]}
 
 
 def split(settings):
@@ -562,20 +709,23 @@ def ledger_files(path):
 
 
 def joined(settings, records):
-    """The ledger that a version 8 settings file and its records, {id: entry}, hold, in the shape one file gives:
+    """The ledger that a version 8 settings file and its records, {id: record}, hold, in the shape one file gives:
     the entries in number order, except those the settings list in the order they were recorded."""
     ledger = {key: value for key, value in settings.items() if key not in LAYOUT_FIELDS}
     place = {ident: at for at, ident in enumerate(settings.get("order", []))}
     ids = sorted(records, key=lambda ident: (place.get(ident, len(place)), number(ident)))
-    ledger.update(schemaVersion=SCHEMA_VERSION, entries=[records[ident] for ident in ids],
+    ledger.update(schemaVersion=SCHEMA_VERSION, entries=[entry_from(records[ident]) for ident in ids],
                   nextId=max([settings.get("nextIdFloor", 1), *(number(ident) + 1 for ident in records)]))
     return ledger
 
 
 def divided(ledger, layout=None):
-    """The version 8 settings and {id: entry} that joined() makes this ledger from. layout holds the settings a
-    ledger already in separate files was read from, whose LAYOUT_FIELDS no save changes."""
-    records = {entry["id"]: entry for entry in ledger["entries"]}
+    """The version 8 settings and {id: record} that joined() makes this ledger from. layout holds the settings a
+    ledger already in separate files was read from, whose LAYOUT_FIELDS no save changes. A ledger from one file has
+    no details, so an answer whose words name an option gains the choice and what holds."""
+    known = getattr(ledger, "details", None)
+    records = {entry["id"]: record_from(entry, settled(entry) if known is None else known.get(entry["id"], {}))
+               for entry in ledger["entries"]}
     if layout is None:
         ids, layout = list(records), {}
         if ledger["nextId"] > max(map(number, ids), default=0) + 1:
@@ -585,6 +735,39 @@ def divided(ledger, layout=None):
     settings = {key: value for key, value in ledger.items() if key not in ("nextId", "entries")}
     settings.update({key: layout[key] for key in LAYOUT_FIELDS if key in layout}, schemaVersion=RECORDS_VERSION)
     return settings, records
+
+
+# A reply that is only picks, such as "1a, D2b and 3 (c)", where a number needs no D.
+PICKS_ONLY = re.compile(r"(?:D?[1-9][0-9]*\s*[:=.-]?\s*(?:\([a-z]\)|[a-z])(?![\w'’])[.,;]?\s*(?:and\s+)?)+", re.I)
+
+
+def choice_named(ident, words, options):
+    """The position of the one option a reply to the card ident names by its letter or its whole text, or None. A
+    letter counts beside the card's number, or at the start of the reply where no word can be meant."""
+    said = one_line(words)
+    for index, option in enumerate(options):
+        if said in (one_line(option), one_line(getattr(option, "parts", {}).get("text", option))):
+            return index
+    asked = ident.replace("D", "D?") if PICKS_ONLY.fullmatch(said) else ident
+    found = re.findall(rf"(?<!\w)(?<!not )(?<!n't ){asked}(?:\s*[:=.-]\s*|\s+option\s+|\s*)"
+                       r"(?:\(([a-z])\)|([a-z])(?![\w'’])(?!(?<=\s[ai])\s+\w))", said, re.I)
+    if not found:
+        found = re.findall(r"^(?:option\s+)?\(([a-z])\)|^option\s+([a-z])(?![\w'’])|^([a-z])(?=[.,:;]?\s*$|[.,:;]\s)",
+                           said, re.I)
+    named = {ord("".join(groups).lower()) - ord("a") for groups in found}
+    return named.pop() if len(named) == 1 and max(named) < len(options) else None
+
+
+def settled(entry):
+    """The details an answer's own words give: the option they name and its text, which is what holds."""
+    index = choice_named(entry["id"], entry["ruling"]["text"], entry["options"]) \
+        if entry["status"] == "answered" else None
+    return {} if index is None else chosen(entry, index)
+
+
+def chosen(entry, index):
+    option = entry["options"][index]
+    return {"choice": index, "holds": getattr(option, "parts", {}).get("text", option)}
 
 
 def encoded(value):
@@ -656,7 +839,7 @@ def read_object(path, conflict=None):
 
 
 def read_records(path):
-    """{id in the file's name: entry} for a version 8 ledger."""
+    """{id in the file's name: record} for a version 8 ledger."""
     return {ident: read_object(file, functools.partial(record_conflict, path, ident))
             for ident, file in record_paths(path).items()}
 
@@ -677,7 +860,19 @@ def stored(path):
     records = read_records(path)
     if fault := misnamed(path, records):
         raise Refusal(fault)
+    for ident, record in records.items():
+        if found := record_problems(record):
+            file = record_path(path, ident)
+            raise Refusal(f"{file}: {listed_first(found)}; {restore_hint(file)}")
     return Ledger(joined(settings, records), *json.loads(json.dumps([settings, records])))  # a copy no caller changes
+
+
+def record_problems(record):
+    return [f"{dotted(where)} {message}" for where, message in problems(record, {"$ref": "#/$defs/record"})]
+
+
+def listed_first(found):
+    return found[0] + (f" (and {len(found) - 1} more)" if len(found) > 1 else "")
 
 
 def load(path):
@@ -813,16 +1008,20 @@ def write_changed(path, ledger):
     decision is written before an earlier one it replaces or supersedes, so a write that stops part way never
     leaves a decision closed by one that is not there."""
     settings, records = divided(ledger, ledger.settings)
-    changed = [entry for ident, entry in records.items() if ledger.held.get(ident) != entry]
-    for entry in sorted(changed, key=lambda e: (e["id"] in ledger.held, bool(e["supersededBy"]))):
-        file = record_path(path, entry["id"])
-        if entry["id"] in ledger.held:
-            write_atomically(file, encoded(entry), keep_previous=False, like=path)
+    changed = [record for ident, record in records.items() if ledger.held.get(ident) != record]
+    for record in changed:
+        if found := record_problems(record):
+            raise Refusal(f"nothing was saved: {record['id']}'s {listed_first(found)}; report this as a fault in "
+                          "decisions.py")
+    for record in sorted(changed, key=lambda r: (r["id"] in ledger.held, bool(r.get("supersededBy")))):
+        file = record_path(path, record["id"])
+        if record["id"] in ledger.held:
+            write_atomically(file, encoded(record), keep_previous=False, like=path)
             continue
         try:
-            create(file, encoded(entry), like=path)
+            create(file, encoded(record), like=path)
         except FileExistsError:
-            raise Refusal(f"nothing was saved: another command took {entry['id']} while this one ran, and {file} holds "
+            raise Refusal(f"nothing was saved: another command took {record['id']} while this one ran, and {file} holds "
                           "its decision; run this command again")
     if settings != ledger.settings:
         write_atomically(path, encoded(ordered(settings)), keep_previous=False)
@@ -833,8 +1032,8 @@ def lay_out(path, ledger):
     that file still holds the whole ledger, so a write that stops part way changes nothing. It is kept as
     <path>.bak, which no later save of a version 8 ledger touches."""
     settings, records = divided(ledger)
-    for ident, entry in records.items():
-        write_atomically(record_path(path, ident), encoded(entry), keep_previous=False, like=path)
+    for ident, record in records.items():
+        write_atomically(record_path(path, ident), encoded(record), keep_previous=False, like=path)
     write_atomically(path, encoded(ordered(settings)), keep_previous=True)
 
 
@@ -1333,8 +1532,8 @@ def letter(index):
 
 
 def recommendation_start(index, option):
-    """How the recommendation of the option at index begins: its letter and its own text."""
-    return f"({letter(index)}) {sentence(option)}"
+    """How the recommendation of the option at index begins: its letter and its own text, without its then."""
+    return f"({letter(index)}) {sentence(getattr(option, 'parts', {}).get('text', option))}"
 
 
 def agrees(recommendation, options):
@@ -2645,8 +2844,9 @@ def cmd_renumber(args):
     for name, changed in touched.items():
         write_atomically(record_path(path, name), encoded(changed), keep_previous=False, like=path)
     print(f"{record_path(path, ident)} is {ident}, not {old}")
-    naming = [name for name, other in {**records, **touched}.items() if old in (other.get("after") or [])
-              or old in (by(other), other.get("replaces"))]
+    naming = [name for name, other in {**records, **touched}.items() if old in (by(other), other.get("replaces"))
+              or any(old in (cited, isinstance(cited, dict) and cited.get("id"))
+                     for key in ("after", "supersedes", "supersedes_part") for cited in other["ask"].get(key, []))]
     if naming:
         print(f"note: {', '.join(naming)} name {old}. Where one means the decision that is now {ident}, change "
               f"{old} to {ident} in its record", file=sys.stderr)

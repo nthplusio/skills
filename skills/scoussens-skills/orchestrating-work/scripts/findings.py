@@ -286,8 +286,9 @@ def record_history(run, top, revision, head, records, generated):
             found = [blob(commit, name) for name in sorted(records.rulings)]
             if not found or not all(found):
                 return False
-            ledger = {"entries": [json.loads(entry) for entry in found]}
-            broken = any(decisions.problems(entry, {"$ref": "#/$defs/entry"}) for entry in ledger["entries"])
+            found = [json.loads(record) for record in found]
+            broken = any(map(decisions.record_problems, found))
+            ledger = {"entries": [] if broken else [decisions.entry_from(record) for record in found]}
         else:
             broken = decisions.ledger_problems(ledger)
         return not broken and all(
