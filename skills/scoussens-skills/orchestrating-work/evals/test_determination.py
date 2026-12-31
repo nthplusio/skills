@@ -13,7 +13,7 @@ import sys
 import tempfile
 import unittest
 
-from test_run import asked, decided
+from test_run import asked, decided, keep_version_7
 
 SKILL = Path(__file__).resolve().parent.parent
 SCRIPT = SKILL / "scripts" / "determination.py"
@@ -80,6 +80,7 @@ class CliTest(unittest.TestCase):
             self.assertIn(needle, done.stderr)
 
     def decisions(self, *args):
+        keep_version_7(args, self.ledger)
         done = self.run_script(DECISIONS, *args, "--ledger", str(self.ledger))
         self.assertEqual((done.returncode, done.stderr), (0, ""), args)
         return done.stdout.strip()

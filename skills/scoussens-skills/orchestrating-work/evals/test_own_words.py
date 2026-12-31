@@ -8,7 +8,7 @@ import sys
 import test_acceptance as goals
 import test_reviews
 from test_quality import Quality
-from test_run import DECISIONS, asked, task
+from test_run import DECISIONS, asked, keep_version_7, task
 
 QUESTION = "Backfill the existing orders before the release, or ship with new orders only?"
 WORDS = 'Neither. "This quarter" first, the rest can wait.'
@@ -17,6 +17,7 @@ HOLDS = "Backfill this quarter's orders before the release and the rest next wee
 
 class Briefs(Quality):
     def decide(self, *args):
+        keep_version_7(args, self.root / ".nthplusio-skills/decisions.json")
         done = subprocess.run([sys.executable, "-B", str(DECISIONS), *args], cwd=self.root, capture_output=True,
                               text=True, env=self.env)
         self.assertEqual(done.returncode, 0, done.stderr)

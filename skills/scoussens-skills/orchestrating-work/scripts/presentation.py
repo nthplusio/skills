@@ -322,8 +322,11 @@ def reply(run, args):
         intake.save(run, "intend-reply")
         verb = ["answer", key, "--source", "owner"] if kind == "ruling" else ["veto", key]
         label = proof["permission"].get("choice")
-        if kind == "ruling" and entry["options"] and label and decisions.in_records(run.ledger_file):
-            verb += ["--choice", label]  # the option the reply selects, as in "All recommended"
+        if kind == "ruling" and entry["options"] and decisions.in_records(run.ledger_file):
+            if label:
+                verb += ["--choice", label]  # the option the reply selects, as in "All recommended"
+            elif decisions.words_pick(entry, args.text) is None:
+                verb += ["--choice", "other"]  # no option is picked: keep the words for the owner to confirm
         write(run, *verb, "--where", proof["source"], "--at", proof["at"], "--ruling=" + args.text)
     else:
         ruling = entry.get("ruling")

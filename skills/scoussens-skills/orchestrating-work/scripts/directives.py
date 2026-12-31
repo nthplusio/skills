@@ -18,7 +18,7 @@ def link(run, args):
     amp_cards.reject_replaced(run.ledger, [args.decision])
     entry = quality.entry(run.ledger, args.decision)
     if not entry or decisions.in_force(entry) != "ruling":
-        raise Refusal("link a current answered ask; import an unsolicited ruling with its original time and words")
+        raise Refusal("link a current answered ask; record an unsolicited ruling on a direction form with its original time and words")
     ruling = entry["ruling"]
     host = intake.adapter(run)
     if "ampTimeline" in host and entry["shown"] and args.conversation in (None, run.lead["handle"]):

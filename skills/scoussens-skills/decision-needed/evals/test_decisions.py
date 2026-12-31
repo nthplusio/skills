@@ -111,6 +111,10 @@ class CliTest(unittest.TestCase):
         return self.run_cli(verb, *rest[:place], "-", *rest[place:], stdin=json.dumps(form).encode("utf-8"), **run)
 
     def sent(self, form, *command, **run):
+        """As send, for a form that must save. A submit with no ledger yet starts from an empty version 7 file, the
+        format most of these tests are about; a new ledger's own version is test_forms.py's."""
+        if (not command or command[0] == "submit") and run.get("ledger", True) and not self.ledger.exists():
+            self.version_7()
         result = self.send(form, *command, **run)
         self.assertEqual((result.code, result.err), (0, ""), f"{command} {form}")
         return result.out.strip()
@@ -123,6 +127,11 @@ class CliTest(unittest.TestCase):
             for item in ([value] if isinstance(value, str) else value):
                 flags += ["--" + name.replace("_", "-"), item]
         return self.sent(self.form(question, kind, **fields), "submit", *flags)
+
+    def version_7(self):
+        """An existing version 7 ledger that holds nothing: a new ledger is version 8, whatever first saves it."""
+        self.write_ledger({"schemaVersion": 7, "published": None, "notesPublished": None, "links": [], "nextId": 1,
+                           "entries": []})
 
     def data(self):
         return json.loads(self.ledger.read_text(encoding="utf-8"))
@@ -710,10 +719,11 @@ class Files(CliTest):
         self.assertFalse(self.ledger.parent.exists())
 
     def test_the_first_save_creates_the_directory_and_leaves_no_scratch_file(self):
-        self.add("A?")
-        self.assertEqual(sorted(p.name for p in self.ledger.parent.iterdir()), ["decisions.json", "decisions.md"])
-        self.assertEqual(self.data()["schemaVersion"], 7)
-        self.assertEqual(list(self.data()), ["schemaVersion", "published", "notesPublished", "links", "nextId", "entries"])
+        self.assertEqual(self.send(self.form("A?")).code, 0)
+        self.assertEqual(sorted(p.name for p in self.ledger.parent.iterdir()),
+                         ["decisions", "decisions.json", "decisions.md"])
+        self.assertEqual(list(self.data()), ["schemaVersion", "published", "notesPublished", "links"])
+        self.assertEqual([p.name for p in (self.ledger.parent / "decisions").iterdir()], ["D1.json"])
         self.assertTrue(self.ledger.read_bytes().endswith(b"\n"))
 
     def test_each_save_keeps_the_file_before_it_as_a_backup(self):
@@ -735,14 +745,17 @@ class Files(CliTest):
         self.assertEqual(sorted(p.name for p in self.ledger.parent.iterdir()), ["decisions.json"])
 
     def test_text_that_is_not_utf8_is_refused_and_nothing_is_saved(self):
+        form = json.dumps(self.form("A?", tradeoff="bad BYTE")).encode().replace(b"BYTE", b"\xff byte")
+        self.refused(self.run_cli("submit", "-", stdin=form), "nothing was saved", "utf-8")
+        self.assertFalse(self.ledger.exists())
+        self.version_7()
+        before = self.ledger.read_bytes()
         done = subprocess.run([sys.executable, "-B", str(SCRIPT), "import", "--question", "A?", "--ruling",
                                b"bad \xff byte", "--at", "2026-12-14T09:30:00Z", "--ledger", str(self.ledger)],
                               cwd=str(self.work), env=self.env(),
                               stdout=subprocess.PIPE, stderr=subprocess.PIPE, stdin=subprocess.DEVNULL)
         self.refused(Result(done), "UTF-8")
-        form = json.dumps(self.form("A?", tradeoff="bad BYTE")).encode().replace(b"BYTE", b"\xff byte")
-        self.refused(self.run_cli("submit", "-", stdin=form), "nothing was saved", "utf-8")
-        self.assertFalse(self.ledger.exists())
+        self.assertEqual(self.ledger.read_bytes(), before)
 
     def test_an_unwritable_output_is_refused_and_leaves_no_scratch_file(self):
         self.use_fixture()
@@ -783,7 +796,7 @@ class Where(CliTest):
         target = repo / ".nthplusio-skills/decisions.json"
         self.refused(self.run_cli("summary", "--ledger", str(target), cwd=self.work, ledger=False), "harness-discovery")
         self.sent(self.form("Next?"), "submit", "--ledger", str(target), cwd=self.work, ledger=False)
-        self.assertEqual(len(json.loads(target.read_text())["entries"]), 2)
+        self.assertEqual(sorted(p.name for p in target.with_suffix("").iterdir()), ["D1.json", "D2.json"])
         self.assertFalse((self.work / ".nthplusio-skills").exists())
 
     def test_discovery_requires_a_destination_and_config_owns_the_only_path(self):
@@ -840,7 +853,8 @@ class Where(CliTest):
                 for cwd in (repository, nested):
                     self.sent(self.form(f"From {cwd.name}?"), ledger=False, cwd=cwd)
                 expected = repository / ".nthplusio-skills" / "decisions.json"
-                self.assertEqual([e["question"] for e in json.loads(expected.read_text())["entries"]],
+                records = sorted(expected.with_suffix("").glob("D*.json"))
+                self.assertEqual([json.loads(record.read_text())["ask"]["question"] for record in records],
                                  ["From repo?", "From deep?"])
                 self.assertFalse((nested / ".nthplusio-skills").exists())
                 (expected.parent / "config.json").write_text(json.dumps(
@@ -875,6 +889,7 @@ class Where(CliTest):
 
 class Render(CliTest):
     def test_first_card_and_last_ruling_need_their_own_publication_receipts(self):
+        self.version_7()
         url = "https://example.test/page"
         self.ok("publication", "--document")
         self.add("Ship?")
@@ -1060,6 +1075,7 @@ class Render(CliTest):
         self.assertNotIn("by path only", self.run_cli("render").err)
 
     def test_a_named_link_is_at_the_top_of_the_page(self):
+        self.version_7()
         self.assertEqual(self.ok("link", "Decisions 1 to 59, archive", "https://example.test/archive").out,
                          "links: Decisions 1 to 59, archive\n")
         self.assertIn("No decisions recorded.\n\nSee also: [Decisions 1 to 59, archive](https://example.test/archive).",
@@ -1214,12 +1230,13 @@ class Card(CliTest):
     def test_card_needs_ids_or_unshown_and_writes_nothing(self):
         self.add("A?")
         before = self.ledger.read_bytes()
+        names = sorted(p.name for p in self.ledger.parent.iterdir())
         self.refused(self.run_cli("card"), "--unshown")
         self.refused(self.run_cli("card", "D1", "--unshown"), "not both")
         self.refused(self.run_cli("card", "D9"), "D9", "D1")
         self.ok("card", "D1")
         self.assertEqual(self.ledger.read_bytes(), before)
-        self.assertEqual(sorted(p.name for p in self.ledger.parent.iterdir()), ["decisions.json", "decisions.md"])
+        self.assertEqual(sorted(p.name for p in self.ledger.parent.iterdir()), names)
 
 
 class ManyOptions(CliTest):
@@ -1480,6 +1497,10 @@ class Import(CliTest):
     """A decision closed before the ledger held it, as on a page kept by hand, goes in as one row."""
 
     AT = "2026-12-14T09:30:00-06:00"
+
+    def setUp(self):
+        super().setUp()
+        self.version_7()  # flags import a decision only here; test_forms.py covers a version 8 ledger's forms
 
     def test_a_ruled_decision_goes_in_closed_under_the_number_the_owner_knows(self):
         self.assertEqual(self.ok("import", "--id", "d19", "--question", "Phase 2 keeps single row actions as buttons.",
@@ -2313,7 +2334,7 @@ class Text(unittest.TestCase):
         self.assertRegex(page[0], r"[Nn]ever write or edit that page")
         self.assertIn("`import`", body)
         reference = self.text("references/ledger.md")
-        self.assertIn("- `import --question TEXT", reference)
+        self.assertIn("- `import FILE", reference)
         self.assertRegex(reference, r"`publish \(URL \| --clear\)`[^\n]*never edit")
 
     def test_the_reference_states_the_caps_the_script_enforces(self):
@@ -2585,6 +2606,7 @@ class FollowUps(CliTest):
         self.assertEqual(self.ledger.with_name("decisions.json.bak").read_bytes(), before)
 
     def test_import_records_a_closed_decision_as_ruled_before_follow_ups(self):
+        self.version_7()
         self.ok("import", "--question", "Use the shorter name.", "--ruling", "Yes.", "--at", "2026-11-02T09:00:00-06:00",
                 "--id", "D19")
         self.assertIsNone(self.entry("D19")["consequences"])
