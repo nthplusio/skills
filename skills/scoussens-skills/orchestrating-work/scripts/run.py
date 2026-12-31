@@ -680,6 +680,22 @@ def reader_again(run):
     return True
 
 
+def keep_reader(workspace):
+    """A run that has read an adapter file for its lead has a reader from then on, whatever names the file later.
+    Called before a command reads the run, so the token and checkpoint it prints are of the run as saved."""
+    path = Path(workspace) / "state.json"
+    try:
+        if "ORCHESTRATE_OBSERVATIONS" not in os.environ or json.loads(path.read_bytes())["run"].get("reader") is not False:
+            return
+        with Lock(workspace):
+            run = Run(workspace)
+            if sibling("intake").own_adapter(run.meta["root"], getattr(run, "lead", {}).get("id")):
+                run.meta["reader"] = True
+                run.save()
+    except (Refusal, sibling("persistence").Refusal, OSError, ValueError, KeyError, TypeError, AttributeError):
+        pass  # a run the command cannot read either; the command says why
+
+
 def saved_facts(root, harness):
     """Snapshot the delegate operations from one harness-discovery entry."""
     harnesses = (discovered(root) or {}).get("harnesses", {})
@@ -6637,6 +6653,11 @@ def main(argv=None):
             print(text)
         return 0
     try:
+        if args.command == "resume":
+            for workspace in sibling("persistence").run_dirs(Path(args.root).resolve() / ".orchestrate"):
+                keep_reader(workspace)
+        elif hasattr(args, "workspace"):
+            keep_reader(args.workspace)
         if args.command == "next" or (args.command == "stop-check" and args.wake != "schedule"):
             view = intake.recorded_view
             token = view.set(True)

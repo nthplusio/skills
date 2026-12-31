@@ -1748,6 +1748,7 @@ def main(argv=None):
     if args.command in ("amend",) and not args.criterion and not args.add_to:
         parser.error("amend needs --criterion or --add-to")
     try:
+        recorder().keep_reader(args.workspace)
         out = {"freeze": cmd_freeze, "amend": cmd_amend, "brief": cmd_brief, "check": cmd_check,
                "status": cmd_status, "report": cmd_report, "triage": cmd_triage}[args.command](args)
     except (Refusal, findings.Invalid) as err:

@@ -422,6 +422,24 @@ class OwnAdapter(Unobserved):
         self.assert_word_refused()
         self.assertNotIn(LEADS_WORD, json.dumps(self.ok("next")) + self.resume_card())
 
+    def test_an_adapter_once_read_is_still_asked_when_no_longer_named(self):
+        for read in ("next", "resume", "quality"):
+            with self.subTest(read=read):
+                if read != "next":
+                    self.doCleanups()
+                    self.setUp()
+                self.use_current_adapter()
+                if read == "next":
+                    self.ok("next")
+                elif read == "resume":
+                    self.resume_card()
+                else:
+                    subprocess.run([sys.executable, "-B", SCRIPT.with_name("quality.py"), "freeze", self.workspace,
+                                    "--writer", "lead"], env=self.env, capture_output=True, text=True)
+                del self.env["ORCHESTRATE_OBSERVATIONS"]
+                self.assertIs(self.state()["run"]["reader"], True)
+                self.assert_word_refused()
+
     def test_a_word_taken_before_the_adapter_was_there_no_longer_counts(self):
         key = self.answered()
         self.link(key)
