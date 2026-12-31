@@ -31,7 +31,7 @@ def link(run, args):
     if run.meta.get("reader") is False and args.purpose == "design" and (fault := intake.adapter_fault(run)):
         raise Refusal(f"{fault}, so this run takes nothing on the lead's word")
     if not entry or decisions.in_force(entry) != "ruling":
-        raise Refusal("link a current answered ask; import an unsolicited ruling with its original time and words")
+        raise Refusal("link a current answered ask; record an unsolicited ruling on a direction form with its original time and words")
     ruling = entry["ruling"]
     host = intake.adapter(run)
     if "ampTimeline" in host and entry["shown"] and args.conversation in (None, run.lead["handle"]):

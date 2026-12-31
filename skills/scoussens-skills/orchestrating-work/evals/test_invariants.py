@@ -23,7 +23,7 @@ from test_acceptance import GoalRuns, HANDOFF, WORKER
 from test_denials import OWNER
 from test_operations import ENV, FIT
 import test_reviews
-from test_run import SCRIPT, decided, task
+from test_run import SCRIPT, decided, task, keep_version_7
 
 
 def sequence(seed):
@@ -130,6 +130,7 @@ class Machine(GoalRuns):
         ref = f"owner-{number}"
         at = f"2026-01-0{number}T12:00:00Z"
         words = f"Limit starts to {count}"
+        keep_version_7(("import",), self.ledger)
         cli("import", "--kind", "ask", "--question", "Starts?", "--at", at, "--where", ref, "--ruling", words,
             "--ledger", self.ledger, main=decisions.main)
         self.original(ref, "ruling", words, at=at, purpose="budget", ceiling=count)

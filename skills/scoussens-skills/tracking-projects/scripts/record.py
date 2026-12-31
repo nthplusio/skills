@@ -87,7 +87,8 @@ def read_ledger(path: str | None = None) -> dict:
     """The decisions a record shows, read through decisions.py: the ledger's path, its entries, counts, summary
     line and open asks, under `notes` the path of each entry's notes file that exists, never its content, the
     ledger's own `notesPublished` address and named `links`, and under `priority` the open asks in the order
-    decisions.py ranks them, each with its place and the reason for it.
+    decisions.py ranks them, each with its place and the reason for it. `forms` says whether the ledger takes a
+    closed decision only on a form, which a version 8 ledger does, as a new one is.
     Raises decisions.Refusal when there is no ledger to read or it is not one."""
     decisions = decisions_module()
     where = decisions.ledger_path(argparse.Namespace(ledger=path))
@@ -99,6 +100,7 @@ def read_ledger(path: str | None = None) -> dict:
             notes[e["id"]] = decisions.shown_from_root(file, where)
     owed, missing = decisions.follow_ups(ledger)
     return {"path": str(where), "published": ledger["published"], "entries": ledger["entries"],
+            "forms": not where.exists() or decisions.in_records(where),
             "publication": decisions.publication_status(ledger, where), "followUps": owed, "missingLinks": missing,
             "counts": decisions.counts(ledger), "summary": decisions.summary_line(ledger, where),
             "open": decisions.open_asks(ledger, where), "notes": notes, "notesPublished": ledger["notesPublished"],
@@ -275,42 +277,59 @@ WRITE_FORM = ("python3 -B <this skill>/scripts/decisions.py new --template choic
 NOTES_STEP = "decisions.py notes <the id it printed>"
 
 
-def ledger_command(item: dict, record_name: str = "<this record>") -> str:
+def on_a_form(template: str, fields: str, closing: str) -> str:
+    """The commands that write a decision on a form and save it: closing says what saves the filled form."""
+    return (f"decisions.py new --template {template} > <form file>, fill {fields}, then decisions.py {closing}")
+
+
+def ledger_command(item: dict, record_name: str = "<this record>", forms: bool = True) -> str:
     """How to move one decision written in an older record into the ledger, dated as the record dates it. An
-    item still open becomes an ask written on a form. A closed one, ruled, vetoed or stopped, goes in
-    with `import` as what was decided and how it closed, since nobody rules on it again. An item's Sources checked
-    go in the entry's notes file, which NOTES_STEP, when it is the last command, creates and prints."""
+    item still open becomes an ask written on a form. A closed one, ruled, vetoed or stopped, goes in with
+    `import`: with forms, as a version 8 or a new ledger takes it, a filled form and how it closed; otherwise
+    what was decided and how it closed, since nobody rules on it again. The owner's words on the direction form
+    are a reading, so the last step shows its line. An item's Sources checked go in the entry's notes file,
+    which NOTES_STEP, when it is the last command, creates and prints."""
     title = re.sub(r"\s*\((research|decided by me)[^)]*\)\s*:?$|:$", "", item["title"]).replace('"', "'")
     date = re.search(DATE, item["text"])
     at = f"--at {date.group()}T12:00:00+00:00" if date else "--at <when, such as 2026-11-05T12:00:00+00:00>"
-    words = f'--ruling "<the owner\'s own words>" {at} --where "<where the owner said it>"'
+    where = '--where "<where the owner said it>"'
+    words = f'--ruling "<the owner\'s own words>" {at} {where}'
+    dropped = f'--withdrawn "<why, and what replaced it>" {at}'
     section = item["section"]
     # decisions.py refuses an ask whose question does not end with a question mark
     asked = title if title.endswith(("?", "\uff1f")) else f"<{title}, as a question ending with a question mark>"
     notes = (f", then {NOTES_STEP}"
              if "sources" in item["fields"] or re.search(r"\bsources:", item["text"], re.I) else "")
+    ask = (f'question "{asked}", {ASK_FILL}, blocks "<each thing its Holding up names; none if nothing>"')
+    decided = (f'decided "{title}", by "<who chose: research or the editor>", why "<why, in a sentence>", '
+               'undo "<how to undo it>"')
     if section == "needs" and not item["checked"]:
-        return (f'decisions.py new --template choice > <form file>, fill question "{asked}", {ASK_FILL}, '
-                'blocks "<each thing its Holding up names; none if nothing>", then decisions.py submit <form file>'
-                f'{notes}')
+        return on_a_form("choice", ask, f"submit <form file>{notes}")
     if section in ("needs", "approved"):
-        return f'decisions.py import --question "{title}" {words}{notes}'
+        if not forms:
+            return f'decisions.py import --question "{title}" {words}{notes}'
+        said = (f'words "<the owner\'s own words>", where "<where the owner said it>", '
+                f'holds "<what now holds about {title}, in one sentence>"')
+        return on_a_form("direction", said, f"import <form file> {at}, then decisions.py shown <the id it printed> "
+                         f'--where "<the reply that showed the owner its To confirm line>"{notes}')
     if section == "research":
         if re.search(r"\bveto(ed)?\b.*" + DATE, item["text"], re.I):
+            if forms:
+                return on_a_form("decided", decided, f"import <form file> {words}{notes}")
             return f'decisions.py import --kind decided --question "{title}" {words}{notes}'
-        return (f'decisions.py new --template decided > <form file>, fill decided "{title}", '
-                'by "<who chose: research or the editor>", why "<why, in a sentence>", undo "<how to undo it>", '
-                f'then decisions.py submit <form file> {at}{notes}')
-    return f'decisions.py import --question "{title}" --withdrawn "<why, and what replaced it>" {at}{notes}'
+        return on_a_form("decided", decided, f"submit <form file> {at}{notes}")
+    if forms:
+        return on_a_form("choice", ask, f"import <form file> {dropped}{notes}")
+    return f'decisions.py import --question "{title}" {dropped}{notes}'
 
 
-def legacy_problems(record: dict, record_name: str = "<this record>") -> list[str]:
+def legacy_problems(record: dict, record_name: str = "<this record>", forms: bool = True) -> list[str]:
     """Owner decisions written in the record, which belong in the ledger, each with how to move it."""
     out = []
     for it in record["items"]:
         label = f"line {it['line']} \"{it['title']}\""
         if it["section"] in LEGACY:
-            command = ledger_command(it, record_name)
+            command = ledger_command(it, record_name, forms)
             after = ("put its Sources checked in the notes file the last command prints, then"
                      if command.endswith(NOTES_STEP) else "then")
             out.append(f"{label}: a decision under {TITLES[it['section']]} belongs in the decisions ledger; with "
@@ -328,11 +347,20 @@ def legacy_problems(record: dict, record_name: str = "<this record>") -> list[st
         if history_kind(row) == "ruling":
             date = plain(row.get("date", ""))
             at = f"--at {date}T12:00:00+00:00" if re.fullmatch(DATE, date) else "--at <when>"
+            answer = f"decisions.py answer <id> {at} --source owner --where <message> --ruling <their words>"
+            veto = f"veto <id> {at} --where <message> --ruling <their words>"
+            if forms:
+                answer += (' (words that do more than pick one option also take --choice <a letter, or other> '
+                           '--holds "<what now holds>"; then show the line it prints and run decisions.py shown <id> '
+                           '--where <that reply>)')
+                missing = ("fill decisions.py new --template direction with their words, where and what holds, then "
+                           f"run decisions.py import <form file> {at} and show its line the same way")
+            else:
+                missing = ("record it closed with decisions.py import --question \"<what was decided>\" --ruling "
+                           f"\"<the owner's own words>\" {at}")
             out.append(f'Done row "{plain(row.get("what", ""))[:50]}": rulings are in the ledger; record it on the '
-                       f"decision it settled with decisions.py answer <id> {at} --source owner --where <message> "
-                       f"--ruling <their words> or veto <id> {at} (if the ledger "
-                       f"lacks the decision, record it closed with decisions.py import --question \"<what was "
-                       f"decided>\" --ruling \"<the owner's own words>\" {at}), then delete this row")
+                       f"decision it settled with {answer} or {veto} (if the ledger lacks the decision, {missing}), "
+                       "then delete this row")
     return out
 
 
@@ -501,7 +529,7 @@ def problems(record: dict, ledger: dict | None = None, record_name: str = "<this
                 "(references/document.md#decisions)" if kind == "decisions" else ""))
     for where in record["tables_with_chips"]:
         out.append(f"dropdown chip inside a table under {where}; use a plain State column")
-    out += legacy_problems(record, record_name)
+    out += legacy_problems(record, record_name, ledger is None or ledger.get("forms", True))
     out += line_problems(record, ledger)
     for row in record["done"]:
         kind = plain(row.get("kind", "")).lower()

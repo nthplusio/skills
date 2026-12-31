@@ -14,7 +14,7 @@ from test_acceptance import GoalRuns
 import test_continuation
 import test_run
 from test_quality import Quality
-from test_run import DEFECT, PASS, SCRIPT, SKILL, asked, task
+from test_run import DEFECT, PASS, SCRIPT, SKILL, asked, keep_version_7, task
 
 sys.path.insert(0, str(SCRIPT.parent))
 import decisions  # noqa: E402
@@ -710,6 +710,7 @@ class Delivery(GoalRuns):
         key = "Q2:failure"
 
         def ruling(question, source, words):
+            keep_version_7(("import",), self.root / ".nthplusio-skills/decisions.json")
             subprocess.run([sys.executable, "-B", SCRIPT.with_name("decisions.py"), "import", "--ledger",
                             self.root / ".nthplusio-skills/decisions.json", "--kind", "ask", "--question", question,
                             "--where", source, "--at", "2026-01-01T10:00:00Z", "--ruling", words],

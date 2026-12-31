@@ -13,7 +13,7 @@ from unittest.mock import patch
 
 from test_acceptance import GoalRuns, HANDOFF, WORKER
 from test_operations import ENV, FIT
-from test_run import DECISIONS, SCRIPT, asked, task
+from test_run import DECISIONS, SCRIPT, asked, keep_version_7, task
 import test_denials
 import test_operations
 import test_planning
@@ -49,6 +49,7 @@ class Launches(GoalRuns):
         return refusal and refusal.get("kind", refusal["message"])
 
     def ask(self, *blocks):
+        keep_version_7(("submit",), self.root / ".nthplusio-skills/decisions.json")
         done = subprocess.run([sys.executable, "-B", str(DECISIONS), *asked("Which branch?", blocks=blocks),
                                "--ledger", str(self.root / ".nthplusio-skills/decisions.json")],
                               env=self.env, capture_output=True, text=True)

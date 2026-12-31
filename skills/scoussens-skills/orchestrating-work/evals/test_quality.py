@@ -9,7 +9,7 @@ import sys
 
 import test_acceptance as goals
 from test_receipts import with_inboxes
-from test_run import DEFECT, PASS, SCRIPT, Workspace, asked, decided, task
+from test_run import DEFECT, PASS, SCRIPT, Workspace, asked, decided, keep_version_7, task
 
 QUALITY = Path(__file__).resolve().parent.parent / "scripts" / "quality.py"
 DECISIONS = Path(__file__).resolve().parent.parent / "scripts" / "decisions.py"
@@ -128,6 +128,7 @@ class Quality(Workspace):
         return done.stderr
 
     def decide(self, *args):
+        keep_version_7(args, self.root / ".nthplusio-skills/decisions.json")
         done = subprocess.run([sys.executable, "-B", str(DECISIONS), *args], cwd=self.root, capture_output=True,
                               text=True, env=self.env)
         self.assertEqual(done.returncode, 0, done.stderr)
@@ -139,7 +140,9 @@ class Quality(Workspace):
         ident = f"D{self.ledger()['nextId'] - 1}"
         if ruling:
             self.decide("shown", ident, "--where", "this thread")
-            self.decide("answer", ident, "--ruling", ruling, "--source", "owner", "--where", f"reply-{ident}")
+            # A version 8 ledger takes words that pick no option only as the owner's own, to be confirmed.
+            own = ["--choice", "other"] if list((self.root / ".nthplusio-skills/decisions").glob("D*.json")) else []
+            self.decide("answer", ident, "--ruling", ruling, "--source", "owner", "--where", f"reply-{ident}", *own)
         return ident
 
     def decided(self):

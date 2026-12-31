@@ -10,7 +10,7 @@ import uuid
 
 from test_acceptance import GoalRuns
 import test_intake
-from test_run import DECISIONS, SCRIPT, action, asked, decided, revised
+from test_run import DECISIONS, SCRIPT, action, asked, decided, keep_version_7, revised
 
 SESSION = "11111111-1111-4111-8111-111111111111"
 HUMAN = {"kind": "human"}
@@ -420,6 +420,7 @@ class ClaudeSavedFile(test_intake.SavedFile, ClaudeSession):
     host, lead, principal = "Claude Code", SESSION, "local-user"
 
     def ledger(self, *args):
+        keep_version_7(args, self.root / ".nthplusio-skills/decisions.json")
         subprocess.run([sys.executable, "-B", DECISIONS, *args, "--ledger", self.root / ".nthplusio-skills/decisions.json"],
                        env=self.env, capture_output=True, check=True)
 
@@ -435,6 +436,7 @@ class ClaudeCards(ClaudeSession):
     options = ("Use UTC", "Keep local time")
 
     def ledger(self, *args):
+        keep_version_7(args, self.root / ".nthplusio-skills/decisions.json")
         return subprocess.check_output([sys.executable, "-B", DECISIONS, *args, "--ledger",
                                         self.root / ".nthplusio-skills/decisions.json"], env=self.env, text=True).strip()
 
