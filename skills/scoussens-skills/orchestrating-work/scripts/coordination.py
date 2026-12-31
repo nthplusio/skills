@@ -13,7 +13,7 @@ WAKES = {
     "observe": True, "effect": True, "classify": True, "reconcile": True, "reservation": True,
     "resend": True, "lead-task": True, "stalled-worker": True, "unverified-worker": True,
     "uninspected-worker": True, "stale-worker": True, "unverified-wake": True, "plan-fix": True,
-    "follow-up": True, "ruling-follow-up": True, "link-ruling": True, "retained-capacity": True, "close-worker": True, "ask-closure": True,
+    "follow-up": True, "ruling-follow-up": True, "link-ruling": True, "stale-citation": True, "retained-capacity": True, "close-worker": True, "ask-closure": True,
     "integrate": True, "locate": True, "launch": True, "reuse": True, "plan": True, "reassess": True,
     "review-decisions": True, "present": True, "evidence": True, "report": True, "diagnose": True,
     "finding": True, "legacy-review": True,
@@ -501,6 +501,8 @@ def evaluate(snapshot, now):
     stale = publication and not publication["ready"]
     queue = out["decisionQueue"]
     active = out.get("delivery", "open") == "open"
+    for key, item in snapshot["citations"].items() if active else ():  # a delivered goal rests on nothing now
+        need("stale-citation", key, item["why"], item["do"], item["of"], kind="pending-closure")
     cards = ([queue["askNext"]] if queue.get("askNext") else []) + queue.get("disclose", [])
     relevant = False
     if stale:

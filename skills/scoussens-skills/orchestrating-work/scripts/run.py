@@ -8,6 +8,7 @@ Usage:
               [--model-event primary-limited|backup-limited|primary-restored|backup-restored --evidence TEXT]
   run.py next <workspace>
   run.py reassess <workspace> --writer ID --seen TOKEN --task NAME --evidence TEXT --approach TEXT [--capability-failure]
+  run.py keep-citation <workspace> --writer ID --seen TOKEN --line ID --decision ID --reason TEXT
   run.py review-decisions <workspace> --writer ID --seen TOKEN --impact TEXT [--area ID KIND DETAIL ...]
               [--change ID DIGEST ACTION REASON ...] [--reconsider ID ACTION REASON ...]
   run.py accept-limits <workspace> --writer ID --seen TOKEN --decision ID
@@ -2012,6 +2013,45 @@ class Run:
                           sibling("directives").unlinked(self, ident, "design"))
         return out
 
+    def citations(self):
+        """What this run rests on that a later decision superseded: ({"<line>:<decision>": item} for each criterion,
+        acceptance line or amendment to amend or keep with a reason, [notices for decisions superseded in part])."""
+        if not self.ledger or self.ledger_fault or self.quality_fault:
+            return {}, []
+        quality, record = sibling("quality"), self.quality
+        lines = []  # (id, name, text, the criterion to amend or None for plan.json, the one decision read for)
+        if record:
+            current = {c["id"]: c for c in quality.active(record)}
+            lines += [(ident, f"criterion {ident}", c["text"], ident, None) for ident, c in current.items()]
+            latest = {a["criterion"]: a for a in record["amendments"] if not a.get("void")}
+            lines += [(a["id"], f"amendment {a['id']} of {key}", f"{a['decision']} {a['to'] or ''}", key, a["decision"])
+                      for key, a in latest.items() if key in current and a.get("decision")]
+        for scope, texts in quality.plan_criteria(self.plan).items():
+            if not record or scope not in record["scopes"]:  # not frozen yet, so plan.json holds the only copy
+                idents = [f"R{i}" if scope == "run" else f"{scope}.{i}" for i in range(1, len(texts) + 1)]
+                lines += [(ident, f"acceptance line {ident}", text, None, None) for ident, text in zip(idents, texts)]
+        read = sibling("decisions").citation_reader(self.ledger)
+        kept, stale, partial = self.meta.get("keptCitations", {}), {}, []
+        for line, name, text, amend, only in lines:
+            for ident, whole, became in read(text):
+                if only and ident != only:
+                    continue  # the criterion's own line reports the others
+                why = f"{name} cites {ident}, {became}"
+                of = quality.sha([text, became])[:16]  # a reworded line or a later replacement is asked again
+                if not whole:
+                    partial.append(why)
+                elif kept.get(f"{line}:{ident}", {}).get("of") != of:
+                    stale[f"{line}:{ident}"] = {"line": line, "decision": ident, "why": why, "of": of, "amend": amend}
+        return stale, partial
+
+    def citation_step(self, item):
+        ws, writer = shell_word(self.workspace.resolve()), shell_word(self.meta["writer"])
+        keep = (f"{CLI} keep-citation {ws} --writer {writer} --seen {self.token} --line {item['line']} --decision "
+                f"{item['decision']} --reason <why>")
+        fix = (f"Amend {item['amend']} under the current ruling with quality.py amend, then match plan.json and sync"
+               if item["amend"] else "Reword the line in plan.json and run sync")
+        return f"{item['why']}. {fix}, or record why the citation stands: `{keep}`."
+
     def follow_up_step(self, item):
         ident = item["id"]
         if item["kind"] == "ruling":
@@ -2418,6 +2458,8 @@ class Run:
                  for name, row in self.rows.items()}
         follow = out["obligations"]["followUps"]
         unfollowed, unlinked = self.unfollowed_rulings(), self.unlinked_rulings()
+        stale, partial = self.citations()
+        out["notices"] += [f"{why}. It stays in force for the rest; check the line against the part." for why in partial]
         snapshot = {
             "view": out, "scope": {"goal": getattr(self, "goal", {}).get("id"), "run": self.workspace.name},
             "plan": self.meta["planDigest"], "tasks": tasks, "checks": checks, "prefix": self.prefix,
@@ -2429,6 +2471,7 @@ class Run:
             "followUps": {i["id"]: self.follow_up_step(i) for i in follow if i["state"] == "actionable"},
             "unfollowed": unfollowed, "reader": not sibling("intake").takes_leads_word(self),
             "unlinked": {key: step for key, (step, _) in unlinked.items()},
+            "citations": {key: {**item, "do": self.citation_step(item)} for key, item in stale.items()},
             "linking": {held for _, held in unlinked.values()},
             "referrals": {i["id"]: f"Record the answer with `{self.decisions_cli('resolve', i['id'], '--outcome <answer>')}`."
                           for i in follow if i["state"] == "referred"},
@@ -3603,6 +3646,21 @@ def cmd_next(args):
     if "storage" not in out:
         out["storage"] = store.run_health(run.workspace)
     return {"token": run.token, **out}
+
+
+def cmd_keep_citation(args):
+    with Lock(args.workspace):
+        run = open_run(args)
+        stale, _ = run.citations()
+        key = f"{args.line}:{args.decision}"
+        if key not in stale:
+            raise Refusal(f"{args.line} has no citation of {args.decision} that waits for a reason; inspect next")
+        if len(args.reason.split()) < 3:
+            raise Refusal("say why the citation stands")
+        run.meta.setdefault("keptCitations", {})[key] = {"reason": args.reason.strip(), "of": stale[key]["of"]}
+        run.attention(f"Citation kept: {stale[key]['why']}: {args.reason.strip()}")
+        run.save()
+        return {"ok": True}
 
 
 def cmd_review_decisions(args):
@@ -6272,6 +6330,10 @@ def build_parser():
     p.add_argument("--reconsider", nargs=3, action="append", default=[], metavar=("ID", "ACTION", "REASON"))
     p.add_argument("--impact", required=True)
     p.add_argument("--defer", action="append", default=[])
+    p = command("keep-citation", cmd_keep_citation, writes=True)
+    p.add_argument("--line", required=True, help="the criterion, acceptance line or amendment, such as R1")
+    p.add_argument("--decision", required=True)
+    p.add_argument("--reason", required=True)
     p = command("backup", cmd_backup, writes=True)
     p.add_argument("--remote", required=True)
     p.add_argument("--branch", required=True)

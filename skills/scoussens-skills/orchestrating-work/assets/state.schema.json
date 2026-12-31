@@ -198,6 +198,14 @@
             "impact": {"type": "string", "minLength": 1}
           }
         },
+        "keptCitations": {
+          "type": "object",
+          "description": "why a line that cites a superseded decision stands, by <line>:<decision>, and a digest of what it said then",
+          "additionalProperties": {
+            "type": "object", "required": ["reason", "of"], "additionalProperties": false,
+            "properties": {"reason": {"type": "string", "minLength": 1}, "of": {"type": "string"}}
+          }
+        },
         "planDigest": {
           "type": [
             "string",
