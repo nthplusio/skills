@@ -407,6 +407,23 @@ class ClaudeCards(ClaudeSession):
             return self.quality("brief", "--task", "dates", "--decision", "D1")
         return super().brief(*args, **kwargs)
 
+    def test_a_line_for_a_choice_made_without_asking_is_confirmed_like_a_card(self):
+        self.ledger("add", "--kind", "decided", "--question", "Keep the newer date.", "--why", "Sources agree.")
+        self.plan(self.research, self.review, rootSlug="one", repoUrl=None, baseBranch=None,
+                  acceptanceCriteria=["Do not invent a date"], decisionIds=["D1"])
+        self.ok("sync", seen=False)
+        self.ledger("render")
+        self.ok("review-decisions", "--impact", "Check the dates", "--area", "R1", "research", "dates")
+        self.claim = self.ok("claim-card", "--decision", "D1", *self.writer())["receipt"][0]["id"]
+        line = self.ledger("card", "D1")
+        quoted = self.say(line)
+        self.assertIn("not a message of the lead's", self.deliver(quoted, call=self.refused))
+        ref = self.show(line)
+        self.assertEqual(self.listed(), [(ref, "card", None)])
+        self.assertEqual(self.deliver(ref)["receipt"]["state"], "delivered")
+        entry = json.loads((self.root / ".nthplusio-skills/decisions.json").read_text())["entries"][0]
+        self.assertEqual(entry["shown"]["where"], ref)
+
     def test_an_answer_to_a_shown_card_releases_its_task_until_it_is_rewound(self):
         card = self.show(self.ask(), stop="tool_use")
         self.add(type="assistant", message={"role": "assistant", "stop_reason": "tool_use",

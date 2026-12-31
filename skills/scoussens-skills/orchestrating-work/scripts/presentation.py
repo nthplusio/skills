@@ -215,9 +215,10 @@ def reconcile(run, args):
         return item
     host = intake.adapter(run)
     matches = [r for r in host.get("deliveries", []) if r.get("id") == args.receipt]
-    if ("ampTimeline" in host and item["destination"] == run.lead["handle"] and entry
-            and item["card"] == revision(entry) and entry["kind"] == "ask"):
-        timeline = host["ampTimeline"]
+    timeline, shown_at = host.get("ampTimeline"), None
+    if not (timeline and item["destination"] == run.lead["handle"] and entry and item["card"] == revision(entry)):
+        pass  # only an adapter's delivery listing can speak for this claim
+    elif entry["kind"] == "ask":
         card = timeline["latest"].get(entry["id"])
         reason = timeline["refused"].get(args.receipt)
         if not card or card[0] != args.receipt:
@@ -230,8 +231,16 @@ def reconcile(run, args):
         if reason:
             raise Refusal(f"{entry['id']}: {host['host']} refused delivery: {reason}. Inspect the original and "
                           f"{intake.LOOKUP[host['host']][0]}; do not resend.")
+        shown_at = card[1]
+    elif not any(r.get("state") == "absent" for r in matches):
+        shown_at = amp_cards.line_receipt(timeline, entry, args.receipt, item["at"])
+    else:  # a listing may release a line only when the conversation does not show it since the claim
+        for ref, at, _ in amp_cards.exact_lines(timeline, {entry["id"]: entry}):
+            if intake.moment(at) >= intake.moment(item["at"]):
+                raise Refusal(f"{entry['id']}: {ref} shows the line, so the claim was not absent; reconcile that message")
+    if shown_at:
         matches = [{"id": args.receipt, "where": args.receipt, "claim": item["id"], "to": item["destination"],
-                    "card": item["card"], "at": card[1], "state": "delivered"}]
+                    "card": item["card"], "at": shown_at, "state": "delivered"}]
     if (item.get("host") not in (None, host["host"]) or len(matches) != 1 or not intake.text(args.receipt)
             or matches[0].get("claim") != item["id"]
             or matches[0].get("to") != item["destination"] or matches[0].get("card") != item["card"]
