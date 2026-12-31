@@ -3513,13 +3513,16 @@ def link_candidates(ledger, path, ident):
 
 def bounded(head, lines, cap, closing):
     """(head, then as many of lines as keep the text within cap characters; how many of lines that is). closing(n) is
-    the last line when n of the lines are left out, and closing(0) the last line when none is, or None."""
+    the last line when n of the lines are left out, and closing(0) the last line when none is, or None. A head too
+    long for the cap on its own is cut, and the closing line kept."""
     for kept in range(len(lines), -1, -1):
         last = closing(len(lines) - kept)
         out = [*head, *lines[:kept], *([last] if last else [])]
-        if cap is None or not kept or sum(map(len, out)) + len(out) <= cap:
-            break
-    return "\n".join(out), kept
+        if cap is None or sum(map(len, out)) + len(out) <= cap:
+            return "\n".join(out), kept
+    note = last or "Cut short; add --full or --max N to see the rest."
+    shown = "\n".join(head)[:max(cap - len(note) - 3, 0)]  # 3: the ellipsis and the two line ends
+    return f"{shown}…\n{note}" if shown else note, 0
 
 
 def print_bounded(*args):
