@@ -1,4 +1,4 @@
-<!-- orchestration-plan: decision-records-build ea96a34d22ecad9487128cd8070a4724bfc9f76c1111c16c1af712c0d0484bba -->
+<!-- orchestration-plan: decision-records-build e7b0a9a71f5c4d00cae67aff9bbc100b8dba1b1d125a13672b34df20841aae3b -->
 # Decisions become checked records any agent can look up
 
 orchestrate the work
@@ -243,7 +243,7 @@ orchestrate the work
   - The handoff says, for each of the two hand-resolved conflicts, whether it is right, with the tests that show it; any script change outside evals is named with the test that failed before it.
   - Verify: Run orchestrating-work's unittest discovery with the session variables unset, then `npm run verify`.
   - Commit: bbcddfb3b29b2fc8bfede775f3dac89c7b78e0ce
-- due-fixes (running): Close four small shortcomings that earlier tasks of this run reported, on top of pull request 4, each with a test that fails before the change, and without widening any of them.
+- due-fixes (integrated): Close four small shortcomings that earlier tasks of this run reported, on top of pull request 4, each with a test that fails before the change, and without widening any of them.
   - Depends on: doc-check
   - `npm run verify` exits 0 on the task's head commit, which descends from the starting commit.
   - A card submitted from a form whose recommended option's reason is a lowercase clause with no full stop prints a recommendation that is the option's letter and text followed by the reason as its own sentence, starting with a capital and ending with a full stop, or the form is refused with a line that says how to write the reason. A test that fails on the starting commit shows it, and a reason whose first word has an inner capital is not altered.
@@ -252,6 +252,7 @@ orchestrate the work
   - A test takes the path where the owner vetoes the sentence of an own-words answer that a criterion amendment rests on. Either it failed on the starting commit and passes on the head with the amendment voided, or the handoff states that the fault does not reproduce and the test stays as a guard.
   - The handoff gives the word count of decision-needed's and orchestrating-work's SKILL.md and references before and after, and the total has not grown.
   - Verify: Run the changed skills' unittest discovery with the session variables unset, then `npm run verify`.
+  - Commit: cc97c535aced5b4637a1e2629976f532d334e832
 
 ## Outcomes
 
@@ -264,11 +265,11 @@ orchestrate the work
 - O7 · current (planned) · R4, A4 · Each decision is one script-written JSON file behind the same `load()`, with a token over the records (pull request 2) · record-files, check-pr2
 - O8 · current (planned) · R6 · An answer in the owner's own words is kept verbatim with one `holds` sentence shown once (pull request 2) · own-words, check-pr2
 - O9 · current (planned) · R9 · A ledger changes format only through an explicit `migrate`, rehearsed on the copy (pull request 2) · record-files, forms, check-pr2
-- O10 · upcoming (planned) · R7, A2 · Bounded lookups `find`, `show`, `trace` and `for-task`, with partial supersession traced (pull request 3) · lookups, brief-snapshot, check-final · waits on trials-final, close-without-store, reader-recorded, check-neutral, due-fixes
-- O11 · upcoming (planned) · R10 · `check --docs` reports citations of superseded decisions (pull request 4) · doc-check, check-final · waits on trials-final, close-without-store, reader-recorded, check-neutral, due-fixes
-- O12 · upcoming (planned) · R11 · `stop-check` holds the lead until a new ruling has a follow-up or a recorded 'nothing follows' (pull request 4) · ruling-follow-up, check-final · waits on trials-final, close-without-store, reader-recorded, check-neutral, due-fixes
-- O13 · upcoming (planned) · R12 · The two skills' reading load on the last pull request's head is within 10% of main · callers, lookups, check-final · waits on trials-final, close-without-store, reader-recorded, check-neutral, due-fixes
-- O14 · upcoming (planned) · R5 · A ruling supersedes a named part of an earlier decision in the same save, and `trace` shows that history (pull requests 2 and 3) · forms, lookups, check-final · waits on trials-final, close-without-store, reader-recorded, check-neutral, due-fixes
+- O10 · upcoming (planned) · R7, A2 · Bounded lookups `find`, `show`, `trace` and `for-task`, with partial supersession traced (pull request 3) · lookups, brief-snapshot, check-final · waits on trials-final, close-without-store, reader-recorded, check-neutral
+- O11 · upcoming (planned) · R10 · `check --docs` reports citations of superseded decisions (pull request 4) · doc-check, check-final · waits on trials-final, close-without-store, reader-recorded, check-neutral
+- O12 · upcoming (planned) · R11 · `stop-check` holds the lead until a new ruling has a follow-up or a recorded 'nothing follows' (pull request 4) · ruling-follow-up, check-final · waits on trials-final, close-without-store, reader-recorded, check-neutral
+- O13 · upcoming (planned) · R12 · The two skills' reading load on the last pull request's head is within 10% of main · callers, lookups, check-final · waits on trials-final, close-without-store, reader-recorded, check-neutral
+- O14 · upcoming (planned) · R5 · A ruling supersedes a named part of an earlier decision in the same save, and `trace` shows that history (pull requests 2 and 3) · forms, lookups, check-final · waits on trials-final, close-without-store, reader-recorded, check-neutral
 - O15 · current (planned) · R13 · Pull requests 2, 3 and 4 are open with full verification passing and trials no worse than main · trials-pr2, trials-pr3, trials-final, check-pr2, check-final
 
 ## Decisions
