@@ -10,7 +10,7 @@ function fixture(t, source, cli) {
   const cwd = mkdtempSync(join(tmpdir(), 'verify fixture '))
   t.after(() => rmSync(cwd, { recursive: true, force: true }))
   for (const dir of ['scripts/tests', 'scripts/lib', `${skill}/evals`, `${skill}/scripts`]) mkdirSync(join(cwd, dir), { recursive: true })
-  for (const script of ['verify.mjs', 'test-skills.mjs', 'run-suite.py', 'fork_cli.py', 'lib/test-results.mjs', 'lib/discover-skills.mjs']) {
+  for (const script of ['verify.mjs', 'merge-verification.mjs', 'test-skills.mjs', 'run-suite.py', 'fork_cli.py', 'lib/test-results.mjs', 'lib/discover-skills.mjs']) {
     copyFileSync(join('scripts', script), join(cwd, 'scripts', script))
   }
   const { verify } = JSON.parse(readFileSync('package.json')).scripts
@@ -26,7 +26,7 @@ print(os.getpid(), __name__, __file__, sys.argv, os.environ['TAG'], sys.stdin.re
   git('init', '-q')
   git('add', '.')
   git('-c', 'user.name=Test', '-c', 'user.email=test@example.org', 'commit', '-qm', 'fixture')
-  return (...args) => {
+  const launch = (...args) => {
     const env = { ...process.env }
     delete env.NODE_TEST_CONTEXT
     const run = spawnSync('npm', ['run', 'verify', '--', ...args], { cwd, env, encoding: 'utf8', timeout: 30000 })
@@ -36,10 +36,11 @@ print(os.getpid(), __name__, __file__, sys.argv, os.environ['TAG'], sys.stdin.re
     assert.ok(name, run.stdout + run.stderr)
     const result = JSON.parse(readFileSync(join(dir, name)))
     assert.equal(result.commit, git('rev-parse', 'HEAD'))
-    assert.equal(result.stages.distribution, true, run.stdout + run.stderr)
+    if (!/^\d/.test(result.part)) assert.equal(result.stages.distribution, true, run.stdout + run.stderr)
     assert.equal(result.passed, run.status === 0)
     return { result, ...run }
   }
+  return Object.assign(launch, { cwd })
 }
 
 test('both modes record every outcome and run each script in a fresh interpreter', t => {
@@ -136,6 +137,60 @@ atexit.register(print, 'exit', file=sys.stderr)
 print(os.getpid(), __name__, os.getcwd(), args.arg, os.environ['TAG'], sys.stdin.read())
 `)()
   assert.equal(status, 0, stderr)
+})
+
+test('split parts join into a full run, and only when every recorder test ran once', t => {
+  const verify = fixture(t, `
+class A(unittest.TestCase):
+    def test_a(self): pass
+class B(unittest.TestCase):
+    def test_b(self): pass
+class C(unittest.TestCase):
+    def test_c(self): pass
+`)
+  const other = join(verify.cwd, 'skills/scoussens-skills/other')
+  mkdirSync(join(other, 'evals'), { recursive: true })
+  writeFileSync(join(other, 'SKILL.md'), 'Fixture')
+  writeFileSync(join(other, 'evals/test_two.py'), 'import unittest\nclass D(unittest.TestCase):\n    @unittest.skip("allowed")\n    def test_d(self): pass\n')
+
+  const ids = ({ tests }) => tests.map(({ id, outcome }) => [id, outcome])
+  const full = verify().result
+  const parts = ['rest', '1/2', '2/2'].map(part => {
+    const { status, stderr, result } = verify(`--part=${part}`)
+    assert.equal(status, 0, stderr)
+    return result
+  })
+  const merge = reports => {
+    const dir = mkdtempSync(join(verify.cwd, 'parts '))
+    reports.forEach((report, i) => writeFileSync(join(dir, `${i}.json`), JSON.stringify(report)))
+    const run = spawnSync(process.execPath, ['scripts/merge-verification.mjs', dir], { cwd: verify.cwd, encoding: 'utf8' })
+    const path = run.stdout.trim().split(' ').at(-1)
+    return { ...run, result: JSON.parse(readFileSync(join(verify.cwd, path))) }
+  }
+  const joined = merge(parts)
+  assert.equal(joined.status, 0, joined.stderr)
+  assert.equal(joined.result.passed, true)
+  assert.deepEqual(ids(joined.result), ids(full))
+  assert.deepEqual(joined.result.totals, full.totals)
+
+  const [rest, one, two] = parts
+  const as = (report, outcome) => ({ ...report, tests: report.tests.map(row => row.outcome === 'pass' ? { ...row, outcome } : row) })
+  for (const [reports, reason] of [
+    [[], /found none/],
+    [[one, two], /expected parts rest, 1\/2, 2\/2; found 1\/2, 2\/2/],
+    [[rest, one], /expected parts/],
+    [[rest, one, one, two], /expected parts/],
+    [[rest, one, { ...two, passed: false }], /part 2\/2 did not pass/],
+    [[rest, one, { ...two, commit: 'another' }], /part 2\/2 tested another/],
+    [[rest, one, as(two, 'otherShard')], /ran in 0 shards/],
+    [[rest, one, as(two, 'skip')], /was skipped/],
+    [[rest, one, { ...two, tests: one.tests }], /ran in 2 shards/],
+  ]) {
+    const { status, stderr, result } = merge(reports)
+    assert.equal(status, 1, String(reason))
+    assert.match(stderr, reason)
+    assert.equal(result.passed, false)
+  }
 })
 
 for (const [name, body, reason] of [
