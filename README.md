@@ -362,7 +362,8 @@ target-product acceptance. `python3 scripts/trial.py` compares a changed skill w
 real tasks. `npm run eval:agents -- --list` enumerates scenarios;
 the [agent evaluation adapter](distribution/agent-evaluation.md) requires actual
 runner evidence and reports missing execution honestly. `npm run test:browser`
-explicitly runs the opt-in explorer browser cases and fails without its browser.
+explicitly runs the explorer, questionnaire and project overview browser cases
+and fails without its browser.
 
 The pack builder fails *quietly*: it skips invalid `SKILL.md` files and omits
 binary or over-2 MB files without reporting an error, so a broken pack still
