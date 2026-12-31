@@ -171,7 +171,7 @@ The earlier entries keep their question, options, status and rulings. The owner 
 - `Decisions: 1 open, 0 blocking; 2 decided without you, 0 not yet shown. Details: …`, when no open ask blocks anything.
 - `Decisions: none open; 1 decided without you, 0 not yet shown. Details: /repo/.nthplusio-skills/decisions.md`, when nothing is open and a choice stands. The standing count stays even when every card was shown.
 - `Decisions: 2 open, 0 blocking; 0 decided without you, 2 not yet shown (1 claimed, delivery unconfirmed). Details: …`, when a card was claimed for sending and nothing confirms it arrived.
-- `Decisions: none open.` alone only when nothing is open, no choice stands and nothing is owed after a ruling, so nothing waits to be shown either.
+- `Decisions: none open.` alone only when nothing is open, no choice stands and nothing is owed or unconfirmed, so nothing waits to be shown either.
 - `Decisions: none open; 0 decided without you, 0 not yet shown; 2 follow-ups open (1 awaiting proof, 1 with an outside party), 1 missing an action link. Details: …`, when a ruling left work or a referral owed. The follow-up part follows "not yet shown" and appears only when something is owed or missing a link, so a ledger that tracks none prints the line it always did.
 
 "Blocking" counts open asks with at least one `--block`. "Decided without you" counts standing choices. "Not yet shown" counts open asks and standing choices whose card has not been marked shown, claimed ones included. Follow-ups count in no other number: an answered ask is counted once, as answered. The blocked names follow the [priority order](#priority-order), and after three the line counts the rest, as in `and 2 more`.

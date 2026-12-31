@@ -118,7 +118,7 @@ records no consequence is flagged as missing its action link; a ruling recorded 
 `summary` prints the one line an agent puts in a reply:
   Decisions: 3 open, 1 blocking (D2 blocks final-check); 4 decided without you, 1 not yet shown. Details: <URL or path>
 and, with nothing open, `Decisions: none open; 4 decided without you, 1 not yet shown. Details: <URL or path>`.
-It is `Decisions: none open.` alone only when nothing is open, no choice stands and no follow-up is owed. Open
+It is `Decisions: none open.` alone only when nothing is open, no choice stands, no follow-up is owed and nothing is to confirm. Open
 follow-ups, when there are any, follow "not yet shown": `; 2 follow-ups open (1 awaiting proof), 1 missing a task link`.
 Once shown, only `blocks` and `after` can change. `replace` gives a revised open ask the next id and prints it.
 Show that card before recording an answer. For a standing choice, use `supersede` with a later ruling. `shown` needs
@@ -1502,7 +1502,8 @@ def summary_line(ledger, path):
     history = "; " + ", ".join(changes[-NAMED:]) if changes else ""
     if len(changes) > NAMED:
         history += f", and {several(len(changes) - NAMED, 'earlier replacement')}"
-    if c["open"] == 0 and c["decided"] == 0 and not c["followUps"] and not c["missingLinks"]:
+    unread = sum(1 for e in ledger["entries"] if to_confirm(e))
+    if c["open"] == 0 and c["decided"] == 0 and not c["followUps"] and not c["missingLinks"] and not unread:
         return f"Decisions: none open{history}."
     if c["open"]:
         named = [f"{ask['id']} blocks {one_line(name, NAME_WIDTH)}" for ask in open_asks(ledger, path)
@@ -1515,8 +1516,9 @@ def summary_line(ledger, path):
     held = f" ({c['claimed']} claimed, delivery unconfirmed)" if c["claimed"] else ""
     publication = publication_status(ledger, path)
     where = one_line(publication["url"] if publication["ready"] and publication["url"] else publication["path"])
-    return (f"Decisions: {head}; {c['decided']} decided without you, {c['unshown']} not yet shown{held}{owed_phrase(c)}{history}. "
-            f"Details: {where}")
+    waiting = f", {unread} to confirm" if unread else ""
+    return (f"Decisions: {head}; {c['decided']} decided without you, {c['unshown']} not yet shown{held}{waiting}"
+            f"{owed_phrase(c)}{history}. Details: {where}")
 
 
 def owed_phrase(c):

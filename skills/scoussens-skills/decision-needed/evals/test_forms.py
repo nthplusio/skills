@@ -222,7 +222,9 @@ class OwnWords(FormsTest):
                          (self.WORDS, self.HOLDS, None))
         self.assertIsNone(self.force())
         self.assertIn("to confirm", self.ok("list").out)
+        self.assertIn("0 not yet shown, 1 to confirm", self.ok("summary").out)
         self.ok("shown", "D2", "--where", "reply 3")
+        self.assertNotIn("to confirm", self.ok("summary").out)
         record = self.record("D2")
         self.assertEqual((record["shown"]["where"], record["reading"]["shown"]["where"], self.force()),
                          ("reply 1", "reply 3", "ruling"))
