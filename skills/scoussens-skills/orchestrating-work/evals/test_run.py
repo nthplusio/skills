@@ -3126,8 +3126,7 @@ class Decisions(Workspace):
         self.assertEqual(queue["reviewIds"], ["D1", "D2"])
         self.plan(task("a"), task("b"), task("c"))
         self.ok("sync", seen=False)
-        # D1 is answered, so the revised form no longer names it in after.
-        revised(self.decide, "edit", "D2", question="Who reviews main?", after=None)
+        revised(self.decide, "edit", "D2", question="Who reviews main?")
         self.ok("review-decisions", "--impact", "Main has a fixed release window; updated reviewers")
         self.assertEqual(self.ok("next")["decisionQueue"]["askNext"], "D2")
         self.plan(task("a"), task("b"), task("c"), goal="Prepare a preview only")
