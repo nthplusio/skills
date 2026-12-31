@@ -2,6 +2,7 @@
 hold all work from commands that name no harness, and nothing asks for a receipt it cannot produce. A run set up with a
 reader never takes the lead's word, whatever the environment holds."""
 
+import ast
 import json
 import os
 from pathlib import Path
@@ -47,6 +48,30 @@ class SharedProse(unittest.TestCase):
             with self.subTest(name):
                 self.assertLessEqual(len(found), HELD.get(name, 0),
                                      "\n".join(["move what is new to that harness's reference:", *found]))
+
+
+# Words for one harness's interface. A message any lead can be shown uses the pack's terms instead.
+ONE_INTERFACE = re.compile(
+    r"Amp (answer|hook|account|owner|thread)|amp threads export|lead thread|this thread's|\borb\b|Claude Code session|"
+    r"retry (amp|claude)-sources|\b(one|a|as a|this) button\b|authenticated Amp|Amp hook only", re.I)
+
+
+class SharedMessages(unittest.TestCase):
+    def test_no_message_or_help_text_names_one_interface(self):
+        files = [path for path in sorted(SCRIPT.parent.glob("*.py"))] + [SCRIPT.parent.parent / "assets/state.schema.json"]
+        for path in files:
+            text = path.read_text()
+            if path.suffix == ".py":
+                tree = ast.parse(text)
+                documented = [tree, *(n for n in ast.walk(tree)
+                                      if isinstance(n, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)))]
+                prose = {id(n.body[0].value) for n in documented if ast.get_docstring(n, clean=False) is not None}
+                if path.name == "recover.py":
+                    prose.discard(id(tree.body[0].value))  # printed as its help
+                text = "\n".join(n.value for n in ast.walk(tree)
+                                 if isinstance(n, ast.Constant) and isinstance(n.value, str) and id(n) not in prose)
+            with self.subTest(path.name):
+                self.assertEqual([line for line in text.splitlines() if ONE_INTERFACE.search(line)], [])
 
 
 class AmpReply(test_intake.CardFixture):

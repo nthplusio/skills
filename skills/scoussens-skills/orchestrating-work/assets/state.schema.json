@@ -925,7 +925,7 @@
             "string",
             "null"
           ],
-          "description": "where the lead said the agent works, such as a worktree path or its own orb"
+          "description": "where the lead said the agent works, such as a worktree path or its own sandbox"
         },
         "route": {
           "enum": [

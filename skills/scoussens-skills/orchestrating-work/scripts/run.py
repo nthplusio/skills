@@ -6468,7 +6468,7 @@ def build_parser():
     p.add_argument("--model", help="the model the agent runs on, when it differs from the plan")
     p.add_argument("--branch")
     p.add_argument("--start-commit", help="the commit the agent started from, when not what startingRef names now")
-    p.add_argument("--where", help="where the agent works, such as a worktree path, its own orb or this checkout")
+    p.add_argument("--where", help="where the agent works, such as a worktree path, its own sandbox or this checkout")
     p.add_argument("--route", choices=("shared", "push", "transfer"),
                    help="how the starting work reached it: it shares your checkout, a pushed branch, or the harness's "
                         "file transfer")

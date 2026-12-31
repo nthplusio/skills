@@ -38,7 +38,7 @@ def refresh(run, proof):
                                    recorded=permission)
         if intake.recorded_view.get():
             if run.lead.get("ampReplies", {}).get(proof["source"]) != permission["ampStamp"]:
-                raise Refusal("Run resume and reconcile the original Amp answer.")
+                raise Refusal("Run resume and reconcile the original answer.")
             if run.lead.get("cursors", {}).get("lead", {}).get("gap"):
                 raise intake.LeadGap("The record of the lead's messages is incomplete, so recorded answers can't be "
                                      "rechecked. Run intake-sync --role lead.")

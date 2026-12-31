@@ -307,7 +307,7 @@ class Cards(goals.GoalRuns):
         card = self.claim("D1")
         self.reconcile(card, self.delivery(card))
         before = self.ledger.read_bytes()
-        self.assertIn("one button", self.reply(card, "choice", "All recommended", reject=True))
+        self.assertIn("one ready-made reply", self.reply(card, "choice", "All recommended", reject=True))
         self.assertFalse(self.ok("next")["decisionQueue"]["pendingReplies"])
         self.assertEqual(before, self.ledger.read_bytes())
         self.reply(card, "named", "D1a")

@@ -208,7 +208,7 @@ class ClaudeMessages(ClaudeSession):
         copy = self.file.parent.parent / "-other" / self.file.name
         copy.parent.mkdir()
         copy.write_text(self.file.read_text())
-        self.assertIn("one Claude Code session file", self.grant(ref, call=self.refused))
+        self.assertIn("one session file", self.grant(ref, call=self.refused))
         copy.unlink()
         self.grant(ref)
         self.file.unlink()
