@@ -110,8 +110,8 @@ def hits(grant, action, target, known):
 
 
 def heads(top, remote, *tags):
-    """({branch: commit} on the remote, its default branch, which of these tags it has), read now, or None when it cannot
-    be read or does not say which branch is its default."""
+    """({branch: commit} on the remote, its default branch or None when it does not say, which of these tags it has), read
+    now, or None when it cannot be read."""
     found = recorder.git(top, "ls-remote", "--symref", remote, "HEAD", "refs/heads/*", *(f"refs/tags/{t}" for t in tags)) \
         if remote else None
     default, refs = None, {}
@@ -120,8 +120,8 @@ def heads(top, remote, *tags):
             default = value[len("ref: refs/heads/"):]
         elif not value.startswith("ref: "):
             refs[ref] = value
-    return default and ({ref[len("refs/heads/"):]: value for ref, value in refs.items() if ref.startswith("refs/heads/")},
-                        default, [t for t in tags if f"refs/tags/{t}" in refs])
+    branches = {ref[len("refs/heads/"):]: value for ref, value in refs.items() if ref.startswith("refs/heads/")}
+    return None if found is None else (branches, default, [t for t in tags if f"refs/tags/{t}" in refs])
 
 
 def reserved(run, name, known, default):
@@ -206,7 +206,7 @@ def push_fault(run, data, top, target, known, commit):
             or target not in (name, f"refs/heads/{name}", f"{remote}/{name}", f"refs/remotes/{remote}/{name}")
             or not top or recorder.git(top, "check-ref-format", f"refs/heads/{name}") is None):
         return ONE_BRANCH if top else f"this run's root is not a Git repository, so nothing shows what a push brings; {NEEDS_GRANT}"
-    if not (seen := heads(top, remote, name)):
+    if not (seen := heads(top, remote, name)) or not seen[1]:
         return UNREAD
     refs, default, tags = seen
     if why := reserved(run, name, known, default):
@@ -281,7 +281,7 @@ def merge_fault(run, data, top, target, known, merge):
         return "name the branch to merge with --source and its full head commit with --commit"
     if why := ci_fault(merge.get("ci"), head):
         return why
-    if not (seen := heads(top, remote)):
+    if not (seen := heads(top, remote)) or not seen[1]:
         return UNREAD
     refs, default, _ = seen
     if why := reserved(run, into, known, default):

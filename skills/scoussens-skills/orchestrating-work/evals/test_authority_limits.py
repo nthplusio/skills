@@ -272,6 +272,13 @@ class Started(authority.Stack):
         self.record("c", self.tip)
         self.pushed(INTO, self.tip)
 
+    def test_a_start_on_the_plans_base_needs_no_default_branch_on_the_remote(self):
+        self.git("--git-dir", self.remote, "symbolic-ref", "HEAD", "refs/heads/missing")
+        tip = self.work("b", "main")
+        self.record("b", tip)
+        self.assertIn("does not say which branch is its default", self.denied("push", INTO, "--commit", tip))
+        self.assertIn(self.beside[:12], self.refused("integrate", "--task", "c", "--commit", self.tip, "--ref", "orch/demo/c"))
+
     def test_a_task_with_no_start_on_record_keeps_its_whole_branch(self):
         def forget(state):
             next(row for row in state["tasks"] if row["name"] == "c")["startCommit"] = None
