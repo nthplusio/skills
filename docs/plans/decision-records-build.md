@@ -1,4 +1,4 @@
-<!-- orchestration-plan: decision-records-build 607d3780524908fd07f375ad3303e52038267c6ec5ca0e9fcd8f1baa1e30d285 -->
+<!-- orchestration-plan: decision-records-build 84db8ca6692b2c855c123e415418f9c3befeba08128283ad8915788b6c39f171 -->
 # Decisions become checked records any agent can look up
 
 orchestrate the work
@@ -118,13 +118,14 @@ orchestrate the work
   - The handoff gives, for each trial case of each skill run, the result on the pull request's commit and on origin/main, the model and effort that ran them, and where results.json is.
   - Every case that the pull request's side fails and origin/main passes was repeated three times, and the handoff says how many of the three failed.
   - Verify: Read results.json and the saved replies; rerun `python3 scripts/trial.py grade --out /tmp/trial`.
-- doc-check (running): Report every document and every active criterion that cites a superseded decision, with where it is and what replaced it, so a design or a plan cannot quietly rest on a decision that no longer holds.
+- doc-check (integrated): Report every document and every active criterion that cites a superseded decision, with where it is and what replaced it, so a design or a plan cannot quietly rest on a decision that no longer holds.
   - Depends on: brief-snapshot, restack-pr4
   - `check --docs` exits 1 on a document citing a wholly superseded decision and prints the file, the line and the replacement; it exits 0 when the only citations are of decisions in force.
   - A citation of a partly superseded decision is listed with the part and the later decision and the exit code stays 0; `D12.1`, `ID12` and a line that also names the replacement produce no failure.
   - With an active criterion citing a superseded decision, `next` names the criterion's id and the replacement, and the notice clears once the criterion is amended.
   - Each new regression test fails on the starting commit, the five copies of decisions.py are byte-identical, and `npm run verify` exits 0 on the task's head commit.
   - Verify: Run the unittest discovery for the five skills that ship decisions.py and `npm run verify`. By hand: write a scratch docs folder with one citation of each kind and run `check --docs` on it.
+  - Commit: d5b1914d5ceb4f59591871bafd07e084d8891c46
 - ruling-follow-up (integrated): Make the recorder's `stop-check` refuse to let the lead end a turn in which an owner's ruling was recorded until that ruling has a follow-up or a recorded reason that nothing follows.
   - After `reply-card` records an owner's ruling, `stop-check` exits 1 with verdict `continue`, names the decision and prints the `consequence` commands that clear it.
   - After `consequence ID --kind work --task RUN/TASK`, and separately after `consequence ID --kind none --what WHY`, the same `stop-check` no longer refuses on that ruling.
@@ -254,11 +255,11 @@ orchestrate the work
 - O7 · upcoming (planned) · R4, A4 · Each decision is one script-written JSON file behind the same `load()`, with a token over the records (pull request 2) · record-files, check-pr2 · waits on trials-pr2
 - O8 · upcoming (planned) · R6 · An answer in the owner's own words is kept verbatim with one `holds` sentence shown once (pull request 2) · own-words, check-pr2 · waits on trials-pr2
 - O9 · upcoming (planned) · R9 · A ledger changes format only through an explicit `migrate`, rehearsed on the copy (pull request 2) · record-files, forms, check-pr2 · waits on trials-pr2
-- O10 · upcoming (planned) · R7, A2 · Bounded lookups `find`, `show`, `trace` and `for-task`, with partial supersession traced (pull request 3) · lookups, brief-snapshot, check-final · waits on trials-pr2, trials-pr3, doc-check, trials-final, close-without-store, reader-recorded, check-neutral
-- O11 · current (planned) · R10 · `check --docs` reports citations of superseded decisions (pull request 4) · doc-check, check-final
-- O12 · upcoming (planned) · R11 · `stop-check` holds the lead until a new ruling has a follow-up or a recorded 'nothing follows' (pull request 4) · ruling-follow-up, check-final · waits on trials-pr2, trials-pr3, doc-check, trials-final, close-without-store, reader-recorded, check-neutral
-- O13 · upcoming (planned) · R12 · The two skills' reading load on the last pull request's head is within 10% of main · callers, lookups, check-final · waits on trials-pr2, trials-pr3, doc-check, trials-final, close-without-store, reader-recorded, check-neutral
-- O14 · upcoming (planned) · R5 · A ruling supersedes a named part of an earlier decision in the same save, and `trace` shows that history (pull requests 2 and 3) · forms, lookups, check-final · waits on trials-pr2, trials-pr3, doc-check, trials-final, close-without-store, reader-recorded, check-neutral
+- O10 · upcoming (planned) · R7, A2 · Bounded lookups `find`, `show`, `trace` and `for-task`, with partial supersession traced (pull request 3) · lookups, brief-snapshot, check-final · waits on trials-pr2, trials-pr3, trials-final, close-without-store, reader-recorded, check-neutral
+- O11 · upcoming (planned) · R10 · `check --docs` reports citations of superseded decisions (pull request 4) · doc-check, check-final · waits on trials-pr2, trials-pr3, trials-final, close-without-store, reader-recorded, check-neutral
+- O12 · upcoming (planned) · R11 · `stop-check` holds the lead until a new ruling has a follow-up or a recorded 'nothing follows' (pull request 4) · ruling-follow-up, check-final · waits on trials-pr2, trials-pr3, trials-final, close-without-store, reader-recorded, check-neutral
+- O13 · upcoming (planned) · R12 · The two skills' reading load on the last pull request's head is within 10% of main · callers, lookups, check-final · waits on trials-pr2, trials-pr3, trials-final, close-without-store, reader-recorded, check-neutral
+- O14 · upcoming (planned) · R5 · A ruling supersedes a named part of an earlier decision in the same save, and `trace` shows that history (pull requests 2 and 3) · forms, lookups, check-final · waits on trials-pr2, trials-pr3, trials-final, close-without-store, reader-recorded, check-neutral
 - O15 · current (planned) · R13 · Pull requests 2, 3 and 4 are open with full verification passing and trials no worse than main · trials-pr2, trials-pr3, trials-final, check-pr2, check-final
 
 ## Decisions
@@ -289,7 +290,7 @@ orchestrate the work
 - R7 · The new lookups never print the whole ledger and never hide a match silently: `find`, `show`, `trace` and `for-task` each return at most 4,000 characters unless asked for more and say how many matches they left out. The skills stop telling agents to run `list` before every ask. · research: check-final
 - R8 · A worker's brief gives each ruling as its question and what holds, and a brief already sent is not reported stale because the line format changed. · research: check-final
 - R9 · A ledger changes format only through an explicit `migrate` command, which refuses while a card is claimed and leaves the printed text of every open card already shown byte-identical. · decision: D78
-- R10 · A document or an active criterion that cites a superseded decision is reported with its file or criterion, its line and the replacement. A citation of a partly superseded decision is listed with the part named and does not fail the check. · research: doc-check
+- R10 · A document or an active criterion that cites a superseded decision is reported with its file or criterion, its line and the replacement. A citation of a partly superseded decision is listed with the part named and does not fail the check. · research: check-final
 - R11 · The lead cannot end a turn in which a ruling was recorded without giving that ruling a follow-up or a recorded reason that nothing follows. The recorder's existing `stop-check`, which the skill already requires before every stop, enforces it. · research: check-final
 - R12 · The work adds no reading load: the words in every SKILL.md and reference file of `decision-needed` and `orchestrating-work` total no more than 10% above the 53,813 they hold on main today. · research: check-final
 - R13 · Each pull request passes the repository's full verification, and agents following the changed orchestration skill do no worse on its trials than on main. · research: trials-pr2
