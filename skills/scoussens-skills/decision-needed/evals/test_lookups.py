@@ -144,6 +144,10 @@ class Lookups(LookupTest):
         self.plan("other", decisionIds=["D3"], rootSlug="other")
         self.assertEqual(self.ids(self.ok("for-task", "other/cut").out), ["D3"])
         self.assertIn("No plan.json", self.ok("for-task", "gone/cut").out)
+        self.plan("part", decisionIds=["D1"], rootSlug="part")  # D3 shares no tag with the decision it replaces in part
+        out = self.ok("for-task", "part/cut").out
+        self.assertEqual(self.ids(out), ["D1", "D3"])
+        self.assertIn("D3 (replaces part of D1: the closing hour)", out)
 
     def test_link_candidates_are_what_is_cited_and_the_three_closest_by_words(self):
         entries = [answered(1, "Which paint goes on the shed?"), answered(2, "Which delimiter splits the export columns?"),

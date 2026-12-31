@@ -3443,15 +3443,19 @@ def link_candidates(ledger, path, ident):
     return found + [(f"D{n}", "close") for score, n in sorted(scored, reverse=True)[:CLOSEST] if score]
 
 
-def print_bounded(head, lines, cap, closing):
-    """Print head, then as many of lines as keep the output within cap characters. closing(n) is the last line when
-    n of the lines are left out, and closing(0) the last line when none is, or None."""
+def bounded(head, lines, cap, closing):
+    """(head, then as many of lines as keep the text within cap characters; how many of lines that is). closing(n) is
+    the last line when n of the lines are left out, and closing(0) the last line when none is, or None."""
     for kept in range(len(lines), -1, -1):
         last = closing(len(lines) - kept)
         out = [*head, *lines[:kept], *([last] if last else [])]
         if cap is None or not kept or sum(map(len, out)) + len(out) <= cap:
             break
-    print("\n".join(out))
+    return "\n".join(out), kept
+
+
+def print_bounded(*args):
+    print(bounded(*args)[0])
 
 
 def lookup(args):
@@ -3603,13 +3607,45 @@ def planned(path, run):
     listed_ids = []
     for plan in plans:
         try:
-            listed_ids += plan.get("decisionIds", [])
-            listed_ids += [ref for route in plan.get("decisionRoutes", []) for ref in route["after"]]
-            listed_ids += [ref for item in plan.get("outcomes", []) for ref in item.get("after", [])
-                           if MENTION.fullmatch(ref)]
+            listed_ids += plan_ids(plan)
         except (AttributeError, KeyError, TypeError):
             raise Refusal(f"the plan.json of run {run} lists its decisions in a shape this script cannot read")
     return plans, list(dict.fromkeys(listed_ids))
+
+
+def plan_ids(plan):
+    """The decision ids a plan.json lists."""
+    return [*plan.get("decisionIds", []), *(ref for route in plan.get("decisionRoutes", []) for ref in route["after"]),
+            *(ref for item in plan.get("outcomes", []) for ref in item.get("after", []) if MENTION.fullmatch(ref))]
+
+
+def for_task(ledger, names, listed_ids):
+    """{id: why a task rests on it}: what blocks the task under one of names, as RUN/TASK, then what its plan lists,
+    each followed by the decisions that replaced it or a part of it, then the decisions in force that share a tag."""
+    by_id, parts, why = {e["id"]: e for e in ledger["entries"]}, part_links(ledger), {}
+
+    def add(reasons):
+        waiting = [ident for ident in reasons if ident in by_id and ident not in why]
+        why.update((ident, reasons[ident]) for ident in waiting)
+        for ident in waiting:  # which grows as it is read, since a replacement can itself be replaced
+            replaced = by_id[ident]["supersededBy"]
+            later = [(replaced["by"], f"replaces {ident}")] if replaced else []
+            later += [(entry["id"], f"replaces part of {ident}: {one_line(part, 80)}") for entry, part in parts.get(ident, [])]
+            for new, reason in later:
+                if new not in why:
+                    why[new] = reason
+                    waiting.append(new)
+
+    add({e["id"]: "blocks it" for e in ledger["entries"] if set(names).intersection(e["blocks"])})
+    add(dict.fromkeys(listed_ids, "in the plan"))
+    tags = {tag.casefold() for ident in why for tag in details(ledger, ident)["tags"]}
+    tagged = {}
+    for entry in reversed(ledger["entries"]) if tags else ():
+        shared = [tag for tag in details(ledger, entry["id"])["tags"] if tag.casefold() in tags]
+        if shared and in_force(entry):
+            tagged[entry["id"]] = f"tag {shared[0]}"
+    add(tagged)
+    return why
 
 
 def cmd_for_task(args):
@@ -3618,22 +3654,8 @@ def cmd_for_task(args):
     if not (run and slash and task):
         raise Refusal("for-task takes RUN/TASK, such as release/cut-branch")
     plans, listed_ids = planned(path, run)
-    names = {args.task, *(f"{plan.get('rootSlug')}/{task}" for plan in plans)}
     by_id = {e["id"]: e for e in ledger["entries"]}
-    why = {e["id"]: "blocks it" for e in ledger["entries"] if names.intersection(e["blocks"])}
-    for ident in listed_ids:
-        if ident in by_id:
-            why.setdefault(ident, "in the plan")
-    for ident in list(why):  # a replaced or superseded decision brings the one that stands in its place
-        entry = by_id[ident]
-        while entry["supersededBy"]:
-            entry = by_id[entry["supersededBy"]["by"]]
-            why.setdefault(entry["id"], f"replaces {ident}")
-    tags = {tag.casefold() for ident in why for tag in details(ledger, ident)["tags"]}
-    for entry in reversed(ledger["entries"]):
-        shared = [tag for tag in details(ledger, entry["id"])["tags"] if tag.casefold() in tags] if tags else []
-        if shared and in_force(entry):
-            why.setdefault(entry["id"], f"tag {shared[0]}")
+    why = for_task(ledger, {args.task, *(f"{plan.get('rootSlug')}/{task}" for plan in plans)}, listed_ids)
     head = []
     if not plans:
         head.append(f"No plan.json for run {run} is beside this ledger, so only blockers and their tags are listed.")
