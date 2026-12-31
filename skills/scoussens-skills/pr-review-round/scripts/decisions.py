@@ -2459,7 +2459,6 @@ def close_imported(args, entry, detail):
         if args.at is None:
             raise Refusal("import needs when the owner said it, with --at or the form's at")
         return
-    args.kind = entry["kind"]
     if not closed_by(args):
         if args.choice is not None or args.holds is not None:
             raise Refusal("nothing was saved: a withdrawn ask takes no --choice or --holds")
