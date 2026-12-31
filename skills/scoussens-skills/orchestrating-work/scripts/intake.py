@@ -157,6 +157,21 @@ def invocation():
         _read_originals.reset(token)
 
 
+def wordless(message):
+    """Whether a user message holds no words of the owner: tool results alone, or visible tool results beside hidden
+    text in a message that names no sender and is not from a voice call, as a host writes by itself. The card reader
+    still sees the latter and keeps its place, so no reply already recorded changes."""
+    content, meta = message["content"], message.get("meta", {})
+    others = [c for c in content if c.get("type") != "tool_result"]
+    if not others:
+        return True
+    return (len(others) < len(content) and isinstance(meta, dict) and message_origin(message) == "original"
+            and meta.get("fromVoiceCall", False) is False
+            and all(info.get("fromUserID") is None for info in (message, meta))
+            and all(c.get("hidden") is not True for c in content if c.get("type") == "tool_result")
+            and all(c.get("type") == "text" and c.get("hidden") is True and text(c.get("text")) for c in others))
+
+
 def classify_amp(export, thread, owner, since):
     """A human-shaped prompt needs routing even if the export cannot prove its author."""
     import amp_cards
@@ -179,7 +194,7 @@ def classify_amp(export, thread, owner, since):
         meta, content = message.get("meta", {}), message.get("content")
         if not isinstance(content, list) or not content or not all(isinstance(c, dict) for c in content):
             raise Refusal("incomplete prompt body")
-        if all(c.get("type") == "tool_result" for c in content):
+        if wordless(message):
             continue
         if not text(ref) or ids[ref] != 1 or not isinstance(meta, dict):
             raise Refusal("incomplete or ambiguous prompt identity")
