@@ -3384,7 +3384,11 @@ def cmd_init(args):
     sibling("kickoff").apply(settings, plan)
     root = Path(args.root).resolve()
     agents, warning = read_agents(root, args.harness)
-    reader = sibling("intake").reader_for(args.harness, (discovered(root) or {}).get("harnesses", {}), args.writer)
+    persistence = sibling("persistence")
+    lead = persistence.find_lead(persistence.records_of(workspace), args.writer)[0]
+    adapter = sibling("intake").own_adapter(root, lead["id"] if lead else persistence.lead_id(args.writer))
+    reader = sibling("intake").reader_for(args.harness, (discovered(root) or {}).get("harnesses", {}), args.writer,
+                                          adapter)
     warnings = plan_or_refuse(plan, settings, args.depth, agents["kinds"]) + renamed
     snapshot_policy(settings, plan, root)
     settings["seatPlan"] = any(t.get("seat") for t in plan["tasks"])

@@ -333,22 +333,44 @@ def session_host(handle):
             return "Amp"
 
 
-def reader_for(harness, saved, writer):
-    """What init records as the run's reader: whether this recorder can read the lead's conversation there. None,
-    which takes nothing on the lead's word, when init was not told the harness."""
-    if session_host(writer):  # one is reading it now, whatever the harness was called
+def own_adapter(root, lead):
+    """The file the lead's adapter names in ORCHESTRATE_OBSERVATIONS, when it is this lead's; else None. adapter()
+    checks the rest of it before anything is read from it."""
+    path = Path(os.getenv("ORCHESTRATE_OBSERVATIONS", ""))
+    try:
+        if not path.is_absolute() or not path.is_file() or Path(root).resolve() in path.resolve().parents:
+            return None
+        host = json.loads(path.read_bytes())
+    except (OSError, ValueError, TypeError):
+        return None
+    if (isinstance(host, dict) and text(host.get("host")) and host.get("lead") == lead
+            and isinstance(host.get("owners"), dict)):
+        return host
+
+
+def reader_for(harness, saved, writer, adapter=None):
+    """What init records as the run's reader: whether the lead's conversation can be read there, by this recorder or
+    through the harness's adapter, which adapter is when init found its file. None, which takes nothing on the lead's
+    word, when init was not told the harness."""
+    if adapter or session_host(writer):  # one can read it now, whatever the harness was called
         return True
     if harness == "unknown":
         return None
     key = harness_facts.find(saved, harness)
-    known = {harness_facts.slug(harness), *(harness_facts.names(key, saved[key]) if key else ())}
+    facts = saved[key] if key else None
+    evidence = facts.get("evidence") if isinstance(facts, dict) else None
+    if isinstance(evidence, dict) and text(evidence.get("adapter")):
+        return True
+    known = {harness_facts.slug(harness), *(harness_facts.names(key, facts) if key else ())}
     return any(harness_facts.slug(name) in known for name in READERS)
 
 
 def takes_leads_word(run):
-    """Whether delivery and design rulings rest on the lead's word here. The run decided it when it was set up, so
-    nothing in the environment changes it. A run with no record takes neither."""
-    return run.meta.get("reader") is False
+    """Whether delivery and design rulings rest on the lead's word here. The run decided it when it was set up, and
+    nothing in the environment loosens that: an adapter file for this lead only tightens it. A run with no record
+    takes neither."""
+    return (run.meta.get("reader") is False
+            and not own_adapter(run.meta.get("root"), getattr(run, "lead", {}).get("id")))
 
 
 # What rests on the lead's word is recorded under this host. It never carries a grant, control or limit.
