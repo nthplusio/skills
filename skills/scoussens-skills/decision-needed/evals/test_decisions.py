@@ -2313,7 +2313,7 @@ class Text(unittest.TestCase):
         self.assertRegex(page[0], r"[Nn]ever write or edit that page")
         self.assertIn("`import`", body)
         reference = self.text("references/ledger.md")
-        self.assertIn("- `import --question TEXT", reference)
+        self.assertIn("- `import FILE", reference)
         self.assertRegex(reference, r"`publish \(URL \| --clear\)`[^\n]*never edit")
 
     def test_the_reference_states_the_caps_the_script_enforces(self):

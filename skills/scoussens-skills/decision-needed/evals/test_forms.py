@@ -253,6 +253,69 @@ class Version8(FormsTest):
         self.assertEqual(self.record("D4")["ruling"]["words"], FILLED["direction"]["words"])
 
 
+class Imported(FormsTest):
+    """A decision closed before the ledger held it, on a version 8 ledger: a checked form, its ruling and date."""
+
+    AT = "2026-11-02T09:00:00-06:00"
+
+    def setUp(self):
+        super().setUp()
+        self.start(8)
+
+    def imported(self, form, *args, at=AT):
+        return self.run_cli("import", "-", "--at", at, *args, stdin=json.dumps(form).encode())
+
+    def test_flags_alone_and_an_unfilled_form_save_nothing(self):
+        before = self.files()
+        for kind in ((), ("--kind", "decided")):
+            self.refused(self.run_cli("import", "--question", "Keep it?", "--ruling", "Yes.", "--at", self.AT, *kind),
+                         "nothing was saved", "new --template", "import FILE")
+        self.refused(self.imported(self.choice(now=""), "--ruling", "b"), "nothing was saved", "now is missing")
+        self.refused(self.imported(self.choice()), "--ruling", "--withdrawn")
+        self.refused(self.imported(self.choice(), "--ruling", "b", "--question", "Another?"), "--question")
+        self.refused(self.imported(self.choice(), "--ruling", "Ship, but later."), "--choice LETTER")
+        self.refused(self.imported(FILLED["decided"], "--withdrawn", "Dropped."), "veto")
+        self.refused(self.imported(FILLED["direction"], "--ruling", "Yes."), "direction")
+        self.refused(self.run_cli("import", "-", stdin=json.dumps(FILLED["direction"]).encode()), "--at")
+        self.assertEqual(self.files(), before)
+
+    def test_each_kind_of_closed_decision_is_saved_with_its_ruling_in_one_save(self):
+        for template, args, status, choice in (("choice", ("--ruling", "b"), "answered", 1),
+                                               ("approval", ("--ruling", "a"), "answered", 0),
+                                               ("action", ("--ruling", "Done."), "answered", None),
+                                               ("decided", ("--ruling", "No, drop it."), "vetoed", None),
+                                               ("choice", ("--withdrawn", "The release moved."), "withdrawn", None),
+                                               ("direction", (), "answered", None)):
+            with self.subTest(template=template, status=status):
+                before = self.files()
+                done = self.imported(FILLED[template], *args)
+                self.assertEqual(done.code, 0, done.err)
+                ident = done.out.strip()
+                self.assertEqual(sorted(set(self.files()) - set(before)), [f"{ident}.json"])
+                record = self.record(ident)
+                self.assertEqual((record["template"], record["status"], record["added"], (record["ruling"] or {}).get("choice")),
+                                 (template, status, self.AT, choice))
+                if template != "direction":
+                    self.assertEqual(record["shown"], None)
+        self.ok("check")
+
+    def test_the_owners_number_and_what_the_ruling_replaces_are_kept(self):
+        done = self.imported(self.choice(supersedes=["D1"]), "--ruling", "Neither, start over.", "--choice", "other",
+                             "--holds", "Start over.", "--id", "D19", "--where", "message 4", at="2027-01-05T09:00:00+00:00")
+        self.assertEqual(done.code, 0, done.err)
+        record = self.record("D19")
+        self.assertEqual((record["ruling"]["words"], record["ruling"]["where"], record["holds"], self.force("D19")),
+                         ("Neither, start over.", "message 4", "Start over.", None))
+        self.assertEqual(self.record("D1")["supersededBy"]["by"], "D19")
+        self.refused(self.imported(self.choice(), "--ruling", "b", "--id", "D19"), "D19 is already in the ledger")
+
+    def test_a_version_7_ledger_takes_no_form(self):
+        self.start(7)
+        before = self.files()
+        self.refused(self.imported(self.choice(), "--ruling", "b"), "migrate")
+        self.assertEqual(self.files(), before)
+
+
 class OwnWords(FormsTest):
     """An answer the owner gave in their own words is in force once they have seen what it holds."""
 
