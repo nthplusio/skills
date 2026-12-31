@@ -1,4 +1,4 @@
-<!-- orchestration-plan: decision-records-build fffeb1d5f96640388243b8d3d86b2ba76d6f24fbb451f143f84263075b6211ec -->
+<!-- orchestration-plan: decision-records-build 5abb3199179f6ba16ff2062193ed47cae52f45711836ef6475781d3d42335373 -->
 # Decisions become checked records any agent can look up
 
 orchestrate the work
@@ -271,7 +271,7 @@ orchestrate the work
   - `npm run verify` exits 0 in a `git clone --depth 1` of the head commit after `npm ci`, with Python 3.12 as `python3`; the handoff holds its JSON result.
   - Verify: In a depth-1 clone of the head: test_upgrade.py on Python 3.12 and 3.11, then `npm run verify` on 3.12. In the full checkout: orchestrating-work's discovery.
   - Commit: 7c6878802015d2a0db786f6390a55344e6567848
-- kickoff-authority (running): Let a run do what its owner settled at kickoff without typed permission lines: push its branches, open its pull request, keep its records, and merge its own stacked branches into its integration branch once each has passed its independent check and CI, while merging into the default branch stays the owner's.
+- kickoff-authority (success): Let a run do what its owner settled at kickoff without typed permission lines: push its branches, open its pull request, keep its records, and merge its own stacked branches into its integration branch once each has passed its independent check and CI, while merging into the default branch stays the owner's.
   - Depends on: review-fixes
   - In a run whose plan has `authority.pushBranches` and `openPullRequest` true and no grants, `effect --intend push` and `effect --intend open-pr` are authorized; with either false and no grant the same effect is refused; a live owner prohibition refuses it even when the plan says true. Tests cover all three and fail on the starting commit where the behaviour changed.
   - With no store set, the hold on external effects names one command the lead can run without the owner, and after that command a push is authorized; no recorder text asks for an owner-approved store; an effect is still refused while no verified durable checkpoint exists.
@@ -279,7 +279,7 @@ orchestrate the work
   - A run recorded on the starting commit, loaded by the head, authorizes and refuses push, open-pr, archive and merge exactly as the starting commit did.
   - `npm run verify` exits 0 on the head commit on Python 3.12 and on 3.11; the handoff holds both JSON results and the word counts of orchestrating-work's SKILL.md and references before and after, with growth of at most 150 words.
   - Verify: orchestrating-work's unittest discovery on Python 3.12 and 3.11 with the session variables unset, then `npm run verify` on both.
-- grant-by-letter (pending): Let the owner give a permission the kickoff answers do not cover by answering a card with a letter, so no run needs an exact typed permission line, while a typed line keeps working.
+- grant-by-letter (running): Let the owner give a permission the kickoff answers do not cover by answering a card with a letter, so no run needs an exact typed permission line, while a typed line keeps working.
   - Depends on: kickoff-authority
   - A card written with a grant on one option, shown, and answered by that option's letter through the verified answer path records a grant with the same action, target, goal scope and expiry a typed line would record, citing the owner's message; `effect --intend` for that action and target is then authorized. A test shows it and fails on the starting commit.
   - Answering the same card with an option that carries no grant records no grant, and the effect stays refused.
