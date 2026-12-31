@@ -340,9 +340,11 @@ match.
 
 ## Validation
 
-Run `npm run verify` for the validator, distribution contracts and every skill's Python tests. Each run prints a new JSON path under `git rev-parse --git-path verification`. CI saves the same file as a workflow artifact. Check `passed`, `clean`, `commit` and the skipped tests before citing a run. A dirty tree or different commit needs a fresh run.
+Run `npm run verify` for the validator, distribution contracts and every skill's Python tests. Each run prints a new JSON path under `git rev-parse --git-path verification`. CI saves the same file as the `verification-<attempt>` workflow artifact. Check `passed`, `clean`, `commit` and the skipped tests before citing a run. A dirty tree or different commit needs a fresh run.
 
 Verification runs suites concurrently and distributes the recorder's independent test classes across workers. Each CLI command runs in its own process. On Linux, a suite can list scripts in `FORK_COMMANDS` if their imports and parser setup are independent of the arguments, environment and workspace. The runner forks a clean process before parsing each request. It falls back to a normal launch for changed sources, timeouts and unsupported I/O. Cold-start replay still starts new interpreters. The recorder uses a temporary, hash-checked bytecode cache.
+
+CI splits the same work across jobs. `--part=rest` runs everything except the recorder's suite, and `--part=2/3` runs the second of three shards of that suite. `scripts/merge-verification.mjs` joins their reports in the required `validate` job. It fails unless every part passed on the same commit, each recorder test ran in exactly one shard, and none was skipped. The recorder's upgrade tests need the full Git history and skip in a shallow clone.
 
 Use `npm run verify -- --serial` to compare with the original suite order and uncached script launches.
 
