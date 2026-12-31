@@ -50,13 +50,30 @@ def answers(run, live=True):
         return {}
 
 
-def handed_down(above):
-    """What a second-level run may hold: the permissions its parent run has on record now. An older parent holds none
-    without a grant, and a grant is not handed down."""
+def read_above(workspace):
+    """(the run in this workspace, why it cannot be read), one of them None."""
+    try:
+        return recorder.Run(workspace), None
+    except (recorder.Refusal, Refusal, OSError, ValueError, KeyError, TypeError) as err:
+        return None, f"cannot be read: {err}"
+
+
+def handed_down(workspace, handle):
+    """(what a second-level run led by handle may hold, why no more): the permissions
+    the run above has on record now, when it dispatched a task to that handle. An older one holds none without a grant, and
+    a grant is not handed down."""
+    if not workspace:
+        return {}, "Name the run above with --parent-run"
+    above, fault = read_above(workspace)
+    if fault:
+        return {}, f"The record of --parent-run {workspace} {fault}"
+    if not any(row["agentId"] == handle and row["handleTerm"] != "lead" for row in above.rows.values()):
+        return {}, f"The record of --parent-run {workspace} shows no task dispatched to {handle}"
     if above.goal["status"] == "cancelled":
-        return {}
+        return {}, f"The owner cancelled the goal of --parent-run {workspace}"
     allowed = answers(above, live=False) or {}
-    return {flag: True for flag in FLAGS.values() if allowed.get(flag) and above.meta["authority"].get(flag)}
+    return ({flag: True for flag in FLAGS.values() if allowed.get(flag) and above.meta["authority"].get(flag)},
+            f"The run above, {workspace}, holds no more")
 
 
 def within(run, wanted):

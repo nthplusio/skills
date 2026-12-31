@@ -353,13 +353,22 @@ class LocalBase(authority.Effects):
 class SecondLevel(authority.Effects):
     """A second-level lead's run gets at most what the run above it holds."""
 
-    def below(self, slug, *flags, **allowed):
-        self.above = self.workspace
+    def above(self, **allowed):
+        self.start(task("a"), authority=allowed)
+        self.ok("dispatch", "--task", "a", "--handle-id", "sublead", "--handle-kind", "thread")
+        return self.workspace
+
+    def cancel(self):
+        self.original("stop", "cancel", "Stop")
+        self.ok("record", "--kind", "cancel", "--principal", "owner", "--source-ref", "stop", "--authenticated", "--text", "Stop",
+                *self.write_args())
+
+    def below(self, slug, *flags, writer="sublead", **allowed):
         self.workspace = self.workspace.parent / slug
         self.workspace.mkdir()
         self.plan(task(slug), rootSlug=slug, authority=allowed or STACKS)
         (self.workspace / "goal.json").unlink()  # it works inside a goal the owner already approved
-        done = self.ok("init", "--depth", 2, *flags, writer="sublead")
+        done = self.ok("init", "--depth", 2, *flags, writer=writer)
         self.assertIsNone(done["approval"])
         return done
 
@@ -371,7 +380,7 @@ class SecondLevel(authority.Effects):
 
     def test_it_holds_what_the_named_run_holds_and_no_more(self):
         push_only = {**ALLOWS, "openPullRequest": False}
-        self.start(task("a"), authority=push_only)
+        self.above(**push_only)
         done = self.below("slice", "--parent-run", self.workspace)
         self.assertEqual(done["authority"], {**push_only, "mergeStack": False})
         self.assertIn("openPullRequest, mergeStack not taken", self.left_out(done))
@@ -382,8 +391,7 @@ class SecondLevel(authority.Effects):
         self.denied("open-pr", "work")
 
     def test_it_holds_nothing_without_a_run_above_whose_record_can_be_read(self):
-        self.start(task("a"), authority=STACKS)
-        above = self.workspace
+        above = self.above(**STACKS)
         broken = self.root / "broken"
         broken.mkdir()
         (broken / "state.json").write_text("{")
@@ -396,15 +404,26 @@ class SecondLevel(authority.Effects):
                 self.workspace = above
 
     def test_a_cancelled_or_older_run_above_gives_nothing(self):
-        self.start(task("a"), authority=STACKS)
-        above = self.workspace
-        self.original("stop", "cancel", "Stop")
-        self.ok("record", "--kind", "cancel", "--principal", "owner", "--source-ref", "stop", "--authenticated", "--text", "Stop",
-                *self.write_args())
+        above = self.above(**STACKS)
+        self.cancel()
         self.assertFalse(self.below("late", "--parent-run", above)["authority"]["pushBranches"])
         self.workspace = above
         self.from_before()
         self.assertFalse(self.below("later", "--parent-run", above)["authority"]["pushBranches"])
+
+    def test_a_run_that_did_not_start_this_lead_gives_nothing(self):
+        self.start(task("a"), task("b", agent="lead"), authority=STACKS)
+        above = self.workspace
+        # Neither another worker of that run nor work the lead did itself shows that it started this lead.
+        self.dispatch("a", "--handle-kind", "thread")
+        self.ok("dispatch", "--task", "b", "--handle-id", "lead", "--handle-kind", "lead", "--model", "anthropic/claude-opus-5-5@high")
+        for slug, writer in (("other", "sublead"), ("own", "lead")):
+            with self.subTest(writer):
+                done = self.below(slug, "--parent-run", above, writer=writer)
+                self.assertFalse(done["authority"]["pushBranches"])
+                self.assertIn(f"shows no task dispatched to {writer}", self.left_out(done))
+                self.denied("push", "work")
+                self.workspace = above
 
 
 class SecondRun(authority.Effects):
@@ -587,7 +606,12 @@ class AskedAgain(test_intake.CardFixture):
         self.ask("D2", *S4)
         self.say("D2", "D2c")
         self.assertTrue(self.ok("sync")["authority"]["openPullRequest"])
-        above = self.workspace
+        above, brief = self.workspace, self.root / "slice.md"
+        brief.write_text(self.quality("brief", "--task", "dates").stdout)
+        self.enter()
+        self.observe()
+        self.ok("reserve", "--task", "dates")
+        self.send_assignment("dates", "sublead", "--brief", brief, "--route", "transfer", "--collect", "report")
         self.use("slice")
         wider = {"pushBranches": True, "openPullRequest": True, "mergeStack": True, "offLimits": []}
         self.plan(self.research, self.review, rootSlug="slice", repoUrl=None, baseBranch=None,

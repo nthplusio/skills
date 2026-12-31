@@ -3466,12 +3466,7 @@ def cmd_init(args):
         answers = None if held is None else {flag: True for flag in answers if held.get(flag)}
     above = None
     if args.depth > 1:  # A lead below holds at most what the run above it does.
-        held, above = {}, "Name the run above with --parent-run"
-        if args.parent_run:
-            try:
-                held, above = stack.handed_down(Run(args.parent_run)), f"The run above, {args.parent_run}, holds no more"
-            except (Refusal, persistence.Refusal, OSError, ValueError, KeyError, TypeError) as err:
-                above = f"The record of --parent-run {args.parent_run} cannot be read: {err}"
+        held, above = stack.handed_down(args.parent_run, args.writer)
         answers = {flag: True for flag in answers or {} if held.get(flag)}
     elif args.parent_run:
         raise Refusal("--parent-run names the run above a second-level lead's; it goes with --depth 2")
@@ -6461,8 +6456,8 @@ def build_parser():
     p.add_argument("--root", default=".", help="repository whose orchestrate settings, saved discovery and working tree apply")
     p.add_argument("--models", metavar="FILE", help=MODELS_HELP)
     p.add_argument("--depth", type=int, default=1, help="1 for the lead the owner invoked, 2 for a lead it spawned")
-    p.add_argument("--parent-run", metavar="WORKSPACE", help="with --depth 2, the workspace of the run above, whose "
-                                                             "authority limits this one's; without it this run has none")
+    p.add_argument("--parent-run", metavar="WORKSPACE", help="with --depth 2, the workspace of the run that "
+                                                             "dispatched you, whose authority limits this one's; without it this run has none")
     p.add_argument("--goal", help="an open goal of yours this run continues; without it, init records a new goal")
     p.add_argument("--store", help="a folder that survives losing this workspace, where every transition is "
                                    "checkpointed; defaults to ORCHESTRATE_STORE, else recovery is local-only")

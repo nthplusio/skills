@@ -134,7 +134,7 @@ Findings: <JSON array>
 
 ## Second-level lead
 
-Brief it as a worker whose task is to run this skill on one slice: give it the slice's goal, boundaries and acceptance checks, not a plan. Tell it that it is at depth 2, so its own `init` takes `--depth 2 --parent-run <your run's workspace>` and holds at most your authority, and that it reports with the worker handoff, with `## Verification` holding the strongest label its slice's evidence supports.
+Brief it as a worker whose task is to run this skill on one slice: give it the slice's goal, boundaries and acceptance checks, not a plan. Tell it that it is at depth 2, so its own `init` takes `--depth 2 --parent-run <your run's workspace>` once you recorded its dispatch, and holds at most your authority, and that it reports with the worker handoff, with `## Verification` holding the strongest label its slice's evidence supports.
 
 ## Follow-up after a failed check
 
