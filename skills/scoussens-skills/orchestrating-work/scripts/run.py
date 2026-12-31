@@ -1062,7 +1062,8 @@ def inbox_issue(run, row, slot, state):
         matching_terms = [b for b in eligible if b.get("criteria") == inbox.get("criteria")] or eligible
         matches = [binding["issued"]] if binding.get("issued") in matching_terms else matching_terms
     # Identical text can still have different final inputs. Do not break a tie by draft order.
-    terms = [{k: v for k, v in b.items() if k not in ("at", "assignmentDigest")} for b in matches]
+    # The block format is not a difference: a block without rulings reads the same in each.
+    terms = [{k: v for k, v in b.items() if k not in ("at", "assignmentDigest", "blockFormat")} for b in matches]
     return matches[0] if matches and all(t == terms[0] for t in terms) else {}
 
 

@@ -12,7 +12,7 @@ When the receiver is a person or the brief is unusually long, the `agent-handoff
 2. **The run's goal**, quoted from `plan.goal`, marked as context it does not own.
 3. **Its task**: `scopedGoal`, then anything in `brief`, and why the task matters to the goal.
 4. **Boundaries**: the repository, the exact starting branch or commit, the branch to push its work to, paths it may change, paths it must leave alone. Say that it does not merge, rebase or open a pull request unless the task sets `openPR`.
-5. **Done means**: the task's `acceptance` checks and its `verify` recipe.
+5. **Done means**: the task's `acceptance` checks and its `verify` recipe, with each ruling it rests on as its question and what holds, never a bare letter.
 6. **Results of earlier tasks it builds on**: the branch and the relevant lines of each handoff, not the whole handoff.
 7. **Limits that are real**: a time limit, a spend limit, systems it must not touch. Leave out limits that do not exist.
 8. **The working rules** below, word for word, with the path filled in.

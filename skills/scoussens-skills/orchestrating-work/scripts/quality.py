@@ -52,6 +52,11 @@ RECORD = "quality.json"
 SCHEMA_VERSION = 1
 OUTCOMES = ("pass", "fail", "inconclusive")
 MARKER = "Criteria digest:"  # the line every criteria block ends with; dispatch finds stale briefs by it
+# How a block words its rulings. A brief issued before the format was recorded is in format 1. Never reword a format
+# that briefs were issued in: add the next one, or every brief already sent reads as stale.
+BLOCK_FORMAT = 2
+PICK = r"(?:D?([1-9][0-9]*)\s*(?:[:=.-]\s*)?)?(?:option\s+)?(?:\(([a-z])\)|([a-z]))(?!\w)"
+PICKS = re.compile(rf"{PICK}(?:(?:\s*[,;.]\s*|\s+)(?:and\s+)?{PICK})*\s*\.?", re.I)
 CLI = binding.invocation()["quality"]
 
 
@@ -276,12 +281,52 @@ def fingerprint(ledger, ident):
     return sha(fields)[:12]
 
 
-def ruling_line(ledger, ident):
+def sentence(text):
+    text = one_line(text)
+    return text if text.endswith((".", "?", "!")) else text + "."
+
+
+def options_named(found, words):
+    """The options a reply points at by letter, in order. Prose holds "a" and "I", so there they need a label."""
+    number = found["id"][1:]
+    if PICKS.fullmatch(words):
+        named = [m[2] or m[3] for m in re.finditer(PICK, words, re.I) if m[1] in (None, number)]
+    else:
+        named = [next(filter(None, m.groups())) for m in re.finditer(
+            rf"(?<!\w)D{number}\s*[:=.-]?\s*\(?([a-z])(?!\w)|\boption\s+\(?([a-z])(?!\w)|\(([a-z])\)"
+            r"|^([a-z])(?=\s*[.,:;]\s|\s+(?:please|but|only|if)\b)|(?<![\w'’.])(?<!\d )([b-hj-z])(?![\w'’]|\.\w)"
+            r"|(?<=\s)([a-z])\.?$", words, re.I)]
+    return [n for n in dict.fromkeys(map(str.lower, named)) if ord(n) - 97 < len(found["options"])]
+
+
+def what_holds(found):
+    """What an answer settled: the text of the option it picked, or the owner's own words with any letter explained."""
+    words = one_line(found["ruling"]["text"])
+    if intake.all_recommended(words) and found["recommendation"].strip():
+        words = one_line(found["recommendation"])
+    named = options_named(found, words)
+    texts = {n: one_line(found["options"][ord(n) - 97]) for n in named}
+    if len(named) == 1:
+        text = texts[named[0]]
+        quoted = re.match(PICK + r"[.:]?\s+(.+)", words, re.I)
+        if PICKS.fullmatch(words) or quoted and text.startswith(quoted[4]):
+            return text
+    return " ".join([sentence(words) if texts else words, *(f"Option ({n}): {text}" for n, text in texts.items())])
+
+
+def ruling_line(ledger, ident, form):
     found = entry(ledger, ident)
     if found is None:
         return f"- {ident} missing [{fingerprint(ledger, ident)}]: not in the ledger; do not rely on it"
     if found.get("supersededBy"):
         return f"- {ident} superseded by {found['supersededBy']['by']}; do not rely on it"
+    if form > 1:
+        said = {"answered": lambda: f"Holds: {what_holds(found)}",
+                "standing": lambda: "Holds unless the owner vetoes it.",
+                "vetoed": lambda: f"Vetoed, do not rely on it: {one_line(found['ruling']['text'])}",
+                }.get(found["status"], lambda: f"Not settled ({found['status']}), do not rely on it.")()
+        # The fingerprint also moves when the ruling is replaced by one that reads the same.
+        return f"- {ident} {sentence(found['question'])} {said} [{fingerprint(ledger, ident)}]"
     said = found["ruling"]["text"] if found.get("ruling") else found["question"]
     note = "" if decisions.in_force(found) else "; do not rely on it"
     return f"- {ident} {found['status']} [{fingerprint(ledger, ident)}]: {one_line(said)}{note}"
@@ -413,7 +458,7 @@ def block(record, plan, ledger, name, brief=None):
     rulings = Rulings(record, plan, ledger).resolve(scopes, extra)
     if rulings:
         lines.append("Rulings that apply:")
-        lines += [ruling_line(ledger, ident) for ident in rulings]
+        lines += [ruling_line(ledger, ident, brief.get("blockFormat", 1)) for ident in rulings]
     body = "\n".join(lines)
     return f"{body}\n{MARKER} {sha(body)[:16]} (criteria {criteria_digest(record)})\n"
 
@@ -583,18 +628,24 @@ def brief_text(record, plan, ledger, meta, rows, name, report, save_to, candidat
 
 def brief_problem(record, plan, ledger, name, text, workspace, brief=None):
     """Why this brief cannot be dispatched under the frozen criteria, or None."""
-    expected = block(record, plan, ledger, name, brief)
+    if brief is None:
+        brief = record["briefs"].get(name, {})
+    # The text may be an earlier issue than this one, so each format it can be written in counts as current.
+    own = brief.get("blockFormat", 1)
+    forms = [block(record, plan, ledger, name, {**brief, "blockFormat": form})
+             for form in sorted(range(1, BLOCK_FORMAT + 1), key=lambda form: form != own)]
     headings = re.findall(r"^## Criteria$", text, re.M)
     carried = re.findall(rf"^{re.escape(MARKER)} (\S+)", text, re.M)
     if len(headings) > 1 or len(carried) > 1:
         return f"the brief for {name} contains multiple criteria blocks or digest lines"
     _, task = task_scopes(plan, name)
     if task["type"] == "verifier" and not task.get("verifies"):
-        same = expected in text
+        same = any(form in text for form in forms)
     else:  # Its own criteria and rulings decide. The run-wide digest also moves when another task gains criteria.
-        same = expected.rsplit(" (criteria ", 1)[0] + " (criteria " in text
+        same = any(form.rsplit(" (criteria ", 1)[0] + " (criteria " in text for form in forms)
     if same and headings:
         return None
+    expected = forms[0]
     current = expected.rsplit(MARKER, 1)[1].split()[0]
     fix = f"generate it again with `{CLI} brief {workspace} --task {name}`"
     if carried == [current]:
@@ -1229,7 +1280,7 @@ def cmd_brief(args):
             raise Refusal("the linked request requires " + " ".join(f"--decision {key}" for key in sorted(missing)))
         for ident in cited:
             recorder().sibling("directives").design(run, ident)
-        brief = {"decisions": cited, "at": now()}
+        brief = {"decisions": cited, "blockFormat": BLOCK_FORMAT, "at": now()}
         if getattr(run, "goal", {}).get("routes", {}).get(task.get("request"), {}).get("internal"):
             brief["internal"] = True
         row = run.rows[args.task]
