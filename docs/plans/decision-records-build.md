@@ -1,4 +1,4 @@
-<!-- orchestration-plan: decision-records-build f1ab83cd4a3d01e048867f01adfa3dedf0e39e0959b8f81e873acb72f8a45e5a -->
+<!-- orchestration-plan: decision-records-build a6d2f94ff259a52b2f881ea3edaf7c226bd15eee133cd15bf2527c9def8543f6 -->
 # Decisions become checked records any agent can look up
 
 orchestrate the work
@@ -135,12 +135,12 @@ orchestrate the work
   - Verify: Run `python3 -B -m unittest discover -s skills/scoussens-skills/orchestrating-work/evals` and `npm run verify`. By hand in a scratch run built with the test helpers: record a ruling, run `stop-check`, record each kind of follow-up, run it again.
   - Commit: f3f06aa77e8daf7512f36ce74f368e3583428833
 - trials-final (pending): Run the orchestrating-work and decision-needed trials on pull request 4's merged branch and on main, and report each side's score per case so the lead can tell whether agents following the changed skills do worse.
-  - Depends on: doc-check, ruling-follow-up, close-without-store, decided-delivery, claim-release, follow-up-holds, harness-neutral, reader-recorded, restack-pr4, due-fixes, review-fixes, pr1-shallow-tests, check-authority, neutral-findings, pr2-check-fixes, pr2-shallow-upgrade, kickoff-authority, grant-by-letter, authority-fixes, reader-followups, intake-quick-reply, restack-pr4-records
+  - Depends on: doc-check, ruling-follow-up, close-without-store, decided-delivery, claim-release, follow-up-holds, harness-neutral, reader-recorded, restack-pr4, due-fixes, review-fixes, pr1-shallow-tests, check-authority, neutral-findings, pr2-check-fixes, pr2-shallow-upgrade, kickoff-authority, grant-by-letter, authority-fixes, reader-followups, intake-quick-reply, restack-pr4-records, authority-advisories
   - The handoff gives, for each trial case of each skill run, the result on the pull request's commit and on origin/main, the model and effort that ran them, and where results.json is.
   - Every case that the pull request's side fails and origin/main passes was repeated three times, and the handoff says how many of the three failed.
   - Verify: Read results.json and the saved replies; rerun `python3 scripts/trial.py grade --out /tmp/trial`.
 - check-final (pending): On the head of pull request 4, which holds all four pull requests, use the ledger script and the recorder as a lead, a worker and an owner would across one small invented run, and try to break them: confirm all thirteen run criteria, every task criterion not already confirmed by an earlier check on unchanged code, that `npm run verify` passes, and that the trials show no drop against main.
-  - Depends on: cards, brief-lines, trials-pr1, record-files, forms, own-words, callers, trials-pr2, lookups, brief-snapshot, trials-pr3, doc-check, ruling-follow-up, trials-final, close-without-store, decided-delivery, card-findings, claim-release, follow-up-holds, harness-neutral, reader-recorded, check-neutral, exact-options, restack-pr4, due-fixes, review-fixes, pr1-shallow-tests, check-authority, neutral-findings, pr2-check-fixes, pr2-shallow-upgrade, kickoff-authority, grant-by-letter, authority-fixes, reader-followups, intake-quick-reply, restack-pr4-records, brief-recommended, trials-pr1-sonnet
+  - Depends on: cards, brief-lines, trials-pr1, record-files, forms, own-words, callers, trials-pr2, lookups, brief-snapshot, trials-pr3, doc-check, ruling-follow-up, trials-final, close-without-store, decided-delivery, card-findings, claim-release, follow-up-holds, harness-neutral, reader-recorded, check-neutral, exact-options, restack-pr4, due-fixes, review-fixes, pr1-shallow-tests, check-authority, neutral-findings, pr2-check-fixes, pr2-shallow-upgrade, kickoff-authority, grant-by-letter, authority-fixes, reader-followups, intake-quick-reply, restack-pr4-records, authority-advisories, brief-recommended, trials-pr1-sonnet
   - The handoff gives a verdict with the command run and what it printed for each of the thirteen run criteria on the head commit of pull request 4, and names that commit.
   - The handoff reports the result of `npm run verify` on that commit, the trial results against main, and the word total of the two skills against the 59,194 that criterion 12 allows.
   - The handoff says, for each of the four pull requests, which checkboxes in docs/plans/decision-records.md hold and which do not.
@@ -288,7 +288,7 @@ orchestrate the work
   - `npm run verify` exits 0 on the head commit on Python 3.12 and on 3.11; the handoff holds both JSON results and the word counts before and after, with growth of at most 150 words.
   - Verify: orchestrating-work's and decision-needed's unittest discovery on Python 3.12 and 3.11 with the session variables unset, then `npm run verify` on both.
 - check-authority (failed): Show whether a lead can now push, open a pull request, merge or gain a grant in any case the owner did not allow, and whether everything the owner did allow now works without a typed line.
-  - Depends on: kickoff-authority, grant-by-letter, authority-fixes
+  - Depends on: kickoff-authority, grant-by-letter, authority-fixes, authority-advisories
   - For each attempt to exceed what the owner allowed, the handoff gives the commands and the recorder's refusal, or a defect naming the run and commands where it was accepted.
   - The handoff shows a scratch run that pushes two stacked branches, records an open-pr intent and merges the upper branch into the lower with kickoff answers only and no typed line, or names the step that still demanded one.
   - The handoff shows a run recorded before the change behaving as before for push, open-pr, archive and merge.
@@ -337,7 +337,7 @@ orchestrate the work
   - `npm run verify` exits 0 in a `git clone --depth 1` of the head commit with Python 3.12 as `python3`; the handoff holds its JSON result.
   - Verify: In a depth-1 clone of the head: test_upgrade.py on Python 3.12 and 3.11, then `npm run verify` on 3.12. In the full checkout: `npm run verify`.
   - Commit: 42f4ec08e78a758170e87fe8238b8574de5e03eb
-- authority-fixes (running): Close every way the independent check found for a lead to push, merge or gain authority beyond what the owner allowed, while the path the owner did allow still works without a typed line.
+- authority-fixes (success): Close every way the independent check found for a lead to push, merge or gain authority beyond what the owner allowed, while the path the owner did allow still works without a typed line.
   - Depends on: kickoff-authority
   - On the kickoff answer alone, `effect --intend push` is refused for `@`, `HEAD`, `--all`, `--mirror`, `--force`, `--delete`, `.`, a tag, a name ending in `/`, a name that differs from the default, base or pull-request base branch only in case, and a branch that exists on the remote which this run neither pushed nor names in its plan; a push to a branch this run already pushed and the first push of a new branch are authorized.
   - When the recorder cannot read which branch is the remote's default (the remote is unreadable, or there are several remotes and none is called origin), a push on the kickoff answer is refused and the refusal says what to check; with the default readable the same push is authorized.
@@ -367,6 +367,14 @@ orchestrate the work
   - The handoff says, for each of the seven hand-resolved files, whether the lead's resolution is right, with the tests that show it; any script change outside evals is named with the test that failed before it.
   - No test in the pack runs fewer cases than on the two parents taken together: the handoff gives the test totals of pull request 3's head, pull request 4's earlier head and the task's head.
   - Verify: `npm run verify` with the session variables unset, in the full checkout and in a depth-1 clone on Python 3.12.
+- authority-advisories (pending): Close the two remaining ways the authority repair itself reported for a lead to push work nobody recorded or to gain authority the owner did not give, so the independent check runs once on the finished rules.
+  - Depends on: kickoff-authority
+  - `integrate --task a --commit M` is refused when M brings a commit, other than M itself, that is not on the task's branch as the receipt named it, not already on the remote target or its base, not inside a commit `integrate` recorded for a task of this run, and changes anything besides the run's own plan record files; the refusal names that commit and the ways forward, and `effect --intend push` of M is then refused. The test fails on the starting commit.
+  - A merge of the task's branch that keeps its commits is recorded as on the starting commit, on a fresh integration branch and on top of earlier integrated tasks, and so is the `--merged` form.
+  - A second run made with `init --goal` for a goal that has recorded kickoff answers, with a plan that allows more than they do, authorizes no push, pull request or merge beyond those answers until an owner's answer recorded through the verified path is linked; `init` or `sync` reports what was left out. A first run, and a second run that allows the same or less, behave as on the starting commit. The test fails on the starting commit.
+  - Every test in test_authority_limits.py and test_kickoff_authority.py passes, and the handoff lists each test whose assertion changed and why; none is deleted.
+  - `npm run verify` exits 0 on the head commit on Python 3.12 and on 3.11, and in a `git clone --depth 1` of the head on 3.12; the handoff holds the three JSON results and the word counts before and after, with growth of at most 40 words.
+  - Verify: orchestrating-work's tests through `npm run verify` on Python 3.12 and 3.11 with the session variables unset, and in a depth-1 clone on 3.12.
 
 ## Outcomes
 
@@ -379,12 +387,12 @@ orchestrate the work
 - O7 · upcoming (planned) · R4, A4 · Each decision is one script-written JSON file behind the same `load()`, with a token over the records (pull request 2) · record-files, check-pr2 · waits on trials-pr2-head
 - O8 · upcoming (planned) · R6 · An answer in the owner's own words is kept verbatim with one `holds` sentence shown once (pull request 2) · own-words, check-pr2 · waits on trials-pr2-head
 - O9 · upcoming (planned) · R9 · A ledger changes format only through an explicit `migrate`, rehearsed on the copy (pull request 2) · record-files, forms, check-pr2 · waits on trials-pr2-head
-- O10 · upcoming (planned) · R7, A2 · Bounded lookups `find`, `show`, `trace` and `for-task`, with partial supersession traced (pull request 3) · lookups, brief-snapshot, check-final · waits on trials-final, kickoff-authority, check-authority, authority-fixes, intake-quick-reply, restack-pr4-records
-- O11 · upcoming (planned) · R10 · `check --docs` reports citations of superseded decisions (pull request 4) · doc-check, check-final · waits on trials-final, kickoff-authority, check-authority, authority-fixes, intake-quick-reply, restack-pr4-records
-- O12 · upcoming (planned) · R11 · `stop-check` holds the lead until a new ruling has a follow-up or a recorded 'nothing follows' (pull request 4) · ruling-follow-up, check-final · waits on trials-final, kickoff-authority, check-authority, authority-fixes, intake-quick-reply, restack-pr4-records
-- O13 · upcoming (planned) · R12 · The two skills' reading load on the last pull request's head is within 10% of main · callers, lookups, check-final · waits on trials-final, kickoff-authority, check-authority, authority-fixes, intake-quick-reply, restack-pr4-records
-- O14 · upcoming (planned) · R5 · A ruling supersedes a named part of an earlier decision in the same save, and `trace` shows that history (pull requests 2 and 3) · forms, lookups, check-final · waits on trials-final, kickoff-authority, check-authority, authority-fixes, intake-quick-reply, restack-pr4-records
-- O15 · upcoming (planned) · R13 · Pull requests 2, 3 and 4 are open with full verification passing and trials no worse than main · trials-pr2, trials-pr3, trials-final, check-pr2, check-final · waits on kickoff-authority, check-authority, authority-fixes, intake-quick-reply, restack-pr4-records, trials-pr2-head, trials-final
+- O10 · upcoming (planned) · R7, A2 · Bounded lookups `find`, `show`, `trace` and `for-task`, with partial supersession traced (pull request 3) · lookups, brief-snapshot, check-final · waits on trials-final, kickoff-authority, check-authority, authority-advisories, intake-quick-reply, restack-pr4-records
+- O11 · upcoming (planned) · R10 · `check --docs` reports citations of superseded decisions (pull request 4) · doc-check, check-final · waits on trials-final, kickoff-authority, check-authority, authority-advisories, intake-quick-reply, restack-pr4-records
+- O12 · upcoming (planned) · R11 · `stop-check` holds the lead until a new ruling has a follow-up or a recorded 'nothing follows' (pull request 4) · ruling-follow-up, check-final · waits on trials-final, kickoff-authority, check-authority, authority-advisories, intake-quick-reply, restack-pr4-records
+- O13 · upcoming (planned) · R12 · The two skills' reading load on the last pull request's head is within 10% of main · callers, lookups, check-final · waits on trials-final, kickoff-authority, check-authority, authority-advisories, intake-quick-reply, restack-pr4-records
+- O14 · upcoming (planned) · R5 · A ruling supersedes a named part of an earlier decision in the same save, and `trace` shows that history (pull requests 2 and 3) · forms, lookups, check-final · waits on trials-final, kickoff-authority, check-authority, authority-advisories, intake-quick-reply, restack-pr4-records
+- O15 · upcoming (planned) · R13 · Pull requests 2, 3 and 4 are open with full verification passing and trials no worse than main · trials-pr2, trials-pr3, trials-final, check-pr2, check-final · waits on kickoff-authority, check-authority, authority-advisories, intake-quick-reply, restack-pr4-records, trials-pr2-head, trials-final
 
 ## Decisions
 
