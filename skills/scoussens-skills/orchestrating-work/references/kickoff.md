@@ -21,7 +21,7 @@ Ask the owner how to run a new goal in one message, after they approve the goal 
 
 These answers change this run only. When the owner wants to keep them, save them with `configuring-skills`.
 
-S4 records what workers may do. An effect you perform yourself still needs a [verified grant](lifecycle.md#verify-the-original-message-or-rule), and no answer here permits a merge, deployment or spending.
+S4 holds for the whole run, so ask for no typed permission it already gives. Merging, deployment and spending still need a [verified grant](lifecycle.md#verify-the-original-message-or-rule).
 
 The questions use `S` numbers so a reply can never answer a decision card, which uses `D`. Keep them out of the decision ledger. After `init`, the reply can appear in `next.intake`. Route it as `clarification`, and cite the message that stated the goal, not this reply or the approval, when you record the directive.
 

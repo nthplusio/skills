@@ -274,8 +274,8 @@ def live(grant, at):
 def authorize(principal, action, target, grants, at=None, legacy=None):
     """(allowed, why, grant ID). A live prohibition that covers the action and target wins over every grant.
     principal None accepts a grant from any recorded principal. legacy is the plan's authority, which the
-    owner settled at kickoff: closeWorkers, pushBranches and openPullRequest keep working for runs that
-    record no grants."""
+    owner settled at kickoff: closeWorkers, pushBranches and openPullRequest work without a grant.
+    An expired grant leaves the kickoff answer standing; a revoked one does not."""
     at = at or now()
     matching = [g for g in grants if covers(g["action"], action) and covers(g["target"], target)
                 and (principal is None or g["principal"] == principal)]
@@ -285,16 +285,16 @@ def authorize(principal, action, target, grants, at=None, legacy=None):
     for g in matching:
         if g["effect"] == "allow" and live(g, at):
             return True, f"{g['principal']} granted {action} on {g['target']} ({g['id']})", g["id"]
+    flag = {"archive": "closeWorkers", "push": "pushBranches", "open-pr": "openPullRequest"}.get(action)
+    value = (legacy or {}).get(flag)
+    settled = bool(legacy and flag) and (value is True or (flag == "closeWorkers" and value is not False))
     stale = [g for g in matching if g["effect"] == "allow"]
-    if stale:
+    if stale and (not settled or action == "archive" or any(g["revoked"] for g in stale)):
         g = stale[0]
         state = "was revoked" if g["revoked"] else "has expired" if g["validUntil"] else "is not valid yet"
         return False, f"grant {g['id']} for {action} on {g['target']} {state}", None
-    flag = {"archive": "closeWorkers", "push": "pushBranches", "open-pr": "openPullRequest"}.get(action)
-    if legacy and flag:
-        value = legacy.get(flag)
-        if value is True or (flag == "closeWorkers" and value is not False):
-            return True, f"plan.json authority.{flag} allows it", None
+    if settled:
+        return True, f"plan.json authority.{flag} allows it", None
     return False, f"no authenticated grant allows {action} on {target}; hold it and ask the owner", None
 
 

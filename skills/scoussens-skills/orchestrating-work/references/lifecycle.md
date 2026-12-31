@@ -91,7 +91,7 @@ The attempt’s `reservation.deviation` compares the plan with the observed star
 
 ## Verify the original message or rule
 
-Record each permission the owner gives, with the message it came from:
+Record each permission the owner gives beyond their kickoff answers, with the message it came from:
 
 ```
 run.py grant <workspace> --writer <you> --seen <token> --principal <owner> --action archive --target T-abc \

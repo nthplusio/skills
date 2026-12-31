@@ -246,6 +246,10 @@
           "type": "boolean",
           "description": "Whether the lead's conversation can be read, by the recorder or an adapter, decided by init. false lets delivery and design rulings rest on the lead's word while no adapter file for the lead is there. Absent in a run that predates the record, which takes neither."
         },
+        "kickoffAuthority": {
+          "type": "boolean",
+          "description": "true when plan.json's authority lets the lead push and open pull requests without a separate grant, recorded by init. Absent in a run that predates it, which needs a grant for each."
+        },
         "inspecting": {
           "type": [
             "string",

@@ -3463,7 +3463,7 @@ def cmd_init(args):
                      "writer": args.writer, "harness": args.harness, "depth": args.depth,
                      "startedAt": now(), "revision": 0, "settings": settings, "settingsRevision": revision,
                      "root": str(root), "authority": plan["authority"], "agents": agents, "baseline": baseline,
-                     "planDigest": plan_digest(plan), **saved_facts(root, args.harness),
+                     "planDigest": plan_digest(plan), "kickoffAuthority": True, **saved_facts(root, args.harness),
                      **({} if reader is None else {"reader": reader})},
              "tasks": [new_row(resolved_task(t, settings), plan) for t in plan["tasks"]], "adopted": [], "attention": []}
     sibling("planning").assign_keys(state["run"], plan)
@@ -5895,7 +5895,8 @@ def cmd_effect(args):
                 if not allowed:
                     raise Refusal(why)
             else:
-                allowed, why, grant = lc.authorize(None, action, target, sibling("intake").current_grants(run, data))
+                grants = list(sibling("intake").current_grants(run, data))
+                allowed, why, grant = sibling("stack").authorize(run, action, target, grants)
                 if not allowed:
                     raise Refusal(why)
             if op:

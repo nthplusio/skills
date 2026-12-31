@@ -8,7 +8,7 @@ Create the integration branch from the observed commit of `baseBranch` before th
 
 ## Back up committed work separately from private recovery
 
-Commit each checked integration on the lead branch. Before pushing, inspect the outgoing history for private records, credentials and unrelated changes. Confirm the owner's grant covers the destination, branch and frequency. A backup request alone does not select `main`. Without permission, report the local commit and what remains uncommitted.
+Commit each checked integration on the lead branch. Before pushing, inspect the outgoing history for private records, credentials and unrelated changes. Confirm the kickoff answer or a grant covers the branch. The default and base branches always take a grant. A backup request alone does not select `main`. Without permission, report the local commit and what remains uncommitted.
 
 For an authorized backup, follow [the effect protocol](lifecycle.md) with `--intend push --target <remote>/<branch> --commit <full SHA>`. Push only that SHA after `--check`. A pending push blocks another to the same target. After settlement, a different SHA can have its own intent if permission still applies. After a push or an interrupted attempt, read back the branch before settling:
 
