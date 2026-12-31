@@ -34,6 +34,11 @@ Usage:
   decisions.py publish-notes (URL | --clear) [--ledger PATH]
   decisions.py link LABEL (URL | --remove) [--ledger PATH]
   decisions.py render [--notes] [--out FILE] [--ledger PATH]
+  decisions.py find (WORDS... | --tag TAG) [--all] [--max N | --full] [--ledger PATH]
+  decisions.py show ID [--max N | --full] [--ledger PATH]
+  decisions.py trace ID [--max N | --full] [--ledger PATH]
+  decisions.py for-task RUN/TASK [--max N | --full] [--ledger PATH]
+  decisions.py link-candidates ID [--max N | --full] [--ledger PATH]
   decisions.py list [--status STATUS]... [--unshown] [--not-shown-in WHERE] [--json] [--ledger PATH]
   decisions.py check [--ledger PATH]
   decisions.py renumber ID [--ledger PATH]
@@ -142,7 +147,17 @@ and the first save rewrites the file in today's shape and moves each earlier car
 entry's notes file. `check` names the open legacy asks; give each its fields on the form `new --from ID` prints,
 with `edit` if unseen, otherwise `replace`.
 
-Another script imports the functions load, details, stored, split, in_records, ledger_files, record_path, entry_from, record_problems, delivered, claimed, counts, summary_line, open_asks, ranked, invalidated, follow_ups,
+To look something up, use a lookup, not `list`, which prints every entry. Each prints at most 4,000 characters unless
+--max or --full asks for more, and its last line says what it left out. `find` lists the decisions in force that
+hold any of the words, or the tag, one line each: id, question and what holds. Those holding more of the words come
+first, then those that hold them in the question, the answer or a tag, then the newest; --all adds the open,
+to-confirm, closed and superseded ones. `show` prints a decision's ruling, links and card, and with --full its
+notes file. `trace` prints what superseded it, whole or in part, and what it superseded. `for-task` prints what
+blocks the task, what the run's plan.json lists and the decisions in force sharing a tag with those.
+`link-candidates` prints what ID cites and the three closest by words, of the decisions that can still be
+superseded.
+
+Another script imports the functions link_candidates, load, details, stored, split, in_records, ledger_files, record_path, entry_from, record_problems, delivered, claimed, counts, summary_line, open_asks, ranked, invalidated, follow_ups,
 default_path, card_lines, recommendation_start, notes_path, shown_from_root, notes_shown, linked, one_line, render and Refusal. Importing this file does nothing else. A refusal prints one line starting `error: ` on stderr, says
 what to do next and exits 1. Only the Python standard library is used.
 """
@@ -154,6 +169,7 @@ import functools
 import hashlib
 import importlib.util
 import json
+import math
 import os
 import re
 import shlex
@@ -1893,7 +1909,7 @@ def find(ledger, ident, path, *, history=False):
             return entry
     ids = [entry["id"] for entry in ledger["entries"]]
     known = ", ".join(ids[:10]) + (", and more" if len(ids) > 10 else "") if ids else "none yet"
-    raise Refusal(f"{path} holds no entry {ident}; its ids are {known}; run list to see them")
+    raise Refusal(f"{path} holds no entry {ident}; its ids are {known}; find WORDS --all searches them")
 
 
 def text_from(args, name, what):
@@ -3313,6 +3329,326 @@ def cmd_summary(args):
     print(summary_line(ledger, path))
 
 
+# Lookups. Each prints a bounded answer, so no one has to print the whole ledger.
+
+LOOKUP_CAP = 4000  # characters a lookup prints unless --max or --full asks for more
+LINE_WIDTH = 300  # the most of a question, or of what holds, that one line of a lookup gives
+CLOSEST = 3  # link candidates taken for their words alone, beside every one that is cited
+MENTION = re.compile(r"(?<![\w.])D[1-9][0-9]*(?=[a-zA-Z]?(?!\w))")  # D4, D4.1 and the pick D4b cite D4
+COMMON = frozenset("a an and are as at be been but by can do does for from has have how if in into is it its no not of "
+                   "on or our so that the their then there these this to was we what when which will with would".split())
+
+
+def terms(text):
+    """The words of text that say what it is about."""
+    return {word for word in re.findall(r"\w+", text.casefold()) if len(word) > 1 and word not in COMMON}
+
+
+def part_links(ledger):
+    """{id: [(later entry, part)]} for each part of a decision that a later ruling replaced."""
+    out, known = {}, getattr(ledger, "details", {})
+    for later in ledger["entries"]:
+        if later["kind"] == "ask" and later["status"] == "answered":  # a link takes effect with its ruling
+            for item in known.get(later["id"], {}).get("supersedes_part", []):
+                out.setdefault(item["id"], []).append((later, item["part"]))
+    return out
+
+
+def state_of(entry, parts):
+    """Where a decision stands, in a few words. parts is what part_links gives for the ledger."""
+    if entry["supersededBy"]:
+        return f"{'replaced' if replaced_ask(entry) else 'superseded'} by {entry['supersededBy']['by']}"
+    if to_confirm(entry):
+        return "to confirm"
+    if not in_force(entry):
+        return entry["status"]
+    later = list(dict.fromkeys(one["id"] for one, _ in parts.get(entry["id"], [])))
+    named = ", ".join(later[:NAMED]) + (f" and {len(later) - NAMED} more" if len(later) > NAMED else "")
+    return "in force" + (f", partly superseded by {named}" if later else "")
+
+
+def held_by(ledger, entry):
+    """The sentence that says what holds by a ruling or a choice, or None when no sentence does."""
+    if entry["status"] == "answered":
+        return details(ledger, entry["id"])["holds"] or settled(entry).get("holds")
+    return entry["question"] if entry["kind"] == "decided" and entry["status"] != "vetoed" else None
+
+
+def holding(ledger, entry, width=None):
+    """What a lookup says holds by a decision, under its label."""
+    held, words_given = held_by(ledger, entry), (entry["ruling"] or {}).get("text")
+    if entry["status"] == "withdrawn":
+        label, text = "Withdrawn", entry["withdrawn"]["reason"]
+    elif entry["status"] == "vetoed":
+        label, text = "Vetoed", words_given
+    elif entry["status"] == "open" or replaced_ask(entry):
+        return "Unanswered."
+    elif to_confirm(entry):
+        label, text = "Not confirmed", held or words_given
+    else:
+        label, text = "Held" if entry["supersededBy"] else "Holds", held or f"the owner wrote: {words_given}"
+    return f"{label}: {one_line(text, width)}"
+
+
+def said_in(ledger, entry):
+    """(what names a decision, everything its card and its ruling say), both in lower case."""
+    named = [entry["question"], held_by(ledger, entry) or "", *details(ledger, entry["id"])["tags"]]
+    rest = [entry[name] for name in ("recommendation", "why", "now", "example", "ifWait", "tradeoff")]
+    rest += [*entry["options"], *entry["steps"], (entry["ruling"] or {}).get("text", "")]
+    return " ".join(named).casefold(), " ".join(named + rest).casefold()
+
+
+def lookup_line(ledger, entry, parts, width, why=""):
+    state = state_of(entry, parts)
+    mark = "" if state == "in force" else f" [{state.removeprefix('in force, ')}]"
+    return f"{entry['id']}{mark}{why}  {one_line(entry['question'], width)}  {holding(ledger, entry, width)}"
+
+
+def link_candidates(ledger, path, ident):
+    """The decisions a reader should check ident against, as (id, "cited" or "close"): each ruling or standing
+    choice that ident's card, ruling or notes file cites, then the CLOSEST others that share the rarest words with
+    it. Only a decision that can still be superseded, and that ident does not already link, is one."""
+    entry = next(e for e in ledger["entries"] if e["id"] == ident)
+    detail = details(ledger, ident)
+    linked = {item["id"] for item in detail["supersedes_part"]}
+    others = [e for e in ledger["entries"] if e["id"] != ident and e["id"] not in linked and ruled(e)]
+    said = said_in(ledger, entry)[1]
+    notes = notes_path(path, ident)
+    written = notes.read_text(encoding="utf-8", errors="replace") if notes.is_file() else ""
+    cited = set(MENTION.findall(f"{said.upper()} {written}"))
+    found = [(e["id"], "cited") for e in others if e["id"] in cited]
+    spoken = {e["id"]: terms(said_in(ledger, e)[1]) for e in others}
+    spoken[ident] = terms(said)
+    used = {}
+    for each in spoken.values():
+        for word in each:
+            used[word] = used.get(word, 0) + 1
+    weight = {word: math.log(1 + len(spoken) / count) ** 2 for word, count in used.items()}
+
+    def closeness(other):
+        shared = sum(weight[word] for word in spoken[ident] & spoken[other])
+        sizes = sum(weight[word] for word in spoken[ident]) * sum(weight[word] for word in spoken[other])
+        return shared / math.sqrt(sizes) if shared else 0
+
+    scored = [(closeness(e["id"]), number(e["id"])) for e in others if e["id"] not in cited]
+    return found + [(f"D{n}", "close") for score, n in sorted(scored, reverse=True)[:CLOSEST] if score]
+
+
+def print_bounded(head, lines, cap, closing):
+    """Print head, then as many of lines as keep the output within cap characters. closing(n) is the last line when
+    n of the lines are left out, and closing(0) the last line when none is, or None."""
+    for kept in range(len(lines), -1, -1):
+        last = closing(len(lines) - kept)
+        out = [*head, *lines[:kept], *([last] if last else [])]
+        if cap is None or not kept or sum(map(len, out)) + len(out) <= cap:
+            break
+    print("\n".join(out))
+
+
+def lookup(args):
+    """(the ledger's path, the ledger, its part links, the cap on this answer, the width of one of its texts)"""
+    path = ledger_path(args)
+    ledger = load(path)
+    if args.max < 1:
+        raise Refusal("--max is the most characters to print; pass a number above 0")
+    cap = None if args.full else args.max
+    return path, ledger, part_links(ledger), cap, None if args.full else LINE_WIDTH
+
+
+def more(count, what="more"):
+    return f"{count} {what} not shown; add --full or --max N to see them." if count else None
+
+
+def cmd_find(args):
+    path, ledger, parts, cap, width = lookup(args)
+    wanted = terms(" ".join(args.words)) or {word.casefold() for word in args.words}
+    if bool(wanted) == bool(args.tag):
+        raise Refusal("find takes the words to look for, or --tag TAG")
+    found = []
+    for entry in ledger["entries"]:
+        if args.tag:
+            score = (int(args.tag.casefold() in (tag.casefold() for tag in details(ledger, entry["id"])["tags"])), 0)
+        else:
+            named, said = said_in(ledger, entry)
+            score = (sum(word in said for word in wanted), sum(word in named for word in wanted))
+        if score[0]:
+            found.append(((bool(in_force(entry)), *score, number(entry["id"])), entry))
+    found = [entry for _, entry in sorted(found, key=lambda pair: pair[0], reverse=True)]
+    shown = [e for e in found if args.all or in_force(e)]
+    kinds = {}
+    for entry in found:
+        if entry not in shown:
+            kind = "open" if entry["status"] == "open" else "to confirm" if to_confirm(entry) else "closed or superseded"
+            kinds[kind] = kinds.get(kind, 0) + 1
+    others = ", ".join(f"{count} {kind}" for kind, count in kinds.items())
+
+    def closing(left):
+        hidden = [f"{left} more (--full or --max N)"] if left else []
+        hidden += [f"{others} (--all)"] if others else []
+        return f"Not shown: {'; '.join(hidden)}." if hidden else None
+
+    none = f"is tagged {args.tag}" if args.tag else "holds any of those words"
+    head = [] if shown else [f"No decision{'' if args.all else ' in force'} {none}."
+                             + ("" if not args.tag or isinstance(ledger, Ledger) else
+                                f" A version {SCHEMA_VERSION} ledger holds no tags.")]
+    print_bounded(head, [lookup_line(ledger, e, parts, width) for e in shown], cap, closing)
+
+
+def links_of(ledger, entry, parts):
+    """The lines show gives for what a decision is linked to."""
+    ident, out = entry["id"], []
+    if entry["supersededBy"]:
+        link = entry["supersededBy"]
+        reason = f" {sentence(link['reason'])}" if link["reason"] else ""
+        out.append(f"Superseded by {link['by']} on {link['at'][:10]}.{reason}")
+    out += [f"{later['id']} supersedes part of it: {part}" for later, part in parts.get(ident, [])]
+    out += [f"Supersedes {old['id']}." for old in ledger["entries"]
+            if (old["supersededBy"] or {}).get("by") == ident]
+    out += [f"Supersedes part of {old}: {part}" for old, pairs in parts.items()
+            for later, part in pairs if later["id"] == ident]
+    if entry["status"] == "open":
+        detail = details(ledger, ident)
+        out += [f"Once answered, supersedes {old}." for old in detail["supersedes"]]
+        out += [f"Once answered, supersedes part of {item['id']}: {item['part']}" for item in detail["supersedes_part"]]
+    if entry["after"]:
+        out.append(f"Answer after: {', '.join(entry['after'])}")
+    out += [f"Follow-up {item['id']} ({item['kind']}, {item['state']}): {one_line(item['what'])}"
+            + (f" [{', '.join(item['tasks'])}]" if item.get("tasks") else "") for item in entry["consequences"] or []]
+    return out
+
+
+def cmd_show(args):
+    path, ledger, parts, cap, _ = lookup(args)
+    entry = find(ledger, args.id, path, history=True)
+    ident, ruling = entry["id"], entry["ruling"]
+    tags = details(ledger, ident)["tags"]
+    out = [f"{ident}  {state_of(entry, parts)}"]
+    if ruling:
+        where = f" ({ruling['where']})" if ruling["where"] else ""
+        out.append(f'Ruled {ruling["at"][:10]}{where}: "{ruling["text"]}"')
+    out.append(holding(ledger, entry))
+    out += [f"Tags: {', '.join(tags)}"] if tags else []
+    out += links_of(ledger, entry, parts)
+    place = next((item for item in ranked(ledger, path) if item["id"] == ident), None)
+    out += ["", *card_lines(entry, notes_shown(ledger, path, entry), place=place)]
+    notes = notes_path(path, ident)
+    if args.full and notes.is_file():
+        out += ["", notes.read_text(encoding="utf-8", errors="replace").rstrip()]
+    text = "\n".join(out)
+    if cap is not None and len(text) + 1 > cap:
+        kept = text[:max(cap - 100, 0)]
+        text = f"{kept}\n… {len(text) - len(kept)} more characters not shown; show {ident} --full prints all."
+    print(text)
+
+
+def cmd_trace(args):
+    path, ledger, parts, cap, width = lookup(args)
+    entry = find(ledger, args.id, path, history=True)
+    by_id = {e["id"]: e for e in ledger["entries"]}
+    links = [(e["id"], e["supersededBy"]["by"], None, e["supersededBy"]["at"]) for e in ledger["entries"]
+             if e["supersededBy"]]
+    links += [(old, later["id"], part, later["ruling"]["at"]) for old, pairs in parts.items() for later, part in pairs]
+
+    def walk(start, side):
+        """Each link met going from start one way, nearest first. side is the end of a link already reached."""
+        found, reached = [], [start]
+        for ident in reached:
+            for link in sorted(links, key=lambda link: (link[3], number(link[1]))):
+                if link[side] == ident:
+                    found.append(link)
+                    if link[1 - side] not in reached:
+                        reached.append(link[1 - side])
+        return found
+
+    lines = []
+    for old, new, part, at in walk(entry["id"], 0):
+        target = "" if old == entry["id"] else f" {old}"
+        verb = "replaces as a reworded card" if replaced_ask(by_id[old]) else "supersedes"
+        what = f"{verb}{target}: {sentence(part)}" if part else f"{verb}{target or ' it'}."
+        lines.append(f"  {new} ({at[:10]}) {what} {holding(ledger, by_id[new], width)}")
+    for old, new, part, at in walk(entry["id"], 1):
+        if part:
+            reads = one_line(held_by(ledger, by_id[old]) or by_id[old]["question"], width)
+            what = f"superseded part of {old}: {sentence(part)} The rest stands; {old} reads: {reads}"
+        else:
+            what = f"superseded all of {old}. {holding(ledger, by_id[old], width)}"
+        lines.append(f"  {new} ({at[:10]}) {what}")
+    head = [f"{entry['id']}  {state_of(entry, parts)}", f"  {one_line(entry['question'], width)}",
+            f"  {holding(ledger, entry, width)}"]
+    if not lines:
+        head.append("  It supersedes nothing, and nothing supersedes it.")
+    print_bounded(head, lines, cap, lambda left: more(left, "more links"))
+
+
+def planned(path, run):
+    """(the plans of the run named run, by its workspace's directory or its rootSlug, the decision ids they list)"""
+    plans = []
+    for file in sorted((Path(path).resolve().parent.parent / RUNS_DIR).glob("*/plan.json")):
+        try:
+            plan = json.loads(file.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if isinstance(plan, dict) and run in (file.parent.name, plan.get("rootSlug")):
+            plans.append((file.parent.name, plan))
+    plans = [plan for name, plan in plans if name == run] or [plan for _, plan in plans]
+    listed_ids = []
+    for plan in plans:
+        try:
+            listed_ids += plan.get("decisionIds", [])
+            listed_ids += [ref for route in plan.get("decisionRoutes", []) for ref in route["after"]]
+            listed_ids += [ref for item in plan.get("outcomes", []) for ref in item.get("after", [])
+                           if MENTION.fullmatch(ref)]
+        except (AttributeError, KeyError, TypeError):
+            raise Refusal(f"the plan.json of run {run} lists its decisions in a shape this script cannot read")
+    return plans, list(dict.fromkeys(listed_ids))
+
+
+def cmd_for_task(args):
+    path, ledger, parts, cap, width = lookup(args)
+    run, slash, task = args.task.partition("/")
+    if not (run and slash and task):
+        raise Refusal("for-task takes RUN/TASK, such as release/cut-branch")
+    plans, listed_ids = planned(path, run)
+    names = {args.task, *(f"{plan.get('rootSlug')}/{task}" for plan in plans)}
+    by_id = {e["id"]: e for e in ledger["entries"]}
+    why = {e["id"]: "blocks it" for e in ledger["entries"] if names.intersection(e["blocks"])}
+    for ident in listed_ids:
+        if ident in by_id:
+            why.setdefault(ident, "in the plan")
+    for ident in list(why):  # a replaced or superseded decision brings the one that stands in its place
+        entry = by_id[ident]
+        while entry["supersededBy"]:
+            entry = by_id[entry["supersededBy"]["by"]]
+            why.setdefault(entry["id"], f"replaces {ident}")
+    tags = {tag.casefold() for ident in why for tag in details(ledger, ident)["tags"]}
+    for entry in reversed(ledger["entries"]):
+        shared = [tag for tag in details(ledger, entry["id"])["tags"] if tag.casefold() in tags] if tags else []
+        if shared and in_force(entry):
+            why.setdefault(entry["id"], f"tag {shared[0]}")
+    head = []
+    if not plans:
+        head.append(f"No plan.json for run {run} is beside this ledger, so only blockers and their tags are listed.")
+    elif not any(row.get("name") == task for plan in plans for row in plan.get("tasks", [])):
+        head.append(f"The plan of run {run} has no task {task}.")
+    if missing := [ident for ident in listed_ids if ident not in by_id]:
+        head.append(f"The plan lists {several(len(missing), 'id')} the ledger does not hold: "
+                    f"{one_line(', '.join(missing), LINE_WIDTH)}")
+    if not why:
+        head.append("No decision blocks this task, is listed by its plan or shares a tag with one that is.")
+    lines = [lookup_line(ledger, by_id[ident], parts, width, f" ({reason})") for ident, reason in why.items()]
+    print_bounded(head, lines, cap, more)
+
+
+def cmd_link_candidates(args):
+    path, ledger, parts, cap, width = lookup(args)
+    ident = find(ledger, args.id, path, history=True)["id"]
+    by_id = {e["id"]: e for e in ledger["entries"]}
+    lines = [lookup_line(ledger, by_id[other], parts, width, f" ({'cited' if why == 'cited' else 'close by text'})")
+             for other, why in link_candidates(ledger, path, ident)]
+    head = [] if lines else [f"{ident} cites no decision in force and shares no words with one."]
+    print_bounded(head, lines, cap, more)
+
+
 class Parser(argparse.ArgumentParser):
     def error(self, message):
         raise Refusal(f"{message}; see {self.prog} --help")
@@ -3496,6 +3832,25 @@ def build_parser():
     p = command("renumber", cmd_renumber)
     p.add_argument("id", metavar="ID", help="the number in the record's file name, which the record will take")
     command("summary", cmd_summary)
+
+    def lookup_command(name, func, what):
+        p = command(name, func, help=what)
+        p.add_argument("--max", type=int, default=LOOKUP_CAP, metavar="N",
+                       help=f"print at most N characters; {LOOKUP_CAP} when left out")
+        p.add_argument("--full", action="store_true", help="print everything" + (", with the notes file"
+                                                                               if name == "show" else ""))
+        return p
+
+    p = lookup_command("find", cmd_find, "list decisions in force that hold these words or this tag")
+    p.add_argument("words", nargs="*", metavar="WORDS")
+    p.add_argument("--tag", help="the decisions that carry this tag, in place of words")
+    p.add_argument("--all", action="store_true", help="open, to-confirm, closed and superseded ones too, marked")
+    lookup_command("show", cmd_show, "one decision's card, ruling and links").add_argument("id")
+    lookup_command("trace", cmd_trace, "what a decision superseded and what superseded it since").add_argument("id")
+    lookup_command("for-task", cmd_for_task, "the decisions a brief for a task of a run must carry").add_argument(
+        "task", metavar="RUN/TASK")
+    lookup_command("link-candidates", cmd_link_candidates,
+                   "the decisions to check this one against").add_argument("id")
     return parser
 
 
