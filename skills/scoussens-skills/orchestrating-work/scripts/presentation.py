@@ -56,11 +56,13 @@ def current_permission(run, proof):
 def queue(run, scoped, ids, ready, held):
     goal = getattr(run, "goal", {})
     claims = getattr(run, "lead", {}).get("presentations", [])
-    pending = [c for c in claims if c["state"] == "claimed"]
+    entries = {e["id"]: e for e in (run.ledger or {}).get("entries", [])}
+    # A card since replaced or withdrawn waits for no receipt.
+    over = {key for key, e in entries.items() if e["status"] in ("superseded", "withdrawn")}
+    pending = [c for c in claims if c["state"] == "claimed" and c["decision"] not in over]
     reconcile = [c for c in pending if c["goal"] == goal.get("id") and c["run"] == run.workspace.name]
     occupied = {c["decision"] for c in pending}
     cards = {key: revision(e) for key, e in scoped.items() if e["status"] in decisions.ACTIVE}
-    entries = {e["id"]: e for e in (run.ledger or {}).get("entries", [])}
     # Claims can hold a place in the conversation, never add a candidate to the current plan.
     delivered = set()
     for c in claims:

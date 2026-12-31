@@ -2771,6 +2771,26 @@ class UnseenClaims(CardFixture):
         self.publish(self.sent("plain", self.body))
         self.assertEqual(self.reconcile("plain", again)["receipt"]["state"], "delivered")
 
+    def test_a_replaced_or_withdrawn_question_holds_no_other_card(self):
+        self.ledger("add", "--question", "Which calendar?", *advice("Solar"), "--why", "Dates differ",
+                    "--now", "Unsettled", "--option", "Solar", "--option", "Lunar", "--block", "one/dates")
+
+        def settle():
+            self.ledger("render")
+            self.ok("review-decisions", "--impact", "Check the dates", "--area", "R1", "research", "dates")
+
+        settle()
+        self.assertIn("still due for D1", self.claimed("D2", call=self.refused))
+        self.assertIn(self.claim, self.owed())
+        self.ledger("withdraw", "D1", "--reason", "The sources now agree.")
+        settle()
+        self.assertNotIn(self.claim, self.owed())
+        second = self.claimed("D2")
+        replacement = self.ledger("replace", "D2", "--now", "A third source turned up.")
+        settle()
+        self.assertNotIn(second, self.owed())
+        self.claimed(replacement)
+
     def test_a_rewritten_card_is_sent_to_a_new_number(self):
         self.publish(self.sent("rewritten", self.body.replace("Keep local time", "Keep the local time")))
         why = self.reconcile("rewritten", call=self.refused)
