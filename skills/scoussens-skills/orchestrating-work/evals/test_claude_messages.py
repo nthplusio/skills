@@ -438,6 +438,60 @@ class ClaudeCards(ClaudeSession):
         entry = json.loads((self.root / ".nthplusio-skills/decisions.json").read_text())["entries"][0]
         self.assertEqual((entry["status"], entry["ruling"]["where"]), ("vetoed", ref))
 
+    def claim_again(self):
+        self.claim = self.ok("claim-card", "--decision", self.key, *self.writer())["receipt"][0]["id"]
+
+    def owed(self):
+        """What stop-check still asks the lead to do, as (action, subject)."""
+        report = json.loads(self.run_cli("stop-check").stdout)
+        return [(a["type"], a["subject"]) for a in report["refusals"]]
+
+    def test_a_card_whose_only_display_is_refused_is_released_and_claimed_again(self):
+        body = self.ask()
+        linked = self.show("See <https://example.org/notes>\n\n" + body)
+        self.assertIn("claim it again", self.deliver(linked, call=self.refused))
+        self.assertNotIn(("reconcile", self.claim), self.owed())
+        self.claim_again()
+        self.assertEqual(self.deliver(self.show(body))["receipt"]["state"], "delivered")
+
+    def test_a_card_never_sent_is_released_from_the_session_alone(self):
+        self.say("Go on")
+        body = self.ask()
+        self.assertIn(("reconcile", self.claim), self.owed())
+        self.assertEqual(self.deliver("absent")["receipt"]["state"], "absent")
+        self.assertNotIn(("reconcile", self.claim), self.owed())
+        self.claim_again()
+        ref = self.show(body)
+        self.assertIn(f"{ref} shows the card", self.deliver("absent", call=self.refused))
+        self.assertEqual(self.deliver(ref)["receipt"]["state"], "delivered")
+
+    def test_a_claim_on_a_replaced_question_blocks_nothing(self):
+        self.ask()
+        stale = self.claim
+        self.key = self.ledger("replace", "D1", "--now", "A third source turned up.")
+        self.ledger("render")
+        self.ok("review-decisions", "--impact", "Check the dates", "--area", "R1", "research", "dates")
+        self.assertNotIn(("reconcile", stale), self.owed())
+        self.claim_again()
+
+    def test_a_recorded_reply_and_a_linked_ruling_hold_the_turn_until_followed_up(self):
+        self.deliver(self.show(self.ask()))
+        ref = self.say("D1b")
+        self.reply(ref, "D1b")
+        self.assertIn(("ruling-follow-up", "D1"), self.owed())
+        self.ledger("consequence", "D1", "--kind", "none", "--what", "The planned task covers it")
+        self.assertNotIn(("ruling-follow-up", "D1"), self.owed())
+        self.deliver(self.show(self.ask("Which calendar?", ("Solar", "Lunar"))))
+        ref = self.say("D2a")
+        entry = json.loads((self.root / ".nthplusio-skills/decisions.json").read_text())["entries"][1]
+        self.ledger("answer", "D2", "--ruling", "D2a", "--source", "owner", "--where", ref,
+                    "--at", self.rows[-1]["timestamp"])
+        self.assertNotIn(("ruling-follow-up", "D2"), self.owed())
+        self.ok("link-ruling", "--decision", "D2", "--purpose", "design", "--source-ref", ref, "--principal",
+                "local-user", "--part", "D2", *self.writer())
+        self.assertIn(("ruling-follow-up", "D2"), self.owed())
+        self.assertIn("Which calendar? Holds: ", self.quality("brief", "--task", "dates", "--decision", "D2").stdout)
+
     def test_an_answer_to_a_shown_card_releases_its_task_until_it_is_rewound(self):
         card = self.show(self.ask(), stop="tool_use")
         self.add(type="assistant", message={"role": "assistant", "stop_reason": "tool_use",

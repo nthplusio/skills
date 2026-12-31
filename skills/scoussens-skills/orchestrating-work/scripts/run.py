@@ -2379,7 +2379,7 @@ class Run:
                          "collect": row["history"][-1]["collect"]} for item, row in zip(out["running"], running)],
             "effects": operations, "effectTargets": {target for _, target, _ in operations.values()},
             "followUps": {i["id"]: self.follow_up_step(i) for i in follow if i["state"] == "actionable"},
-            "unfollowed": unfollowed,
+            "unfollowed": unfollowed, "adapter": sibling("intake").has_adapter(),
             "referrals": {i["id"]: f"Record the answer with `{self.decisions_cli('resolve', i['id'], '--outcome <answer>')}`."
                           for i in follow if i["state"] == "referred"},
             "steps": self.steps(out), "ledgerCheck": self.decisions_cli("check"), "retireHold": RECOVERY_HOLD,
@@ -2777,9 +2777,13 @@ class Run:
             order = [ask["id"] for ask in self.asks]
             waits = "; ".join(f"{ident} holds {', '.join(names)}"
                               for ident, names in sorted(holds.items(), key=lambda held: order.index(held[0])))
+            record = f"`{cli('reply-card')} --principal <owner> --source-ref <message> --text <their words>`"
+            if not sibling("intake").has_adapter():
+                answer = self.decisions_cli("answer", "<id>", "--source owner --where <message> --ruling <their words>")
+                record = (f"`{answer}` and then `{cli('link-ruling')} --decision <id> --purpose design "
+                          "--source-ref <message> --principal <owner>`")
             steps.append(f"Nothing else can start until the owner answers, in priority order: {waits}. Give the owner the summary line "
-                         f"({ledger['summary']}) and record each answer in their words with "
-                         f"`{cli('reply-card')} --principal <owner> --source-ref <message> --text <their words>`, or withdraw an ask "
+                         f"({ledger['summary']}) and record each answer in their words with {record}, or withdraw an ask "
                          "that no longer matters.")
         if (out.get("launchBudget") or {}).get("reason") and (out["ready"] or out["retry"]):
             steps.append(out["launchBudget"]["reason"] + f" Use `{cli('budget')} --decision D#` with --ceiling N or --unlimited.")
@@ -5125,7 +5129,8 @@ def standing_rules(workspace):
             "is stalled.",
             "Every write needs --seen with the token from a next run after the last change.",
             "Ask the owner anything only through the decision-needed skill.",
-            f"Decisions: `{record}`. Use claim-card before sending, reconcile-card after delivery and reply-card "
+            f"Decisions: `{record}`. Use claim-card before sending, reconcile-card after delivery and "
+            f"{'reply-card' if sibling('intake').has_adapter() else 'decisions.py answer then link-ruling'} "
             "for answers. Give the summary line.",
             authority_line(authority),
             f"If you no longer hold the skill's text, read {SKILL_TEXT} before your next step."]

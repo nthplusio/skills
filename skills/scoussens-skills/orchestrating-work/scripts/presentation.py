@@ -19,6 +19,11 @@ def revision(entry):
 
 def refresh(run, proof):
     permission = proof["permission"]
+    if proof["host"] == intake.LEDGER:
+        entry = quality.entry(run.ledger, permission["decision"])
+        if not entry or not entry["ruling"]:
+            raise Refusal("Restore the ledger's ruling or ask for a new decision.")
+        return intake.ledger_proof(run, entry, proof["author"], proof["conversation"], proof["part"])
     if "ampStamp" in permission:
         key = permission["decision"]
         entry = quality.entry(run.ledger, key)
@@ -224,10 +229,14 @@ def reconcile(run, args):
         raise Refusal(f"{item['decision']} was claimed again; reconcile claim {later[-1]['id']}")
     if item["state"] == "absent" or (item["state"] == "delivered" and entry and decisions.delivered(entry)):
         return item
-    host = intake.adapter(run)
+    host = (intake.adapter(run) if intake.has_adapter()
+            else {"host": intake.LEDGER, "deliveries": [intake.listed(item, args.receipt)]})
     matches = [r for r in host.get("deliveries", []) if r.get("id") == args.receipt]
     timeline, shown_at = host.get("ampTimeline"), None
-    if not (timeline and item["destination"] == run.lead["handle"] and entry and item["card"] == revision(entry)):
+    readable = timeline and item["destination"] == run.lead["handle"] and entry and item["card"] == revision(entry)
+    if readable and args.receipt == intake.NEVER_SENT and not matches:
+        matches = [intake.listed(item, args.receipt)]  # the conversation is the listing, and is checked as one below
+    if not readable:
         pass  # only an adapter's delivery listing can speak for this claim
     elif any(r.get("state") == "absent" for r in matches):
         # A listing may release a claim only when the conversation shows nothing since it.
@@ -317,6 +326,9 @@ def verify_reply(run, entry, proof):
 
 
 def reply(run, args):
+    if not intake.has_adapter():
+        raise Refusal("nothing here can show the owner's reply. Record their words with decisions.py answer or veto, "
+                      "then run link-ruling --purpose design")
     host = intake.adapter(run)
     if "ampTimeline" in host and args.conversation in (None, run.lead["handle"]):
         proof = amp_cards.proof(run, host, args.source_ref, args.principal, part=args.part, words=args.text)
