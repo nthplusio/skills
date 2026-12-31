@@ -1,4 +1,4 @@
-<!-- orchestration-plan: decision-records-build 84db8ca6692b2c855c123e415418f9c3befeba08128283ad8915788b6c39f171 -->
+<!-- orchestration-plan: decision-records-build 1a68f015a724ffcfc94aa07f41763c38674b4436dfc3e4c4bf28db437f390701 -->
 # Decisions become checked records any agent can look up
 
 orchestrate the work
@@ -113,7 +113,7 @@ orchestrate the work
   - Each new regression test fails on the starting commit, and `npm run verify` exits 0 on the task's head commit.
   - Verify: Run the unittest discovery for orchestrating-work and `npm run verify`. By hand in a scratch run: issue a brief, answer an unrelated card under the same tag, check the brief; supersede the quoted decision, check again.
   - Commit: 75b2292b5168059bdd609f7274ba3c578371d3b4
-- trials-pr3 (running): Run the orchestrating-work and decision-needed trials on pull request 3's merged branch and on main, and report each side's score per case so the lead can tell whether agents following the changed skills do worse.
+- trials-pr3 (success): Run the orchestrating-work and decision-needed trials on pull request 3's merged branch and on main, and report each side's score per case so the lead can tell whether agents following the changed skills do worse.
   - Depends on: brief-snapshot
   - The handoff gives, for each trial case of each skill run, the result on the pull request's commit and on origin/main, the model and effort that ran them, and where results.json is.
   - Every case that the pull request's side fails and origin/main passes was repeated three times, and the handoff says how many of the three failed.
@@ -255,11 +255,11 @@ orchestrate the work
 - O7 · upcoming (planned) · R4, A4 · Each decision is one script-written JSON file behind the same `load()`, with a token over the records (pull request 2) · record-files, check-pr2 · waits on trials-pr2
 - O8 · upcoming (planned) · R6 · An answer in the owner's own words is kept verbatim with one `holds` sentence shown once (pull request 2) · own-words, check-pr2 · waits on trials-pr2
 - O9 · upcoming (planned) · R9 · A ledger changes format only through an explicit `migrate`, rehearsed on the copy (pull request 2) · record-files, forms, check-pr2 · waits on trials-pr2
-- O10 · upcoming (planned) · R7, A2 · Bounded lookups `find`, `show`, `trace` and `for-task`, with partial supersession traced (pull request 3) · lookups, brief-snapshot, check-final · waits on trials-pr2, trials-pr3, trials-final, close-without-store, reader-recorded, check-neutral
-- O11 · upcoming (planned) · R10 · `check --docs` reports citations of superseded decisions (pull request 4) · doc-check, check-final · waits on trials-pr2, trials-pr3, trials-final, close-without-store, reader-recorded, check-neutral
-- O12 · upcoming (planned) · R11 · `stop-check` holds the lead until a new ruling has a follow-up or a recorded 'nothing follows' (pull request 4) · ruling-follow-up, check-final · waits on trials-pr2, trials-pr3, trials-final, close-without-store, reader-recorded, check-neutral
-- O13 · upcoming (planned) · R12 · The two skills' reading load on the last pull request's head is within 10% of main · callers, lookups, check-final · waits on trials-pr2, trials-pr3, trials-final, close-without-store, reader-recorded, check-neutral
-- O14 · upcoming (planned) · R5 · A ruling supersedes a named part of an earlier decision in the same save, and `trace` shows that history (pull requests 2 and 3) · forms, lookups, check-final · waits on trials-pr2, trials-pr3, trials-final, close-without-store, reader-recorded, check-neutral
+- O10 · upcoming (planned) · R7, A2 · Bounded lookups `find`, `show`, `trace` and `for-task`, with partial supersession traced (pull request 3) · lookups, brief-snapshot, check-final · waits on trials-pr2, trials-final, close-without-store, reader-recorded, check-neutral
+- O11 · upcoming (planned) · R10 · `check --docs` reports citations of superseded decisions (pull request 4) · doc-check, check-final · waits on trials-pr2, trials-final, close-without-store, reader-recorded, check-neutral
+- O12 · upcoming (planned) · R11 · `stop-check` holds the lead until a new ruling has a follow-up or a recorded 'nothing follows' (pull request 4) · ruling-follow-up, check-final · waits on trials-pr2, trials-final, close-without-store, reader-recorded, check-neutral
+- O13 · upcoming (planned) · R12 · The two skills' reading load on the last pull request's head is within 10% of main · callers, lookups, check-final · waits on trials-pr2, trials-final, close-without-store, reader-recorded, check-neutral
+- O14 · upcoming (planned) · R5 · A ruling supersedes a named part of an earlier decision in the same save, and `trace` shows that history (pull requests 2 and 3) · forms, lookups, check-final · waits on trials-pr2, trials-final, close-without-store, reader-recorded, check-neutral
 - O15 · current (planned) · R13 · Pull requests 2, 3 and 4 are open with full verification passing and trials no worse than main · trials-pr2, trials-pr3, trials-final, check-pr2, check-final
 
 ## Decisions
