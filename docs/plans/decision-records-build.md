@@ -1,4 +1,4 @@
-<!-- orchestration-plan: decision-records-build 49654a7ddc8699aa400c22b15d6131064816bd74e0fe83921a96a036f618b75e -->
+<!-- orchestration-plan: decision-records-build 1f26a0cd9eb3bbdd1588087b7f071693978c6d491227eb73549c3a56328e08ac -->
 # Decisions become checked records any agent can look up
 
 orchestrate the work
@@ -136,7 +136,7 @@ orchestrate the work
   - The handoff gives a verdict with the command run and what it printed for each of the thirteen run criteria on the head commit of pull request 4, and names that commit.
   - The handoff reports the result of `npm run verify` on that commit, the trial results against main, and the word total of the two skills against the 59,194 that criterion 12 allows.
   - The handoff says, for each of the four pull requests, which checkboxes in docs/plans/decision-records.md hold and which do not.
-- close-without-store (running): Let the lead close a finished worker whose result is already safe without first setting up a durable store for the run's records, while every effect that a lost record could not explain still waits for one.
+- close-without-store (success): Let the lead close a finished worker whose result is already safe without first setting up a durable store for the run's records, while every effect that a lost record could not explain still waits for one.
   - In a run with local-only storage, a finished worker whose task is integrated, whose handoff is saved and which holds no unique evidence is listed under `next.toClose`, and recording the archive effect and its closure succeeds.
   - In the same run a worker with unintegrated file changes, one holding unique evidence, one under `retain`, and any worker when `closeWorkers` is false are each still not closable, with the reason named.
   - With local-only storage, push, open-pr, delete and transfer effects are still refused with the durable-checkpoint message, and with a current store every effect behaves as it does at the starting commit.
@@ -173,6 +173,10 @@ orchestrate the work
   - `reply-card` records the owner's lone reply `veto D1` as a veto of a delivered decided line in the lead's own conversation, and refuses it with nothing saved when the line was never shown or other words surround it.
   - Each new regression test fails on the starting commit, the words in orchestrating-work's SKILL.md and references/*.md total no more than at the starting commit, and `npm run verify` exits 0 on the task's head commit.
   - Verify: Run `python3 -B -m unittest discover -s skills/scoussens-skills/orchestrating-work/evals` and `npm run verify`. By hand in a scratch run with a faked Amp export: claim a question, add a lead message that carries its card after a line with an HTML tag, run `reconcile-card`, then `claim-card` again.
+- check-close (pending): Show whether it is right that a run with no store outside its workspace may now close a finished worker whose result is already safe, and that the hold still stops every effect and every unsafe closure it stopped before.
+  - The handoff gives, for each condition the change relies on, a scratch run where the condition is false and the command that shows the worker still cannot be closed, or a defect naming the run where it could.
+  - The handoff shows push, open-pr, delete and transfer each still refused with no store, and all effects behaving at dea07b8 as at 07df1ba when a store is current.
+  - The handoff states, with its reasoning, whether a closed worker's record can be recovered or observed again after the workspace is lost.
 
 ## Outcomes
 
