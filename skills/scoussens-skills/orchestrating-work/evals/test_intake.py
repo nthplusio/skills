@@ -517,6 +517,21 @@ class AmpCardReplies(CardFixture):
             self.assertEqual((record["ruling"]["choice"], record["ruling"]["words"], record["holds"]),
                              (1, words, "Keep local time"))
 
+    def test_a_reply_binds_while_its_answer_waits_to_be_confirmed(self):
+        self.ledger(*action("Add the DNS record for the new host?", "Add it in the registrar's DNS page.",
+                            because="Only you hold the account.", why="Dates differ", now="Unsettled",
+                            blocks=["one/dates"]))
+        card = self.present("D1")
+        self.ledger("migrate")
+        reply = self.answer("D1 done")
+        self.publish(card, reply)
+        self.enter()
+        self.ledger("answer", "D1", "--holds", "The DNS record for the new host is in place.", "--source", "owner",
+                    "--where", "M-original", "--words", "D1 done", "--at", reply["createdAt"])
+        receipt = self.ok("reply-card", *self.source, "--text", "D1 done", *self.writer())
+        self.assertEqual(receipt["receipt"]["observation"]["permission"]["choice"], "done")
+        self.assertEqual([item["id"] for item in self.ok("next")["decisionQueue"]["toConfirm"]], ["D1"])
+
     def test_only_original_visible_answers_after_the_card(self):
         card = self.show()
         answer = self.answer("1a")
@@ -2739,7 +2754,9 @@ class ChoiceLines(CardFixture):
 
     def test_a_line_no_receipt_could_confirm_is_refused_before_it_is_claimed(self):
         self.choose("Keep the newer date.", why="The <b>later</b> source is newer.")
-        self.assertIn("HTML tag", self.claim("D1", call=self.refused))
+        why = self.claim("D1", call=self.refused)
+        self.assertIn("HTML tag", why)
+        self.assertIn("decisions.py new --from D1 prints, save it with decisions.py edit D1 FILE", why)
         lead = json.loads((self.workspace.parent / "leads/lead.json").read_text())
         self.assertEqual(lead.get("presentations", []), [])
 
