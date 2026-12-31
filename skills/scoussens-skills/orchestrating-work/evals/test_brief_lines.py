@@ -42,7 +42,8 @@ class RulingLines(Quality):
         return ident
 
     def line(self, ident, name="a", *args):
-        found, = [line for line in self.q_ok("brief", "--task", name, *args).splitlines() if line.startswith(f"- {ident} ")]
+        block = self.q_ok("brief", "--task", name, *args).split("Criteria digest:")[0]
+        found, = [line for line in block.splitlines() if line.startswith(f"- {ident} ")]
         return found
 
     def issued_before(self, name, *args, form=None):

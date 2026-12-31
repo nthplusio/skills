@@ -1062,8 +1062,9 @@ def inbox_issue(run, row, slot, state):
         matching_terms = [b for b in eligible if b.get("criteria") == inbox.get("criteria")] or eligible
         matches = [binding["issued"]] if binding.get("issued") in matching_terms else matching_terms
     # Identical text can still have different final inputs. Do not break a tie by draft order.
-    # The block format is not a difference: a block without rulings reads the same in each.
-    terms = [{k: v for k, v in b.items() if k not in ("at", "assignmentDigest", "blockFormat")} for b in matches]
+    # The block format is not a difference: a block without rulings reads the same in each. Neither is a change to a
+    # quoted decision past the point where the brief cut it.
+    terms = [{k: v for k, v in b.items() if k not in ("at", "assignmentDigest", "blockFormat", "snapshot")} for b in matches]
     return matches[0] if matches and all(t == terms[0] for t in terms) else {}
 
 
@@ -2131,6 +2132,11 @@ class Run:
                 notices.append(f"{r['name']} is running, and open decision {', '.join(asks)} names it in blocks. The "
                                "recorder lets it run and holds only its next launch; whether to stop it until the "
                                "owner answers is your call.")
+            if self.quality and not self.ledger_fault:
+                briefs = sibling("quality")
+                if changes := briefs.quote_changes(self.ledger, briefs.attempt_brief(self.quality, r).get("snapshot", {})):
+                    notices.append(f"{r['name']} is running on a brief that quotes {changes}. Its agent cannot see "
+                                   "that, so tell it what changed.")
         ledger = self.decisions()
         linked = set(queue.get("decisions", []))
         moment = sibling("decisions").parse_moment

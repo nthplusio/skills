@@ -12,7 +12,7 @@ When the receiver is a person or the brief is unusually long, the `agent-handoff
 2. **The run's goal**, quoted from `plan.goal`, marked as context it does not own.
 3. **Its task**: `scopedGoal`, then anything in `brief`, and why the task matters to the goal.
 4. **Boundaries**: the repository, the exact starting branch or commit, the branch to push its work to, paths it may change, paths it must leave alone. Say that it does not merge, rebase or open a pull request unless the task sets `openPR`.
-5. **Done means**: the task's `acceptance` checks and its `verify` recipe, with each ruling it rests on as its question and what holds, never a bare letter.
+5. **Done means**: the task's `acceptance` checks and its `verify` recipe. `quality.py brief` adds the rulings and quotes the decisions in force that the task rests on, blockers first, in at most 4,000 characters. A worker cannot see your ledger, so by hand paste `decisions.py for-task <run>/<task>`. A quoted decision that changes makes the brief stale; when `next` says a running worker's brief quotes one, tell that worker.
 6. **Results of earlier tasks it builds on**: the branch and the relevant lines of each handoff, not the whole handoff.
 7. **Limits that are real**: a time limit, a spend limit, systems it must not touch. Leave out limits that do not exist.
 8. **The working rules** below, word for word, with the path filled in.

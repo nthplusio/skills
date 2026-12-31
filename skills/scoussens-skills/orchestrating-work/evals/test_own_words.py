@@ -32,7 +32,8 @@ class Briefs(Quality):
         self.decide("answer", "D1", "--choice", "other", "--words", WORDS, "--holds", HOLDS, "--where", "message 2")
 
     def line(self):
-        found, = [line for line in self.q_ok("brief", "--task", "a").splitlines() if line.startswith("- D1 ")]
+        criteria, self.after = self.q_ok("brief", "--task", "a").split("Criteria digest:")
+        found, = [line for line in criteria.splitlines() if line.startswith("- D1 ")]
         return found
 
     def show(self):
@@ -49,10 +50,11 @@ class Briefs(Quality):
     def test_a_brief_quotes_the_sentence_as_settled_only_after_the_showing(self):
         before = self.line()
         self.assertIn(f"- D1 {QUESTION} Owner's words: “{WORDS}” The lead's reading is not yet confirmed", before)
-        self.assertNotIn(HOLDS, before)
+        self.assertNotIn(HOLDS, before + self.after)
         earlier = self.brief_file("a")
         self.show()
         self.assertIn(f"- D1 {QUESTION} Holds: {HOLDS} Shown to the owner: reply 3 [", self.line())
+        self.assertIn(f"- D1 (blocks it)  {QUESTION}  Holds: {HOLDS} Shown to the owner: reply 3\n", self.after)
         self.assertIn("quotes criteria digest",
                       self.refused("dispatch", "--task", "a", "--handle-id", "T-a", "--brief", earlier))
 
