@@ -1,4 +1,4 @@
-<!-- orchestration-plan: decision-records-build 1bd392642c9452c895374727395923460f3b60f1a05770e4fd2b51d01369acde -->
+<!-- orchestration-plan: decision-records-build 6a0a1fe5bb66d6fdb629c6969574b463b736ad46be0aa27dd570be9d9893b0e4 -->
 # Decisions become checked records any agent can look up
 
 orchestrate the work
@@ -184,7 +184,7 @@ orchestrate the work
   - Each new regression test fails on the starting commit, the words in orchestrating-work's SKILL.md and references/*.md total no more than at the starting commit, and `npm run verify` exits 0 on the task's head commit.
   - Verify: Run `python3 -B -m unittest discover -s skills/scoussens-skills/orchestrating-work/evals` and `npm run verify`. By hand in a scratch run with a faked Amp export: claim a question, add a lead message that carries its card after a line with an HTML tag, run `reconcile-card`, then `claim-card` again.
   - Commit: f476b86c0521cd2872bb47c123cea6a551d8519b
-- check-close (failed): Show whether it is right that a run with no store outside its workspace may now close a finished worker whose result is already safe, and that the hold still stops every effect and every unsafe closure it stopped before.
+- check-close (running): Show whether it is right that a run with no store outside its workspace may now close a finished worker whose result is already safe, and that the hold still stops every effect and every unsafe closure it stopped before.
   - The handoff gives, for each condition the change relies on, a scratch run where the condition is false and the command that shows the worker still cannot be closed, or a defect naming the run where it could.
   - The handoff shows push, open-pr, delete and transfer each still refused with no store, and all effects behaving at dea07b8 as at 07df1ba when a store is current.
   - The handoff states, with its reasoning, whether a closed worker's record can be recovered or observed again after the workspace is lost.
