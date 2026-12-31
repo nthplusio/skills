@@ -36,12 +36,12 @@ class Briefs(Quality):
         found, = [line for line in criteria.splitlines() if line.startswith("- D1 ")]
         return found
 
-    def show(self):
+    def show(self, purpose="design", **permission):
         """Record the showing, then tie the ruling to the owner's message, as for any answer that holds a task."""
         self.decide("shown", "D1", "--where", "reply 3")
         ruling = json.loads((self.root / ".nthplusio-skills/decisions/D1.json").read_text())["ruling"]
-        self.original(ruling["where"], "ruling", ruling["words"], at=ruling["at"], purpose="design")
-        self.ok("link-ruling", "--decision", "D1", "--purpose", "design", "--principal", "owner", "--source-ref",
+        self.original(ruling["where"], "ruling", ruling["words"], at=ruling["at"], purpose=purpose, **permission)
+        self.ok("link-ruling", "--decision", "D1", "--purpose", purpose, "--principal", "owner", "--source-ref",
                 ruling["where"], "--writer", "lead", "--seen", self.ok("next")["token"])
 
     def steps(self):
@@ -77,6 +77,25 @@ class Briefs(Quality):
         step, = self.steps()
         self.assertIn("answer D1 --holds", step)
         self.assertIn("not yet confirmed", self.line())
+
+    def test_a_veto_of_the_sentence_restores_the_wording_an_amendment_changed_under_it(self):
+        self.show("amend", criterion="R1")
+        amend = ("amend", "--decision", "D1", "--criterion", "R1", "--text")
+        self.q_ok(*amend, "this quarter's orders are backfilled")
+
+        def wording():
+            found, = [c["text"] for c in self.q_ok("status")["criteria"] if c["id"] == "R1"]
+            return found
+
+        self.assertEqual(wording(), "this quarter's orders are backfilled")
+        self.decide("veto", "D1", "--ruling", "No, only Ohio.")
+        self.assertEqual(wording(), "it works")
+        # A sentence the owner accepts later brings nothing back by itself, and can carry a new amendment.
+        self.decide("answer", "D1", "--holds", "Backfill Ohio's orders first.")
+        self.decide("shown", "D1", "--where", "reply 5")
+        self.assertEqual(wording(), "it works")
+        self.q_ok(*amend, "Ohio's orders are backfilled")
+        self.assertEqual(wording(), "Ohio's orders are backfilled")
 
 
 class Replies(goals.GoalRuns):

@@ -377,7 +377,10 @@ class NoReaderVeto(test_quality.Quality):
         self.decide("shown", choice, "--where", "message-1")
         self.decide("veto", choice, "--ruling", "Use local time", "--where", "message-2")
         self.decide("supersede", old, "--by", choice)
-        self.assertIn(choice, self.check("R1").stderr)
+        refused = self.check("R1").stderr
+        self.assertIn(f"ruling {choice} needs the original owner veto; record their words with decisions.py answer or "
+                      "veto, then run link-ruling --purpose design", refused)
+        self.assertNotRegex(refused, ONE_HARNESS)
         self.link(choice, "message-2")
         self.check("R1").check_returncode()
 

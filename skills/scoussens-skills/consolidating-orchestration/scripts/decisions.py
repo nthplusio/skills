@@ -251,7 +251,7 @@ HINTS = {
     "text": f"<what the owner would pick, as one sentence; with then, at most {ITEM_CAPS['options'][1]} words>",
     "then": "<what happens if they pick it>",
     "in_example": "<optional: what it does to the example>",
-    "because": f"<on the option you recommend and no other: why, in one clause of at most {REASON_CAP} words>",
+    "because": f"<on the option you recommend and no other: why, in one sentence of at most {REASON_CAP} words>",
     "gives_up": f"<optional: what that costs and why it is acceptable; at most {CAPS['tradeoff']} words>",
     "no_recommendation": "<only when you flag no option: why you cannot recommend one>",
     "steps": f"<one exact step, saying where to do it; at most {ITEM_CAPS['steps'][1]} words>",
@@ -646,7 +646,7 @@ def details(ledger, ident):
     if "reading" in entry:  # the entry's own sentence is the current one
         known = {**known, "holds": entry["reading"]["holds"] or None}
     return {"template": None, "tags": [], "supersedes": [], "supersedes_part": [], "choice": None, "holds": None,
-            **{key: value for key, value in known.items() if key != "decided"},
+            **{key: value for key, value in known.items() if key not in ("decided", "because")},
             "options": [getattr(option, "parts", None) or {"text": option} for option in entry["options"]]}
 
 
@@ -698,13 +698,24 @@ def flagged(recommendation, options):
     return (index, recommendation[found.end():]) if index < len(options) else None
 
 
+def as_sentence(reason):
+    """The reason as it follows the flagged option's sentence: it starts with a capital and ends with an end mark.
+    A first word spelled with an inner capital, a digit or a dot keeps its spelling."""
+    text = reason.strip()
+    if not text:
+        return text
+    if re.fullmatch(r"[^\W\d_]+(?:['’-][^\W\d_]+)*", first := text.split()[0].rstrip(",;:.!?")) and first.islower():
+        text = text[0].upper() + text[1:]
+    return text if re.search(r"[.!?。！？][\"'”’)\]]*$", text) else text.rstrip(",;:") + "."
+
+
 def recommendation_of(ask, options):
     """The recommendation a card prints: the flagged option's text and why, or why none is flagged."""
     if "no_recommendation" in ask:
         return f"{NO_RECOMMENDATION} {ask['no_recommendation']}"
     for index, part in enumerate(ask.get("options", [])):
         if flag := part.get("recommended"):
-            return f"{recommendation_start(index, options[index])} {flag['because']}".rstrip()
+            return f"{recommendation_start(index, options[index])} {as_sentence(flag['because'])}".rstrip()
     return ask.get("recommended", {}).get("because", "")
 
 
@@ -743,6 +754,10 @@ def detail_from(record):
     detail = {"template": record["template"], "tags": record["tags"], "supersedes": ask.get("supersedes", []),
               "supersedes_part": ask.get("supersedes_part", []), "choice": (record["ruling"] or {}).get("choice"),
               "holds": record.get("holds")}
+    for option in ask.get("options", []):
+        reason = option.get("recommended", {}).get("because", "")
+        if as_sentence(reason) != reason:  # the card prints it otherwise, so the form's words are kept here
+            detail["because"] = reason
     return {**detail, "decided": ask} if "decided" in ask else detail
 
 
@@ -769,7 +784,9 @@ def record_from(entry, detail):
         else:
             named = flagged(said, entry["options"])
         if named:
-            flag = {"because": named[1], **({"gives_up": gives_up} if gives_up else {})}
+            given = detail.get("because")
+            because = given if given and as_sentence(given) == named[1] else named[1]
+            flag = {"because": because, **({"gives_up": gives_up} if gives_up else {})}
             (ask if named[0] is None else options[named[0]])["recommended"] = flag
         else:
             ask["tradeoff"] = gives_up
