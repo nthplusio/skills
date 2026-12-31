@@ -1105,6 +1105,13 @@ class SkillText(unittest.TestCase):
                     self.assertRegex(sentence, r"only when `decision-needed` says so\.$")
         self.assertIn("card again only when `decision-needed` says so.", " ".join(self.TEXT.split()))
 
+    def test_an_ask_starts_from_the_bounded_lookups_and_never_the_whole_ledger(self):
+        text = " ".join((SKILL / "references/decisions.md").read_text(encoding="utf-8").split())
+        first = text.split("## Bring one question to the owner", 1)[1].split(" 2. ", 1)[0]
+        self.assertIn("`summary`", first)
+        self.assertIn("`find <words> --all`", first)
+        self.assertNotIn("`list`", first)
+
     def test_every_flag_the_text_names_exists(self):
         help_text = {script.name: "".join(
             run(script, *sub, "--help", cwd=SKILL).stdout for sub in subs)
