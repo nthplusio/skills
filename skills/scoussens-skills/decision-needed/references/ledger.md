@@ -139,7 +139,8 @@ A card is read in a minute, so `submit` and `edit` refuse a field with more word
 - `why`, `now`, `gives_up`, `if_wait`: 40
 - `example`: 60
 - an option, its `text` and `then` together: 30, at most 26 options
-- the recommendation, the flagged option and its `because`: 35
+- an option's `because`: 25
+- the recommendation, otherwise: 35
 - a step: 40, at most 5
 
 All the fields of an ask together hold at most 170 words, or 210 with an example, plus 30 for each option beyond the fourth.

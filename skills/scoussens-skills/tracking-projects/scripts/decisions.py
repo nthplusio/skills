@@ -189,6 +189,7 @@ FIELD_NAMES = {"ifWait": "if_wait", "recommendation": "the recommendation", "tra
 # The most words each field of a card holds. A card is read in a minute; what the owner does not need in order to
 # choose goes in the entry's notes file.
 CAPS = {"question": 30, "recommendation": 35, "why": 40, "now": 40, "example": 60, "tradeoff": 40, "ifWait": 40}
+REASON_CAP = 25  # words in the because on a recommended option, whose own words the option's cap already holds
 ITEM_CAPS = {"options": (26, 30), "steps": (5, 40)}  # how many, and the most words in each
 CARD_CAP, CARD_CAP_WITH_EXAMPLE = 170, 210
 OPTIONS_IN_CAP = 4  # the whole card's cap holds this many options; each one more raises it by an option's words
@@ -229,7 +230,7 @@ HINTS = {
     "text": f"<what the owner would pick, as one sentence; with then, at most {ITEM_CAPS['options'][1]} words>",
     "then": "<what happens if they pick it>",
     "in_example": "<optional: what it does to the example>",
-    "because": "<on the option you recommend and no other: why, in one clause>",
+    "because": f"<on the option you recommend and no other: why, in one clause of at most {REASON_CAP} words>",
     "gives_up": f"<optional: what that costs and why it is acceptable; at most {CAPS['tradeoff']} words>",
     "no_recommendation": "<only when you flag no option: why you cannot recommend one>",
     "steps": f"<one exact step, saying where to do it; at most {ITEM_CAPS['steps'][1]} words>",
@@ -1563,11 +1564,17 @@ def entry_problems(entry):
                               ("" if index is None else f"[{index}]"))
 
 
-def cap_problems(entry, called):
-    """Each field of an entry that is over its word cap. called(name, index) is what the writer calls the field."""
+def cap_problems(entry, called, reason_cap=CAPS["recommendation"]):
+    """Each field of an entry that is over its word cap. called(name, index) is what the writer calls the field. A
+    recommendation that names an option counts as the reason after it, held to reason_cap. submit passes REASON_CAP;
+    a card already saved is held only to the recommendation's cap, which every reason it could be saved with fits."""
     out, ask = [], entry["kind"] == "ask"
     notes = "keep what the owner needs in order to choose and put the rest in the entry's notes file (decisions.py notes <id>)"
-    for name, cap in CAPS.items():
+    named = entry["options"] and not entry["recommendation"].startswith(NO_RECOMMENDATION + " ") and \
+        flagged(entry["recommendation"], entry["options"])
+    if named:  # the option's own words are counted once, with the options
+        entry = {**entry, "recommendation": named[1]}
+    for name, cap in ({**CAPS, "recommendation": reason_cap} if named else CAPS).items():
         if words(entry[name]) > cap:
             out.append(f"{called(name)} is {words(entry[name])} words and a card gives it {cap}; {notes}")
     for name, (most, cap) in ITEM_CAPS.items():
@@ -2220,8 +2227,9 @@ def cmd_submit(args):
         entry = in_one_string(entry)
     names = {"question": "decided" if template == "decided" else "holds" if direct else "question", "ifWait": "if_wait",
              "why": "why, with by and undo," if template == "decided" else "why", "tradeoff": "gives_up",
-             "recommendation": "because" if template == "action" else "the recommendation, the flagged option and because,"}
-    faults += cap_problems(entry, lambda name, index=None: names.get(name, name) + ("" if index is None else f"[{index}]"))
+             "recommendation": "no_recommendation" if "no_recommendation" in record["ask"] else "because"}
+    faults += cap_problems(entry, lambda name, index=None: names.get(name, name) + ("" if index is None else f"[{index}]"),
+                           REASON_CAP)
     if direct and in_parts:
         entry["reading"] = {"holds": record["holds"], "shown": None, "vetoed": []}
         if given["holds"] and SECOND_SENTENCE.search(given["holds"].strip()):
