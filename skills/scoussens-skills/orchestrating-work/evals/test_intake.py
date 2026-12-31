@@ -123,6 +123,7 @@ class AmpSavedFile(SavedFile, AmpFixture):
     host, lead, principal = "Amp", "lead", "owner"
 
     def ledger(self, *args):
+        test_run.keep_version_7(args, self.root / ".nthplusio-skills/decisions.json")
         subprocess.run([sys.executable, "-B", test_run.DECISIONS, *args, "--ledger",
                         self.root / ".nthplusio-skills/decisions.json"], env=self.env, capture_output=True, check=True)
 
@@ -180,6 +181,7 @@ class CardFixture(RequestFixture):
         return f"Limit goal {goal} to {limit} worker {starts}.", f"Remove the worker start limit for goal {goal}."
 
     def ledger(self, *args):
+        test_run.keep_version_7(args, self.root / ".nthplusio-skills/decisions.json")
         return subprocess.check_output([sys.executable, "-B", test_run.DECISIONS, *args, "--ledger",
                                         self.root / ".nthplusio-skills/decisions.json"], env=self.env, text=True).strip()
 
@@ -2184,6 +2186,7 @@ class AmpOriginals(RequestFixture):
         self.ok("record", "--kind", "directive", *source, "--text", words, *self.writer())
         route = ("route", "--request", key, "--role", "lead", "--disposition", "lead", "--lead-action", "record-ruling")
         self.refused(*route, "--reason", "D79a default", *self.writer())
+        test_run.keep_version_7(("import",), self.root / ".nthplusio-skills/decisions.json")
         subprocess.run([sys.executable, "-B", SCRIPT.with_name("decisions.py"), "import", "--ledger",
                         self.root / ".nthplusio-skills/decisions.json", "--kind", "ask", "--question", "Which default?",
                         "--ruling", words, "--where", "ruling", "--at", self.message["createdAt"]],
@@ -2537,6 +2540,7 @@ class FullPool(RequestFixture):
         self.assertTrue(self.ok(*attach, *self.writer())["unchanged"])
         self.assertEqual(self.query("clear")["held"], [])
         self.assertNotIn("speed", self.ok("next")["launchable"])
+        test_run.keep_version_7(("import",), self.root / ".nthplusio-skills/decisions.json")
         subprocess.run([sys.executable, "-B", SCRIPT.with_name("decisions.py"), "import", "--ledger",
                         self.root / ".nthplusio-skills/decisions.json", "--kind", "ask", "--question", "How fast?",
                         "--ruling", self.speed, "--where", "M-original", "--at", self.message["createdAt"]],
@@ -3467,6 +3471,7 @@ class Intake(GoalRuns):
     def link_directive(self, words, purpose, scope, **fields):
         host = self.original("first", "directive", words, scope=scope, purpose=purpose, changed=False, **fields)
         key = self.record("directive", "first", words, "--scope", scope)["id"]
+        test_run.keep_version_7(("import",), self.root / ".nthplusio-skills/decisions.json")
         subprocess.run([sys.executable, "-B", SCRIPT.with_name("decisions.py"), "import", "--ledger",
                         self.root / ".nthplusio-skills/decisions.json", "--kind", "ask", "--question", "What is allowed?",
                         "--ruling", words, "--where", "first", "--at", host["messages"][-1]["at"]],
@@ -4195,6 +4200,7 @@ class Intake(GoalRuns):
         kind = "directive" if directive is True else directive or "ruling"
         host = self.original(source, kind, words, scope="one", purpose="amend", criterion="R1")
         key = self.record(kind, source, words, "--scope", "one")["id"] if directive else None
+        test_run.keep_version_7(("import",), self.root / ".nthplusio-skills/decisions.json")
         subprocess.run([sys.executable, "-B", test_run.DECISIONS, "import", "--ledger",
                         self.root / ".nthplusio-skills/decisions.json", "--kind", "ask", "--question", "Which dates?",
                         "--ruling", words, "--where", source, "--at", host["messages"][-1]["at"]],
@@ -4363,6 +4369,7 @@ class Intake(GoalRuns):
         self.write(*resolve, "--unaffected", "--disclosed", "fiction", reject=True)
         self.withdraw(self.refused)
         ledger = self.root / ".nthplusio-skills/decisions.json"
+        test_run.keep_version_7(("import",), self.root / ".nthplusio-skills/decisions.json")
         subprocess.run([sys.executable, "-B", SCRIPT.with_name("decisions.py"), "import", "--ledger", ledger,
                         "--kind", "ask", "--question", "How many sources?", "--ruling", words,
                         "--where", "third", "--at", host["messages"][-1]["at"]], check=True, capture_output=True, env=self.env)

@@ -99,15 +99,18 @@ state:
 | Holding up | the ask's `blocks`, one name each | the form's `blocks`; later `edit ID --block NAME` / `--no-blocks` |
 | Decided by the editor (`decided by me`) | a decided entry, status `standing`, open to veto | `new --template decided`, then `submit FILE --at <its date>` |
 | Answered by research, open to veto | a decided entry, status `standing` | `new --template decided`, `by` research; then `notes ID` for sources |
-| Owner ruled (an item checked off with its ruling) | an ask, status `answered`, the owner's words in `ruling` | `import --question <what was decided> --ruling-file <words> --at <time> --where <message>` |
-| Decisions already approved | an ask, status `answered` | `import --question <what was decided>` with the approval's words and date |
-| Vetoed (an answer the owner overturned) | a decided entry, status `vetoed` | `import --kind decided --question <the choice> --ruling-file <words> --at <time>`; submit a new ask when the question is still open |
-| Stopped | an ask, status `withdrawn`, with the reason | `import --question <what was asked> --withdrawn <why, and what replaced it> --at <its date>` |
-| Ruling row in Done | the `ruling` of the entry it settled | `answer <id> --source owner --where <message> --ruling-file <words>` or `veto` on that entry, or `import` when the ledger lacks the decision |
+| Owner ruled (an item checked off with its ruling) | an ask, status `answered`, the owner's words in `ruling` | `new --template direction`, fill it, `import FILE --at <time>`; show its line and record `shown` |
+| Decisions already approved | an ask, status `answered` | the same, with the approval's words and date |
+| Vetoed (an answer the owner overturned) | a decided entry, status `vetoed` | `new --template decided`, then `import FILE --ruling-file <words> --at <time> --where <message>`; submit a new ask when the question is still open |
+| Stopped | an ask, status `withdrawn`, with the reason | `new --template choice`, then `import FILE --withdrawn <why, and what replaced it> --at <its date>` |
+| Ruling row in Done | the `ruling` of the entry it settled | `answer` ([how](decisions.md#record-what-happens-next)) or `veto` on that entry, or as Owner ruled when the ledger lacks the decision |
 
-`import` records a decision that is already closed as one row: what was
-decided and how it closed. It takes none of a card's fields, since nobody rules
-on it again, and `--id D19` keeps a number the owner already knows it by.
+`import` records a decision that is already closed, and `--id D19` keeps a
+number the owner already knows it by. The table is for a new or version 8
+ledger. A version 7 ledger takes no form here: `import --question <what was
+decided> --ruling-file <words> --at <time> --where <message>`, with `--kind
+decided` for a veto and `--withdrawn <why>` instead of the words for a stopped
+ask. `record.py check` prints the commands your ledger takes.
 
 An older item that is still open maps its fields to the `choice` form: Context
 to `why` and `now`, each of its Options to an entry of `options`,

@@ -33,6 +33,9 @@ class ClaimedCards(unittest.TestCase):
         self.ledger.with_name("config.json").write_text(json.dumps(
             {"schema_version": 1, "sections": {"decisions": {"publication": "file"}}}))
         self.run_ok("git", "init", "-q")
+        # An existing version 7 ledger: these tests edit its one file, and only migrate would move it.
+        self.ledger.write_text(json.dumps({"schemaVersion": 7, "published": None, "notesPublished": None, "links": [],
+                                           "nextId": 1, "entries": []}))
         self.submit({"template": "decided", "decided": "Keep three retries.", "by": "the lead",
                      "why": "The calls are flaky.", "undo": "change the retry count"})
         self.submit({"template": "approval", "question": "Accept ADR 183?", "why": "It is due.", "now": "Review waits.",

@@ -98,7 +98,7 @@ class Delivered(goals.GoalRuns):
 
     def answer(self, ident, *args):
         self.decide("shown", ident, "--where", "this thread")
-        self.decide("answer", ident, "--ruling", "D1a", "--source", "owner", "--where", f"reply-{ident}", *args)
+        self.decide("answer", ident, "--ruling", f"{ident}a", "--source", "owner", "--where", f"reply-{ident}", *args)
 
     def cited(self):
         return [a["subject"] for a in self.ok("next")["actions"] if a["type"] == "stale-citation"]

@@ -1,5 +1,6 @@
 """check --docs, and what answer and supersede say still rests on a decision they replace."""
 
+import json
 import unittest
 
 from test_lookups import AT, LookupTest, answered
@@ -59,6 +60,14 @@ class Documents(LookupTest):
     def test_one_file_can_be_checked_and_a_missing_path_is_refused(self):
         self.assertEqual(self.check("D2", name="one.txt", docs="docs/one.txt")[0], 1)
         self.refused(self.run_cli("check", "--docs", "gone"), "gone")
+
+    def test_records_that_contradict_each_other_are_refused_before_documents_are_read(self):
+        record = self.ledger.with_suffix("") / "D5.json"
+        saved = json.loads(record.read_text())
+        saved["ask"]["supersedes_part"] = [{"id": "D99", "part": "the hour"}]
+        record.write_text(json.dumps(saved))
+        (self.docs / "plan.md").write_text("Close as D1 says.\n")
+        self.refused(self.run_cli("check", "--docs", "docs"), "D99, which has no record")
 
     def test_a_version_7_ledger_is_checked_too(self):
         entries = [answered(1, "Which hour?"), answered(2, "Which hour now?")]

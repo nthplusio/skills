@@ -182,6 +182,68 @@ class Saving(RecordsTest):
         self.assertEqual(self.files(), before)
 
 
+class CheckedRecords(RecordsTest):
+    """Records that each fit the schema and still contradict themselves or one another."""
+
+    def setUp(self):
+        super().setUp()
+        for question in ("First?", "Second?", "Third?"):
+            self.add(question)
+        self.ok("shown", "--all", "--where", "reply 1")
+        self.lay_out()
+        self.ok("answer", "D1", "--ruling", "D1a")
+        self.ok("answer", "D2", "--ruling", "D2a", "--supersedes-part", "D1", "the hour")
+        self.ok("answer", "D3", "--ruling", "Neither.", "--choice", "other", "--holds", "Keep neither.")
+
+    def file(self, ident):
+        return self.ledger.with_suffix("") / f"{ident}.json"
+
+    def test_a_ledger_with_none_of_them_passes(self):
+        self.ok("check")
+
+    def test_each_contradiction_is_reported_with_its_file(self):
+        def both(record):
+            for option in record["ask"]["options"][:2]:
+                option["recommended"] = {"because": "It is safe."}
+
+        def typed(record):
+            record["ask"]["options"][0]["recommended"] = {"because": "It is safe."}
+            record["ask"].pop("no_recommendation", None)
+            record["ask"]["recommendation_as_written"] = "(b) Ship it."
+
+        def part(record):
+            record["ask"]["supersedes_part"] = [{"id": "D9", "part": "the hour"}]
+
+        def whole(record):
+            record["ask"]["supersedes"] = ["D9"]
+
+        for ident, fault, needle in (
+                ("D2", part, "D9, which has no record"), ("D2", whole, "D9, which has no record"),
+                ("D2", lambda record: record["ruling"].update(choice=9), "choice 9"),
+                ("D2", lambda record: record.update(holds="Something else."), "holds"),
+                ("D1", both, "two options"), ("D1", typed, "recommendation_as_written")):
+            with self.subTest(needle=needle):
+                file = self.file(ident)
+                before = file.read_text()
+                record = json.loads(before)
+                fault(record)
+                file.write_text(json.dumps(record))
+                self.refused(self.run_cli("check"), str(file), needle)
+                file.write_text(before)
+
+    def test_a_deleted_or_renamed_record_that_another_names_is_reported(self):
+        for name in (None, "D01.json", "d1.json"):
+            with self.subTest(name=name):
+                before = self.file("D1").read_bytes()
+                self.file("D1").unlink()
+                if name:
+                    self.file("D1").with_name(name).write_bytes(before)
+                self.refused(self.run_cli("check"), str(self.file("D2")), "D1, which has no record")
+                self.file("D1").write_bytes(before)
+                if name:
+                    self.file("D1").with_name(name).unlink()
+
+
 class AfterAMerge(RecordsTest):
     """Two branches that each add a decision meet in one file name, and one command repairs what is left."""
 
@@ -301,6 +363,59 @@ class AfterAMerge(RecordsTest):
                 self.git("branch", "-qD", "theirs")
 
 
+class MergeAcrossLayouts(RecordsTest):
+    """One branch moves the ledger to version 8 while another adds to the version 7 file."""
+
+    git, merge, shell, questions = AfterAMerge.git, AfterAMerge.merge, AfterAMerge.shell, AfterAMerge.questions
+
+    def setUp(self):
+        super().setUp()
+        self.ledger = self.root / "repo/.nthplusio-skills/decisions.json"
+        self.ledger.parent.mkdir(parents=True)
+        self.ledger.with_name("config.json").write_text(json.dumps(
+            {"schema_version": 1, "sections": {"decisions": {"publication": "file"}}}))
+        self.folder = self.ledger.with_suffix("")
+        self.git("init", "-qb", "main", "..")
+        self.add("Shared?")
+        self.ok("shown", "D1", "--where", "reply 1")
+        self.commit("start")
+
+    def commit(self, message):
+        self.git("add", "-A", "decisions.json", *(["decisions"] if self.folder.is_dir() else []))
+        self.git("commit", "-qm", message)
+
+    def test_the_refusal_names_the_case_and_its_steps_keep_both_sides(self):
+        def moved():
+            self.ok("migrate")
+            self.add("Moved?")
+
+        def added():
+            self.add("Added?")
+            self.add("Then?", after=["D2"])
+            self.ok("answer", "D1", "--ruling", "D1a")
+
+        for name, ours, theirs in (("ours-moved", moved, added), ("theirs-moved", added, moved)):
+            with self.subTest(name):
+                self.git("checkout", "-qf", "main")
+                if name == "theirs-moved":
+                    self.git("reset", "-q", "--hard", "HEAD~1")
+                    self.git("branch", "-qD", "theirs")
+                    self.git("clean", "-qfd", "decisions")
+                self.assertIn("decisions.json", self.merge(ours, theirs))
+                said = self.run_cli("check")
+                self.refused(said, "version 8", "version 7", "migrate --merge")
+                for command in said.err.partition("Run ")[2].partition(", then ")[0].split(" && "):
+                    self.shell(command)
+                self.ok("check")
+                self.assertEqual(json.loads(self.ledger.read_text())["schemaVersion"], 8)
+                found = self.questions()
+                self.assertEqual(sorted(found.values()), ["Added?", "Moved?", "Shared?", "Then?"])
+                by_question = {question: ident for ident, question in found.items()}
+                after = DECISIONS.load(self.ledger)["entries"]
+                self.assertEqual(next(e for e in after if e["question"] == "Then?")["after"], [by_question["Added?"]])
+                self.assertEqual(self.add("Next?"), "D5")
+
+
 class Migrate(RecordsTest):
     def version(self):
         return json.loads(self.ledger.read_text(encoding="utf-8"))["schemaVersion"]
@@ -360,7 +475,8 @@ class Migrate(RecordsTest):
                          [[None, "Wait. It costs least."], [None, None], [None, None], [None, ""],
                           ["It is ready.", None], [None, "Wait, since nothing is due."]])
         self.assertEqual([ask.get("no_recommendation") for ask in asks],
-                         [None, "Ask finance first.", "The cost is unknown.", None, None, None])
+                         [None, None, "The cost is unknown.", None, None, None])
+        self.assertEqual(asks[1]["recommendation_as_written"], "Ask finance first.")
         self.assertEqual(asks[0]["options"][1]["recommended"]["gives_up"], "A week.")
         self.assertEqual([("recommendation_as_written" in ask) for ask in asks], [True, True, False, True, False, True])
         self.assertEqual([(record["ruling"].get("choice"), record.get("holds")) for record in records[3:5]],
@@ -369,6 +485,20 @@ class Migrate(RecordsTest):
         self.sent(self.card_form("D6", why="It is asked again."), "edit", "D6")
         self.ok("check")
         self.assertEqual([name for name, data in self.files().items() if files[name] != data], ["D6.json"])
+
+    def test_migrate_chooses_only_where_an_old_reply_just_picks_and_counts_the_rest(self):
+        replies = ("D1b", "b: no. c: yes.", "a, no - b", "Keep both.")
+        for number in range(len(replies)):
+            self.add(f"Question {number}?", options=("Ship now.", "Wait a week."))
+        self.add("Still open?")
+        self.ok("shown", "--all", "--where", "reply 1")
+        for number, words in enumerate(replies, 1):
+            self.ok("answer", f"D{number}", "--ruling", words)
+        card = self.ok("card", "D5").out
+        self.assertIn("3 rulings left without a choice", self.ok("migrate").out)
+        self.assertEqual([json.loads(self.records()[f"D{number}.json"])["ruling"].get("choice") for number in range(1, 5)],
+                         [1, None, None, None])
+        self.assertEqual(self.ok("card", "D5").out, card)
 
     def test_only_migrate_moves_a_ledger(self):
         for number in range(3):

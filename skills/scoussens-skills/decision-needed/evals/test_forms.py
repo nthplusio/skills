@@ -51,6 +51,7 @@ class FormsTest(RecordsTest):
     def start(self, version):
         """A ledger that holds one decision in force, D1, at this version."""
         self.fresh(f"version-{version}")
+        self.write_ledger(DECISIONS.empty())  # an existing ledger, which only migrate moves
         self.saved(FILLED["direction"])
         if version == 8:
             self.ok("migrate")
@@ -64,6 +65,12 @@ class FormsTest(RecordsTest):
     def answer(self, ident, words, *args):
         self.ok("shown", ident, "--where", "reply 1")
         return self.ok("answer", ident, "--ruling", words, *args).out
+
+    def replied(self, ident, words, *args):
+        return self.run_cli("answer", ident, "--source", "owner", "--where", "message 2", "--ruling", words, *args)
+
+    def force(self, ident="D2"):
+        return DECISIONS.in_force(DECISIONS.find(DECISIONS.load(self.ledger), ident, self.ledger))
 
 
 class Checks(FormsTest):
@@ -167,28 +174,57 @@ class Version8(FormsTest):
         self.assertIn("Replaces D2.", self.card("D3"))
 
     def test_an_answer_stores_the_option_and_what_holds(self):
-        for words, flags, choice in (("D{n}b", (), 1), ("Option (c), please", (), 2), ("D{n}: a, but not today", (), 0),
-                                     ("Never backfill.", (), 2), ("All recommended", ("--choice", "b"), 1),
-                                     ("Do this quarter first.", (), None), ("not D{n}b", (), None), ("{n}c, 99a", (), 2),
-                                     ("In {n} b", (), None), ("D{n} a better day?", (), None)):
+        for words, flags, choice in (("D{n}b", (), 1), ("b", (), 1), ("(b)", (), 1),
+                                     ("option b", (), 1), ("Yes, D{n}: b please.", (), 1),
+                                     ("Option (c), please", (), 2), ("Never backfill.", (), 2),
+                                     ("D{n}a. Backfill first.", (), 0), ("All recommended", (), 1),
+                                     ("All recommended", ("--choice", "b"), 1), ("{n}c, 99a", (), 2),
+                                     ("1 and {n} both c", (), 2), ("Confirm {n}a", (), 0)):
             with self.subTest(words=words):
                 ident = self.saved(self.choice())
-                said = self.answer(ident, words.format(n=ident[1:]), *flags)
+                said = words.format(n=ident[1:])
+                self.answer(ident, said, *flags)
                 record = self.record(ident)
-                self.assertEqual(record["ruling"]["words"], words.format(n=ident[1:]))
-                self.assertEqual((record["ruling"].get("choice"), record.get("holds")),
-                                 (choice, None if choice is None else CHOICE["options"][choice]["text"]))
-                self.assertEqual("name no option" in said, choice is None)
+                self.assertEqual((record["ruling"]["words"], record["ruling"]["choice"], record["holds"], self.force(ident)),
+                                 (said, choice, CHOICE["options"][choice]["text"], "ruling"))
                 found = DECISIONS.details(DECISIONS.load(self.ledger), ident)
                 self.assertEqual((found["choice"], found["holds"], found["options"][2]),
-                                 (choice, record.get("holds"), CHOICE["options"][2]))
+                                 (choice, record["holds"], CHOICE["options"][2]))
         ident = self.saved(self.choice())
         self.ok("shown", ident, "--where", "reply 1")
         before = self.files()
         for given in ("b", "z"):
-            self.refused(self.run_cli("answer", ident, "--source", "owner", "--where", "message 2", "--ruling",
-                                      f"{ident}a", "--choice", given), "nothing was saved", f"--choice {given}")
+            self.refused(self.replied(ident, f"{ident}a", "--choice", given), "nothing was saved", f"--choice {given}")
         self.assertEqual(self.files(), before)
+
+    def test_words_that_do_not_only_pick_one_option_wait_for_the_leads_reading(self):
+        for words in ("b: no. c: yes.", "(a) or (b), you choose", "A; actually no, wait for the vendor.",
+                      "option b or c", "a, no - b", "a. b. c. All three, in that order.", "D{n}: a, but not today",
+                      "b, then tell the team", "b?", "Do this quarter first.", "not D{n}b", "In {n} b",
+                      "D{n} a better day?", "D{n}a, D{n}b"):
+            with self.subTest(words=words):
+                ident = self.saved(self.choice())
+                said = words.format(n=ident[1:])
+                self.ok("shown", ident, "--where", "reply 1")
+                before = self.files()
+                for flags in ((), ("--holds", "Never backfill.")):
+                    self.refused(self.replied(ident, said, *flags), "nothing was saved", "--choice LETTER",
+                                 "--choice other", "--holds")
+                self.assertEqual(self.files(), before)
+                done = self.replied(ident, said, "--choice", "c", "--holds", "Never backfill.")
+                self.assertEqual(done.code, 0, done.err)
+                self.assertIn("To confirm.", done.out)
+                record = self.record(ident)
+                self.assertEqual((record["ruling"]["words"], record["ruling"]["choice"], record["holds"],
+                                  self.force(ident)), (said, 2, "Never backfill.", None))
+
+    def test_a_vetoed_reading_drops_the_option_it_chose(self):
+        ident = self.saved(self.choice())
+        self.answer(ident, "a or c, you pick", "--choice", "c")
+        self.assertEqual(self.run_cli("answer", ident, "--holds", "Never backfill.").code, 0)
+        self.assertEqual(self.record(ident)["ruling"]["choice"], 2)
+        self.ok("veto", ident, "--words", "No.")
+        self.assertNotIn("choice", self.record(ident)["ruling"])
 
     def test_an_answer_supersedes_part_of_a_decision_that_stays_in_force(self):
         self.saved(self.choice())
@@ -219,6 +255,102 @@ class Version8(FormsTest):
         self.assertEqual(self.record("D4")["ruling"]["words"], FILLED["direction"]["words"])
 
 
+class NewLedger(FormsTest):
+    def test_the_first_submit_starts_at_version_8_and_migrate_still_moves_an_older_one(self):
+        self.fresh("new")
+        form = self.choice(tags=["release"])
+        self.assertIn("tags", json.loads(self.ok("new", "--template", "choice").out))
+        self.assertEqual(self.saved(form), "D1")
+        self.assertEqual((self.data()["schemaVersion"], self.record("D1")["tags"]), (8, ["release"]))
+        self.assertIn("Ship now", self.card("D1"))
+        self.ok("check")
+        self.assertIn("already version 8", self.ok("migrate").out)
+        self.start(7)
+        self.assertEqual((self.data()["schemaVersion"], self.records()), (7, {}))
+        self.refused(self.submit(form), "tags", "run migrate first")
+
+    def test_no_command_creates_a_version_7_ledger(self):
+        self.fresh("flags")
+        for closed in (("--ruling", "Yes."), ("--withdrawn", "Dropped.")):
+            self.refused(self.run_cli("import", "--question", "Keep it?", "--at", "2026-11-02T09:00:00-06:00", *closed),
+                         "nothing was saved", "new --template", "import FILE")
+        self.refused(self.run_cli("migrate"), "no ledger", "to migrate")
+        self.assertFalse(self.ledger.exists())
+        for name, command in (("linked", ("link", "Archive", "https://example.test/archive")),
+                              ("published", ("publish", "https://example.test/decisions")),
+                              ("notes", ("publish-notes", "https://example.test/notes"))):
+            with self.subTest(first=name):
+                self.fresh(name)
+                self.ok(*command)
+                self.assertEqual(self.data()["schemaVersion"], 8)
+                self.assertNotIn("entries", self.data())
+                self.assertEqual(self.saved(self.choice(tags=["release"])), "D1")
+                self.ok("check")
+
+
+class Imported(FormsTest):
+    """A decision closed before the ledger held it, on a version 8 ledger: a checked form, its ruling and date."""
+
+    AT = "2026-11-02T09:00:00-06:00"
+
+    def setUp(self):
+        super().setUp()
+        self.start(8)
+
+    def imported(self, form, *args, at=AT):
+        return self.run_cli("import", "-", "--at", at, *args, stdin=json.dumps(form).encode())
+
+    def test_flags_alone_and_an_unfilled_form_save_nothing(self):
+        before = self.files()
+        for kind in ((), ("--kind", "decided")):
+            self.refused(self.run_cli("import", "--question", "Keep it?", "--ruling", "Yes.", "--at", self.AT, *kind),
+                         "nothing was saved", "new --template", "import FILE")
+        self.refused(self.imported(self.choice(now=""), "--ruling", "b"), "nothing was saved", "now is missing")
+        self.refused(self.imported(self.choice()), "--ruling", "--withdrawn")
+        self.refused(self.imported(self.choice(), "--ruling", "b", "--question", "Another?"), "--question")
+        self.refused(self.imported(self.choice(), "--ruling", "Ship, but later."), "--choice LETTER")
+        self.refused(self.imported(FILLED["decided"], "--withdrawn", "Dropped."), "veto")
+        self.refused(self.imported(FILLED["direction"], "--ruling", "Yes."), "direction")
+        self.refused(self.run_cli("import", "-", stdin=json.dumps(FILLED["direction"]).encode()), "--at")
+        self.assertEqual(self.files(), before)
+
+    def test_each_kind_of_closed_decision_is_saved_with_its_ruling_in_one_save(self):
+        for template, args, status, choice in (("choice", ("--ruling", "b"), "answered", 1),
+                                               ("approval", ("--ruling", "a"), "answered", 0),
+                                               ("action", ("--ruling", "Done."), "answered", None),
+                                               ("decided", ("--ruling", "No, drop it."), "vetoed", None),
+                                               ("choice", ("--withdrawn", "The release moved."), "withdrawn", None),
+                                               ("direction", (), "answered", None)):
+            with self.subTest(template=template, status=status):
+                before = self.files()
+                done = self.imported(FILLED[template], *args)
+                self.assertEqual(done.code, 0, done.err)
+                ident = done.out.strip()
+                self.assertEqual(sorted(set(self.files()) - set(before)), [f"{ident}.json"])
+                record = self.record(ident)
+                self.assertEqual((record["template"], record["status"], record["added"], (record["ruling"] or {}).get("choice")),
+                                 (template, status, self.AT, choice))
+                if template != "direction":
+                    self.assertEqual(record["shown"], None)
+        self.ok("check")
+
+    def test_the_owners_number_and_what_the_ruling_replaces_are_kept(self):
+        done = self.imported(self.choice(supersedes=["D1"]), "--ruling", "Neither, start over.", "--choice", "other",
+                             "--holds", "Start over.", "--id", "D19", "--where", "message 4", at="2027-01-05T09:00:00+00:00")
+        self.assertEqual(done.code, 0, done.err)
+        record = self.record("D19")
+        self.assertEqual((record["ruling"]["words"], record["ruling"]["where"], record["holds"], self.force("D19")),
+                         ("Neither, start over.", "message 4", "Start over.", None))
+        self.assertEqual(self.record("D1")["supersededBy"]["by"], "D19")
+        self.refused(self.imported(self.choice(), "--ruling", "b", "--id", "D19"), "D19 is already in the ledger")
+
+    def test_a_version_7_ledger_takes_no_form(self):
+        self.start(7)
+        before = self.files()
+        self.refused(self.imported(self.choice(), "--ruling", "b"), "migrate")
+        self.assertEqual(self.files(), before)
+
+
 class OwnWords(FormsTest):
     """An answer the owner gave in their own words is in force once they have seen what it holds."""
 
@@ -229,9 +361,6 @@ class OwnWords(FormsTest):
         self.start(version)
         self.saved(self.choice(**changes))
         self.ok("shown", "D2", "--where", "reply 1")
-
-    def force(self, ident="D2"):
-        return DECISIONS.in_force(DECISIONS.find(DECISIONS.load(self.ledger), ident, self.ledger))
 
     def own(self, *args, holds=HOLDS):
         return self.run_cli("answer", "D2", "--choice", "other", "--words", self.WORDS, "--where", "message 2",
@@ -295,7 +424,8 @@ class OwnWords(FormsTest):
 
     def test_an_answer_that_names_no_option_waits_and_all_recommended_does_not(self):
         self.asked()
-        done = self.ok("answer", "D2", "--source", "owner", "--where", "message 2", "--words", "Do this quarter first.")
+        done = self.ok("answer", "D2", "--source", "owner", "--where", "message 2", "--words", "Do this quarter first.",
+                       "--choice", "other")
         self.assertIn("answer D2 --holds", done.out)
         self.assertIsNone(self.force())
         self.saved(self.choice())

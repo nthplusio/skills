@@ -66,8 +66,14 @@ give only the line `decisions.py summary` prints.
 
 ```bash
 python3 -B $D answer D4 --ruling "A, as recommended. Lane 5 builds reprints on it." \
+  --choice a --holds "A reprint shows the prices the order was placed at, and lane 5 builds on that." \
   --source owner --at 2026-11-05T14:10:00-06:00 --where https://example.org/threads/T-orchestrator/12
+python3 -B $D shown D4 --where https://example.org/threads/T-orchestrator/13   # after showing the line it printed
 ```
+
+The words add an instruction, so a new or version 8 ledger holds them only
+once the owner has seen what now holds. A version 7 ledger takes the command
+without `--choice` and `--holds`.
 
 The overview moves D4 to Owner ruled as one row, with the owner's words cut to
 one line, and adds the ruling to History. The record gets no ruling row.
@@ -75,7 +81,7 @@ one line, and adds the ruling to History. The record gets no ruling row.
 ## A ruling that changes the recommendation
 
 The owner's words carry it:
-`answer D5 --source owner --where 'owner message' --ruling "Yes: shops will share price lists, so a list gets its own record. This replaces the 'not yet' recommendation."`
+`answer D5 --source owner --where 'owner message' --ruling "Yes: shops will share price lists, so a list gets its own record. This replaces the 'not yet' recommendation." --choice other --holds "A price list gets its own record."`, then show its line and record `shown D5`.
 
 ## An answer open to veto
 
