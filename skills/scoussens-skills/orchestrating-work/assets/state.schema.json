@@ -667,7 +667,11 @@
             }
           ]
         },
-        "landed": {"type": "array", "items": {"type": "string"}, "description": "every branch head and commit integrate recorded for the task with --commit, in any attempt"},
+        "landed": {
+          "type": "array", "description": "what integrate recorded for the task with --commit, in any attempt: the starting commit then on record, the branch head and the commit",
+          "items": {"type": "object", "required": ["start", "tip", "commit"], "additionalProperties": false,
+                    "properties": {"start": {"type": ["string", "null"]}, "tip": {"type": "string"}, "commit": {"type": "string"}}}
+        },
         "history": {
           "type": "array",
           "items": {

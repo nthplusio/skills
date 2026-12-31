@@ -124,6 +124,18 @@ def heads(top, remote, *tags):
     return None if found is None else (branches, default, [t for t in tags if f"refs/tags/{t}" in refs])
 
 
+def copies(top, remote):
+    """What heads reads, as this checkout last saw it. Needs no network."""
+    prefix, default, refs = f"refs/remotes/{remote}/", None, {}
+    found = recorder.git(top, "for-each-ref", "--format=%(refname) %(objectname) %(symref)", prefix) if remote else None
+    for ref, commit, symref in (line.split(" ") for line in (found or "").splitlines()):
+        if ref == f"{prefix}HEAD":
+            default = symref[len(prefix):] or None
+        else:
+            refs[ref[len(prefix):]] = commit
+    return refs, default
+
+
 def reserved(run, name, known, default):
     """Why only the owner lets work into this branch, or None. Some hosts and disks ignore case in a name."""
     guarded = [(default, "the repository's default branch"), (run.plan.get("baseBranch"), "the plan's base branch"),
@@ -144,14 +156,29 @@ def guarded(run, refs, default, known):
 
 
 def recorded(run, top, published=()):
-    """The commits integrate recorded for this run's tasks, in any attempt. One a pull request landed counts only where the
-    remote's own branches hold it, since what lies under it is nobody's task."""
-    kept = [c for row in run.rows.values() for c in row.get("landed", [])]
+    """What integrate recorded for this run's tasks, in any attempt, as (start, tip, commit). Work a pull request landed counts
+    only where the remote's own branches hold it, since what lies under it is nobody's task."""
+    found = [(entry["start"], entry["tip"], entry["commit"]) for row in run.rows.values() for entry in row.get("landed", [])]
     for row in (row for row in run.rows.values() if row["integration"]):
         commit = row["integration"]["commit"]
         if row["integration"]["mode"] != "merged" or any(inside(top, commit, head) for head in published):
-            kept += [row["integration"]["tip"], commit]
-    return [c for c in (recorder.commit_of(top, ref) for ref in dict.fromkeys(kept)) if c]
+            found.append((row["startCommit"], row["integration"]["tip"], commit))
+    return found
+
+
+def known_here(top, refs):
+    return [c for c in (recorder.commit_of(top, ref) for ref in dict.fromkeys(refs)) if c]
+
+
+def ends(top, work):
+    return known_here(top, [c for _, tip, commit in work for c in (tip, commit)])
+
+
+def own(top, work):
+    """The commits that are this work: what each branch adds to its starting commit, or the whole branch with no start on
+    record, and the commit integrate recorded."""
+    return {c for start, tip, commit in work if tip
+            for c in (commit, *(outside(top, tip, [start] if start else []) or []))}
 
 
 def outside(top, commit, inside_of):
@@ -171,32 +198,27 @@ def plan_record_only(run, top, commit):
     return found is not None and {p for p in found.split("\0") if p} <= {(prefix / name).as_posix() for name in files}
 
 
-def stray(run, top, commit, held, own=()):
-    """The newest commit that commit brings beyond those held, those in own and the run's own plan record, or None.
+def stray(run, top, commit, held, mine=()):
+    """The newest commit that commit brings beyond those held, those in mine and the run's own plan record, or None.
     "unknown" when Git cannot say."""
     extra = outside(top, commit, held)
-    return "unknown" if extra is None else next((c for c in extra if c not in own and not plan_record_only(run, top, c)), None)
+    return "unknown" if extra is None else next((c for c in extra if c not in mine and not plan_record_only(run, top, c)), None)
 
 
 def integrate_fault(run, data, top, task, commit, tip):
-    """Why integrate may not record this commit for a task, or None. A push may bring whatever it records. The task's own
-    work is what its branch adds to its starting commit; with no start on record, the whole branch."""
-    start = recorder.commit_of(top, run.row(task)["startCommit"])
-    own = {commit, *(outside(top, tip, [start] if start else []) or [])}
+    """Why integrate may not record this commit for a task, or None. It takes the local copy of the remote and the commit init
+    found as what is already there, so it needs no network. push_fault proves what a push brings against the remote."""
     known = remotes(top)
-    # With no remote there is nothing to compare with but the commit init found, and nowhere to push.
-    held = recorded(run, top) + ([] if known or not run.meta["baseline"] else [run.meta["baseline"]["head"]])
-    extra = stray(run, top, commit, held, own)
-    if extra and known:
-        remote = remote_of(None, known)
-        if seen := heads(top, remote):
-            refs, default, _ = seen
-            published = guarded(run, refs, default, known)
-            held = [*recorded(run, top, published), *published, *(refs[b] for b in ours(run, data, remote, known)[0] if b in refs)]
-            extra = stray(run, top, commit, [c for c in held if recorder.commit_of(top, c)], own)
+    remote = remote_of(None, known)
+    refs, default = copies(top, remote)
+    published = guarded(run, refs, default, known)
+    there = [*published, *(refs[b] for b in ours(run, data, remote, known)[0] if b in refs), (run.meta["baseline"] or {}).get("head")]
+    extra = stray(run, top, commit, ends(top, recorded(run, top, published)) + known_here(top, there),
+                  own(top, [(run.row(task)["startCommit"], tip, commit)]))
     return extra and (f"commit {commit[:12]} also brings {extra[:12]}, which is neither work {task} added after its starting "
-                      "commit nor recorded work. Record it by name with integrate --commit as a task's work first, bring a checked branch in with --intend merge, or ask for the "
-                      "owner's grant. If the remote already holds it, fetch and check that the remote can be read")
+                      "commit nor recorded work. Record it by name with integrate --commit as a task's work first, bring a "
+                      "checked branch in with --intend merge, or ask for the owner's grant. If the remote already holds it, "
+                      "fetch first")
 
 
 def push_fault(run, data, top, target, known, commit):
@@ -222,9 +244,12 @@ def push_fault(run, data, top, target, known, commit):
     base = [refs[name]] if name in refs else published
     if not all(recorder.commit_of(top, c) for c in base):
         return f"fetch from {remote} first, so the commits this push brings can be told from those already there"
-    late = stray(run, top, commit, base + recorded(run, top, published))
-    return late and (f"this push brings {late[:12]}, which no task's work holds. Record it as a task's work with integrate, "
-                     f"bring a checked branch in with --intend merge, or ask for the owner's grant")
+    held, work = known_here(top, base + published), recorded(run, top, published)
+    # integrate took local copies on trust, so what lies under recorded work must be on the remote too, or be such work.
+    late = (stray(run, top, commit, held + ends(top, work))
+            or stray(run, top, commit, held + known_here(top, [refs[b] for b in pushed if b in refs]), own(top, work)))
+    return late and (f"this push brings {late[:12]}, which is neither on {remote}'s target or base branches nor recorded "
+                     "work. Record it as a task's work with integrate, bring a checked branch in with --intend merge, or ask for the owner's grant")
 
 
 def ci_fault(text, head):

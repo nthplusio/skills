@@ -4704,7 +4704,8 @@ def cmd_integrate(args):
                           "its changed paths were not compared with its pathsAllowed")
         row["whereabouts"] = "in-place" if args.in_place else "branch"  # the lead found the work and brought it in
         if mode == "commit" and top:  # kept through rework, when these commits stay under the next merge
-            row["landed"] = list(dict.fromkeys([*row.get("landed", []), report["tip"], commit]))
+            entry = {"start": row["startCommit"], "tip": report["tip"], "commit": commit}
+            row["landed"] = [*(e for e in row.get("landed", []) if e != entry), entry]
         row["integration"] = {"mode": mode, "commit": commit,
                               "ref": report.get("ref"), "tip": report.get("tip"), "attempt": row["attempts"],
                               "changed": len(report["changed"]) if report["ok"] else None, "at": now()}

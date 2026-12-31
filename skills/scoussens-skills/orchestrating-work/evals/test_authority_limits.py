@@ -279,11 +279,74 @@ class Started(authority.Stack):
         self.assertIn("does not say which branch is its default", self.denied("push", INTO, "--commit", tip))
         self.assertIn(self.beside[:12], self.refused("integrate", "--task", "c", "--commit", self.tip, "--ref", "orch/demo/c"))
 
+    def test_recording_needs_no_remote_and_a_push_does(self):
+        tip = self.work("b", "main")
+        self.git("remote", "set-url", "origin", self.remote + "-gone")
+        self.record("b", tip)
+        self.assertIn(self.beside[:12], self.refused("integrate", "--task", "c", "--commit", self.tip, "--ref", "orch/demo/c"))
+        self.assertIn("which branch is its default", self.denied("push", INTO, "--commit", tip))
+        self.git("remote", "set-url", "origin", self.remote)
+        self.pushed(INTO, tip)
+
+    def test_a_retry_keeps_the_commits_of_the_attempt_it_starts_from(self):
+        self.work("b", "main")
+        self.git("checkout", "-q", "orch/demo/b")
+        self.write("packages/b/second.py")
+        self.tip = self.commit("the first attempt's second commit")
+        self.git("checkout", "-q", "main")
+        self.record("b", self.tip)
+        self.plan(*self.tasks, task("check", "verifier", verifies="b"), authority=STACKS)
+        self.ok("sync", seen=False)
+        self.dispatch("check", "--handle-kind", "thread")
+        self.finish("check", f"## Verification\nverifier-failed\n## Target\n`b` at `{self.tip}`\n")
+        self.dispatch("b", "--handle-kind", "thread", "--route", "push", "--start-commit", self.tip)
+        self.git("checkout", "-q", "orch/demo/b")
+        self.write("packages/b/fixed.py")
+        self.tip = self.commit("fixed")
+        self.finish("b", authority.PASS.replace("feature/actual", "orch/demo/b"))
+        self.check(target="b")
+        self.record("b", self.tip)
+        self.pushed(INTO, self.tip)
+
     def test_a_task_with_no_start_on_record_keeps_its_whole_branch(self):
         def forget(state):
             next(row for row in state["tasks"] if row["name"] == "c")["startCommit"] = None
         self.edit_state(forget)
         self.record("c", self.tip)
+        self.pushed(INTO, self.tip)
+
+
+class LocalBase(authority.Effects):
+    """A run set up on a base branch that is ahead of the remote."""
+
+    def setUp(self):
+        super().setUp()
+        self.write("packages/early.py")
+        self.early = self.commit("a local commit on the base")
+        self.start(task("a"), authority=STACKS)
+        self.dispatch("a", "--handle-kind", "thread", "--route", "push", "--start-commit", self.early)
+        self.tip = self.branch(TOP, self.early, "packages/a/new.py")
+        self.finish("a", authority.PASS.replace("feature/actual", TOP))
+        self.integrate("a", "--commit", self.tip, "--ref", TOP)
+
+    def test_it_stops_the_push_until_the_remote_holds_it(self):
+        for target in (INTO, TOP):
+            why = self.denied("push", target, "--commit", self.tip)
+            for part in (self.early[:12], "integrate", "--intend merge", "grant"):
+                self.assertIn(part, why)
+        self.git("push", "-q", "origin", "main")
+        self.pushed(INTO, self.tip)
+
+    def test_the_check_before_the_push_reads_the_remote_again(self):
+        old = self.git("rev-parse", "main~1")
+        self.git("push", "-q", "origin", "main")
+        op = self.effect("push", INTO, "--commit", self.tip)["operation"]["id"]
+        self.git("push", "-q", "--force", "origin", f"{old}:refs/heads/main")
+        self.assertIn(self.early[:12], self.refused("effect", "--check", op, *self.write_args()))
+
+    def test_recorded_by_name_it_goes_along(self):
+        self.integrate("a", "--commit", self.early, "--ref", self.early)
+        self.integrate("a", "--commit", self.tip, "--ref", TOP)
         self.pushed(INTO, self.tip)
 
 
