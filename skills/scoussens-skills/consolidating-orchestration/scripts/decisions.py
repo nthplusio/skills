@@ -3404,6 +3404,7 @@ def cmd_summary(args):
 # Lookups. Each prints a bounded answer, so no one has to print the whole ledger.
 
 LOOKUP_CAP = 4000  # characters a lookup prints unless --max or --full asks for more
+LEAST_CAP = 200  # the smallest --max, which every line saying what was left out fits in
 LINE_WIDTH = 300  # the most of a question, or of what holds, that one line of a lookup gives
 CLOSEST = 3  # link candidates taken for their words alone, beside every one that is cited
 MENTION = re.compile(r"(?<![\w.])D[1-9][0-9]*(?=[a-zA-Z]?(?!\w))")  # D4, D4.1 and the pick D4b cite D4
@@ -3529,8 +3530,9 @@ def lookup(args):
     """(the ledger's path, the ledger, its part links, the cap on this answer, the width of one of its texts)"""
     path = ledger_path(args)
     ledger = load(path)
-    if args.max < 1:
-        raise Refusal("--max is the most characters to print; pass a number above 0")
+    if args.max < LEAST_CAP:
+        raise Refusal(f"--max is the most characters to print; pass {LEAST_CAP} or more, so that the line saying what "
+                      "was left out fits")
     cap = None if args.full else args.max
     return path, ledger, part_links(ledger), cap, None if args.full else LINE_WIDTH
 
@@ -4034,7 +4036,7 @@ def build_parser():
     def lookup_command(name, func, what):
         p = command(name, func, help=what)
         p.add_argument("--max", type=int, default=LOOKUP_CAP, metavar="N",
-                       help=f"print at most N characters; {LOOKUP_CAP} when left out")
+                       help=f"print at most N characters, {LEAST_CAP} or more; {LOOKUP_CAP} when left out")
         p.add_argument("--full", action="store_true", help="print everything" + (", with the notes file"
                                                                                if name == "show" else ""))
         return p

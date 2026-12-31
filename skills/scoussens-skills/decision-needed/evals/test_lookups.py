@@ -140,6 +140,15 @@ class Lookups(LookupTest):
         self.assertIn("superseded part of D1: the closing hour.", later)
         self.assertIn("superseded all of D2.", later)
 
+    def test_show_prints_no_more_than_the_cap_asked_for(self):
+        for cap in (1, 50, 60, 120, 200, 260):
+            with self.subTest(cap=cap):
+                done = self.run_cli("show", "D1", "--max", str(cap))
+                if done.code:
+                    self.refused(done, "--max")
+                else:
+                    self.assertLessEqual(len(done.out), cap)
+
     def test_show_gives_the_ruling_the_links_and_the_card_and_full_adds_the_notes(self):
         notes = self.ledger.with_suffix("") / "D1.md"
         notes.write_text("Evidence kept here.\n")
