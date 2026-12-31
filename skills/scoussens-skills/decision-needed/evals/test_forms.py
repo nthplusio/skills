@@ -65,6 +65,12 @@ class FormsTest(RecordsTest):
         self.ok("shown", ident, "--where", "reply 1")
         return self.ok("answer", ident, "--ruling", words, *args).out
 
+    def replied(self, ident, words, *args):
+        return self.run_cli("answer", ident, "--source", "owner", "--where", "message 2", "--ruling", words, *args)
+
+    def force(self, ident="D2"):
+        return DECISIONS.in_force(DECISIONS.find(DECISIONS.load(self.ledger), ident, self.ledger))
+
 
 class Checks(FormsTest):
     def test_every_fault_is_named_at_once_and_nothing_is_saved(self):
@@ -166,28 +172,57 @@ class Version8(FormsTest):
         self.assertIn("Replaces D2.", self.card("D3"))
 
     def test_an_answer_stores_the_option_and_what_holds(self):
-        for words, flags, choice in (("D{n}b", (), 1), ("Option (c), please", (), 2), ("D{n}: a, but not today", (), 0),
-                                     ("Never backfill.", (), 2), ("All recommended", ("--choice", "b"), 1),
-                                     ("Do this quarter first.", (), None), ("not D{n}b", (), None), ("{n}c, 99a", (), 2),
-                                     ("In {n} b", (), None), ("D{n} a better day?", (), None)):
+        for words, flags, choice in (("D{n}b", (), 1), ("b", (), 1), ("(b)", (), 1),
+                                     ("option b", (), 1), ("Yes, D{n}: b please.", (), 1),
+                                     ("Option (c), please", (), 2), ("Never backfill.", (), 2),
+                                     ("D{n}a. Backfill first.", (), 0), ("All recommended", (), 1),
+                                     ("All recommended", ("--choice", "b"), 1), ("{n}c, 99a", (), 2),
+                                     ("1 and {n} both c", (), 2), ("Confirm {n}a", (), 0)):
             with self.subTest(words=words):
                 ident = self.saved(self.choice())
-                said = self.answer(ident, words.format(n=ident[1:]), *flags)
+                said = words.format(n=ident[1:])
+                self.answer(ident, said, *flags)
                 record = self.record(ident)
-                self.assertEqual(record["ruling"]["words"], words.format(n=ident[1:]))
-                self.assertEqual((record["ruling"].get("choice"), record.get("holds")),
-                                 (choice, None if choice is None else CHOICE["options"][choice]["text"]))
-                self.assertEqual("name no option" in said, choice is None)
+                self.assertEqual((record["ruling"]["words"], record["ruling"]["choice"], record["holds"], self.force(ident)),
+                                 (said, choice, CHOICE["options"][choice]["text"], "ruling"))
                 found = DECISIONS.details(DECISIONS.load(self.ledger), ident)
                 self.assertEqual((found["choice"], found["holds"], found["options"][2]),
-                                 (choice, record.get("holds"), CHOICE["options"][2]))
+                                 (choice, record["holds"], CHOICE["options"][2]))
         ident = self.saved(self.choice())
         self.ok("shown", ident, "--where", "reply 1")
         before = self.files()
         for given in ("b", "z"):
-            self.refused(self.run_cli("answer", ident, "--source", "owner", "--where", "message 2", "--ruling",
-                                      f"{ident}a", "--choice", given), "nothing was saved", f"--choice {given}")
+            self.refused(self.replied(ident, f"{ident}a", "--choice", given), "nothing was saved", f"--choice {given}")
         self.assertEqual(self.files(), before)
+
+    def test_words_that_do_not_only_pick_one_option_wait_for_the_leads_reading(self):
+        for words in ("b: no. c: yes.", "(a) or (b), you choose", "A; actually no, wait for the vendor.",
+                      "option b or c", "a, no - b", "a. b. c. All three, in that order.", "D{n}: a, but not today",
+                      "b, then tell the team", "b?", "Do this quarter first.", "not D{n}b", "In {n} b",
+                      "D{n} a better day?", "D{n}a, D{n}b"):
+            with self.subTest(words=words):
+                ident = self.saved(self.choice())
+                said = words.format(n=ident[1:])
+                self.ok("shown", ident, "--where", "reply 1")
+                before = self.files()
+                for flags in ((), ("--holds", "Never backfill.")):
+                    self.refused(self.replied(ident, said, *flags), "nothing was saved", "--choice LETTER",
+                                 "--choice other", "--holds")
+                self.assertEqual(self.files(), before)
+                done = self.replied(ident, said, "--choice", "c", "--holds", "Never backfill.")
+                self.assertEqual(done.code, 0, done.err)
+                self.assertIn("To confirm.", done.out)
+                record = self.record(ident)
+                self.assertEqual((record["ruling"]["words"], record["ruling"]["choice"], record["holds"],
+                                  self.force(ident)), (said, 2, "Never backfill.", None))
+
+    def test_a_vetoed_reading_drops_the_option_it_chose(self):
+        ident = self.saved(self.choice())
+        self.answer(ident, "a or c, you pick", "--choice", "c")
+        self.assertEqual(self.run_cli("answer", ident, "--holds", "Never backfill.").code, 0)
+        self.assertEqual(self.record(ident)["ruling"]["choice"], 2)
+        self.ok("veto", ident, "--words", "No.")
+        self.assertNotIn("choice", self.record(ident)["ruling"])
 
     def test_an_answer_supersedes_part_of_a_decision_that_stays_in_force(self):
         self.saved(self.choice())
@@ -228,9 +263,6 @@ class OwnWords(FormsTest):
         self.start(version)
         self.saved(self.choice(**changes))
         self.ok("shown", "D2", "--where", "reply 1")
-
-    def force(self, ident="D2"):
-        return DECISIONS.in_force(DECISIONS.find(DECISIONS.load(self.ledger), ident, self.ledger))
 
     def own(self, *args, holds=HOLDS):
         return self.run_cli("answer", "D2", "--choice", "other", "--words", self.WORDS, "--where", "message 2",
@@ -294,7 +326,8 @@ class OwnWords(FormsTest):
 
     def test_an_answer_that_names_no_option_waits_and_all_recommended_does_not(self):
         self.asked()
-        done = self.ok("answer", "D2", "--source", "owner", "--where", "message 2", "--words", "Do this quarter first.")
+        done = self.ok("answer", "D2", "--source", "owner", "--where", "message 2", "--words", "Do this quarter first.",
+                       "--choice", "other")
         self.assertIn("answer D2 --holds", done.out)
         self.assertIsNone(self.force())
         self.saved(self.choice())

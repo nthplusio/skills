@@ -78,10 +78,10 @@ none gives `no_recommendation`. No text names an option by its letter. `new --fr
 decision's card; `edit ID FILE` puts it back in place of an unseen card, and `replace ID FILE` gives a shown one
 the next id. A version 8 record keeps the form as it was filled, and prints the recommendation from the flagged option's
 text and because; `tags`, `supersedes_part` and an option's `in_example` need one. A version 7 ledger stores each option
-as its text followed by its then, and the recommendation as that option's letter and text, then its because. `answer` on a version 8 ledger also stores the
-option the owner's words or --choice name, and `holds`, that option's text. An answer in the owner's own words (one
-that names no option, or --choice other) and a direction are To confirm: the words are kept as given, and nothing is
-in force until `shown ID --where` records that the owner saw the sentence `holds`, which --holds writes. A veto of
+as its text followed by its then, and the recommendation as that option's letter and text, then its because. On a
+version 8 ledger, words that only pick one option, such as "D4b", store it and `holds`, its text. `answer` refuses any
+other words until --choice gives the letter read in them, or other. Such an answer, in the owner's own words, and a
+direction are To confirm: the words are kept as given, and nothing is in force until `shown ID --where` records that the owner saw the sentence `holds`, which --holds writes. A veto of
 that sentence waits for another one.
 
 An entry holds only what the owner reads in order to decide, as fields: the question, the recommendation, why it
@@ -842,29 +842,55 @@ def divided(ledger, layout=None):
     return settings, records
 
 
-# A reply that is only picks, such as "1a, D2b and 3 (c)", where a number needs no D.
+# A reply that is only picks, such as "1a, D2b and 3 (c)" or "1 and D2 both b", where a number needs no D.
 PICKS_ONLY = re.compile(r"(?:D?[1-9][0-9]*\s*[:=.-]?\s*(?:\([a-z]\)|[a-z])(?![\w'’])[.,;]?\s*(?:and\s+)?)+", re.I)
+EACH_PICK = re.compile(r"D?([1-9][0-9]*)\s*[:=.-]?\s*\(?([a-z])\)?", re.I)
+BOTH = re.compile(r"D?([1-9][0-9]*)\s+and\s+D?([1-9][0-9]*)\s+both\s+\(?([a-z])\)?[.!]?", re.I)
+# A reply that picks one option: its letter, with only a courtesy around it or the option's own text after it.
+ONE_PICK = re.compile(r"(?:(?:yes|ok|okay|confirm|go with)[,:]?\s+)?(?:D?(?P<number>[1-9][0-9]*)\s*[:=.-]?\s*)?"
+                      r"(?:option\s+)?(?:\((?P<bracketed>[a-z])\)|(?P<bare>[a-z])(?![\w'’]))[.):]?(?P<rest>.*)", re.I)
+COURTESY = re.compile(r"(?:[,;]?\s*(?:please|thanks|thank you))?[.!]*", re.I)
+
+
+def quotes(option, said):
+    """Whether said is the option's own text, whole or up to the end of one of its sentences."""
+    texts = [one_line(option), one_line(getattr(option, "parts", {}).get("text", option))]
+    return any(said.rstrip(".") == text.rstrip(".") or said.endswith((".", "!")) and text.startswith(said + " ")
+               for text in texts)
 
 
 def choice_named(ident, words, options):
-    """The position of the one option a reply to the card ident names by its letter or its whole text, or None. A
-    letter counts beside the card's number, or at the start of the reply where no word can be meant."""
+    """The position of the option a reply to the card ident picks, when the reply does nothing but pick it, or None.
+    A reply that rejects an option, names a second one or adds anything is for the lead to read."""
     said = one_line(words)
     for index, option in enumerate(options):
         if said in (one_line(option), one_line(getattr(option, "parts", {}).get("text", option))):
             return index
-    asked = ident.replace("D", "D?") if PICKS_ONLY.fullmatch(said) else ident
-    found = re.findall(rf"(?<!\w)(?<!not )(?<!n't ){asked}(?:\s*[:=.-]\s*|\s+option\s+|\s*)"
-                       r"(?:\(([a-z])\)|([a-z])(?![\w'’])(?!(?<=\s[ai])\s+\w))", said, re.I)
-    if not found:
-        found = re.findall(r"^(?:option\s+)?\(([a-z])\)|^option\s+([a-z])(?![\w'’])|^([a-z])(?=[.,:;]?\s*$|[.,:;]\s)",
-                           said, re.I)
-    named = {ord("".join(groups).lower()) - ord("a") for groups in found}
-    return named.pop() if len(named) == 1 and max(named) < len(options) else None
+    own, named = str(number(ident)), set()
+    if found := BOTH.fullmatch(said):
+        named = {found[3]} if own in (found[1], found[2]) else set()
+    elif PICKS_ONLY.fullmatch(said):
+        named = {letter_said for ident_said, letter_said in EACH_PICK.findall(said) if ident_said == own}
+    elif (found := ONE_PICK.fullmatch(said)) and found["number"] in (None, own):
+        picked, rest = found["bracketed"] or found["bare"], found["rest"].strip()
+        index = ord(picked.lower()) - ord("a")
+        if COURTESY.fullmatch(rest) or index < len(options) and quotes(options[index], rest):
+            named = {picked}
+    positions = {ord(one.lower()) - ord("a") for one in named}
+    return positions.pop() if len(positions) == 1 and max(positions) < len(options) else None
+
+
+def words_pick(entry, words):
+    """The position of the option an answer's words pick by themselves, "All recommended" included, or None."""
+    said = words.strip().removesuffix(".").casefold().split()
+    if said == ["all", "recommended"] and not entry["recommendation"].startswith(NO_RECOMMENDATION + " "):
+        named = flagged(entry["recommendation"], entry["options"])
+        return named and named[0]
+    return choice_named(entry["id"], words, entry["options"])
 
 
 def settled(entry):
-    """The details an answer's own words give: the option they name and its text, which is what holds."""
+    """The details an answer's own words give: the option they pick and its text, which is what holds."""
     index = choice_named(entry["id"], entry["ruling"]["text"], entry["options"]) \
         if entry["status"] == "answered" else None
     return {} if index is None else chosen(entry, index)
@@ -2515,22 +2541,28 @@ def cmd_answer(args):
     said = ""
     if isinstance(ledger, Ledger):
         detail = ledger.details.setdefault(entry["id"], {})
-        index = None
-        if args.choice != "other":
-            if entry["options"]:
-                index = choice_from(args.choice, entry)
-            elif args.choice:
-                raise Refusal(f"nothing was saved: {entry['id']} has no options, so it takes no --choice")
+        index = by_words = None
+        if entry["options"]:
+            by_words = words_pick(entry, entry["ruling"]["text"])
+            if args.choice is None and by_words is None:
+                raise Refusal(f"nothing was saved: the words do not by themselves pick one option of {entry['id']}. "
+                              "Pass --choice LETTER for the option you read in them, or --choice other, with --holds "
+                              "SENTENCE for what now holds; the words are kept as written and are not in force until "
+                              "the owner has seen that sentence")
+            if args.choice != "other":
+                index = by_words if args.choice is None else choice_from(args.choice, entry, by_words)
+        elif args.choice and args.choice != "other":
+            raise Refusal(f"nothing was saved: {entry['id']} has no options, so it takes no --choice")
         if index is not None:
+            detail["choice"] = index
+        if index is not None and index == by_words:
             if args.holds is not None:
                 raise Refusal(f"nothing was saved: the words pick ({letter(index)}), whose text is what holds; leave "
                               "--holds out, or pass --choice other when the answer says more than the pick")
             detail.update(chosen(entry, index))
             said = f": ({letter(index)}) {one_line(detail['holds']).rstrip('.')}"
-        elif entry["options"] or own:  # in the owner's own words, so not in force until they see what holds
+        elif entry["options"] or own:  # the lead's reading, so not in force until the owner sees what holds
             entry["reading"] = {"holds": holds, "shown": None, "vetoed": []}
-            if args.choice != "other":
-                said = "; its words name no option, so none is recorded as chosen"
         declared = [ident for ident in detail.get("supersedes", []) if ruled(find(ledger, ident, path, history=True))]
         named = {item["id"] for item in parts}
         parts += [item for item in detail.get("supersedes_part", []) if item["id"] not in named
@@ -2592,26 +2624,21 @@ def reword(args, path, ledger, entry):
         raise Refusal(f"nothing was saved: {entry['id']} already holds the owner's words and where they said them; "
                       "pass --holds alone")
     rewritten(ledger, entry, holds_from(args.holds))
+    if args.choice == "other":
+        ledger.details.get(entry["id"], {}).pop("choice", None)
     save(path, ledger)
     print(f"{entry['id']}: To confirm. {confirm_step(entry)}")
 
 
-def choice_from(given, entry):
-    """The position of the option an answer picks: the one --choice gives, or the one the owner's words name."""
-    index = choice_named(entry["id"], entry["ruling"]["text"], entry["options"])
-    said = entry["ruling"]["text"].strip().removesuffix(".").casefold().split()
-    if index is None and said == ["all", "recommended"] and not entry["recommendation"].startswith(NO_RECOMMENDATION + " "):
-        named = flagged(entry["recommendation"], entry["options"])
-        index = named and named[0]
-    if given is None:
-        return index
+def choice_from(given, entry, by_words):
+    """The position of the option --choice gives, refused when the words alone pick another."""
     found = re.fullmatch(r"\(?([a-z])\)?", given.strip(), re.I)
     at = ord(found[1].lower()) - ord("a") if found else -1
     if not 0 <= at < len(entry["options"]):
         raise Refusal(f"nothing was saved: --choice {given} names no option; {entry['id']} has (a) to "
                       f"({letter(len(entry['options']) - 1)})")
-    if index not in (None, at):
-        raise Refusal(f"nothing was saved: --choice {given} is not what the owner's words name, ({letter(index)}); "
+    if by_words not in (None, at):
+        raise Refusal(f"nothing was saved: --choice {given} is not what the owner's words name, ({letter(by_words)}); "
                       "leave --choice out")
     return at
 
@@ -2666,6 +2693,7 @@ def veto_reading(args, path, ledger, entry):
     entry["reading"]["vetoed"].append({"holds": entry["reading"]["holds"], "words": ruling["text"],
                                        "where": ruling["where"], "at": ruling["at"]})
     rewritten(ledger, entry, "")
+    ledger.details.get(entry["id"], {}).pop("choice", None)  # the owner rejected the reading that chose it
     save(path, ledger)
     print(f"{entry['id']}: the sentence is vetoed. To confirm. {confirm_step(entry)}")
 
