@@ -71,8 +71,10 @@ class RulingFollowUp(goals.GoalRuns):
         for kind in ("work", "referral", "none"):
             with self.subTest(kind=kind):
                 follow = self.run_printed(step, kind)
+                self.enter()
                 self.assertEqual(self.held(), {})
                 self.decide("drop", follow, "--reason", "Ask again")
+                self.enter()
                 self.assertEqual(list(self.held()), [key])
 
     def test_the_turn_end_hook_and_a_paused_run_still_hold_the_ruling(self):
@@ -85,22 +87,35 @@ class RulingFollowUp(goals.GoalRuns):
                 "--text", "Pause until Monday", *self.writer())
         self.assertEqual(list(self.held()), ["D1"])
 
-    def test_only_what_this_entry_recorded_is_held(self):
-        key = self.ask()
-        card = self.show(key)
-        self.reply(card, "choice", "Use UTC")
-        self.enter()
-        self.assertEqual(self.held(), {})
-        self.ok("reply-card", "--source-ref", "choice", "--principal", "owner", "--conversation", "lead",
-                "--text", "Use UTC", *self.writer())  # repeating an earlier record does not make it new
-        self.assertEqual(self.held(), {})
+    def test_resume_releases_no_ruling_this_run_recorded(self):
+        key = self.answered()
+        step = self.held()[key]
+        for times in (1, 2):
+            with self.subTest(resumes=times):
+                self.enter()
+                self.assertEqual(self.held(), {key: step})
+                self.assertIn(step, self.ok("next")["doNow"])
 
         other = self.ask("Which calendar?")
         self.decide("shown", other, "--where", "lead")
         self.decide("answer", other, "--ruling", "Use UTC", "--source", "owner", "--where", f"reply-{other}")
-        self.assertEqual(self.held(), {})  # answered in the ledger, and this run has not recorded it
+        self.assertEqual(list(self.held()), [key])  # answered in the ledger, and this run has not recorded it
         self.link_answer(other, purpose="design")
+        self.assertEqual(list(self.held()), [key, other])
+        self.decide("supersede", key, "--by", other, "--reason", "The calendar settles the zone")
         self.assertEqual(list(self.held()), [other])
+
+    def test_a_ruling_recorded_without_the_mark_is_never_held(self):
+        key = self.answered()
+        self.assertEqual(list(self.held()), [key])
+        path, = (self.workspace.parent / "goals").glob("*.json")
+        record = json.loads(path.read_text())
+        del record["rulings"][key]["recordedIn"]  # as the recorder wrote it before it marked rulings
+        path.write_text(json.dumps(record))
+        self.enter()
+        self.ok("reply-card", "--source-ref", "choice", "--principal", "owner", "--conversation", "lead",
+                "--text", "Use UTC", *self.writer())  # repeating an earlier record does not make it new
+        self.assertEqual(self.held(), {})
 
     def test_a_veto_and_a_deferral_are_not_rulings(self):
         choice = self.decide("add", "--kind", "decided", "--question", "Use UTC.", "--why", "Dates agree.")
