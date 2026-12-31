@@ -272,6 +272,32 @@ class NoReader(Unobserved):
                 self.link(key, where=f"reply-{key}")
                 del self.env[name]
 
+    def owner_views(self):
+        """What the owner is shown: the two files, and what the two commands that write them print."""
+        report, status = self.ok("report"), self.ok("status")
+        return {"report.md": (self.workspace / "report.md").read_text(),
+                "status.json": json.loads((self.workspace / "status.json").read_text())["notice"],
+                "report": report.get("leadsWord", ""), "status": status.get("leadsWord", "")}
+
+    def test_the_owner_is_shown_which_run_takes_the_leads_word(self):
+        for view, text in self.owner_views().items():
+            with self.subTest(view=view):
+                self.assertRegex(text, r"in run one, .*delivery, design rulings and goal approval rest on the lead's word")
+                line, = [n for n in self.ok("next")["notices"] if LEADS_WORD in n]
+                self.assertNotRegex(line, ONE_HARNESS)
+
+    def test_the_card_of_a_lead_with_two_runs_names_the_one(self):
+        goal = json.loads((self.workspace / "parent.json").read_text())["goal"]
+        self.harness = "Amp"
+        self.use("two")
+        self.plan(self.research, self.review, rootSlug="two", repoUrl=None, baseBranch=None,
+                  acceptanceCriteria=["Do not invent a date"])
+        self.ok("init", "--goal", goal)
+        line = json.loads(self.resume_card())["leadsWord"]
+        self.assertIn("run one", line)
+        self.assertNotIn("two", line)
+        self.assertNotIn(LEADS_WORD, "".join(self.owner_views().values()))
+
     def test_resume_and_next_say_that_the_leads_word_is_taken(self):
         self.env["CLAUDE_CODE_SESSION_ID"] = "other"
         line, = [n for n in self.ok("next")["notices"] if LEADS_WORD in n]

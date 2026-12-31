@@ -2019,6 +2019,14 @@ class Run:
                           f"{referral}, or {nothing}.")
         return out
 
+    def leads_word(self):
+        """The line the owner and the lead are shown in a run that takes the lead's word, or None."""
+        if not sibling("intake").takes_leads_word(self):
+            return None
+        approval = getattr(self, "goal", {}).get("approval") or {}
+        what = "delivery and design rulings" if approval.get("verifiedBy") else "delivery, design rulings and goal approval"
+        return sibling("persistence").LEADS_WORD.format(run=self.workspace.name, what=what)
+
     def unlinked_rulings(self):
         """In a run that takes the lead's word, each answered ask of this run still to be linked: the command that
         links it, and what holds its tasks until then."""
@@ -2214,7 +2222,8 @@ class Run:
         elapsed = round(hours_since(self.meta["startedAt"], self.at), 2)
         live = [r for r in self.rows.values() if r["status"] != "pruned"]
         active = [r for r in live if not self.superseded(r["name"])]  # a superseded task's replacements carry its work
-        notices = [sibling("persistence").LEADS_WORD] if sibling("intake").takes_leads_word(self) else []
+        leads_word = self.leads_word()
+        notices = [leads_word] if leads_word else []
         if budget and budget["reason"]:
             notices.append(budget["reason"] + " Record the owner's ruling with budget --decision D#.")
         if self.upgraded:
@@ -2371,7 +2380,7 @@ class Run:
                                              and not self.moved(r) for r in active)
             and (self.settings.get("seatPlan") or quality is None or quality.get("allCovered") is True),
             "acceptance": self.acceptance(quality, observed),
-            "attention": self.state["attention"], "notices": notices,
+            "attention": self.state["attention"], "notices": notices, "leadsWord": leads_word,
         }
         for item in out["toClose"]:
             if self.tracks_closeout or item["askOwner"]:
@@ -4799,6 +4808,8 @@ def report_text(run, out):
     lines = [f"# {head}: {run.meta['runId']}", "", f"Goal: {goal[0] if goal else '(none on record)'}", "",
              f"As of {now()[:16].replace('T', ' ')} UTC. {len(live)} task(s): {tally or 'none'}"
              f"{f'; {pruned} removed from the plan' if pruned else ''}.", ""]
+    if out["leadsWord"]:
+        lines += [out["leadsWord"], ""]
     if "lifecycle" in out:
         inventory = out["lifecycle"]["counts"]
         backup = out["backup"]
@@ -5027,7 +5038,8 @@ def cmd_report(args):
         run.plan_current()
         out = run.write_views(reported=True)
         sibling("persistence").saved(run.workspace)
-    return {"ok": True, "report": str(run.report_path()), "status": str(run.status_path()), "settled": out["settled"]}
+    return {"ok": True, "report": str(run.report_path()), "status": str(run.status_path()), "settled": out["settled"],
+            **({"leadsWord": out["leadsWord"]} if out["leadsWord"] else {})}
 
 
 def handoff_problems(text, verifier=False, target=None, candidate=None):
@@ -5469,10 +5481,11 @@ def cmd_status(args):
     with Lock(args.workspace):
         run = Run(args.workspace)
         run.plan_current()
-        run.write_views(link_prefix=args.link_prefix, status_out=args.out)
+        out = run.write_views(link_prefix=args.link_prefix, status_out=args.out)
         sibling("persistence").saved(run.workspace)
     path = Path(args.out) if args.out else run.status_path()
-    return {"ok": True, "status": str(path), "tasks": len(run.rows)}
+    return {"ok": True, "status": str(path), "tasks": len(run.rows),
+            **({"leadsWord": out["leadsWord"]} if out["leadsWord"] else {})}
 
 
 # --------------------------------------------------------------------------
@@ -6179,6 +6192,8 @@ def status_record(run, out, link_prefix=None):
         publication = out["decisions"].get("publication")
         if publication and not publication["ready"]:
             notice.append(f"Decision page not current. {publication['action']}")
+    if out["leadsWord"]:
+        notice.append(out["leadsWord"])
     record["notice"] = " ".join(notice)
     history = [f"{at[:16].replace('T', ' ')} UTC: {what}" for at, what in recent_changes(run)]
     if history:
