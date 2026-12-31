@@ -370,6 +370,14 @@ class Reason(FormsTest):
                         written = json.loads(self.ok("new", "--from", ident).out)
                         self.assertEqual(written["options"][1]["recommended"], {"because": given})
 
+    def test_a_shown_card_reads_the_same_after_later_saves(self):
+        self.start(8)
+        ident = self.reasoned("their results are kept")
+        self.ok("shown", ident, "--where", "reply 1")
+        card = self.card(ident)
+        self.ok("answer", ident, "--ruling", f"{ident}b")  # the save rebuilds the record from the printed card
+        self.assertEqual(self.card(ident), card)
+
     def test_migrate_prints_each_card_as_it_read_before(self):
         self.start(7)
         self.reasoned("their results are kept")
