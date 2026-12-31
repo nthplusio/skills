@@ -44,7 +44,7 @@ Either way, move a replacement chain in order, so each successor has a higher nu
 A flag value that starts with `-` needs the `--flag=VALUE` form. Ids are `D1`, `D2` and so on, never reused. Each command exits 0 on success and 1 on a refusal.
 
 - `new --template NAME` prints a JSON form with a hint in each field; a hint you leave in counts as not given.
-  - `choice`: two or more options, each with its `then`. `approval`: exactly two, approve and hold, where `then` is optional. `action`: steps only the owner can take. `direction`: what the owner said unprompted, with your `holds` sentence. `decided`: a choice you made without asking.
+  - `choice`: two or more options, each with its `then`. `approval`: two or more, `then` optional. `action`: steps only the owner can take. `direction`: what the owner said unprompted, with your `holds` sentence. `decided`: a choice you made without asking.
   - Flag at most one option `recommended`, with `because`; with none, give `no_recommendation`. Never name an option by its letter: what one does to the example goes in its own `in_example`.
   - `blocks` names each piece of work that waits, a task of a run as `<rootSlug>/<task>`, such as `decision-ledger/final-check`, since every run has a `final-check`. `after` names open asks the owner should answer first.
   - `new --from ID` prints the form that holds a decision's card.

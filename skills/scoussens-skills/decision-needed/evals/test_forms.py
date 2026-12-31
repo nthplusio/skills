@@ -31,7 +31,7 @@ FILLED = {
                 "why": "The reports rarely change.", "undo": "set the cache time to zero"},
 }
 # For each template, a part it requires and the words that name it when it is missing.
-REQUIRED = {"choice": ("now", "now is missing"), "approval": ("options", "exactly two options"),
+REQUIRED = {"choice": ("now", "now is missing"), "approval": ("options", "two or more options"),
             "action": ("if_wait", "if_wait is missing"), "direction": ("holds", "holds is missing"),
             "decided": ("undo", "undo is missing")}
 
@@ -397,6 +397,30 @@ class ChangingACard(FormsTest):
                 done = self.give("edit", "D3", json.loads(self.ok("new", "--from", "D3").out))
                 self.assertEqual(done.code, 0, done.err)
                 self.assertEqual(self.card("D3"), card)
+
+    def test_three_exact_options_go_on_the_approval_form_and_save_back(self):
+        options = [{"text": "Keep: Ship daily."}, {"text": "Change to: Ship weekly."}, {"text": "Retire it."}]
+        form = dict(FILLED["approval"], options=options)
+        for version in (7, 8):
+            with self.subTest(version=version):
+                self.start(version)
+                self.saved(form)
+                card = self.card("D2")
+                self.assertIn("  - (c) Retire it.\n", card)
+                written = json.loads(self.ok("new", "--from", "D2").out)
+                self.assertEqual((written["template"], [option["text"] for option in written["options"]]),
+                                 ("approval", [option["text"] for option in options]))
+                done = self.give("edit", "D2", written)
+                self.assertEqual(done.code, 0, done.err)
+                self.assertEqual(self.card("D2"), card)
+
+    def test_a_blank_block_is_refused_rather_than_clearing_what_waits(self):
+        self.start(7)
+        self.saved(self.choice(blocks=["lint"]))
+        self.ok("shown", "D2", "--where", "reply 1")
+        before = self.files()
+        self.refused(self.give("replace", "D2", self.choice(why="It moved.", blocks=[" "])), "blank name")
+        self.assertEqual(self.files(), before)
 
     def test_a_recommendation_that_names_no_option_is_never_saved_as_its_opposite(self):
         # The fixture's D2 recommends in free text, as `add --recommendation` used to record it.

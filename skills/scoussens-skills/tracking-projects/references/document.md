@@ -142,7 +142,7 @@ field, and any field over its word cap, which the blank form gives.
 | Why it's asked | `why` | What made this a question and who raised it | yes |
 | Now | `now` | Where things stand today | yes |
 | Example | `example` | One real input the options treat differently | no |
-| Options | `options`: `text`, `then` | The real alternatives and consequences, written without letters. The card letters them (a), (b). `approval` takes exactly two, and `then` is optional | two or more, unless the ask has steps |
+| Options | `options`: `text`, `then` | The real alternatives and consequences, written without letters. The card letters them (a), (b). `approval` takes two or more, and `then` is optional | two or more, unless the ask has steps |
 | What you do, If you wait | `steps`, `if_wait` | On the `action` form, for what only the owner can take: the exact steps in order, and what happens if they wait | in place of options |
 | Tradeoff | `recommended.gives_up` | What the recommendation gives up and why that is acceptable | no |
 | Holding up | `blocks` | Each thing that waits on the ruling. The card prints "nothing yet" without one | no |

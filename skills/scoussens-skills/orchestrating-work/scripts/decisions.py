@@ -70,7 +70,7 @@ without one, a block counts only as a block. With more than one ask open, each c
 gives its place and the counts behind it.
 
 A decision is written on a form. `new --template NAME` prints one with a hint in each field: `choice` between two or
-more options, `approval` with exactly two, `action` for steps only the owner can take, `direction` for what the owner
+more options, `approval` between two or more that need no `then`, `action` for steps only the owner can take, `direction` for what the owner
 said unprompted, which is recorded as answered, and `decided` for a choice made without asking. `submit FILE` checks
 the whole form, names every fault in one refusal and saves nothing on a fault. An option holds its `text`, `then`, what
 happens if the owner picks it, and on at most one of them `recommended`, with `because` and `gives_up`; a form that flags
@@ -2059,9 +2059,8 @@ def form_problems(template, form, in_parts):
         if template == "choice" and len(options) < 2:
             out.append(f"a choice has two or more options, and this form has {len(options)}; add each real alternative, "
                        "or record a choice you made yourself on the decided form")
-        if template == "approval" and len(options) != 2:
-            out.append(f"an approval has exactly two options, approve and hold, and this form has {len(options)}; use "
-                       "the choice form for more")
+        if template == "approval" and len(options) < 2:
+            out.append(f"an approval has two or more options, such as approve and hold, and this form has {len(options)}")
         out += [f'options[{index}] has no "then"; say what happens if the owner picks it'
                 for index, option in enumerate(form["options"] if template == "choice" and options else [])
                 if "then" not in option and not {("options", index), ("options", index, "then")} & named]
@@ -2156,10 +2155,10 @@ def cmd_new(args):
                                                            ask.get("why", ""), re.S)
         if line:
             ask = {**ask, "by": line[1], "why": line[2], "undo": line[3]}
-        # Two options that a choice form could not take back fit the approval form, which needs no then.
+        # Options that a choice form could not take back fit the approval form, which needs no then.
         template = detail.get("template") or ("decided" if entry["kind"] == "decided" else
                                               "action" if entry["steps"] else
-                                              "approval" if len(options) == 2 and not all("then" in o for o in options)
+                                              "approval" if not all("then" in o for o in options)
                                               else "choice")
         form = blank_form(template, in_parts)
         form.update({name: value for name, value in {**ask, "tags": detail.get("tags")}.items() if value and name in form})
@@ -2189,8 +2188,10 @@ def cmd_submit(args):
     in_parts = isinstance(ledger, Ledger)
     template, form = form_from(args)
     hints = hints_in(blank_form(template, True)) | hints_in(blank_form(template, False))
+    blank = isinstance(form.get("blocks"), list) and any(str(name).strip() == "" for name in form["blocks"])
     form = filled({key: value for key, value in form.items() if key != "template"}, hints) or {}
     faults = form_problems(template, form, in_parts)
+    faults += ["blocks holds a blank name; name the work that waits, or leave it out"] if blank else []
     args.kind = "decided" if template == "decided" else "ask"
     old = find(ledger, args.edit or args.replace, path) if args.edit or args.replace else None
     if old:
@@ -3357,7 +3358,7 @@ def build_parser():
     p.add_argument("passed", nargs="*")
     p.set_defaults(func=cmd_add_gone)
     p = command("new", cmd_new, help="print a form to fill for one decision")
-    p.add_argument("--template", choices=FORMS, help="choice: between options. approval: yes or hold. action: only the "
+    p.add_argument("--template", choices=FORMS, help="choice: between options. approval: yes or hold, or options kept as written. action: only the "
                    "owner can do it. direction: the owner said it unprompted. decided: a choice you made")
     p.add_argument("--from", dest="source", metavar="ID", help="the form that holds this decision's card, to change")
     p = command("submit", cmd_submit, help="check a filled form and save it as a decision")

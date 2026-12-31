@@ -509,7 +509,7 @@ class Edit(CliTest):
         self.ok("shown", "D3", "--where", "reply 2")
         before = {p: p.read_bytes() for p in self.ledger.parent.iterdir()}
         one = [{"text": "only", "recommended": {"because": "It comes first."}}]
-        for changes, flags, reason in (({"options": one}, (), "exactly two options"), ({"after": ["D3"]}, (), "circle"),
+        for changes, flags, reason in (({"options": one}, (), "two or more options"), ({"after": ["D3"]}, (), "circle"),
                                        ({"blocks": [5]}, (), "blocks[0]"), ({}, ("--at", "bad"), "--at")):
             form = self.card_form("D1", question="Revised?", **changes)
             self.refused(self.send(form, "replace", "D1", *flags), reason)
@@ -1431,8 +1431,7 @@ class Limits(CliTest):
         only = {"text": "only one", "then": "Done."}
         self.refused(self.send(base), "two or more options", "has 0")
         self.refused(self.send(dict(base, options=[only])), "two or more options", "has 1")
-        for count in (1, 3):
-            self.refused(self.send(dict(base, template="approval", options=[only] * count)), "exactly two options")
+        self.refused(self.send(dict(base, template="approval", options=[only])), "two or more options", "has 1")
         self.refused(self.send(dict(base, template="action", if_wait="x")), "steps is missing")
         self.refused(self.send(dict(whole(), steps=["s"])), "no field steps")
         self.refused(self.send(dict(whole(), if_wait="x")), "no field if_wait")
@@ -1457,7 +1456,7 @@ class Limits(CliTest):
                      "why is 41 words")
         one = self.card_form("D1")
         one["options"] = one["options"][:1]
-        self.refused(self.send(one, "edit", "D1"), "exactly two options")
+        self.refused(self.send(one, "edit", "D1"), "two or more options")
         self.assertEqual(self.ledger.read_bytes(), before)
 
     def test_check_names_a_card_edited_by_hand_past_what_a_form_accepts(self):

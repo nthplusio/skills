@@ -2760,10 +2760,10 @@ def choices(options, because, recommend=0):
 
 
 def asked(question, options=OPTIONS, *, because=BECAUSE, recommend=0, why=WHY, now=NOW, blocks=(), after=()):
-    """The arguments that save an ask: submit and its form. Two options go on the approval form, which keeps each as
-    given. More go on the choice form, which wants a then for each: the last sentence of the option."""
+    """The arguments that save an ask: submit and its form. Two options, or any of one sentence, go on the approval
+    form, which keeps each as given. More go on the choice form, with the last sentence of each option as its then."""
     template, listed = "approval", choices(options, because, recommend)
-    if len(listed) > 2:
+    if len(listed) > 2 and all(". " in option["text"] for option in listed):
         template = "choice"
         for option in listed:
             option["text"], option["then"] = option["text"].rsplit(". ", 1)

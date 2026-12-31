@@ -186,6 +186,10 @@ class CardFixture(RequestFixture):
     def show(self, key="D1", options=("Use UTC", "Keep local time"), *, at=None, question="Which time zone?",
              claim=False, block="one/dates"):
         self.ledger(*ask_card(question, options, block=block))
+        return self.present(key, at=at, claim=claim)
+
+    def present(self, key, *, at=None, claim=False):
+        """The lead's message that shows a written card, claimed first or marked as shown."""
         self.ledger("render")
         if claim:
             self.ok("review-decisions", "--impact", "Check the dates", "--area", "R1", "research", "dates")
@@ -2700,23 +2704,61 @@ class RequirementCards(CardFixture):
         ask, add = f"Change requirement R1 in run one for goal {self.goal}?", f"Add a requirement to run one for goal {self.goal}?"
         self.ledger(*asked(ask, (change, keep), because="It fits.", why="Sources differ", now="Unsettled",
                            blocks=["one/dates"]))
-        ledger = self.root / ".nthplusio-skills/decisions.json"
         for question, *options in (("Change requirement R1?", change, keep), (ask.replace("run one", "run two"), change, keep),
                                    (ask.replace(self.goal, self.goal + "-extra"), change, keep), (ask.replace("R1", "R9"), change, keep),
                                    (ask, change, "Leave it."), (ask, change, keep, "Decide later."), (ask, change, "Keep: Cite two"),
                                    (ask, change, "Keep: Cite four sources."), (ask, f"Change to: {self.second}", keep),
                                    (ask, "Retire all of R2.", keep), (add, "Add: Name each source.", "Skip it."), (ask, change, keep)):
             with self.subTest(question=question, options=options):
-                self.ledger("edit", "D1", asked(question, options[:2], because="It fits.", why="Sources differ",
+                self.ledger("edit", "D1", asked(question, options, because="It fits.", why="Sources differ",
                                                 now="Unsettled", blocks=["one/dates"])[1])
-                if options[2:]:  # a form gives a third option a then, which would change the words the recorder reads
-                    saved = json.loads(ledger.read_text())
-                    saved["entries"][0]["options"] += options[2:]
-                    ledger.write_text(json.dumps(saved))
                 self.ledger("render")
                 self.ok("review-decisions", "--impact", "Review sources", "--area", "R1", "research", "dates")
                 claim = self.ok if (question, options) == (ask, [change, keep]) else self.refused
                 claim("claim-card", "--decision", "D1", *self.writer())
+
+
+class ThreeExactOptions(CardFixture):
+    """A launch-limit or requirement card with three options, written through new and submit."""
+    version = 7
+    first, second, third, new = RequirementCards.first, RequirementCards.second, RequirementCards.third, RequirementCards.new
+    begin, state_plan = RequirementCards.begin, RequirementCards.state_plan
+    tap, amend, requirements = RequirementCards.tap, RequirementCards.amend, RequirementCards.requirements
+
+    def offer_third(self, question, options, *, quoted=False):
+        """Write the card on the approval form, claim and deliver it, and answer with its third option. A launch
+        limit takes the whole option beside the letter."""
+        if self.version == 8:
+            self.ledger("import", "--question", "Keep the old notes?", "--ruling", "No", "--at", ago(0))
+            self.ledger("migrate")
+        form = json.loads(self.ledger("new", "--template", "approval"))
+        form.update(question=question, why="Dates differ", now="Unsettled", blocks=["one/dates"],
+                    options=[{"text": text} for text in options])
+        form["options"][0]["recommended"] = {"because": "It fits."}
+        key = self.ledger("submit", test_run.filed(form))
+        card = self.present(key, claim=True)
+        self.publish(card)
+        self.ok("reconcile-card", "--claim", self.claim, "--receipt", f"card-{key}", *self.writer())
+        self.tap(f"{key}c. {options[2]}" if quoted else f"{key}c", card)
+        return key
+
+    def test_the_third_option_of_a_launch_card_sets_its_limit(self):
+        options = (*self.launch_options(), self.launch_options(3)[0])
+        key = self.offer_third(f"Worker start limit for goal {self.goal}?", options, quoted=True)
+        self.ok("budget", "--decision", key, "--ceiling", "3", *self.writer())
+        self.assertEqual(self.ok("next")["launchBudget"]["ceiling"], 3)
+
+    def test_the_third_option_of_a_requirement_card_retires_it(self):
+        options = (f"Keep: {self.second}", f"Change to: {self.new}", "Retire all of R1.")
+        key = self.offer_third(f"Change requirement R1 in run one for goal {self.goal}?", options)
+        self.amend("--text", self.new, key=key, refused="Pass --retire")  # not what the second option offers
+        self.amend("--retire", key=key)
+        self.assertEqual(self.requirements(), {})
+
+
+class ThreeExactOptionsByRecord(ThreeExactOptions):
+    """The same on a version 8 ledger, where each decision is its own file."""
+    version = 8
 
 
 class AmpAuthority(CardFixture):
