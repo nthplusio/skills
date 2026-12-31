@@ -374,11 +374,14 @@ def evaluate(snapshot, now):
 
     def close(items):
         if tracked:
-            return (f"Retain the evidence of {', '.join(item['agentId'] for item in items)}, then `{snapshot['reconcile']}`. "
+            free = [item["agentId"] for item in items if "storeHold" not in item]
+            held = [item["agentId"] for item in items if "storeHold" in item]
+            return (f"Retain the evidence of {', '.join(free or held)}, then `{snapshot['reconcile']}`. "
                     "Batch pending approvals. " +
                     ("For a new archive confirm uniqueEvidence: [] first, then use effect --intend archive, "
                      "--check, observe and --settle. Never infer closure from idle."
-                     if any("storeHold" not in item for item in items) else snapshot["retireHold"]))
+                     + (f" Waiting for a store: {', '.join(held)}." if held else "")
+                     if free else snapshot["retireHold"]))
         return " ".join(f"Close {item['agentId']} ({item['task'] or 'adopted: ' + str(item['adopted'])}): fetch what "
                         "closing.retain names, close it with the harness's own tool as closing.how says, then "
                         f"`{snapshot['close']} --handle-id {shlex.quote(item['agentId'])}`." for item in items)

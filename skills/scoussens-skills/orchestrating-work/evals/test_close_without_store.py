@@ -145,6 +145,16 @@ class Safe(Closing):
             self.assertIn("Hold external effects until a verified durable checkpoint exists", why)
         self.assertEqual(len(self.ok("next")["pendingEffects"]), 1)
 
+    def test_the_advice_to_archive_names_only_the_workers_that_may_close(self):
+        self.open(build("done"), research("read"))
+        self.safe()
+        self.work("read")
+        steps = [step for step in self.ok("next")["doNow"] if "effect --intend archive" in step]
+        self.assertTrue(steps)
+        for step in steps:
+            self.assertIn("Retain the evidence of T-done, then", step)
+            self.assertIn("Waiting for a store: T-read.", step)
+
 
 class Held(Closing):
     """Each test closes the safe worker "done" beside the one that fails a condition."""
