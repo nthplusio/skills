@@ -2859,7 +2859,7 @@ def writer_check(run, writer):
 
 def run_token(workspace, ledger=None):
     """A short digest of state.json, plan.json and, when there is one, the repository's decision ledger, as they
-    are now. Any recorder write, plan edit or ledger change changes it, another skill's included, so a writing
+    are now, in every file that holds the ledger. A decision's notes file is not one. Any recorder write, plan edit or ledger change changes it, another skill's included, so a writing
     command that passes the token next printed proves it read the run as it stands. Without a ledger it is the
     digest of the first two alone, so tokens from before the ledger existed stay valid."""
     digest = hashlib.sha256()
@@ -2884,11 +2884,14 @@ def run_token(workspace, ledger=None):
         for parent in sibling("persistence").lineage(workspace):
             digest.update(sibling("persistence").encode(parent))
     if ledger is not None and os.path.lexists(ledger):
-        try:
-            digest.update(ledger.read_bytes())
-        except OSError as err:
-            digest.update(f"unreadable: {err}".encode())
-        digest.update(b"\0")
+        for file in sibling("decisions").ledger_files(ledger):
+            if file != ledger:
+                digest.update(file.name.encode() + b"\0")
+            try:
+                digest.update(file.read_bytes())
+            except OSError as err:
+                digest.update(f"unreadable: {err}".encode())
+            digest.update(b"\0")
     return digest.hexdigest()[:10]
 
 
@@ -2940,9 +2943,9 @@ def ledger_path(root):
 
 def read_ledger(path):
     """(the decision ledger, why it cannot be trusted). Both are None when there is none."""
-    if path is None or not os.path.lexists(path):
-        return None, None
     decisions = sibling("decisions")
+    if path is None or not (os.path.lexists(path) or decisions.record_paths(path)):
+        return None, None
     try:
         return decisions.load(path), None
     except decisions.Refusal as err:
