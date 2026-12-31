@@ -570,6 +570,8 @@ class Gates(Checkpoint):
                          ("awaiting_owner", "owner", True))
         self.assertEqual(waiting["gates"], [{"kind": "owner", "what": "a waits on the owner's answer", "asks": [ident]}])
         self.assertIn("end your turn", waiting["next"]["do"])
+        for command in ("reply-card", "link-ruling"):  # either records an answer so that it is held
+            self.assertIn(command, waiting["next"]["do"])
         self.decide("answer", ident, "--source", "owner", "--where", "owner message", "--ruling", "Target main.")
         self.link_answer(ident, "design")
         self.decide("consequence", ident, "--kind", "none", "--what", "The planned task covers it")
