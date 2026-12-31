@@ -3,7 +3,7 @@
 from contextlib import contextmanager, redirect_stderr, redirect_stdout
 from copy import deepcopy
 from datetime import datetime, timezone
-from itertools import product
+from itertools import count, product
 import io
 import json
 import os
@@ -2669,6 +2669,41 @@ class ChoiceLines(CardFixture):
             self.assertEqual(self.reconcile(claim, "report")["receipt"]["state"], "delivered")
         self.assertEqual(self.shown(), dict.fromkeys(claims, "report"))
         self.assertFalse({claim["id"] for claim in claims.values()} & set(self.owed()))
+
+    def test_a_lone_veto_of_a_line_the_owner_was_shown_is_recorded(self):
+        self.choose("Keep the newer date.", "Drop the appendix.")
+        claims = self.claim("D1", "D2")
+        report = self.sent("report", self.ledger("card", "D1"))
+        self.publish(report)
+        self.reconcile(claims["D1"], "report")
+        ledger = self.root / ".nthplusio-skills/decisions.json"
+        before = ledger.read_bytes()
+
+        number, conversation = count(), [report]  # the export only grows, as a real one does
+
+        def veto(words, *, before=False, call=None):
+            ref = f"reply-{next(number)}"
+            conversation.append(self.answer(words, protocolMessageID=ref,
+                                            **({"createdAt": ago(3)} if before else {})))
+            self.publish(*conversation)
+            self.enter()
+            done = (call or self.ok)("reply-card", "--source-ref", ref, "--principal", "owner", "--text", words,
+                                     *self.writer())
+            return done if call else ref
+
+        for words, when in (("veto D1, it is wrong", False), ("please veto D1", False), ("veto D1 and D2", False),
+                            ("veto D2", False), ("veto D1", True)):
+            with self.subTest(words=words, before_the_line=when):
+                self.assertIn("Ambiguous or qualified answer", veto(words, before=when, call=self.refused))
+                self.assertEqual(ledger.read_bytes(), before)
+        ref = veto("VETO d1.")
+        entry = json.loads(ledger.read_text())["entries"][0]
+        self.assertEqual((entry["status"], entry["ruling"]["text"], entry["ruling"]["where"]),
+                         ("vetoed", "VETO d1.", ref))
+        rows = [(r["kind"], r["part"]) for r in json.loads(self.lookup().stdout) if r["kind"] in ("ruling", "veto")]
+        self.assertEqual(rows, [("veto", "D1")])
+        self.ok("review-decisions", "--impact", "Reopen the date work", "--area", "R1", "research", "dates")
+        self.assertFalse(self.ok("next")["decisionQueue"]["reviewRequired"])
 
     def test_a_listing_releases_an_unsent_line_but_not_one_the_conversation_shows(self):
         self.choose("Keep the newer date.")

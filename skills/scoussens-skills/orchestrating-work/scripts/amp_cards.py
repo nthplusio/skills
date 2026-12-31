@@ -39,6 +39,7 @@ LETTER = r"(?:option\s+)?(?:\(([a-z])\)|([a-z]))"  # a card says how many of the
 CHOICE = re.compile(r"D?([1-9][0-9]*)\s*(?:[:=.-]\s*)?" + LETTER, re.I)
 BUTTON_CHOICE = re.compile(r"(?<!\w)" + CHOICE.pattern + r"(?!\w)", re.I)
 DONE = re.compile(r"D([1-9][0-9]*) (?:is )?done\.?", re.I)
+VETO = re.compile(r"veto D([1-9][0-9]*)\.?", re.I)
 COMMAND = re.compile(r"\b(?:(?:Allow|Deny) \S+ on \S+ for goal|Revoke \S+ for goal|(?:Pause|Resume|Cancel) goal) ")
 SEPARATOR = re.compile(r"(?:\s*[,;.]\s*(?:and\s+)?|\s+(?:and\s+)?)", re.I)
 LIMIT = "Worker start limit for goal "
@@ -403,7 +404,7 @@ def timeline(messages, ids, owner, thread, silent_calls=()):
         if role == "user" and unedited(message, thread):
             words = blocks[0].get("text")
             if intake.text(words) and not words.startswith(("[orchestrating-work:watchdog]", "Orchestration watchdog:")):
-                replies[ref] = {"at": at, "text": words, "count": len(cards), "start": start,
+                replies[ref] = {"at": at, "text": words, "count": len(cards), "start": start, "said": len(said),
                                 "latest": latest.copy(), "boundary": len(boundaries),
                                 "previousStamp": intake.digest([old_history.hexdigest(), old_start, owner, at, words]),
                                 "stamp": intake.digest([history.hexdigest(), start, owner, at, words])}
@@ -830,6 +831,23 @@ def recorded_reply(lead, host, source, permission):
     return {**reply, "stamp": permission["ampStamp"]}
 
 
+def line_veto(run, timeline, reply, recorded):
+    """The owner's lone "veto D1" against a choice line delivered to them here, as selections returns it. None when
+    it is anything else, and the reply is then read as any other."""
+    if not (veto := VETO.fullmatch(reply["text"].strip())):
+        return None
+    key = "D" + veto[1]
+    entry = next((e for e in (run.ledger or {}).get("entries", []) if e["id"] == key), None)
+    if (not entry or entry["kind"] != "decided" or entry["status"] not in ("standing", "vetoed")
+            or entry.get("supersededBy") or not decisions.delivered(entry)):
+        return None
+    where = recorded["shownIn"] if recorded else entry["shown"]["where"]
+    earlier = set(list(timeline["said"])[:reply.get("said")])
+    for ref, at, _ in exact_lines(timeline, {key: entry}):
+        if ref == where and ref in earlier and intake.moment(at) < intake.moment(reply["at"]):
+            return reply, {key: (entry, ref, at)}, {key: "veto"}
+
+
 def selections(run, host, source, *, recorded=None):
     timeline = host["ampTimeline"]
     if recorded:
@@ -838,6 +856,8 @@ def selections(run, host, source, *, recorded=None):
         reply = original_reply(run.lead, host, source)
     if not recorded and intake.all_recommended(reply["text"]):
         raise Refusal(intake.NUMBERED_REPLY)
+    if vetoed := line_veto(run, timeline, reply, recorded):
+        return vetoed
     confirming = reply["text"].startswith("Confirm ")
     latest = reply["latest"]
     if confirming:
@@ -971,10 +991,11 @@ def proof(run, host, source, principal, *, decision=None, part=None, words=None,
     if part is not None and decision not in scoped(run):
         raise Refusal("Check the decision's task blocks or plan.decisionIds in the correct run.")
     entry, ref, at = shown[decision]
-    if entry["status"] != "open" and decisions.in_force(entry) != "ruling":
-        raise Refusal("Check the current decision and ask about the replacement instead.")
     label = picks[decision]
-    option = reply["text"] if label in ("command", "done") else entry["options"][ord(label) - 97]
+    if label != "veto" and entry["status"] != "open" and decisions.in_force(entry) != "ruling":
+        raise Refusal("Check the current decision and ask about the replacement instead.")
+    whole = label in ("command", "done", "veto")  # the reply names no lettered option
+    option = reply["text"] if whole else entry["options"][ord(label) - 97]
     if entry["ruling"] and entry["ruling"]["text"] not in (reply["text"], option):
         original = entry["ruling"]["text"]
         try:
@@ -984,10 +1005,12 @@ def proof(run, host, source, principal, *, decision=None, part=None, words=None,
             same = reply["text"].startswith("Confirm ") and entry["ruling"]["text"] not in entry["options"]
         if not same:
             raise Refusal("Reconcile the ledger's conflicting option without overwriting it. " + CONFIRM)
-    permission = {"kind": "ruling", "scope": "goal", "goal": goal, "decision": decision, "choice": label,
-                  "card": presentation.revision(entry), "shownIn": ref, "shownAt": at,
-                  "ampStamp": reply["stamp"], **purpose(entry, reply["text"], run.goal, source if part is None else None,
-                                                        0 if label in ("command", "done") else ord(label) - 97)}
+    permission = {"kind": "veto" if label == "veto" else "ruling", "scope": "goal", "goal": goal,
+                  "decision": decision, "choice": label, "card": presentation.revision(entry), "shownIn": ref,
+                  "shownAt": at, "ampStamp": reply["stamp"]}
+    if label != "veto":
+        permission.update(purpose(entry, reply["text"], run.goal, source if part is None else None,
+                                  0 if whole else ord(label) - 97))
     if recorded and "batch" in recorded:
         permission["batch"] = recorded["batch"]
     # A multi-answer reply can have one request part and several distinct decision receipts.
@@ -1011,7 +1034,7 @@ def sources(run, host):
     for ref, at, key in dict.fromkeys(exact_lines(timeline, entries)):
         yield {"id": ref, "at": at, "kind": "card", "part": key}
     for source, reply in timeline["replies"].items():
-        if not reply["count"]:
+        if not reply["count"] and not VETO.fullmatch(reply["text"].strip()):  # no question card, and no veto
             continue
         try:
             _, _, picks = selections(run, host, source)
@@ -1027,5 +1050,5 @@ def sources(run, host):
             except Refusal:
                 continue
             permission = receipt["permission"]
-            yield {"id": source, "author": owner, "at": reply["at"], "kind": "ruling", "part": key,
-                   "purpose": permission["purpose"], "choice": permission["choice"], "shownIn": permission["shownIn"]}
+            yield {"id": source, "author": owner, "at": reply["at"], "kind": permission["kind"], "part": key,
+                   **{name: permission[name] for name in ("purpose", "choice", "shownIn") if name in permission}}

@@ -424,6 +424,20 @@ class ClaudeCards(ClaudeSession):
         entry = json.loads((self.root / ".nthplusio-skills/decisions.json").read_text())["entries"][0]
         self.assertEqual(entry["shown"]["where"], ref)
 
+    def test_a_typed_veto_of_a_shown_line_is_recorded(self):
+        self.ledger("add", "--kind", "decided", "--question", "Keep the newer date.", "--why", "Sources agree.")
+        self.plan(self.research, self.review, rootSlug="one", repoUrl=None, baseBranch=None,
+                  acceptanceCriteria=["Do not invent a date"], decisionIds=["D1"])
+        self.ok("sync", seen=False)
+        self.ledger("render")
+        self.ok("review-decisions", "--impact", "Check the dates", "--area", "R1", "research", "dates")
+        self.claim = self.ok("claim-card", "--decision", "D1", *self.writer())["receipt"][0]["id"]
+        self.deliver(self.show(self.ledger("card", "D1")))
+        ref = self.say("veto D1")
+        self.reply(ref, "veto D1")
+        entry = json.loads((self.root / ".nthplusio-skills/decisions.json").read_text())["entries"][0]
+        self.assertEqual((entry["status"], entry["ruling"]["where"]), ("vetoed", ref))
+
     def test_an_answer_to_a_shown_card_releases_its_task_until_it_is_rewound(self):
         card = self.show(self.ask(), stop="tool_use")
         self.add(type="assistant", message={"role": "assistant", "stop_reason": "tool_use",
