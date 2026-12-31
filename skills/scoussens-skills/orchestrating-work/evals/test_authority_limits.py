@@ -4,11 +4,16 @@ commit, CI results for the head, and nothing the owner did not answer."""
 import json
 import unittest
 
+import test_grant_by_letter
+import test_intake
 import test_kickoff_authority as authority
 from test_kickoff_authority import ALLOWS, INTO, STACKS, TOP, task
 from test_lifecycle import OWNER
-from test_run import BRIEF
-import quality  # test_run puts the skill's scripts on the path
+from test_run import BRIEF, ago, filed
+import kickoff  # test_run puts the skill's scripts on the path
+import quality
+
+S4 = [text for text, _ in kickoff.PUBLISH]
 
 
 class PushTarget(authority.Effects):
@@ -166,6 +171,24 @@ class MergeProof(authority.Stack):
         self.assertEqual(self.lifecycle()["grants"], [])
 
 
+class PlanEdit(authority.Effects):
+    def test_an_edit_of_the_plan_widens_nothing_and_a_narrower_one_holds_at_once(self):
+        none = {**ALLOWS, "pushBranches": False, "openPullRequest": False}
+        self.start(task("a"), authority=none)
+        self.plan(task("a"), authority=STACKS)
+        done = self.ok("sync", seen=False)
+        self.assertEqual(done["authority"], {**none, "mergeStack": False})
+        self.assertTrue(any("pushBranches, openPullRequest, mergeStack" in w for w in done["warnings"]), done["warnings"])
+        for action in ("push", "open-pr", "merge"):
+            self.assertIn("link-ruling", self.denied(action, "work"))
+        line, = [r for r in self.ok("next")["rules"] if r.startswith("Authority: ")]
+        self.assertIn("push branches no; open a pull request no", line)
+        self.assertTrue(line.endswith("Merging needs a grant."), line)
+        self.plan(task("a"), authority=none)
+        self.ok("sync", seen=False)
+        self.assertNotIn("link-ruling", self.denied("push", "work"))
+
+
 class Limits(authority.Stack):
     def test_a_cancelled_goal_authorizes_nothing(self):
         self.check()
@@ -213,6 +236,70 @@ class Limits(authority.Stack):
         op = self.merge()["operation"]["id"]
         self.rule("late", "push", f"refs/remotes/origin/{INTO}", "--deny")
         self.assertIn("prohibited push", self.refused("effect", "--check", op, *self.write_args()))
+
+
+class AskedAgain(test_intake.CardFixture):
+    """S4 put to the owner again on a decision card, in a run whose kickoff answers allowed nothing."""
+
+    def setUp(self):
+        super().setUp()
+        test_grant_by_letter.records_only(self.ledger)
+        self.said = []
+        self.edit(mergeStack=True, pushBranches=True, openPullRequest=True)
+
+    def edit(self, **allowed):
+        self.plan(self.research, self.review, rootSlug="one", repoUrl=None, baseBranch=None,
+                  acceptanceCriteria=["Do not invent a date"],
+                  authority={"pushBranches": False, "openPullRequest": False, "offLimits": [], **allowed})
+        return self.ok("sync", seen=False)["authority"]
+
+    def ask(self, key, *texts):
+        self.ledger("submit", filed({
+            "template": "approval", "question": "What may leave the workspace?", "why": "The kickoff answer was no.",
+            "now": "Two branches wait.", "no_recommendation": "It is your call.", "blocks": ["one/dates"],
+            "options": [{"text": text} for text in texts]}))
+        self.said.append(self.present(key))
+
+    def say(self, key, words):
+        ref = f"M-{len(self.said)}"
+        self.said.append(self.answer(words, protocolMessageID=ref))
+        self.publish(*self.said)
+        self.enter()
+        self.ok("reply-card", "--part", key, "--source-ref", ref, "--principal", "owner", "--text", words, *self.writer())
+
+    def open_pr(self, call):
+        return call("effect", "--intend", "open-pr", "--target", "work", *self.writer())
+
+    def test_the_owners_letter_on_the_same_options_widens_the_plan_and_a_later_one_narrows_it(self):
+        self.assertIn("link-ruling", self.open_pr(self.refused))
+        self.ask("D2", *S4)
+        self.say("D2", "D2d")
+        self.assertTrue(self.ok("sync")["authority"]["mergeStack"])
+        self.open_pr(self.ok)
+        self.assertIn("root is not a Git repository", self.refused("effect", "--intend", "push", "--target", "work", *self.writer()))
+        # The owner's edit of that message takes the permission away before any sync.
+        said = self.said[-1]
+        self.publish(self.said[0], {**said, "editedAt": ago(0), "protocolMessageVersion": 2})
+        self.refused("effect", "--intend", "open-pr", "--target", "other", *self.writer())
+        self.publish(*self.said)
+        self.ask("D3", *S4)
+        self.say("D3", "D3b")
+        self.assertIn("no authenticated grant", self.refused("effect", "--intend", "open-pr", "--target", "other", *self.writer()))
+        self.assertEqual(self.edit(pushBranches=True, openPullRequest=True)["openPullRequest"], False)
+
+    def test_an_answer_to_anything_else_widens_nothing(self):
+        self.ask("D2", "Yes, open pull requests.", "No.")
+        self.say("D2", "D2a")
+        self.assertFalse(self.edit(openPullRequest=True)["openPullRequest"])
+        self.open_pr(self.refused)
+
+    def test_a_run_from_before_comes_under_these_rules_by_the_same_answer(self):
+        self.edit_state(lambda state: state["run"].pop("kickoffAuthority"))
+        self.open_pr(self.refused)
+        self.ask("D2", *S4)
+        self.say("D2", "D2c")
+        self.edit(pushBranches=True, openPullRequest=True)
+        self.open_pr(self.ok)
 
 
 if __name__ == "__main__":

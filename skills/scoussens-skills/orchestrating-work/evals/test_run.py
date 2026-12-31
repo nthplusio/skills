@@ -857,8 +857,11 @@ class Authority(Workspace):
         self.assertIn("plan.json has changed since the last sync", self.refused("next"))  # the run holds what sync last read
         self.ok("sync")
         found = self.ok("next")
-        self.assertEqual(found["authority"], wider)
-        self.assertIn('authority changed from {"pushBranches": false', found["attention"][-1]["message"])
+        # What the owner's kickoff answers did not allow is reported and left out; the rest is taken.
+        self.assertEqual(found["authority"], {**wider, "pushBranches": False, "openPullRequest": False})
+        changed, left_out = (note["message"] for note in found["attention"][-2:])
+        self.assertIn('authority changed from {"pushBranches": false', changed)
+        self.assertIn("pushBranches, openPullRequest not taken", left_out)
 
 
 class Resume(Workspace):
@@ -1037,7 +1040,9 @@ class AgentKinds(Workspace):
         kinds = dict(delegate=[agent("cloud", workspace="isolated"), agent("worktree", workspace="selectable"),
                                agent("mystery", workspace="unknown")], helper=[agent("task", workspace="shared")])
         self.discover("Claude Code", **kinds)
-        self.start(task("a"), task("b"), task("c"), task("d"))
+        self.start(task("a"), task("b"), task("c"), task("d"), authority=self.pushing)
+        self.plan(task("a"), task("b"), task("c"), task("d"))
+        self.ok("sync")
         said = self.refused("dispatch", "--task", "a", "--handle-id", "x", "--handle-kind", "cloud")
         self.assertIn("cannot see unpushed commits, and this run's authority does not allow pushing branches", said)
         self.assertEqual(self.row("a")["status"], "pending")

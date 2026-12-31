@@ -617,8 +617,8 @@ def grant_source(run, args):
     return proof
 
 
-def letter_terms(run, proof):
-    """The grant stored on the option an answer picks, or None. The card printed it, so the owner read it."""
+def picked(run, proof):
+    """The option of the card an answer picks, or None."""
     import amp_cards
     import decisions
     import quality
@@ -635,8 +635,22 @@ def letter_terms(run, proof):
             letter = amp_cards.choices(entry["ruling"]["text"]).get(entry["id"])
         except Refusal:
             return None
-    option = next((o for i, o in enumerate(entry["options"]) if decisions.letter(i) == letter), None)
-    return getattr(option, "parts", {}).get("grant")
+    return next((o for i, o in enumerate(entry["options"]) if decisions.letter(i) == letter), None)
+
+
+def option_text(option):
+    """An option's own words, without what the card prints after them."""
+    return getattr(option, "parts", {}).get("text", option)
+
+
+def letter_terms(run, proof):
+    """The grant stored on the option an answer picks, or None. The card printed it, so the owner read it."""
+    return getattr(picked(run, proof), "parts", {}).get("grant")
+
+
+def on_leads_word(run, proof):
+    """Whether nothing here shows the owner gave this answer, so it can carry no permission."""
+    return run.meta.get("reader") is False or proof["host"] in LOOKUP and "ampStamp" not in proof["permission"]
 
 
 def typed_line(run, terms):
@@ -660,7 +674,7 @@ def grant_by_letter(run, data, proof):
     action, target, until = terms["action"], terms["target"], terms.get("until")
     if until and lifecycle.moment(until) <= datetime.now(timezone.utc):
         return {"noGrant": f"{action} on {target} was allowed until {until}, which has passed; ask again if it is still needed"}
-    if run.meta.get("reader") is False or proof["host"] in LOOKUP and "ampStamp" not in proof["permission"]:
+    if on_leads_word(run, proof):
         raise Refusal("the recorder cannot check this answer in the owner's own message, so the letter gives no permission. "
                       f"Ask the owner to send this line alone and record it with grant: {typed_line(run, terms)}. To settle "
                       f"the question itself, ask it on a card without the grant and supersede {proof['permission']['decision']}")

@@ -247,8 +247,14 @@
           "description": "Whether the lead's conversation can be read, by the recorder or an adapter, decided by init. false lets delivery and design rulings rest on the lead's word while no adapter file for the lead is there. Absent in a run that predates the record, which takes neither."
         },
         "kickoffAuthority": {
-          "type": "boolean",
-          "description": "true when plan.json's authority lets the lead push, open pull requests and merge without a separate grant, recorded by init. Absent in a run that predates it, which needs a grant for each until its plan answers mergeStack."
+          "type": "object",
+          "description": "what the owner's kickoff answers let the lead do without a separate grant, recorded by init. plan.json's authority counts only within it, or within a later answer linked to the goal. Absent in a run that predates it, which needs a grant for each.",
+          "additionalProperties": false,
+          "properties": {
+            "pushBranches": {"type": "boolean"},
+            "openPullRequest": {"type": "boolean"},
+            "mergeStack": {"type": "boolean"}
+          }
         },
         "inspecting": {
           "type": [

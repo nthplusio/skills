@@ -29,8 +29,8 @@ PUBLISH = (("Nothing leaves the workspace.", {"pushBranches": False, "openPullRe
            ("Workers may push branches.", {"pushBranches": True, "openPullRequest": False}),
            ("Workers may push branches, and you may open pull requests. Merging still needs my approval.",
             {"pushBranches": True, "openPullRequest": True}),
-           ("All of that, and you may merge this goal's own branches into its integration branch once each passes its "
-            "independent check and CI. Merging into the default branch still needs my approval.",
+           ("All of that, and you may merge this goal's branches into its integration branch once each passes its "
+            "independent check and CI. Merging into the default branch needs my approval.",
             {"pushBranches": True, "openPullRequest": True, "mergeStack": True}))
 ANSWER = re.compile(r"S([1-9])\s*(?:([a-d])(?![a-z0-9])|[=:]\s*([1-9][0-9]?)(?![a-z0-9]))", re.I)
 

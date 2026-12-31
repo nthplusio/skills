@@ -100,15 +100,16 @@ class Answers(Effects):
         self.assertIn("name a concrete guarded action", self.denied("merge", "feature"))
         self.rule("msg-1", "push", "feature")
         self.effect("push", "feature")
+        # An edit of the plan is not the owner's answer, so it changes none of this.
+        self.plan(task("a"), authority=STACKS)
+        self.assertFalse(self.ok("sync", seen=False)["authority"]["mergeStack"])
+        self.assertIn("no authenticated grant", self.denied("open-pr", "other"))
         self.rule("msg-2", "*", "*")
         self.assertIn("name a concrete guarded action", self.denied("merge", "feature"))
-        # The owner's answer about merging, once synced, brings it under today's rules.
-        self.plan(task("a"), authority={**ALLOWS, "mergeStack": False})
-        self.ok("sync", seen=False)
-        self.effect("open-pr", "other")
 
     def test_the_rules_line_and_the_brief_say_what_the_run_may_merge(self):
-        for authority, may in ((ALLOWS, "Merging needs a grant."), (STACKS, "Merge only checked stacked branches.")):
+        # The narrower answer comes second: only the owner's own answer could widen the first.
+        for authority, may in ((STACKS, "Merge only checked stacked branches."), (ALLOWS, "Merging needs a grant.")):
             self.plan(test_workspace.Assignment.research, authority=authority)
             if (self.workspace / "state.json").exists():
                 self.ok("sync", seen=False)

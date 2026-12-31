@@ -3464,7 +3464,8 @@ def cmd_init(args):
                      "writer": args.writer, "harness": args.harness, "depth": args.depth,
                      "startedAt": now(), "revision": 0, "settings": settings, "settingsRevision": revision,
                      "root": str(root), "authority": plan["authority"], "agents": agents, "baseline": baseline,
-                     "planDigest": plan_digest(plan), "kickoffAuthority": True, **saved_facts(root, args.harness),
+                     "planDigest": plan_digest(plan), "kickoffAuthority": {
+                          flag: True for flag in sibling("stack").FLAGS.values() if plan["authority"].get(flag)}, **saved_facts(root, args.harness),
                      **({} if reader is None else {"reader": reader})},
              "tasks": [new_row(resolved_task(t, settings), plan) for t in plan["tasks"]], "adopted": [], "attention": []}
     sibling("planning").assign_keys(state["run"], plan)
@@ -3594,9 +3595,13 @@ def cmd_sync(args):
             run.meta["closing"] = closing
         run.meta["inspecting"] = facts["inspecting"] or run.meta["inspecting"]
         run.meta["delegateWait"] = facts["delegateWait"]
-        before, run.meta["authority"] = run.meta["authority"], run.plan["authority"]
-        if before is not None and before != run.plan["authority"]:
-            run.attention(f"sync: authority changed from {json.dumps(before)} to {json.dumps(run.plan['authority'])}")
+        before = run.meta["authority"]
+        run.meta["authority"], wider = sibling("stack").within(run, run.plan["authority"])
+        if before is not None and before != run.meta["authority"]:
+            run.attention(f"sync: authority changed from {json.dumps(before)} to {json.dumps(run.meta['authority'])}")
+        if wider:
+            warnings.append(f"authority: {', '.join(wider)} not taken. {sibling('stack').ASK_AGAIN}")
+            run.attention(f"sync: {warnings[-1]}")
         if run.meta["baseline"] is None:
             run.meta["baseline"] = take_baseline(root, run.workspace)
             if run.meta["baseline"]:
@@ -5907,10 +5912,9 @@ def cmd_effect(args):
             action, target = (op["action"], op["target"]) if op else (args.intend, args.target)
             if action in stack.FLAGS and getattr(run, "goal", {}).get("status") == "cancelled":
                 raise Refusal("the owner cancelled this goal, so nothing is pushed, opened or merged for it")
-            if action not in lc.GUARDED or (action == "merge" and not stack.counts(run)):
+            if action not in lc.GUARDED or (action == "merge" and stack.answers(run) is None):
                 raise Refusal("name a concrete guarded action before acting" + (
-                    "; this run began before merge was one, so record the owner's answer as authority.mergeStack in "
-                    "plan.json and sync" if action == "merge" else ""))
+                    f"; this run began before merge was one. {stack.ASK_AGAIN}" if action == "merge" else ""))
             if action != "merge" and (args.source or args.ci_passed):
                 raise Refusal("--source and --ci-passed only apply to a merge")
             merge = {key: op.get(key) for key in ("source", "commit", "ci")} if op else \

@@ -25,4 +25,4 @@ S4 holds for the whole run, so ask for no typed permission it already gives. S4d
 
 The questions use `S` numbers so a reply can never answer a decision card, which uses `D`. Keep them out of the decision ledger. After `init`, the reply can appear in `next.intake`. Route it as `clarification`, and cite the message that stated the goal, not this reply or the approval, when you record the directive.
 
-To change an answer mid-run, edit `plan.setup` and run `sync --refresh-settings`.
+To change an answer mid-run, edit `plan.setup` and run `sync --refresh-settings`. For a wider S4, put its options word for word on an `approval` card, record the owner's letter with `reply-card`, edit `authority` and `sync`. The newest answer holds.

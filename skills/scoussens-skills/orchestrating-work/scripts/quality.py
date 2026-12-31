@@ -644,7 +644,7 @@ def brief_text(record, plan, ledger, meta, rows, name, report, save_to, candidat
     attempt = row.get("attempts", 0) + 1
     if attempt > 1 and task.get("retryScope"):
         task = {**task, "scopedGoal": task["retryScope"], "brief": None, "verify": None}
-    authority = plan.get("authority") or {}
+    authority = meta["authority"] or {}
     monitor = coordination.is_monitor(task)
     if monitor:
         if task.get("seat") not in ("mechanical", "worker_mechanical"):

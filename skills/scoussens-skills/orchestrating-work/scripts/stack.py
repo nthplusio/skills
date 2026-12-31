@@ -7,23 +7,54 @@ import json
 import re
 from pathlib import Path
 
+import directives
+import intake
+import kickoff
 import lifecycle
+import quality
 import repo_plan
 import run as recorder
 import verification
+from persistence import Refusal
 
 FLAGS = {"push": "pushBranches", "open-pr": "openPullRequest", "merge": "mergeStack"}
 NEEDS_GRANT = "that takes the owner's grant"
 ONE_BRANCH = f"name the one branch of this run to push as --target; for anything else, {NEEDS_GRANT}"
 UNREAD = ("the remote does not say which branch is its default; check that it can be read, name it as <remote>/<branch> "
           "when there are several, or ask for the owner's grant")
+ASK_AGAIN = ("plan.json allows more than the owner's kickoff answer, which an edit cannot widen. Put the S4 options that "
+             "kickoff.py questions prints on a decision card word for word, record the owner's answer with reply-card or "
+             "link-ruling --purpose design, then sync; or record a typed line with grant")
 CI = '{"commit": "<full head SHA>", "source": "<link>", "checks": {"<name>": "passed"}}'
 
 
-def counts(run):
-    """Whether the kickoff answers count here. A run from before they did keeps its old rules until its plan holds
-    an answer about merging."""
-    return bool(run.meta.get("kickoffAuthority")) or "mergeStack" in (run.meta["authority"] or {})
+def answers(run):
+    """What the owner's answer to S4 allows, as {flag: true}: the newest one linked from a decision card, else the one init
+    recorded. None in a run from before kickoff answers counted. A newest answer that cannot be verified allows nothing."""
+    texts, linked = dict(kickoff.PUBLISH), []
+    for key in getattr(run, "goal", {}).get("rulings", {}):
+        entry = quality.entry(run.ledger, key)
+        if entry and any(intake.option_text(option) in texts for option in entry["options"]):
+            linked.append((intake.moment(run.goal["rulings"][key]["observation"]["at"]), key))
+    if not linked:
+        return run.meta.get("kickoffAuthority")
+    try:
+        proof = directives.authority(run, max(linked)[1], "design")
+        if intake.on_leads_word(run, proof):
+            return {}
+        return texts.get(intake.option_text(intake.picked(run, proof)), {})
+    except Refusal:
+        return {}
+
+
+def within(run, wanted):
+    """(the plan's authority without what the owner's answers do not allow, the flags left out). In a run from before they
+    counted, the other two still tell workers what they may do; the lead needs a grant for each."""
+    allowed = answers(run)
+    if allowed is None:
+        allowed = {**wanted, "mergeStack": False}
+    wider = [flag for flag in FLAGS.values() if wanted.get(flag) and not allowed.get(flag)]
+    return {**wanted, **dict.fromkeys(wider, False)}, wider
 
 
 def remotes(top):
@@ -229,7 +260,7 @@ def merge_fault(run, data, top, target, known, merge):
 
 def authorize(run, data, action, target, grants, merge):
     """lifecycle.authorize for the lead's own effects, with the kickoff answers. (allowed, why, grant ID)."""
-    if action not in FLAGS or not counts(run):
+    if action not in FLAGS or answers(run) is None:
         return lifecycle.authorize(None, action, target, grants)
     top = recorder.top_of(run.meta["root"])
     known = remotes(top)
@@ -244,9 +275,13 @@ def authorize(run, data, action, target, grants, merge):
                     return allowed, why, ident
     grants = [{**g, "target": target} if g["effect"] == "allow" and g["revoked"] and hits(g, action, target, known) else g
               for g in grants]
-    allowed, why, grant = lifecycle.authorize(None, action, target, grants, legacy=run.meta["authority"])
-    if not allowed and action == "merge" and run.meta["authority"].get("mergeStack") is not True:
-        why = f"plan.json authority.mergeStack is not true, and {why}"
+    settled, _ = within(run, run.meta["authority"])
+    allowed, why, grant = lifecycle.authorize(None, action, target, grants, legacy=settled)
+    if not allowed and not grant and not settled.get(FLAGS[action]):
+        if run.plan["authority"].get(FLAGS[action]):
+            why += f". {ASK_AGAIN}"
+        elif action == "merge":
+            why = f"plan.json authority.mergeStack is not true, and {why}"
     if allowed and not grant:
         fault = (merge_fault(run, data, top, target, known, merge) if action == "merge" else
                  push_fault(run, data, top, target, known, merge["commit"]) if action == "push" else None)
