@@ -877,7 +877,7 @@ def ruling_gap(run, ident):
         if (not link or link["ruling"] != fingerprint(run.ledger, ident)
                 or not recorder().sibling("presentation").current_permission(run, link["observation"])):
             route = (f"run `{run.link_command(ident, found['ruling']['where'])}`"
-                     if intake.takes_leads_word(run) else "reconcile with reply-card")
+                     if intake.takes_leads_word(run) else intake.adapter_fault(run) or "reconcile with reply-card")
             return f"ruling {ident} needs the original owner veto; {route}"
     elif link and (not found or found["status"] != "answered"):
         return f"ruling {ident} is no longer in force; reconcile the decision ledger"

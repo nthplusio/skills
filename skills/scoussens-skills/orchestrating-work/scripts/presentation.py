@@ -22,7 +22,9 @@ def refresh(run, proof):
     if proof["host"] == intake.LEDGER:
         entry = quality.entry(run.ledger, permission["decision"])
         if not intake.takes_leads_word(run):
-            raise Refusal("This ruling rests on the lead's word, which this run does not take. Link the owner's original.")
+            fault = intake.adapter_fault(run)
+            raise Refusal("This ruling rests on the lead's word, which this run does not take. "
+                          + (f"{fault}." if fault else "Link the owner's original."))
         if not entry or not entry["ruling"]:
             raise Refusal("Restore the ledger's ruling or ask for a new decision.")
         return intake.ledger_proof(run, entry, proof["author"], proof["conversation"], proof["part"], proof["source"])

@@ -2231,6 +2231,8 @@ class Run:
         active = [r for r in live if not self.superseded(r["name"])]  # a superseded task's replacements carry its work
         leads_word = self.leads_word()
         notices = [leads_word] if leads_word else []
+        if self.meta.get("reader") is False and (fault := sibling("intake").adapter_fault(self)):
+            notices.append(f"{fault}, so this run takes nothing on the lead's word until the adapter names a usable one.")
         if budget and budget["reason"]:
             notices.append(budget["reason"] + " Record the owner's ruling with budget --decision D#.")
         if self.upgraded:

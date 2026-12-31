@@ -336,19 +336,42 @@ def session_host(handle):
             return "Amp"
 
 
-def own_adapter(root, lead):
-    """The file the lead's adapter names in ORCHESTRATE_OBSERVATIONS, when it is this lead's; else None. adapter()
-    checks the rest of it before anything is read from it."""
-    path = Path(os.getenv("ORCHESTRATE_OBSERVATIONS", ""))
+def adapter_file(root, lead):
+    """(what the file ORCHESTRATE_OBSERVATIONS names holds, None) when it is this lead's, (None, what is wrong with it)
+    when it cannot be used, and (None, None) when the variable names no file."""
+    named = os.getenv("ORCHESTRATE_OBSERVATIONS")
+    if not named:
+        return None, None
+    path = Path(named)
     try:
-        if not path.is_absolute() or not path.is_file() or Path(root).resolve() in path.resolve().parents:
-            return None
-        host = json.loads(path.read_bytes())
+        if not path.is_absolute():
+            fault = "is not an absolute path"
+        elif not path.is_file():
+            fault = "does not exist or is not a file"
+        elif Path(root).resolve() in path.resolve().parents:
+            fault = "is inside the repository"
+        else:
+            host = json.loads(path.read_bytes())
+            if not (isinstance(host, dict) and text(host.get("host")) and isinstance(host.get("owners"), dict)):
+                fault = "does not hold a host name and the goals' owners"
+            elif host.get("lead") != lead:
+                fault = "is for another lead"
+            else:
+                return host, None
     except (OSError, ValueError, TypeError):
-        return None
-    if (isinstance(host, dict) and text(host.get("host")) and host.get("lead") == lead
-            and isinstance(host.get("owners"), dict)):
-        return host
+        fault = "cannot be read as JSON"
+    return None, f"ORCHESTRATE_OBSERVATIONS names a file that {fault}"
+
+
+def own_adapter(root, lead):
+    """The file the lead's adapter names, when it is this lead's; else None. adapter() checks the rest of it before
+    anything is read from it."""
+    return adapter_file(root, lead)[0]
+
+
+def adapter_fault(run):
+    """What is wrong with the file named for this run's lead, or None."""
+    return adapter_file(run.meta.get("root"), getattr(run, "lead", {}).get("id"))[1]
 
 
 def built_in(harness, saved):
@@ -394,10 +417,9 @@ def reader_for(harness, saved, writer, adapter=None):
 
 def takes_leads_word(run):
     """Whether delivery and design rulings rest on the lead's word here. The run decided it when it was set up, and
-    nothing in the environment loosens that: an adapter file for this lead only tightens it. A run with no record
-    takes neither."""
-    return (run.meta.get("reader") is False
-            and not own_adapter(run.meta.get("root"), getattr(run, "lead", {}).get("id")))
+    nothing in the environment loosens that: a named adapter file only tightens it, and one that cannot be used never
+    falls back to the word. A run with no record takes neither."""
+    return run.meta.get("reader") is False and not os.getenv("ORCHESTRATE_OBSERVATIONS")
 
 
 # What rests on the lead's word is recorded under this host. It never carries a grant, control or limit.
@@ -432,18 +454,14 @@ def adapter(run):
     inherited = not live and os.getenv("AMP_CURRENT_THREAD_ID") and set_up_for(run) == "Amp"
     if "ORCHESTRATE_OBSERVATIONS" not in os.environ and (live or inherited):
         return READERS[live or "Amp"](run)
-    path = Path(os.getenv("ORCHESTRATE_OBSERVATIONS", ""))
+    host, fault = adapter_file(run.meta["root"], run.lead["id"])
     try:
-        if not path.is_absolute() or not path.is_file() or Path(run.meta["root"]).resolve() in path.resolve().parents:
+        if host is None:
             raise ValueError
-        host = json.loads(path.read_bytes())
-        if isinstance(host, dict):
-            for key in ("ampTimeline", "prompts", "rewound"):  # Only a built-in reader can supply these.
-                host.pop(key, None)
-        if (not isinstance(host, dict) or not text(host.get("host")) or host.get("lead") != run.lead["id"]
-                or host.get("lineage") != run.lead["lineage"]
+        for key in ("ampTimeline", "prompts", "rewound"):  # Only a built-in reader can supply these.
+            host.pop(key, None)
+        if (host.get("lineage") != run.lead["lineage"]
                 or host.get("ownershipRevision") != run.lead["ownershipRevision"]
-                or not isinstance(host.get("owners"), dict)
                 or not isinstance(host["owners"].get(run.goal["id"], []), list)):
             raise ValueError
         for key in ("messages", "rules", "ranges", "deliveries", "destinations"):
@@ -451,7 +469,8 @@ def adapter(run):
                 raise ValueError
     except (OSError, ValueError, TypeError):
         raise Refusal("original host observation unavailable for this ownership revision; retain the proposal "
-                      "with intake and ask once for confirmation through a verifiable channel")
+                      "with intake and ask once for confirmation through a verifiable channel"
+                      + (f". {fault}" if fault else ""))
     # A file never speaks for a lead conversation that can be read, whatever host it names.
     if live := live or next((name for name in READERS if name.casefold() == host["host"].casefold()), None):
         # Keep specialist evidence, but never let a saved control outlive its original.

@@ -284,9 +284,8 @@ class NoReader(Unobserved):
         self.decide("veto", line, "--ruling", "Keep the older date.")
         self.link(line, where="message-2")
 
-    def test_an_inherited_variable_or_a_path_to_no_adapter_changes_nothing(self):
-        for name, value in (("AMP_CURRENT_THREAD_ID", "other"), ("CLAUDE_CODE_SESSION_ID", "other"),
-                            ("ORCHESTRATE_OBSERVATIONS", str(self.host_file))):
+    def test_an_inherited_session_variable_changes_nothing(self):
+        for name, value in (("AMP_CURRENT_THREAD_ID", "other"), ("CLAUDE_CODE_SESSION_ID", "other")):
             with self.subTest(name=name):
                 self.env[name] = value
                 key = self.ask(f"Which {name} zone?")
@@ -550,6 +549,52 @@ class OwnAdapter(Unobserved):
                 del self.env["ORCHESTRATE_OBSERVATIONS"]
                 self.assertIs(self.state()["run"]["reader"], True)
                 self.assert_word_refused()
+
+    def unusable_files(self):
+        """Each way a named file can be unusable, by the words that name the fault."""
+        outside = Path(self.briefs.name)
+        good = {"host": "Tidewater", "lead": "lead", "lineage": "first", "ownershipRevision": 1, "owners": {}}
+
+        def written(path, body):
+            path.write_text(body)
+            return str(path)
+
+        return {
+            "does not exist": str(outside / "none.json"),
+            "cannot be read as JSON": written(outside / "broken.json", "{"),
+            "does not hold a host name": written(outside / "list.json", "[]"),
+            "is for another lead": written(outside / "other.json", json.dumps({**good, "lead": "someone-else"})),
+            "is not an absolute path": "own.json",
+            "is inside the repository": written(self.root / "own.json", json.dumps(good)),
+        }
+
+    def test_a_named_file_that_cannot_be_used_never_falls_back_to_the_leads_word(self):
+        claim = self.claim(self.ask())
+        key = self.answered("Which calendar?")
+        line = self.decide(*decided("Keep the newer date.", "Sources agree."))
+        self.decide("shown", line, "--where", "message-1")
+        self.decide("veto", line, "--ruling", "Keep the older date.", "--where", "message-3")
+        self.settle()
+        before = self.recorded()
+        files = self.unusable_files()
+        for fault, path in files.items():
+            with self.subTest(fault):
+                self.env["ORCHESTRATE_OBSERVATIONS"] = path
+                for why in (self.reconcile(claim, "message-4", call=self.refused),
+                            self.reconcile(claim, "absent", call=self.refused),
+                            self.link(key, call=self.refused),
+                            self.link(line, where="message-3", call=self.refused)):
+                    self.assertIn(f"ORCHESTRATE_OBSERVATIONS names a file that {fault}", why)
+                self.assertEqual(self.recorded(), before)
+                self.assertIn(fault, " ".join(self.ok("next")["notices"]))
+        del self.env["ORCHESTRATE_OBSERVATIONS"]
+        self.assertEqual(self.reconcile(claim, "message-4")["receipt"]["state"], "delivered")
+        self.link(key)
+        self.link(line, where="message-3")
+        self.env["ORCHESTRATE_OBSERVATIONS"] = files["is for another lead"]  # nor does a link taken before count
+        brief = self.quality("brief", "--task", "dates", "--decision", key)
+        self.assertEqual(brief.returncode, 1, brief.stdout)
+        self.assertIn("is for another lead", brief.stderr)
 
     def test_a_word_taken_before_the_adapter_was_there_no_longer_counts(self):
         key = self.answered()
