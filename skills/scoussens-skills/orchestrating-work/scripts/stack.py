@@ -57,6 +57,19 @@ def within(run, wanted):
     return {**wanted, **dict.fromkeys(wider, False)}, wider
 
 
+def left_out(wider):
+    return f"authority: {', '.join(wider)} not taken. {ASK_AGAIN}"
+
+
+def goal_answers(runs):
+    """What the runs of a goal recorded of the owner's kickoff answers, or None when none did. Each later run holds at most
+    what the first did, so together they are the first's."""
+    found = [recorder.read_json(ws / "state.json", "state.json")["run"].get("kickoffAuthority") for ws in runs
+             if (ws / "state.json").exists()]
+    found = [answer for answer in found if answer is not None]
+    return {flag: True for answer in found for flag, allowed in answer.items() if allowed} if found else None
+
+
 def remotes(top):
     return (recorder.git(top, "remote") or "").split() if top else []
 

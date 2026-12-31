@@ -16,7 +16,7 @@ Read this when you set up a lead's storage, come back with an empty context, los
 
 Each run names its goal and each goal names its lead. New goals also list their contributing runs. Joining a goal records the membership and parent link together, including existing links for older goals. If a contributor disappears, restore its records before delivery. `leads`, `goals`, `journal` and `migrations` are reserved, so no run workspace may use those names.
 
-A new run starts a new goal. Pass `--goal <id>` to `init` when the run continues an open goal of yours.
+A new run starts a new goal. Pass `--goal <id>` to `init` when the run continues an open goal of yours. It gets at most what the goal's [S4 answer](kickoff.md) allows.
 
 ## Every write survives a crash
 

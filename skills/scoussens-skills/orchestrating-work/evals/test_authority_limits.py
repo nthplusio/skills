@@ -248,6 +248,45 @@ class Recorded(authority.Stack):
         self.pushed("orch/demo/next", landed)
 
 
+class SecondRun(authority.Effects):
+    """Another run of a goal whose kickoff answers are on record."""
+
+    def again(self, slug, **top):
+        goal = json.loads((self.workspace / "parent.json").read_text())["goal"]
+        self.workspace = self.workspace.parent / slug
+        self.workspace.mkdir()
+        self.plan(task(slug), rootSlug=slug, **top)
+        return self.ok("init", "--goal", goal)
+
+    def test_a_wider_plan_gains_nothing_and_the_same_or_less_holds(self):
+        push_only = {**ALLOWS, "openPullRequest": False}
+        self.start(task("a"), authority=push_only)
+        done = self.again("wide", authority=STACKS)
+        self.assertEqual(done["authority"], {**push_only, "mergeStack": False})
+        self.assertTrue(any("openPullRequest, mergeStack not taken" in w for w in done["warnings"]), done["warnings"])
+        self.assertEqual(self.ok("next")["authority"], done["authority"])
+        self.effect("push", "work")
+        for action in ("open-pr", "merge"):
+            self.assertIn("link-ruling", self.denied(action, "work"))
+        self.ok("sync")
+        self.denied("open-pr", "work")
+        done = self.again("less", authority={**ALLOWS, "pushBranches": False, "openPullRequest": False})
+        self.assertFalse(any("not taken" in w for w in done["warnings"]))
+        self.denied("push", "work2")
+        # A narrower run in between takes nothing from the goal's answers.
+        done = self.again("same", authority=push_only)
+        self.assertEqual(done["authority"], push_only)
+        self.effect("push", "work3")
+
+    def test_a_run_of_a_goal_from_before_the_answers_counted_keeps_to_grants(self):
+        self.start(task("a"), authority=ALLOWS)
+        self.from_before()
+        self.again("next", authority=STACKS)
+        for action in ("push", "open-pr"):
+            self.assertIn("no authenticated grant", self.denied(action, "work"))
+        self.assertIn("name a concrete guarded action", self.denied("merge", "work"))
+
+
 class PlanEdit(authority.Effects):
     def test_an_edit_of_the_plan_widens_nothing_and_a_narrower_one_holds_at_once(self):
         none = {**ALLOWS, "pushBranches": False, "openPullRequest": False}
@@ -369,6 +408,19 @@ class AskedAgain(test_intake.CardFixture):
         self.say("D2", "D2a")
         self.assertFalse(self.edit(openPullRequest=True)["openPullRequest"])
         self.open_pr(self.refused)
+
+    def test_a_linked_answer_also_holds_for_a_second_run_of_the_goal(self):
+        self.ask("D2", *S4)
+        self.say("D2", "D2c")
+        self.use("two")
+        wider = {"pushBranches": True, "openPullRequest": True, "mergeStack": True, "offLimits": []}
+        self.plan(self.research, self.review, rootSlug="two", repoUrl=None, baseBranch=None,
+                  acceptanceCriteria=["Do not invent a date"], authority=wider)
+        # init runs before the lead's conversation can be read for this run, so sync takes the answer once resume has.
+        self.assertIn("run resume, then sync", " ".join(self.ok("init", "--goal", self.goal)["warnings"]))
+        self.enter()
+        self.assertEqual(self.ok("sync")["authority"], {**wider, "mergeStack": False})
+        self.open_pr(self.ok)
 
     def test_a_run_from_before_comes_under_these_rules_by_the_same_answer(self):
         self.edit_state(lambda state: state["run"].pop("kickoffAuthority"))

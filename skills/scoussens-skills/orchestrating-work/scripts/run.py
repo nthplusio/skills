@@ -3459,13 +3459,18 @@ def cmd_init(args):
     if baseline is None:
         warnings.append(f"{root} is not a Git repository with a commit, so no baseline of the working tree was "
                         "recorded and no receipt can be taken for work done in place")
+    stack, records = sibling("stack"), persistence.records_of(workspace)
+    answers = {flag: True for flag in stack.FLAGS.values() if plan["authority"].get(flag)}
+    if args.goal:  # The owner answered for the goal, so another run of it starts within those answers.
+        held = stack.goal_answers(persistence.runs_of(records, {args.goal})[0])
+        answers = None if held is None else {flag: True for flag in answers if held.get(flag)}
     state = {"rootSlug": plan["rootSlug"],
              "run": {"schemaVersion": SCHEMA_VERSION, "runId": args.run_id or f"{plan['rootSlug']}-{now()[:10]}",
                      "writer": args.writer, "harness": args.harness, "depth": args.depth,
                      "startedAt": now(), "revision": 0, "settings": settings, "settingsRevision": revision,
                      "root": str(root), "authority": plan["authority"], "agents": agents, "baseline": baseline,
-                     "planDigest": plan_digest(plan), "kickoffAuthority": {
-                          flag: True for flag in sibling("stack").FLAGS.values() if plan["authority"].get(flag)}, **saved_facts(root, args.harness),
+                     "planDigest": plan_digest(plan), **({} if answers is None else {"kickoffAuthority": answers}),
+                     **saved_facts(root, args.harness),
                      **({} if reader is None else {"reader": reader})},
              "tasks": [new_row(resolved_task(t, settings), plan) for t in plan["tasks"]], "adopted": [], "attention": []}
     sibling("planning").assign_keys(state["run"], plan)
@@ -3482,10 +3487,19 @@ def cmd_init(args):
                                                            args.store, approve)
     with Lock(workspace):
         sibling("persistence").changed(workspace)
+        authority = plan["authority"]
+        if args.goal:
+            run = Run(workspace)
+            authority, wider = stack.within(run, authority)
+            if wider:
+                run.meta["authority"] = authority
+                warnings.append(f"{stack.left_out(wider)}. If a card already answered S4 for this goal, run resume, then sync")
+                run.attention(f"init: {warnings[-1]}")
+                run.save()
     return {"ok": True, "runId": state["run"]["runId"], "lead": lead, "goal": goal, "tasks": len(state["tasks"]),
             "approval": approval and {key: approval[key] for key in ("code", "source", "verifiedBy")},
             "warnings": warnings,
-            "limits": settings["limits"], "seats": settings["seats"], "authority": plan["authority"],
+            "limits": settings["limits"], "seats": settings["seats"], "authority": authority,
             "determination": settings["policy"],
             "handleKinds": [kind["native"] for kind in agents["kinds"]] + ["lead"],
             "baseline": baseline and baseline["head"]}
@@ -3600,7 +3614,7 @@ def cmd_sync(args):
         if before is not None and before != run.meta["authority"]:
             run.attention(f"sync: authority changed from {json.dumps(before)} to {json.dumps(run.meta['authority'])}")
         if wider:
-            warnings.append(f"authority: {', '.join(wider)} not taken. {sibling('stack').ASK_AGAIN}")
+            warnings.append(sibling("stack").left_out(wider))
             run.attention(f"sync: {warnings[-1]}")
         if run.meta["baseline"] is None:
             run.meta["baseline"] = take_baseline(root, run.workspace)
