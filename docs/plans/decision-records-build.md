@@ -1,4 +1,4 @@
-<!-- orchestration-plan: decision-records-build f6b7c90853a4b9f0131c9101836580503bc3ca18e5b306593df2006217087c46 -->
+<!-- orchestration-plan: decision-records-build 2c17d9d74a5102cf729be96d9f0112d855947985a7aaced970ed8436846fdbf2 -->
 # Decisions become checked records any agent can look up
 
 orchestrate the work
@@ -279,7 +279,7 @@ orchestrate the work
   - A run recorded on the starting commit, loaded by the head, authorizes and refuses push, open-pr, archive and merge exactly as the starting commit did.
   - `npm run verify` exits 0 on the head commit on Python 3.12 and on 3.11; the handoff holds both JSON results and the word counts of orchestrating-work's SKILL.md and references before and after, with growth of at most 150 words.
   - Verify: orchestrating-work's unittest discovery on Python 3.12 and 3.11 with the session variables unset, then `npm run verify` on both.
-- grant-by-letter (running): Let the owner give a permission the kickoff answers do not cover by answering a card with a letter, so no run needs an exact typed permission line, while a typed line keeps working.
+- grant-by-letter (success): Let the owner give a permission the kickoff answers do not cover by answering a card with a letter, so no run needs an exact typed permission line, while a typed line keeps working.
   - Depends on: kickoff-authority
   - A card written with a grant on one option, shown, and answered by that option's letter through the verified answer path records a grant with the same action, target, goal scope and expiry a typed line would record, citing the owner's message; `effect --intend` for that action and target is then authorized. A test shows it and fails on the starting commit.
   - Answering the same card with an option that carries no grant records no grant, and the effect stays refused.
@@ -287,7 +287,7 @@ orchestrate the work
   - In a run whose harness cannot read the conversation, an answer by letter creates no grant and the refusal names the typed line; a typed `Allow` line still records its grant in both kinds of run.
   - `npm run verify` exits 0 on the head commit on Python 3.12 and on 3.11; the handoff holds both JSON results and the word counts before and after, with growth of at most 150 words.
   - Verify: orchestrating-work's and decision-needed's unittest discovery on Python 3.12 and 3.11 with the session variables unset, then `npm run verify` on both.
-- check-authority (pending): Show whether a lead can now push, open a pull request, merge or gain a grant in any case the owner did not allow, and whether everything the owner did allow now works without a typed line.
+- check-authority (running): Show whether a lead can now push, open a pull request, merge or gain a grant in any case the owner did not allow, and whether everything the owner did allow now works without a typed line.
   - Depends on: kickoff-authority, grant-by-letter
   - For each attempt to exceed what the owner allowed, the handoff gives the commands and the recorder's refusal, or a defect naming the run and commands where it was accepted.
   - The handoff shows a scratch run that pushes two stacked branches, records an open-pr intent and merges the upper branch into the lower with kickoff answers only and no typed line, or names the step that still demanded one.
@@ -372,20 +372,20 @@ orchestrate the work
 
 ## Planning coverage
 
-- A1 · How a card with more than six options is laid out · research: check-final
-- A2 · How `find` ranks decisions that match · research: check-final
+- A1 · How a card with more than six options is laid out · review needed
+- A2 · How `find` ranks decisions that match · review needed
 - A3 · The names of new flags and fields beyond those the plan gives · settled: forms chose them at 09324bf and its handoff lists every flag and field: new --template and --from, submit --edit, --replace and --at, answer --choice and --supersedes-part, and the form fields
 - A4 · How the recorder's token is computed once entries are separate files · settled: record-files chose it at 2dc63f0: the token hashes the settings file and every record, never a notes file, and on a one-file ledger it is the same digest as before
 - R1 · A card can hold more than four options, and the owner can answer any of them by letter. · decision: D75
 - R2 · For a card written after the upgrade, the recommendation cannot disagree with the options: it is a flag on one option with its reason inside, and no recommendation text is stored apart from the options. A card shown before the upgrade keeps the text the owner saw. · research: pr2-check-fixes
 - R3 · A decision is written only through a template the tool checks: choice, approval, action, direction or decided. A form with several faults is refused with every fault named, and nothing is saved. · decision: D87
 - R4 · Each decision is one script-written JSON file holding its card, ruling, tags, dependencies and supersession links, and every skill still reads one ledger per repository. · decision: D74
-- R5 · A ruling and what it supersedes are recorded in one save, for a whole earlier decision or for a part of one named in a few words, and `trace` shows that history. · settled: The approved plan fixes the command as answer ID --supersedes OLD, refusing wherever supersede refuses; the part-of-a-decision half is built with pull request 2
+- R5 · A ruling and what it supersedes are recorded in one save, for a whole earlier decision or for a part of one named in a few words, and `trace` shows that history. · review needed
 - R6 · An answer in the owner's own words is recorded with their words unchanged and one sentence for what now holds. Briefs quote that sentence as settled only after it is recorded as shown to the owner, with a link to where. · research: pr2-check-fixes
-- R7 · The new lookups never print the whole ledger and never hide a match silently: `find`, `show`, `trace` and `for-task` each return at most 4,000 characters unless asked for more and say how many matches they left out. The skills stop telling agents to run `list` before every ask. · research: check-final
-- R8 · A worker's brief gives each ruling as its question and what holds, and a brief already sent is not reported stale because the line format changed. · research: check-final
+- R7 · The new lookups never print the whole ledger and never hide a match silently: `find`, `show`, `trace` and `for-task` each return at most 4,000 characters unless asked for more and say how many matches they left out. The skills stop telling agents to run `list` before every ask. · review needed
+- R8 · A worker's brief gives each ruling as its question and what holds, and a brief already sent is not reported stale because the line format changed. · review needed
 - R9 · A ledger changes format only through an explicit `migrate` command, which refuses while a card is claimed and leaves the printed text of every open card already shown byte-identical. · decision: D78
-- R10 · A document or an active criterion that cites a superseded decision is reported with its file or criterion, its line and the replacement. A citation of a partly superseded decision is listed with the part named and does not fail the check. · research: check-final
-- R11 · The lead cannot end a turn in which a ruling was recorded without giving that ruling a follow-up or a recorded reason that nothing follows. The recorder's existing `stop-check`, which the skill already requires before every stop, enforces it. · research: check-final
-- R12 · The work adds no reading load: the words in every SKILL.md and reference file of `decision-needed` and `orchestrating-work` total no more than 10% above the 53,813 they hold on main today. · research: check-final
-- R13 · Each pull request passes the repository's full verification, and agents following the changed orchestration skill do no worse on its trials than on main. · research: trials-final
+- R10 · A document or an active criterion that cites a superseded decision is reported with its file or criterion, its line and the replacement. A citation of a partly superseded decision is listed with the part named and does not fail the check. · review needed
+- R11 · The lead cannot end a turn in which a ruling was recorded without giving that ruling a follow-up or a recorded reason that nothing follows. The recorder's existing `stop-check`, which the skill already requires before every stop, enforces it. · review needed
+- R12 · The work adds no reading load: the words in every SKILL.md and reference file of `decision-needed` and `orchestrating-work` total no more than 10% above the 53,813 they hold on main today. · review needed
+- R13 · Each pull request passes the repository's full verification, and agents following the changed orchestration skill do no worse on its trials than on main. · review needed
