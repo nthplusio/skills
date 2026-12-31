@@ -876,7 +876,7 @@ def ruling_gap(run, ident):
     if found and found["status"] == "vetoed":
         if (not link or link["ruling"] != fingerprint(run.ledger, ident)
                 or not recorder().sibling("presentation").current_permission(run, link["observation"])):
-            route = ("record their words with decisions.py answer or veto, then run link-ruling --purpose design"
+            route = (f"run `{run.link_command(ident, found['ruling']['where'])}`"
                      if intake.takes_leads_word(run) else "reconcile with reply-card")
             return f"ruling {ident} needs the original owner veto; {route}"
     elif link and (not found or found["status"] != "answered"):

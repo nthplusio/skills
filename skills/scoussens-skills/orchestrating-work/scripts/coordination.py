@@ -181,7 +181,7 @@ def evaluate(snapshot, now):
     pending = {condition for record in obligations["retained"] for condition in record["pending"]}
     referrals = []
     for ident, step in snapshot["unlinked"].items():
-        need("link-ruling", ident, f"the owner's answer {ident} is not linked to this goal", step,
+        need("link-ruling", ident, f"the owner's ruling {ident} is not linked to this goal", step,
              kind="pending-closure")
     for ident, step in snapshot["unfollowed"].items():
         need("ruling-follow-up", ident, f"nothing on record follows the ruling {ident}", step, kind="owed-follow-up")

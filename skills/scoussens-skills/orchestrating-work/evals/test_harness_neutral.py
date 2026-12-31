@@ -272,6 +272,27 @@ class NoReader(Unobserved):
                 self.link(key, where=f"reply-{key}")
                 del self.env[name]
 
+    def printed(self, step):
+        command, = re.findall(r"`([^`]+)`", step)
+        done = subprocess.run(shlex.split(command.replace("<owner>", "owner").replace("<message>", "message-2")),
+                              env=self.env, capture_output=True, text=True, cwd=self.root)
+        self.assertEqual(done.returncode, 0, done.stderr)
+
+    def test_an_unlinked_veto_is_the_leads_next_step(self):
+        line = self.decide(*decided("Keep the newer date.", "Sources agree."))
+        self.plan(self.research, self.review, rootSlug="one", repoUrl=None, baseBranch=None,
+                  acceptanceCriteria=["Do not invent a date"], decisionIds=[line])
+        self.ok("sync", seen=False)
+        self.decide("shown", line, "--where", "message-1")
+        self.decide("veto", line, "--ruling", "Keep the older date.", "--where", "message-2")
+        self.settle()
+        report = json.loads(self.run_cli("stop-check").stdout)
+        step, = [a["do"] for a in report["refusals"] if a["type"] == "link-ruling"]
+        self.assertIn(f"owner's veto {line}", step)
+        self.printed(step)
+        report = json.loads(self.run_cli("stop-check").stdout)
+        self.assertNotIn("link-ruling", [a["type"] for a in report["refusals"]])
+
     def owner_views(self):
         """What the owner is shown: the two files, and what the two commands that write them print."""
         report, status = self.ok("report"), self.ok("status")
@@ -539,10 +560,12 @@ class NoReaderVeto(test_quality.Quality):
         self.decide("veto", choice, "--ruling", "Use local time", "--where", "message-2")
         self.decide("supersede", old, "--by", choice)
         refused = self.check("R1").stderr
-        self.assertIn(f"ruling {choice} needs the original owner veto; record their words with decisions.py answer or "
-                      "veto, then run link-ruling --purpose design", refused)
+        self.assertIn(f"ruling {choice} needs the original owner veto", refused)
         self.assertNotRegex(refused, ONE_HARNESS)
-        self.link(choice, "message-2")
+        command, = re.findall(r"`([^`]+)`", refused)
+        done = subprocess.run(shlex.split(command.replace("<owner>", "owner")), env=self.env, capture_output=True,
+                              text=True, cwd=self.root)
+        self.assertEqual(done.returncode, 0, done.stderr)
         self.check("R1").check_returncode()
 
 

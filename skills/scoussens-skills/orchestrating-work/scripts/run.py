@@ -2027,9 +2027,15 @@ class Run:
         what = "delivery and design rulings" if approval.get("verifiedBy") else "delivery, design rulings and goal approval"
         return sibling("persistence").LEADS_WORD.format(run=self.workspace.name, what=what)
 
+    def link_command(self, ident, where):
+        """The command that links an answer or a veto on the lead's word, to run as printed."""
+        return (f"{CLI} link-ruling {shell_word(self.workspace.resolve())} --writer {shell_word(self.meta['writer'])} "
+                f"--seen {self.token} --decision {ident} --purpose design --source-ref "
+                f"{shell_word(where) if where else '<message>'} --principal <owner>")
+
     def unlinked_rulings(self):
-        """In a run that takes the lead's word, each answered ask of this run still to be linked: the command that
-        links it, and what holds its tasks until then."""
+        """In a run that takes the lead's word, each answered ask and vetoed choice of this run still to be linked: the
+        command that links it, and what holds its tasks until then."""
         goal = getattr(self, "goal", {})
         if not sibling("intake").takes_leads_word(self) or goal.get("status") != "open":
             return {}
@@ -2037,16 +2043,13 @@ class Run:
             scoped = sibling("repo_plan").decisions(self)
         except ValueError:  # the decision queue reports it
             return {}
-        out, ws = {}, shell_word(self.workspace.resolve())
+        out = {}
         for entry in scoped:
-            ident = entry["id"]
-            if ident in goal.get("rulings", {}) or sibling("decisions").in_force(entry) != "ruling":
+            ident, veto = entry["id"], entry["status"] == "vetoed" and not entry.get("supersededBy")
+            if ident in goal.get("rulings", {}) or not (veto or sibling("decisions").in_force(entry) == "ruling"):
                 continue
-            where = entry["ruling"]["where"]
-            command = (f"{CLI} link-ruling {ws} --writer {shell_word(self.meta['writer'])} --seen {self.token} --decision "
-                       f"{ident} --purpose design --source-ref {shell_word(where) if where else '<message>'} "
-                       "--principal <owner>")
-            out[ident] = (f"Link the owner's answer {ident}: `{command}`.",
+            out[ident] = (f"Link the owner's {'veto' if veto else 'answer'} {ident}: "
+                          f"`{self.link_command(ident, entry['ruling']['where'])}`.",
                           sibling("directives").unlinked(self, ident, "design"))
         return out
 
