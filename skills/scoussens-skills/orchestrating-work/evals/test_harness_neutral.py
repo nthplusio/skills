@@ -228,6 +228,12 @@ class NoReader(Unobserved):
         open_ask = self.ask("Which calendar?")
         self.assertIn("current answered ask", self.link(open_ask, call=self.refused))
 
+    def test_a_ruling_that_records_no_place_can_still_be_linked(self):
+        line = self.decide("add", "--kind", "decided", "--question", "Keep the newer date.", "--why", "Sources agree.")
+        self.decide("shown", line, "--where", "message-1")
+        self.decide("veto", line, "--ruling", "Keep the older date.")
+        self.link(line, where="message-2")
+
     def test_an_inherited_variable_or_adapter_file_changes_nothing(self):
         for name, value in (("AMP_CURRENT_THREAD_ID", "other"), ("CLAUDE_CODE_SESSION_ID", "other"),
                             ("ORCHESTRATE_OBSERVATIONS", str(self.host_file))):
