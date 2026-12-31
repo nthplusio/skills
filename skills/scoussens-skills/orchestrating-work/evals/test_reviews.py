@@ -312,6 +312,17 @@ class Cards(goals.GoalRuns):
         self.assertEqual(before, self.ledger.read_bytes())
         self.reply(card, "named", "D1a")
 
+    def test_a_reply_that_picks_no_option_is_recorded_and_waits_to_be_confirmed(self):
+        self.sibling_cards(("one",))
+        card = self.claim("D1")
+        self.reconcile(card, self.delivery(card))
+        self.decide("migrate")
+        words = "Keep whatever the reports already use."
+        self.reply(card, "choice", words)
+        record = json.loads(self.ledger.with_suffix("").joinpath("D1.json").read_text())
+        self.assertEqual((record["ruling"]["words"], record["ruling"].get("choice"), record["reading"]["shown"]),
+                         (words, None, None))
+
     def test_edited_blocking_answer_reopens_run_evidence_without_an_explicit_decision(self):
         card = self.answer_dates()
         first = self.accept()

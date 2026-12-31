@@ -5,8 +5,9 @@ Usage:
   decisions.py new (--template choice|approval|action|direction|decided | --from ID) [--ledger PATH]
   decisions.py submit FILE [--at TIME] [DETERMINATION] [--ledger PATH]
     where DETERMINATION is --level LEVEL --row ROW --policy-version N [--criterion ID]... [--evidence TEXT]...
-  decisions.py import --question TEXT (--ruling TEXT | --ruling-file FILE | --withdrawn REASON) --at TIME
-                   [--kind ask|decided] [--id ID] [--where TEXT] [--ledger PATH]
+  decisions.py import FILE (--ruling TEXT | --ruling-file FILE | --withdrawn REASON) --at TIME
+                   [--choice LETTER|other] [--holds SENTENCE] [--id ID] [--where TEXT] [--ledger PATH]
+  decisions.py import --question TEXT (...) --at TIME [--kind ask|decided]   (a version 7 ledger)
   decisions.py card (ID... | --unshown) [--ledger PATH]
   decisions.py notes ID [--ledger PATH]
   decisions.py shown (ID... | --all) --where TEXT [--at TIME] [--ledger PATH]
@@ -42,7 +43,7 @@ Usage:
   decisions.py list [--status STATUS]... [--unshown] [--not-shown-in WHERE] [--json] [--ledger PATH]
   decisions.py check [--ledger PATH]
   decisions.py renumber ID [--ledger PATH]
-  decisions.py migrate [--ledger PATH]
+  decisions.py migrate [--merge FILE FILE] [--ledger PATH]
   decisions.py summary [--ledger PATH]
 
 The ledger is one JSON file, described by ../assets/decisions.schema.json, which this script reads to check the
@@ -81,12 +82,12 @@ the whole form, names every fault in one refusal and saves nothing on a fault. A
 happens if the owner picks it, and on at most one of them `recommended`, with `because` and `gives_up`; a form that flags
 none gives `no_recommendation`. No text names an option by its letter. `new --from ID` prints the form that holds a
 decision's card; `edit ID FILE` puts it back in place of an unseen card, and `replace ID FILE` gives a shown one
-the next id. A version 8 record keeps the form as it was filled, and prints the recommendation from the flagged option's
+the next id. A new ledger starts at version 8, whatever command first saves it. A version 8 record keeps the form as it was filled, and prints the recommendation from the flagged option's
 text and because; `tags`, `supersedes_part` and an option's `in_example` need one. A version 7 ledger stores each option
-as its text followed by its then, and the recommendation as that option's letter and text, then its because. `answer` on a version 8 ledger also stores the
-option the owner's words or --choice name, and `holds`, that option's text. An answer in the owner's own words (one
-that names no option, or --choice other) and a direction are To confirm: the words are kept as given, and nothing is
-in force until `shown ID --where` records that the owner saw the sentence `holds`, which --holds writes. A veto of
+as its text followed by its then, and the recommendation as that option's letter and text, then its because. On a
+version 8 ledger, words that only pick one option, such as "D4b", store it and `holds`, its text. `answer` refuses any
+other words until --choice gives the letter read in them, or other. Such an answer, in the owner's own words, and a
+direction are To confirm: the words are kept as given, and nothing is in force until `shown ID --where` records that the owner saw the sentence `holds`, which --holds writes. A veto of
 that sentence waits for another one.
 
 An entry holds only what the owner reads in order to decide, as fields: the question, the recommendation, why it
@@ -138,8 +139,9 @@ stderr. The page names a decision's notes by a link only when the ledger says wh
 writes from every notes file. Without it the page gives the file's path as text, since a link to a file opens
 nothing on a published page. `link` puts a named link, such as an archive of older decisions, at the top of the
 page. `import` records a decision closed before the ledger held it, such as one
-on a page kept by hand, as one row: what was decided and the owner's words, with --id when the owner already
-knows it by a number. A ledger of schemaVersion 6, from before ask replacement, 5, from before either `determination` or `consequences` and
+on a page kept by hand, with --id when the owner already knows it by a number. A version 8 ledger takes it as a
+filled form, checked as submit checks it, with its ruling or withdrawal and date in the same save; a version 7
+ledger takes one sentence saying what was decided. A ledger of schemaVersion 6, from before ask replacement, 5, from before either `determination` or `consequences` and
 `supersededBy`, 4, from before all three, 3, from before `after`, or 2, from before links and a notes address, is
 read and rewritten on the first save.
 A ledger written before cards had fields (schemaVersion 1) is still read. Its entries are marked `legacy`,
@@ -786,7 +788,8 @@ def record_from(entry, detail):
             (ask if named[0] is None else options[named[0]])["recommended"] = flag
         else:
             ask["tradeoff"] = gives_up
-            if reason := said[len(NO_RECOMMENDATION) + 1:] if said.startswith(NO_RECOMMENDATION + " ") else said:
+            # Only an entry that had none says so; other words that flag no option are kept as written, below.
+            if said.startswith(NO_RECOMMENDATION + " ") and (reason := said[len(NO_RECOMMENDATION) + 1:]):
                 ask["no_recommendation"] = reason
         if said != recommendation_of(ask, entry["options"]):
             ask["recommendation_as_written"] = said
@@ -858,29 +861,55 @@ def divided(ledger, layout=None):
     return settings, records
 
 
-# A reply that is only picks, such as "1a, D2b and 3 (c)", where a number needs no D.
+# A reply that is only picks, such as "1a, D2b and 3 (c)" or "1 and D2 both b", where a number needs no D.
 PICKS_ONLY = re.compile(r"(?:D?[1-9][0-9]*\s*[:=.-]?\s*(?:\([a-z]\)|[a-z])(?![\w'’])[.,;]?\s*(?:and\s+)?)+", re.I)
+EACH_PICK = re.compile(r"D?([1-9][0-9]*)\s*[:=.-]?\s*\(?([a-z])\)?", re.I)
+BOTH = re.compile(r"D?([1-9][0-9]*)\s+and\s+D?([1-9][0-9]*)\s+both\s+\(?([a-z])\)?[.!]?", re.I)
+# A reply that picks one option: its letter, with only a courtesy around it or the option's own text after it.
+ONE_PICK = re.compile(r"(?:(?:yes|ok|okay|confirm|go with)[,:]?\s+)?(?:D?(?P<number>[1-9][0-9]*)\s*[:=.-]?\s*)?"
+                      r"(?:option\s+)?(?:\((?P<bracketed>[a-z])\)|(?P<bare>[a-z])(?![\w'’]))[.):]?(?P<rest>.*)", re.I)
+COURTESY = re.compile(r"(?:[,;]?\s*(?:please|thanks|thank you))?[.!]*", re.I)
+
+
+def quotes(option, said):
+    """Whether said is the option's own text, whole or up to the end of one of its sentences."""
+    texts = [one_line(option), one_line(getattr(option, "parts", {}).get("text", option))]
+    return any(said.rstrip(".") == text.rstrip(".") or said.endswith((".", "!")) and text.startswith(said + " ")
+               for text in texts)
 
 
 def choice_named(ident, words, options):
-    """The position of the one option a reply to the card ident names by its letter or its whole text, or None. A
-    letter counts beside the card's number, or at the start of the reply where no word can be meant."""
+    """The position of the option a reply to the card ident picks, when the reply does nothing but pick it, or None.
+    A reply that rejects an option, names a second one or adds anything is for the lead to read."""
     said = one_line(words)
     for index, option in enumerate(options):
         if said in (one_line(option), one_line(getattr(option, "parts", {}).get("text", option))):
             return index
-    asked = ident.replace("D", "D?") if PICKS_ONLY.fullmatch(said) else ident
-    found = re.findall(rf"(?<!\w)(?<!not )(?<!n't ){asked}(?:\s*[:=.-]\s*|\s+option\s+|\s*)"
-                       r"(?:\(([a-z])\)|([a-z])(?![\w'’])(?!(?<=\s[ai])\s+\w))", said, re.I)
-    if not found:
-        found = re.findall(r"^(?:option\s+)?\(([a-z])\)|^option\s+([a-z])(?![\w'’])|^([a-z])(?=[.,:;]?\s*$|[.,:;]\s)",
-                           said, re.I)
-    named = {ord("".join(groups).lower()) - ord("a") for groups in found}
-    return named.pop() if len(named) == 1 and max(named) < len(options) else None
+    own, named = str(number(ident)), set()
+    if found := BOTH.fullmatch(said):
+        named = {found[3]} if own in (found[1], found[2]) else set()
+    elif PICKS_ONLY.fullmatch(said):
+        named = {letter_said for ident_said, letter_said in EACH_PICK.findall(said) if ident_said == own}
+    elif (found := ONE_PICK.fullmatch(said)) and found["number"] in (None, own):
+        picked, rest = found["bracketed"] or found["bare"], found["rest"].strip()
+        index = ord(picked.lower()) - ord("a")
+        if COURTESY.fullmatch(rest) or index < len(options) and quotes(options[index], rest):
+            named = {picked}
+    positions = {ord(one.lower()) - ord("a") for one in named}
+    return positions.pop() if len(positions) == 1 and max(positions) < len(options) else None
+
+
+def words_pick(entry, words):
+    """The position of the option an answer's words pick by themselves, "All recommended" included, or None."""
+    said = words.strip().removesuffix(".").casefold().split()
+    if said == ["all", "recommended"] and not entry["recommendation"].startswith(NO_RECOMMENDATION + " "):
+        named = flagged(entry["recommendation"], entry["options"])
+        return named and named[0]
+    return choice_named(entry["id"], words, entry["options"])
 
 
 def settled(entry):
-    """The details an answer's own words give: the option they name and its text, which is what holds."""
+    """The details an answer's own words give: the option they pick and its text, which is what holds."""
     index = choice_named(entry["id"], entry["ruling"]["text"], entry["options"]) \
         if entry["status"] == "answered" else None
     return {} if index is None else chosen(entry, index)
@@ -938,12 +967,25 @@ def misnamed(path, records):
 
 def file_repair(path, text):
     """What to do about a ledger file that holds Git's conflict markers. A version 8 one holds no decision."""
-    if '"entries"' in text or not re.search(rf'"schemaVersion":\s*{RECORDS_VERSION}\b', text):
+    if not re.search(rf'"schemaVersion":\s*{RECORDS_VERSION}\b', text):
         return MERGE_REPAIR.format(markers=" and delete the marker lines")
+    if '"entries"' in text:
+        return mixed_repair(path)
     folder = shlex.quote(str(path.parent))
     return (f"each decision of this ledger is in its own record, so {path.name} holds only the page's settings: keep one "
             f"side with git -C {folder} checkout --ours {path.name}, or --theirs, add back with link, publish or "
             "publish-notes what only the other side had, keep the higher nextIdFloor, then run check")
+
+
+def mixed_repair(path):
+    """What to do when one side of a merge moved the ledger to version 8 and the other added to the one file."""
+    folder, name = shlex.quote(str(path.parent)), shlex.quote("./" + path.name)
+    sides = [shlex.quote(str(path.parent / f"merge-{stage}.json")) for stage in (2, 3)]
+    steps = [f"git -C {folder} show :{stage}:{name} > {side}" for stage, side in zip((2, 3), sides)]
+    steps.append(f"decisions.py migrate --merge {' '.join(sides)} --ledger {shlex.quote(str(path))}")
+    return (f"one side of this merge moved the ledger to version {RECORDS_VERSION} and the other added to the version "
+            f"{SCHEMA_VERSION} file, so keep the records and add to them what only that file holds. Run "
+            f"{' && '.join(steps)}, then delete both merge files, run check and commit {path.name} with the records")
 
 
 def read_object(path, conflict=None):
@@ -1006,7 +1048,8 @@ def listed_first(found):
 
 
 def load(path):
-    """The ledger at path, as a dict. A file that does not exist holds no decisions. A file that is not a ledger
+    """The ledger at path, as a dict. A file that does not exist holds no decisions, and whatever first saves to it
+    creates a version 8 ledger; only migrate moves one that exists. A file that is not a ledger
     this script reads raises Refusal, naming the path of the fault. A version 8 ledger, one record per decision,
     reads as the same dict a version 7 file gives, so no caller needs to know which it has."""
     path = Path(path)
@@ -1015,7 +1058,7 @@ def load(path):
         if left := next(iter(record_paths(path).values()), None):
             raise Refusal(f"{path} is missing, but the ledger's records, such as {left}, are here; restore {path.name} "
                           "from Git")
-        return empty()
+        return Ledger(empty(), {}, {})  # a new ledger keeps one record per decision, whatever first saves it
     version = ledger.get("schemaVersion", SCHEMA_VERSION)
     if type(version) is int and version in OLDER_VERSIONS:
         ledger = upgraded(ledger)
@@ -1145,6 +1188,8 @@ def write_changed(path, ledger):
         if found := record_problems(record):
             raise Refusal(f"nothing was saved: {record['id']}'s {listed_first(found)}; report this as a fault in "
                           "decisions.py")
+    if not path.exists():  # a new ledger's settings go first, since records without them are refused
+        write_atomically(path, encoded(ordered(settings)), keep_previous=False)
     for record in sorted(changed, key=lambda r: (r["id"] in ledger.held, bool(r.get("supersededBy")))):
         file = record_path(path, record["id"])
         if record["id"] in ledger.held:
@@ -2181,7 +2226,7 @@ def in_two(option):
 
 def cmd_new(args):
     path = ledger_path(args)
-    in_parts = in_records(path)
+    in_parts = in_records(path) or not path.exists()
     if (args.template is None) == (args.source is None):
         raise Refusal(f"new needs --template with one of {', '.join(FORMS)}, or --from ID for a form that holds a "
                       "decision's card")
@@ -2197,9 +2242,7 @@ def cmd_new(args):
             options = [in_two({**option, "text": LETTERED.sub("", option["text"])}) for option in options]
         said = ask.get("recommendation_as_written")
         if said and options and not any("recommended" in option for option in options):
-            # No option is named, so no field can hold these words as they are; as a reason for none they would
-            # read as its opposite.
-            ask.pop("no_recommendation", None)
+            # No option is named, so no field can hold these words as they are.
             print(f'note: {entry["id"]} recommends "{said}" without naming an option; flag the one it means as '
                   "recommended with because, or give no_recommendation", file=sys.stderr)
         # A version 7 ledger keeps a choice made without asking as one line; take its three fields back out of it.
@@ -2255,7 +2298,9 @@ def cmd_submit(args):
     args.at = args.at or given["at"]
     at = noted(faults, moment_from, args)
     direct = template == "direction"
-    record = {"id": old["id"] if old else f"D{ledger['nextId']}", "kind": args.kind, "template": template, "tags": tags,
+    closing = getattr(args, "closing", None)
+    number = ledger["nextId"] if closing is None else imported_number(args, ledger, path)
+    record = {"id": old["id"] if old else f"D{number}", "kind": args.kind, "template": template, "tags": tags,
               "status": "answered" if direct else "standing" if template == "decided" else "open",
               "ask": {**({name: form.get(name, "") for name in ("decided", "by", "why", "undo")} if template == "decided"
                          else form), **{name: list(dict.fromkeys(form[name])) for name in ("after", "supersedes") if name in form},
@@ -2291,6 +2336,8 @@ def cmd_submit(args):
     faults += link_problems(ledger, path, entry, detail)
     if faults:
         raise Refusal(f"nothing was saved: {listed(faults)}")
+    if closing:
+        closing(args, entry, detail)
     if args.edit:
         old.update(entry)
     else:
@@ -2298,10 +2345,10 @@ def cmd_submit(args):
             entry.update(id=f"D{ledger['nextId']}", replaces=old["id"], shown=None, added=at)
             close_replaced(ledger, old, entry)
         ledger["entries"].append(entry)
-        ledger["nextId"] += 1
+        ledger["nextId"] = max(ledger["nextId"], number) + 1
     if in_parts:
         ledger.details[entry["id"]] = detail
-    if direct:
+    if direct or closing and entry["status"] == "answered":
         supersede_declared(ledger, path, entry, detail["supersedes"], detail["supersedes_part"])
     save(path, ledger)
     print(f"{entry['id']} edited; its card is not yet shown" if args.edit else entry["id"])
@@ -2332,34 +2379,25 @@ def cmd_import(args):
     words or the reason it was dropped. It asks for none of the fields of a card, since nobody rules on it again."""
     path = ledger_path(args)
     ledger = load(path)
-    ruled = args.ruling is not None or args.ruling_file is not None
-    if ruled == (args.withdrawn is not None):
-        raise Refusal("import needs how the decision was closed: the owner's own words with --ruling TEXT or "
-                      "--ruling-file FILE, or --withdrawn REASON for an ask that was dropped unanswered, not both "
-                      "and not neither")
-    if args.at is None:
-        raise Refusal("import needs --at, when the owner ruled or the ask was dropped, with its offset, such as "
-                      "2026-12-14T09:30:00-06:00; a decision still open or standing is written on a form and saved with submit")
-    if args.kind == "decided" and not ruled:
-        raise Refusal("a choice made without asking is closed only by the owner's veto: pass their words with "
-                      "--ruling, or record a choice that still stands on the decided form")
-    if not args.question.strip():
+    if args.file is not None:
+        import_form(args, path, ledger)
+        return
+    if isinstance(ledger, Ledger):
+        raise Refusal(f"nothing was saved: a version {RECORDS_VERSION} ledger takes no decision without a checked "
+                      "form. Print one with new --template NAME (choice, approval, action, direction or decided), "
+                      "fill it and run import FILE with --ruling and --at, or --withdrawn and --at")
+    args.kind = args.kind or "ask"
+    ruled = closed_by(args)
+    if not (args.question or "").strip():
         raise Refusal("import needs --question: what was decided, as one sentence")
     if words(args.question) > CAPS["question"]:
         raise Refusal(f"--question is {words(args.question)} words and a row of the page gives it "
                       f"{CAPS['question']}; say what was decided in one sentence and put the rest in the entry's "
                       "notes file (decisions.py notes <id>)")
-    number = ledger["nextId"]
-    if args.id is not None:
-        match = re.fullmatch(r"[Dd]([1-9][0-9]*)", args.id.strip())
-        if not match:
-            raise Refusal(f"--id {args.id} is not an id; write the number the owner knows the decision by as D19, "
-                          f"or leave --id out for the next free id, D{number}")
-        number = int(match.group(1))
-        if any(entry["id"] == f"D{number}" for entry in ledger["entries"]):
-            find(ledger, args.id, path)  # name the current ask if this one was replaced
-            raise Refusal(f"D{number} is already in the ledger, and an id is used once; leave --id out for the "
-                          f"next free id, D{ledger['nextId']}")
+    if args.choice is not None or args.holds is not None:
+        raise Refusal(f"nothing was saved: a version {SCHEMA_VERSION} ledger has no place for "
+                      f"{'--choice' if args.choice else '--holds'}; run migrate first, or leave it out")
+    number = imported_number(args, ledger, path)
     at = moment_from(args)
     entry = {"id": f"D{number}", "kind": args.kind, "question": args.question, "recommendation": "", "why": "",
              "now": "", "example": "", "options": [], "steps": [], "ifWait": "", "tradeoff": "", "blocks": [],
@@ -2379,6 +2417,79 @@ def cmd_import(args):
     ledger["nextId"] = max(ledger["nextId"], number + 1)
     save(path, ledger)
     print(entry["id"])
+
+
+def closed_by(args):
+    """Whether the decision import was given ended in a ruling, or False when it was withdrawn."""
+    ruled = args.ruling is not None or args.ruling_file is not None
+    if ruled == (args.withdrawn is not None):
+        raise Refusal("import needs how the decision was closed: the owner's own words with --ruling TEXT or "
+                      "--ruling-file FILE, or --withdrawn REASON for an ask that was dropped unanswered, not both "
+                      "and not neither")
+    if args.at is None:
+        raise Refusal("import needs --at, when the owner ruled or the ask was dropped, with its offset, such as "
+                      "2026-12-14T09:30:00-06:00; a decision still open or standing is written on a form and saved with submit")
+    if args.kind == "decided" and not ruled:
+        raise Refusal("a choice made without asking is closed only by the owner's veto: pass their words with "
+                      "--ruling, or record a choice that still stands on the decided form")
+    return ruled
+
+
+def imported_number(args, ledger, path):
+    """The number --id gives an imported decision, or the next free one."""
+    if args.id is None:
+        return ledger["nextId"]
+    match = re.fullmatch(r"[Dd]([1-9][0-9]*)", args.id.strip())
+    if not match:
+        raise Refusal(f"--id {args.id} is not an id; write the number the owner knows the decision by as D19, "
+                      f"or leave --id out for the next free id, D{ledger['nextId']}")
+    number = int(match.group(1))
+    if any(entry["id"] == f"D{number}" for entry in ledger["entries"]):
+        find(ledger, args.id, path)  # name the current ask if this one was replaced
+        raise Refusal(f"D{number} is already in the ledger, and an id is used once; leave --id out for the "
+                      f"next free id, D{ledger['nextId']}")
+    return number
+
+
+def import_form(args, path, ledger):
+    """Save a checked form as a decision already closed: the form is checked as submit checks it, then takes its
+    ruling or withdrawal, in one save."""
+    if not isinstance(ledger, Ledger):
+        raise Refusal(f"nothing was saved: a version {SCHEMA_VERSION} ledger takes no form with import; run migrate "
+                      "first")
+    if args.question is not None or args.kind is not None:
+        raise Refusal("nothing was saved: the form says what was decided and by whom, so leave --question and --kind "
+                      "out")
+    args.edit, args.replace, args.closing = None, None, close_imported
+    cmd_submit(args)
+
+
+def close_imported(args, entry, detail):
+    """Give the decision a checked form holds the ruling or withdrawal that closed it."""
+    if detail["template"] == "direction":
+        given = (args.ruling, args.ruling_file, args.withdrawn, args.choice, args.holds, args.where)
+        if any(value is not None for value in given):
+            raise Refusal("nothing was saved: a direction form holds the owner's words, where they said them and what "
+                          "holds, so import takes no --ruling, --where, --choice, --holds or --withdrawn with it")
+        if args.at is None:
+            raise Refusal("import needs when the owner said it, with --at or the form's at")
+        return
+    if not closed_by(args):
+        if args.choice is not None or args.holds is not None:
+            raise Refusal("nothing was saved: a withdrawn ask takes no --choice or --holds")
+        if not args.withdrawn.strip():
+            raise Refusal("--withdrawn needs the reason the ask was dropped, and what replaced it")
+        entry.update(status="withdrawn", withdrawn={"at": entry["added"], "reason": args.withdrawn})
+        return
+    text = text_from(args, "ruling", "ruling")
+    if text is None or not text.strip():
+        raise Refusal("import needs the owner's own words: pass them with --ruling TEXT or --ruling-file FILE")
+    entry.update(status="answered" if entry["kind"] == "ask" else "vetoed", consequences=None,
+                 ruling={"text": text, "at": entry["added"], "where": args.where})
+    if entry["kind"] == "ask":
+        read_answer(args, entry, detail, "" if args.holds is None else holds_from(args.holds))
+    elif args.choice is not None or args.holds is not None:
+        raise Refusal("nothing was saved: a veto takes no --choice or --holds")
 
 
 def cmd_card(args):
@@ -2531,22 +2642,7 @@ def cmd_answer(args):
     said = ""
     if isinstance(ledger, Ledger):
         detail = ledger.details.setdefault(entry["id"], {})
-        index = None
-        if args.choice != "other":
-            if entry["options"]:
-                index = choice_from(args.choice, entry)
-            elif args.choice:
-                raise Refusal(f"nothing was saved: {entry['id']} has no options, so it takes no --choice")
-        if index is not None:
-            if args.holds is not None:
-                raise Refusal(f"nothing was saved: the words pick ({letter(index)}), whose text is what holds; leave "
-                              "--holds out, or pass --choice other when the answer says more than the pick")
-            detail.update(chosen(entry, index))
-            said = f": ({letter(index)}) {one_line(detail['holds']).rstrip('.')}"
-        elif entry["options"] or own:  # in the owner's own words, so not in force until they see what holds
-            entry["reading"] = {"holds": holds, "shown": None, "vetoed": []}
-            if args.choice != "other":
-                said = "; its words name no option, so none is recorded as chosen"
+        said = read_answer(args, entry, detail, holds)
         declared = [ident for ident in detail.get("supersedes", []) if ruled(find(ledger, ident, path, history=True))]
         named = {item["id"] for item in parts}
         parts += [item for item in detail.get("supersedes_part", []) if item["id"] not in named
@@ -2570,6 +2666,35 @@ def cmd_answer(args):
     status = publication_status(ledger, path)
     if not status["ready"]:
         print(f"Answer saved. {status['action']}", file=sys.stderr)
+
+
+def read_answer(args, entry, detail, holds):
+    """Record on a version 8 decision what the owner's words pick: the option and, as what holds, its text when
+    they do nothing but pick it. Other words are the lead's reading, not in force until the owner has seen it.
+    Returns what to print after the decision's id."""
+    index = by_words = None
+    if entry["options"]:
+        by_words = words_pick(entry, entry["ruling"]["text"])
+        if args.choice is None and by_words is None:
+            raise Refusal(f"nothing was saved: the words do not by themselves pick one option of {entry['id']}. Pass "
+                          "--choice LETTER for the option you read in them, or --choice other, with --holds SENTENCE "
+                          "for what now holds; the words are kept as written and are not in force until the owner has "
+                          "seen that sentence")
+        if args.choice != "other":
+            index = by_words if args.choice is None else choice_from(args.choice, entry, by_words)
+    elif args.choice and args.choice != "other":
+        raise Refusal(f"nothing was saved: {entry['id']} has no options, so it takes no --choice")
+    if index is not None:
+        detail["choice"] = index
+    if index is not None and index == by_words:
+        if args.holds is not None:
+            raise Refusal(f"nothing was saved: the words pick ({letter(index)}), whose text is what holds; leave "
+                          "--holds out, or pass --choice other when the answer says more than the pick")
+        detail.update(chosen(entry, index))
+        return f": ({letter(index)}) {one_line(detail['holds']).rstrip('.')}"
+    if entry["options"] or args.choice == "other" or args.holds is not None:
+        entry["reading"] = {"holds": holds, "shown": None, "vetoed": []}
+    return ""
 
 
 def holds_from(text):
@@ -2608,26 +2733,21 @@ def reword(args, path, ledger, entry):
         raise Refusal(f"nothing was saved: {entry['id']} already holds the owner's words and where they said them; "
                       "pass --holds alone")
     rewritten(ledger, entry, holds_from(args.holds))
+    if args.choice == "other":
+        ledger.details.get(entry["id"], {}).pop("choice", None)
     save(path, ledger)
     print(f"{entry['id']}: To confirm. {confirm_step(entry)}")
 
 
-def choice_from(given, entry):
-    """The position of the option an answer picks: the one --choice gives, or the one the owner's words name."""
-    index = choice_named(entry["id"], entry["ruling"]["text"], entry["options"])
-    said = entry["ruling"]["text"].strip().removesuffix(".").casefold().split()
-    if index is None and said == ["all", "recommended"] and not entry["recommendation"].startswith(NO_RECOMMENDATION + " "):
-        named = flagged(entry["recommendation"], entry["options"])
-        index = named and named[0]
-    if given is None:
-        return index
+def choice_from(given, entry, by_words):
+    """The position of the option --choice gives, refused when the words alone pick another."""
     found = re.fullmatch(r"\(?([a-z])\)?", given.strip(), re.I)
     at = ord(found[1].lower()) - ord("a") if found else -1
     if not 0 <= at < len(entry["options"]):
         raise Refusal(f"nothing was saved: --choice {given} names no option; {entry['id']} has (a) to "
                       f"({letter(len(entry['options']) - 1)})")
-    if index not in (None, at):
-        raise Refusal(f"nothing was saved: --choice {given} is not what the owner's words name, ({letter(index)}); "
+    if by_words not in (None, at):
+        raise Refusal(f"nothing was saved: --choice {given} is not what the owner's words name, ({letter(by_words)}); "
                       "leave --choice out")
     return at
 
@@ -2682,6 +2802,7 @@ def veto_reading(args, path, ledger, entry):
     entry["reading"]["vetoed"].append({"holds": entry["reading"]["holds"], "words": ruling["text"],
                                        "where": ruling["where"], "at": ruling["at"]})
     rewritten(ledger, entry, "")
+    ledger.details.get(entry["id"], {}).pop("choice", None)  # the owner rejected the reading that chose it
     save(path, ledger)
     print(f"{entry['id']}: the sentence is vetoed. To confirm. {confirm_step(entry)}")
 
@@ -3210,9 +3331,38 @@ def cmd_list(args):
         print(f"{e['id']} {e['kind']} {e['status']};{replaced_by}{priority}{blocks}{owed}{shown} {one_line(e['question'], 100)}")
 
 
+def contradictions(path, records):
+    """What is wrong between version 8 records, or inside one, when each fits the schema: {id: record}."""
+    found = []
+    for ident, record in records.items():
+        ask, ruling, faults = record["ask"], record["ruling"] or {}, []
+        named = [*ask.get("supersedes", []), *(item["id"] for item in ask.get("supersedes_part", [])),
+                 *([record["supersededBy"]["by"]] if record.get("supersededBy") else [])]
+        faults += [f"it names {other}, which has no record" for other in dict.fromkeys(named) if other not in records]
+        options = ask.get("options", [])
+        if (choice := ruling.get("choice")) is not None:
+            if not 0 <= choice < len(options):
+                faults.append(f"ruling.choice {choice} is none of its {len(options)} options, counted from 0")
+            elif "reading" not in record and record.get("holds") != options[choice]["text"]:
+                faults.append(f"holds is not the text of the option ruling.choice names, ({letter(choice)})")
+        flagged_at = [index for index, option in enumerate(options) if "recommended" in option]
+        if len(flagged_at) > 1:
+            faults.append(f"two options are flagged recommended, ({letter(flagged_at[0])}) and "
+                          f"({letter(flagged_at[1])})")
+        elif flagged_at and "recommendation_as_written" in ask:
+            typed = flagged(ask["recommendation_as_written"], entry_from(record)["options"])
+            if typed is None or typed[0] != flagged_at[0]:
+                faults.append(f"recommendation_as_written is not about ({letter(flagged_at[0])}), the option flagged "
+                              "recommended, and the card prints it")
+        found += [f"{record_path(path, ident)}: {fault}" for fault in faults]
+    return found
+
+
 def cmd_check(args):
     path = ledger_path(args)
     ledger = load(path)
+    if isinstance(ledger, Ledger) and (found := contradictions(path, ledger.held)):
+        raise Refusal(". ".join(found) + ". Only decisions.py writes these files, so restore each from Git")
     c = counts(ledger)
     print(f"ok: {path} holds {c['total']} entries, {c['open']} open" if path.exists() else f"ok: no ledger at {path}, "
           "so no decisions")
@@ -3263,15 +3413,74 @@ def shown_cards(ledger, path):
             for e in ledger["entries"] if e["status"] in ACTIVE and delivered(e)}
 
 
+def merge_layouts(path, files):
+    """After a merge of a branch that moved the ledger to version 8 with one that added to the version 7 file: keep
+    the version 8 settings and records, and add each decision that only the file holds."""
+    sides = [read_object(Path(file)) for file in files]
+    settings = [side for side in sides if side is not None and split(side) and "entries" not in side]
+    whole = [file for file, side in zip(files, sides) if side is not None and not split(side)]
+    if len(settings) != 1 or len(whole) != 1:
+        raise Refusal(f"nothing was changed: --merge takes the two sides of the conflict, one a version "
+                      f"{RECORDS_VERSION} ledger's own file and one a version {SCHEMA_VERSION} file")
+    other = load(Path(whole[0]))
+    if not in_records(path):
+        write_atomically(path, encoded(ordered(settings[0])), keep_previous=True)
+    ledger = load(path)
+    here = {entry["id"]: entry for entry in ledger["entries"]}
+    held = {(entry["added"], entry["question"]) for entry in ledger["entries"]}
+    free = max(ledger["nextId"], other["nextId"])
+    new, differs, moved = [], {}, {}
+    for entry in other["entries"]:
+        kept = here.get(entry["id"])
+        if kept and (kept["added"], kept["question"]) == (entry["added"], entry["question"]):
+            differs[entry["id"]] = entry
+        elif (entry["added"], entry["question"]) not in held:  # else an earlier run added it
+            if kept:
+                moved[entry["id"]], free = f"D{free}", free + 1
+            new.append(entry)
+
+    def now(ident):
+        return moved.get(ident, ident)
+
+    for entry in new:
+        entry.update(id=now(entry["id"]), after=[now(ident) for ident in entry["after"]])
+        if entry["supersededBy"]:
+            entry["supersededBy"] = {**entry["supersededBy"], "by": now(entry["supersededBy"]["by"])}
+        if entry.get("replaces"):
+            entry["replaces"] = now(entry["replaces"])
+        for item in entry["consequences"] or []:
+            item["id"] = f"{entry['id']}.{item['id'].partition('.')[2]}"
+    added = {entry["id"] for entry in new}
+    for ident, entry in differs.items():  # a decision the added ones replaced or superseded is closed here too
+        by = entry["supersededBy"] and now(entry["supersededBy"]["by"])
+        if by in added and not here[ident]["supersededBy"]:
+            here[ident].update(status=entry["status"], withdrawn=entry["withdrawn"],
+                               supersededBy={**entry["supersededBy"], "by": by})
+    for entry in new:
+        ledger["entries"].append(entry)
+        ledger.details[entry["id"]] = settled(entry)
+    ledger["nextId"] = free
+    save(path, ledger)
+    print(f"{path}: added {', '.join(entry['id'] for entry in new) or 'nothing'}"
+          + "".join(f"; {new_id} was {old} in the file, so rename its notes file" for old, new_id in moved.items()))
+    for ident, entry in differs.items():
+        if fields := [key for key, value in entry.items() if here[ident].get(key) != value]:
+            print(f"note: the file reads otherwise for {ident} ({', '.join(fields)}) and the record is kept; record "
+                  "again what only the file holds", file=sys.stderr)
+
+
 def cmd_migrate(args):
     """Move a ledger from one file to one record per decision. Every check runs before the first write."""
     path = ledger_path(args)
+    if args.merge:
+        merge_layouts(path, args.merge)
+        return
     old = load(path)
+    if not path.exists():
+        raise Refusal(f"there is no ledger at {path} to migrate")
     if isinstance(old, Ledger):
         print(f"{path} is already version {RECORDS_VERSION}; nothing changed")
         return
-    if not path.exists():
-        raise Refusal(f"there is no ledger at {path} to migrate")
     why = []
     if earlier_cards(path):
         why.append("it is version 1, whose first save moves each earlier card to a notes file, and that changes what "
@@ -3301,8 +3510,11 @@ def cmd_migrate(args):
         raise Refusal("nothing was migrated: the records would not give back the same ledger; report this as a fault "
                       "in decisions.py")
     lay_out(path, old)
+    unchosen = sum(1 for record in records.values()
+                   if record["ruling"] and record["ask"].get("options") and "choice" not in record["ruling"])
     print(f"{path} is version {RECORDS_VERSION}: {several(len(records), 'record')} in {record_path(path, 'D1').parent}, "
-          f"{several(len(before), 'shown card')} unchanged. {path.name}.bak holds the ledger as it was. Commit "
+          f"{several(len(before), 'shown card')} unchanged, {several(unchosen, 'ruling')} left without a choice. "
+          f"{path.name}.bak holds the ledger as it was. Commit "
           f"{path.name} and the records together")
 
 
@@ -3786,10 +3998,15 @@ def build_parser():
     p.set_defaults(edit=None, replace=None)
     determination_flags(p)
     p = command("import", cmd_import)
-    p.add_argument("--kind", choices=("ask", "decided"), default="ask", help="ask for a question the owner answered "
-                   "or that was dropped; decided for a choice of the agent's that the owner vetoed")
-    p.add_argument("--question", required=True, help=f"what was decided, as one sentence; at most "
-                   f"{CAPS['question']} words")
+    p.add_argument("file", metavar="FILE", nargs="?", help="a filled form (- for standard input), which a version 8 "
+                   "ledger needs")
+    p.add_argument("--kind", choices=("ask", "decided"), help="without FILE: ask, the default, for a question the "
+                   "owner answered or that was dropped; decided for a choice of the agent's that the owner vetoed")
+    p.add_argument("--question", help=f"without FILE: what was decided, as one sentence; at most {CAPS['question']} "
+                   "words")
+    p.add_argument("--choice", help="with FILE: as answer takes it")
+    p.add_argument("--holds", help="with FILE: as answer takes it")
+    p.set_defaults(level=None, row=None, policy_version=None, criteria=None, evidence=None)
     p.add_argument("--ruling", help="the owner's own words, stored exactly as given")
     p.add_argument("--ruling-file", help="read the owner's words from this file (- for standard input)")
     p.add_argument("--withdrawn", metavar="REASON", help="for an ask dropped unanswered: why, and what replaced it")
@@ -3912,7 +4129,9 @@ def build_parser():
                    "--where does not contain WHERE, such as this thread's id")
     p.add_argument("--json", action="store_true", help="print the full entries, every field included")
     command("check", cmd_check)
-    command("migrate", cmd_migrate)
+    p = command("migrate", cmd_migrate)
+    p.add_argument("--merge", nargs=2, metavar="FILE", help="the two sides of a merge conflict between a version 8 "
+                   "ledger and a version 7 file, as check prints them")
     p = command("renumber", cmd_renumber)
     p.add_argument("id", metavar="ID", help="the number in the record's file name, which the record will take")
     command("summary", cmd_summary)

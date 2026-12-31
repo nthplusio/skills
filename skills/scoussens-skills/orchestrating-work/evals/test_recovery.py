@@ -169,6 +169,7 @@ class Recovery(test_run.Repository):
         ledger.unlink()
 
         def decide(*args):
+            test_run.keep_version_7(args, self.root / ".nthplusio-skills/decisions.json")
             subprocess.run([sys.executable, "-B", str(test_run.DECISIONS), *args], check=True, cwd=self.root,
                            env=self.env, capture_output=True)
 

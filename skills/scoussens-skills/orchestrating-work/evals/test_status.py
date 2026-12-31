@@ -10,7 +10,7 @@ import sys
 import tempfile
 import unittest
 
-from test_run import CLOSES, DECISIONS, OPUS, RENDERER, Workspace, ago, asked, kind, task
+from test_run import CLOSES, DECISIONS, OPUS, RENDERER, Workspace, ago, asked, keep_version_7, kind, task
 
 SHARED = ("--handle-kind", "thread", "--route", "shared")
 
@@ -258,6 +258,7 @@ class Asked(Views):
         self.ledger = self.root.resolve() / ".nthplusio-skills" / "decisions.json"
 
     def ask(self, name):
+        keep_version_7(("submit",), self.ledger)
         done = subprocess.run([sys.executable, "-B", str(DECISIONS), *asked("Which branch?", blocks=[f"demo/{name}"]),
                                "--ledger", str(self.ledger)],
                               capture_output=True, text=True, env=self.env, cwd=tempfile.gettempdir())
