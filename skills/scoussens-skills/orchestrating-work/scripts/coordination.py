@@ -13,7 +13,7 @@ WAKES = {
     "observe": True, "effect": True, "classify": True, "reconcile": True, "reservation": True,
     "resend": True, "lead-task": True, "stalled-worker": True, "unverified-worker": True,
     "uninspected-worker": True, "stale-worker": True, "unverified-wake": True, "plan-fix": True,
-    "follow-up": True, "ruling-follow-up": True, "retained-capacity": True, "close-worker": True, "ask-closure": True,
+    "follow-up": True, "ruling-follow-up": True, "link-ruling": True, "retained-capacity": True, "close-worker": True, "ask-closure": True,
     "integrate": True, "locate": True, "launch": True, "reuse": True, "plan": True, "reassess": True,
     "review-decisions": True, "present": True, "evidence": True, "report": True, "diagnose": True,
     "finding": True, "legacy-review": True,
@@ -85,7 +85,7 @@ def action(scope, operation, subject, what, do, inputs, *, kind="actionable-work
 
 
 def rank(actions):
-    first = {"effect", "reconcile", "reservation", "classify", "resend", "unverified-worker",
+    first = {"effect", "link-ruling", "reconcile", "reservation", "classify", "resend", "unverified-worker",
              "stalled-worker", "uninspected-worker", "stale-worker", "ledger-fault", "quality-fault", "member-fault"}
     repairs = {"add-checks", "restore-checks", "freeze", "publication", "review-decisions", "queue-fault"}
     last = {"launch", "reuse", "report"}
@@ -180,6 +180,9 @@ def evaluate(snapshot, now):
         need("plan-fix", name, f"{name} failed and needs a fix plan", advice)
     pending = {condition for record in obligations["retained"] for condition in record["pending"]}
     referrals = []
+    for ident, step in snapshot["unlinked"].items():
+        need("link-ruling", ident, f"the owner's answer {ident} is not linked to this goal", step,
+             kind="pending-closure")
     for ident, step in snapshot["unfollowed"].items():
         need("ruling-follow-up", ident, f"nothing on record follows the ruling {ident}", step, kind="owed-follow-up")
     for item in obligations["followUps"]:
@@ -475,6 +478,8 @@ def evaluate(snapshot, now):
                      f"{why}. Lower or correct the seats of tasks still to launch in plan.json, then sync. Raising the "
                      "lead's own model is the owner's decision.", why)
         elif kind == "authority":
+            if why in snapshot["linking"]:  # the lead's own link-ruling clears it, asked below
+                continue
             gates.append({"kind": "external", "what": why, "party": "the owner or host", "recovery": why})
         elif kind in ("environment", "provider") or (kind == "storage" and reason["candidates"]):
             need("reconcile", name, f"{name}: {why}", f"{name}: {why}", reason)
@@ -509,7 +514,7 @@ def evaluate(snapshot, now):
         need("reconcile", proof["id"], f"finish recording the reply to {reply['decision']}",
              f"Run reply-card again with the original {proof['source']} from {proof['conversation']}. Do not resend.", reply)
     for claim in queue.get("reconcileCards", []):
-        receipt = "<host receipt>" if snapshot["adapter"] else "<a link or ID of your message, or absent if never sent>"
+        receipt = "<host receipt>" if snapshot["reader"] else "<a link or ID of your message, or absent if never sent>"
         need("reconcile", claim["id"], f"check delivery of {claim['decision']} in {claim['destination']}",
              f"Inspect {claim['destination']} before resending. Record delivery or confirmed absence with "
              f"`{snapshot['reconcileCard']} --claim {claim['id']} --receipt {receipt}`.", claim)
@@ -528,7 +533,7 @@ def evaluate(snapshot, now):
                  "Run next and ask the next question in this reply.", snapshot["review"],
                  repairsChecks=snapshot["repairAsk"])
     if active and cards and not stale and not queue.get("fault"):
-        receipts = "each host receipt" if snapshot["adapter"] else "a link or ID of your message as --receipt"
+        receipts = "each host receipt" if snapshot["reader"] else "a link or ID of your message as --receipt"
         need("present", cards[0], f"the owner has not seen {', '.join(cards)}",
              f"Claim {', '.join(cards)} with `{snapshot['claimCard']}` before sending `{snapshot['card']}` once. "
              f"After delivery, use reconcile-card with {receipts}.", [cards, snapshot["review"]],
@@ -582,7 +587,7 @@ def evaluate(snapshot, now):
     retired = out.get("withdrawn") or out.get("delivery") in ("cancelled", "accepted-with-limits")
     if paused or retired:
         safe = {"observe", "effect", "reconcile", "reservation", "resend", "unverified-worker", "stalled-worker",
-                "uninspected-worker", "stale-worker", "unverified-wake", "classify", "ruling-follow-up"}
+                "uninspected-worker", "stale-worker", "unverified-wake", "classify", "ruling-follow-up", "link-ruling"}
         if retired:
             safe.update(("close-worker", "ask-closure"))
         direct = {item["id"] for item in out.get("intake", []) if "source" in item}
@@ -621,7 +626,7 @@ def evaluate(snapshot, now):
             "heldChecks": [name for operation, name, *_ in postponed if operation == "launch"],
             "collection": {"workers": workers, "watch": watch, "deadline": deadline, "notes": notes, "referrals": referrals,
                            "next": snapshot["next"], "holdRecovery": snapshot["holdRecovery"],
-                           "adapter": snapshot["adapter"]}}
+                           "reader": snapshot["reader"]}}
 
 
 def accepted(out):
@@ -699,9 +704,9 @@ def verdict(out, local_commands=(), wake=None, until=None, authorized_by=None, a
         summary = (ledger or {}).get("summary")
         step = ("Give the owner" + (f" the summary line ({summary})" if summary else " the open asks") +
                 ", then end your turn. Record each answer in their words with " +
-                ("run.py reply-card, or with " if collection["adapter"] else "") +
+                ("run.py reply-card, or with " if collection["reader"] else "") +
                 "decisions.py answer <id> --source owner --where <message> --ruling <their words> and then "
-                "run.py link-ruling" + ("." if collection["adapter"] else " --purpose design."))
+                "run.py link-ruling" + ("." if collection["reader"] else " --purpose design."))
     elif held or referrals or any(g["kind"] == "external" for g in gates):
         if wake == "schedule":
             verdict = "awaiting_event"

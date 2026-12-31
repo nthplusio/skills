@@ -234,6 +234,10 @@
           "type": ["string", "null"],
           "description": "monitoring.wait from discovery, including any restrictions on waiting for delegates"
         },
+        "reader": {
+          "type": "boolean",
+          "description": "Whether the recorder can read the lead's conversation, decided by init. false lets delivery and design rulings rest on the lead's word. Absent in a run that predates the record, which takes neither."
+        },
         "inspecting": {
           "type": [
             "string",

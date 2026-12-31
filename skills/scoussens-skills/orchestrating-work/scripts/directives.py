@@ -15,21 +15,18 @@ def require_active(goal, proof):
 
 
 def link_unobserved(run, args, entry):
-    """link-ruling where nothing can show the owner's message: the ledger's answer or veto, on the lead's word."""
+    """A design ruling in a run with no reader: the ledger's answer or veto, on the lead's word."""
     if not entry or entry.get("supersededBy") or entry["status"] not in ("answered", "vetoed"):
         raise Refusal("link a current answered ask or a vetoed choice")
-    if args.purpose != "design":
-        raise Refusal(f"nothing here can show the owner's message, so only --purpose design is linked; {args.purpose} "
-                      "needs an adapter")
-    if entry["ruling"]["where"] != args.source_ref:
+    if entry["ruling"]["where"] not in (None, args.source_ref):
         raise Refusal(f"cite the ruling's own --source-ref, {entry['ruling']['where']}")
-    return intake.ledger_proof(run, entry, args.principal, args.conversation, args.part)
+    return intake.ledger_proof(run, entry, args.principal, args.conversation, args.part, args.source_ref)
 
 
 def link(run, args):
     amp_cards.reject_replaced(run.ledger, [args.decision])
     entry = quality.entry(run.ledger, args.decision)
-    if not intake.has_adapter():
+    if intake.takes_leads_word(run) and args.purpose == "design":
         return keep(run, args.decision, link_unobserved(run, args, entry))
     if not entry or decisions.in_force(entry) != "ruling":
         raise Refusal("link a current answered ask; import an unsolicited ruling with its original time and words")
@@ -56,17 +53,23 @@ def keep(run, decision, proof):
     receipt = {"decision": decision, "ruling": quality.fingerprint(run.ledger, decision), "observation": proof}
     links = run.goal.setdefault("rulings", {})
     old = links.setdefault(decision, receipt)
+    if old["observation"]["host"] == intake.LEDGER != proof["host"]:
+        old.update(receipt)  # an observed original replaces the lead's word; the hold's mark stays
     if old["ruling"] != receipt["ruling"] or not intake.same(old["observation"], proof):
         raise Refusal("the decision already cites another source; reconcile it before using the ruling")
     return old
+
+
+def unlinked(run, decision, purpose):
+    lacks = "is not linked to this goal" if intake.takes_leads_word(run) else "needs a current original observation"
+    return f"{decision} {lacks}; use link-ruling --purpose {purpose}"
 
 
 def authority(run, decision, purpose, **fields):
     link = getattr(run, "goal", {}).get("rulings", {}).get(decision)
     if not link or link["ruling"] != quality.fingerprint(run.ledger, decision):
         card = f". {amp_cards.REQUIREMENT_FORM}" if purpose == "amend" and intake.lead_host(run) else ""
-        lacks = "needs a current original observation" if intake.has_adapter() else "is not linked to this goal"
-        raise Refusal(f"{decision} {lacks}; use link-ruling --purpose {purpose}{card}")
+        raise Refusal(unlinked(run, decision, purpose) + card)
     old = link["observation"]
     if purpose == "amend" and "ampStamp" in old["permission"] and old["permission"].get("purpose") != purpose:
         raise Refusal(f"{decision} does not approve a change to a requirement. {amp_cards.REQUIREMENT_FORM}")

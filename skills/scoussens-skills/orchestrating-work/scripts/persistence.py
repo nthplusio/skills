@@ -47,6 +47,8 @@ RUN_FILES = REQUIRED + ("quality.json", "lifecycle.json", "decision-weights.json
                         "watchdog.paused")
 RUN_DIRS = ("handoffs", "briefs")
 TRANSIENT = ("watchdog.paused",)  # removed on purpose when the run resumes, so a later checkpoint may lack it
+LEADS_WORD = ("This run has no reader for the lead's conversation, so delivery and design rulings rest on the lead's "
+              "word.")
 MONITORING_PAUSED = ("watchdog.paused suspends automatic monitoring only. Read the owner's full instruction. "
                      "Use sync --watchdog only if continued monitoring is confirmed.")
 CREDENTIAL = re.compile(
@@ -1424,6 +1426,8 @@ def resume(root, handle, overview, cli, skill_text, store=None, hook=None, page=
     }
     if hook_gap:
         card["hookFacts"] = hook_gap
+    if any(out and LEADS_WORD in out["notices"] for _, out in seen):
+        card["leadsWord"] = LEADS_WORD
     if "untracked" in (cursor := lead.get("cursors", {}).get("lead", {})):
         card["intake"] = {"through": cursor.get("through"), "untracked": cursor["untracked"], "gap": cursor["gap"]}
     if any((run / "watchdog.paused").exists() for run in runs):

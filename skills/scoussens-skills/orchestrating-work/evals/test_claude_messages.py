@@ -465,6 +465,16 @@ class ClaudeCards(ClaudeSession):
         self.assertIn(f"{ref} shows the card", self.deliver("absent", call=self.refused))
         self.assertEqual(self.deliver(ref)["receipt"]["state"], "delivered")
 
+    def test_a_run_set_up_before_the_reader_was_recorded_keeps_its_claim(self):
+        self.say("Go on")
+        self.ask()
+        path = self.workspace / "state.json"
+        state = json.loads(path.read_text())
+        state["run"].pop("reader", None)  # as the recorder wrote it before runs recorded this
+        path.write_text(json.dumps(state))
+        self.deliver("absent", call=self.refused)
+        self.assertIn(("reconcile", self.claim), self.owed())
+
     def test_a_claim_on_a_replaced_question_blocks_nothing(self):
         self.ask()
         stale = self.claim
