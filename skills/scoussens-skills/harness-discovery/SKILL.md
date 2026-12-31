@@ -212,7 +212,9 @@ Each harness entry records the observation time, inspected sources, and:
   (`models.select`) and how to list the names this session accepts
   (`models.list`).
 - Evidence. Describe file transfer and retention before a delegate is closed. A message
-  or commit ID does not transfer files between isolated environments.
+  or commit ID does not transfer files between isolated environments. In
+  `adapter`, name the separate adapter the harness ships to supply a
+  conversation's original messages, or `null` when it ships none.
 - Artifacts. List usable destinations, update operations, audiences, and optional
   native comment/message interaction. Local HTML can be an option. In a remote
   environment, describe its supported user preview or portal. Use `null` for
