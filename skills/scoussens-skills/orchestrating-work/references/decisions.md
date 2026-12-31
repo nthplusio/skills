@@ -49,7 +49,7 @@ For example, record the audience and deadline as independent asks. Keep translat
 
 Ask for a numbered choice such as `D7a`, even for a single card. For several design cards, offer one button listing each recommended choice, such as `D7a, D8b`. Without buttons, show the same line as the reply format. If the owner accepts recommendations without naming the choices, record nothing and ask for the numbered answers. Never infer a choice from display order.
 
-For a card with steps, ask for `D7 done`. The claim's `replies` lists the short replies each card accepts, so offer those rather than writing your own. `D7 done` records that the owner says the steps are finished. It grants nothing, so check the result before you rely on it.
+For a card with steps, ask for `D7 done`. Offer the short replies the claim's `replies` lists. `D7 done` only reports the steps finished and grants nothing, so check the result. To veto a delivered choice line, the owner replies `veto D7` alone; record it with `reply-card`.
 
 The lead runs these commands with `<workspace> --writer <you> --seen <fresh token>`. Use the same trusted host observation adapter as for intake. For built-in Amp delivery receipts, numbered replies, launch limits or earlier rulings, follow [Link a card reply](amp.md#link-a-card-reply). In Claude Code, follow [Link a card answer](claude-code.md#link-a-card-answer). A worker's relay alone never proves delivery or authority.
 

@@ -76,7 +76,7 @@ For other [specialist intake](intake.md), use a trusted host adapter with the re
 
 ## Link a card reply
 
-Keep `ORCHESTRATE_OBSERVATIONS` unset. In the authenticated lead thread, run `python3 -B "$skill/scripts/intake.py" amp-sources "$workspace"`. A `request` tracks work. Only a `ruling` identifies a verified card answer. The reader checks the complete export, including cards and replies before the lead record, without adding those earlier requests to the inbox. It matches visible card fields, ignoring thinking and tool blocks. A ledger entry or a delivery claim alone proves nothing.
+Keep `ORCHESTRATE_OBSERVATIONS` unset. In the authenticated lead thread, run `python3 -B "$skill/scripts/intake.py" amp-sources "$workspace"`. A `request` tracks work. Only a `ruling` or `veto` row identifies a verified reply. The reader checks the complete export, including cards and replies before the lead record, without adding those earlier requests to the inbox. It matches visible card fields, ignoring thinking and tool blocks. A ledger entry or a delivery claim alone proves nothing.
 
 **One number means one card.** Once claimed or shown, change an open question or its options with `decisions.py replace D7` and the changed fields. Publish and claim the new number. Send the exact `card` output, including `Replaces D7.` That line identifies history only. If an answer names a replaced number, record none of it, point the owner to the current number and ask for a fresh reply.
 
