@@ -42,7 +42,13 @@ Any other message you send a working agent, such as a question or a side check, 
 
 ## Worker handoff
 
-Generate both worker and verifier briefs with `quality.py brief` so they include the structured report example. For a manual brief, include the [findings format](findings.md) with the template below. Each handoff needs one `Findings:` line under Notes. Use `[]` only when there are no defects or advisories.
+Generate both worker and verifier briefs with `quality.py brief` so they include both structured lines. For a manual brief, include the [findings format](findings.md) with the template below. Each handoff needs one `Findings:` line under Notes, `[]` only when there are no defects or advisories. An optional `Decisions:` line proposes what later work would rest on:
+
+```text
+Decisions: [{"id":"retention","question":"How long do exports stay on disk?","holds":"Seven days, then the nightly job deletes them.","why":"The disk fills after nine."}]
+```
+
+Nothing in a handoff writes the ledger. You [record or reject](decisions.md#account-for-the-whole-plan) each proposal.
 
 ```markdown
 Your final message is your handoff; the lead reads nothing else. Use exactly these headings, each on its own line with its value on the next line. Choose one value each for Status, Branch and Verification. Put explanations and file locations under Notes, not on the Branch line.
@@ -61,7 +67,7 @@ live-ui-verified | unit-test-verified | type-check-only | not-verified
 
 ## Notes
 Findings: <JSON array>
-- <assumptions, surprises, decisions you made, anything that broke, your view of how the task was scoped>
+- <assumptions, surprises, anything that broke, your view of how the task was scoped>
 
 ## Suggested follow-ups
 - <tasks the lead should consider>

@@ -1284,6 +1284,10 @@ class Run:
                      if self.tasks.get(name, {}).get("support") and not self.superseded(name)
                      and not coordination.is_monitor(self.tasks[name])
                      and row["status"] == "handed-off" and row["handoffPath"]}
+        # A handoff cannot write the ledger, so each decision it proposes waits here for the lead to record or reject.
+        proposals.update({f"{source}:{item['id']}": {**item, "handoff": entry["handoffPath"]}
+                          for source, _, entry in sibling("findings").attempts(self)
+                          for item in entry.get("proposedDecisions", [])})
         # The ledger preserves the original words. An edited source must invalidate the same descendants as an edit there.
         review_run = self
         rulings = getattr(self, "goal", {}).get("rulings", {})
@@ -3122,8 +3126,13 @@ def read_handoff(text, verifier=False, target=None, bound=False):
         reports = findings.handoff(text, verdict == "verifier-failed")
     except findings.Invalid as err:
         problems.append(str(err))
+    proposed = []
+    try:
+        proposed = findings.proposals(text)
+    except findings.Invalid as err:
+        problems.append(str(err))
     pull = re.search(r"/pull/(\d+)", text)
-    return {"findings": reports, "status": status, "verification": verdict, "branch": branch, "commit": commit, "unpushed": unpushed,
+    return {"findings": reports, "decisions": proposed, "status": status, "verification": verdict, "branch": branch, "commit": commit, "unpushed": unpushed,
             "checked": checked, "prNumber": int(pull.group(1)) if pull else None, "problems": problems}
 
 
@@ -3594,6 +3603,13 @@ def cmd_review_decisions(args):
         if missing and not batch:
             raise Refusal("review each planning area with --area ID KIND DETAIL: " + ", ".join(missing))
         dispositions, waiting = sibling("planning").dispositions(queue, args.change, args.reconsider, not prior)
+        recorded = {e["id"] for e in (run.ledger or {}).get("entries", [])}
+        for key, item in dispositions.items():
+            proposed = queue["proposals"].get(key.removeprefix("proposal:")) if key.startswith("proposal:") else None
+            if (isinstance(proposed, dict) and item["action"] != "retire"
+                    and not recorded.intersection(sibling("decisions").MENTION.findall(item["reason"]))):
+                raise Refusal(f"{key}: record the decision first and name it in the reason, as in 'recorded as D12', "
+                              "or reject it with retire and say why")
         run.meta["decisionReview"] = {**sibling("planning").reviewed(queue, prior, waiting), "impact": impact,
                                       "changes": [c for c in queue["changes"] if c["id"] in dispositions],
                                       "dispositions": dispositions,
@@ -4240,6 +4256,8 @@ def cmd_complete(args):
             attempt.setdefault("findingIds", []).extend(new)
         status = {"finished": "handed-off", "error": "error", "cancelled": "cancelled"}[args.result]
         unreadable = args.result == "finished" and found["problems"]
+        if found["decisions"] and not unreadable:
+            attempt["proposedDecisions"] = found["decisions"]
         row.update(status=status, finishedAt=now(), lastUpdate=now(),
                    handoffPath=str(stored.relative_to(run.workspace)) if stored else None,
                    prNumber=None if unreadable else found["prNumber"])
@@ -4911,7 +4929,7 @@ def cmd_handoff(args):
         raise Refusal("pass --findings with a JSON array, [] only if there are no reports")
     for heading, lines in parts:
         if heading == "Notes":
-            lines.insert(0, f"Findings: {args.findings}")
+            lines[:0] = [f"Findings: {args.findings}", *([f"Decisions: {args.decisions}"] if args.decisions else [])]
     text = "\n\n".join("\n".join([f"## {heading}", *lines]) for heading, lines in parts) + "\n"
     found, problems = handoff_problems(text, bool(args.verifier), None, args.candidate)
     if problems:
@@ -6360,6 +6378,7 @@ def build_parser():
     q.add_argument("--ran", action="append", default=[], help="a line for What I ran; repeat")
     q.add_argument("--finding", action="append", default=[], help="a line for Findings; repeat")
     q.add_argument("--findings", metavar="JSON", help="structured reports; [] if none")
+    q.add_argument("--decisions", metavar="JSON", help="decisions the work proposes, for the lead to record or reject")
     p.set_defaults(func=cmd_handoff)
     p = command("diagnostic", cmd_diagnostic, writes=True)
     p.add_argument("--action", required=True)

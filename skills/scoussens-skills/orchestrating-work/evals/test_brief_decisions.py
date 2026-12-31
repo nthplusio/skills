@@ -1,13 +1,22 @@
-"""A worker's brief quotes the decisions its task rests on."""
+"""A worker's brief quotes the decisions its task rests on, and a worker's handoff proposes new ones."""
 
 import hashlib
 import json
 import re
+import subprocess
+import sys
 
 from test_quality import Quality
-from test_run import choices, filed, task
+from test_run import SCRIPT, choices, filed, task
 
 HEADING = "## Decisions this task rests on"
+PROPOSED = {"id": "retention", "question": "How long do exports stay on disk?", "holds": "Seven days.",
+            "why": "The disk fills after nine."}
+
+
+def handoff(*lines, status="success"):
+    return "\n".join([f"## Status\n{status}\n\n## Branch\n(no branch)\n\n## Verification\nunit-test-verified\n\n## Notes",
+                      "Findings: []", *lines, ""])
 
 
 class Snapshots(Quality):
@@ -145,3 +154,63 @@ class Snapshots(Quality):
         self.assertEqual(re.findall(r"^- (D\d+) ", self.section(path.read_text()), re.M), ["D1", "D2"])
         self.decide("migrate")
         self.dispatch("a", "--brief", path)
+
+
+class Proposals(Quality):
+    def files(self):
+        folder = self.root / ".nthplusio-skills"
+        return {str(p.relative_to(folder)): p.read_bytes() for p in folder.rglob("*") if p.is_file()}
+
+    def test_a_proposed_decision_waits_for_the_lead_who_records_or_rejects_it(self):
+        self.start(task("a"))
+        self.q_ok("freeze")
+        self.decided()
+        self.decide("migrate")
+        self.plan(task("a"), decisionIds=["D1"])
+        self.ok("sync")
+        self.dispatch("a", "--brief", self.brief_file("a"))
+        before = self.files()
+        second = {**PROPOSED, "id": "format", "question": "Which format?"}
+        self.finish("a", handoff("Decisions: " + json.dumps([PROPOSED, second])))
+        self.assertEqual(self.files(), before)
+        queue = self.next()["decisionQueue"]
+        self.assertTrue(queue["reviewRequired"])
+        self.assertEqual(queue["proposals"], {f"a@1:{item['id']}": {**item, "handoff": "handoffs/a.1.md"}
+                                              for item in (PROPOSED, second)})
+
+        def review(action, reason):
+            queue = self.next()["decisionQueue"]
+            args = [part for item in queue["changes"] for part in ("--change", item["id"], item["digest"], *(
+                (action, reason) if item["id"] == "proposal:a@1:retention" else
+                ("retire", "The format is already fixed") if item["id"] == "proposal:a@1:format" else
+                ("retain", "It still holds here")))]
+            args += [part for key in queue["reconsider"] for part in ("--reconsider", key, "retain", "It still holds here")]
+            args += [part for key in queue["gaps"] for part in ("--area", key, "settled", "The task covers this")]
+            return "review-decisions", "--impact", "Took up the proposals", *args
+
+        self.assertIn("name it in the reason", self.refused(*review("retain", "Seven days is right")))
+        self.assertIn("name it in the reason", self.refused(*review("retain", "Recorded as D99 today")))
+        self.ok(*review("retain", "Recorded today as D1"))
+        receipt = self.state()["run"]["decisionReview"]["dispositions"]
+        self.assertEqual(receipt["proposal:a@1:retention"], {"action": "retain", "reason": "Recorded today as D1"})
+        self.assertEqual(receipt["proposal:a@1:format"]["action"], "retire")
+        self.assertEqual(self.next()["decisionQueue"]["proposals"], {})
+
+    def test_a_malformed_proposal_is_named_and_prose_is_left_alone(self):
+        path = self.root / "handoff.md"
+        for line, problem in ((f"Decisions: {json.dumps([{**PROPOSED, 'holds': ''}])}", "holds"),
+                              (f"Decisions: {json.dumps([PROPOSED, PROPOSED])}", "distinct id"),
+                              (f"Decisions: {json.dumps(PROPOSED)}", "expected a JSON array"),
+                              ("Decisions:\n[{", "on one line"),
+                              ("Decisions: []\nDecisions: []", "at most one"),
+                              ("Decisions: I kept the old format.", None), ("Decisions:\n- I kept the old format.", None),
+                              (f"- Decisions: {json.dumps([PROPOSED])}", None), ("", None)):
+            with self.subTest(line=line):
+                path.write_text(handoff(line) + "\n## What I did\n- it\n\n## Suggested follow-ups\n- None.\n")
+                done = self.run_file("handoff", "check", path)
+                self.assertEqual(done.returncode, 1 if problem else 0, done.stdout + done.stderr)
+                if problem:
+                    self.assertIn(problem, done.stdout + done.stderr)
+
+    def run_file(self, *args):
+        return subprocess.run([sys.executable, "-B", str(SCRIPT), *map(str, args)], capture_output=True, text=True, env=self.env)

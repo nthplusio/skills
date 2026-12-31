@@ -502,6 +502,8 @@ MONITOR_RULES = """Keep checking the latest watch list until the lead suspends o
 
 FINDING_RULE = """Under Notes include one `Findings: ` line with a JSON array, [] only if you found no defects or advisories. A verifier-failed verdict needs a defect. Give each a stable local id, claim, evidence, criteria (IDs, or [] for an advisory that concerns none of them), severity (defect or advisory), role responsible for repair and exact result. Example: {"id":"movement","claim":"Missed a step","evidence":"Step 3 absent in trace","criteria":["R1"],"severity":"defect","role":"verifier","result":{"kind":"revision","of":"run","ref":"<full commit>"}}. For a file use {"kind":"file","path":"<absolute path>","digest":"<SHA-256>"}. Report defects even if a replay passed. Call something a defect only when you can show it: a failing run, a wrong result, or a statement this work made false. Run the same check on the starting version. If it already failed there, report an `advisory` with both runs, unless this work copies the problem, newly reaches it, or a criterion requires it fixed."""
 
+DECISION_RULE = """If you made or need a decision that this brief does not settle and later work would rest on, propose it on one more line under Notes, `Decisions: ` with a JSON array. Leave the line out otherwise. Example: [{"id":"retention","question":"How long do exports stay on disk?","holds":"Seven days, then the nightly job deletes them.","why":"The disk fills after nine."}]. This proposes it and records nothing: the lead decides or asks the owner."""
+
 WORKER_HANDOFF = """Your final message is your handoff; the lead reads nothing else. Use exactly these headings, each on its own line with its value on the next line.
 
 ## Status
@@ -518,7 +520,7 @@ live-ui-verified | unit-test-verified | type-check-only | not-verified
 
 ## Notes
 Findings: <JSON array>
-- <assumptions, surprises, decisions you made, anything that broke, your view of how the task was scoped>
+- <assumptions, surprises, anything that broke, your view of how the task was scoped>
 
 ## Suggested follow-ups
 - <tasks the lead should consider>
@@ -698,7 +700,7 @@ def brief_text(record, plan, ledger, meta, rows, name, report, save_to, candidat
     handoff = VERIFIER_HANDOFF if task["type"] == "verifier" else WORKER_HANDOFF
     if candidate:
         handoff = handoff.replace("`<task name>` at `<branch or commit>`", f"`<integration branch>` at `{candidate}`")
-    out.extend([FINDING_RULE, "", handoff])
+    out.extend([FINDING_RULE, "", *([] if monitor else [DECISION_RULE, ""]), handoff])
     return "\n".join(out)
 
 
