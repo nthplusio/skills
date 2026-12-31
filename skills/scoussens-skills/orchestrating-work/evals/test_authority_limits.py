@@ -248,6 +248,38 @@ class Recorded(authority.Stack):
         self.pushed("orch/demo/next", landed)
 
 
+class Started(authority.Stack):
+    """What lies at or under a task's starting commit is not that task's work."""
+
+    def setUp(self):
+        super().setUp()
+        self.tasks = [task("a"), task("b"), task("c")]
+        self.plan(*self.tasks, authority=STACKS)
+        self.ok("sync", seen=False)
+        self.git("checkout", "-q", "-b", "lead", "main")
+        self.write("packages/c/beside.py")
+        self.beside = self.commit("the lead's own")
+        self.git("checkout", "-q", "main")
+        self.tip = self.work("c", "lead")
+
+    def test_a_commit_of_the_lead_under_the_start_is_recorded_by_name_first(self):
+        why = self.refused("integrate", "--task", "c", "--commit", self.tip, "--ref", "orch/demo/c")
+        for part in (self.beside[:12], "as a task's work", "--intend merge", "grant"):
+            self.assertIn(part, why)
+        self.assertIn(self.beside[:12], self.denied("push", INTO, "--commit", self.beside))
+        self.denied("push", INTO, "--commit", self.tip)
+        self.integrate("c", "--commit", self.beside, "--ref", self.beside)
+        self.record("c", self.tip)
+        self.pushed(INTO, self.tip)
+
+    def test_a_task_with_no_start_on_record_keeps_its_whole_branch(self):
+        def forget(state):
+            next(row for row in state["tasks"] if row["name"] == "c")["startCommit"] = None
+        self.edit_state(forget)
+        self.record("c", self.tip)
+        self.pushed(INTO, self.tip)
+
+
 class SecondRun(authority.Effects):
     """Another run of a goal whose kickoff answers are on record."""
 
