@@ -140,6 +140,19 @@ class Lookups(LookupTest):
         self.assertIn("superseded part of D1: the closing hour.", later)
         self.assertIn("superseded all of D2.", later)
 
+    def test_a_long_heading_is_cut_to_the_cap_and_the_count_is_kept(self):
+        long = "Which hour do the " + "consolidated-quarterly-report-" * 9 + "exports close?"
+        entries = [answered(1, long, ["release/cut"]), answered(2, long)]
+        entries[0]["supersededBy"] = {"by": "D2", "at": AT, "reason": ""}
+        self.fresh("long")
+        self.ledger_of(entries, tags={"D1": ["exports"], "D2": ["exports"]})
+        for command, left in ((("trace", "D1"), "1 more links not shown"), (("trace", "D2"), "1 more links not shown"),
+                              (("find", "exports"), "Not shown: 1 more"), (("for-task", "release/cut"), "2 more")):
+            with self.subTest(command=command):
+                out = self.ok(*command, "--max", "200").out
+                self.assertLessEqual(len(out), 200)
+                self.assertIn(left, out.splitlines()[-1])
+
     def test_show_prints_no_more_than_the_cap_asked_for(self):
         for cap in (1, 50, 60, 120, 200, 260):
             with self.subTest(cap=cap):
