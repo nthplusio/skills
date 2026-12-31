@@ -13,6 +13,7 @@ from test_lifecycle import OWNER
 from test_run import BRIEF, ago, filed
 import kickoff  # test_run puts the skill's scripts on the path
 import quality
+import stack
 
 S4 = [text for text, _ in kickoff.PUBLISH]
 
@@ -434,7 +435,7 @@ class StoppedAbove(authority.Stack):
         below = self.workspace
         self.above = self.workspace = below.parent / "above"
         self.above.mkdir()
-        self.plan(task("slice"), rootSlug="above", authority=STACKS)
+        self.plan(task("slice"), task("later"), rootSlug="above", authority=STACKS)
         self.ok("init", writer="boss")
         self.ok("dispatch", "--task", "slice", "--handle-id", "lead", "--handle-kind", "thread", writer="boss")
         self.workspace = below
@@ -474,6 +475,70 @@ class StoppedAbove(authority.Stack):
             self.assertIn("cancelled the goal of the run above", why)
         (self.above / "state.json").write_text("{")
         self.assertIn("cannot be read", self.denied("push", "granted"))
+
+    def by_the_boss(self, *commands):
+        below, self.workspace = self.workspace, self.above
+        for command in commands:
+            command()
+        self.workspace = below
+
+    def narrow(self, **allowed):
+        self.by_the_boss(lambda: self.plan(task("slice"), task("later"), rootSlug="above", authority={**STACKS, **allowed}),
+                         lambda: self.ok("sync", writer="boss"))
+
+    def inherited(self):
+        """An intent of each kind on what this run took from the run above."""
+        self.check()
+        self.record()
+        ops = {"push": self.effect("push", "work"), "open-pr": self.effect("open-pr", TOP), "merge": self.merge()}
+        self.assertEqual({op["operation"]["grant"] for op in ops.values()}, {None})
+        return {action: op["operation"]["id"] for action, op in ops.items()}
+
+    def again(self, action, call):
+        """The same kind of effect once more, on a target with no intent yet."""
+        return self.merge(target="work", call=call) if action == "merge" else self.effect(action, "other", call=call)
+
+    def only_the_owners_word_counts(self, ops, reason):
+        for action, op in ops.items():
+            for why in (self.again(action, self.refused), self.refused("effect", "--check", op, *self.write_args())):
+                self.assertIn(f"the run above, {self.above.resolve()}, no longer {reason}", why)
+                self.assertIn("S4 options", why)
+            self.rule(f"msg-{action}", action, "granted")
+            granted = self.effect(action, "granted")["operation"]
+            self.assertTrue(granted["grant"])
+            self.assertTrue(self.ok("effect", "--check", granted["id"], *self.write_args())["authorized"])
+        self.cancel_above()
+        for action in ops:
+            self.assertIn("cancelled the goal of the run above", self.denied(action, "granted"))
+
+    def test_a_permission_the_run_above_lost_no_longer_counts_below(self):
+        ops = self.inherited()
+        self.settle(self.effect("push", "pushed")["operation"]["id"])
+        lost = {}
+        for action, flag in (("merge", "mergeStack"), ("push", "pushBranches"), ("open-pr", "openPullRequest")):
+            lost[flag] = False
+            self.narrow(**lost)
+            self.assertIn(f"no longer holds {flag}", self.again(action, self.refused))
+            for other, op in ops.items():
+                call = self.refused if stack.FLAGS[other] in lost else self.ok
+                with self.subTest(lost=flag, checked=other):
+                    call("effect", "--check", op, *self.write_args())
+        self.only_the_owners_word_counts(ops, "holds")
+
+    def test_it_counts_again_once_the_run_above_holds_it_again(self):
+        self.narrow(pushBranches=False)
+        self.denied("push", "work")
+        self.ok("sync")
+        self.narrow()
+        self.effect("push", "work")
+
+    def test_a_lead_the_run_above_replaced_holds_nothing_from_it(self):
+        ops = self.inherited()
+        # The first lead gets another task there, which is not the one this run came from.
+        self.by_the_boss(lambda: self.ok("complete", "--task", "slice", "--result", "error", writer="boss"),
+                         lambda: self.ok("dispatch", "--task", "slice", "--handle-id", "lead-2", "--handle-kind", "thread", writer="boss"),
+                         lambda: self.ok("dispatch", "--task", "later", "--handle-id", "lead", "--handle-kind", "thread", writer="boss"))
+        self.only_the_owners_word_counts(ops, "shows this run's task as dispatched to its lead, lead")
 
 
 class SecondRun(authority.Effects):
@@ -668,6 +733,28 @@ class AskedAgain(test_intake.CardFixture):
                   acceptanceCriteria=["Do not invent a date"], authority=wider)
         done = self.ok("init", "--depth", 2, "--parent-run", above, writer="sublead")
         self.assertEqual(done["authority"], {**wider, "mergeStack": False})
+
+    def test_the_owners_answer_below_counts_whatever_the_run_above_holds(self):
+        below, above = self.workspace, self.workspace.parent / "above"
+        self.use("above")
+        self.plan(task("slice"), rootSlug="above", repoUrl=None, baseBranch=None, authority=STACKS)
+        self.ok("init", writer="boss")
+        self.ok("dispatch", "--task", "slice", "--handle-id", "lead", "--handle-kind", "thread", writer="boss",
+                seen=self.ok("next")["token"])
+        self.workspace = below
+        self.edit_state(lambda state: state["run"].update(above=str(above.resolve()), aboveTasks=["slice"], kickoffAuthority={
+            flag: True for flag in stack.FLAGS.values()}))
+        self.ok("sync")
+        self.open_pr(self.ok)
+        self.workspace = above
+        self.plan(task("slice"), rootSlug="above", repoUrl=None, baseBranch=None)
+        self.ok("sync", seen=False, writer="boss")
+        self.workspace = below
+        other = ("effect", "--intend", "open-pr", "--target", "other")
+        self.assertIn("no longer holds openPullRequest", self.refused(*other, *self.writer()))
+        self.ask("D2", *S4)
+        self.say("D2", "D2c")
+        self.ok(*other, *self.writer())
 
     def test_a_run_from_before_comes_under_these_rules_by_the_same_answer(self):
         self.edit_state(lambda state: state["run"].pop("kickoffAuthority"))

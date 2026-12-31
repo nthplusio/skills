@@ -248,7 +248,11 @@
         },
         "above": {
           "type": "string",
-          "description": "the workspace of the run a second-level run named with init --parent-run. A cancel of that run's goal stops this run's pushes, pull requests and merges."
+          "description": "the workspace of the run a second-level run named with init --parent-run. A cancel of that run's goal stops this run's pushes, pull requests and merges. What init took from that run counts only while it still holds it."
+        },
+        "aboveTasks": {
+          "type": "array", "items": {"type": "string"},
+          "description": "the tasks the run above showed as dispatched to this run's lead at init. What init took counts only while one still is."
         },
         "kickoffAuthority": {
           "type": "object",
