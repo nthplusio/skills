@@ -79,6 +79,26 @@ class AtNineHundred(LookupTest):
         self.assertLessEqual(len(out), 9000)
 
 
+class Remainders(LookupTest):
+    """D2 replaced the hour that D1 gave, and later rulings changed D1 further."""
+
+    def trace(self, parts, superseded=None):
+        entries = [answered(n, f"Which hour does report {n} close?") for n in range(1, 4)]
+        if superseded:
+            entries[0]["supersededBy"] = {"by": superseded, "at": AT, "reason": ""}
+        self.fresh(f"{len(parts)}-{superseded}")
+        self.ledger_of(entries, parts=parts)
+        return self.ok("trace", "D2").out
+
+    def test_the_rest_stands_only_while_nothing_later_replaced_it(self):
+        hour, day = [("D1", "the hour")], [("D1", "the day")]
+        self.assertIn("The rest stands; D1 reads: Keep it.", self.trace({"D2": hour}))
+        whole = self.trace({"D2": hour}, superseded="D3")
+        self.assertNotIn("stands", whole)
+        self.assertIn("D3 has since superseded all of D1", whole)
+        part = self.trace({"D2": hour, "D3": day})
+        self.assertIn("The rest stands except what D3 replaced; D1 reads: ", part)
+
 class Lookups(LookupTest):
     def setUp(self):
         super().setUp()
