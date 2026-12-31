@@ -2693,6 +2693,79 @@ class ChoiceLines(CardFixture):
         self.assertEqual(lead.get("presentations", []), [])
 
 
+class UnseenClaims(CardFixture):
+    """A claimed question the owner never validly saw can be shown again or replaced."""
+
+    def setUp(self):
+        super().setUp()
+        self.publish()
+        self.enter()
+        self.body = self.show(claim=True)["content"][1]["text"]
+
+    def sent(self, ref, text):
+        return {"role": "assistant", "state": {"type": "complete"}, "protocolMessageID": ref,
+                "protocolMessageVersion": 1, "createdAt": ago(0), "content": [{"type": "text", "text": text}]}
+
+    def reconcile(self, ref, claim=None, call=None):
+        return (call or self.ok)("reconcile-card", "--claim", claim or self.claim, "--receipt", ref, *self.writer())
+
+    def claimed(self, key="D1", call=None):
+        done = (call or self.ok)("claim-card", "--decision", key, *self.writer())
+        return done if call else done["receipt"][0]["id"]
+
+    def lead(self):
+        return json.loads((self.workspace.parent / "leads/lead.json").read_text())
+
+    def owed(self):
+        return [a["subject"] for a in json.loads(self.run_cli("stop-check").stdout)["refusals"]]
+
+    def listing(self):
+        """A saved adapter listing that says the destination is complete and never got the claim."""
+        lead = self.lead()
+        claim = lead["presentations"][0]
+        self.host_file.write_text(json.dumps({
+            "host": "Amp", "lead": lead["id"], "lineage": lead["lineage"],
+            "ownershipRevision": lead["ownershipRevision"], "owners": {self.goal: ["owner"]},
+            "deliveries": [{"id": "listing", "claim": claim["id"], "to": "lead", "card": claim["card"],
+                            "at": ago(0), "state": "absent", "complete": True}]}))
+        self.env["ORCHESTRATE_OBSERVATIONS"] = str(self.host_file)
+
+    def test_a_card_whose_only_display_is_refused_can_be_claimed_and_sent_again(self):
+        ledger = self.root / ".nthplusio-skills/decisions.json"
+        linked = self.sent("linked", "See <https://example.org/notes>\n\n" + self.body)
+        self.publish(linked)
+        why = self.reconcile("linked", call=self.refused)
+        self.assertIn("HTML tag", why)
+        self.assertIn("claim it again", why)
+        claim = self.lead()["presentations"][0]
+        self.assertEqual(claim["state"], "refused")
+        self.assertIn("HTML tag", claim["refused"])
+        self.assertEqual(json.loads(ledger.read_text())["entries"][0]["shown"]["where"],
+                         "Claimed for delivery; no receipt yet")
+        self.assertNotIn(self.claim, self.owed())
+        early = self.answer("D1a")
+        self.publish(linked, early)
+        self.enter()
+        before = ledger.read_bytes()
+        self.refused("reply-card", *self.source, "--text", "D1a", *self.writer())
+        self.assertEqual(ledger.read_bytes(), before)
+        again = self.claimed()
+        plain = self.sent("plain", self.body)
+        self.publish(linked, early, plain)
+        self.refused("reply-card", *self.source, "--text", "D1a", *self.writer())
+        self.assertIn("claimed again", self.reconcile("linked", call=self.refused))
+        self.assertEqual(self.reconcile("plain", again)["receipt"]["state"], "delivered")
+        self.publish(linked, plain, self.answer("D1a"))
+        self.enter()
+        self.ok("reply-card", *self.source, "--text", "D1a", *self.writer())
+
+    def test_a_rewritten_card_is_sent_to_a_new_number(self):
+        self.publish(self.sent("rewritten", self.body.replace("Keep local time", "Keep the local time")))
+        why = self.reconcile("rewritten", call=self.refused)
+        self.assertIn("decisions.py replace D1", why)
+        self.assertNotIn("claim it again", why)
+
+
 class RequirementCards(CardFixture):
     first, second, third = "Do not invent a date.", "Cite two sources.", "Use local time."
     new = "Cite three sources."

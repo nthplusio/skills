@@ -214,8 +214,12 @@ def reconcile(run, args):
     if not item:
         raise Refusal("inspect the original claim in its run")
     entry = quality.entry(run.ledger, item["decision"])
-    if item["state"] != "claimed" and item["receipt"] != args.receipt:
+    waiting = ("claimed", "refused")  # a refused display can still be followed by one that counts
+    if item["state"] not in waiting and item["receipt"] != args.receipt:
         raise Refusal("this claim already has a receipt")
+    if item["state"] == "refused" and (later := [c for c in claims[claims.index(item) + 1:]
+                                                 if c["decision"] == item["decision"]]):
+        raise Refusal(f"{item['decision']} was claimed again; reconcile claim {later[-1]['id']}")
     if item["state"] == "absent" or (item["state"] == "delivered" and entry and decisions.delivered(entry)):
         return item
     host = intake.adapter(run)
@@ -224,6 +228,14 @@ def reconcile(run, args):
     if not (timeline and item["destination"] == run.lead["handle"] and entry and item["card"] == revision(entry)):
         pass  # only an adapter's delivery listing can speak for this claim
     elif entry["kind"] == "ask":
+        if why := amp_cards.refused_display(timeline, entry, args.receipt, item["at"]):
+            item.update(state="refused", receipt=args.receipt, host=host["host"], refused=why)
+            intake.save(run, "refused-delivery")
+            again = (f"its number now has two wordings, so change a field with decisions.py replace {entry['id']} and "
+                     "claim the new number" if amp_cards.reworded(timeline, entry) else
+                     "claim it again and send the exact card in a plain message")
+            raise Refusal(f"{entry['id']}: {host['host']} refused delivery: {why}. No display since the claim counts, so "
+                          f"it is settled as not delivered: {again}.")
         card = timeline["latest"].get(entry["id"])
         reason = timeline["refused"].get(args.receipt)
         if not card or card[0] != args.receipt:
@@ -254,7 +266,7 @@ def reconcile(run, args):
         raise Refusal("inspect the claimed destination for a matching delivery or confirmed absence; do not resend")
     receipt = matches[0]
     if (item.get("observedReceipt", intake.digest(receipt)) != intake.digest(receipt)
-            or (item["state"] != "claimed" and receipt["state"] != item["state"])):
+            or (item["state"] not in waiting and receipt["state"] != item["state"])):
         raise Refusal("reconcile the conflicting receipt before proceeding")
     if receipt["state"] == "absent":
         if receipt.get("complete") is not True or any(d.get("claim") == item["id"] and d.get("state") == "delivered"

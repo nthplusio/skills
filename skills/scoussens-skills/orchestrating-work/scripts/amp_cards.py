@@ -357,7 +357,7 @@ def timeline(messages, ids, owner, thread, silent_calls=()):
                         check_card(body, choices_only=True)
                     except Refusal as error:
                         unreadable_because = str(error)
-                said[ref] = (at, lines, unreadable_because)
+                said[ref] = (at, lines, unreadable_because, keys)
         try:
             # A recognized resume pointer is context, not part of the owner's answer.
             check_message(message, ids, text if role == "assistant" else blocks[:1], owner)
@@ -411,7 +411,7 @@ def timeline(messages, ids, owner, thread, silent_calls=()):
         start = len(cards)
         old_start = old_count
     return {"cards": cards, "replies": replies, "latest": latest, "prior": prior, "refused": refused,
-            "boundaries": boundaries, "said": said}
+            "boundaries": boundaries, "said": said, "first": first, "conflicts": conflicts}
 
 
 def matches(entry, body):
@@ -434,7 +434,7 @@ def shows_line(entry, line):
 
 def exact_lines(timeline, entries):
     """Each readable line of the lead's that words a choice as the ledger does, as (message, time, decision)."""
-    for ref, (at, lines, unreadable_because) in timeline["said"].items():
+    for ref, (at, lines, unreadable_because, _) in timeline["said"].items():
         for key, line in lines:
             entry = entries.get(key)
             if not unreadable_because and entry and entry["kind"] == "decided" and shows_line(entry, line):
@@ -448,7 +448,7 @@ def line_receipt(timeline, entry, ref, since):
     if ref not in timeline["said"]:
         raise Refusal(f"{key}: {ref} is not a message of the lead's in this conversation; name the one that holds "
                       "the line")
-    at, lines, unreadable_because = timeline["said"][ref]
+    at, lines, unreadable_because, _ = timeline["said"][ref]
     found = [line for named, line in lines if named == key]
     if not found:
         raise Refusal(f"{key}: {ref} holds no line for {key}; name the message that does, or {again}")
@@ -459,6 +459,28 @@ def line_receipt(timeline, entry, ref, since):
     if intake.moment(at) < intake.moment(since):
         raise Refusal(f"{key}: {ref} predates the claim, so the claimed line has not been sent; {again}")
     return at
+
+
+def displays(timeline, key, since):
+    """The lead's messages since a claim that the reader takes to show this question, readable or not."""
+    return [ref for ref, (at, _, _, keys) in timeline["said"].items()
+            if key in keys and intake.moment(at) >= intake.moment(since)]
+
+
+def refused_display(timeline, entry, ref, since):
+    """Why message ref does not count, when no message since the claim shows this question acceptably; else None."""
+    shows = displays(timeline, entry["id"], since)
+    readable = {card: body for card, _, body in timeline["cards"]}
+    if ref in shows and not any(card in readable and matches(entry, readable[card]) for card in shows):
+        return timeline["refused"].get(ref) or "display does not match the current ledger card"
+
+
+def reworded(timeline, entry):
+    """Whether the conversation already words this number another way, so even the exact card cannot restore it."""
+    key = entry["id"]
+    card = "\n".join(decisions.card_lines({**entry, "status": "open"}))
+    wording = dict(wordings(card, [key])).get(key)
+    return key in timeline["conflicts"] or timeline["first"].get(key) not in (None, wording)
 
 
 def offered(body, words):
