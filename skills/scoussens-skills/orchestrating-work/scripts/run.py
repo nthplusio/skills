@@ -1949,17 +1949,15 @@ class Run:
                         "gatesGoal": state in ("actionable", "blocked")})
         return out
 
-    def entry_mark(self):
-        """This run in its lead's current entry, which starts at the last resume."""
-        return {"run": self.workspace.resolve().name, **self.lead["epoch"]}
-
     def unfollowed_rulings(self):
-        """The rulings recorded here in this entry that have no live follow-up, each with what clears it."""
+        """The rulings recorded by this run that have no live follow-up, each with what clears it. A resume or a
+        change of lead releases none: a message can bring either before the turn that recorded one has ended."""
+        here = self.workspace.resolve().name
         links = getattr(self, "goal", {}).get("rulings", {})
         out = {}
         for entry in (self.ledger or {}).get("entries", []):
             ident = entry["id"]
-            if (ident not in links or links[ident].get("recordedIn") != self.entry_mark()
+            if (links.get(ident, {}).get("recordedIn", {}).get("run") != here
                     or sibling("decisions").in_force(entry) != "ruling"
                     or any(c["state"] != "dropped" for c in entry.get("consequences") or [])):
                 continue
@@ -5185,7 +5183,7 @@ def cmd_intake(args):
         linked = set(run.goal.get("rulings", {}))
         result = args.transition(run, args, data) if data else args.transition(run, args)
         for key in run.goal.get("rulings", {}).keys() - linked:  # reply-card or link-ruling recorded it just now
-            run.goal["rulings"][key]["recordedIn"] = run.entry_mark()
+            run.goal["rulings"][key]["recordedIn"] = {"run": run.workspace.resolve().name}
         changed = intake.save(run, args.command, data=data)
         return {"ok": True, "unchanged": not changed, "receipt": result}
 

@@ -695,8 +695,9 @@ def verdict(out, local_commands=(), wake=None, until=None, authorized_by=None, a
                "deadlineMeans": "the owner's reply resumes you; none is set"}
         summary = (ledger or {}).get("summary")
         step = ("Give the owner" + (f" the summary line ({summary})" if summary else " the open asks") +
-                ", then end your turn. Record each answer in their words with decisions.py answer <id> "
-                "--source owner --where <message> --ruling <their words>.")
+                ", then end your turn. Record each answer in their words with run.py reply-card, or with "
+                "decisions.py answer <id> --source owner --where <message> --ruling <their words> and then "
+                "run.py link-ruling.")
     elif held or referrals or any(g["kind"] == "external" for g in gates):
         if wake == "schedule":
             verdict = "awaiting_event"
