@@ -18,7 +18,7 @@
     },
     "schemaVersion": {
       "const": 7,
-      "description": "decisions.py reads versions 1 through 6 and rewrites them on the first save. Version 7 adds replacement links between asks without recording a ruling."
+      "description": "decisions.py reads versions 1 through 6 and rewrites them on the first save. Version 7 adds replacement links between asks without recording a ruling. Version 8 is this same ledger in separate files: decisions.json holds every property here but nextId and entries, plus those of $defs/layout, and each entry is a record, decisions/<id>.json beside its notes file. decisions.py reads it back as this shape and checks it as version 7."
     },
     "publishedRevision": {
       "type": "string",
@@ -87,6 +87,27 @@
     }
   },
   "$defs": {
+    "layout": {
+      "type": "object",
+      "description": "What a version 8 decisions.json also holds when the records' file names cannot say it. A save never changes either.",
+      "additionalProperties": false,
+      "properties": {
+        "nextIdFloor": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "the lowest number a new entry takes, when it was above the highest id plus one"
+        },
+        "order": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^D[1-9][0-9]*$",
+            "errorMessage": "must be D1, D2 and so on"
+          },
+          "description": "the ids in the order they were recorded, when that was not number order; an entry not listed comes after, in number order"
+        }
+      }
+    },
     "text": {
       "type": "string",
       "pattern": "\\S",

@@ -1,0 +1,393 @@
+"""A ledger kept as one record per decision (schemaVersion 8): the same ledger to every reader, in more files."""
+
+import copy
+import json
+import os
+from pathlib import Path
+import shlex
+import subprocess
+import sys
+import time
+import unittest
+
+import test_decisions as base
+
+
+def module():
+    spec = base.importlib.util.spec_from_file_location("decisions_for_records", base.SCRIPT)
+    found = base.importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(found)
+    return found
+
+
+DECISIONS = module()
+
+
+def fixtures():
+    """{name: ledger file} for every fixture ledger any skill of the pack keeps."""
+    found = {}
+    for file in sorted(base.SKILL.parent.glob("*/evals/**/*.json")):
+        data = json.loads(file.read_text(encoding="utf-8"))
+        if isinstance(data, dict) and {"schemaVersion", "nextId", "entries"} <= data.keys():
+            found[file.name] = file
+    return found
+
+
+class RecordsTest(base.CliTest):
+    """A ledger at version 8, reached with the ordinary commands."""
+
+    def records(self):
+        return {file.name: file.read_bytes() for file in self.ledger.with_suffix("").glob("D*.json")}
+
+    def files(self):
+        return {"decisions.json": self.ledger.read_bytes(), **self.records()}
+
+    def lay_out(self):
+        DECISIONS.lay_out(self.ledger, DECISIONS.load(self.ledger))
+
+    def changed(self, *args, **kwargs):
+        """The ledger's files that one command added or rewrote."""
+        before = self.files()
+        self.ok(*args, **kwargs)
+        return sorted(name for name, data in self.files().items() if before.get(name) != data)
+
+
+class BothLayouts(RecordsTest):
+    def same_both_ways(self, ledger):
+        self.fresh("one"), self.write_ledger(ledger)
+        whole = DECISIONS.load(self.ledger)
+        self.fresh("many")
+        DECISIONS.lay_out(self.ledger, copy.deepcopy(whole))
+        self.assertEqual(json.loads(self.ledger.read_text())["schemaVersion"], 8)
+        self.assertNotIn("entries", json.loads(self.ledger.read_text()))
+        self.assertEqual(set(self.records()), {f"{entry['id']}.json" for entry in whole["entries"]})
+        self.assertEqual(DECISIONS.load(self.ledger), whole)
+
+    def test_every_fixture_loads_the_same_from_one_file_and_from_many(self):
+        self.assertGreaterEqual(len(fixtures()), 3)
+        for name, file in fixtures().items():
+            with self.subTest(fixture=name):
+                self.same_both_ways(json.loads(file.read_text(encoding="utf-8")))
+
+    def test_the_recorded_order_and_a_number_kept_free_survive(self):
+        ledger = json.loads(base.FIXTURE.read_text(encoding="utf-8"))
+        ledger["entries"].reverse()
+        ledger["nextId"] = 40
+        self.same_both_ways(ledger)
+        self.assertEqual(self.add("Next?"), "D40")
+        self.assertEqual([e["id"] for e in DECISIONS.load(self.ledger)["entries"]],
+                         ["D6", "D5", "D4", "D3", "D2", "D1", "D40"])
+
+    def test_a_fault_names_the_record_that_holds_it(self):
+        self.use_fixture()
+        self.lay_out()
+        record = self.ledger.with_suffix("") / "D3.json"
+        entry = json.loads(record.read_text())
+        record.write_text(json.dumps(dict(entry, status="done")))
+        self.refused(self.run_cli("summary"), str(record), "status", "from Git")
+        record.write_text("{")
+        self.refused(self.run_cli("summary"), str(record), "not valid JSON", "from Git")
+
+
+class Saving(RecordsTest):
+    def setUp(self):
+        super().setUp()
+        self.add("First?", blocks=["demo/build"])
+        self.add("Second?")
+        self.add("Keep the cache for a day.", kind="decided")
+        self.ok("shown", "--all", "--where", "reply 1")
+        self.lay_out()
+
+    def test_a_save_writes_only_the_records_that_changed(self):
+        for args, names in ((("answer", "D1", "--ruling", "D1a"), ["D1.json"]),
+                            (("edit", "D2", "--block", "demo/ship"), ["D2.json"]),
+                            (("consequence", "D1", "--kind", "none", "--what", "It was only a name."), ["D1.json"]),
+                            (("supersede", "D3", "--by", "D1"), ["D3.json"]),
+                            (("replace", "D2", "--why", "The date moved."), ["D2.json", "D4.json"]),
+                            (("link", "Archive", "https://example.test/archive"), ["decisions.json"])):
+            with self.subTest(command=args[0]):
+                self.assertEqual(self.changed(*args), names)
+        self.assertEqual(json.loads(self.ledger.read_text())["schemaVersion"], 8)
+        self.ok("check")
+
+    def test_a_save_leaves_a_decision_another_writer_changed_meanwhile(self):
+        mine = DECISIONS.load(self.ledger)
+        self.ok("answer", "D1", "--ruling", "D1b")
+        mine["entries"][1]["blocks"] = ["demo/ship"]
+        DECISIONS.save(self.ledger, mine)
+        saved = {e["id"]: e for e in DECISIONS.load(self.ledger)["entries"]}
+        self.assertEqual((saved["D1"]["ruling"]["text"], saved["D2"]["blocks"]), ("D1b", ["demo/ship"]))
+
+    def test_a_replacement_cut_short_is_finished_by_the_next_command(self):
+        self.ok("edit", "D1", "--after", "D2")
+        before = self.records()
+        self.ok("replace", "D2", "--why", "The date moved.")
+        whole = DECISIONS.load(self.ledger)
+        for name in ("D1.json", "D2.json"):  # the new ask was written, and nothing after it
+            (self.ledger.with_suffix("") / name).write_bytes(before[name])
+        self.assertEqual(DECISIONS.load(self.ledger), whole)
+        self.assertEqual(self.changed("link", "Archive", "https://example.test/a"), ["D1.json", "D2.json", "decisions.json"])
+
+    def test_records_are_no_more_open_than_the_ledger(self):
+        self.ledger.chmod(0o600)
+        self.add("Private?")
+        self.assertEqual((self.ledger.with_suffix("") / "D4.json").stat().st_mode & 0o777, 0o600)
+
+    def test_a_number_taken_meanwhile_is_not_given_twice(self):
+        mine = DECISIONS.load(self.ledger)
+        self.assertEqual(self.add("Theirs?"), "D4")
+        before = self.files()
+        mine["entries"].append(dict(copy.deepcopy(mine["entries"][1]), id="D4", question="Mine?"))
+        mine["nextId"] = 5
+        with self.assertRaisesRegex(DECISIONS.Refusal, "nothing was saved: .*D4.* run this command again"):
+            DECISIONS.save(self.ledger, mine)
+        self.assertEqual(self.files(), before)
+
+
+class AfterAMerge(RecordsTest):
+    """Two branches that each add a decision meet in one file name, and one command repairs what is left."""
+
+    def setUp(self):
+        super().setUp()
+        self.ledger = self.root / "repo/.nthplusio-skills/decisions.json"
+        self.ledger.parent.mkdir(parents=True)
+        self.ledger.with_name("config.json").write_text(json.dumps(
+            {"schema_version": 1, "sections": {"decisions": {"publication": "file"}}}))
+        self.folder = self.ledger.with_suffix("")
+        self.git("init", "-qb", "main", "..")
+        self.add("Shared?")
+        self.lay_out()
+        self.commit("start")
+
+    def git(self, *args, code=0):
+        done = subprocess.run(["git", "-c", "user.name=T", "-c", "user.email=t@example.org", "-c",
+                               "commit.gpgsign=false", *args], cwd=self.ledger.parent, capture_output=True, text=True)
+        self.assertEqual(done.returncode, code, done.stdout + done.stderr)
+        return done.stdout
+
+    def commit(self, message):
+        self.git("add", "decisions.json", "decisions")
+        self.git("commit", "-qm", message)
+
+    def merge(self, ours, theirs):
+        """Run each branch's commands on it, then merge theirs into ours. Returns the names in conflict."""
+        self.git("switch", "-qc", "theirs")
+        theirs()
+        self.commit("theirs")
+        self.git("switch", "-q", "main")
+        ours()
+        self.commit("ours")
+        self.git("merge", "theirs", code=1)
+        return self.git("diff", "--name-only", "--relative", "--diff-filter=U").split()
+
+    def follow(self, said):
+        """Run the commands a refusal names, as printed, with this skill's script for decisions.py."""
+        for command in said.partition("keep both: ")[2].partition(". If both")[0].split(" && "):
+            self.shell(command)
+
+    def shell(self, command):
+        command = command.replace("decisions.py", f"{shlex.quote(sys.executable)} -B {shlex.quote(str(base.SCRIPT))}", 1) \
+            if command.startswith("decisions.py") else command
+        subprocess.run(command, shell=True, check=True, cwd=self.work, capture_output=True)
+
+    def questions(self):
+        return {e["id"]: e["question"] for e in DECISIONS.load(self.ledger)["entries"]}
+
+    def test_two_added_decisions_conflict_in_one_file_and_both_are_kept(self):
+        names = self.merge(lambda: self.add("Ours?"), lambda: self.add("Theirs?"))
+        self.assertEqual(names, ["decisions/D2.json"])
+        said = self.run_cli("check")
+        self.refused(said, str(self.folder / "D2.json"), "conflict markers", "renumber D3")
+        self.follow(said.err)
+        self.ok("check")
+        self.assertEqual(self.questions(), {"D1": "Shared?", "D2": "Ours?", "D3": "Theirs?"})
+        self.assertEqual(self.add("Next?"), "D4")
+
+    def test_a_record_saved_under_another_name_is_named_with_its_repair(self):
+        self.merge(lambda: self.add("Ours?"), lambda: self.add("Theirs?"))
+        self.git("checkout", "--ours", "decisions/D2.json")
+        (self.folder / "D3.json").write_text(self.git("show", ":3:./decisions/D2.json"))
+        repair = f"decisions.py renumber D3 --ledger {self.ledger}"
+        for command in ("check", "summary"):
+            self.refused(self.run_cli(command), str(self.folder / "D3.json"), str(self.folder / "D2.json"), repair)
+        self.shell(repair)
+        self.ok("check")
+        self.assertEqual(self.questions(), {"D1": "Shared?", "D2": "Ours?", "D3": "Theirs?"})
+
+    def test_a_record_whose_name_and_number_differ_takes_the_name(self):
+        self.add("Moved?")
+        self.ok("shown", "D2", "--where", "reply 1")
+        self.ok("answer", "D2", "--ruling", "D2a")
+        self.ok("consequence", "D2", "--kind", "work", "--what", "Move it.", "--task", "demo/move")
+        (self.folder / "D2.json").rename(self.folder / "D5.json")
+        self.refused(self.run_cli("check"), "D5.json", "renumber D5")
+        self.ok("renumber", "D5")
+        moved = DECISIONS.load(self.ledger)["entries"][1]
+        self.assertEqual((moved["id"], moved["consequences"][0]["id"]), ("D5", "D5.1"))
+        self.assertIn("already", self.ok("renumber", "D5").out)
+        self.refused(self.run_cli("renumber", "D9"), "D9.json")
+
+    def test_both_branches_replaced_an_ask_they_added(self):
+        def branch(name):
+            self.add(f"{name}?")
+            self.ok("replace", "D2", "--question", f"{name}, again?")
+
+        for order in (("D4", "D5"), ("D5", "D4")):
+            with self.subTest(order=order):
+                self.assertEqual(self.merge(lambda: branch("Ours"), lambda: branch("Theirs")),
+                                 ["decisions/D2.json", "decisions/D3.json"])
+                for old, new in (("D2", "D4"), ("D3", "D5")):
+                    self.git("checkout", "--ours", f"decisions/{old}.json")
+                    (self.folder / f"{new}.json").write_text(self.git("show", f":3:./decisions/{old}.json"))
+                self.assertEqual(self.run_cli("renumber", order[0]).code, 1)  # the other one is still to do
+                self.assertEqual(self.run_cli("renumber", order[1]).code, 0)
+                self.ok("check")
+                found = {e["id"]: e for e in DECISIONS.load(self.ledger)["entries"]}
+                self.assertEqual([(found[n].get("replaces"), (found[n]["supersededBy"] or {}).get("by"))
+                                  for n in ("D2", "D3", "D4", "D5")],
+                                 [(None, "D3"), ("D2", None), (None, "D5"), ("D4", None)])
+                self.git("reset", "-q", "--hard", "HEAD~1")
+                self.git("clean", "-qfd")
+                self.git("branch", "-qD", "theirs")
+
+
+class Migrate(RecordsTest):
+    def version(self):
+        return json.loads(self.ledger.read_text(encoding="utf-8"))["schemaVersion"]
+
+    def refuses(self, *needles):
+        folder = self.ledger.with_suffix("")
+        before = self.files()
+        self.refused(self.run_cli("migrate"), "nothing was migrated", *needles)
+        self.assertEqual(self.files(), before)
+        self.assertEqual(self.version(), 7)
+        return folder
+
+    def test_every_fixture_loads_the_same_before_and_after(self):
+        for name, file in fixtures().items():
+            with self.subTest(fixture=name):
+                self.fresh(name)
+                self.write_ledger(json.loads(file.read_text(encoding="utf-8")))
+                if json.loads(file.read_text())["schemaVersion"] == 1:
+                    self.refused(self.run_cli("migrate"), "version 1", "then run migrate")
+                    self.assertEqual(self.run_cli("edit", "D1", "--block", "release").code, 0)
+                raw, whole, listed = self.ledger.read_bytes(), DECISIONS.load(self.ledger), self.ok("list", "--json").out
+                self.ok("render")
+                cards = self.run_cli("card", "D1", "D5").out
+                self.assertIn("D5", cards)
+                self.assertIn("decisions.json.bak", self.ok("migrate").out)
+                self.assertEqual(DECISIONS.load(self.ledger), whole)
+                self.assertEqual((self.ok("list", "--json").out, self.run_cli("card", "D1", "D5").out), (listed, cards))
+                self.assertEqual(self.ledger.with_name("decisions.json.bak").read_bytes(), raw)
+                files = self.files()
+                self.assertIn("already version 8", self.ok("migrate").out)
+                self.assertEqual(self.files(), files)
+                self.ok("edit", "D1", "--no-blocks")  # a later save keeps the backup of the whole ledger
+                self.ok("link", "Archive", "https://example.test/a")
+                self.assertEqual(self.ledger.with_name("decisions.json.bak").read_bytes(), raw)
+
+    def test_only_migrate_moves_a_ledger(self):
+        for number in range(3):
+            self.add(f"Question {number}?")
+        self.ok("shown", "--all", "--where", "reply 1")
+        for command in (("edit", "D1", "--block", "demo/a"), ("answer", "D1", "--ruling", "D1a"),
+                        ("consequence", "D1", "--kind", "none", "--what", "Nothing follows."),
+                        ("answer", "D2", "--ruling", "D2a"), ("supersede", "D1", "--by", "D2"),
+                        ("replace", "D3", "--why", "It moved."), ("render",), ("check",), ("notes", "D1")):
+            with self.subTest(command=command[0]):
+                self.ok(*command)
+                self.assertEqual((self.version(), self.records()), (7, {}))
+        self.assertEqual(list(self.data()), ["schemaVersion", "published", "notesPublished", "links", "nextId", "entries"])
+        self.ok("migrate")
+        self.assertEqual((self.version(), sorted(self.records())), (8, ["D1.json", "D2.json", "D3.json", "D4.json"]))
+
+    def test_a_claimed_card_holds_the_migration(self):
+        self.add("Sent?")
+        self.add("Dropped?")
+        self.ok("shown", "D1", "D2", "--claim")
+        self.ok("withdraw", "D2", "--reason", "No longer needed.")
+        self.refuses("D1 is claimed")
+        self.ok("shown", "D1", "--where", "reply 1")
+        self.ok("migrate")  # a closed decision's claim waits on nobody
+
+    def test_a_shown_card_that_would_print_other_text_holds_the_migration(self):
+        self.add("First?")
+        self.add("Second?")
+        self.ok("shown", "D2", "--where", "reply 1")
+        before = self.ledger.read_bytes()
+        joined = DECISIONS.joined
+        self.addCleanup(setattr, DECISIONS, "joined", joined)
+
+        def altered(settings, records):
+            ledger = joined(settings, records)
+            ledger["entries"][1]["why"] += " Soon."
+            return ledger
+
+        DECISIONS.joined = altered
+        self.addCleanup(os.chdir, os.getcwd())
+        os.chdir(self.work)  # outside any repository, as the commands run
+        args = DECISIONS.build_parser().parse_args(["migrate", "--ledger", str(self.ledger)])
+        with self.assertRaisesRegex(DECISIONS.Refusal, "the card of D2, .* would print other text"):
+            args.func(args)
+        self.assertEqual((self.ledger.read_bytes(), self.records()), (before, {}))
+
+    def test_an_installed_copy_that_cannot_read_records_holds_the_migration(self):
+        repo = self.root / "repo"
+        self.ledger = repo / ".nthplusio-skills/decisions.json"
+        (repo / ".git").mkdir(parents=True)
+        self.add("Kept?")
+        shared = self.root / "shared/some-skill"
+        for skill in (repo / ".agents/skills/some-skill", shared):
+            (skill / "scripts").mkdir(parents=True)
+            (skill / "assets").mkdir()
+            (skill / "assets/decisions.schema.json").write_text("{}")
+            (skill / "scripts/decisions.py").write_text("SCHEMA_VERSION = 7\n")
+        (repo / ".claude").mkdir()
+        (repo / ".claude/skills").symlink_to(self.root / "shared", target_is_directory=True)
+        self.refuses(str(repo / ".agents/skills/some-skill/scripts/decisions.py"),
+                     str(repo / ".claude/skills/some-skill/scripts/decisions.py"))
+        for skill in (repo / ".agents/skills/some-skill", shared):
+            base.shutil.copyfile(base.SCRIPT, skill / "scripts/decisions.py")
+        self.ok("migrate")
+
+    def test_a_record_the_ledger_does_not_know_holds_the_migration(self):
+        self.add("Kept?")
+        self.ledger.with_suffix("").mkdir()
+        (self.ledger.with_suffix("") / "D8.json").write_text("{}")
+        self.refuses("D8.json")
+
+    def test_records_without_their_settings_are_not_an_empty_ledger(self):
+        self.add("Kept?")
+        self.ok("migrate")
+        self.ledger.unlink()
+        self.refused(self.run_cli("list"), "decisions.json is missing", "from Git")
+
+    def test_nine_hundred_decisions_load_from_records_in_under_a_second(self):
+        ledger = json.loads(base.FIXTURE.read_text(encoding="utf-8"))
+        shapes, ledger["entries"] = ledger["entries"], []
+        for number in range(1, 901):
+            entry = copy.deepcopy(shapes[number % len(shapes)])
+            ident, old = f"D{number}", entry["id"]
+            entry.update(id=ident, after=[])
+            for item in entry["consequences"] or []:
+                item["id"] = ident + item["id"][len(old):]
+            entry["why"] += " " + "The reports depend on it. " * 5
+            ledger["entries"].append(entry)
+        ledger["nextId"] = 901
+        self.write_ledger(ledger)
+        for number in range(1, 821):
+            file = self.ledger.with_suffix("") / f"D{number}.md"
+            file.parent.mkdir(exist_ok=True)
+            file.write_text(f"# D{number} notes\n" + "Evidence line.\n" * 60)
+        whole = DECISIONS.load(self.ledger)
+        self.ok("migrate")
+        start = time.perf_counter()
+        found = DECISIONS.load(self.ledger)
+        took = time.perf_counter() - start
+        self.assertEqual(found, whole)
+        self.assertEqual(len(self.records()), 900)
+        self.assertLess(took, 1)
+
+
+if __name__ == "__main__":
+    unittest.main()

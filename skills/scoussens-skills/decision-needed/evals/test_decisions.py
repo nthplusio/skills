@@ -1966,7 +1966,7 @@ class Importing(unittest.TestCase):
 
     def test_uses_only_the_standard_library_and_syntax_python_3_9_reads(self):
         tree = ast.parse(SCRIPT.read_text(encoding="utf-8"), feature_version=(3, 9))
-        fallback = {"__future__", "argparse", "datetime", "functools", "hashlib", "importlib", "json", "os", "pathlib", "re", "shutil", "stat", "sys"}
+        fallback = {"__future__", "argparse", "datetime", "functools", "hashlib", "importlib", "json", "os", "pathlib", "re", "shlex", "shutil", "stat", "sys"}
         known = getattr(sys, "stdlib_module_names", fallback)
         used = {alias.name.split(".")[0] for node in ast.walk(tree) if isinstance(node, ast.Import) for alias in node.names}
         used |= {node.module.split(".")[0] for node in ast.walk(tree) if isinstance(node, ast.ImportFrom)}

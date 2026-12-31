@@ -4,7 +4,7 @@ from hashlib import sha256
 from pathlib import Path
 import re
 
-from decisions import LEDGER_NAME, delivered, in_force, notes_path
+from decisions import LEDGER_NAME, delivered, in_force, in_records, notes_path, record_path
 import persistence
 import planning
 
@@ -161,12 +161,16 @@ class Records:
             self.ids.append(closing)
         self.files = [self.plan]
         self.ledger = None
+        self.rulings = set()  # at version 8, the record of each decision here
         self.notes = set()
         if self.ids:
             self.ledger = run.ledger_file.relative_to(self.root).as_posix()
             self.files.append(self.ledger)
             if run.ledger_file.name != LEDGER_NAME:
                 self.files.append(".nthplusio-skills/config.json")
+            if in_records(run.ledger_file):
+                self.rulings = {record_path(run.ledger_file, ident).relative_to(self.root).as_posix() for ident in self.ids}
+                self.files.extend(sorted(self.rulings))
             for ident in self.ids:
                 note = notes_path(run.ledger_file, ident)
                 if note.exists():

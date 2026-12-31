@@ -15,6 +15,7 @@ from datetime import datetime, timedelta, timezone
 SKILL = Path(__file__).resolve().parent.parent
 SCRIPT = SKILL / "scripts" / "run.py"
 sys.path.append(str(SKILL / "scripts"))
+import decisions  # noqa: E402
 import goal as goal_file  # noqa: E402
 # These commands do not consult the workspace until they parse sys.argv.
 FORK_COMMANDS = ("run.py", "quality.py", "decisions.py", "recover.py", "intake.py")
@@ -56,7 +57,8 @@ def token(workspace):
     root = Path(workspace).parent.parent
     ledger = root / ".nthplusio-skills" / "decisions.json"
     if (root / ".git").exists() and ledger.exists():
-        digest.update(ledger.read_bytes() + b"\0")
+        for file in decisions.ledger_files(ledger):
+            digest.update((b"" if file == ledger else file.name.encode() + b"\0") + file.read_bytes() + b"\0")
     return digest.hexdigest()[:10]
 
 
@@ -157,7 +159,7 @@ class Workspace(unittest.TestCase):
         return receipt["id"]
 
     def link_answer(self, decision, purpose="amend", **permission):
-        ledger = json.loads((self.root / ".nthplusio-skills/decisions.json").read_bytes())
+        ledger = decisions.load(self.root / ".nthplusio-skills/decisions.json")
         ruling = next(e["ruling"] for e in ledger["entries"] if e["id"] == decision)
         self.original(ruling["where"], "ruling", ruling["text"], at=ruling["at"], purpose=purpose, **permission)
         self.ok("link-ruling", "--decision", decision, "--purpose", purpose, "--principal", "owner",
@@ -3171,6 +3173,48 @@ class Decisions(Workspace):
             self.assertIn("from before the run last changed",
                           self.refused("dispatch", "--task", "a", "--handle-id", "T-a", seen=seen))
         self.ok("note", "--message", "x", seen=self.ok("next")["token"])
+
+    def test_every_change_to_the_records_makes_the_token_stale_and_reading_does_not(self):
+        self.start(task("a"), task("b"))
+        self.ask("b")
+        self.ask(question="Which remote?")
+        self.decide("shown", "D2", "--where", "reply 1")
+        changes = (("migrate",), ("edit", "D1", "--question", "Which host?"), ("shown", "D1", "--where", "reply 2"),
+                   ("answer", "D1", "--source", "owner", "--where", "owner message", "--ruling", "D1a"),
+                   ("answer", "D2", "--source", "owner", "--where", "owner message 2", "--ruling", "D2a"),
+                   ("supersede", "D1", "--by", "D2"),
+                   ("consequence", "D2", "--kind", "none", "--what", "Nothing follows."),
+                   ("add", "--question", "Another?", *FIELDS), ("link", "Archive", "https://example.test/a"))
+        for change in changes:
+            with self.subTest(change=change[0]):
+                seen = self.ok("next")["token"]
+                self.decide(*change)
+                self.assertIn("from before the run last changed", self.refused("note", "--message", "x", seen=seen))
+        seen = self.ok("next")["token"]
+        for command in (("card", "D3"), ("notes", "D3"), ("list",), ("check",)):
+            self.decide(*command)
+        Path(self.decide("notes", "D3")).write_text("What the lead found.\n")
+        self.assertEqual(self.ok("next")["token"], seen)
+        self.ok("note", "--message", "x", seen=seen)
+
+    def test_a_damaged_or_orphaned_record_holds_every_launch(self):
+        self.start(task("a"))
+        self.ask(question="Which remote?")
+        self.decide("migrate")
+        record = self.ledger.with_suffix("") / "D1.json"
+        good, settings = record.read_text(), self.ledger.read_bytes()
+        for what, break_it, said in (("damaged", lambda: record.write_text("{"), str(record)),
+                                     ("renamed", lambda: record.rename(record.with_name("D4.json")), "renumber D4"),
+                                     ("orphaned", self.ledger.unlink, "decisions.json is missing")):
+            with self.subTest(what):
+                break_it()
+                found = self.ok("next")
+                self.assertEqual(found["launchable"], [])
+                self.assertIn(said, found["decisions"]["fault"])
+                record.with_name("D4.json").unlink(missing_ok=True)
+                record.write_text(good)
+                self.ledger.write_bytes(settings)
+        self.assertEqual(self.ok("next")["launchable"], ["a"])
 
     def test_a_ledger_that_cannot_be_read_holds_every_launch_until_repaired(self):
         self.start(task("a"))
