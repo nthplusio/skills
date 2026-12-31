@@ -485,7 +485,9 @@ class Upgrade(base.Workspace):
                   decisionAreas=["Medium", "Timing"], decisionIds=["D1"],
                   outcomes=[{"outcome": "Write", "tasks": ["a"], "criteria": ["A1"]},
                             {"outcome": "Send", "tasks": ["b"], "criteria": ["A2"]}])
-        self.decision("add", "--question", "When should it ship?", *OLD_FIELDS, skill=self.old)
+        question = "When should it ship?"  # without history, self.old is a copy of today's skill
+        first = ("add", "--question", question, *(OLD_FIELDS if self.legacy else base.FIELDS))
+        self.decision(*first, skill=self.old)
         self.cli("init", self.workspace, "--writer", "lead", "--root", self.root, "--watchdog", skill=self.old)
         self.write("review-decisions", "--impact", "Record the basis", "--area", "A1", "settled", "Use the same format",
                    "--area", "A2", "decision", "D1", skill=self.old)
