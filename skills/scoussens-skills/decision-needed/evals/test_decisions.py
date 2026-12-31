@@ -1156,6 +1156,47 @@ class Card(CliTest):
         self.assertEqual(sorted(p.name for p in self.ledger.parent.iterdir()), ["decisions.json", "decisions.md"])
 
 
+class AnswerSupersedes(CliTest):
+    """A ruling and the decisions it replaces are one save."""
+
+    def ruled(self, question, *flags):
+        ident = self.add(question)
+        self.ok("shown", ident, "--where", "reply")
+        self.ok("answer", ident, "--ruling", "yes", *flags)
+        return ident
+
+    def test_one_command_records_the_ruling_and_what_it_replaces(self):
+        self.ruled("One?")
+        self.add("A choice", kind="decided")
+        self.add("Three?")
+        self.ok("shown", "D3", "--where", "reply")
+        self.assertEqual(self.ok("answer", "D3", "--ruling", "no", "--supersedes", "D1", "--supersedes", "d2").out,
+                         "D3 answered; superseded D1, D2\n")
+        self.assertEqual([self.entry(i)["supersededBy"]["by"] for i in ("D1", "D2")], ["D3", "D3"])
+        self.assertEqual([self.entry(i)["status"] for i in ("D1", "D2", "D3")], ["answered", "superseded", "answered"])
+        self.assertEqual(self.entry("D1")["supersededBy"]["at"], self.entry("D3")["ruling"]["at"])
+
+    def test_it_refuses_wherever_supersede_does_and_saves_nothing(self):
+        self.ruled("In force?")  # D1
+        self.ruled("Replaced already?")  # D2
+        self.ruled("Its successor?", "--supersedes", "D2")  # D3
+        self.add("Still open?")  # D4
+        self.ruled("Owes work?")  # D5
+        self.ok("consequence", "D5", "--kind", "work", "--what", "Change the form.", "--task", "one/form")
+        self.ruled("Ruled later?", "--at", "2999-01-01T00:00:00Z")  # D6
+        self.add("The new one?")  # D7
+        self.ok("shown", "D7", "--where", "reply")
+        before = self.ledger.read_bytes()
+        for old, needle in (("D7", "cannot supersede itself"), ("D4", "only a decision in force"),
+                            ("D2", "superseded by D3"), ("D5", "still owes D5.1"), ("D6", "not the later ruling"),
+                            ("D99", "no entry")):
+            with self.subTest(old=old):
+                result = self.run_cli("answer", "D7", "--source", "owner", "--where", "message", "--ruling", "no",
+                                      "--supersedes", "D1", "--supersedes", old)
+                self.refused(result, "nothing was saved", needle)
+                self.assertEqual(self.ledger.read_bytes(), before)
+
+
 def sentence(count, end="."):
     return " ".join(["word"] * (count - 1) + ["end" + end])
 

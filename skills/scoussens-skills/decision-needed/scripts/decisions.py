@@ -14,7 +14,8 @@ Usage:
   decisions.py shown (ID... | --all) --where TEXT [--at TIME] [--ledger PATH]
   decisions.py shown ID... --claim [--at TIME] [--ledger PATH]
   decisions.py refer ID --party TEXT --where TEXT [--ledger PATH]
-  decisions.py answer ID --source owner --where TEXT (--ruling TEXT | --ruling-file FILE) [--at TIME] [--ledger PATH]
+  decisions.py answer ID --source owner --where TEXT (--ruling TEXT | --ruling-file FILE) [--supersedes OLD]...
+                   [--at TIME] [--ledger PATH]
   decisions.py veto ID (--ruling TEXT | --ruling-file FILE) [--at TIME] [--where TEXT] [--ledger PATH]
   decisions.py withdraw ID --reason TEXT [--at TIME] [--ledger PATH]
   decisions.py consequence ID --kind work|referral|none --what TEXT [--task NAME]... [--party TEXT] [--next TEXT]
@@ -80,7 +81,8 @@ is responsible and the next action, or `none` when the ruling needs no follow-up
 (evidence of the change), verified (evidence of a check that is not the change); a referral moves open, resolved
 (the outcome). Either can be dropped. An answered ask stays answered while its referral is unresolved, so the owner
 counts never include a follow-up, and `obligations` and the summary line show what is still owed. A later ruling
-supersedes a decision in force with `supersede`, never by editing it. An answered ask that held tasks up and
+supersedes a decision in force with `supersede`, or with `answer --supersedes` in the same save as the ruling,
+never by editing it. An answered ask that held tasks up and
 records no consequence is flagged as missing its action link; a ruling recorded before follow-ups were tracked is not.
 
 `summary` prints the one line an agent puts in a reply:
@@ -1595,8 +1597,16 @@ def cmd_answer(args):
     if args.source != "owner" or not (args.where or "").strip():
         raise Refusal("answer needs --source owner and --where naming the owner's message; use refer for advice")
     entry["status"] = "answered"
+    replaced_ids = []
+    for ident in dict.fromkeys(one.strip().upper() for one in args.supersedes or []):
+        hint = f"answer without --supersedes {ident}, then run supersede {ident} --drop-open --by"
+        try:
+            old, _ = superseding(ledger, path, ident, entry, entry["ruling"]["at"], drop_hint=hint)
+        except Refusal as refusal:
+            raise Refusal(f"nothing was saved: {refusal}")
+        replaced_ids.append(old["id"])
     save(path, ledger)
-    print(f"{entry['id']} answered")
+    print(f"{entry['id']} answered" + (f"; superseded {', '.join(replaced_ids)}" if replaced_ids else ""))
     status = publication_status(ledger, path)
     if not status["ready"]:
         print(f"Answer saved. {status['action']}", file=sys.stderr)
@@ -1878,10 +1888,11 @@ def cmd_drop(args):
     print(f"{item['id']} dropped")
 
 
-def cmd_supersede(args):
-    path = ledger_path(args)
-    ledger = load(path)
-    old, new = find(ledger, args.id, path), find(ledger, args.by, path)
+def superseding(ledger, path, ident, new, at, reason="", drop_open=False,
+                drop_hint="pass --drop-open to drop them as replaced by"):
+    """Mark the decision ident as superseded by the ruling new, in memory, or refuse and say why. Returns the
+    superseded entry and the ids of the follow-ups dropped with it."""
+    old = find(ledger, ident, path)
     if old["id"] == new["id"]:
         raise Refusal(f"{old['id']} cannot supersede itself; name the later ruling with --by")
     if old["status"] not in ("answered", "standing"):
@@ -1897,18 +1908,25 @@ def cmd_supersede(args):
         raise Refusal(f"{new['id']} was ruled on {new['ruling']['at']}, before {old['id']} on {ruled_at(old)}, so it "
                       "is not the later ruling; check which decision replaces which")
     owed = [item for item in old["consequences"] or [] if item["state"] in OPEN_STATES]
-    if owed and not args.drop_open:
+    if owed and not drop_open:
         raise Refusal(f"{old['id']} still owes {', '.join(item['id'] for item in owed)}; settle each with verified, "
-                      f"resolve or drop, or pass --drop-open to drop them as replaced by {new['id']}, then record "
-                      f"what {new['id']} sets in motion with consequence")
-    at = moment_from(args)
+                      f"resolve or drop, or {drop_hint} {new['id']}, then record what {new['id']} sets in motion "
+                      "with consequence")
     for item in owed:
         item.update(state="dropped", dropped={"at": at, "reason": f"Replaced by {new['id']}."})
-    old["supersededBy"] = {"by": new["id"], "at": at, "reason": (args.reason or "").strip()}
+    old["supersededBy"] = {"by": new["id"], "at": at, "reason": reason.strip()}
     if old["status"] == "standing":
         old["status"] = "superseded"
+    return old, [item["id"] for item in owed]
+
+
+def cmd_supersede(args):
+    path = ledger_path(args)
+    ledger = load(path)
+    new = find(ledger, args.by, path)
+    old, dropped = superseding(ledger, path, args.id, new, moment_from(args), args.reason or "", args.drop_open)
     save(path, ledger)
-    print(f"{old['id']} superseded by {new['id']}" + (f"; dropped {', '.join(i['id'] for i in owed)}" if owed else ""))
+    print(f"{old['id']} superseded by {new['id']}" + (f"; dropped {', '.join(dropped)}" if dropped else ""))
 
 
 def cmd_obligations(args):
@@ -2289,6 +2307,8 @@ def build_parser():
     p = command("answer", cmd_answer)
     ruling_flags(p)
     p.add_argument("--source", help="owner for a direct ruling; use refer for advice or evidence")
+    p.add_argument("--supersedes", action="append", metavar="ID", help="an earlier decision this ruling replaces, "
+                   "marked superseded in the same save; repeat for each")
     ruling_flags(command("veto", cmd_veto))
     p = command("withdraw", cmd_withdraw)
     p.add_argument("id")
