@@ -231,6 +231,18 @@ class AfterAMerge(RecordsTest):
     def questions(self):
         return {e["id"]: e["question"] for e in DECISIONS.load(self.ledger)["entries"]}
 
+    def test_settings_changed_on_both_branches_name_a_repair_that_fits_them(self):
+        names = self.merge(lambda: self.ok("link", "Ours", "https://example.test/ours"),
+                           lambda: self.ok("link", "Theirs", "https://example.test/theirs"))
+        self.assertEqual(names, ["decisions.json"])
+        said = self.run_cli("check")
+        self.refused(said, "conflict markers", "checkout --ours decisions.json", "--theirs")
+        self.assertNotIn("nextId ", said.err)
+        self.assertNotIn("every entry", said.err)
+        self.git("checkout", "--ours", "decisions.json")
+        self.ok("check")
+        self.assertEqual(self.questions(), {"D1": "Shared?"})
+
     def test_two_added_decisions_conflict_in_one_file_and_both_are_kept(self):
         names = self.merge(lambda: self.add("Ours?"), lambda: self.add("Theirs?"))
         self.assertEqual(names, ["decisions/D2.json"])
