@@ -196,7 +196,9 @@ class Version8(FormsTest):
         before = self.files()
         answer = ("answer", "D2", "--source", "owner", "--where", "message 2", "--ruling", "D2b", "--supersedes-part")
         for link, needle in ((("D1",), "--supersedes-part"), (("D1", " "), "names the part"), (("D2", "it"), "itself"),
-                             (("D9", "it"), "no entry D9")):
+                             (("D9", "it"), "no entry D9"), (("D1", "--at=2026-12-14T09:00:00+00:00"), "--supersedes-part"),
+                             (("D1", "--words=Ship it now"), "--supersedes-part"), (("D1", "-h"), "--supersedes-part"),
+                             (("--at=2026-12-14T09:00:00+00:00", "the hour"), "--supersedes-part")):
             self.refused(self.run_cli(*answer, *link), needle)
             self.assertEqual(self.files(), before)
         self.assertEqual(self.changed(*answer[:2], *answer[6:], "D1", "the closing time"), ["D2.json"])

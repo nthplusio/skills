@@ -79,6 +79,26 @@ class AtNineHundred(LookupTest):
         self.assertLessEqual(len(out), 9000)
 
 
+class Remainders(LookupTest):
+    """D2 replaced the hour that D1 gave, and later rulings changed D1 further."""
+
+    def trace(self, parts, superseded=None):
+        entries = [answered(n, f"Which hour does report {n} close?") for n in range(1, 4)]
+        if superseded:
+            entries[0]["supersededBy"] = {"by": superseded, "at": AT, "reason": ""}
+        self.fresh(f"{len(parts)}-{superseded}")
+        self.ledger_of(entries, parts=parts)
+        return self.ok("trace", "D2").out
+
+    def test_the_rest_stands_only_while_nothing_later_replaced_it(self):
+        hour, day = [("D1", "the hour")], [("D1", "the day")]
+        self.assertIn("The rest stands; D1 reads: Keep it.", self.trace({"D2": hour}))
+        whole = self.trace({"D2": hour}, superseded="D3")
+        self.assertNotIn("stands", whole)
+        self.assertIn("D3 has since superseded all of D1", whole)
+        part = self.trace({"D2": hour, "D3": day})
+        self.assertIn("The rest stands except what D3 replaced; D1 reads: ", part)
+
 class Lookups(LookupTest):
     def setUp(self):
         super().setUp()
@@ -119,6 +139,28 @@ class Lookups(LookupTest):
         later = self.ok("trace", "D3").out
         self.assertIn("superseded part of D1: the closing hour.", later)
         self.assertIn("superseded all of D2.", later)
+
+    def test_a_long_heading_is_cut_to_the_cap_and_the_count_is_kept(self):
+        long = "Which hour do the " + "consolidated-quarterly-report-" * 9 + "exports close?"
+        entries = [answered(1, long, ["release/cut"]), answered(2, long)]
+        entries[0]["supersededBy"] = {"by": "D2", "at": AT, "reason": ""}
+        self.fresh("long")
+        self.ledger_of(entries, tags={"D1": ["exports"], "D2": ["exports"]})
+        for command, left in ((("trace", "D1"), "1 more links not shown"), (("trace", "D2"), "1 more links not shown"),
+                              (("find", "exports"), "Not shown: 1 more"), (("for-task", "release/cut"), "2 more")):
+            with self.subTest(command=command):
+                out = self.ok(*command, "--max", "200").out
+                self.assertLessEqual(len(out), 200)
+                self.assertIn(left, out.splitlines()[-1])
+
+    def test_show_prints_no_more_than_the_cap_asked_for(self):
+        for cap in (1, 50, 60, 120, 200, 260):
+            with self.subTest(cap=cap):
+                done = self.run_cli("show", "D1", "--max", str(cap))
+                if done.code:
+                    self.refused(done, "--max")
+                else:
+                    self.assertLessEqual(len(done.out), cap)
 
     def test_show_gives_the_ruling_the_links_and_the_card_and_full_adds_the_notes(self):
         notes = self.ledger.with_suffix("") / "D1.md"

@@ -535,6 +535,24 @@ def finish_replacements(ledger):
     return found
 
 
+def finish_supersessions(ledger, path):
+    """Complete each ruling whose save wrote its own record and stopped before the record of a decision it
+    supersedes. A list that leaves out a decision its ruling did close is left alone: renumber can leave a record
+    naming the number that moved."""
+    closed = {}
+    for entry in ledger["entries"]:
+        if entry["supersededBy"]:
+            closed.setdefault(entry["supersededBy"]["by"], set()).add(entry["id"])
+    for later in ledger["entries"]:
+        listed = ledger.details.get(later["id"], {}).get("supersedes", [])
+        if later["ruling"] and closed.get(later["id"], set()) <= set(listed):
+            for ident in listed:
+                try:
+                    superseding(ledger, path, ident, later, later["ruling"]["at"])
+                except Refusal:  # already closed, or not one this ruling may close
+                    pass
+
+
 def structure_problems(ledger):
     """The rules about follow-ups and supersession that the schema cannot state, as (path, message) pairs, for a
     ledger that fits the schema: a consequence id belongs to its entry and is used once, a kind reaches only the
@@ -940,6 +958,16 @@ def misnamed(path, records):
                                "the file" if found else "")
 
 
+def file_repair(path, text):
+    """What to do about a ledger file that holds Git's conflict markers. A version 8 one holds no decision."""
+    if '"entries"' in text or not re.search(rf'"schemaVersion":\s*{RECORDS_VERSION}\b', text):
+        return MERGE_REPAIR.format(markers=" and delete the marker lines")
+    folder = shlex.quote(str(path.parent))
+    return (f"each decision of this ledger is in its own record, so {path.name} holds only the page's settings: keep one "
+            f"side with git -C {folder} checkout --ours {path.name}, or --theirs, add back with link, publish or "
+            "publish-notes what only the other side had, keep the higher nextIdFloor, then run check")
+
+
 def read_object(path, conflict=None):
     """The JSON object in one of the ledger's files; None when there is no file. conflict gives the repair for a
     file that holds Git's conflict markers."""
@@ -955,8 +983,7 @@ def read_object(path, conflict=None):
         found = json.loads(text)
     except ValueError as err:
         if CONFLICT.search(text):
-            raise Refusal(f"{path} holds Git's conflict markers; "
-                          + (conflict() if conflict else MERGE_REPAIR.format(markers=" and delete the marker lines")))
+            raise Refusal(f"{path} holds Git's conflict markers; " + (conflict() if conflict else file_repair(path, text)))
         raise Refusal(f"{path} is not valid JSON ({err}); {restore_hint(path)}")
     if not isinstance(found, dict):
         raise Refusal(f"{path} is not a ledger: it must hold one JSON object; {restore_hint(path)}")
@@ -1029,6 +1056,8 @@ def load(path):
             raise Refusal(f"{file}: {found[0][at.end():]}{more}; {restore_hint(file)}")
         hint = MERGE_REPAIR.format(markers="") if looks_merged(ledger) else restore_hint(path)
         raise Refusal(f"{path}: {found[0]}{more}; {hint}")
+    if isinstance(ledger, Ledger):
+        finish_supersessions(ledger, path)
     return ledger
 
 
@@ -3375,6 +3404,7 @@ def cmd_summary(args):
 # Lookups. Each prints a bounded answer, so no one has to print the whole ledger.
 
 LOOKUP_CAP = 4000  # characters a lookup prints unless --max or --full asks for more
+LEAST_CAP = 200  # the smallest --max, which every line saying what was left out fits in
 LINE_WIDTH = 300  # the most of a question, or of what holds, that one line of a lookup gives
 CLOSEST = 3  # link candidates taken for their words alone, beside every one that is cited
 MENTION = re.compile(r"(?<![\w.])D[1-9][0-9]*(?=[a-zA-Z]?(?!\w))")  # D4, D4.1 and the pick D4b cite D4
@@ -3397,6 +3427,11 @@ def part_links(ledger):
     return out
 
 
+def some(ids):
+    """The first NAMED of ids, and how many more there are."""
+    return ", ".join(ids[:NAMED]) + (f" and {len(ids) - NAMED} more" if len(ids) > NAMED else "")
+
+
 def state_of(entry, parts):
     """Where a decision stands, in a few words. parts is what part_links gives for the ledger."""
     if entry["supersededBy"]:
@@ -3406,8 +3441,7 @@ def state_of(entry, parts):
     if not in_force(entry):
         return entry["status"]
     later = list(dict.fromkeys(one["id"] for one, _ in parts.get(entry["id"], [])))
-    named = ", ".join(later[:NAMED]) + (f" and {len(later) - NAMED} more" if len(later) > NAMED else "")
-    return "in force" + (f", partly superseded by {named}" if later else "")
+    return "in force" + (f", partly superseded by {some(later)}" if later else "")
 
 
 def held_by(ledger, entry):
@@ -3479,13 +3513,16 @@ def link_candidates(ledger, path, ident):
 
 def bounded(head, lines, cap, closing):
     """(head, then as many of lines as keep the text within cap characters; how many of lines that is). closing(n) is
-    the last line when n of the lines are left out, and closing(0) the last line when none is, or None."""
+    the last line when n of the lines are left out, and closing(0) the last line when none is, or None. A head too
+    long for the cap on its own is cut, and the closing line kept."""
     for kept in range(len(lines), -1, -1):
         last = closing(len(lines) - kept)
         out = [*head, *lines[:kept], *([last] if last else [])]
-        if cap is None or not kept or sum(map(len, out)) + len(out) <= cap:
-            break
-    return "\n".join(out), kept
+        if cap is None or sum(map(len, out)) + len(out) <= cap:
+            return "\n".join(out), kept
+    note = last or "Cut short; add --full or --max N to see the rest."
+    shown = "\n".join(head)[:max(cap - len(note) - 3, 0)]  # 3: the ellipsis and the two line ends
+    return f"{shown}…\n{note}" if shown else note, 0
 
 
 def print_bounded(*args):
@@ -3496,8 +3533,9 @@ def lookup(args):
     """(the ledger's path, the ledger, its part links, the cap on this answer, the width of one of its texts)"""
     path = ledger_path(args)
     ledger = load(path)
-    if args.max < 1:
-        raise Refusal("--max is the most characters to print; pass a number above 0")
+    if args.max < LEAST_CAP:
+        raise Refusal(f"--max is the most characters to print; pass {LEAST_CAP} or more, so that the line saying what "
+                      "was left out fits")
     cap = None if args.full else args.max
     return path, ledger, part_links(ledger), cap, None if args.full else LINE_WIDTH
 
@@ -3614,9 +3652,14 @@ def cmd_trace(args):
         what = f"{verb}{target}: {sentence(part)}" if part else f"{verb}{target or ' it'}."
         lines.append(f"  {new} ({at[:10]}) {what} {holding(ledger, by_id[new], width)}")
     for old, new, part, at in walk(entry["id"], 1):
-        if part:
+        if part:  # later rulings can have replaced the rest of it since
             reads = one_line(held_by(ledger, by_id[old]) or by_id[old]["question"], width)
-            what = f"superseded part of {old}: {sentence(part)} The rest stands; {old} reads: {reads}"
+            others = list(dict.fromkeys(one["id"] for one, _ in parts[old] if one["id"] != new))
+            if whole := by_id[old]["supersededBy"]:
+                rest = f"{whole['by']} has since superseded all of {old}; it read"
+            else:
+                rest = f"The rest stands{f' except what {some(others)} replaced' if others else ''}; {old} reads"
+            what = f"superseded part of {old}: {sentence(part)} {rest}: {reads}"
         else:
             what = f"superseded all of {old}. {holding(ledger, by_id[old], width)}"
         lines.append(f"  {new} ({at[:10]}) {what}")
@@ -3802,6 +3845,16 @@ class Parser(argparse.ArgumentParser):
         raise Refusal(f"{message}; see {self.prog} --help")
 
 
+class TwoValues(argparse.Action):
+    """An option that takes two values, neither of them a flag. Some Python versions hand such an option the flag that
+    follows its first value, which would then be stored as the second."""
+
+    def __call__(self, parser, namespace, values, option_string=None):
+        if any(value.startswith("--") or value.startswith("-") and " " not in value for value in values):
+            parser.error(f"{option_string} takes two values, {' and '.join(self.metavar)}, and neither is a flag")
+        setattr(namespace, self.dest, [*(getattr(namespace, self.dest) or []), values])
+
+
 def cmd_add_gone(args):
     raise Refusal("add is gone: print a form with new --template NAME, fill it, and save it with submit FILE")
 
@@ -3884,7 +3937,7 @@ def build_parser():
     p.add_argument("--source", help="owner for a direct ruling; use refer for advice or evidence")
     p.add_argument("--supersedes", action="append", metavar="ID", help="an earlier decision this ruling replaces, "
                    "marked superseded in the same save; repeat for each")
-    p.add_argument("--supersedes-part", action="append", nargs=2, metavar=("ID", "PART"), help="an earlier decision this "
+    p.add_argument("--supersedes-part", action=TwoValues, nargs=2, metavar=("ID", "PART"), help="an earlier decision this "
                    "ruling replaces only in part, and that part in a few words; it stays in force; repeat for each")
     p.add_argument("--choice", metavar="LETTER", help="the option the owner chose, when their words do not name it by "
                    "its letter; other when they answered in their own words")
@@ -3986,7 +4039,7 @@ def build_parser():
     def lookup_command(name, func, what):
         p = command(name, func, help=what)
         p.add_argument("--max", type=int, default=LOOKUP_CAP, metavar="N",
-                       help=f"print at most N characters; {LOOKUP_CAP} when left out")
+                       help=f"print at most N characters, {LEAST_CAP} or more; {LOOKUP_CAP} when left out")
         p.add_argument("--full", action="store_true", help="print everything" + (", with the notes file"
                                                                                if name == "show" else ""))
         return p

@@ -578,6 +578,12 @@ def quote_marks(ledger, idents):
                         [[later["id"], part] for later, part in parts.get(ident, [])]])[:12] for ident in idents}
 
 
+def snapshot_line(ledger, found, parts, width, reason):
+    """The line a brief quotes the decision found in."""
+    shown = f" Shown to the owner: {found['reading']['shown']['where']}" if found.get("reading") else ""
+    return f"- {decisions.lookup_line(ledger, found, parts, width, f' ({reason})')}{shown}"
+
+
 def snapshot(plan, ledger, name):
     """(the section that gives a worker the decisions its task needs, the marks of those it quotes)."""
     if not ledger:
@@ -588,13 +594,8 @@ def snapshot(plan, ledger, name):
     if not held:
         return "", {}
     parts = decisions.part_links(ledger)
-
-    def line(found, reason, width):
-        shown = f" Shown to the owner: {found['reading']['shown']['where']}" if found.get("reading") else ""
-        return f"- {decisions.lookup_line(ledger, found, parts, width, f' ({reason})')}{shown}"
-
     for width in (None, decisions.LINE_WIDTH):  # long texts are cut only when the whole ones do not fit
-        lines = [line(found, reason, width) for found, reason in held]
+        lines = [snapshot_line(ledger, found, parts, width, reason) for found, reason in held]
         text, kept = decisions.bounded([SNAPSHOT, SNAPSHOT_RULE], lines, decisions.LOOKUP_CAP, lambda left: (
             f"{left} more not shown. Ask the lead if your work touches something these do not settle." if left else None))
         if kept == len(lines):
@@ -604,12 +605,34 @@ def snapshot(plan, ledger, name):
 
 def quote_changes(ledger, marks):
     """What happened to each decision a brief quotes that no longer stands as quoted."""
-    current, parts, changes = quote_marks(ledger, marks), decisions.part_links(ledger) if ledger else {}, []
-    for ident in marks:
-        if current[ident] != marks[ident]:
-            found = entry(ledger, ident)
-            state = decisions.state_of(found, parts) if found else "missing from the ledger"
-            changes.append(f"{ident}, " + ("which changed" if state == "in force" else f"now {state}"))
+    current, parts = quote_marks(ledger, marks), decisions.part_links(ledger) if ledger else {}
+    return "; ".join(change_of(ledger, ident, parts) for ident in marks if current[ident] != marks[ident])
+
+
+def change_of(ledger, ident, parts):
+    """What to say of a quoted decision that no longer stands as quoted."""
+    found = entry(ledger, ident)
+    state = decisions.state_of(found, parts) if found else "missing from the ledger"
+    return f"{ident}, " + ("which changed" if state == "in force" else f"now {state}")
+
+
+def misquotes(ledger, text):
+    """quote_changes for a brief whose words nobody issued, so that no record says what it quoted: each decision it
+    quotes in other words than a brief written now would, whatever the reason it was listed for."""
+    lines, parts = text.splitlines(), decisions.part_links(ledger) if ledger else {}
+    changes = []
+    for line in lines[lines.index(SNAPSHOT) + 1:]:
+        if line.startswith("## "):
+            break
+        if not (quoted := re.match(r"- (D[1-9][0-9]*)\b", line)):
+            continue
+        found = entry(ledger, quoted[1])
+        if found and decisions.in_force(found):
+            forms = [snapshot_line(ledger, found, parts, width, "\0").split("\0")
+                     for width in (None, decisions.LINE_WIDTH)]
+            if any(line.startswith(head) and line.endswith(tail) for head, tail in forms):
+                continue
+        changes.append(change_of(ledger, quoted[1], parts))
     return "; ".join(changes)
 
 
@@ -729,11 +752,12 @@ def brief_problem(record, plan, ledger, name, text, workspace, brief=None):
         same = any(form.rsplit(" (criteria ", 1)[0] + " (criteria " in text for form in forms)
     fix = f"generate it again with `{CLI} brief {workspace} --task {name}`"
     if same and headings:
-        # A newer draft may be on record, so the marks are those of the issue this text is. One without the section
-        # predates it or was written by hand, and quotes nothing.
-        issues = record.get("issuedBriefs", {}).get(name, {}).get(sha(text.rstrip().encode()), [brief])
-        marks = issues[-1].get("snapshot", {}) if SNAPSHOT in text.splitlines() else {}
-        if changes := quote_changes(ledger, marks):
+        # A newer draft may be on record, so the marks are those of the issue this text is, and an edited text is read
+        # line by line. One without the section predates it or was written by hand, and quotes nothing.
+        issues = record.get("issuedBriefs", {}).get(name, {}).get(sha(text.rstrip().encode()))
+        changes = "" if SNAPSHOT not in text.splitlines() else (
+            quote_changes(ledger, issues[-1].get("snapshot", {})) if issues else misquotes(ledger, text))
+        if changes:
             return f"the brief for {name} quotes {changes}. Send the agent a current brief; {fix}"
         return None
     expected = forms[0]
