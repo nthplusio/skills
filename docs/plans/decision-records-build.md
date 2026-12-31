@@ -1,4 +1,4 @@
-<!-- orchestration-plan: decision-records-build 5abb3199179f6ba16ff2062193ed47cae52f45711836ef6475781d3d42335373 -->
+<!-- orchestration-plan: decision-records-build a3b055510a8ba2d13a7f124024be8ca88c25ffa12e09bbaa35cc58b141bd27d7 -->
 # Decisions become checked records any agent can look up
 
 orchestrate the work
@@ -319,7 +319,7 @@ orchestrate the work
   - The handoff names the commit trialled and gives, for each trial case of each skill run, the result on that commit and on origin/main, the model and effort that ran them, and where results.json is.
   - Every case that the pull request's side fails and origin/main passes was repeated three times, and the handoff says how many of the three failed.
   - Verify: Read results.json and the saved replies; rerun `python3 scripts/trial.py grade --out /tmp/trial`.
-- reader-followups (running): Close the last gaps the independent recheck found around the reader decision, so a run turns strict as soon as its lead can be read, an unusable adapter never falls back to the lead's word, and no shared message names one harness's interface.
+- reader-followups (integrated): Close the last gaps the independent recheck found around the reader decision, so a run turns strict as soon as its lead can be read, an unusable adapter never falls back to the lead's word, and no shared message names one harness's interface.
   - Depends on: neutral-findings, reader-recorded
   - In a run recorded with no reader whose writer is a live session the recorder can read, delivery on the lead's word and a design ruling citing a message that session does not hold are refused, both right after a transfer run by the old lead and with no transfer at all; a run whose lead cannot be read still takes its word. A test for each fails on the starting commit where behaviour changed.
   - With the adapter variable naming a file that is missing, malformed, relative, in the wrong place or another lead's, a no-reader run refuses delivery and a design ruling on the lead's word and names the fault; with the variable unset the same run behaves as on the starting commit.
@@ -327,6 +327,7 @@ orchestrate the work
   - None of the five lines the checker's handoff lists, nor decision-needed's SKILL.md or references/ledger.md, names one harness's interface; the five copies of decisions.py are byte-identical and no command, flag, constant, saved field or file was renamed.
   - `npm run verify` exits 0 on the head commit on Python 3.12 and on 3.11; the handoff holds both JSON results and the word counts of the two skills before and after, with growth of at most 150 words.
   - Verify: orchestrating-work's and decision-needed's unittest discovery on Python 3.12 and 3.11 with the session variables unset, then `npm run verify` on both.
+  - Commit: bd6330540ff7fca6364af27450eb824dc4385719
 
 ## Outcomes
 
@@ -339,12 +340,12 @@ orchestrate the work
 - O7 · upcoming (planned) · R4, A4 · Each decision is one script-written JSON file behind the same `load()`, with a token over the records (pull request 2) · record-files, check-pr2 · waits on pr2-check-fixes, trials-pr2-head
 - O8 · upcoming (planned) · R6 · An answer in the owner's own words is kept verbatim with one `holds` sentence shown once (pull request 2) · own-words, check-pr2 · waits on pr2-check-fixes, trials-pr2-head
 - O9 · upcoming (planned) · R9 · A ledger changes format only through an explicit `migrate`, rehearsed on the copy (pull request 2) · record-files, forms, check-pr2 · waits on pr2-check-fixes, trials-pr2-head
-- O10 · upcoming (planned) · R7, A2 · Bounded lookups `find`, `show`, `trace` and `for-task`, with partial supersession traced (pull request 3) · lookups, brief-snapshot, check-final · waits on trials-final, kickoff-authority, check-authority, pr2-check-fixes, reader-followups
-- O11 · upcoming (planned) · R10 · `check --docs` reports citations of superseded decisions (pull request 4) · doc-check, check-final · waits on trials-final, kickoff-authority, check-authority, pr2-check-fixes, reader-followups
-- O12 · upcoming (planned) · R11 · `stop-check` holds the lead until a new ruling has a follow-up or a recorded 'nothing follows' (pull request 4) · ruling-follow-up, check-final · waits on trials-final, kickoff-authority, check-authority, pr2-check-fixes, reader-followups
-- O13 · upcoming (planned) · R12 · The two skills' reading load on the last pull request's head is within 10% of main · callers, lookups, check-final · waits on trials-final, kickoff-authority, check-authority, pr2-check-fixes, reader-followups
-- O14 · upcoming (planned) · R5 · A ruling supersedes a named part of an earlier decision in the same save, and `trace` shows that history (pull requests 2 and 3) · forms, lookups, check-final · waits on trials-final, kickoff-authority, check-authority, pr2-check-fixes, reader-followups
-- O15 · upcoming (planned) · R13 · Pull requests 2, 3 and 4 are open with full verification passing and trials no worse than main · trials-pr2, trials-pr3, trials-final, check-pr2, check-final · waits on kickoff-authority, check-authority, pr2-check-fixes, reader-followups, trials-pr2-head, trials-final
+- O10 · upcoming (planned) · R7, A2 · Bounded lookups `find`, `show`, `trace` and `for-task`, with partial supersession traced (pull request 3) · lookups, brief-snapshot, check-final · waits on trials-final, kickoff-authority, check-authority, pr2-check-fixes
+- O11 · upcoming (planned) · R10 · `check --docs` reports citations of superseded decisions (pull request 4) · doc-check, check-final · waits on trials-final, kickoff-authority, check-authority, pr2-check-fixes
+- O12 · upcoming (planned) · R11 · `stop-check` holds the lead until a new ruling has a follow-up or a recorded 'nothing follows' (pull request 4) · ruling-follow-up, check-final · waits on trials-final, kickoff-authority, check-authority, pr2-check-fixes
+- O13 · upcoming (planned) · R12 · The two skills' reading load on the last pull request's head is within 10% of main · callers, lookups, check-final · waits on trials-final, kickoff-authority, check-authority, pr2-check-fixes
+- O14 · upcoming (planned) · R5 · A ruling supersedes a named part of an earlier decision in the same save, and `trace` shows that history (pull requests 2 and 3) · forms, lookups, check-final · waits on trials-final, kickoff-authority, check-authority, pr2-check-fixes
+- O15 · upcoming (planned) · R13 · Pull requests 2, 3 and 4 are open with full verification passing and trials no worse than main · trials-pr2, trials-pr3, trials-final, check-pr2, check-final · waits on kickoff-authority, check-authority, pr2-check-fixes, trials-pr2-head, trials-final
 
 ## Decisions
 
