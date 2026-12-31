@@ -1160,6 +1160,100 @@ class VoiceCalls(CardFixture):
         self.ok("reply-card", *self.source, "--text", "D1a", *self.writer())
 
 
+class HostNotes(CardFixture):
+    """The host writes some user messages itself: a tool result with a hidden note beside it, and no sender."""
+    result = {"type": "tool_result", "run": {"status": "done"}, "toolUseID": "tool-1"}
+    quick_reply = {"type": "text", "hidden": True, "text": '\n<amp_quick_reply>After you read the user\'s message "...", '
+                                                          'a quick reply from you was shown to the user: "..."'}
+
+    def note(self, *blocks, meta=None):
+        return {"role": "user", "protocolMessageID": "M-note", "protocolMessageVersion": 1, "createdAt": ago(0),
+                "meta": meta or {}, "content": list(blocks) or [self.result, self.quick_reply]}
+
+    def read(self, *messages):
+        self.publish(*messages)
+        done = self.lookup()
+        self.assertEqual(done.returncode, 0, done.stderr)
+        return done.stdout
+
+    def intake(self):
+        self.enter()
+        return [item["source"] for item in self.ok("next")["intake"]]
+
+    def test_a_note_is_passed_over_and_the_owners_messages_are_read_as_before(self):
+        first, second = (self.owner(words, protocolMessageID=ref)
+                         for ref, words in (("first", "Check the dates"), ("second", "Then report")))
+        self.assertEqual(self.read(first, self.note(), second), self.read(first, second))
+        self.publish(first)
+        self.assertEqual(self.intake(), ["first"])
+        self.publish(first, self.note(), second)
+        self.assertEqual(self.intake(), ["first", "second"])
+        self.refused("grant", "--action", "push", "--target", "feature", "--principal", "owner", "--source-ref",
+                     "M-note", *self.direct, *self.writer())
+
+    def test_a_reply_is_matched_to_its_card_with_a_note_before_or_after_the_card(self):
+        card, answer = self.show(), self.answer("D1a")
+        without = self.read(card, answer)
+        self.assertIn('"choice": "a"', without)
+        for after_card, messages in ((False, (self.note(), card, answer)), (True, (card, self.note(), answer))):
+            with self.subTest(after_card=after_card):
+                self.assertEqual(self.read(*messages), without)
+        self.publish(self.note(), card, answer)
+        self.enter()
+        self.ok("reply-card", *self.source, "--text", "D1a", *self.writer())
+
+    def test_a_note_after_a_launch_ruling_does_not_hold_the_next_launch(self):
+        release = "D1b. " + self.launch_options()[1]
+        card = self.show(options=self.launch_options(), question=f"Worker start limit for goal {self.goal}?",
+                         block="one/review")  # so the task reserved below waits on the limit alone
+        answer = self.answer(release)
+        self.publish(card, answer)
+        self.enter()
+        self.ok("reply-card", *self.source, "--text", release, *self.writer())
+        self.ok("budget", "--decision", "D1", "--unlimited", *self.writer())
+        for item in self.ok("next")["intake"]:
+            self.ok("route", "--request", item["id"], "--role", "lead", "--disposition", "clarification",
+                    "--reason", "Recorded the owner's answer", *self.writer())
+        self.observe()
+        self.ok("review-decisions", "--impact", "Check dates against the limit", "--area", "R1", "research", "dates")
+        self.publish(card, answer, self.note())
+        self.ok("reserve", "--task", "dates")
+
+    def test_any_other_shape_is_refused_as_before(self):
+        result, quick_reply = self.result, self.quick_reply
+        for case, message in {
+                "a visible block of another kind": self.note(result, quick_reply, {"type": "image"}),
+                "a hidden block that is not text": self.note(result, quick_reply, {"type": "image", "hidden": True}),
+                "hidden text without its words": self.note(result, {"type": "text", "hidden": True}),
+                "a hidden tool result": self.note({**result, "hidden": True}, quick_reply),
+                "hidden text alone": self.note(quick_reply),
+                "the owner named": self.note(meta={"fromUserID": "owner"}),
+                "a voice call": self.note(meta={"fromVoiceCall": True}),
+                "an unclear voice marker": self.note(meta={"fromVoiceCall": "true"})}.items():
+            with self.subTest(case):
+                self.publish(message)
+                self.assertIn("inspect the non-text original in the lead conversation", self.lookup().stderr)
+
+    def test_only_a_note_with_no_sender_leaves_a_recap_next_to_its_confirmation(self):
+        card = self.show()
+        self.record_answer("Use UTC")
+        self.publish(card)
+        recap = {**card, "protocolMessageID": "recap", "createdAt": ago(0),
+                 "content": [{"type": "text", "text": self.lookup("confirm", "D1").stdout.strip()}]}
+        answer = self.answer("Confirm D1a")
+        without = self.read(card, recap, answer)
+        self.assertIn('"choice": "a"', without)
+        self.assertEqual(self.read(card, recap, self.note(), answer), without)
+        for meta in ({"fromUserID": "other"}, {"fromAutomation": True}):
+            with self.subTest(meta=meta):
+                self.assertNotIn('"choice": "a"', self.read(card, recap, self.note(meta=meta), answer))
+
+    def test_visible_words_beside_a_tool_result_are_still_the_owners(self):
+        words = {"type": "text", "text": "Check the third source too"}
+        self.publish(self.note(self.result, words, self.quick_reply, meta={"fromUserID": "owner"}))
+        self.assertEqual(self.intake(), ["M-note"])
+
+
 class AmpCardButtons(CardFixture):
     def accept(self, card, answer):
         self.publish(card, answer)
