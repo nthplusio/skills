@@ -1,4 +1,4 @@
-<!-- orchestration-plan: decision-records-build bc6b626a76e2c9e394412d9a7ec1d1131f63298384e419c0c3ceba5991db67e3 -->
+<!-- orchestration-plan: decision-records-build b0ffa079e7547a371880c021050ad53b7327dc781eb575bedeb4f9880dbe7d51 -->
 # Decisions become checked records any agent can look up
 
 orchestrate the work
@@ -130,12 +130,12 @@ orchestrate the work
   - Verify: Run `python3 -B -m unittest discover -s skills/scoussens-skills/orchestrating-work/evals` and `npm run verify`. By hand in a scratch run built with the test helpers: record a ruling, run `stop-check`, record each kind of follow-up, run it again.
   - Commit: f3f06aa77e8daf7512f36ce74f368e3583428833
 - trials-final (pending): Run the orchestrating-work and decision-needed trials on pull request 4's merged branch and on main, and report each side's score per case so the lead can tell whether agents following the changed skills do worse.
-  - Depends on: doc-check, ruling-follow-up, close-without-store, decided-delivery, claim-release, follow-up-holds, harness-neutral
+  - Depends on: doc-check, ruling-follow-up, close-without-store, decided-delivery, claim-release, follow-up-holds, harness-neutral, reader-recorded
   - The handoff gives, for each trial case of each skill run, the result on the pull request's commit and on origin/main, the model and effort that ran them, and where results.json is.
   - Every case that the pull request's side fails and origin/main passes was repeated three times, and the handoff says how many of the three failed.
   - Verify: Read results.json and the saved replies; rerun `python3 scripts/trial.py grade --out /tmp/trial`.
 - check-final (pending): On the head of pull request 4, which holds all four pull requests, use the ledger script and the recorder as a lead, a worker and an owner would across one small invented run, and try to break them: confirm all thirteen run criteria, every task criterion not already confirmed by an earlier check on unchanged code, that `npm run verify` passes, and that the trials show no drop against main.
-  - Depends on: cards, brief-lines, trials-pr1, record-files, forms, own-words, callers, trials-pr2, lookups, brief-snapshot, trials-pr3, doc-check, ruling-follow-up, trials-final, close-without-store, decided-delivery, card-findings, claim-release, follow-up-holds, harness-neutral, brief-recommended, trials-pr1-sonnet
+  - Depends on: cards, brief-lines, trials-pr1, record-files, forms, own-words, callers, trials-pr2, lookups, brief-snapshot, trials-pr3, doc-check, ruling-follow-up, trials-final, close-without-store, decided-delivery, card-findings, claim-release, follow-up-holds, harness-neutral, reader-recorded, check-neutral, brief-recommended, trials-pr1-sonnet
   - The handoff gives a verdict with the command run and what it printed for each of the thirteen run criteria on the head commit of pull request 4, and names that commit.
   - The handoff reports the result of `npm run verify` on that commit, the trial results against main, and the word total of the two skills against the 59,194 that criterion 12 allows.
   - The handoff says, for each of the four pull requests, which checkboxes in docs/plans/decision-records.md hold and which do not.
@@ -191,7 +191,7 @@ orchestrate the work
   - Each new regression test fails on the starting commit after the merge, the words in orchestrating-work's SKILL.md and references/*.md total no more than at that commit, and `npm run verify` exits 0 on the task's head commit.
   - Verify: Run `npm run verify`, which runs the orchestrating-work tests in parallel. By hand in a scratch run: record a ruling with `reply-card`, run `resume` with the hook arguments, run `stop-check`, then clear it with `consequence --kind none` and run `stop-check` again.
   - Commit: 7e1db0e003cac268d6681553a374aeb13bd89788
-- harness-neutral (running): Show that everything this run added to the recorder works for a lead in any harness, through an adapter where the harness has one and through the shared commands where it has none, and make a test keep it so.
+- harness-neutral (success): Show that everything this run added to the recorder works for a lead in any harness, through an adapter where the harness has one and through the shared commands where it has none, and make a test keep it so.
   - Depends on: follow-up-holds, claim-release, decided-delivery
   - Through the Claude Code reader's message source, tests show a decided line confirmed as delivered, a claimed card with a refused or missing display released and claimed again, a claim on a replaced decision not blocking, and a lone veto reply recorded.
   - In a run whose harness has no conversation reader, tests show the lead can record a card as shown, record the owner's answer and a veto, and clear a claim with commands that name no harness, and `stop-check` there asks for no receipt or reply the harness cannot produce.
@@ -206,6 +206,20 @@ orchestrate the work
   - For each case the handoff says drop, no drop, or fails on both sides, by the rule in the brief, and for any drop gives the path of each failing reply.
   - No repository file changed, and copies of the results and failing replies are under .amp/in/trials-pr1-sonnet/ in the worker's checkout.
   - Verify: Read each results.json and the saved replies; rerun `python3 scripts/trial.py grade` on each directory.
+- reader-recorded (running): Make a run decide whether the lead's conversation can be read from what the run recorded when it was set up, so the lead's word is taken for delivery and design rulings only in runs set up without a reader, and say so to whoever resumes the run.
+  - Depends on: harness-neutral
+  - In a run set up for a harness with no reader, with AMP_CURRENT_THREAD_ID or CLAUDE_CODE_SESSION_ID set in the environment to another handle, `reconcile-card` on the lead's word and `link-ruling --purpose design` from the ledger both succeed.
+  - In a run set up for a harness that has a reader, with those variables unset, `reconcile-card` with a bare message link and `link-ruling --purpose design` from the ledger alone are both refused with nothing saved, and a run set up before this code behaves as it did at commit dee2641.
+  - In a run with no reader, `link-ruling` still refuses a requirement change, a limitation, a launch limit and a grant on the lead's word.
+  - In a run with no reader, `resume` and `next` each print one line, naming no harness, that says delivery and design rulings rest on the lead's word; in a run with a reader neither prints it.
+  - In a run with no reader, `stop-check` for an answered ask that is not yet linked names `link-ruling` as the lead's next action and does not report the run as blocked on the owner.
+  - Each new regression test fails on the starting commit, the prose guard from harness-neutral still passes, the words in orchestrating-work's SKILL.md and references/*.md total no more than at that commit, and `npm run verify` exits 0 on the task's head commit.
+  - Verify: Run `npm run verify`. By hand: set up one scratch run for a harness with a reader and one for an invented harness, then try delivery and a design ruling on the lead's word in each, with the two session variables set and unset.
+- check-neutral (pending): Show whether it is right that a run with no conversation reader now takes the lead's word for delivery and for design rulings, that nothing else rests on the lead's word, and that a run with a reader is exactly as strict as before.
+  - Depends on: harness-neutral, reader-recorded
+  - The handoff gives, for delivery and for design rulings, a scratch run set up with a reader where the lead's word is refused under each thing tried, or a defect naming the run and commands where it was accepted.
+  - The handoff shows a requirement change, a limitation, a launch limit, a grant, a goal approval and a lead transfer each refused on the lead's word in a run with no reader, and a run set up before the change behaving as at dee2641.
+  - The handoff gives, for Claude Code, Codex, Cursor and an invented harness name, the commands walked from claim to `stop-check` and whether any step demanded something the harness cannot produce.
 
 ## Outcomes
 
@@ -218,12 +232,12 @@ orchestrate the work
 - O7 · upcoming (planned) · R4, A4 · Each decision is one script-written JSON file behind the same `load()`, with a token over the records (pull request 2) · record-files, check-pr2 · waits on own-words, callers, trials-pr2, card-findings
 - O8 · current (planned) · R6 · An answer in the owner's own words is kept verbatim with one `holds` sentence shown once (pull request 2) · own-words, check-pr2
 - O9 · upcoming (planned) · R9 · A ledger changes format only through an explicit `migrate`, rehearsed on the copy (pull request 2) · record-files, forms, check-pr2 · waits on own-words, callers, trials-pr2, card-findings
-- O10 · upcoming (planned) · R7, A2 · Bounded lookups `find`, `show`, `trace` and `for-task`, with partial supersession traced (pull request 3) · lookups, brief-snapshot, check-final · waits on callers, lookups, own-words, trials-pr2, brief-snapshot, trials-pr3, doc-check, trials-final, close-without-store, card-findings, harness-neutral, trials-pr1-sonnet
-- O11 · upcoming (planned) · R10 · `check --docs` reports citations of superseded decisions (pull request 4) · doc-check, check-final · waits on brief-snapshot, own-words, callers, trials-pr2, lookups, trials-pr3, doc-check, trials-final, close-without-store, card-findings, harness-neutral, trials-pr1-sonnet
-- O12 · upcoming (planned) · R11 · `stop-check` holds the lead until a new ruling has a follow-up or a recorded 'nothing follows' (pull request 4) · ruling-follow-up, check-final · waits on own-words, callers, trials-pr2, lookups, brief-snapshot, trials-pr3, doc-check, trials-final, close-without-store, card-findings, harness-neutral, trials-pr1-sonnet
-- O13 · upcoming (planned) · R12 · The two skills' reading load on the last pull request's head is within 10% of main · callers, lookups, check-final · waits on own-words, callers, trials-pr2, lookups, brief-snapshot, trials-pr3, doc-check, trials-final, close-without-store, card-findings, harness-neutral, trials-pr1-sonnet
-- O14 · upcoming (planned) · R5 · A ruling supersedes a named part of an earlier decision in the same save, and `trace` shows that history (pull requests 2 and 3) · forms, lookups, check-final · waits on callers, own-words, trials-pr2, lookups, brief-snapshot, trials-pr3, doc-check, trials-final, close-without-store, card-findings, harness-neutral, trials-pr1-sonnet
-- O15 · upcoming (planned) · R13 · Pull requests 2, 3 and 4 are open with full verification passing and trials no worse than main · trials-pr2, trials-pr3, trials-final, check-pr2, check-final · waits on callers, card-findings, brief-snapshot, doc-check, close-without-store, harness-neutral, own-words, trials-pr2, lookups, trials-pr3, trials-final, trials-pr1-sonnet
+- O10 · upcoming (planned) · R7, A2 · Bounded lookups `find`, `show`, `trace` and `for-task`, with partial supersession traced (pull request 3) · lookups, brief-snapshot, check-final · waits on callers, lookups, own-words, trials-pr2, brief-snapshot, trials-pr3, doc-check, trials-final, close-without-store, card-findings, reader-recorded, check-neutral, trials-pr1-sonnet, harness-neutral
+- O11 · upcoming (planned) · R10 · `check --docs` reports citations of superseded decisions (pull request 4) · doc-check, check-final · waits on brief-snapshot, own-words, callers, trials-pr2, lookups, trials-pr3, doc-check, trials-final, close-without-store, card-findings, reader-recorded, check-neutral, trials-pr1-sonnet, harness-neutral
+- O12 · upcoming (planned) · R11 · `stop-check` holds the lead until a new ruling has a follow-up or a recorded 'nothing follows' (pull request 4) · ruling-follow-up, check-final · waits on own-words, callers, trials-pr2, lookups, brief-snapshot, trials-pr3, doc-check, trials-final, close-without-store, card-findings, reader-recorded, check-neutral, trials-pr1-sonnet, harness-neutral
+- O13 · upcoming (planned) · R12 · The two skills' reading load on the last pull request's head is within 10% of main · callers, lookups, check-final · waits on own-words, callers, trials-pr2, lookups, brief-snapshot, trials-pr3, doc-check, trials-final, close-without-store, card-findings, reader-recorded, check-neutral, trials-pr1-sonnet, harness-neutral
+- O14 · upcoming (planned) · R5 · A ruling supersedes a named part of an earlier decision in the same save, and `trace` shows that history (pull requests 2 and 3) · forms, lookups, check-final · waits on callers, own-words, trials-pr2, lookups, brief-snapshot, trials-pr3, doc-check, trials-final, close-without-store, card-findings, reader-recorded, check-neutral, trials-pr1-sonnet, harness-neutral
+- O15 · upcoming (planned) · R13 · Pull requests 2, 3 and 4 are open with full verification passing and trials no worse than main · trials-pr2, trials-pr3, trials-final, check-pr2, check-final · waits on callers, card-findings, brief-snapshot, doc-check, close-without-store, reader-recorded, own-words, trials-pr2, lookups, trials-pr3, trials-final, check-neutral, trials-pr1-sonnet, harness-neutral
 
 ## Decisions
 
