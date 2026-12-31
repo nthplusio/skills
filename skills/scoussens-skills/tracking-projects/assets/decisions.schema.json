@@ -414,6 +414,17 @@
         },
         "added": {
           "$ref": "#/$defs/moment"
+        },
+        "reading": {
+          "type": "object",
+          "description": "only on a version 8 decision answered in the owner's own words: the sentence that says what now holds, when the owner was shown it, and each sentence they vetoed. Until shown the decision is not in force",
+          "required": ["holds", "shown", "vetoed"],
+          "additionalProperties": false,
+          "properties": {
+            "holds": {"type": "string"},
+            "shown": {"$ref": "#/$defs/entry/properties/shown"},
+            "vetoed": {"type": "array", "items": {"$ref": "#/$defs/vetoed"}}
+          }
         }
       },
       "allOf": [
@@ -792,13 +803,35 @@
             "at": {"$ref": "#/$defs/moment"}
           }
         },
-        "holds": {"$ref": "#/$defs/text", "description": "what is true now, in one sentence: the chosen option's text, or a direction as the lead read it"},
+        "holds": {"$ref": "#/$defs/text", "description": "what is true now, in one sentence: the chosen option's text, or the owner's own words as the lead read them"},
+        "reading": {
+          "type": "object",
+          "description": "only for a ruling in the owner's own words: when they were shown holds, and each sentence they vetoed",
+          "required": ["shown", "vetoed"],
+          "additionalProperties": false,
+          "properties": {
+            "shown": {"$ref": "#/$defs/entry/properties/shown"},
+            "vetoed": {"type": "array", "items": {"$ref": "#/$defs/vetoed"}}
+          }
+        },
         "consequences": {"$ref": "#/$defs/entry/properties/consequences"},
         "supersededBy": {"$ref": "#/$defs/entry/properties/supersededBy"},
         "replaces": {"$ref": "#/$defs/entry/properties/replaces"},
         "withdrawn": {"$ref": "#/$defs/entry/properties/withdrawn"},
         "legacy": {"$ref": "#/$defs/entry/properties/legacy"},
         "added": {"$ref": "#/$defs/moment"}
+      }
+    },
+    "vetoed": {
+      "type": "object",
+      "description": "a sentence the owner said no to, with their words",
+      "required": ["holds", "words", "where", "at"],
+      "additionalProperties": false,
+      "properties": {
+        "holds": {"$ref": "#/$defs/text"},
+        "words": {"$ref": "#/$defs/text"},
+        "where": {"type": ["string", "null"]},
+        "at": {"$ref": "#/$defs/moment"}
       }
     },
     "recommended": {

@@ -277,9 +277,20 @@ def fingerprint(ledger, ident):
     if found is None:
         return "missing"
     fields = {k: found.get(k) for k in ("id", "kind", "status", "ruling", "question")}
+    if found.get("reading"):
+        # The receipt for the owner's message must outlast the sentence read from it. A direction's question is that
+        # sentence, and an ask's cannot change once shown.
+        del fields["question"]
     if found.get("supersededBy"):
         fields["supersededBy"] = found["supersededBy"]
     return sha(fields)[:12]
+
+
+def basis(ledger, ident):
+    """What a check's evidence rests on: the decision's fingerprint, and each sentence the owner has vetoed since.
+    A receipt for the owner's message takes the fingerprint alone, since the message still stands."""
+    vetoed = (entry(ledger, ident) or {}).get("reading", {}).get("vetoed")
+    return fingerprint(ledger, ident) + (f"-{len(vetoed)}" if vetoed else "")
 
 
 def sentence(text):
@@ -324,6 +335,13 @@ def ruling_line(ledger, ident, form):
         return f"- {ident} missing [{fingerprint(ledger, ident)}]: not in the ledger; do not rely on it"
     if found.get("supersededBy"):
         return f"- {ident} superseded by {found['supersededBy']['by']}; do not rely on it"
+    if reading := found.get("reading"):  # no brief quoted one before, so every format words it alike
+        # A direction has no question of its own: it is named by the sentence, which may not be confirmed.
+        ask = "" if decisions.details(ledger, ident)["template"] == "direction" else f"{sentence(found['question'])} "
+        said = (f"Owner's words: “{one_line(found['ruling']['text'])}” The lead's reading is not yet confirmed; do "
+                "not rely on it." if decisions.to_confirm(found) else
+                f"Holds: {sentence(reading['holds'])} Shown to the owner: {reading['shown']['where']}")
+        return f"- {ident} {ask}{said} [{fingerprint(ledger, ident)}]"
     if form > 1:
         said = {"answered": lambda: f"Holds: {what_holds(found, form)}",
                 "standing": lambda: "Holds unless the owner vetoes it.",
@@ -366,6 +384,9 @@ def authorize_amendment(ledger, ident, scope):
     if found.get("supersededBy"):
         raise Refusal(f"{ident} was superseded by {found['supersededBy']['by']}")
     force = decisions.in_force(found)
+    if decisions.to_confirm(found):
+        raise Refusal(f"{ident} waits for the owner to see what their answer holds; show it and record that with "
+                      "decisions.py shown first")
     if scope == "run" and force != "ruling":
         raise Refusal(f"{ident} is a {found['kind']} entry with status {found['status']}; a run criterion is the "
                       "owner's, so only an answered ask changes it")
@@ -761,6 +782,8 @@ def check_provenance(run, check, citations, rulings):
 def ruling_gap(run, ident):
     found = entry(run.ledger, ident)
     link = getattr(run, "goal", {}).get("rulings", {}).get(ident)
+    if found and decisions.to_confirm(found):
+        return f"ruling {ident} waits for the owner to see what their answer holds"
     if found and found["status"] == "vetoed":
         if (not link or link["ruling"] != fingerprint(run.ledger, ident)
                 or not recorder().sibling("presentation").current_permission(run, link["observation"])):
@@ -787,7 +810,7 @@ def ruling_gaps(run):
             recorded = check.get("provenance", {}).get(key, check["rulings"])
             for ident in ids:
                 if ident not in fingerprints:
-                    fingerprints[ident] = fingerprint(run.ledger, ident)
+                    fingerprints[ident] = basis(run.ledger, ident)
                 if ident in recorded and fingerprints[ident] != check["rulings"].get(ident):
                     found = entry(run.ledger, ident)
                     change = (f"was superseded by {found['supersededBy']['by']}" if found and found.get("supersededBy")
@@ -1462,7 +1485,7 @@ def cmd_check(args):
             if args.outcome == "pass" or ident in check["citations"]:
                 if reason := ruling_gap(run, ident):
                     raise Refusal(reason)
-        check["rulings"] = {ident: fingerprint(run.ledger, ident) for ident in rulings}
+        check["rulings"] = {ident: basis(run.ledger, ident) for ident in rulings}
         record["findings"].update(new)
         record["checks"].append(check)
         save(run.workspace, record)

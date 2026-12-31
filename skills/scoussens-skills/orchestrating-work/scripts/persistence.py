@@ -1209,7 +1209,9 @@ def obligations(lead, runs):
             items += [("follow-up", f"{slug}/{item['id']}") for item in out.get("obligations", {}).get("followUps", [])
                       if item["gatesGoal"]]
             items += [("exhausted", f"{slug}/{item['task']}") for item in out["exhausted"]]
-            items += [("decision", f"{slug}/{ident}") for ident in queue.get("open", []) + queue.get("disclose", [])]
+            waiting = queue.get("open", []) + queue.get("disclose", [])
+            waiting += [item["id"] for item in queue.get("toConfirm", [])]
+            items += [("decision", f"{slug}/{ident}") for ident in waiting]
         items += [("close-worker", f"{slug}/{item['agentId']}") for item in out["toClose"]]
         items += [("uncertain-effect", f"{slug}/{key}") for key in out.get("pendingEffects", [])]
         items += [("unmatched-worker", f"{slug}/{key}") for key in out.get("unmatchedWorkers", [])]

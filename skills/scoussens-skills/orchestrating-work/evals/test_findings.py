@@ -657,6 +657,9 @@ class StopRulesInRecords(StopRules):
     def ask(self, *args, **kwargs):
         found = super().ask(*args, **kwargs)
         self.decide("migrate")
+        if decisions.to_confirm(decisions.find(self.ledger(), found, "ledger")):  # answered on version 8, in words
+            self.decide("answer", found, "--holds", "Stop and document the uncertain date.")
+            self.decide("shown", found, "--where", "reply 2")
         return found
 
     def ledger(self):
