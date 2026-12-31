@@ -316,7 +316,7 @@ class Reader(Unobserved):
                 if case == "predates":
                     path = self.workspace / "state.json"
                     state = json.loads(path.read_text())
-                    del state["run"]["reader"]  # as the recorder wrote it before runs recorded this
+                    state["run"].pop("reader", None)  # as the recorder wrote it before runs recorded this
                     path.write_text(json.dumps(state))
                 self.assertNotIn("reader", self.state()["run"])
                 self.assert_word_refused()
