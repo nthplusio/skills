@@ -253,8 +253,9 @@ def reconcile(run, args):
         if why := amp_cards.refused_display(timeline, entry, args.receipt, item["at"]):
             item.update(state="refused", receipt=args.receipt, host=host["host"], refused=why)
             intake.save(run, "refused-delivery")
-            again = (f"its number now has two wordings, so change a field with decisions.py replace {entry['id']} and "
-                     "claim the new number" if amp_cards.reworded(timeline, entry) else
+            again = (f"its number now has two wordings, so change a field on the form decisions.py new --from "
+                     f"{entry['id']} prints, save it with decisions.py replace {entry['id']} FILE and claim the new "
+                     "number" if amp_cards.reworded(timeline, entry) else
                      "claim it again and send the exact card in a plain message")
             raise Refusal(f"{entry['id']}: {host['host']} refused delivery: {why}. No display since the claim counts, so "
                           f"it is settled as not delivered: {again}.")

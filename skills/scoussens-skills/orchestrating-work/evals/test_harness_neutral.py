@@ -14,7 +14,7 @@ from unittest.mock import patch
 import test_acceptance as goals
 import test_intake
 import test_quality
-from test_run import DECISIONS, FIELDS, SCRIPT, ago, task
+from test_run import DECISIONS, SCRIPT, ago, asked, decided, revised, task
 
 sys.path.insert(0, str(SCRIPT.parent))
 import intake  # noqa: E402
@@ -97,7 +97,7 @@ class Unobserved(goals.GoalRuns):
             self.ok("review-decisions", "--impact", "Check the dates", "--area", "R1", "research", "dates")
 
     def ask(self, question="Which time zone?", block="one/dates"):
-        key = self.decide("add", "--question", question, *FIELDS, "--block", block)
+        key = self.decide(*asked(question, blocks=[block]))
         self.settle()
         return key
 
@@ -152,7 +152,7 @@ class NoReader(Unobserved):
     harness = "Codex"
 
     def test_a_claimed_line_and_card_are_delivered_on_the_leads_word(self):
-        line = self.decide("add", "--kind", "decided", "--question", "Keep the newer date.", "--why", "Sources agree.")
+        line = self.decide(*decided("Keep the newer date.", "Sources agree."))
         self.plan(self.research, self.review, rootSlug="one", repoUrl=None, baseBranch=None,
                   acceptanceCriteria=["Do not invent a date"], decisionIds=[line])
         self.ok("sync", seen=False)
@@ -178,7 +178,7 @@ class NoReader(Unobserved):
 
     def test_a_claim_on_a_replaced_question_blocks_nothing(self):
         claim = self.claim(self.ask())
-        replacement = self.decide("replace", "D1", "--now", "A third source turned up.")
+        replacement = revised(self.decide, "replace", "D1", now="A third source turned up.")
         self.settle()
         self.assertNotIn(claim, self.assert_asks_nothing_impossible())
         self.claim(replacement)
@@ -229,7 +229,7 @@ class NoReader(Unobserved):
         self.assertIn("current answered ask", self.link(open_ask, call=self.refused))
 
     def test_a_ruling_that_records_no_place_can_still_be_linked(self):
-        line = self.decide("add", "--kind", "decided", "--question", "Keep the newer date.", "--why", "Sources agree.")
+        line = self.decide(*decided("Keep the newer date.", "Sources agree."))
         self.decide("shown", line, "--where", "message-1")
         self.decide("veto", line, "--ruling", "Keep the older date.")
         self.link(line, where="message-2")

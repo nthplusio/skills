@@ -517,6 +517,21 @@ class AmpCardReplies(CardFixture):
             self.assertEqual((record["ruling"]["choice"], record["ruling"]["words"], record["holds"]),
                              (1, words, "Keep local time"))
 
+    def test_a_reply_binds_while_its_answer_waits_to_be_confirmed(self):
+        self.ledger(*action("Add the DNS record for the new host?", "Add it in the registrar's DNS page.",
+                            because="Only you hold the account.", why="Dates differ", now="Unsettled",
+                            blocks=["one/dates"]))
+        card = self.present("D1")
+        self.ledger("migrate")
+        reply = self.answer("D1 done")
+        self.publish(card, reply)
+        self.enter()
+        self.ledger("answer", "D1", "--holds", "The DNS record for the new host is in place.", "--source", "owner",
+                    "--where", "M-original", "--words", "D1 done", "--at", reply["createdAt"])
+        receipt = self.ok("reply-card", *self.source, "--text", "D1 done", *self.writer())
+        self.assertEqual(receipt["receipt"]["observation"]["permission"]["choice"], "done")
+        self.assertEqual([item["id"] for item in self.ok("next")["decisionQueue"]["toConfirm"]], ["D1"])
+
     def test_only_original_visible_answers_after_the_card(self):
         card = self.show()
         answer = self.answer("1a")
@@ -2602,7 +2617,7 @@ class ChoiceLines(CardFixture):
 
     def choose(self, *questions, why="Sources agree."):
         for question in questions:
-            self.ledger("add", "--kind", "decided", "--question", question, "--why", why)
+            self.ledger(*test_run.decided(question, why))
 
     def claim(self, *keys, call=None):
         """Link the decisions to the run, then claim them."""
@@ -2672,8 +2687,7 @@ class ChoiceLines(CardFixture):
                 self.assertIn(claim["id"], self.owed())
 
     def test_one_message_confirms_a_question_and_two_lines(self):
-        self.ledger("add", "--question", "Which time zone?", *advice("Use UTC"), "--why", "Dates differ",
-                    "--now", "Unsettled", "--option", "Use UTC", "--option", "Keep local time", "--block", "one/dates")
+        self.ledger(*ask_card("Which time zone?", ["Use UTC", "Keep local time"]))
         self.choose("Keep the newer date.", "Drop the appendix.")
         self.ledger("notes", "D2")
         claims = self.claim("D1", "D2", "D3")
@@ -2740,7 +2754,9 @@ class ChoiceLines(CardFixture):
 
     def test_a_line_no_receipt_could_confirm_is_refused_before_it_is_claimed(self):
         self.choose("Keep the newer date.", why="The <b>later</b> source is newer.")
-        self.assertIn("HTML tag", self.claim("D1", call=self.refused))
+        why = self.claim("D1", call=self.refused)
+        self.assertIn("HTML tag", why)
+        self.assertIn("decisions.py new --from D1 prints, save it with decisions.py edit D1 FILE", why)
         lead = json.loads((self.workspace.parent / "leads/lead.json").read_text())
         self.assertEqual(lead.get("presentations", []), [])
 
@@ -2824,8 +2840,7 @@ class UnseenClaims(CardFixture):
         self.assertEqual(self.reconcile("plain", again)["receipt"]["state"], "delivered")
 
     def test_a_replaced_or_withdrawn_question_holds_no_other_card(self):
-        self.ledger("add", "--question", "Which calendar?", *advice("Solar"), "--why", "Dates differ",
-                    "--now", "Unsettled", "--option", "Solar", "--option", "Lunar", "--block", "one/dates")
+        self.ledger(*ask_card("Which calendar?", ["Solar", "Lunar"]))
 
         def settle():
             self.ledger("render")
@@ -2838,7 +2853,7 @@ class UnseenClaims(CardFixture):
         settle()
         self.assertNotIn(self.claim, self.owed())
         second = self.claimed("D2")
-        replacement = self.ledger("replace", "D2", "--now", "A third source turned up.")
+        replacement = revised(self.ledger, "replace", "D2", now="A third source turned up.")
         settle()
         self.assertNotIn(second, self.owed())
         self.claimed(replacement)
@@ -2847,6 +2862,8 @@ class UnseenClaims(CardFixture):
         self.publish(self.sent("rewritten", self.body.replace("Keep local time", "Keep the local time")))
         why = self.reconcile("rewritten", call=self.refused)
         self.assertIn("decisions.py replace D1", why)
+        self.assertIn("decisions.py new --from D1", why)
+        self.assertIn("decisions.py replace D1 FILE", why)
         self.assertNotIn("claim it again", why)
 
 
