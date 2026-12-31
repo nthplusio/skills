@@ -69,16 +69,26 @@ class AmpReply(test_intake.CardFixture):
 
 class Unobserved(goals.GoalRuns):
     """A run whose environment holds no adapter and no session, unless a test sets one."""
+    lead = "lead"  # the handle that writes now
 
     def setUp(self):
         super().setUp()
         for name in ADAPTERS:
             self.env.pop(name, None)
+        # Harnesses discovery recorded as having no reader of their own.
+        (self.root / ".nthplusio-skills/discovery.json").write_text(json.dumps(
+            {"schema_version": 2, "harnesses": {"Codex": {}, "Cursor": {}, "Tidewater": {}}}))
         self.use("one")
         self.plan(self.research, self.review, rootSlug="one", repoUrl=None, baseBranch=None,
                   acceptanceCriteria=["Do not invent a date"])
         self.ok("init")
         self.enter()
+
+    def run_cli(self, command, *args, **kwargs):
+        return super().run_cli(command, *args, **{"writer": self.lead, **kwargs})
+
+    def writer(self):
+        return "--writer", self.lead, "--seen", self.ok("next")["token"]
 
     def decide(self, *args):
         done = subprocess.run([sys.executable, "-B", DECISIONS, *args, "--ledger",
@@ -95,7 +105,8 @@ class Unobserved(goals.GoalRuns):
         self.decide("render")
         view = self.ok("next")
         if view["decisionQueue"]["reviewRequired"]:
-            self.ok("review-decisions", "--impact", "Check the dates", "--area", "R1", "research", "dates")
+            areas = [word for gap in view["decisionQueue"]["gaps"] for word in ("--area", gap, "research", "dates")]
+            self.ok("review-decisions", "--impact", "Check the dates", *areas)
 
     def ask(self, question="Which time zone?", block="one/dates"):
         key = self.decide(*asked(question, blocks=[block]))
@@ -282,6 +293,38 @@ class NoReader(Unobserved):
         self.assertEqual(self.held(), [key])
 
 
+class HandedOn(Unobserved):
+    """A run set up without a reader, taken over in another conversation."""
+    harness = "Codex"
+    research = {"name": "dates", "type": "worker", "scopedGoal": "Reconcile the two dates", "model": "lab/one-5@high",
+                "pathsAllowed": ["notes/**"]}
+    review = {"name": "review", "type": "verifier", "model": "lab/one-5@high", "scopedGoal": "Check both sources",
+              "dependsOn": ["dates"]}
+
+    def take_over(self, **env):
+        self.env.update(env)
+        self.ok("takeover", "--from", "lead", writer="new")
+        for name in env:
+            del self.env[name]
+        self.lead = "new"
+
+    def test_a_lead_that_can_be_read_ends_the_leads_word_for_good(self):
+        for name in ("CLAUDE_CODE_SESSION_ID", "AMP_CURRENT_THREAD_ID"):
+            with self.subTest(name=name):
+                if name != "CLAUDE_CODE_SESSION_ID":
+                    self.doCleanups()
+                    self.lead = "lead"
+                    self.setUp()
+                self.take_over(**{name: "new"})
+                self.assertIs(self.state()["run"]["reader"], True)
+                self.assertNotIn(LEADS_WORD, json.dumps(self.ok("next")))
+
+    def test_a_lead_that_cannot_be_read_still_has_its_word_taken(self):
+        self.take_over(CLAUDE_CODE_SESSION_ID="someone-else")
+        self.assertIs(self.state()["run"]["reader"], False)
+        self.assertIn(LEADS_WORD, json.dumps(self.ok("next")))
+
+
 class Reader(Unobserved):
     """A run set up for a harness with a reader, and then none of its session variables."""
     harness = "Claude Code"
@@ -309,6 +352,14 @@ class Reader(Unobserved):
 
     def goal(self):
         return json.loads((self.root / ".orchestrate/one/parent.json").read_text())["goal"]
+
+    def test_a_run_with_a_reader_stays_strict_when_another_conversation_takes_it_over(self):
+        self.use("two")
+        self.plan({**HandedOn.research}, {**HandedOn.review}, rootSlug="two", repoUrl=None, baseBranch=None,
+                  acceptanceCriteria=["Do not invent a date"])
+        self.ok("init", "--goal", self.goal())
+        self.ok("takeover", "--from", "lead", writer="new")
+        self.assertIs(self.state()["run"]["reader"], True)
 
     def test_a_session_that_reads_the_lead_outranks_the_name_it_was_given(self):
         with patch.dict(os.environ, {"CLAUDE_CODE_SESSION_ID": "lead"}):

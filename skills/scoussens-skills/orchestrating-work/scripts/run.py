@@ -667,6 +667,19 @@ def discovered(root):
         raise Refusal(f"{root}: {err}, then sync")
 
 
+def reader_again(run):
+    """A new writer whose conversation can be read makes the run stricter. Nothing here makes it looser."""
+    if run.meta.get("reader") is not False:
+        return False
+    intake = sibling("intake")
+    saved = (discovered(run.meta["root"]) or {}).get("harnesses", {})
+    adapter = intake.own_adapter(run.meta["root"], getattr(run, "lead", {}).get("id"))
+    if not intake.reader_for(run.meta["harness"], saved, run.meta["writer"], adapter):
+        return False
+    run.meta["reader"] = True
+    return True
+
+
 def saved_facts(root, harness):
     """Snapshot the delegate operations from one harness-discovery entry."""
     harnesses = (discovered(root) or {}).get("harnesses", {})
@@ -4490,6 +4503,7 @@ def cmd_takeover(args):
                           "writer's handle grants nothing. Ask the owner for a transfer grant to a new handle")
         run.meta["writer"] = args.writer
         run.meta.pop("watchdog", None)
+        reader_again(run)
         run.attention(f"takeover: {args.writer} took the run over from {old}")
         run.save()
         return {"ok": True, "writer": args.writer, "from": old}
@@ -5568,6 +5582,8 @@ def cmd_reconcile(args):
             data = lifecycle_data(run)
             lc.start_epoch(data, args.writer)
             lc.save(run.workspace, data)
+            if reader_again(run):  # after a transfer, the new writer's first own command
+                run.save()
     run = Run(args.workspace)
     data = lifecycle_data(run)
     view = sibling("eligibility").read(run, data)
@@ -6060,6 +6076,7 @@ def cmd_transfer(args):
             local = lifecycle_data(other)
             ownership = lc.transfer(local, old, args.writer, grant["id"], digest)
             other.meta["writer"] = args.writer
+            reader_again(other)
             other.meta.pop("watchdog", None)  # the new writer opts in again with sync --watchdog
             other.meta["revision"] += 1
             other.attention(f"transfer: {args.writer} replaced {old} on grant {grant['id']}")
