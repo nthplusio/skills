@@ -171,6 +171,83 @@ class MergeProof(authority.Stack):
         self.assertEqual(self.lifecycle()["grants"], [])
 
 
+class Recorded(authority.Stack):
+    """integrate records a commit only when everything it brings is accounted for."""
+
+    def onto(self, branch, ref):
+        """A merge of ref into the lead's branch that keeps its commits."""
+        self.git("checkout", "-q", branch)
+        self.git("merge", "-q", "--no-ff", "-m", f"merge {ref}", ref)
+        return self.git("rev-parse", "HEAD")
+
+    def refused_for(self, commit, extra):
+        why = self.refused("integrate", "--task", "a", "--commit", commit, "--ref", TOP)
+        for part in (extra[:12], "as a task's work", "--intend merge", "grant"):
+            self.assertIn(part, why)
+        self.assertIsNone(self.row("a")["integration"])
+        self.denied("push", INTO, "--commit", commit)
+
+    def test_a_merge_that_holds_other_commits_is_not_recorded(self):
+        self.check()
+        self.git("checkout", "-q", "-b", "lead", "main")
+        self.write("packages/a/beside.py")
+        beside = self.commit("the lead's own")
+        self.refused_for(self.onto("lead", TOP), beside)
+        # Another task's branch counts only once integrate has recorded it, though its worker pushed it.
+        other = self.work("b")
+        self.git("checkout", "-q", "-B", "lead", "main")
+        self.onto("lead", "orch/demo/b")
+        merged = self.onto("lead", TOP)
+        self.refused_for(merged, self.git("rev-parse", f"{merged}^1"))
+        self.assertNotEqual(other, merged)
+
+    def test_merges_on_top_of_recorded_work_the_plan_record_and_a_moved_base_are_recorded(self):
+        self.tasks = [task("a"), task("b")]
+        self.plan(*self.tasks, authority=STACKS)
+        self.ok("sync", seen=False)
+        self.git("checkout", "-q", "main")
+        self.write("packages/moved.py")
+        base = self.commit("the base moved on")
+        self.git("push", "-q", "origin", "main")
+        self.git("checkout", "-q", "-b", "lead", base)
+        first = self.onto("lead", TOP)
+        self.record("a", first)
+        self.write("docs/plans/demo.md", "the plan\n")
+        self.commit("docs: plan", "docs/plans/demo.md")
+        self.git("checkout", "-q", "main")
+        self.work("b")
+        self.record("b", self.onto("lead", "orch/demo/b"))
+        # A later check sends a back. The merge of its first attempt stays recorded work.
+        self.plan(*self.tasks, task("check", "verifier", verifies="a"), authority=STACKS)
+        self.ok("sync", seen=False)
+        self.dispatch("check", "--handle-kind", "thread")
+        self.finish("check", f"## Verification\nverifier-failed\n## Target\n`a` at `{self.tip}`\n")
+        self.git("checkout", "-q", "-B", "lead", first)
+        self.dispatch("a", "--handle-kind", "thread", "--route", "push", "--start-commit", self.tip)
+        self.git("checkout", "-q", TOP)
+        self.write("packages/a/fixed.py")
+        self.tip = self.commit("fixed")
+        self.finish("a", authority.PASS.replace("feature/actual", TOP))
+        self.check()
+        again = self.onto("lead", TOP)
+        self.record("a", again)
+        self.pushed(INTO, again)
+
+    def test_work_a_pull_request_landed_is_recorded_and_pushed_once_the_remote_holds_it(self):
+        self.check()
+        self.git("checkout", "-q", "main")
+        self.write("packages/a/beside.py")
+        self.commit("the lead's own")
+        self.write("packages/a/new.py")
+        landed = self.commit("a, squashed")
+        self.integrate("a", "--merged", landed)
+        self.assertEqual(self.row("a")["integration"]["commit"], landed)
+        # Only the local copy of main holds it so far, and what lies under it.
+        self.denied("push", "orch/demo/next", "--commit", landed)
+        self.git("push", "-q", "origin", "main")
+        self.pushed("orch/demo/next", landed)
+
+
 class PlanEdit(authority.Effects):
     def test_an_edit_of_the_plan_widens_nothing_and_a_narrower_one_holds_at_once(self):
         none = {**ALLOWS, "pushBranches": False, "openPullRequest": False}

@@ -8,7 +8,7 @@ Create the integration branch from the observed commit of `baseBranch` before th
 
 ## Back up committed work separately from private recovery
 
-Commit each checked integration on the lead branch. Before pushing, inspect the outgoing history for private records, credentials and unrelated changes. The kickoff answer covers one named branch of this run, and only commits already there, commits `integrate` recorded and the run's plan record commits. Record your own fix as a task's work first. The default and base branches always take a grant. A backup request alone does not select `main`. Without permission, report the local commit and what remains uncommitted.
+Commit each checked integration on the lead branch. Before pushing, inspect the outgoing history for private records, credentials and unrelated changes. The kickoff answer covers one named branch of this run, and only commits already there, commits `integrate` recorded and the run's plan record commits. The default and base branches always take a grant. A backup request alone does not select `main`. Without permission, report the local commit and what remains uncommitted.
 
 For an authorized backup, follow [the effect protocol](lifecycle.md) with `--intend push --target <remote>/<branch> --commit <full SHA>`. Push only that SHA after `--check`. A pending push blocks another to the same target. After settlement, a different SHA can have its own intent if permission still applies. After a push or an interrupted attempt, read back the branch before settling:
 
@@ -31,7 +31,7 @@ Take tasks from `toIntegrate` in dependency order.
 
 1. Fetch the task's branch.
 2. Run `run.py receipt <workspace> --task <name>`, with `--ref` when the work is not on the task's branch. It confirms the ref descends from the commit the task started from, and that every changed path is inside `pathsAllowed` and outside `pathsForbidden`. A failed receipt goes back to the worker with the list it prints.
-3. Merge into the integration branch, keeping the worker's commits. `integrate` refuses a commit that does not contain the task's branch, so do not squash.
+3. Merge into the integration branch, keeping the worker's commits. `integrate` refuses a commit that does not contain the task's branch, so do not squash. It also refuses one that brings commits nobody recorded, so record your own fix as a task's work first.
 4. Run a build or type check and the tests of files both sides changed. Checks that passed on a worker's branch say nothing about the merged result, so run the full suite once after the last merge of the [group](verification.md#who-runs-what).
 5. Record it: run `next` for a current token, then `run.py integrate <workspace> --writer <you> --seen <token> --task <name> --commit <merge commit>`.
 6. Start dependent tasks from the new integration commit, and pass it to `dispatch` as `--start-commit`.

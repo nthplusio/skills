@@ -113,10 +113,20 @@ def ours(run, data, remote, known):
              and remote_of(op["target"], known) == remote}, {bare(row["branch"], known) for row in run.rows.values()})
 
 
-def landed(run, top, row):
-    """The commits integrate recorded for a task's latest attempt."""
-    kept = row["integration"] if run.integrated(row) else None
-    return [c for c in (recorder.commit_of(top, ref) for ref in ((kept or {}).get("tip"), (kept or {}).get("commit"))) if c]
+def guarded(run, refs, default, known):
+    """What the remote's default, base and pull-request base branches hold."""
+    return [refs[b] for b in (default, *(bare(run.plan.get(key), known) for key in ("baseBranch", "prBase"))) if b in refs]
+
+
+def recorded(run, top, published=()):
+    """The commits integrate recorded for this run's tasks, in any attempt. One a pull request landed counts only where the
+    remote's own branches hold it, since what lies under it is nobody's task."""
+    kept = [c for row in run.rows.values() for c in row.get("landed", [])]
+    for row in (row for row in run.rows.values() if row["integration"]):
+        commit = row["integration"]["commit"]
+        if row["integration"]["mode"] != "merged" or any(inside(top, commit, head) for head in published):
+            kept += [row["integration"]["tip"], commit]
+    return [c for c in (recorder.commit_of(top, ref) for ref in dict.fromkeys(kept)) if c]
 
 
 def outside(top, commit, inside_of):
@@ -134,6 +144,30 @@ def plan_record_only(run, top, commit):
         return False
     found = recorder.git(top, "diff-tree", "--no-commit-id", "--name-only", "--no-renames", "-r", "-m", "--root", "-z", commit)
     return found is not None and {p for p in found.split("\0") if p} <= {(prefix / name).as_posix() for name in files}
+
+
+def strays(run, top, commit, held):
+    """The commits that commit brings beyond those held and the run's own plan record, newest first. ["unknown"] when Git
+    cannot say."""
+    extra = outside(top, commit, held)
+    return ["unknown"] if extra is None else [c for c in extra if not plan_record_only(run, top, c)]
+
+
+def integrate_fault(run, data, top, task, commit, tip):
+    """Why integrate may not record this commit for a task, or None. A push may bring whatever it records."""
+    held = [tip, *recorded(run, top)]
+    extra = [c for c in strays(run, top, commit, held) if c != commit]
+    if extra:  # Only now ask the remote, so ordinary merges need no network.
+        known = remotes(top)
+        remote = remote_of(None, known)
+        if seen := heads(top, remote):
+            refs, default, _ = seen
+            published = guarded(run, refs, default, known)
+            held = [tip, *recorded(run, top, published), *published, *(refs[b] for b in ours(run, data, remote, known)[0] if b in refs)]
+            extra = [c for c in strays(run, top, commit, [c for c in held if recorder.commit_of(top, c)]) if c != commit]
+    return extra and (f"commit {commit[:12]} also brings {extra[0][:12]}, which is neither on {task}'s branch nor recorded "
+                      "work. Record it as a task's work first, bring a checked branch in with --intend merge, or ask for the "
+                      "owner's grant. If the remote already holds it, fetch and check that the remote can be read")
 
 
 def push_fault(run, data, top, target, known, commit):
@@ -155,12 +189,12 @@ def push_fault(run, data, top, target, known, commit):
     if not commit or recorder.commit_of(top, commit) != commit:
         return "name the full commit to push with --commit"
     # A new branch starts from what the remote's default and base branches already hold.
-    base = [refs[name]] if name in refs else [refs[b] for b in (default, bare(run.plan.get("baseBranch"), known)) if b in refs]
+    published = guarded(run, refs, default, known)
+    base = [refs[name]] if name in refs else published
     if not all(recorder.commit_of(top, c) for c in base):
         return f"fetch from {remote} first, so the commits this push brings can be told from those already there"
-    extra = outside(top, commit, base + [c for row in run.rows.values() for c in landed(run, top, row)])
-    late = "unknown" if extra is None else next((c for c in extra if not plan_record_only(run, top, c)), None)
-    return late and (f"this push brings {late[:12]}, which no task's work holds. Record it as a task's work with integrate, "
+    late = strays(run, top, commit, base + recorded(run, top, published))
+    return late and (f"this push brings {late[0][:12]}, which no task's work holds. Record it as a task's work with integrate, "
                      f"bring a checked branch in with --intend merge, or ask for the owner's grant")
 
 

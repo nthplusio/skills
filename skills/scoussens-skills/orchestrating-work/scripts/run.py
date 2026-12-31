@@ -4670,10 +4670,15 @@ def cmd_integrate(args):
                               f"{args.task}'s branch keeping its commits, then record the merge commit")
         if report["ok"] is False:
             raise receipt_refusal(report)
+        if mode == "commit" and top and (why := sibling("stack").integrate_fault(
+                run, lifecycle_data(run), top, args.task, commit, report["tip"])):
+            raise Refusal(why)
         if report["ok"] is None:
             run.attention(f"{args.task}: recorded as integrated with no receipt, because {report['reason']}; "
                           "its changed paths were not compared with its pathsAllowed")
         row["whereabouts"] = "in-place" if args.in_place else "branch"  # the lead found the work and brought it in
+        if mode == "commit" and top:  # kept through rework, when these commits stay under the next merge
+            row["landed"] = list(dict.fromkeys([*row.get("landed", []), report["tip"], commit]))
         row["integration"] = {"mode": mode, "commit": commit,
                               "ref": report.get("ref"), "tip": report.get("tip"), "attempt": row["attempts"],
                               "changed": len(report["changed"]) if report["ok"] else None, "at": now()}

@@ -667,6 +667,7 @@
             }
           ]
         },
+        "landed": {"type": "array", "items": {"type": "string"}, "description": "every branch head and commit integrate recorded for the task with --commit, in any attempt"},
         "history": {
           "type": "array",
           "items": {
