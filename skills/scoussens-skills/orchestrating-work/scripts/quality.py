@@ -54,7 +54,8 @@ OUTCOMES = ("pass", "fail", "inconclusive")
 MARKER = "Criteria digest:"  # the line every criteria block ends with; dispatch finds stale briefs by it
 # How a block words its rulings. A brief issued before the format was recorded is in format 1. Never reword a format
 # that briefs were issued in: add the next one, or every brief already sent reads as stale.
-BLOCK_FORMAT = 2
+# Format 2 gives each ruling's question and what holds. Format 3 gives an accepted recommendation as its option alone.
+BLOCK_FORMAT = 3
 PICK = r"(?:D?([1-9][0-9]*)\s*(?:[:=.-]\s*)?)?(?:option\s+)?(?:\(([a-z])\)|([a-z]))(?!\w)"
 PICKS = re.compile(rf"{PICK}(?:(?:\s*[,;.]\s*|\s+)(?:and\s+)?{PICK})*\s*\.?", re.I)
 CLI = binding.invocation()["quality"]
@@ -299,11 +300,14 @@ def options_named(found, words):
     return [n for n in dict.fromkeys(map(str.lower, named)) if ord(n) - 97 < len(found["options"])]
 
 
-def what_holds(found):
+def what_holds(found, form):
     """What an answer settled: the text of the option it picked, or the owner's own words with any letter explained."""
     words = one_line(found["ruling"]["text"])
     if intake.all_recommended(words) and found["recommendation"].strip():
         words = one_line(found["recommendation"])
+        for index, option in enumerate(found["options"] if form > 2 else ()):
+            if words.startswith(decisions.recommendation_start(index, option) + " "):
+                return one_line(option)
     named = options_named(found, words)
     texts = {n: one_line(found["options"][ord(n) - 97]) for n in named}
     if len(named) == 1:
@@ -321,7 +325,7 @@ def ruling_line(ledger, ident, form):
     if found.get("supersededBy"):
         return f"- {ident} superseded by {found['supersededBy']['by']}; do not rely on it"
     if form > 1:
-        said = {"answered": lambda: f"Holds: {what_holds(found)}",
+        said = {"answered": lambda: f"Holds: {what_holds(found, form)}",
                 "standing": lambda: "Holds unless the owner vetoes it.",
                 "vetoed": lambda: f"Vetoed, do not rely on it: {one_line(found['ruling']['text'])}",
                 }.get(found["status"], lambda: f"Not settled ({found['status']}), do not rely on it.")()
