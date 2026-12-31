@@ -2740,9 +2740,9 @@ DECISIONS = SKILL / "scripts" / "decisions.py"
 
 
 def keep_version_7(argv, ledger):
-    """Before a test's first submit, give the repository an empty version 7 ledger. A new ledger starts at version 8
-    with that submit, and most tests read and edit the one file of an existing ledger."""
-    if "submit" in argv and not Path(ledger).exists():
+    """Before a test's first write, give the repository an empty version 7 ledger. A new ledger is version 8,
+    whatever first saves it, and most tests read and edit the one file of an existing ledger."""
+    if {"submit", "import", "link", "publish"} & {str(arg) for arg in argv} and not Path(ledger).exists():
         Path(ledger).parent.mkdir(parents=True, exist_ok=True)
         Path(ledger).write_text(json.dumps({"schemaVersion": 7, "published": None, "notesPublished": None, "links": [],
                                             "nextId": 1, "entries": []}))

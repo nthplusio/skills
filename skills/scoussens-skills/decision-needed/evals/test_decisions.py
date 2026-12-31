@@ -114,8 +114,7 @@ class CliTest(unittest.TestCase):
         """As send, for a form that must save. A submit with no ledger yet starts from an empty version 7 file, the
         format most of these tests are about; a new ledger's own version is test_forms.py's."""
         if (not command or command[0] == "submit") and run.get("ledger", True) and not self.ledger.exists():
-            self.write_ledger({"schemaVersion": 7, "published": None, "notesPublished": None, "links": [], "nextId": 1,
-                               "entries": []})
+            self.version_7()
         result = self.send(form, *command, **run)
         self.assertEqual((result.code, result.err), (0, ""), f"{command} {form}")
         return result.out.strip()
@@ -128,6 +127,11 @@ class CliTest(unittest.TestCase):
             for item in ([value] if isinstance(value, str) else value):
                 flags += ["--" + name.replace("_", "-"), item]
         return self.sent(self.form(question, kind, **fields), "submit", *flags)
+
+    def version_7(self):
+        """An existing version 7 ledger that holds nothing: a new ledger is version 8, whatever first saves it."""
+        self.write_ledger({"schemaVersion": 7, "published": None, "notesPublished": None, "links": [], "nextId": 1,
+                           "entries": []})
 
     def data(self):
         return json.loads(self.ledger.read_text(encoding="utf-8"))
@@ -741,14 +745,17 @@ class Files(CliTest):
         self.assertEqual(sorted(p.name for p in self.ledger.parent.iterdir()), ["decisions.json"])
 
     def test_text_that_is_not_utf8_is_refused_and_nothing_is_saved(self):
+        form = json.dumps(self.form("A?", tradeoff="bad BYTE")).encode().replace(b"BYTE", b"\xff byte")
+        self.refused(self.run_cli("submit", "-", stdin=form), "nothing was saved", "utf-8")
+        self.assertFalse(self.ledger.exists())
+        self.version_7()
+        before = self.ledger.read_bytes()
         done = subprocess.run([sys.executable, "-B", str(SCRIPT), "import", "--question", "A?", "--ruling",
                                b"bad \xff byte", "--at", "2026-12-14T09:30:00Z", "--ledger", str(self.ledger)],
                               cwd=str(self.work), env=self.env(),
                               stdout=subprocess.PIPE, stderr=subprocess.PIPE, stdin=subprocess.DEVNULL)
         self.refused(Result(done), "UTF-8")
-        form = json.dumps(self.form("A?", tradeoff="bad BYTE")).encode().replace(b"BYTE", b"\xff byte")
-        self.refused(self.run_cli("submit", "-", stdin=form), "nothing was saved", "utf-8")
-        self.assertFalse(self.ledger.exists())
+        self.assertEqual(self.ledger.read_bytes(), before)
 
     def test_an_unwritable_output_is_refused_and_leaves_no_scratch_file(self):
         self.use_fixture()
@@ -882,6 +889,7 @@ class Where(CliTest):
 
 class Render(CliTest):
     def test_first_card_and_last_ruling_need_their_own_publication_receipts(self):
+        self.version_7()
         url = "https://example.test/page"
         self.ok("publication", "--document")
         self.add("Ship?")
@@ -1067,6 +1075,7 @@ class Render(CliTest):
         self.assertNotIn("by path only", self.run_cli("render").err)
 
     def test_a_named_link_is_at_the_top_of_the_page(self):
+        self.version_7()
         self.assertEqual(self.ok("link", "Decisions 1 to 59, archive", "https://example.test/archive").out,
                          "links: Decisions 1 to 59, archive\n")
         self.assertIn("No decisions recorded.\n\nSee also: [Decisions 1 to 59, archive](https://example.test/archive).",
@@ -1488,6 +1497,10 @@ class Import(CliTest):
     """A decision closed before the ledger held it, as on a page kept by hand, goes in as one row."""
 
     AT = "2026-12-14T09:30:00-06:00"
+
+    def setUp(self):
+        super().setUp()
+        self.version_7()  # flags import a decision only here; test_forms.py covers a version 8 ledger's forms
 
     def test_a_ruled_decision_goes_in_closed_under_the_number_the_owner_knows(self):
         self.assertEqual(self.ok("import", "--id", "d19", "--question", "Phase 2 keeps single row actions as buttons.",
@@ -2593,6 +2606,7 @@ class FollowUps(CliTest):
         self.assertEqual(self.ledger.with_name("decisions.json.bak").read_bytes(), before)
 
     def test_import_records_a_closed_decision_as_ruled_before_follow_ups(self):
+        self.version_7()
         self.ok("import", "--question", "Use the shorter name.", "--ruling", "Yes.", "--at", "2026-11-02T09:00:00-06:00",
                 "--id", "D19")
         self.assertIsNone(self.entry("D19")["consequences"])

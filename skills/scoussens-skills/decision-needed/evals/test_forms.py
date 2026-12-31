@@ -268,6 +268,24 @@ class NewLedger(FormsTest):
         self.assertEqual((self.data()["schemaVersion"], self.records()), (7, {}))
         self.refused(self.submit(form), "tags", "run migrate first")
 
+    def test_no_command_creates_a_version_7_ledger(self):
+        self.fresh("flags")
+        for closed in (("--ruling", "Yes."), ("--withdrawn", "Dropped.")):
+            self.refused(self.run_cli("import", "--question", "Keep it?", "--at", "2026-11-02T09:00:00-06:00", *closed),
+                         "nothing was saved", "new --template", "import FILE")
+        self.refused(self.run_cli("migrate"), "no ledger", "to migrate")
+        self.assertFalse(self.ledger.exists())
+        for name, command in (("linked", ("link", "Archive", "https://example.test/archive")),
+                              ("published", ("publish", "https://example.test/decisions")),
+                              ("notes", ("publish-notes", "https://example.test/notes"))):
+            with self.subTest(first=name):
+                self.fresh(name)
+                self.ok(*command)
+                self.assertEqual(self.data()["schemaVersion"], 8)
+                self.assertNotIn("entries", self.data())
+                self.assertEqual(self.saved(self.choice(tags=["release"])), "D1")
+                self.ok("check")
+
 
 class Imported(FormsTest):
     """A decision closed before the ledger held it, on a version 8 ledger: a checked form, its ruling and date."""

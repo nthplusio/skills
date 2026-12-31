@@ -77,7 +77,7 @@ the whole form, names every fault in one refusal and saves nothing on a fault. A
 happens if the owner picks it, and on at most one of them `recommended`, with `because` and `gives_up`; a form that flags
 none gives `no_recommendation`. No text names an option by its letter. `new --from ID` prints the form that holds a
 decision's card; `edit ID FILE` puts it back in place of an unseen card, and `replace ID FILE` gives a shown one
-the next id. A new ledger starts at version 8 with its first submit. A version 8 record keeps the form as it was filled, and prints the recommendation from the flagged option's
+the next id. A new ledger starts at version 8, whatever command first saves it. A version 8 record keeps the form as it was filled, and prints the recommendation from the flagged option's
 text and because; `tags`, `supersedes_part` and an option's `in_example` need one. A version 7 ledger stores each option
 as its text followed by its then, and the recommendation as that option's letter and text, then its because. On a
 version 8 ledger, words that only pick one option, such as "D4b", store it and `holds`, its text. `answer` refuses any
@@ -1032,7 +1032,8 @@ def listed_first(found):
 
 
 def load(path):
-    """The ledger at path, as a dict. A file that does not exist holds no decisions. A file that is not a ledger
+    """The ledger at path, as a dict. A file that does not exist holds no decisions, and whatever first saves to it
+    creates a version 8 ledger; only migrate moves one that exists. A file that is not a ledger
     this script reads raises Refusal, naming the path of the fault. A version 8 ledger, one record per decision,
     reads as the same dict a version 7 file gives, so no caller needs to know which it has."""
     path = Path(path)
@@ -1041,7 +1042,7 @@ def load(path):
         if left := next(iter(record_paths(path).values()), None):
             raise Refusal(f"{path} is missing, but the ledger's records, such as {left}, are here; restore {path.name} "
                           "from Git")
-        return empty()
+        return Ledger(empty(), {}, {})  # a new ledger keeps one record per decision, whatever first saves it
     version = ledger.get("schemaVersion", SCHEMA_VERSION)
     if type(version) is int and version in OLDER_VERSIONS:
         ledger = upgraded(ledger)
@@ -2263,8 +2264,6 @@ def form_from(args):
 def cmd_submit(args):
     path = ledger_path(args)
     ledger = load(path)
-    if not path.exists():  # a new ledger starts with one record per decision; only migrate moves an existing one
-        ledger = Ledger(ledger, {}, {})
     in_parts = isinstance(ledger, Ledger)
     template, form = form_from(args)
     hints = hints_in(blank_form(template, True)) | hints_in(blank_form(template, False))
@@ -2439,7 +2438,7 @@ def imported_number(args, ledger, path):
 def import_form(args, path, ledger):
     """Save a checked form as a decision already closed: the form is checked as submit checks it, then takes its
     ruling or withdrawal, in one save."""
-    if path.exists() and not isinstance(ledger, Ledger):
+    if not isinstance(ledger, Ledger):
         raise Refusal(f"nothing was saved: a version {SCHEMA_VERSION} ledger takes no form with import; run migrate "
                       "first")
     if args.question is not None or args.kind is not None:
@@ -3461,11 +3460,11 @@ def cmd_migrate(args):
         merge_layouts(path, args.merge)
         return
     old = load(path)
+    if not path.exists():
+        raise Refusal(f"there is no ledger at {path} to migrate")
     if isinstance(old, Ledger):
         print(f"{path} is already version {RECORDS_VERSION}; nothing changed")
         return
-    if not path.exists():
-        raise Refusal(f"there is no ledger at {path} to migrate")
     why = []
     if earlier_cards(path):
         why.append("it is version 1, whose first save moves each earlier card to a notes file, and that changes what "
