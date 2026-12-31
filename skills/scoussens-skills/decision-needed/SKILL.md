@@ -62,7 +62,7 @@ Your memory of a long thread drifts. Before you write the card:
 
 ## 3. Fill the card's fields
 
-Each field is a flag of `add`, `edit` and `replace`. If the script refuses a field over its word cap, cut it to what the choice turns on. Moving the overflow into another field leaves the card as long as it was.
+Each field is a flag of `add`, `edit` and `replace`, and a refusal names every fault. Cut a field over its word cap to what the choice turns on. Moving the overflow into another field leaves the card as long as it was.
 
 - `--question`: the question, ending in a question mark and readable on its own.
 - `--recommendation`: the option's letter, the answer spelled out, and its effect in one clause, as in "(b) Ship Friday and backfill next week." The card letters the options (a), (b), (c) in the order you pass them. When you have no recommendation, say why.

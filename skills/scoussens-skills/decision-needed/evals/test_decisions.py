@@ -1156,6 +1156,36 @@ class Card(CliTest):
         self.assertEqual(sorted(p.name for p in self.ledger.parent.iterdir()), ["decisions.json", "decisions.md"])
 
 
+class Refusals(CliTest):
+    """A refused card names every fault at once and saves nothing."""
+
+    def test_one_refusal_names_every_fault(self):
+        self.add("Which one?")
+        before = self.ledger.read_bytes()
+        self.refused(self.run_cli("add", "--question", "A statement.", "--why", sentence(41), "--recommendation", "r",
+                                  "--option", "x", "--option", sentence(31), "--after", "D9", "--at", "today",
+                                  "--level", "low"),
+                     "question mark", "--why is 41 words", "--option 2 is 31 words", "D9", "--at today", "--row",
+                     "an ask needs --now")
+        self.refused(self.run_cli("edit", "D1", "--why", sentence(41), "--now", sentence(41), "--option", "one"),
+                     "--why is 41 words", "--now is 41 words", "at least two --option")
+        self.refused(self.run_cli("add", "--question", "B?", "--why", "w", "--now", "n", "--recommendation", "r",
+                                  "--step", " ", "--block", ""),
+                     "entries[1].steps[0]", "entries[1].blocks[0]")
+        self.assertEqual(self.ledger.read_bytes(), before)
+
+    def test_a_fault_only_the_save_would_find_is_named_with_the_rest(self):
+        self.add("Which one?")
+        before = self.ledger.read_bytes()
+        self.refused(self.run_cli("add", "--kind", "decided", "--question", "Kept it.", "--why", sentence(41),
+                                  "--level", "low", "--row", "material-one", "--policy-version", "1"),
+                     "--why is 41 words", "requires the owner")
+        self.refused(self.run_cli("add", "--why", sentence(41)), "--question", "--why is 41 words")
+        self.refused(self.run_cli("replace", "D1", "--why", sentence(41), "--at", "today"),
+                     "--why is 41 words", "--at today")
+        self.assertEqual(self.ledger.read_bytes(), before)
+
+
 class AnswerSupersedes(CliTest):
     """A ruling and the decisions it replaces are one save."""
 

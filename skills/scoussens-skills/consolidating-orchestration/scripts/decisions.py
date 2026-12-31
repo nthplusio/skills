@@ -69,8 +69,8 @@ An entry holds only what the owner reads in order to decide, as fields: the ques
 is asked, where things stand now, an optional example, the options (or the steps of an action only the owner can
 take, with what happens if they wait) and the tradeoff. A choice made without asking holds the choice and why.
 `card` prints the card built from those fields, the same way every time; show the owner that text. `add` and
-`edit` refuse a field over its word cap and a card over the whole card's cap, naming the field to cut. Everything
-else about a decision, such as evidence, what was ruled out and what each answer sets in motion, goes in its notes
+`edit` refuse a field over its word cap and a card over the whole card's cap, and one refusal names every fault.
+Everything else about a decision, such as evidence, what was ruled out and what each answer sets in motion, goes in its notes
 file, decisions/<id>.md beside decisions.json, which `notes ID` creates and names. The card names that file in one
 line; the rendered page links it and never prints it.
 
@@ -309,6 +309,18 @@ def dotted(path):
     return out
 
 
+def routing_problem(policy):
+    """Why the lead may not hold a choice routed like this, or None. The schema cannot state it."""
+    if not policy or policy["actor"] != "lead":
+        return None
+    allowed = {"low": {"difficult-method"}, "balanced": {"difficult-method", "minor-one"},
+               "high": {"difficult-method", "minor-one", "minor-several", "material-one"}}
+    if policy["row"] not in allowed[policy["level"]] or policy["policyVersion"] != 1:
+        return "this choice requires the owner"
+    if policy["row"] != "difficult-method" and not policy["evidence"]:
+        return "reversibility needs evidence"
+
+
 def ledger_problems(ledger):
     """What makes a ledger one this script did not write, each as `field message`, the field being a path such
     as entries[2].status. The schema states the shape; the two rules it cannot state are checked here."""
@@ -316,14 +328,8 @@ def ledger_problems(ledger):
     if not found:
         seen, top = set(), 0
         for index, entry in enumerate(ledger["entries"]):
-            policy = entry["determination"]
-            if policy and policy["actor"] == "lead":
-                allowed = {"low": {"difficult-method"}, "balanced": {"difficult-method", "minor-one"},
-                           "high": {"difficult-method", "minor-one", "minor-several", "material-one"}}
-                if policy["row"] not in allowed[policy["level"]] or policy["policyVersion"] != 1:
-                    found.append((("entries", index, "determination"), "this choice requires the owner"))
-                elif policy["row"] != "difficult-method" and not policy["evidence"]:
-                    found.append((("entries", index, "determination"), "reversibility needs evidence"))
+            if why := routing_problem(entry["determination"]):
+                found.append((("entries", index, "determination"), why))
             if entry["id"] in seen:
                 found.append((("entries", index, "id"), f"repeats {entry['id']}"))
             seen.add(entry["id"])
@@ -1032,7 +1038,7 @@ def entry_problems(entry):
                 for index, item in enumerate(entry[name]) if words(item) > cap]
     total = sum(words(entry[name]) for name in TEXT_FIELDS) + sum(words(item) for name in LIST_FIELDS for item in entry[name])
     cap = CARD_CAP_WITH_EXAMPLE if entry["example"].strip() else CARD_CAP
-    if ask and total > cap and not out:
+    if ask and total > cap:
         out.append(f"the card is {total} words and a card{' with an example' if entry['example'].strip() else ''} "
                    f"holds {cap}; {notes}")
     return out
@@ -1393,25 +1399,49 @@ def determination_from(args):
             "criteria": list(dict.fromkeys(args.criteria or [])), "evidence": list(args.evidence or [])}
 
 
+def noted(faults, check, *args):
+    """check(*args), or None with its refusal added to faults, so one refusal can name every fault."""
+    try:
+        return check(*args)
+    except Refusal as refusal:
+        faults.append(str(refusal))
+
+
+def listed(faults):
+    if len(faults) == 1:
+        return faults[0]
+    return f"{len(faults)} faults: " + " ".join(f"[{number}] {fault}" for number, fault in enumerate(faults, 1))
+
+
+def shape_problems(entry, index):
+    """What the schema would refuse at the save in the values a caller passes, to be named with the other faults."""
+    rules = schema()["$defs"]["entry"]["properties"]
+    found = [(path, message) for name in ("question", "options", "steps", "blocks", "determination")
+             for path, message in problems(entry[name], rules[name], ("entries", index, name))]
+    if not any("determination" in path for path, _ in found) and (why := routing_problem(entry["determination"])):
+        found.append((("entries", index, "determination"), why))
+    return [f"{dotted(path)} {message}" for path, message in found]
+
+
 def cmd_add(args):
     path = ledger_path(args)
     ledger = load(path)
-    refuse_card_flag(args, "add")
+    faults = []
+    noted(faults, refuse_card_flag, args, "add")
     if args.kind == "decided" and args.blocks:
-        raise Refusal("a decided entry holds nothing up, so it takes no --block; record what waits on it as an ask "
+        faults.append("a decided entry holds nothing up, so it takes no --block; record what waits on it as an ask "
                       "with --kind ask")
     entry = {"id": f"D{ledger['nextId']}", "kind": args.kind, "question": args.question,
              "recommendation": args.recommendation or "", "why": args.why or "", "now": args.now or "",
              "example": args.example or "", "options": args.options or [], "steps": args.steps or [],
              "ifWait": args.if_wait or "", "tradeoff": args.tradeoff or "", "blocks": args.blocks or [],
-             "after": list(dict.fromkeys(args.after or [])), "determination": determination_from(args),
+             "after": list(dict.fromkeys(args.after or [])), "determination": noted(faults, determination_from, args),
              "consequences": [], "supersededBy": None,
              "legacy": False, "status": "open" if args.kind == "ask" else "standing", "ruling": None,
-             "withdrawn": None, "shown": None, "added": moment_from(args)}
-    found = entry_problems(entry) + after_problems(ledger, entry)
-    if found:
-        more = f" (and {len(found) - 1} more)" if len(found) > 1 else ""
-        raise Refusal(f"nothing was added: {found[0]}{more}")
+             "withdrawn": None, "shown": None, "added": noted(faults, moment_from, args)}
+    faults += entry_problems(entry) + after_problems(ledger, entry) + shape_problems(entry, len(ledger["entries"]))
+    if faults:
+        raise Refusal(f"nothing was added: {listed(faults)}")
     ledger["entries"].append(entry)
     ledger["nextId"] += 1
     save(path, ledger)
@@ -1657,12 +1687,13 @@ def cmd_edit(args):
     if entry["status"] not in ACTIVE:
         raise Refusal(f"{entry['id']} is {entry['status']}, so it is closed and edit does not change it; add a new "
                       "entry instead")
+    faults = []
     if (args.options and args.no_options) or (args.blocks and args.no_blocks) or (args.after and args.no_after):
-        raise Refusal("pass --option or --no-options, --block or --no-blocks, and --after or --no-after, not both "
+        faults.append("pass --option or --no-options, --block or --no-blocks, and --after or --no-after, not both "
                       "of a pair")
-    refuse_card_flag(args, args.command)
+    noted(faults, refuse_card_flag, args, args.command)
     if args.steps and args.no_steps:
-        raise Refusal("pass --step or --no-steps, not both")
+        faults.append("pass --step or --no-steps, not both")
     changes = {"question": args.question, "recommendation": args.recommendation, "why": args.why, "now": args.now,
                "example": args.example, "tradeoff": args.tradeoff, "ifWait": args.if_wait}
     changes["options"] = [] if args.no_options else args.options
@@ -1670,35 +1701,34 @@ def cmd_edit(args):
     changes["blocks"] = [] if args.no_blocks else args.blocks
     changes["after"] = [] if args.no_after else (list(dict.fromkeys(args.after)) if args.after else None)
     changes = {key: value for key, value in changes.items() if value is not None}
-    if not changes:
-        raise Refusal(f"nothing to edit on {entry['id']}: pass one of --question, --recommendation, --why, --now, "
-                      "--example, --tradeoff, --if-wait, --option, --no-options, --step, --no-steps, --block, "
-                      "--no-blocks, --after or --no-after")
+    if not changes and not faults:
+        raise Refusal(f"nothing to edit on {entry['id']}: pass one of --question, --recommendation, --why, --now, --example, --tradeoff, --if-wait, "
+                      "--option, --no-options, --step, --no-steps, --block, --no-blocks, --after or --no-after")
     if changes.get("blocks") and entry["kind"] == "decided":
-        raise Refusal(f"{entry['id']} is a choice the agent made, which holds nothing up, so it takes no --block")
+        faults.append(f"{entry['id']} is a choice the agent made, which holds nothing up, so it takes no --block")
     changed = [FLAGS[key] for key in SHOWN_FIELDS if key in changes and entry[key] != changes[key]]
-    if replacing and not changed:
-        raise Refusal("replace needs a changed card field; use edit for --block or --after alone")
+    if replacing and not changed and not faults:
+        faults.append("replace needs a changed card field; use edit for --block or --after alone")
     if changed and entry["shown"] and not replacing:
         remedy = (f"replace {entry['id']} with the changed fields" if entry["kind"] == "ask" else
                   f"supersede {entry['id']} --by ID once the owner makes a later ruling")
-        raise Refusal(f"nothing was changed: {entry['id']} was shown, so {', '.join(changed)} cannot change; run {remedy}")
+        faults.append(f"{entry['id']} was shown, so {', '.join(changed)} cannot change; run {remedy}")
     revised = {**entry, **changes}
     # Check dependencies under the original id before redirecting edges, so a cycle through a dependent is visible.
-    found = after_problems(ledger, revised) if "after" in changes else []
-    if found:
-        more = f" (and {len(found) - 1} more)" if len(found) > 1 else ""
-        raise Refusal(f"nothing was changed: {found[0]}{more}")
+    faults += after_problems(ledger, revised) if "after" in changes else []
     if changed:
         revised["legacy"] = False
-        found = entry_problems(revised)
-        if found:
-            more = f" (and {len(found) - 1} more)" if len(found) > 1 else ""
-            first = (f"{entry['id']} was recorded before cards had fields, so an edit to its card passes every "
-                     f"field; " if entry["legacy"] else "")
-            raise Refusal(f"nothing was changed: {first}{found[0]}{more}")
+        card = entry_problems(revised)
+        if card and entry["legacy"]:
+            card[0] = f"{entry['id']} was recorded before cards had fields, so an edit to its card passes every " \
+                      f"field; {card[0]}"
+        faults += card
+    faults += shape_problems(revised, ledger["entries"].index(entry))
+    at = noted(faults, moment_from, args) if replacing else None
+    if faults:
+        raise Refusal(f"nothing was changed: {listed(faults)}")
     if replacing:
-        old, new, at = entry["id"], f"D{ledger['nextId']}", moment_from(args)
+        old, new = entry["id"], f"D{ledger['nextId']}"
         revised.update(id=new, replaces=old, shown=None, added=at)
         entry.update(status="superseded", supersededBy={"by": new, "at": at, "reason": "Revised ask"})
         for other in ledger["entries"]:
@@ -2258,7 +2288,7 @@ def build_parser():
     p = command("add", cmd_add)
     p.add_argument("--kind", choices=("ask", "decided"), default="ask")
     p.add_argument("--at", help=at_help)
-    p.add_argument("--question", required=True, help="an ask: the question, ending in a question mark and readable "
+    p.add_argument("--question", default="", help="an ask: the question, ending in a question mark and readable "
                    "on its own. A decided entry: the choice, as one sentence")
     p.add_argument("--block", "--blocks", dest="blocks", action="append",
                    help="what waits on the answer, stored exactly as given; a task of an orchestrated run is "
