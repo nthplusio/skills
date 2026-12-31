@@ -1,4 +1,4 @@
-<!-- orchestration-plan: decision-records-build a3b055510a8ba2d13a7f124024be8ca88c25ffa12e09bbaa35cc58b141bd27d7 -->
+<!-- orchestration-plan: decision-records-build f6b7c90853a4b9f0131c9101836580503bc3ca18e5b306593df2006217087c46 -->
 # Decisions become checked records any agent can look up
 
 orchestrate the work
@@ -366,6 +366,7 @@ orchestrate the work
 - D88: standing · A project with no ledger starts at version 8 with its first saved decision, and migrate stays the only way an existing ledger changes format.
 - D89: standing · A run with no records folder closes no worker; the closing change is withdrawn, and the lead sets the folder itself with one command, as ruling D83a allows.
 - D90: standing · A run whose harness names an adapter file or adapter fact that cannot be used refuses to take the lead's word until it is fixed or no longer named.
+- D91: standing · D88 stands, and tracking-projects and pr-review-round move to checked forms wherever the ledger is version 8 or does not exist yet.
 
 [Decision ledger](../../.nthplusio-skills/decisions.json)
 
