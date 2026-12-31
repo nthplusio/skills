@@ -3426,6 +3426,11 @@ def part_links(ledger):
     return out
 
 
+def some(ids):
+    """The first NAMED of ids, and how many more there are."""
+    return ", ".join(ids[:NAMED]) + (f" and {len(ids) - NAMED} more" if len(ids) > NAMED else "")
+
+
 def state_of(entry, parts):
     """Where a decision stands, in a few words. parts is what part_links gives for the ledger."""
     if entry["supersededBy"]:
@@ -3435,8 +3440,7 @@ def state_of(entry, parts):
     if not in_force(entry):
         return entry["status"]
     later = list(dict.fromkeys(one["id"] for one, _ in parts.get(entry["id"], [])))
-    named = ", ".join(later[:NAMED]) + (f" and {len(later) - NAMED} more" if len(later) > NAMED else "")
-    return "in force" + (f", partly superseded by {named}" if later else "")
+    return "in force" + (f", partly superseded by {some(later)}" if later else "")
 
 
 def held_by(ledger, entry):
@@ -3643,9 +3647,14 @@ def cmd_trace(args):
         what = f"{verb}{target}: {sentence(part)}" if part else f"{verb}{target or ' it'}."
         lines.append(f"  {new} ({at[:10]}) {what} {holding(ledger, by_id[new], width)}")
     for old, new, part, at in walk(entry["id"], 1):
-        if part:
+        if part:  # later rulings can have replaced the rest of it since
             reads = one_line(held_by(ledger, by_id[old]) or by_id[old]["question"], width)
-            what = f"superseded part of {old}: {sentence(part)} The rest stands; {old} reads: {reads}"
+            others = list(dict.fromkeys(one["id"] for one, _ in parts[old] if one["id"] != new))
+            if whole := by_id[old]["supersededBy"]:
+                rest = f"{whole['by']} has since superseded all of {old}; it read"
+            else:
+                rest = f"The rest stands{f' except what {some(others)} replaced' if others else ''}; {old} reads"
+            what = f"superseded part of {old}: {sentence(part)} {rest}: {reads}"
         else:
             what = f"superseded all of {old}. {holding(ledger, by_id[old], width)}"
         lines.append(f"  {new} ({at[:10]}) {what}")
