@@ -2466,8 +2466,8 @@ def cmd_shown(args):
                       "place with shown --where once it arrives")
     if not args.claim and (args.where is None or not args.where.strip()):
         raise Refusal("shown needs --where with the place the owner saw the cards: a link to the reply, the "
-                      "thread's link or id, or the published page's address, so list --not-shown-in can tell one "
-                      "thread from another")
+                      "conversation's link or id, or the published page's address, so list --not-shown-in can tell one "
+                      "conversation from another")
     if not args.claim and args.where.strip() == CLAIMED:
         raise Refusal("--where names the place the owner saw the card, and this text marks a claim; pass --claim to "
                       "claim a card you are about to send")
@@ -3926,7 +3926,7 @@ def build_parser():
     p.add_argument("--all", action="store_true")
     p.add_argument("--claim", action="store_true", help="fix the wording of cards about to be sent, in place of --where")
     p.add_argument("--where", help="required without --claim: where the owner saw the cards, such as a link to the reply, the "
-                   "thread's link or id, or the published page's address")
+                   "conversation's link or id, or the published page's address")
     p.add_argument("--at", help=at_help)
     p = command("refer", cmd_refer)
     p.add_argument("id")

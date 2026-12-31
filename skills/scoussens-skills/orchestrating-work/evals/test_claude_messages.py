@@ -351,20 +351,56 @@ class ClaudeRequests(ClaudeSession):
         self.assertEqual([i["source"] for i in view["intake"]], [self.rows[0]["uuid"]])
 
 
-class HandedToAReader(ClaudeSession):
-    """A run set up without a reader, then transferred to a lead whose session file the recorder reads."""
+class ReadableNoReader(ClaudeSession):
+    """A run recorded with no reader, whose writer turns out to be a session the recorder can read."""
     harness = "Codex"
 
     def begin(self, slug, goal=None):
         self.discover("Codex")
         return super().begin(slug, goal)
 
-    def test_the_new_lead_has_no_word_to_give(self):
+    def ledger(self, *args):
+        return subprocess.check_output([sys.executable, "-B", DECISIONS, *args, "--ledger",
+                                        self.root / ".nthplusio-skills/decisions.json"], env=self.env, text=True).strip()
+
+    def lead_resumes(self, handle):
+        subprocess.run([sys.executable, "-B", str(SCRIPT), "resume", "--root", self.root, "--handle", handle],
+                       env=self.env, capture_output=True, check=True)
+
+    def assert_word_refused(self, writer):
+        """Delivery on a bare receipt and a design ruling citing a reply the lead's session does not hold."""
+        def call(command, *args, **kwargs):
+            return (kwargs.get("call") or self.ok)(command, *args, "--writer", writer, "--seen",
+                                                   self.ok("next", writer=writer)["token"], writer=writer)
+
+        for question in ("Which time zone?", "Which calendar?"):
+            self.ledger(*asked(question, blocks=["one/dates"]))
+        self.ledger("render")
+        gaps = self.ok("next", writer=writer)["decisionQueue"]["gaps"]
+        call("review-decisions", "--impact", "Check the dates",
+             *[word for gap in gaps for word in ("--area", gap, "research", "dates")])
+        claim = call("claim-card", "--decision", "D1")["receipt"][0]["id"]
+        with self.subTest("delivery"):
+            call("reconcile-card", "--claim", claim, "--receipt", "made-up-link", call=self.refused)
+        self.ledger("shown", "D2", "--where", "made-up-link")
+        self.ledger("answer", "D2", "--ruling", "(a)", "--source", "owner", "--where", "made-up-reply")
+        with self.subTest("design ruling"):
+            call("link-ruling", "--decision", "D2", "--purpose", "design", "--source-ref", "made-up-reply",
+                 "--principal", "local-user", call=self.refused)
+        self.assertNotIn("rest on the lead's word", json.dumps(self.ok("next", writer=writer)))
+
+    def test_the_writers_readable_session_ends_the_leads_word(self):
+        self.say("Start the run")
+        self.lead_resumes(SESSION)
+        self.assert_word_refused(SESSION)
+        del self.env["CLAUDE_CODE_SESSION_ID"]  # and it stays so when the session can no longer be read
+        self.assertIs(self.state()["run"]["reader"], True)
+
+    def test_a_transfer_run_by_the_old_lead_leaves_the_new_one_no_word_to_give(self):
         self.say("Start the run")
         lead = json.loads(next((self.workspace.parent / "leads").glob("*.json")).read_text())["id"]
         new = str(uuid.uuid4())
-        subprocess.run([sys.executable, "-B", str(SCRIPT), "resume", "--root", self.root, "--handle", SESSION],
-                       env=self.env, capture_output=True, check=True)
+        self.lead_resumes(SESSION)
         ref = self.say(f"Allow transfer on {lead} for goal {self.goal} to {new}")
         grant = self.grant(ref, "transfer", lead, "--recipient", new)["grant"]["id"]
         self.observe()
@@ -372,12 +408,12 @@ class HandedToAReader(ClaudeSession):
         done = self.run_cli("transfer", "--from", SESSION, "--checkpoint", checkpoint, "--grant", grant,
                             "--writer", new, "--seen", self.ok("next")["token"])
         self.assertEqual(done.returncode, 0, done.stderr)
-        self.assertIs(self.state()["run"]["reader"], False)  # the old lead's session says nothing about the new one
-        self.env["CLAUDE_CODE_SESSION_ID"] = new
-        self.ok("reconcile", "--entry", "--writer", new)
-        del self.env["CLAUDE_CODE_SESSION_ID"]
-        self.assertIs(self.state()["run"]["reader"], True)
-        self.assertNotIn("rest on the lead's word", json.dumps(self.ok("next", writer=new)))
+        self.env["CLAUDE_CODE_SESSION_ID"] = new  # before the new lead's reconcile --entry
+        self.file = self.file.with_name(f"{new}.jsonl")
+        self.rows = []
+        self.say("Take over", sessionId=new)
+        self.lead_resumes(new)
+        self.assert_word_refused(new)
 
 
 class ClaudeSavedFile(test_intake.SavedFile, ClaudeSession):

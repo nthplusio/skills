@@ -2155,7 +2155,7 @@ class ShowAndAnswer(CliTest):
         before = self.ledger.read_bytes()
         for where in ([], ["--where", "  "]):
             with self.subTest(where=where):
-                self.refused(self.run_cli("shown", "D1", *where), "--where", "thread")
+                self.refused(self.run_cli("shown", "D1", *where), "--where", "conversation")
                 self.refused(self.run_cli("shown", "--all", *where), "--where")
         self.assertEqual(self.ledger.read_bytes(), before)
 
@@ -2635,6 +2635,16 @@ class FollowUps(CliTest):
         self.assertIn("- **D3.1** implemented, awaiting proof. Migrate the data. Tracked in `demo/migrate`. "
                       "Implemented 2026-12-16: PR 22 merged to main. From D3, ruled 2026-12-14.", page)
         self.assertLess(page.index("## Still owed"), page.index("## Rulings"))
+
+
+class SharedWords(unittest.TestCase):
+    def test_the_shared_text_calls_a_conversation_by_the_packs_term(self):
+        """A "thread" is what one harness calls a conversation; its own reference may say so."""
+        for name in ("SKILL.md", "references/ledger.md"):
+            with self.subTest(name):
+                found = [line for line in (SKILL / name).read_text().splitlines() if re.search(r"\bthreads?\b", line, re.I)
+                         and "https://example.com/threads/" not in line]
+                self.assertEqual(found, [])
 
 
 class SharedCopies(unittest.TestCase):

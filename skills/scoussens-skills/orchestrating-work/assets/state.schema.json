@@ -244,7 +244,7 @@
         },
         "reader": {
           "type": "boolean",
-          "description": "Whether the lead's conversation can be read, by the recorder or an adapter, decided by init. false lets delivery and design rulings rest on the lead's word while no adapter file for the lead is there. Absent in a run that predates the record, which takes neither."
+          "description": "Whether the lead's conversation can be read, by the recorder or an adapter, decided by init and made true once the lead can be read. false lets delivery and design rulings rest on the lead's word while no adapter file is named. Absent in a run that predates the record, which takes neither."
         },
         "inspecting": {
           "type": [

@@ -681,15 +681,19 @@ def reader_again(run):
 
 
 def keep_reader(workspace):
-    """A run that has read an adapter file for its lead has a reader from then on, whatever names the file later.
-    Called before a command reads the run, so the token and checkpoint it prints are of the run as saved."""
+    """Once a run's writer is a session this command can read, or an adapter file for its lead is there, the run has
+    a reader from then on. Called before a command reads the run, so the token and checkpoint it prints are of the run
+    as saved."""
     path = Path(workspace) / "state.json"
     try:
-        if "ORCHESTRATE_OBSERVATIONS" not in os.environ or json.loads(path.read_bytes())["run"].get("reader") is not False:
+        meta, intake = json.loads(path.read_bytes())["run"], sibling("intake")
+        if meta.get("reader") is not False or not (
+                "ORCHESTRATE_OBSERVATIONS" in os.environ or intake.session_host(meta["writer"])):
             return
         with Lock(workspace):
             run = Run(workspace)
-            if sibling("intake").own_adapter(run.meta["root"], getattr(run, "lead", {}).get("id")):
+            if (intake.session_host(run.meta["writer"])
+                    or intake.own_adapter(run.meta["root"], getattr(run, "lead", {}).get("id"))):
                 run.meta["reader"] = True
                 run.save()
     except (Refusal, sibling("persistence").Refusal, OSError, ValueError, KeyError, TypeError, AttributeError):
@@ -2227,6 +2231,8 @@ class Run:
         active = [r for r in live if not self.superseded(r["name"])]  # a superseded task's replacements carry its work
         leads_word = self.leads_word()
         notices = [leads_word] if leads_word else []
+        if self.meta.get("reader") is False and (fault := sibling("intake").adapter_fault(self)):
+            notices.append(f"{fault}, so this run takes nothing on the lead's word until the adapter names a usable one.")
         if budget and budget["reason"]:
             notices.append(budget["reason"] + " Record the owner's ruling with budget --decision D#.")
         if self.upgraded:
@@ -3446,6 +3452,10 @@ def cmd_init(args):
         names = f" ({', '.join(saved)})" if saved else ""
         raise Refusal(f"discovery has no harness named {args.harness!r}, so nothing was set up: run harness-discovery "
                       f"for this harness, or pass --harness with the name it saved{names}")
+    key, fact = sibling("intake").adapter_fact(saved, args.harness)
+    if not isinstance(fact, (str, type(None))):  # read as no adapter, it would leave the run on the lead's word
+        raise Refusal(f"discovery.json harnesses.{key}.evidence.adapter must be the adapter's name or null, so nothing "
+                      "was set up; run harness-discovery again")
     warnings = plan_or_refuse(plan, settings, args.depth, agents["kinds"]) + renamed
     snapshot_policy(settings, plan, root)
     settings["seatPlan"] = any(t.get("seat") for t in plan["tasks"])
@@ -6360,7 +6370,7 @@ def build_parser():
         p = sub.add_parser(name)
         p.add_argument("workspace")
         if writes:
-            p.add_argument("--writer", required=True, help="the lead's own handle, such as its thread ID")
+            p.add_argument("--writer", required=True, help="the lead's own handle, such as its conversation ID")
             if name != "init":
                 p.add_argument("--seen", metavar="TOKEN",
                                help="the token the latest next printed, proving you read the run as it is now")
@@ -6532,7 +6542,7 @@ def build_parser():
     p.add_argument("--message", required=True)
     p = command("status", cmd_status)
     p.add_argument("--out")
-    p.add_argument("--link-prefix", help="URL that a thread handle is appended to, such as https://ampcode.com/threads")
+    p.add_argument("--link-prefix", help="URL that an agent's handle is appended to, such as https://host.example/conversations")
     p = command("adopt", cmd_adopt, writes=True)
     p.add_argument("--handle-id", required=True, help="an open agent that belongs to this work and that no dispatch recorded")
     p.add_argument("--handle-kind", help="the harness's name for the agent; defaults to its one delegate kind")

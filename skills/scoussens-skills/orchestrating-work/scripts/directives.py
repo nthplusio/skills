@@ -28,6 +28,8 @@ def link(run, args):
     entry = quality.entry(run.ledger, args.decision)
     if intake.takes_leads_word(run) and args.purpose == "design":
         return keep(run, args.decision, link_unobserved(run, args, entry))
+    if run.meta.get("reader") is False and args.purpose == "design" and (fault := intake.adapter_fault(run)):
+        raise Refusal(f"{fault}, so this run takes nothing on the lead's word")
     if not entry or decisions.in_force(entry) != "ruling":
         raise Refusal("link a current answered ask; import an unsolicited ruling with its original time and words")
     ruling = entry["ruling"]
