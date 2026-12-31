@@ -3,7 +3,7 @@
   "published": "https://ampcode.com/artifacts/skills-decisions-0ea8492d-e084-41ef-83ce-7b7bb6dd58b2",
   "notesPublished": null,
   "links": [],
-  "nextId": 78,
+  "nextId": 80,
   "entries": [
     {
       "consequences": null,
@@ -109,7 +109,11 @@
     },
     {
       "consequences": null,
-      "supersededBy": null,
+      "supersededBy": {
+        "by": "D74",
+        "at": "2026-12-31T01:07:21.352+00:00",
+        "reason": "The owner chose D74a on 31 December: one ledger per repository, with each decision in its own file."
+      },
       "after": [],
       "determination": null,
       "id": "D4",
@@ -197,7 +201,11 @@
     },
     {
       "consequences": [],
-      "supersededBy": null,
+      "supersededBy": {
+        "by": "D74",
+        "at": "2026-12-31T01:07:21.454+00:00",
+        "reason": "D7 was the lead's reading of D4, which D74 replaces. One ledger per repository and the <rootSlug>/<task> block form both carry on under D74."
+      },
       "after": [],
       "determination": null,
       "id": "D7",
@@ -206,7 +214,7 @@
       "recommendation": "",
       "options": [],
       "blocks": [],
-      "status": "standing",
+      "status": "superseded",
       "ruling": null,
       "withdrawn": null,
       "shown": {
@@ -2235,11 +2243,38 @@
           "D4 is the owner's 14 December ruling that every skill uses one decisions file; the approved goal lists its replacement as an input the owner still owes"
         ]
       },
-      "consequences": [],
+      "consequences": [
+        {
+          "id": "D74.1",
+          "kind": "work",
+          "what": "Build pull requests 2 to 4: one JSON record per decision behind one ledger, checked templates, an explicit migrate, bounded lookups and the document check.",
+          "tasks": [
+            "decision-records-build/record-files",
+            "decision-records-build/forms",
+            "decision-records-build/own-words",
+            "decision-records-build/callers",
+            "decision-records-build/lookups",
+            "decision-records-build/brief-snapshot",
+            "decision-records-build/doc-check"
+          ],
+          "party": "",
+          "next": "",
+          "state": "open",
+          "added": "2026-12-31T01:19:12.274+00:00",
+          "implemented": null,
+          "verified": null,
+          "resolved": null,
+          "dropped": null
+        }
+      ],
       "supersededBy": null,
       "legacy": false,
-      "status": "open",
-      "ruling": null,
+      "status": "answered",
+      "ruling": {
+        "text": "D74a",
+        "at": "2026-12-31T01:05:34.307000+00:00",
+        "where": "M-035NxcPNvL5Pc1ZUzllw9h"
+      },
       "withdrawn": null,
       "shown": {
         "at": "2026-12-31T00:16:46.632000+00:00",
@@ -2337,10 +2372,84 @@
       "withdrawn": null,
       "shown": null,
       "added": "2026-12-31T00:05:51.253+00:00"
+    },
+    {
+      "id": "D78",
+      "kind": "decided",
+      "question": "A ledger changes format only through an explicit migrate command; until it runs, the upgraded script reads and writes the ledger in today's single-file format.",
+      "recommendation": "",
+      "why": "The lead chose this on 31 December, replacing D37's rewrite on first save: your approved criterion 9 requires it, and D74a lets pull request 2 go ahead. Undo by reverting pull request 2.",
+      "now": "",
+      "example": "",
+      "options": [],
+      "steps": [],
+      "ifWait": "",
+      "tradeoff": "",
+      "blocks": [],
+      "after": [],
+      "determination": {
+        "actor": "lead",
+        "level": "balanced",
+        "policyVersion": 1,
+        "row": "minor-one",
+        "criteria": [
+          "R9"
+        ],
+        "evidence": [
+          "The upgrade path is code in decisions.py; no real ledger is migrated in this run, so reverting the commit restores first-save upgrades",
+          "Approved criterion 9 already requires that a ledger changes format only through an explicit migrate command",
+          "The owner answered D74a, which lets pull requests 2 to 4 go ahead as the approved plan describes them"
+        ]
+      },
+      "consequences": [],
+      "supersededBy": null,
+      "legacy": false,
+      "status": "standing",
+      "ruling": null,
+      "withdrawn": null,
+      "shown": null,
+      "added": "2026-12-31T01:17:55.632+00:00"
+    },
+    {
+      "id": "D79",
+      "kind": "decided",
+      "question": "Once each decision is its own file, a new decision takes its number by creating that file, and check names the command that repairs a number two branches both took.",
+      "recommendation": "",
+      "why": "The lead chose this on 31 December, replacing D11's repair by hand inside one file: the approved plan takes numbers this way. A clash is still refused and never merged automatically. Undo by reverting pull request 2.",
+      "now": "",
+      "example": "",
+      "options": [],
+      "steps": [],
+      "ifWait": "",
+      "tradeoff": "",
+      "blocks": [],
+      "after": [],
+      "determination": {
+        "actor": "lead",
+        "level": "balanced",
+        "policyVersion": 1,
+        "row": "minor-one",
+        "criteria": [
+          "R4"
+        ],
+        "evidence": [
+          "How a number is taken and how check words the repair are code in decisions.py; reverting restores the counter in the ledger file",
+          "The approved plan's design section says a new id is taken by creating its file exclusively",
+          "D11's rule that a repeated id is refused and repaired by hand, with no automatic merge, carries on"
+        ]
+      },
+      "consequences": [],
+      "supersededBy": null,
+      "legacy": false,
+      "status": "standing",
+      "ruling": null,
+      "withdrawn": null,
+      "shown": null,
+      "added": "2026-12-31T01:17:55.737+00:00"
     }
   ],
   "documentRequired": true,
-  "publishedRevision": "5fbcff79ae7e71de67b8ff794010e97d5a546bc30344f740fc235cf201aa5c1a",
+  "publishedRevision": "4087cffe5c853cc5e718026ae37ca023d5576c8a4f63f18170e2d1de4e736261",
   "publishedBlockers": [
     "66690c66601ea3d017a021ec6857588a510547bd435c4e94d01561c7744a440f",
     "2e17d4783c76f0c9e17d7060ac1b4af7874d08c275ec8673c84c1d5b925a7661",
