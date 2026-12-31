@@ -3,7 +3,7 @@
   "published": "https://ampcode.com/artifacts/skills-decisions-0ea8492d-e084-41ef-83ce-7b7bb6dd58b2",
   "notesPublished": null,
   "links": [],
-  "nextId": 80,
+  "nextId": 81,
   "entries": [
     {
       "consequences": null,
@@ -2339,12 +2339,19 @@
       "after": [],
       "determination": null,
       "consequences": [],
-      "supersededBy": null,
+      "supersededBy": {
+        "by": "D80",
+        "at": "2026-12-31T01:39:57.249+00:00",
+        "reason": "Revised ask"
+      },
       "legacy": false,
-      "status": "open",
+      "status": "superseded",
       "ruling": null,
       "withdrawn": null,
-      "shown": null,
+      "shown": {
+        "at": "2026-12-31T01:23:33.502000+00:00",
+        "where": "Claimed for delivery; no receipt yet"
+      },
       "added": "2026-12-31T00:05:51.147+00:00"
     },
     {
@@ -2367,9 +2374,12 @@
       "consequences": [],
       "supersededBy": null,
       "legacy": false,
-      "status": "open",
+      "status": "withdrawn",
       "ruling": null,
-      "withdrawn": null,
+      "withdrawn": {
+        "at": "2026-12-31T01:39:57.362+00:00",
+        "reason": "Folded into D80, which asks for the push, pull request and records permissions in one card"
+      },
       "shown": null,
       "added": "2026-12-31T00:05:51.253+00:00"
     },
@@ -2407,7 +2417,10 @@
       "status": "standing",
       "ruling": null,
       "withdrawn": null,
-      "shown": null,
+      "shown": {
+        "at": "2026-12-31T01:24:13.890000+00:00",
+        "where": "M-035Ny4WROSsCeaGwFfukm6"
+      },
       "added": "2026-12-31T01:17:55.632+00:00"
     },
     {
@@ -2444,12 +2457,44 @@
       "status": "standing",
       "ruling": null,
       "withdrawn": null,
-      "shown": null,
+      "shown": {
+        "at": "2026-12-31T01:24:13.890000+00:00",
+        "where": "M-035Ny4WROSsCeaGwFfukm6"
+      },
       "added": "2026-12-31T01:17:55.737+00:00"
+    },
+    {
+      "id": "D80",
+      "kind": "ask",
+      "question": "Will you give this run three permissions: to push its pull request branches, to open the pull requests, and to keep its records in a folder that survives this orb?",
+      "recommendation": "Send the three lines in the steps. They cover only this run, permit no merge, and the folder holds only the run's own records.",
+      "why": "The goal ends with four pull requests open. The recorder lets the lead push, open a pull request or close a finished worker only with your own message and a records folder.",
+      "now": "Pull request 1's pieces are merged in my checkout only.",
+      "example": "",
+      "options": [],
+      "steps": [
+        "Send `Allow push on origin/feat/decision-records-* for goal decision-records-build-20261231T000254` as a message with nothing else in it.",
+        "Send `Allow open-pr on nthplusio/skills for goal decision-records-build-20261231T000254` the same way.",
+        "Send `Keep this run's records in .amp/in/orb-backup` the same way."
+      ],
+      "ifWait": "Work continues in my checkout, but nothing can be pushed or opened, and finished workers stay open.",
+      "tradeoff": "",
+      "blocks": [],
+      "after": [],
+      "determination": null,
+      "consequences": [],
+      "supersededBy": null,
+      "legacy": false,
+      "status": "open",
+      "ruling": null,
+      "withdrawn": null,
+      "shown": null,
+      "added": "2026-12-31T01:39:57.249+00:00",
+      "replaces": "D76"
     }
   ],
   "documentRequired": true,
-  "publishedRevision": "4087cffe5c853cc5e718026ae37ca023d5576c8a4f63f18170e2d1de4e736261",
+  "publishedRevision": "c4c98fae818ac11f2e1f4b91adf316f93a7d95f172601cc02b15fb18f4ee6f2e",
   "publishedBlockers": [
     "66690c66601ea3d017a021ec6857588a510547bd435c4e94d01561c7744a440f",
     "2e17d4783c76f0c9e17d7060ac1b4af7874d08c275ec8673c84c1d5b925a7661",
