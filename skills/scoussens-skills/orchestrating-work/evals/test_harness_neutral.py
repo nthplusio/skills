@@ -19,6 +19,7 @@ import test_quality
 from test_run import DECISIONS, SCRIPT, ago, asked, decided, revised, task
 
 sys.path.insert(0, str(SCRIPT.parent))
+import decisions  # noqa: E402
 import intake  # noqa: E402
 
 # The harnesses' own references may name them. Every other file of the skill speaks the pack's terms.
@@ -124,7 +125,7 @@ class Unobserved(goals.GoalRuns):
         return done.stdout.strip()
 
     def entry(self, ident):
-        entries = json.loads((self.root / ".nthplusio-skills/decisions.json").read_text())["entries"]
+        entries = decisions.load(self.root / ".nthplusio-skills/decisions.json")["entries"]
         return next(e for e in entries if e["id"] == ident)
 
     def settle(self):
@@ -160,7 +161,7 @@ class Unobserved(goals.GoalRuns):
     def recorded(self):
         """Every byte delivery and rulings are saved in."""
         records = self.workspace.parent
-        files = [self.root / ".nthplusio-skills/decisions.json", *records.glob("goals/*.json"),
+        files = [*decisions.ledger_files(self.root / ".nthplusio-skills/decisions.json"), *records.glob("goals/*.json"),
                  *records.glob("leads/*.json")]
         return {str(path): path.read_bytes() for path in files}
 
