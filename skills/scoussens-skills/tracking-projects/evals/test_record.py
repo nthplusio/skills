@@ -969,6 +969,17 @@ class OwnerLosesNothing(Scratch):
         self.assertIn(html.escape(line.split(" Details: ")[0]), panel(self.html, "overview"))
         self.assertNotIn(str(self.tmp), self.html)
 
+    def test_the_overview_gives_the_recommended_option_with_its_reason_or_why_there_is_none(self):
+        unsure = {"template": "approval", "question": "Delete the staging copy?", "why": "It costs money every day.",
+                  "now": "Nobody has read it since May.", "options": [{"text": "Delete it."}, {"text": "Hold."}],
+                  "no_recommendation": "Only you know whether an audit needs it."}
+        self.submit(unsure)
+        overview = seen(panel(self.page(), "overview"))
+        self.assertIn("Recommended: (a) Keep the column pointing at the Object, and add a separate reference to the "
+                      "source record. The document stays linked to the shared Object.", overview)
+        self.assertIn("No recommendation: Only you know whether an audit needs it.", overview)
+        self.assertNotIn("Recommended: None.", overview)
+
     def test_bare_option_letter_is_spelled_out(self):
         ledger = json.loads(self.ledger.read_text())  # an older ledger kept a recommendation such as this
         next(e for e in ledger["entries"] if e["id"] == "D2")["recommendation"] = "(a)"
