@@ -70,9 +70,10 @@ gives its place and the counts behind it.
 An entry holds only what the owner reads in order to decide, as fields: the question, the recommendation, why it
 is asked, where things stand now, an optional example, the options (or the steps of an action only the owner can
 take, with what happens if they wait) and the tradeoff. A choice made without asking holds the choice and why.
-`card` prints the card built from those fields, the same way every time; show the owner that text. On a card with options the recommendation is built from one of them, so the two
+`card` prints the card built from those fields, the same way every time; show the owner that text. A card holds up
+to 26 options, lettered (a) to (z). On a card with options the recommendation is built from one of them, so the two
 cannot disagree: it is that option's letter and text, then the --because. `add`, `edit` and `replace` refuse a field
-over its word cap and a card over the whole card's cap,
+over its word cap and a card over the whole card's cap, which grows by 30 words for each option beyond the fourth,
 and one refusal names every fault. Everything
 else about a decision, such as evidence, what was ruled out and what each answer sets in motion, goes in its notes
 file, decisions/<id>.md beside decisions.json, which `notes ID` creates and names. The card names that file in one
@@ -168,8 +169,9 @@ FLAGS = {"question": "--question", "recommendation": "--recommendation", "why": 
 # The most words each field of a card holds. A card is read in a minute; what the owner does not need in order to
 # choose goes in the entry's notes file.
 CAPS = {"question": 30, "recommendation": 35, "why": 40, "now": 40, "example": 60, "tradeoff": 40, "ifWait": 40}
-ITEM_CAPS = {"options": (4, 30), "steps": (5, 40)}  # how many, and the most words in each
+ITEM_CAPS = {"options": (26, 30), "steps": (5, 40)}  # how many, and the most words in each
 CARD_CAP, CARD_CAP_WITH_EXAMPLE = 170, 210
+OPTIONS_IN_CAP = 4  # the whole card's cap holds this many options; each one more raises it by an option's words
 NO_RECOMMENDATION = "None."  # opens the recommendation of a card whose options nobody can recommend among
 NEEDS_RECOMMEND = "an ask needs --recommend LETTER --because TEXT, or --no-recommendation REASON"
 EARLIER_CARD = "## Card as first shown"  # the heading a notes file keeps a version 1 card under
@@ -1048,6 +1050,7 @@ def entry_problems(entry):
                 for index, item in enumerate(entry[name]) if words(item) > cap]
     total = sum(words(entry[name]) for name in TEXT_FIELDS) + sum(words(item) for name in LIST_FIELDS for item in entry[name])
     cap = CARD_CAP_WITH_EXAMPLE if entry["example"].strip() else CARD_CAP
+    cap += ITEM_CAPS["options"][1] * max(0, len(entry["options"]) - OPTIONS_IN_CAP)
     if ask and total > cap:
         out.append(f"the card is {total} words and a card{' with an example' if entry['example'].strip() else ''} "
                    f"holds {cap}; {notes}")

@@ -39,7 +39,7 @@ Two branches can each add `D7`. Every command refuses a ledger with a repeated i
 A flag value that starts with `-` needs the `--flag=VALUE` form. Ids are `D1`, `D2` and so on, never reused. Each command exits 0 on success and 1 on a refusal.
 
 - `add --question TEXT [--kind ask|decided] [--recommend LETTER --because TEXT | --no-recommendation REASON | --recommendation TEXT] [--why TEXT] [--now TEXT] [--example TEXT] [--option TEXT]... [--step TEXT]... [--if-wait TEXT] [--tradeoff TEXT] [--block NAME]... [--after ID]... [--at TIME]` records a decision and prints its id, such as `D4`, and nothing else. `--kind` defaults to `ask`.
-  - An ask needs a `--question` ending in a question mark, `--why`, `--now`, and either two or more `--option` or one or more `--step`, never both. Write each option without a letter; the card letters them in the order passed.
+  - An ask needs a `--question` ending in a question mark, `--why`, `--now`, and either two to 26 `--option` or one or more `--step`, never both. Write each option without a letter; the card letters them (a) to (z) in the order passed.
   - With options, recommend one by `--recommend LETTER --because TEXT`, stored as its letter, its text and the reason, or pass `--no-recommendation REASON`. With steps, pass `--recommendation`, and `--if-wait` if waiting matters.
   - A `decided` entry, a choice you made without asking, takes `--question`, holding the choice as one sentence, and `--why`, and no other field and no `--block`.
   - Repeat `--block` for each piece of work that waits on the answer. Write a task of an orchestrated run as `<rootSlug>/<task>`, such as `decision-ledger/final-check`, since every run in the repository has a `final-check`.
@@ -138,10 +138,10 @@ A card is read in a minute, so `add`, `edit` and `replace` refuse a field with m
 - `--example`: 60
 - `--tradeoff`: 40
 - `--if-wait`: 40
-- `--option`: 30 each, at most 4
+- `--option`: 30 each, at most 26
 - `--step`: 40 each, at most 5
 
-A recommendation built from an option and `--because` has the `--recommendation` cap. All the fields of an ask together hold at most 170 words, or 210 with an example. On a refusal, cut the named field to what the choice turns on and move the rest to the notes file.
+A recommendation built from an option and `--because` has the `--recommendation` cap. All the fields of an ask together hold at most 170 words, or 210 with an example, plus 30 for each option beyond the fourth. On a refusal, cut the named field to what the choice turns on and move the rest to the notes file.
 
 ## A ledger from an earlier version
 

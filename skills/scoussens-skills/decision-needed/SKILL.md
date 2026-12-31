@@ -69,7 +69,7 @@ Each field is a flag of `add`, `edit` and `replace`, and a refusal names every f
 - `--why`: what made this a question, and who raised it: a conflict, such as "two files now claim S3's one ID", a request, a finding, your own brief, or a subagent's suggestion.
 - `--now`: where things stand today.
 - `--example`: one real or realistic input, such as a file name, row, or request, traced through each option by its letter. Pass it whenever the options change what happens to data, files, or people; leave it out for a yes-or-no approval of a fixed action.
-- `--option`, once per real alternative, each with its consequence and without a letter. A yes-or-no question gets two, such as approve and hold, and deferring gets its own when it is a real choice.
+- `--option`, once per real alternative (up to 26), each with its consequence and without a letter. A yes-or-no question gets two, such as approve and hold, and deferring gets its own when it is a real choice.
 - `--tradeoff`: what the recommendation gives up and why that is acceptable.
 - `--block`, once per piece of work that waits. The card lists them under **Holding up**, and they set the decision's place among the open ones, so list what really waits and nothing else.
 - `--after`, once per open decision whose answer may settle or change this one, by its id. That decision is then listed ahead of this one, and this card says to answer it first.

@@ -328,6 +328,28 @@ class AmpCardReplies(CardFixture):
         self.assertNotIn("Use UTC", result.stdout)
         return {p["part"]: p["choice"] for p in json.loads(result.stdout) if p["kind"] == "ruling"}
 
+    def test_a_card_is_answered_by_every_letter_it_has_and_by_no_other(self):
+        for key, count in (("D1", 5), ("D2", 12)):
+            options = [f"Wait {n} h." for n in range(1, count + 1)]
+            last, past = chr(96 + count), chr(97 + count)
+            card = self.show(key, options, question=f"Which wait for {key}?")
+            with self.subTest(count=count):
+                for words in (f"{key}{last}", f"{key[1:]} {last.upper()}."):
+                    self.assertEqual(self.rulings(card, self.answer(words)), {key: last})
+                self.assertEqual(self.rulings(card, self.answer(f"{key}{past}")), {})
+                named = self.offer(card, f"**{key}{last}**", f"**{key}{past}**")
+                self.assertEqual(self.rulings(named, self.answer(f"{key}{last}")), {key: last})
+                self.assertEqual(self.rulings(named, self.answer(f"{key}{past}")), {})
+                # The quoted option's own "12 h" is not a second choice.
+                quoted = f"{key}{last}. {options[-1]}"
+                offered = self.offer(card, f"**{key}{last}.** {options[-1]}")
+                self.assertEqual(self.rulings(offered, self.answer(quoted)), {key: last})
+        self.publish(card, self.answer("D2l"))
+        self.enter()
+        self.refused("reply-card", *self.source, "--text", "D2m", *self.writer())
+        receipt = self.ok("reply-card", *self.source, "--text", "D2l", *self.writer())
+        self.assertIn('"choice": "l"', json.dumps(receipt))
+
     def test_generated_last_display_per_decision(self):
         cards = {"D1": self.show(), "D2": self.show("D2", question="Which second date?")}
         rng = random.Random(47)

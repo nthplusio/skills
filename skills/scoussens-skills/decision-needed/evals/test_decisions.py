@@ -1161,13 +1161,37 @@ class Card(CliTest):
         self.assertEqual(sorted(p.name for p in self.ledger.parent.iterdir()), ["decisions.json", "decisions.md"])
 
 
-class Recommendations(CliTest):
-    """The recommendation of a card with options is one of them."""
+class ManyOptions(CliTest):
+    """A card holds up to 26 options, and its recommendation is one of them."""
 
     def card(self, count, *flags, recommend="b"):
         options = [flag for index in range(count) for flag in ("--option", f"Choice number {index + 1}.")]
         return ["add", "--question", "Which one?", "--why", "Two teams differ.", "--now", "Nothing has started.",
                 "--recommend", recommend, "--because", "It costs least.", *options, *flags]
+
+    def test_five_and_twelve_options_print_one_letter_each(self):
+        for count, letters in ((5, "abcde"), (12, "abcdefghijkl")):
+            with self.subTest(count=count):
+                ident = self.ok(*self.card(count, recommend=letters[-1])).out.strip()
+                printed = self.ok("card", ident).out
+                for index, letter in enumerate(letters):
+                    self.assertIn(f"  - ({letter}) Choice number {index + 1}.\n", printed)
+                self.assertEqual(self.entry(ident)["recommendation"],
+                                 f"({letters[-1]}) Choice number {count}. It costs least.")
+
+    def test_the_whole_card_cap_grows_only_past_four_options(self):
+        def add(count, tradeoff):
+            # One word of question, 10 each of why and now, 29 of recommendation: 50 before the options, which
+            # hold 20 words and then 30 each.
+            options = [flag for index in range(count) for flag in ("--option", sentence(30 if index else 20))]
+            return self.run_cli("add", "--question", "A?", "--why", sentence(10), "--now", sentence(10),
+                                "--recommend", "a", "--because", sentence(8), "--tradeoff", sentence(tradeoff),
+                                *options)
+
+        for count, cap in ((4, 170), (5, 200), (12, 410)):
+            with self.subTest(count=count):
+                self.refused(add(count, 11), f"the card is {cap + 1} words", f"holds {cap}")
+                self.assertEqual(add(count, 10).code, 0)
 
     def test_the_recommendation_is_built_from_the_option_it_names(self):
         self.ok(*self.card(3))
@@ -1295,15 +1319,15 @@ class Limits(CliTest):
     def test_options_and_steps_are_few_and_short(self):
         card = ["add", "--question", "A?", "--why", "w", "--now", "n"]
         base = [*card, "--recommend", "a", "--because", "r"]
-        many = [flag for index in range(5) for flag in ("--option", f"choice {index}")]
-        self.refused(self.run_cli(*base, *many), "5 --option", "holds 4")
+        many = [flag for index in range(27) for flag in ("--option", f"choice {index}")]
+        self.refused(self.run_cli(*base, *many), "27 --option", "holds 26")
         self.refused(self.run_cli(*base, "--option", "short", "--option", sentence(31)), "--option 2 is 31 words", "30")
         steps = [*card, "--recommendation", "r"]
         self.refused(self.run_cli(*steps, "--step", sentence(41)), "--step 1 is 41 words", "40")
         six = [flag for index in range(6) for flag in ("--step", f"step {index}")]
         self.refused(self.run_cli(*steps, *six), "6 --step", "holds 5")
         self.assertFalse(self.ledger.exists())
-        self.ok(*base, *many[:8])
+        self.ok(*base, *many[:52])
         self.ok(*base, "--option", "short", "--option", sentence(30))
 
     def test_the_whole_card_has_a_cap_and_an_example_raises_it(self):
