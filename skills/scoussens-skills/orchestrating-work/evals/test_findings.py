@@ -529,9 +529,11 @@ class StopRules(GoalRuns, Quality):
                             {"reviewedRevision": "a" * 40}, {"condition": {**rule["condition"], "repair": "dates@1"}}):
                 decision = self.ask("Accept a different scope")
                 self.link_answer(decision, purpose="limitation", **{**rule, **invalid})
+                self.decide("consequence", decision, "--kind", "none", "--what", "It accepts nothing here")
                 self.refused("accept-limits", "--decision", decision, *self.writer())
             decision = self.ask("Stop after the repair and document the uncertain date")
             self.link_answer(decision, purpose="limitation", **rule)
+            self.decide("consequence", decision, "--kind", "none", "--what", "The run stops here")
             receipt = self.ok("accept-limits", "--decision", decision, *self.writer())["receipt"]
             self.assertEqual(receipt["failedCriteria"], ["R1"])
             self.assertEqual(receipt["reviewedRevision"], revision)

@@ -1949,6 +1949,28 @@ class Run:
                         "gatesGoal": state in ("actionable", "blocked")})
         return out
 
+    def entry_mark(self):
+        """This run in its lead's current entry, which starts at the last resume."""
+        return {"run": self.workspace.resolve().name, **self.lead["epoch"]}
+
+    def unfollowed_rulings(self):
+        """The rulings recorded here in this entry that have no live follow-up, each with what clears it."""
+        links = getattr(self, "goal", {}).get("rulings", {})
+        out = {}
+        for entry in (self.ledger or {}).get("entries", []):
+            ident = entry["id"]
+            if (ident not in links or links[ident].get("recordedIn") != self.entry_mark()
+                    or sibling("decisions").in_force(entry) != "ruling"
+                    or any(c["state"] != "dropped" for c in entry.get("consequences") or [])):
+                continue
+            work, referral, nothing = (f"`{self.decisions_cli('consequence', ident, flags)}`" for flags in (
+                "--kind work --what <what it starts> --task <rootSlug/task>",
+                "--kind referral --what <the hand-off> --party <who> --next <their next step>",
+                "--kind none --what <why nothing follows>"))
+            out[ident] = (f"Record what follows the owner's ruling {ident} before you end your turn: {work}, "
+                          f"{referral}, or {nothing}.")
+        return out
+
     def follow_up_step(self, item):
         ident = item["id"]
         if item["kind"] == "ruling":
@@ -2348,6 +2370,7 @@ class Run:
                         row["verification"], (row["reserved"] or {}).get("reuse"), (row["inspected"] or {}).get("state")]
                  for name, row in self.rows.items()}
         follow = out["obligations"]["followUps"]
+        unfollowed = self.unfollowed_rulings()
         snapshot = {
             "view": out, "scope": {"goal": getattr(self, "goal", {}).get("id"), "run": self.workspace.name},
             "plan": self.meta["planDigest"], "tasks": tasks, "checks": checks, "prefix": self.prefix,
@@ -2357,6 +2380,7 @@ class Run:
                          "collect": row["history"][-1]["collect"]} for item, row in zip(out["running"], running)],
             "effects": operations, "effectTargets": {target for _, target, _ in operations.values()},
             "followUps": {i["id"]: self.follow_up_step(i) for i in follow if i["state"] == "actionable"},
+            "unfollowed": unfollowed,
             "referrals": {i["id"]: f"Record the answer with `{self.decisions_cli('resolve', i['id'], '--outcome <answer>')}`."
                           for i in follow if i["state"] == "referred"},
             "steps": self.steps(out), "ledgerCheck": self.decisions_cli("check"), "retireHold": RECOVERY_HOLD,
@@ -5157,7 +5181,10 @@ def cmd_intake(args):
                 if intake.lead_host(run):
                     sibling("amp_cards").check_requirement_card(run, entry)
         data = lifecycle_data(run) if args.command == "assign-role" else None
+        linked = set(run.goal.get("rulings", {}))
         result = args.transition(run, args, data) if data else args.transition(run, args)
+        for key in run.goal.get("rulings", {}).keys() - linked:  # reply-card or link-ruling recorded it just now
+            run.goal["rulings"][key]["recordedIn"] = run.entry_mark()
         changed = intake.save(run, args.command, data=data)
         return {"ok": True, "unchanged": not changed, "receipt": result}
 

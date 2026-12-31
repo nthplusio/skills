@@ -13,7 +13,7 @@ WAKES = {
     "observe": True, "effect": True, "classify": True, "reconcile": True, "reservation": True,
     "resend": True, "lead-task": True, "stalled-worker": True, "unverified-worker": True,
     "uninspected-worker": True, "stale-worker": True, "unverified-wake": True, "plan-fix": True,
-    "follow-up": True, "retained-capacity": True, "close-worker": True, "ask-closure": True,
+    "follow-up": True, "ruling-follow-up": True, "retained-capacity": True, "close-worker": True, "ask-closure": True,
     "integrate": True, "locate": True, "launch": True, "reuse": True, "plan": True, "reassess": True,
     "review-decisions": True, "present": True, "evidence": True, "report": True, "diagnose": True,
     "finding": True, "legacy-review": True,
@@ -180,7 +180,11 @@ def evaluate(snapshot, now):
         need("plan-fix", name, f"{name} failed and needs a fix plan", advice)
     pending = {condition for record in obligations["retained"] for condition in record["pending"]}
     referrals = []
+    for ident, step in snapshot["unfollowed"].items():
+        need("ruling-follow-up", ident, f"nothing on record follows the ruling {ident}", step, kind="owed-follow-up")
     for item in obligations["followUps"]:
+        if item["id"] in snapshot["unfollowed"]:
+            continue  # the same step, asked once
         tasks = ", ".join(item["tasks"])
         if item["state"] == "actionable":
             proof = item["stage"] == "awaiting-proof"
@@ -576,7 +580,7 @@ def evaluate(snapshot, now):
     retired = out.get("withdrawn") or out.get("delivery") in ("cancelled", "accepted-with-limits")
     if paused or retired:
         safe = {"observe", "effect", "reconcile", "reservation", "resend", "unverified-worker", "stalled-worker",
-                "uninspected-worker", "stale-worker", "unverified-wake", "classify"}
+                "uninspected-worker", "stale-worker", "unverified-wake", "classify", "ruling-follow-up"}
         if retired:
             safe.update(("close-worker", "ask-closure"))
         direct = {item["id"] for item in out.get("intake", []) if "source" in item}

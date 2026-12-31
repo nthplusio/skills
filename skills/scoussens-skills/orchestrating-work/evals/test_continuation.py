@@ -203,6 +203,7 @@ class Watchdog(Checkpoint):
         self.assertFalse(self.wakes())
         self.decide("answer", ident, "--source", "owner", "--where", "reply 2", "--ruling", "Use main.")
         self.link_answer(ident, "design")
+        self.decide("consequence", ident, "--kind", "none", "--what", "The planned task covers it")
         self.assertEqual(self.ok("next")["launchable"], [])
         self.assertEqual(self.kinds_of(self.check(safe=False)), ["pending-closure"])
         self.assertTrue(self.wakes())
@@ -571,6 +572,7 @@ class Gates(Checkpoint):
         self.assertIn("end your turn", waiting["next"]["do"])
         self.decide("answer", ident, "--source", "owner", "--where", "owner message", "--ruling", "Target main.")
         self.link_answer(ident, "design")
+        self.decide("consequence", ident, "--kind", "none", "--what", "The planned task covers it")
         self.assertIn("review-decisions", self.check(safe=False)["next"]["do"])
         self.ok("review-decisions", "--impact", "Use main")
         self.assertEqual(self.kinds_of(self.check(safe=False)), ["actionable-work"])  # a can launch now

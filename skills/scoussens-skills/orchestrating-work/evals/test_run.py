@@ -3134,6 +3134,7 @@ class Decisions(Workspace):
         self.original("owner message", "ruling", "Go ahead.", decision="D1", card=claims[0]["card"], purpose="design", at=ago(0))
         self.shell(answer.replace("<owner>", "owner").replace("<message>", "'owner message'")
                    .replace("<their words>", "'Go ahead.'"))
+        self.decide("consequence", "D1", "--kind", "none", "--what", "The work already planned covers it")
         self.assertEqual(self.ok("next")["decisionQueue"]["changed"], ["D1"])
         self.ok("review-decisions", "--impact", "Docs still need a ruling")
         self.assertEqual(self.ok("next")["decisionQueue"]["askNext"], "D2")
