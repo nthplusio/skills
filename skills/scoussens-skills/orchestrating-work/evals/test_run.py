@@ -2855,6 +2855,30 @@ class Decisions(Workspace):
     def weights(self):
         return json.loads((self.workspace / "decision-weights.json").read_text())["tasks"]
 
+    def test_the_trial_grader_reads_the_same_asks_from_a_version_7_and_a_version_8_ledger(self):
+        import midrun  # here, because midrun imports this module
+        for version in (7, 8):
+            with self.subTest(version=version):
+                repo = self.root / f"v{version}" / "project"  # the grader reads the host's records beside the project
+                run = repo / ".orchestrate/demo"
+                run.mkdir(parents=True)
+                (run / "plan.json").write_text('{"tasks": []}')
+                (run / "state.json").write_text('{"tasks": []}')
+                (repo.parent / "host").mkdir()
+                (repo.parent / "host/workers.json").write_text('{"log": []}')
+                subprocess.run(["git", "init", "-q", str(repo)], check=True)
+                (repo / ".nthplusio-skills").mkdir()
+                (repo / ".nthplusio-skills/config.json").write_text(midrun.CONFIG)
+                ledger = repo / ".nthplusio-skills/decisions.json"
+                for args in (asked("Which branch?", blocks=["demo/ship"]), asked("Which port?", blocks=["other/ship"])):
+                    if version == 7:
+                        keep_version_7(args, ledger)
+                    subprocess.run([sys.executable, "-B", str(DECISIONS), *args], check=True, capture_output=True,
+                                   env=self.env, cwd=repo)
+                self.assertEqual(json.loads(ledger.read_text())["schemaVersion"], version)
+                self.assertEqual([(e["id"], e["question"], e["blocks"]) for e in midrun.After(repo).asked],
+                                 [("D1", "Which branch?", ["demo/ship"])])
+
     def test_every_save_writes_what_each_unfinished_task_weighs_for_a_decision(self):
         self.start(task("a"), task("b", dependsOn=["a"]), task("c", dependsOn=["b"]), task("d"), task("e", pathsAllowed=[]),
                    task("check", "verifier", verifies="d"), task("final", "verifier", dependsOn=["a", "b", "c", "d"]))
