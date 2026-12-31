@@ -40,6 +40,7 @@ Usage:
   decisions.py render [--notes] [--out FILE] [--ledger PATH]
   decisions.py list [--status STATUS]... [--unshown] [--not-shown-in WHERE] [--json] [--ledger PATH]
   decisions.py check [--ledger PATH]
+  decisions.py renumber ID [--ledger PATH]
   decisions.py summary [--ledger PATH]
 
 The ledger is one JSON file, described by ../assets/decisions.schema.json, which this script reads to check the
@@ -137,6 +138,7 @@ import importlib.util
 import json
 import os
 import re
+import shlex
 import stat
 import sys
 from datetime import datetime, timezone
@@ -593,8 +595,37 @@ def restore_hint(path):
     return f"only decisions.py writes this file, so {where}"
 
 
-def read_object(path):
-    """The JSON object in one of the ledger's files; None when there is no file."""
+def record_conflict(path, ident):
+    """What to do about a record that holds Git's conflict markers. Two branches that each took one number leave
+    this, because a number is taken by creating its file."""
+    folder, file = shlex.quote(str(record_path(path, ident).parent)), f"{ident}.json"
+    free = f"D{max(map(number, record_paths(path))) + 1}"
+    return (f"if two branches each added {ident}, keep both: git -C {folder} checkout --ours {file} && git -C {folder} "
+            f"show :3:./{file} > {folder}/{free}.json && {renumber_command(path, free)}. If both changed one decision, "
+            f"keep the side that holds with git -C {folder} checkout --ours {file}, or --theirs. See After a merge in "
+            "decision-needed's references/ledger.md")
+
+
+def renumber_command(path, ident):
+    return f"decisions.py renumber {ident} --ledger {shlex.quote(str(path))}"
+
+
+def misnamed(path, records):
+    """Each record that says it is another decision than its file name does, with the command that repairs it, or
+    None. Two records that claim one number are always such a case, since two files cannot share a name."""
+    found = []
+    for ident, entry in records.items():
+        if entry.get("id") != ident:
+            file, other = record_path(path, ident), entry.get("id")
+            also = f", which {record_path(path, other)} holds too" if other in records else ""
+            found.append(f"{file} says it is {show(other)}{also}; run {renumber_command(path, ident)}")
+    return ". ".join(found) + (". A decision's number is the name of its file: the script takes a number by creating "
+                               "the file" if found else "")
+
+
+def read_object(path, conflict=None):
+    """The JSON object in one of the ledger's files; None when there is no file. conflict gives the repair for a
+    file that holds Git's conflict markers."""
     try:
         text = path.read_text(encoding="utf-8")
     except FileNotFoundError:
@@ -608,7 +639,7 @@ def read_object(path):
     except ValueError as err:
         if CONFLICT.search(text):
             raise Refusal(f"{path} holds Git's conflict markers; "
-                          + MERGE_REPAIR.format(markers=" and delete the marker lines"))
+                          + (conflict() if conflict else MERGE_REPAIR.format(markers=" and delete the marker lines")))
         raise Refusal(f"{path} is not valid JSON ({err}); {restore_hint(path)}")
     if not isinstance(found, dict):
         raise Refusal(f"{path} is not a ledger: it must hold one JSON object; {restore_hint(path)}")
@@ -617,7 +648,8 @@ def read_object(path):
 
 def read_records(path):
     """{id in the file's name: entry} for a version 8 ledger."""
-    return {ident: read_object(file) for ident, file in record_paths(path).items()}
+    return {ident: read_object(file, functools.partial(record_conflict, path, ident))
+            for ident, file in record_paths(path).items()}
 
 
 def stored(path):
@@ -634,6 +666,8 @@ def stored(path):
     if fault:
         raise Refusal(f"{path} has schemaVersion {RECORDS_VERSION}, but {fault}; {restore_hint(path)}")
     records = read_records(path)
+    if fault := misnamed(path, records):
+        raise Refusal(fault)
     return Ledger(joined(settings, records), *json.loads(json.dumps([settings, records])))  # a copy no caller changes
 
 
@@ -769,7 +803,15 @@ def write_changed(path, ledger):
     settings, records = divided(ledger, ledger.settings)
     changed = [entry for ident, entry in records.items() if ledger.held.get(ident) != entry]
     for entry in sorted(changed, key=lambda e: (e["id"] in ledger.held, bool(e["supersededBy"]))):
-        write_atomically(record_path(path, entry["id"]), encoded(entry), keep_previous=False, like=path)
+        file = record_path(path, entry["id"])
+        if entry["id"] in ledger.held:
+            write_atomically(file, encoded(entry), keep_previous=False, like=path)
+            continue
+        try:
+            create(file, encoded(entry), like=path)
+        except FileExistsError:
+            raise Refusal(f"nothing was saved: another command took {entry['id']} while this one ran, and {file} holds "
+                          "its decision; run this command again")
     if settings != ledger.settings:
         write_atomically(path, encoded(ordered(settings)), keep_previous=False)
 
@@ -786,7 +828,7 @@ def lay_out(path, ledger):
 
 def save(path, ledger):
     """Check the ledger, write it to a scratch file, keep the previous file as <path>.bak and replace. A version 8
-    ledger is written as its records that changed. No save moves a ledger to version 8. When the
+    ledger is written as its records that changed, a new one refused when its file exists. No save moves a ledger to version 8. When the
     file on disk is version 1, first move each card it holds into that entry's notes file, so nothing the owner
     was shown is lost; a notes file that exists keeps its text and gains the card at its end."""
     found = ledger_problems(ledger)
@@ -871,6 +913,24 @@ def write_atomically(path, data, keep_previous, like=None):
         except OSError:
             pass
         raise
+
+
+def create(path, data, like):
+    """Write data to a new file at path, whole or not at all; FileExistsError when the file is already there."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    mode = file_mode(like)
+    scratch = path.with_name(f"{path.name}.{os.getpid()}.tmp")
+    try:
+        write_with_mode(scratch, data, mode)
+        try:
+            os.link(scratch, path)
+        except FileExistsError:
+            raise
+        except OSError:  # a file system without hard links: take the name first, then fill it
+            os.close(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o666 if mode is None else mode))
+            os.replace(scratch, path)
+    finally:
+        scratch.unlink(missing_ok=True)
 
 
 def repository(start=None):
@@ -2465,6 +2525,57 @@ def cmd_check(args):
                  else f"record one with consequence {item['decision']} --kind work, referral or none"))
 
 
+def cmd_renumber(args):
+    """Give a record the number its file name holds, after a merge left it with another decision's. The file name
+    decides: it is what the script took the number by and what Git kept apart, so the repair needs no new number."""
+    path = ledger_path(args)
+    settings = read_object(path)
+    if settings is None or not split(settings):
+        raise Refusal(f"renumber repairs a ledger kept as one record per decision, and {path} is not one")
+    records, ident = read_records(path), args.id.strip().upper()
+    entry = records.get(ident)
+    if entry is None:
+        raise Refusal(f"there is no {record_path(path, ident)}; name the record by its file name, such as D7")
+    old = entry.get("id")
+    if old == ident:
+        print(f"{ident} already has the number of its file")
+        return
+    holder = records.get(old, {})  # the decision that keeps the old number
+
+    def by(e):
+        return (e.get("supersededBy") or {}).get("by")
+
+    def partner(matches, taken):
+        """The ask at the other end of a replacement link: one from the same branch, still misnamed, before any
+        other, and none when the link may be the holder's."""
+        found = [name for name, other in records.items() if other is not entry and matches(other)]
+        return ([name for name in found if records[name]["id"] != name] or ([] if taken else found))[:1]
+
+    touched = {}
+    if by(entry):
+        for name in partner(lambda e: e.get("id") == by(entry) and e.get("replaces") == old, by(holder) == by(entry)):
+            touched[name] = dict(records[name], replaces=ident)
+    if earlier := entry.get("replaces"):
+        for name in partner(lambda e: e.get("id") == earlier and by(e) == old, holder.get("replaces") == earlier):
+            touched[name] = dict(records[name], supersededBy={**records[name]["supersededBy"], "by": ident})
+    entry["id"] = ident
+    for item in entry.get("consequences") or []:
+        item["id"] = f"{ident}.{item['id'].partition('.')[2]}"
+    touched[ident] = entry  # last, so a run that stops part way can be repeated
+    for name, changed in touched.items():
+        write_atomically(record_path(path, name), encoded(changed), keep_previous=False, like=path)
+    print(f"{record_path(path, ident)} is {ident}, not {old}")
+    naming = [name for name, other in {**records, **touched}.items() if old in (other.get("after") or [])
+              or old in (by(other), other.get("replaces"))]
+    if naming:
+        print(f"note: {', '.join(naming)} name {old}. Where one means the decision that is now {ident}, change "
+              f"{old} to {ident} in its record", file=sys.stderr)
+    if notes_path(path, str(old)).exists() and not notes_path(path, ident).exists():
+        print(f"note: {notes_path(path, str(old))} is the notes file of {old}; move what belongs to {ident} into "
+              f"{notes_path(path, ident)}", file=sys.stderr)
+    write_page(load(path), path)
+
+
 def cmd_summary(args):
     path = ledger_path(args)
     ledger = load(path)
@@ -2667,6 +2778,8 @@ def build_parser():
                    "--where does not contain WHERE, such as this thread's id")
     p.add_argument("--json", action="store_true", help="print the full entries, every field included")
     command("check", cmd_check)
+    p = command("renumber", cmd_renumber)
+    p.add_argument("id", metavar="ID", help="the number in the record's file name, which the record will take")
     command("summary", cmd_summary)
     return parser
 

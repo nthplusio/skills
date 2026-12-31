@@ -3,6 +3,9 @@
 import copy
 import json
 from pathlib import Path
+import shlex
+import subprocess
+import sys
 import unittest
 
 import test_decisions as base
@@ -127,6 +130,123 @@ class Saving(RecordsTest):
         self.ledger.chmod(0o600)
         self.add("Private?")
         self.assertEqual((self.ledger.with_suffix("") / "D4.json").stat().st_mode & 0o777, 0o600)
+
+    def test_a_number_taken_meanwhile_is_not_given_twice(self):
+        mine = DECISIONS.load(self.ledger)
+        self.assertEqual(self.add("Theirs?"), "D4")
+        before = self.files()
+        mine["entries"].append(dict(copy.deepcopy(mine["entries"][1]), id="D4", question="Mine?"))
+        mine["nextId"] = 5
+        with self.assertRaisesRegex(DECISIONS.Refusal, "nothing was saved: .*D4.* run this command again"):
+            DECISIONS.save(self.ledger, mine)
+        self.assertEqual(self.files(), before)
+
+
+class AfterAMerge(RecordsTest):
+    """Two branches that each add a decision meet in one file name, and one command repairs what is left."""
+
+    def setUp(self):
+        super().setUp()
+        self.ledger = self.root / "repo/.nthplusio-skills/decisions.json"
+        self.ledger.parent.mkdir(parents=True)
+        self.ledger.with_name("config.json").write_text(json.dumps(
+            {"schema_version": 1, "sections": {"decisions": {"publication": "file"}}}))
+        self.folder = self.ledger.with_suffix("")
+        self.git("init", "-qb", "main", "..")
+        self.add("Shared?")
+        self.lay_out()
+        self.commit("start")
+
+    def git(self, *args, code=0):
+        done = subprocess.run(["git", "-c", "user.name=T", "-c", "user.email=t@example.org", "-c",
+                               "commit.gpgsign=false", *args], cwd=self.ledger.parent, capture_output=True, text=True)
+        self.assertEqual(done.returncode, code, done.stdout + done.stderr)
+        return done.stdout
+
+    def commit(self, message):
+        self.git("add", "decisions.json", "decisions")
+        self.git("commit", "-qm", message)
+
+    def merge(self, ours, theirs):
+        """Run each branch's commands on it, then merge theirs into ours. Returns the names in conflict."""
+        self.git("switch", "-qc", "theirs")
+        theirs()
+        self.commit("theirs")
+        self.git("switch", "-q", "main")
+        ours()
+        self.commit("ours")
+        self.git("merge", "theirs", code=1)
+        return self.git("diff", "--name-only", "--relative", "--diff-filter=U").split()
+
+    def follow(self, said):
+        """Run the commands a refusal names, as printed, with this skill's script for decisions.py."""
+        for command in said.partition("keep both: ")[2].partition(". If both")[0].split(" && "):
+            self.shell(command)
+
+    def shell(self, command):
+        command = command.replace("decisions.py", f"{shlex.quote(sys.executable)} -B {shlex.quote(str(base.SCRIPT))}", 1) \
+            if command.startswith("decisions.py") else command
+        subprocess.run(command, shell=True, check=True, cwd=self.work, capture_output=True)
+
+    def questions(self):
+        return {e["id"]: e["question"] for e in DECISIONS.load(self.ledger)["entries"]}
+
+    def test_two_added_decisions_conflict_in_one_file_and_both_are_kept(self):
+        names = self.merge(lambda: self.add("Ours?"), lambda: self.add("Theirs?"))
+        self.assertEqual(names, ["decisions/D2.json"])
+        said = self.run_cli("check")
+        self.refused(said, str(self.folder / "D2.json"), "conflict markers", "renumber D3")
+        self.follow(said.err)
+        self.ok("check")
+        self.assertEqual(self.questions(), {"D1": "Shared?", "D2": "Ours?", "D3": "Theirs?"})
+        self.assertEqual(self.add("Next?"), "D4")
+
+    def test_a_record_saved_under_another_name_is_named_with_its_repair(self):
+        self.merge(lambda: self.add("Ours?"), lambda: self.add("Theirs?"))
+        self.git("checkout", "--ours", "decisions/D2.json")
+        (self.folder / "D3.json").write_text(self.git("show", ":3:./decisions/D2.json"))
+        repair = f"decisions.py renumber D3 --ledger {self.ledger}"
+        for command in ("check", "summary"):
+            self.refused(self.run_cli(command), str(self.folder / "D3.json"), str(self.folder / "D2.json"), repair)
+        self.shell(repair)
+        self.ok("check")
+        self.assertEqual(self.questions(), {"D1": "Shared?", "D2": "Ours?", "D3": "Theirs?"})
+
+    def test_a_record_whose_name_and_number_differ_takes_the_name(self):
+        self.add("Moved?")
+        self.ok("shown", "D2", "--where", "reply 1")
+        self.ok("answer", "D2", "--ruling", "D2a")
+        self.ok("consequence", "D2", "--kind", "work", "--what", "Move it.", "--task", "demo/move")
+        (self.folder / "D2.json").rename(self.folder / "D5.json")
+        self.refused(self.run_cli("check"), "D5.json", "renumber D5")
+        self.ok("renumber", "D5")
+        moved = DECISIONS.load(self.ledger)["entries"][1]
+        self.assertEqual((moved["id"], moved["consequences"][0]["id"]), ("D5", "D5.1"))
+        self.assertIn("already", self.ok("renumber", "D5").out)
+        self.refused(self.run_cli("renumber", "D9"), "D9.json")
+
+    def test_both_branches_replaced_an_ask_they_added(self):
+        def branch(name):
+            self.add(f"{name}?")
+            self.ok("replace", "D2", "--question", f"{name}, again?")
+
+        for order in (("D4", "D5"), ("D5", "D4")):
+            with self.subTest(order=order):
+                self.assertEqual(self.merge(lambda: branch("Ours"), lambda: branch("Theirs")),
+                                 ["decisions/D2.json", "decisions/D3.json"])
+                for old, new in (("D2", "D4"), ("D3", "D5")):
+                    self.git("checkout", "--ours", f"decisions/{old}.json")
+                    (self.folder / f"{new}.json").write_text(self.git("show", f":3:./decisions/{old}.json"))
+                self.assertEqual(self.run_cli("renumber", order[0]).code, 1)  # the other one is still to do
+                self.assertEqual(self.run_cli("renumber", order[1]).code, 0)
+                self.ok("check")
+                found = {e["id"]: e for e in DECISIONS.load(self.ledger)["entries"]}
+                self.assertEqual([(found[n].get("replaces"), (found[n]["supersededBy"] or {}).get("by"))
+                                  for n in ("D2", "D3", "D4", "D5")],
+                                 [(None, "D3"), ("D2", None), (None, "D5"), ("D4", None)])
+                self.git("reset", "-q", "--hard", "HEAD~1")
+                self.git("clean", "-qfd")
+                self.git("branch", "-qD", "theirs")
 
 
 if __name__ == "__main__":
