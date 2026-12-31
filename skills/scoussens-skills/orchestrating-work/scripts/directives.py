@@ -14,9 +14,23 @@ def require_active(goal, proof):
         raise Refusal("record the current authenticated instruction before using it as a ruling")
 
 
+def link_unobserved(run, args, entry):
+    """link-ruling where nothing can show the owner's message: the ledger's answer or veto, on the lead's word."""
+    if not entry or entry.get("supersededBy") or entry["status"] not in ("answered", "vetoed"):
+        raise Refusal("link a current answered ask or a vetoed choice")
+    if args.purpose != "design":
+        raise Refusal(f"nothing here can show the owner's message, so only --purpose design is linked; {args.purpose} "
+                      "needs an adapter")
+    if entry["ruling"]["where"] != args.source_ref:
+        raise Refusal(f"cite the ruling's own --source-ref, {entry['ruling']['where']}")
+    return intake.ledger_proof(run, entry, args.principal, args.conversation, args.part)
+
+
 def link(run, args):
     amp_cards.reject_replaced(run.ledger, [args.decision])
     entry = quality.entry(run.ledger, args.decision)
+    if not intake.has_adapter():
+        return keep(run, args.decision, link_unobserved(run, args, entry))
     if not entry or decisions.in_force(entry) != "ruling":
         raise Refusal("link a current answered ask; import an unsolicited ruling with its original time and words")
     ruling = entry["ruling"]
@@ -35,9 +49,13 @@ def link(run, args):
     intake.require(proof, purpose=args.purpose)
     require_active(run.goal, proof)
     intake.remember(run, proof)
-    receipt = {"decision": args.decision, "ruling": quality.fingerprint(run.ledger, args.decision), "observation": proof}
+    return keep(run, args.decision, proof)
+
+
+def keep(run, decision, proof):
+    receipt = {"decision": decision, "ruling": quality.fingerprint(run.ledger, decision), "observation": proof}
     links = run.goal.setdefault("rulings", {})
-    old = links.setdefault(args.decision, receipt)
+    old = links.setdefault(decision, receipt)
     if old["ruling"] != receipt["ruling"] or not intake.same(old["observation"], proof):
         raise Refusal("the decision already cites another source; reconcile it before using the ruling")
     return old

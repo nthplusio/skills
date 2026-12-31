@@ -329,6 +329,35 @@ def lead_host(run):
             return "Amp"
 
 
+# Where neither a built-in reader's session nor an adapter's file is set, nothing can show what was said. Delivery and
+# design rulings then rest on the lead's word, recorded under this host. It never carries a grant, control or limit.
+LEDGER = "ledger"
+NEVER_SENT = "absent"  # as a receipt: the claimed message was never sent
+
+
+def has_adapter():
+    return any(map(os.getenv, ("ORCHESTRATE_OBSERVATIONS", "CLAUDE_CODE_SESSION_ID", "AMP_CURRENT_THREAD_ID")))
+
+
+def listed(claim, ref):
+    """The delivery entry for a claim when the receipt is all there is."""
+    return {"id": ref, "claim": claim["id"], "to": claim["destination"], "card": claim["card"], "at": claim["at"],
+            "where": ref, "state": "absent" if ref == NEVER_SENT else "delivered", "complete": True}
+
+
+def ledger_proof(run, entry, principal, conversation, part):
+    """The ledger's own record of an answer or a veto, for --purpose design and nothing else."""
+    ruling = entry["ruling"]
+    conversation = conversation or run.lead["handle"]
+    return {"id": identity(LEDGER, conversation, ruling["where"], part), "host": LEDGER, "conversation": conversation,
+            "source": ruling["where"], "part": part, "author": principal, "at": ruling["at"],
+            "observedAt": datetime.now(timezone.utc).isoformat(), "revision": "0",
+            "digest": hashlib.sha256(ruling["text"].encode()).hexdigest(),
+            "ownershipRevision": run.lead["ownershipRevision"], "restrictions": None,
+            "permission": {"kind": "veto" if entry["status"] == "vetoed" else "ruling", "goal": run.goal["id"],
+                           "scope": "goal", "purpose": "design", "decision": entry["id"]}}
+
+
 def adapter(run):
     """Only the lead's adapter sets this environment. No command accepts a path or a claim of authorship."""
     live = lead_host(run)
