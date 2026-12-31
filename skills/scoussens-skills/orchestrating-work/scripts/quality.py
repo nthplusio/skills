@@ -876,7 +876,7 @@ def ruling_gap(run, ident):
     if found and found["status"] == "vetoed":
         if (not link or link["ruling"] != fingerprint(run.ledger, ident)
                 or not recorder().sibling("presentation").current_permission(run, link["observation"])):
-            route = ("record their words with decisions.py answer or veto, then run link-ruling --purpose design"
+            route = (f"run `{run.link_command(ident, found['ruling']['where'])}`"
                      if intake.takes_leads_word(run) else "reconcile with reply-card")
             return f"ruling {ident} needs the original owner veto; {route}"
     elif link and (not found or found["status"] != "answered"):
@@ -1725,7 +1725,7 @@ def main(argv=None):
     p.add_argument("--decision", action="append")
     p.add_argument("--findings", metavar="JSON")
     p.add_argument("--addresses", action="append")
-    p.add_argument("--control", nargs=2, action="append", default=[], metavar=("EXPECTED", "OBSERVED"))
+    p.add_argument("--control", nargs=2, action=recorder().Values, default=[], metavar=("EXPECTED", "OBSERVED"))
     p = sub.add_parser("report")
     p.add_argument("workspace")
     p.add_argument("--writer", required=True)
@@ -1748,6 +1748,7 @@ def main(argv=None):
     if args.command in ("amend",) and not args.criterion and not args.add_to:
         parser.error("amend needs --criterion or --add-to")
     try:
+        recorder().keep_reader(args.workspace)
         out = {"freeze": cmd_freeze, "amend": cmd_amend, "brief": cmd_brief, "check": cmd_check,
                "status": cmd_status, "report": cmd_report, "triage": cmd_triage}[args.command](args)
     except (Refusal, findings.Invalid) as err:

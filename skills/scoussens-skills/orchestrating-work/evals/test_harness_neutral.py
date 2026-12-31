@@ -2,6 +2,7 @@
 hold all work from commands that name no harness, and nothing asks for a receipt it cannot produce. A run set up with a
 reader never takes the lead's word, whatever the environment holds."""
 
+import ast
 import json
 import os
 from pathlib import Path
@@ -49,6 +50,30 @@ class SharedProse(unittest.TestCase):
                                      "\n".join(["move what is new to that harness's reference:", *found]))
 
 
+# Words for one harness's interface. A message any lead can be shown uses the pack's terms instead.
+ONE_INTERFACE = re.compile(
+    r"Amp (answer|hook|account|owner|thread)|amp threads export|lead thread|this thread's|\borb\b|Claude Code session|"
+    r"retry (amp|claude)-sources|\b(one|a|as a|this) button\b|authenticated Amp|Amp hook only", re.I)
+
+
+class SharedMessages(unittest.TestCase):
+    def test_no_message_or_help_text_names_one_interface(self):
+        files = [path for path in sorted(SCRIPT.parent.glob("*.py"))] + [SCRIPT.parent.parent / "assets/state.schema.json"]
+        for path in files:
+            text = path.read_text()
+            if path.suffix == ".py":
+                tree = ast.parse(text)
+                documented = [tree, *(n for n in ast.walk(tree)
+                                      if isinstance(n, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)))]
+                prose = {id(n.body[0].value) for n in documented if ast.get_docstring(n, clean=False) is not None}
+                if path.name == "recover.py":
+                    prose.discard(id(tree.body[0].value))  # printed as its help
+                text = "\n".join(n.value for n in ast.walk(tree)
+                                 if isinstance(n, ast.Constant) and isinstance(n.value, str) and id(n) not in prose)
+            with self.subTest(path.name):
+                self.assertEqual([line for line in text.splitlines() if ONE_INTERFACE.search(line)], [])
+
+
 class AmpReply(test_intake.CardFixture):
     """The other built-in reader: a reply it verifies holds the turn like any recorded ruling."""
 
@@ -69,16 +94,26 @@ class AmpReply(test_intake.CardFixture):
 
 class Unobserved(goals.GoalRuns):
     """A run whose environment holds no adapter and no session, unless a test sets one."""
+    lead = "lead"  # the handle that writes now
 
     def setUp(self):
         super().setUp()
         for name in ADAPTERS:
             self.env.pop(name, None)
+        # Harnesses discovery recorded as having no reader of their own.
+        (self.root / ".nthplusio-skills/discovery.json").write_text(json.dumps(
+            {"schema_version": 2, "harnesses": {"Codex": {}, "Cursor": {}, "Tidewater": {}}}))
         self.use("one")
         self.plan(self.research, self.review, rootSlug="one", repoUrl=None, baseBranch=None,
                   acceptanceCriteria=["Do not invent a date"])
         self.ok("init")
         self.enter()
+
+    def run_cli(self, command, *args, **kwargs):
+        return super().run_cli(command, *args, **{"writer": self.lead, **kwargs})
+
+    def writer(self):
+        return "--writer", self.lead, "--seen", self.ok("next")["token"]
 
     def decide(self, *args):
         done = subprocess.run([sys.executable, "-B", DECISIONS, *args, "--ledger",
@@ -95,7 +130,8 @@ class Unobserved(goals.GoalRuns):
         self.decide("render")
         view = self.ok("next")
         if view["decisionQueue"]["reviewRequired"]:
-            self.ok("review-decisions", "--impact", "Check the dates", "--area", "R1", "research", "dates")
+            areas = [word for gap in view["decisionQueue"]["gaps"] for word in ("--area", gap, "research", "dates")]
+            self.ok("review-decisions", "--impact", "Check the dates", *areas)
 
     def ask(self, question="Which time zone?", block="one/dates"):
         key = self.decide(*asked(question, blocks=[block]))
@@ -261,6 +297,53 @@ class NoReader(Unobserved):
                 self.link(key, where=f"reply-{key}")
                 del self.env[name]
 
+    def printed(self, step):
+        command, = re.findall(r"`([^`]+)`", step)
+        done = subprocess.run(shlex.split(command.replace("<owner>", "owner").replace("<message>", "message-2")),
+                              env=self.env, capture_output=True, text=True, cwd=self.root)
+        self.assertEqual(done.returncode, 0, done.stderr)
+
+    def test_an_unlinked_veto_is_the_leads_next_step(self):
+        line = self.decide(*decided("Keep the newer date.", "Sources agree."))
+        self.plan(self.research, self.review, rootSlug="one", repoUrl=None, baseBranch=None,
+                  acceptanceCriteria=["Do not invent a date"], decisionIds=[line])
+        self.ok("sync", seen=False)
+        self.decide("shown", line, "--where", "message-1")
+        self.decide("veto", line, "--ruling", "Keep the older date.", "--where", "message-2")
+        self.settle()
+        report = json.loads(self.run_cli("stop-check").stdout)
+        step, = [a["do"] for a in report["refusals"] if a["type"] == "link-ruling"]
+        self.assertIn(f"owner's veto {line}", step)
+        self.printed(step)
+        report = json.loads(self.run_cli("stop-check").stdout)
+        self.assertNotIn("link-ruling", [a["type"] for a in report["refusals"]])
+
+    def owner_views(self):
+        """What the owner is shown: the two files, and what the two commands that write them print."""
+        report, status = self.ok("report"), self.ok("status")
+        return {"report.md": (self.workspace / "report.md").read_text(),
+                "status.json": json.loads((self.workspace / "status.json").read_text())["notice"],
+                "report": report.get("leadsWord", ""), "status": status.get("leadsWord", "")}
+
+    def test_the_owner_is_shown_which_run_takes_the_leads_word(self):
+        for view, text in self.owner_views().items():
+            with self.subTest(view=view):
+                self.assertRegex(text, r"in run one, .*delivery, design rulings and goal approval rest on the lead's word")
+                line, = [n for n in self.ok("next")["notices"] if LEADS_WORD in n]
+                self.assertNotRegex(line, ONE_HARNESS)
+
+    def test_the_card_of_a_lead_with_two_runs_names_the_one(self):
+        goal = json.loads((self.workspace / "parent.json").read_text())["goal"]
+        self.harness = "Amp"
+        self.use("two")
+        self.plan(self.research, self.review, rootSlug="two", repoUrl=None, baseBranch=None,
+                  acceptanceCriteria=["Do not invent a date"])
+        self.ok("init", "--goal", goal)
+        line = json.loads(self.resume_card())["leadsWord"]
+        self.assertIn("run one", line)
+        self.assertNotIn("two", line)
+        self.assertNotIn(LEADS_WORD, "".join(self.owner_views().values()))
+
     def test_resume_and_next_say_that_the_leads_word_is_taken(self):
         self.env["CLAUDE_CODE_SESSION_ID"] = "other"
         line, = [n for n in self.ok("next")["notices"] if LEADS_WORD in n]
@@ -280,6 +363,38 @@ class NoReader(Unobserved):
                               text=True, cwd=self.root)
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertEqual(self.held(), [key])
+
+
+class HandedOn(Unobserved):
+    """A run set up without a reader, taken over in another conversation."""
+    harness = "Codex"
+    research = {"name": "dates", "type": "worker", "scopedGoal": "Reconcile the two dates", "model": "lab/one-5@high",
+                "pathsAllowed": ["notes/**"]}
+    review = {"name": "review", "type": "verifier", "model": "lab/one-5@high", "scopedGoal": "Check both sources",
+              "dependsOn": ["dates"]}
+
+    def take_over(self, **env):
+        self.env.update(env)
+        self.ok("takeover", "--from", "lead", writer="new")
+        for name in env:
+            del self.env[name]
+        self.lead = "new"
+
+    def test_a_lead_that_can_be_read_ends_the_leads_word_for_good(self):
+        for name in ("CLAUDE_CODE_SESSION_ID", "AMP_CURRENT_THREAD_ID"):
+            with self.subTest(name=name):
+                if name != "CLAUDE_CODE_SESSION_ID":
+                    self.doCleanups()
+                    self.lead = "lead"
+                    self.setUp()
+                self.take_over(**{name: "new"})
+                self.assertIs(self.state()["run"]["reader"], True)
+                self.assertNotIn(LEADS_WORD, json.dumps(self.ok("next")))
+
+    def test_a_lead_that_cannot_be_read_still_has_its_word_taken(self):
+        self.take_over(CLAUDE_CODE_SESSION_ID="someone-else")
+        self.assertIs(self.state()["run"]["reader"], False)
+        self.assertIn(LEADS_WORD, json.dumps(self.ok("next")))
 
 
 class Reader(Unobserved):
@@ -309,6 +424,45 @@ class Reader(Unobserved):
 
     def goal(self):
         return json.loads((self.root / ".orchestrate/one/parent.json").read_text())["goal"]
+
+    def test_a_run_with_a_reader_stays_strict_when_another_conversation_takes_it_over(self):
+        self.use("two")
+        self.plan({**HandedOn.research}, {**HandedOn.review}, rootSlug="two", repoUrl=None, baseBranch=None,
+                  acceptanceCriteria=["Do not invent a date"])
+        self.ok("init", "--goal", self.goal())
+        self.ok("takeover", "--from", "lead", writer="new")
+        self.assertIs(self.state()["run"]["reader"], True)
+
+    def test_init_refuses_a_name_discovery_never_saved(self):
+        goal = self.goal()
+        for number, name in enumerate(("Claude", "ClaudeCode", "Amp CLI", "Tidewatr", "", " ")):
+            with self.subTest(name=name):
+                self.harness = None
+                self.use(f"refused{number}")
+                self.plan(self.research, self.review, rootSlug=f"refused{number}", repoUrl=None, baseBranch=None,
+                          acceptanceCriteria=["Do not invent a date"])
+                why = self.refused("init", "--goal", goal, "--harness", name)
+                self.assertIn("harness-discovery", why)
+                self.assertFalse((self.workspace / "state.json").exists())
+
+    def test_another_harnesses_variable_does_not_send_the_run_to_that_reader(self):
+        claim = self.claim(self.ask())
+        self.env["AMP_CURRENT_THREAD_ID"] = "other"
+        why = self.reconcile(claim, "message-1", call=self.refused)
+        self.assertIn("original host observation unavailable", why)
+        self.assertNotRegex(why, ONE_HARNESS)
+
+    def test_a_run_set_up_for_that_reader_is_still_sent_to_it(self):
+        for harness in ("Amp", "amp"):
+            with self.subTest(harness=harness):
+                self.harness = harness
+                self.doCleanups()
+                self.setUp()
+                claim = self.claim(self.ask())
+                self.env["AMP_CURRENT_THREAD_ID"] = "other"
+                why = self.reconcile(claim, "message-1", call=self.refused)
+                self.assertIn("requires the active lead in its own authenticated", why)
+                del self.env["AMP_CURRENT_THREAD_ID"]
 
     def test_a_session_that_reads_the_lead_outranks_the_name_it_was_given(self):
         with patch.dict(os.environ, {"CLAUDE_CODE_SESSION_ID": "lead"}):
@@ -371,6 +525,24 @@ class OwnAdapter(Unobserved):
         self.assert_word_refused()
         self.assertNotIn(LEADS_WORD, json.dumps(self.ok("next")) + self.resume_card())
 
+    def test_an_adapter_once_read_is_still_asked_when_no_longer_named(self):
+        for read in ("next", "resume", "quality"):
+            with self.subTest(read=read):
+                if read != "next":
+                    self.doCleanups()
+                    self.setUp()
+                self.use_current_adapter()
+                if read == "next":
+                    self.ok("next")
+                elif read == "resume":
+                    self.resume_card()
+                else:
+                    subprocess.run([sys.executable, "-B", SCRIPT.with_name("quality.py"), "freeze", self.workspace,
+                                    "--writer", "lead"], env=self.env, capture_output=True, text=True)
+                del self.env["ORCHESTRATE_OBSERVATIONS"]
+                self.assertIs(self.state()["run"]["reader"], True)
+                self.assert_word_refused()
+
     def test_a_word_taken_before_the_adapter_was_there_no_longer_counts(self):
         key = self.answered()
         self.link(key)
@@ -414,6 +586,8 @@ class NoReaderVeto(test_quality.Quality):
         super().setUp()
         for name in ADAPTERS:
             self.env.pop(name, None)
+        (self.root / ".nthplusio-skills/discovery.json").write_text(json.dumps(
+            {"schema_version": 2, "harnesses": {"Codex": {}}}))
 
     def link(self, key, where):
         self.ok("link-ruling", "--decision", key, "--purpose", "design", "--source-ref", where, "--principal", "owner",
@@ -430,10 +604,12 @@ class NoReaderVeto(test_quality.Quality):
         self.decide("veto", choice, "--ruling", "Use local time", "--where", "message-2")
         self.decide("supersede", old, "--by", choice)
         refused = self.check("R1").stderr
-        self.assertIn(f"ruling {choice} needs the original owner veto; record their words with decisions.py answer or "
-                      "veto, then run link-ruling --purpose design", refused)
+        self.assertIn(f"ruling {choice} needs the original owner veto", refused)
         self.assertNotRegex(refused, ONE_HARNESS)
-        self.link(choice, "message-2")
+        command, = re.findall(r"`([^`]+)`", refused)
+        done = subprocess.run(shlex.split(command.replace("<owner>", "owner")), env=self.env, capture_output=True,
+                              text=True, cwd=self.root)
+        self.assertEqual(done.returncode, 0, done.stderr)
         self.check("R1").check_returncode()
 
 

@@ -16,7 +16,7 @@ from persistence import Refusal
 
 CONFIRM = ("Show the current card and ask for a fresh direct reply without other instructions. "
            "Ask for the card number and letter, such as D7a. For a launch limit, show a new launch card "
-           "and offer the exact option as a button, including its number, letter and goal ID.")
+           "and offer the exact option as a ready-made reply, including its number, letter and goal ID.")
 REQUIREMENT_FORM = ("Ask 'Change requirement R1 in run <workspace> for goal <goal-id>?' with the options 'Keep: ' and the current "
                     "sentences, then 'Change to: ' and the new ones or 'Retire all of R1.' To add one, ask 'Add a requirement "
                     "to run <workspace> for goal <goal-id>?' with 'Add: ' and its text, and 'Add nothing.' Submit it on the "
@@ -896,7 +896,7 @@ def selections(run, host, source, *, recorded=None):
     elif limit or offers:
         if (not match or (not limit and another_choice(reply["text"], match.end(), shown))
                 or re.match(r"\s*(?:/|,|&|or\b|and\b)\s*" + LETTER + r"(?!\w)", reply["text"][match.end():], re.I)):
-            raise Refusal("A button must start with one numbered choice. " + CONFIRM)
+            raise Refusal("A ready-made reply must start with one numbered choice. " + CONFIRM)
         picks = {numbered: (match[2] or match[3]).lower()}
     elif not confirming:
         if (recorded and (key := recorded["decision"]) in shown
@@ -915,7 +915,7 @@ def selections(run, host, source, *, recorded=None):
                 raise Refusal(f"{key} asks for " + ("a lettered option." if entry["options"] else "the exact command on its card."))
             continue
         if offers and shown[key][1] not in offers:
-            raise Refusal("The current card did not offer this button. " + CONFIRM)
+            raise Refusal("The current card did not offer this reply. " + CONFIRM)
         if (offers and not named_button) or entry["question"].startswith(LIMIT):
             if key != numbered or not quotes_option(entry, letter, reply["text"][match.end():]):
                 raise Refusal("The owner must quote the selected option. " + CONFIRM)

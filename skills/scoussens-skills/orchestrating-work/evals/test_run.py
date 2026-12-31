@@ -274,6 +274,23 @@ class Workspace(unittest.TestCase):
         (self.root / ".nthplusio-skills" / "discovery.json").write_text(json.dumps(saved))
 
 
+class FlagsAreNotValues(unittest.TestCase):
+    def test_an_option_of_several_values_never_takes_the_flag_that_follows(self):
+        """Some Python versions hand such an option the flag after its earlier values, which would then be saved."""
+        for script, command, option, values in (
+                ("run.py", "review-decisions", "--area", ("D1", "affects", "--defer=D2")),
+                ("run.py", "review-decisions", "--change", ("D1", "abc", "retain", "--defer=D2")),
+                ("run.py", "review-decisions", "--reconsider", ("D1", "retain", "-h")),
+                ("run.py", "observe", "--inbox", ("T-1", "--scope=workers")),
+                ("quality.py", "check", "--control", ("a refusal", "--method=ran it"))):
+            with self.subTest(option=option):
+                done = subprocess.run([sys.executable, "-B", str(SCRIPT.with_name(script)), command, "nowhere",
+                                       "--writer", "lead", option, *values], capture_output=True, text=True)
+                self.assertEqual(done.returncode, 2, done.stdout + done.stderr)
+                count = len(values)  # an older argparse stops at the flag itself and says so in its own words
+                self.assertRegex(done.stderr, f"{option}(: expected {count} arguments| takes {count} values)")
+
+
 class PlanRules(Workspace):
     def test_a_seat_that_names_no_model_stops_the_run(self):
         for model in ("inherit", "Default", "", None):
@@ -586,8 +603,8 @@ class TrustedState(Workspace):
         ("rootSlug", lambda s: s.clear()),
     ]
 
-    def refused_in_one_line(self, command, *args):
-        said = self.refused(command, *args)
+    def refused_in_one_line(self, command, *args, **kwargs):
+        said = self.refused(command, *args, **kwargs)
         self.assertEqual(len(said.strip().splitlines()), 1, said)
         self.assertNotIn("Traceback", said)
         return said
@@ -634,7 +651,7 @@ class TrustedState(Workspace):
 
     def test_nothing_is_saved_that_would_be_refused_on_the_way_back(self):
         self.plan(task("a"))
-        self.assertIn("run.harness must not be empty", self.refused_in_one_line("init", "--harness", ""))
+        self.assertIn("run.writer must not be empty", self.refused_in_one_line("init", writer=""))
         self.assertFalse((self.workspace / "state.json").exists())
 
     def test_the_schema_file_is_the_one_definition_the_script_checks_against(self):
@@ -994,9 +1011,9 @@ class AgentKinds(Workspace):
                 self.assertEqual(started["handleKinds"], ["background-agent", "task", "lead"])
         self.setUp()
         (self.root / ".nthplusio-skills" / "discovery.json").write_text(json.dumps(saved))
-        self.harness = "Grok"
-        warnings = self.start(task("a"))["warnings"]
-        self.assertTrue(any("harness-discovery has not been run for Grok" in w for w in warnings), warnings)
+        self.harness = None
+        self.plan(task("a"))  # part of an alias is another harness, which discovery has no record of
+        self.assertIn("no harness named 'Grok'", self.refused("init", "--harness", "Grok"))
 
     def test_with_two_delegate_kinds_the_dispatch_must_name_one(self):
         self.discover("Claude Code", delegate=[agent("background-agent"), agent("teammate")])

@@ -147,7 +147,7 @@ class UpgradeNumbered(test_intake.HistoricalCards):
         self.observe()
         for source, words in (("ignored", "a"), ("bare", "b"), ("M-original", "All recommended")):
             why = self.refused("reply-card", "--source-ref", source, "--principal", "owner", "--text", words, *self.writer())
-            self.assertIn("one button" if words == "All recommended" else "card number", why)
+            self.assertIn("one ready-made reply" if words == "All recommended" else "card number", why)
         self.assertEqual([(r["id"], r["part"]) for r in json.loads(self.lookup().stdout) if r["kind"] == "ruling"],
                          [("bare", "D1"), ("M-original", "D2")])
         self.ok("link-ruling", "--decision", "D1", "--purpose", "design", "--part", "D1",
@@ -547,7 +547,7 @@ class Upgrade(base.Workspace):
         self.assertFalse(inspected["amp"]["ok"])
         faults = self.cli("resume", *self.common, env={"ORCHESTRATE_RUN_PY": str(old)})["faults"]
         self.assertIn("run helper", str(faults))
-        self.assertIn("Amp hook", str(faults))
+        self.assertIn("installed plugin hook", str(faults))
         hook.unlink()
         self.assertTrue(self.recover("binding")["ok"])
         self.assertFalse(self.recover("migrate")["migrationRequired"])

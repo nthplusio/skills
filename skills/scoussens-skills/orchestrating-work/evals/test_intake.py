@@ -113,7 +113,7 @@ class SavedFile:
         at = ago(0)
         self.decided("The newer one", at)
         self.save_file(self.host, "The newer one", at, "planner", kind="ruling", purpose="budget", ceiling=None)
-        self.assertIn("offer the exact option as a button", self.link("budget").stderr)
+        self.assertIn("offer the exact option as a ready-made reply", self.link("budget").stderr)
         self.save_file(self.host, "The newer one", at, "planner", kind="ruling", purpose="design")
         done = self.link("design")
         self.assertEqual(done.returncode, 0, done.stderr)
@@ -639,7 +639,7 @@ class AmpCardReplies(CardFixture):
         for words in ("a", "D1a", "All recommended", "D1a. " + zero):
             with self.subTest(words=words):
                 self.publish(card, self.answer(words))
-                hint = "one button" if words == "All recommended" else "offer the exact option as a button"
+                hint = "one ready-made reply" if words == "All recommended" else "offer the exact option as a ready-made reply"
                 self.assertIn(hint, self.link(purpose="budget", reject=True))
                 self.refused("budget", "--decision", "D1", "--unlimited", *self.writer())
         answer = self.answer("D1a. " + release)
@@ -683,7 +683,7 @@ class AmpCardReplies(CardFixture):
         self.host_file.write_text(json.dumps({**host, "host": "Amp"}))
         why = self.refused("link-ruling", "--decision", "D1", "--purpose", "budget", "--conversation", "planner",
                            *self.source, *self.writer())
-        self.assertIn("offer the exact option as a button", why)
+        self.assertIn("offer the exact option as a ready-made reply", why)
         self.refused("budget", "--decision", "D1", "--unlimited", *self.writer())
 
     def test_ruling_before_lead_creation_does_not_reopen_old_requests(self):
@@ -844,7 +844,7 @@ class NumberedReplies(CardFixture):
         self.enter()
         self.assertFalse([r for r in json.loads(self.lookup().stdout) if r["kind"] == "ruling"])
         why = self.refused("reply-card", *self.source, "--part", "D2", "--text", "All recommended", *self.writer())
-        self.assertIn("one button", why)
+        self.assertIn("one ready-made reply", why)
 
     def test_review_sequences_cannot_create_an_unnamed_ruling(self):
         one = self.show(at=ago(5))
@@ -959,7 +959,7 @@ class NamedButtons(unittest.TestCase):
                     for key in keys:
                         why = case.refused("reply-card", "--source-ref", shortcut["protocolMessageID"], "--principal", "owner",
                                            "--text", shortcut["content"][0]["text"], "--part", key, *case.writer())
-                        self.assertIn("one button", why)
+                        self.assertIn("one ready-made reply", why)
                         self.assertIn("D7a, D8b", why)
                     self.assertEqual(path.read_bytes(), before)
                 case.publish(*messages, case.answer(words))
@@ -1095,13 +1095,13 @@ class RecordedBatches(unittest.TestCase):
             case.enter()
             case.ok(*call, "2", *case.writer())
         case.upgrade()
-        self.assertIn("one button", case.refused(*call, "3", *case.writer()))
+        self.assertIn("one ready-made reply", case.refused(*call, "3", *case.writer()))
         revised(case.ledger, "replace", "D1", now="Changed",
                 options=choices(("Use UTC", "Keep local time"), "It fits."), no_recommendation=None)
         case.ledger("render")
         case.enter()
         self.assertEqual(case.ok(*call, "2", *case.writer())["receipt"]["decision"], "D2")
-        self.assertIn("one button", case.refused(*call, "3", *case.writer()))
+        self.assertIn("one ready-made reply", case.refused(*call, "3", *case.writer()))
         voice["content"][0]["hidden"] = False
         case.publish(*messages)
         case.enter()
@@ -1370,7 +1370,7 @@ class AmpCardButtons(CardFixture):
             if i < 4:
                 self.publish(first, answer, card, repeat, self.answer("D2a", protocolMessageID="second"))
                 why = self.refused("reply-card", "--source-ref", "second", "--principal", "owner", "--text", "D2a", *self.writer())
-                self.assertIn("offer the exact option as a button", why)
+                self.assertIn("offer the exact option as a ready-made reply", why)
                 self.refused("budget", "--decision", "D2", "--unlimited", *self.writer())
                 self.assertEqual(self.ok("next")["launchBudget"]["ceiling"], 0)
                 self.refused("reserve", "--task", "dates")
@@ -3142,7 +3142,7 @@ class AmpAuthority(CardFixture):
             with self.subTest(message=message):
                 self.publish(message)
                 why = self.refused(*self.grant, *self.direct, *self.writer())
-                self.assertRegex(why, "amp-sources|inspect the non-text original|fresh direct")
+                self.assertRegex(why, "amp-sources|source lookup|inspect the non-text original|fresh direct")
 
     def test_only_fresh_scoped_originals_authorize_a_retry_and_effect(self):
         original = self.answer(self.message["content"][0]["text"])

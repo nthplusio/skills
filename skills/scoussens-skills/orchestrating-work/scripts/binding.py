@@ -110,7 +110,7 @@ def inspect(root, lead, *, skill=None, recorder=None, quality=None, hook_protoco
     amp = installed_amp(root)
     hooks = []
     if amp and not amp["ok"]:
-        hooks.append(f"Amp hook: expected protocol {HOOK_PROTOCOL} and {loaded}/scripts/run.py, "
+        hooks.append(f"installed plugin hook: expected protocol {HOOK_PROTOCOL} and {loaded}/scripts/run.py, "
                      f"observed {amp['protocol']} and {amp['runPy']}")
     if hook_protocol is not None or hook_skill is not None:
         if hook_protocol != HOOK_PROTOCOL or not hook_skill or Path(hook_skill).resolve() != loaded:

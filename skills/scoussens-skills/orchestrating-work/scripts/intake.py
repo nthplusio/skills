@@ -19,12 +19,13 @@ from persistence import Refusal
 
 
 recorded_view = ContextVar("recorded_view", default=False)
-NUMBERED_REPLY = "Offer one button listing every numbered answer, such as D7a, D8b."
+NUMBERED_REPLY = "Offer one ready-made reply listing every numbered answer, such as D7a, D8b."
 CLAUDE = "Claude Code"
 TYPIST = "local-user"  # Claude Code records that a person typed a message, not which person.
 # Where a lead looks up its originals, and the reference that lists the exact forms.
 LOOKUP = {"Amp": ("amp-sources", "references/amp.md"), CLAUDE: ("claude-sources", "references/claude-code.md")}
-LAUNCH_CARD = "In the lead thread, show a new launch card and offer the exact option as a button with its goal ID."
+LAUNCH_CARD = ("In the lead conversation, show a new launch card and offer the exact option as a ready-made reply with "
+               "its goal ID.")
 
 
 def all_recommended(words):
@@ -121,11 +122,12 @@ def amp_originals(thread, owner, since):
                                 check=True, timeout=EXPORT_SECONDS)
         export = json.loads(result.stdout)
     except subprocess.TimeoutExpired:
-        raise Refusal(f"amp threads export did not finish in {EXPORT_SECONDS} seconds; nothing was verified. A long "
-                      "thread needs about 2 GB of free memory to export. Stop heavy jobs or move large files out of "
-                      "/tmp, which an orb keeps in memory, then retry") from None
+        raise Refusal(f"the export of the lead conversation did not finish in {EXPORT_SECONDS} seconds; nothing was "
+                      "verified. A long conversation needs about 2 GB of free memory to export. Stop heavy jobs or move "
+                      "large files out of temporary storage that is held in memory, then retry") from None
     except (OSError, subprocess.SubprocessError, ValueError):
-        raise Refusal("cannot verify the Amp owner or full lead thread export; restore access and retry amp-sources") from None
+        raise Refusal("cannot verify the owner or the full export of the lead conversation; restore access and retry the "
+                      "source lookup your adapter reference names") from None
     return classify_amp(export, thread, owner, since)
 
 
@@ -164,7 +166,7 @@ def classify_amp(export, thread, owner, since):
             or export.get("hasMore", False) is not False or not isinstance(export.get("meta", {}), dict)
             or export.get("meta", {}).get("deleted")
             or not isinstance(export.get("messages"), list) or not all(isinstance(m, dict) for m in export["messages"])):
-        raise Refusal("cannot verify the Amp owner or full lead thread export")
+        raise Refusal("cannot verify the owner or the full export of the lead conversation")
     created, observed = moment(since), datetime.now(timezone.utc)
     ids = Counter(m["protocolMessageID"] for m in export["messages"] if text(m.get("protocolMessageID")))
     messages = []
@@ -188,7 +190,8 @@ def classify_amp(export, thread, owner, since):
         at = moment(message.get("createdAt"))
         if at >= created and (type(version) is not int or version < 0 or message.get("deleted")
                               or message.get("truncated") or at > observed):
-            raise Refusal("incomplete or ambiguous original in the lead conversation; retry amp-sources")
+            raise Refusal("incomplete or ambiguous original in the lead conversation; retry the source lookup your "
+                          "adapter reference names")
         visible = [c for c in content if c.get("hidden") is not True]
         if meta.get("fromVoiceCall") is True:
             if any(c.get("type") != "text" or not isinstance(c.get("text"), str) for c in content):
@@ -245,7 +248,7 @@ def claude_snapshot(run):
 
     session = os.getenv("CLAUDE_CODE_SESSION_ID")
     if not leads(run, session):
-        raise Refusal("original host observation requires the active lead in its own Claude Code session")
+        raise Refusal("original host observation requires the active lead in its own session")
     lead, goal = run.lead, run.goal["id"]
     originals, prompts, rewound, timeline = _read_originals.get()(claude_messages.conversation, session, TYPIST)
     messages = [m.copy() for m in originals if moment(m["at"]) >= moment(lead["createdAt"])]
@@ -262,11 +265,11 @@ def amp_snapshot(run):
     """Ordinary requests carry no permission. Only a whole, unedited message can supply a control."""
     thread, owner = os.getenv("AMP_CURRENT_THREAD_ID"), os.getenv("AMP_USER_ID")
     if not leads(run, thread) or not text(owner):
-        raise Refusal("original host observation requires the active lead in its own authenticated Amp thread")
+        raise Refusal("original host observation requires the active lead in its own authenticated conversation")
     lead, goal = run.lead, run.goal["id"]
     owners = {p["principal"] for p in lead["principals"] if p["host"] == "Amp" and p["goal"] == goal}
     if owners and owner not in owners:
-        raise Refusal("the current Amp account does not own this goal")
+        raise Refusal("the current account does not own this goal")
     host = {"host": "Amp", "lead": lead["id"], "lineage": lead["lineage"], "ownershipRevision": lead["ownershipRevision"],
             "owners": {goal: [owner]}}
     if recorded_view.get():
@@ -348,6 +351,31 @@ def own_adapter(root, lead):
         return host
 
 
+def built_in(harness, saved):
+    """The reader of this recorder's own that the harness name means, by the names discovery saved, or None."""
+    key = harness_facts.find(saved, harness)
+    known = {harness_facts.slug(harness), *(harness_facts.names(key, saved[key]) if key else ())}
+    return next((name for name in READERS if harness_facts.slug(name) in known), None)
+
+
+def set_up_for(run):
+    """The built-in reader of the harness init recorded, or None for another harness. A run that recorded no name,
+    as one set up without --harness, means Amp's: its reader was tried before runs recorded one."""
+    harness = run.meta.get("harness")
+    try:
+        if harness is None:  # the lead's one inbox reads a view of its runs, which carries no harness
+            harness = json.loads((Path(run.workspace) / "state.json").read_bytes())["run"]["harness"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return "Amp"
+    if harness == "unknown":
+        return "Amp"
+    try:
+        saved = (harness_facts.load(run.meta["root"]) or {}).get("harnesses", {})
+    except ValueError:
+        saved = {}
+    return built_in(harness, saved)
+
+
 def reader_for(harness, saved, writer, adapter=None):
     """What init records as the run's reader: whether the lead's conversation can be read there, by this recorder or
     through the harness's adapter, which adapter is when init found its file. None, which takes nothing on the lead's
@@ -361,8 +389,7 @@ def reader_for(harness, saved, writer, adapter=None):
     evidence = facts.get("evidence") if isinstance(facts, dict) else None
     if isinstance(evidence, dict) and text(evidence.get("adapter")):
         return True
-    known = {harness_facts.slug(harness), *(harness_facts.names(key, facts) if key else ())}
-    return any(harness_facts.slug(name) in known for name in READERS)
+    return built_in(harness, saved) is not None
 
 
 def takes_leads_word(run):
@@ -401,7 +428,9 @@ def ledger_proof(run, entry, principal, conversation, part, source):
 def adapter(run):
     """Only the lead's adapter sets this environment. No command accepts a path or a claim of authorship."""
     live = lead_host(run)
-    if "ORCHESTRATE_OBSERVATIONS" not in os.environ and (live or os.getenv("AMP_CURRENT_THREAD_ID")):
+    # A variable another conversation left behind sends no run of another harness to that harness's reader.
+    inherited = not live and os.getenv("AMP_CURRENT_THREAD_ID") and set_up_for(run) == "Amp"
+    if "ORCHESTRATE_OBSERVATIONS" not in os.environ and (live or inherited):
         return READERS[live or "Amp"](run)
     path = Path(os.getenv("ORCHESTRATE_OBSERVATIONS", ""))
     try:
@@ -518,7 +547,7 @@ def observe(run, source, conversation, part, principal, *, rule=False, words=Non
     if len(matches) != 1:
         if host["host"] in LOOKUP:
             command, forms = LOOKUP[host["host"]]
-            raise Refusal(f"run intake.py {command} <workspace> in the lead thread; use --source-ref with the "
+            raise Refusal(f"run intake.py {command} <workspace> in the lead conversation; use --source-ref with the "
                           "unedited owner's message ID and --principal with its author. For missing scope, ask for "
                           f"one direct confirmation in the form in {forms}")
         raise Refusal("need one matching original host observation; reconcile missing or conflicting sources")
@@ -853,7 +882,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description="Inspect owner intake without printing the owner's words.")
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("amp-sources").add_argument("workspace", type=Path)
-    commands.add_parser("claude-sources", help="list the messages typed and the cards shown in this Claude Code session"
+    commands.add_parser("claude-sources", help="list the messages typed and the cards shown in this session"
                         ).add_argument("workspace", type=Path)
     confirm = commands.add_parser("confirm", help="render earlier design cards and rulings for the owner")
     confirm.add_argument("workspace", type=Path)
@@ -863,7 +892,7 @@ def main(argv=None):
     query.add_argument("--handle", required=True)
     query.add_argument("--message-id", help="require coverage through this host event")
     query.add_argument("--recorded", action="store_true", help="local only after resume; requires --message-id")
-    query.add_argument("--tool", help="Amp hook only: check whether pending work blocks this command or these paths")
+    query.add_argument("--tool", help="passed by an adapter's hook: whether pending work blocks this command or these paths")
     args = parser.parse_args(argv)
     if args.command == "pending":
         try:

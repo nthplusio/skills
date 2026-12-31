@@ -208,7 +208,7 @@ class ClaudeMessages(ClaudeSession):
         copy = self.file.parent.parent / "-other" / self.file.name
         copy.parent.mkdir()
         copy.write_text(self.file.read_text())
-        self.assertIn("one Claude Code session file", self.grant(ref, call=self.refused))
+        self.assertIn("one session file", self.grant(ref, call=self.refused))
         copy.unlink()
         self.grant(ref)
         self.file.unlink()
@@ -349,6 +349,35 @@ class ClaudeRequests(ClaudeSession):
         view = self.ok("next", writer=new)
         self.assertFalse(view["intakeRanges"]["lead"].get("gap"))
         self.assertEqual([i["source"] for i in view["intake"]], [self.rows[0]["uuid"]])
+
+
+class HandedToAReader(ClaudeSession):
+    """A run set up without a reader, then transferred to a lead whose session file the recorder reads."""
+    harness = "Codex"
+
+    def begin(self, slug, goal=None):
+        self.discover("Codex")
+        return super().begin(slug, goal)
+
+    def test_the_new_lead_has_no_word_to_give(self):
+        self.say("Start the run")
+        lead = json.loads(next((self.workspace.parent / "leads").glob("*.json")).read_text())["id"]
+        new = str(uuid.uuid4())
+        subprocess.run([sys.executable, "-B", str(SCRIPT), "resume", "--root", self.root, "--handle", SESSION],
+                       env=self.env, capture_output=True, check=True)
+        ref = self.say(f"Allow transfer on {lead} for goal {self.goal} to {new}")
+        grant = self.grant(ref, "transfer", lead, "--recipient", new)["grant"]["id"]
+        self.observe()
+        checkpoint = self.ok("reconcile")["checkpoint"]
+        done = self.run_cli("transfer", "--from", SESSION, "--checkpoint", checkpoint, "--grant", grant,
+                            "--writer", new, "--seen", self.ok("next")["token"])
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIs(self.state()["run"]["reader"], False)  # the old lead's session says nothing about the new one
+        self.env["CLAUDE_CODE_SESSION_ID"] = new
+        self.ok("reconcile", "--entry", "--writer", new)
+        del self.env["CLAUDE_CODE_SESSION_ID"]
+        self.assertIs(self.state()["run"]["reader"], True)
+        self.assertNotIn("rest on the lead's word", json.dumps(self.ok("next", writer=new)))
 
 
 class ClaudeSavedFile(test_intake.SavedFile, ClaudeSession):

@@ -667,6 +667,35 @@ def discovered(root):
         raise Refusal(f"{root}: {err}, then sync")
 
 
+def reader_again(run):
+    """A new writer whose conversation can be read makes the run stricter. Nothing here makes it looser."""
+    if run.meta.get("reader") is not False:
+        return False
+    intake = sibling("intake")
+    saved = (discovered(run.meta["root"]) or {}).get("harnesses", {})
+    adapter = intake.own_adapter(run.meta["root"], getattr(run, "lead", {}).get("id"))
+    if not intake.reader_for(run.meta["harness"], saved, run.meta["writer"], adapter):
+        return False
+    run.meta["reader"] = True
+    return True
+
+
+def keep_reader(workspace):
+    """A run that has read an adapter file for its lead has a reader from then on, whatever names the file later.
+    Called before a command reads the run, so the token and checkpoint it prints are of the run as saved."""
+    path = Path(workspace) / "state.json"
+    try:
+        if "ORCHESTRATE_OBSERVATIONS" not in os.environ or json.loads(path.read_bytes())["run"].get("reader") is not False:
+            return
+        with Lock(workspace):
+            run = Run(workspace)
+            if sibling("intake").own_adapter(run.meta["root"], getattr(run, "lead", {}).get("id")):
+                run.meta["reader"] = True
+                run.save()
+    except (Refusal, sibling("persistence").Refusal, OSError, ValueError, KeyError, TypeError, AttributeError):
+        pass  # a run the command cannot read either; the command says why
+
+
 def saved_facts(root, harness):
     """Snapshot the delegate operations from one harness-discovery entry."""
     harnesses = (discovered(root) or {}).get("harnesses", {})
@@ -1990,9 +2019,23 @@ class Run:
                           f"{referral}, or {nothing}.")
         return out
 
+    def leads_word(self):
+        """The line the owner and the lead are shown in a run that takes the lead's word, or None."""
+        if not sibling("intake").takes_leads_word(self):
+            return None
+        approval = getattr(self, "goal", {}).get("approval") or {}
+        what = "delivery and design rulings" if approval.get("verifiedBy") else "delivery, design rulings and goal approval"
+        return sibling("persistence").LEADS_WORD.format(run=self.workspace.name, what=what)
+
+    def link_command(self, ident, where):
+        """The command that links an answer or a veto on the lead's word, to run as printed."""
+        return (f"{CLI} link-ruling {shell_word(self.workspace.resolve())} --writer {shell_word(self.meta['writer'])} "
+                f"--seen {self.token} --decision {ident} --purpose design --source-ref "
+                f"{shell_word(where) if where else '<message>'} --principal <owner>")
+
     def unlinked_rulings(self):
-        """In a run that takes the lead's word, each answered ask of this run still to be linked: the command that
-        links it, and what holds its tasks until then."""
+        """In a run that takes the lead's word, each answered ask and vetoed choice of this run still to be linked: the
+        command that links it, and what holds its tasks until then."""
         goal = getattr(self, "goal", {})
         if not sibling("intake").takes_leads_word(self) or goal.get("status") != "open":
             return {}
@@ -2000,16 +2043,13 @@ class Run:
             scoped = sibling("repo_plan").decisions(self)
         except ValueError:  # the decision queue reports it
             return {}
-        out, ws = {}, shell_word(self.workspace.resolve())
+        out = {}
         for entry in scoped:
-            ident = entry["id"]
-            if ident in goal.get("rulings", {}) or sibling("decisions").in_force(entry) != "ruling":
+            ident, veto = entry["id"], entry["status"] == "vetoed" and not entry.get("supersededBy")
+            if ident in goal.get("rulings", {}) or not (veto or sibling("decisions").in_force(entry) == "ruling"):
                 continue
-            where = entry["ruling"]["where"]
-            command = (f"{CLI} link-ruling {ws} --writer {shell_word(self.meta['writer'])} --seen {self.token} --decision "
-                       f"{ident} --purpose design --source-ref {shell_word(where) if where else '<message>'} "
-                       "--principal <owner>")
-            out[ident] = (f"Link the owner's answer {ident}: `{command}`.",
+            out[ident] = (f"Link the owner's {'veto' if veto else 'answer'} {ident}: "
+                          f"`{self.link_command(ident, entry['ruling']['where'])}`.",
                           sibling("directives").unlinked(self, ident, "design"))
         return out
 
@@ -2185,7 +2225,8 @@ class Run:
         elapsed = round(hours_since(self.meta["startedAt"], self.at), 2)
         live = [r for r in self.rows.values() if r["status"] != "pruned"]
         active = [r for r in live if not self.superseded(r["name"])]  # a superseded task's replacements carry its work
-        notices = [sibling("persistence").LEADS_WORD] if sibling("intake").takes_leads_word(self) else []
+        leads_word = self.leads_word()
+        notices = [leads_word] if leads_word else []
         if budget and budget["reason"]:
             notices.append(budget["reason"] + " Record the owner's ruling with budget --decision D#.")
         if self.upgraded:
@@ -2342,7 +2383,7 @@ class Run:
                                              and not self.moved(r) for r in active)
             and (self.settings.get("seatPlan") or quality is None or quality.get("allCovered") is True),
             "acceptance": self.acceptance(quality, observed),
-            "attention": self.state["attention"], "notices": notices,
+            "attention": self.state["attention"], "notices": notices, "leadsWord": leads_word,
         }
         for item in out["toClose"]:
             if self.tracks_closeout or item["askOwner"]:
@@ -3369,6 +3410,16 @@ def plan_or_refuse(plan, settings, depth, kinds=None, run=None):
     return warnings
 
 
+class Values(argparse.Action):
+    """A repeatable option of several values, none of them a flag. Some Python versions hand such an option the flag
+    that follows its earlier values, which would then be stored as the last."""
+
+    def __call__(self, parser, namespace, values, option_string=None):
+        if any(value.startswith("--") or value.startswith("-") and " " not in value for value in values):
+            parser.error(f"{option_string} takes {len(values)} values, {', '.join(self.metavar)}, and none is a flag")
+        setattr(namespace, self.dest, [*(getattr(namespace, self.dest) or []), values])
+
+
 def cmd_init(args):
     workspace = Path(args.workspace)
     plan = read_json(workspace / "plan.json", "plan.json")
@@ -3387,8 +3438,14 @@ def cmd_init(args):
     persistence = sibling("persistence")
     lead = persistence.find_lead(persistence.records_of(workspace), args.writer)[0]
     adapter = sibling("intake").own_adapter(root, lead["id"] if lead else persistence.lead_id(args.writer))
-    reader = sibling("intake").reader_for(args.harness, (discovered(root) or {}).get("harnesses", {}), args.writer,
-                                          adapter)
+    saved = (discovered(root) or {}).get("harnesses", {})
+    reader = sibling("intake").reader_for(args.harness, saved, args.writer, adapter)
+    # A misspelt name must not pass for a harness without a reader.
+    if not (args.harness == "unknown" or sibling("intake").built_in(args.harness, saved)
+            or harness_facts.find(saved, args.harness) is not None):
+        names = f" ({', '.join(saved)})" if saved else ""
+        raise Refusal(f"discovery has no harness named {args.harness!r}, so nothing was set up: run harness-discovery "
+                      f"for this harness, or pass --harness with the name it saved{names}")
     warnings = plan_or_refuse(plan, settings, args.depth, agents["kinds"]) + renamed
     snapshot_policy(settings, plan, root)
     settings["seatPlan"] = any(t.get("seat") for t in plan["tasks"])
@@ -4490,6 +4547,7 @@ def cmd_takeover(args):
                           "writer's handle grants nothing. Ask the owner for a transfer grant to a new handle")
         run.meta["writer"] = args.writer
         run.meta.pop("watchdog", None)
+        reader_again(run)
         run.attention(f"takeover: {args.writer} took the run over from {old}")
         run.save()
         return {"ok": True, "writer": args.writer, "from": old}
@@ -4763,6 +4821,8 @@ def report_text(run, out):
     lines = [f"# {head}: {run.meta['runId']}", "", f"Goal: {goal[0] if goal else '(none on record)'}", "",
              f"As of {now()[:16].replace('T', ' ')} UTC. {len(live)} task(s): {tally or 'none'}"
              f"{f'; {pruned} removed from the plan' if pruned else ''}.", ""]
+    if out["leadsWord"]:
+        lines += [out["leadsWord"], ""]
     if "lifecycle" in out:
         inventory = out["lifecycle"]["counts"]
         backup = out["backup"]
@@ -4991,7 +5051,8 @@ def cmd_report(args):
         run.plan_current()
         out = run.write_views(reported=True)
         sibling("persistence").saved(run.workspace)
-    return {"ok": True, "report": str(run.report_path()), "status": str(run.status_path()), "settled": out["settled"]}
+    return {"ok": True, "report": str(run.report_path()), "status": str(run.status_path()), "settled": out["settled"],
+            **({"leadsWord": out["leadsWord"]} if out["leadsWord"] else {})}
 
 
 def handoff_problems(text, verifier=False, target=None, candidate=None):
@@ -5433,10 +5494,11 @@ def cmd_status(args):
     with Lock(args.workspace):
         run = Run(args.workspace)
         run.plan_current()
-        run.write_views(link_prefix=args.link_prefix, status_out=args.out)
+        out = run.write_views(link_prefix=args.link_prefix, status_out=args.out)
         sibling("persistence").saved(run.workspace)
     path = Path(args.out) if args.out else run.status_path()
-    return {"ok": True, "status": str(path), "tasks": len(run.rows)}
+    return {"ok": True, "status": str(path), "tasks": len(run.rows),
+            **({"leadsWord": out["leadsWord"]} if out["leadsWord"] else {})}
 
 
 # --------------------------------------------------------------------------
@@ -5568,6 +5630,8 @@ def cmd_reconcile(args):
             data = lifecycle_data(run)
             lc.start_epoch(data, args.writer)
             lc.save(run.workspace, data)
+            if reader_again(run):  # after a transfer, the new writer's first own command
+                run.save()
     run = Run(args.workspace)
     data = lifecycle_data(run)
     view = sibling("eligibility").read(run, data)
@@ -6060,6 +6124,7 @@ def cmd_transfer(args):
             local = lifecycle_data(other)
             ownership = lc.transfer(local, old, args.writer, grant["id"], digest)
             other.meta["writer"] = args.writer
+            reader_again(other)
             other.meta.pop("watchdog", None)  # the new writer opts in again with sync --watchdog
             other.meta["revision"] += 1
             other.attention(f"transfer: {args.writer} replaced {old} on grant {grant['id']}")
@@ -6140,6 +6205,8 @@ def status_record(run, out, link_prefix=None):
         publication = out["decisions"].get("publication")
         if publication and not publication["ready"]:
             notice.append(f"Decision page not current. {publication['action']}")
+    if out["leadsWord"]:
+        notice.append(out["leadsWord"])
     record["notice"] = " ".join(notice)
     history = [f"{at[:16].replace('T', ' ')} UTC: {what}" for at, what in recent_changes(run)]
     if history:
@@ -6329,9 +6396,9 @@ def build_parser():
     command("next", cmd_next)
     command("plan-record", cmd_plan_record, writes=True)
     p = command("review-decisions", cmd_review_decisions, writes=True)
-    p.add_argument("--area", nargs=3, action="append", default=[], metavar=("ID", "KIND", "DETAIL"))
-    p.add_argument("--change", nargs=4, action="append", default=[], metavar=("ID", "DIGEST", "ACTION", "REASON"))
-    p.add_argument("--reconsider", nargs=3, action="append", default=[], metavar=("ID", "ACTION", "REASON"))
+    p.add_argument("--area", nargs=3, action=Values, default=[], metavar=("ID", "KIND", "DETAIL"))
+    p.add_argument("--change", nargs=4, action=Values, default=[], metavar=("ID", "DIGEST", "ACTION", "REASON"))
+    p.add_argument("--reconsider", nargs=3, action=Values, default=[], metavar=("ID", "ACTION", "REASON"))
     p.add_argument("--impact", required=True)
     p.add_argument("--defer", action="append", default=[])
     p = command("keep-citation", cmd_keep_citation, writes=True)
@@ -6411,7 +6478,7 @@ def build_parser():
     p.add_argument("--model", help="the model the agent runs on, when it differs from the plan")
     p.add_argument("--branch")
     p.add_argument("--start-commit", help="the commit the agent started from, when not what startingRef names now")
-    p.add_argument("--where", help="where the agent works, such as a worktree path, its own orb or this checkout")
+    p.add_argument("--where", help="where the agent works, such as a worktree path, its own sandbox or this checkout")
     p.add_argument("--route", choices=("shared", "push", "transfer"),
                    help="how the starting work reached it: it shares your checkout, a pushed branch, or the harness's "
                         "file transfer")
@@ -6552,7 +6619,7 @@ def build_parser():
     p = command("observe", cmd_observe, writes=True)
     p.add_argument("--source", required=True, help="what showed the workers, such as the host tool that listed them")
     p.add_argument("--file", required=True, help="JSON: the workers as the host listed them")
-    p.add_argument("--inbox", nargs=2, action="append", default=[], metavar=("HANDLE", "FILE"),
+    p.add_argument("--inbox", nargs=2, action=Values, default=[], metavar=("HANDLE", "FILE"),
                    help="recover an unprepared start with the unedited brief saved by this worker")
     p.add_argument("--partial", action="store_true", help="the listing missed pages or workers the host could not show")
     p.add_argument("--scope", default="workers", help="workers for every related worker, or handle:<id> for one")
@@ -6620,6 +6687,11 @@ def main(argv=None):
             print(text)
         return 0
     try:
+        if args.command == "resume":
+            for workspace in sibling("persistence").run_dirs(Path(args.root).resolve() / ".orchestrate"):
+                keep_reader(workspace)
+        elif hasattr(args, "workspace"):
+            keep_reader(args.workspace)
         if args.command == "next" or (args.command == "stop-check" and args.wake != "schedule"):
             view = intake.recorded_view
             token = view.set(True)

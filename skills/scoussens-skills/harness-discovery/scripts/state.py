@@ -246,6 +246,9 @@ def check_discovery(discovery):
             for field in fields:
                 if facts[section][field] is not None:
                     text(facts[section][field], f"{name}.{section}.{field}")
+        adapter = facts["evidence"].get("adapter")  # absent in an entry saved before it was recorded
+        if adapter is not None:
+            text(adapter, f"{name}.evidence.adapter")
         if facts["delegates"]["workspace_model"] not in ("shared", "isolated", "selectable", "unknown"):
             raise ValueError("delegates.workspace_model must describe workspace sharing")
         for field in ("blocks_caller", "follow_up"):

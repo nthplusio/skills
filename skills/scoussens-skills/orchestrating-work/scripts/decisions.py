@@ -2533,7 +2533,7 @@ def cmd_answer(args):
     if entry["shown"] is None:
         raise Refusal(f"{entry['id']}'s current card is not recorded as shown, so the owner has not seen what they "
                       f"would be answering; show them the card, record it with shown {entry['id']} --where <a link to "
-                      f"your reply, or this thread's link or id>, then answer")
+                      f"your reply, or this conversation's link or id>, then answer")
     if claimed(entry):
         raise Refusal(f"{unconfirmed(entry['id'])}, then answer")
     own = args.choice == "other" or args.holds is not None
@@ -4026,7 +4026,7 @@ def build_parser():
     p.add_argument("--status", action="append", choices=STATUSES)
     p.add_argument("--unshown", action="store_true", help="only open asks and standing choices not yet shown")
     p.add_argument("--not-shown-in", metavar="WHERE", help="only open asks and standing choices whose last showing's "
-                   "--where does not contain WHERE, such as this thread's id")
+                   "--where does not contain WHERE, such as this conversation's id")
     p.add_argument("--json", action="store_true", help="print the full entries, every field included")
     p = command("check", cmd_check, help="check the ledger, or with --docs what cites a superseded decision")
     p.add_argument("--docs", metavar="PATH", help="list each superseded decision the Markdown at or under PATH "
