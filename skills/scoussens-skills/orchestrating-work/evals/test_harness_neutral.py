@@ -5,6 +5,7 @@ reader never takes the lead's word, whatever the environment holds."""
 import json
 import os
 import re
+import shlex
 import subprocess
 import sys
 import unittest
@@ -245,6 +246,21 @@ class NoReader(Unobserved):
         line, = [n for n in self.ok("next")["notices"] if LEADS_WORD in n]
         self.assertNotRegex(line, ONE_HARNESS)
         self.assertEqual(json.loads(self.resume_card())["leadsWord"], line)
+
+    def test_an_unlinked_answer_is_the_leads_next_step_and_not_the_owners_block(self):
+        key = self.answered()
+        self.observe()
+        report = json.loads(self.run_cli("stop-check").stdout)
+        self.assertEqual((report["verdict"], report["blocked"]), ("continue", None))
+        self.assertNotIn("the owner or host", [g.get("party") for g in report["gates"]])
+        step = report["next"]["do"]
+        self.assertIn(f"--decision {key} --purpose design --source-ref message-2", step)
+        command, = re.findall(r"`([^`]+)`", step)
+        done = subprocess.run(shlex.split(command.replace("<owner>", "owner")), env=self.env, capture_output=True,
+                              text=True, cwd=self.root)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(self.held(), [key])
+
 
 class Reader(Unobserved):
     """A run set up for a harness with a reader, and then none of its session variables."""

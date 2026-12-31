@@ -1969,6 +1969,29 @@ class Run:
                           f"{referral}, or {nothing}.")
         return out
 
+    def unlinked_rulings(self):
+        """In a run that takes the lead's word, each answered ask of this run still to be linked: the command that
+        links it, and what holds its tasks until then."""
+        goal = getattr(self, "goal", {})
+        if not sibling("intake").takes_leads_word(self) or goal.get("status") != "open":
+            return {}
+        try:
+            scoped = sibling("repo_plan").decisions(self)
+        except ValueError:  # the decision queue reports it
+            return {}
+        out, ws = {}, shell_word(self.workspace.resolve())
+        for entry in scoped:
+            ident = entry["id"]
+            if ident in goal.get("rulings", {}) or sibling("decisions").in_force(entry) != "ruling":
+                continue
+            where = entry["ruling"]["where"]
+            command = (f"{CLI} link-ruling {ws} --writer {shell_word(self.meta['writer'])} --seen {self.token} --decision "
+                       f"{ident} --purpose design --source-ref {shell_word(where) if where else '<message>'} "
+                       "--principal <owner>")
+            out[ident] = (f"Link the owner's answer {ident}: `{command}`.",
+                          sibling("directives").unlinked(self, ident, "design"))
+        return out
+
     def follow_up_step(self, item):
         ident = item["id"]
         if item["kind"] == "ruling":
@@ -2369,7 +2392,7 @@ class Run:
                         row["verification"], (row["reserved"] or {}).get("reuse"), (row["inspected"] or {}).get("state")]
                  for name, row in self.rows.items()}
         follow = out["obligations"]["followUps"]
-        unfollowed = self.unfollowed_rulings()
+        unfollowed, unlinked = self.unfollowed_rulings(), self.unlinked_rulings()
         snapshot = {
             "view": out, "scope": {"goal": getattr(self, "goal", {}).get("id"), "run": self.workspace.name},
             "plan": self.meta["planDigest"], "tasks": tasks, "checks": checks, "prefix": self.prefix,
@@ -2380,6 +2403,8 @@ class Run:
             "effects": operations, "effectTargets": {target for _, target, _ in operations.values()},
             "followUps": {i["id"]: self.follow_up_step(i) for i in follow if i["state"] == "actionable"},
             "unfollowed": unfollowed, "reader": not sibling("intake").takes_leads_word(self),
+            "unlinked": {key: step for key, (step, _) in unlinked.items()},
+            "linking": {held for _, held in unlinked.values()},
             "referrals": {i["id"]: f"Record the answer with `{self.decisions_cli('resolve', i['id'], '--outcome <answer>')}`."
                           for i in follow if i["state"] == "referred"},
             "steps": self.steps(out), "ledgerCheck": self.decisions_cli("check"), "retireHold": RECOVERY_HOLD,

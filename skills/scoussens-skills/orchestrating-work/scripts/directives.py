@@ -60,12 +60,16 @@ def keep(run, decision, proof):
     return old
 
 
+def unlinked(run, decision, purpose):
+    lacks = "is not linked to this goal" if intake.takes_leads_word(run) else "needs a current original observation"
+    return f"{decision} {lacks}; use link-ruling --purpose {purpose}"
+
+
 def authority(run, decision, purpose, **fields):
     link = getattr(run, "goal", {}).get("rulings", {}).get(decision)
     if not link or link["ruling"] != quality.fingerprint(run.ledger, decision):
         card = f". {amp_cards.REQUIREMENT_FORM}" if purpose == "amend" and intake.lead_host(run) else ""
-        lacks = "is not linked to this goal" if intake.takes_leads_word(run) else "needs a current original observation"
-        raise Refusal(f"{decision} {lacks}; use link-ruling --purpose {purpose}{card}")
+        raise Refusal(unlinked(run, decision, purpose) + card)
     old = link["observation"]
     if purpose == "amend" and "ampStamp" in old["permission"] and old["permission"].get("purpose") != purpose:
         raise Refusal(f"{decision} does not approve a change to a requirement. {amp_cards.REQUIREMENT_FORM}")
