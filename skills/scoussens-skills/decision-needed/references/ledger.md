@@ -16,7 +16,7 @@
 
 A repository has one ledger: `.nthplusio-skills/decisions.json` at the root of its Git repository, the file every command uses when you pass no `--ledger`. Every skill records owner decisions there. `tracking-projects` and `orchestrating-work` read this same file and keep no list of their own; a run's recorder holds a task when an open ask blocks `<rootSlug>/<task>`, with `rootSlug` from the run's `plan.json`. A run has no `decisions.json` of its own.
 
-From another checkout or a linked worktree, pass `--ledger` with the run root's shared ledger. The target repository controls its path and publication policy. Without that flag you read the current checkout. For a run outside Git, use the explicit `.nthplusio-skills` ledger path the recorder prints, even from a checkout. For other standalone files, run outside Git with `--ledger PATH` in a dedicated directory. Outside any repository the explicit path selects local delivery unless a document is required or already published. To rename the ledger, move it and its matching notes directory together and set `ledger` to `decisions-<name>.json` under `.nthplusio-skills` through `configuring-skills`. Keep archives outside the `decisions-*.json` pattern. The first save creates the ledger and `decisions.md`. Each save keeps the previous ledger as a `.bak` beside it.
+From another checkout or a linked worktree, pass `--ledger` with the run root's shared ledger. The target repository controls its path and publication policy. Without that flag you read the current checkout. For a run outside Git, use the explicit `.nthplusio-skills` ledger path the recorder prints, even from a checkout. For other standalone files, run outside Git with `--ledger PATH` in a dedicated directory. Outside any repository the explicit path selects local delivery unless a document is required or already published. To rename the ledger, move it and its matching notes directory together and set `ledger` to `decisions-<name>.json` under `.nthplusio-skills` through `configuring-skills`. Keep archives outside the `decisions-*.json` pattern. The first save creates the ledger and `decisions.md`. A save of a one-file ledger keeps the previous one as a `.bak` beside it.
 
 Only repository settings control `decisions.ledger` and `decisions.publication`. In `auto` (default), run `publication --document` for a hosted destination. `publication --file` requires discovery to list only local or empty destinations across the repository's harnesses. Missing or unknown mappings require discovery. `document` requires an upload. `file` selects Markdown delivery without discovery. A document requirement or published URL persists across sessions and takes precedence over local delivery. Give the owner a link they can open.
 
@@ -24,15 +24,20 @@ One ledger serves every skill inside one access boundary. Confidentiality comes 
 
 Each decision can have a notes file, `decisions/<id>.md` beside the ledger, so `.nthplusio-skills/decisions/D4.md` for the default ledger. The directory takes the ledger file's name without `.json`, so a ledger passed as `--ledger release.json` keeps its notes in `release/`. It holds what the card leaves out. The script creates it and the card names it; what goes in it is yours to write.
 
-Commit the ledger with the work it belongs to: the repository tracks `decisions.json` and the notes files in Git, and ignores `decisions.json.bak`, `decisions.json.tmp` and the two rendered pages, `decisions.md` and `decisions-notes.md`, which `render` writes from them.
+Commit the ledger with the work it belongs to: the repository tracks `decisions.json`, the records and the notes files in Git, and ignores `decisions.json.bak`, `decisions.json.tmp` and the two rendered pages, `decisions.md` and `decisions-notes.md`, which `render` writes from them.
 
 ## After a merge
 
-Two branches can each add `D7`. Every command refuses a ledger with a repeated id, or with a `nextId` that is not above every id, and names the id, as in `entries[7].id repeats D7`; a file that still holds Git's conflict markers is refused too. Do not restore `decisions.json.bak`: it is not tracked and holds only this side's last save, so it loses both branches' new entries. Repair the file itself:
+Two branches can each add `D7`. Every command then refuses the ledger and names the repair. Do not restore `decisions.json.bak`: it is not tracked and loses both branches' new entries.
 
-1. Delete any conflict-marker lines (`<<<<<<<`, `=======`, `>>>>>>>`) and keep the entries of both sides. Give each entry from the branch merged in that repeats an id the next free number, starting above the highest id in the file. Renumber any replacement chain in order so each successor has a higher number. Rename each affected notes file, renumber follow-ups (`D7.1` becomes `D9.1`) and correct `after`, `supersededBy.by` and `replaces` references on that branch. Two branches that each wrote `decisions/D7.md` conflict there too: keep both files, one under each id.
+**Version 8**, one record per decision: the branches conflict on `decisions/D7.json`. Run the commands the refusal prints: they keep one decision as `D7` and save the other under the next free number, then `renumber` it. `renumber D9` gives the record `D9.json` the number of its file name, with its follow-ups and replacement link, and names the records that still cite the old number. Change the ones that meant the moved decision.
+
+**Version 7**, one file: repair the file itself.
+
+1. Delete any conflict-marker lines and keep the entries of both sides. Give each entry from the branch merged in that repeats an id the next free number above the highest id. Renumber its follow-ups (`D7.1` becomes `D9.1`) and that branch's `after`, `supersededBy.by` and `replaces` references.
 2. Set `nextId` one above the highest id.
-3. Run `check` until it prints ok, then tell the owner which ids changed.
+
+Either way, move a replacement chain in order, so each successor has a higher number, give each decision its own notes file, run `check` until it prints ok, then tell the owner which ids changed.
 
 ## Commands
 
@@ -78,6 +83,7 @@ A flag value that starts with `-` needs the `--flag=VALUE` form. Ids are `D1`, `
 - `list [--status STATUS]... [--unshown] [--not-shown-in WHERE] [--json]` prints one line per entry, the open asks first in [priority order](#priority-order) and the rest as recorded, and nothing when the ledger is empty. `--status` takes `open`, `answered`, `withdrawn`, `standing`, `vetoed` or `superseded`. `--unshown` keeps the open asks and standing choices whose card is not yet shown, and marks a claimed one `claimed, delivery unconfirmed`. `--not-shown-in` keeps the open asks and standing choices whose last `shown --where` does not contain WHERE, such as this thread's id, so in a new thread it returns the cards shown only in an earlier one. A card last shown on the page that is still the ledger's `published` address is not returned, whatever thread asks: that page is the owner's document. Once `publish` records another address or `--clear` removes it, the card is returned again. `--json` prints whole entries, every field and ruling included, with each `shown.where`.
 - `check` validates the ledger and replacement links, counts entries and names each replaced ask and its successor. It flags open asks that predate card fields or have stale `--after` lists.
 - `summary` prints the summary line.
+- `migrate` moves the ledger to [version 8](#a-ledger-from-an-earlier-version). `renumber ID` repairs a record [after a merge](#after-a-merge).
 
 `decisions.py` with no arguments prints every command; `decisions.py <command> --help` gives one command's flags.
 
@@ -145,7 +151,9 @@ A recommendation built from an option and `--because` has the `--recommendation`
 
 ## A ledger from an earlier version
 
-Today's file is `schemaVersion` 7. Version 6 had no replacement links between unanswered asks. A withdrawal stays a withdrawal even if its reason mentions another number. Version 5 came in two shapes: one lacked each entry's `consequences` and `supersededBy`, the other its `determination`. Version 4 lacked all three, version 3 also lacked `after`, and version 2 also lacked the page's links and the address of published notes. Every command still reads any of them, and the first command that saves rewrites it as version 7: each entry gains only the fields it lacks, a `determination` of null, no follow-ups on an ask still open or a choice that stands, and `consequences` of null on a ruling made before follow-ups were tracked. It changes nothing an entry held and prints one `note:` line on standard error.
+At `schemaVersion` 7 `decisions.json` holds every entry. At 8 it holds only the page's settings, and each entry is a record, `decisions/<id>.json` beside its notes file; a save writes only the records that changed and keeps no `.bak`. Never edit a record by hand except as After a merge says. Every command works the same on both, and only `migrate` moves a ledger from 7 to 8. First update these skills in every checkout that uses the ledger: an older copy refuses version 8, which holds a run's launches. `migrate` refuses while an open card is claimed, while a copy in the repository is older, or if a card the owner saw would print other text. It keeps the old file as `decisions.json.bak`. Commit `decisions.json` and the records together.
+
+Every command still reads versions 1 to 6, and the first command that saves rewrites one as version 7. It changes nothing an entry held.
 
 Version 1 stored each card as free text. Every command still reads such a file. The first command that saves rewrites it as version 7, moves each earlier card into that entry's notes file under "Card as first shown", and prints one `note:` line on standard error; `decisions.json.bak` holds the file as it was. Commit the rewritten ledger and the new notes files together.
 
@@ -174,7 +182,7 @@ A refusal is one line on standard error starting `error: `. If the message says 
 - `edit` on an answered, withdrawn or vetoed entry: `add` a new entry instead.
 - `answer D1 needs the owner's own words`: pass the ruling; blank text counts as missing.
 - A ledger that does not fit the schema, or is not valid JSON: the message names the field at fault and, when one exists, the `.bak` copy from before the last save. Restore that copy rather than editing the file by hand.
-- A repeated id, a `nextId` not above every id, or Git's conflict markers: a merge did this, and the message says how to repair the file itself, as [After a merge](#after-a-merge) does. It never names the `.bak`, which would lose both branches' entries.
+- A repeated id, a record that says it is another decision, a `nextId` not above every id, or Git's conflict markers: a merge did this. Follow the message and [After a merge](#after-a-merge).
 - `consequence` on an open ask: the owner has not ruled, so there is nothing yet to set in motion; show the card, record the ruling with `answer`, then record the follow-up.
 - `--evidence for implemented D4.1 only claims the result`: say what was run or seen, in at least three words, such as `PR 14 merged to main` or `ran npm test, 41 passed`. `--evidence repeats the evidence of the change`: verification is a different check from the change.
 - `D4.1 is open; work is verified only after it is implemented`: run `implemented` first. `implemented` and `verified` take work; `resolve` takes a referral.
