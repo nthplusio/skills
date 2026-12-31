@@ -88,7 +88,7 @@ If `next` names missing full brief terms, recover the issue record for that dige
 
 ## A store makes the role survive losing the workspace
 
-Without a store, recovery is local-only: losing the workspace loses the role. `next` and `resume` say so under `storage`. Then hold any effect whose intent you could not recover, except archiving a [finished, safe worker](lifecycle.md#each-effect-runs-once-intent-check-execute-settle).
+Without a store, recovery is local-only: losing the workspace loses the role. `next` and `resume` say so under `storage`. Then hold any effect whose intent you could not recover, except archiving an [integrated worker](lifecycle.md#each-effect-runs-once-intent-check-execute-settle).
 
 Configure `ORCHESTRATE_STORE` on the receiving host and hook environment, outside the workspace. A one-time `--store` cannot guide a replacement host. Without that setting or a supplied locator, total-loss recovery is not automatic. If local history conflicts with the checkpoint, restore into an empty root before reconciling. Never merge the two by file age.
 

@@ -5357,8 +5357,9 @@ RECOVERY_HOLD = ("Hold external effects until a verified durable checkpoint exis
 
 def store_hold(run, action, target, storage, hold=RECOVERY_HOLD):
     """Why this effect waits for a current store, or None. Local-only recovery lets one effect through: archiving
-    a worker whose result the run already holds, since the host still shows whether it happened if the record is
-    lost. archive_gate has the other closing rules, unique evidence among them."""
+    a worker whose file changes are integrated, so its result stays in the repository if the workspace and its
+    records are lost. A handoff alone would be lost with them. archive_gate has the other closing rules, unique
+    evidence among them."""
     if storage and storage.get("current"):
         return None
     if action != "archive" or not storage or storage.get("class") != "local-only":
@@ -5375,7 +5376,9 @@ def store_hold(run, action, target, storage, hold=RECOVERY_HOLD):
             why = f"{name} attempt {entry['attempt']} did not finish"
         elif not (path and (run.workspace / path).is_file()):
             why = f"{name} attempt {entry['attempt']} has no saved handoff"
-        elif wrote and not (run.integrated(row) and row["integration"]["attempt"] == entry["attempt"]):
+        elif not wrote:
+            why = f"{name} attempt {entry['attempt']} changed no files, so its handoff is its only result"
+        elif not (run.integrated(row) and row["integration"]["attempt"] == entry["attempt"]):
             why = f"{name} attempt {entry['attempt']} changed files and is not recorded as integrated"
     return why and f"{target} cannot close without a durable store: {why}. {RECOVERY_HOLD}"
 

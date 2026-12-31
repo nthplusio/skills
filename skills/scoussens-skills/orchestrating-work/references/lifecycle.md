@@ -118,7 +118,7 @@ Follow [original authority](intake.md) before granting, revoking or acting. Only
 run.py record-close <workspace> --writer <you> --seen <token> --evidence <observation id>
 ```
 
-**New effects:** check `next.storage.current`. With local-only recovery, `archive` still works for a dispatched worker whose attempts finished, whose handoffs are saved, which holds no unique evidence and whose work is integrated or changed no files. Otherwise use `resume --store` with an approved [private store](recovery.md) and observe again, or report held targets and remaining capacity.
+**New effects:** check `next.storage.current`. With local-only recovery, `archive` works only for a dispatched worker with finished attempts, saved handoffs, no unique evidence and integrated file changes, since the repository keeps that result. Otherwise use `resume --store` with an approved [private store](recovery.md) and observe again, or report held targets and remaining capacity.
 
 Archive a dispatched worker once `reconcile` offers `archive`, preserving handoffs and unique evidence first. A fresh, complete observation must show `state: "idle"`, `archived: false` and `uniqueEvidence: []`. Adopted workers and `"closeWorkers": false` plans need the owner's verified grant, which never overrides prohibitions or host restrictions. Archiving permission never authorizes reassignment.
 

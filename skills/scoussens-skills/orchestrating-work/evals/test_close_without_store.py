@@ -1,12 +1,13 @@
-"""With local-only recovery a finished worker whose result is safe can be closed; every other effect still waits for a
-store. Run with python3 -B -m unittest discover -s <this directory> -v."""
+"""With local-only recovery a finished worker whose changes are integrated can be closed; every other effect still
+waits for a store. Run with python3 -B -m unittest discover -s <this directory> -v."""
 
 from pathlib import Path
 import json
 import tempfile
 
-from test_run import Workspace
+from test_run import SKILL, Workspace
 import test_workspace
+import run
 
 AUTHORITY = {"pushBranches": False, "openPullRequest": False, "offLimits": []}
 OWNER = ("--principal", "owner", "--source-channel", "owner-direct", "--authenticated")
@@ -19,6 +20,15 @@ def research(name, **extra):
 
 def build(name, **extra):
     return research(name, pathsAllowed=[f"packages/{name}/**"], **extra)
+
+
+def verify(name, target):
+    return {"name": name, "type": "verifier", "seat": "verifier", "seatReason": f"{name} checks {target}",
+            "scopedGoal": f"Check {target}", "dependsOn": [target]}
+
+
+# A worker's branch as a handoff names it when nobody outside its environment has it.
+UNPUSHED = "`notes-work at 1234567 (not pushed)`"
 
 
 class Closing(Workspace):
@@ -45,7 +55,7 @@ class Closing(Workspace):
             self.workers[handle].update(changed)
         test_workspace.Assignment.observe(self, *self.workers.values())
 
-    def work(self, name, result="finished"):
+    def work(self, name, result="finished", branch="(no branch)", checks=None):
         """One seated attempt on T-<name>, from reservation to completion."""
         handle = f"T-{name}"
         model = self.write("reserve", "--task", name)["model"]
@@ -58,14 +68,19 @@ class Closing(Workspace):
         args = ["--task", name, "--attempt", "1", "--handle-id", handle, "--result", result]
         if result == "finished":
             path = self.root / "handoff.md"
-            path.write_text("## Status\nsuccess\n## Branch\n(no branch)\n## Verification\nunit-test-verified\n"
-                            "Findings: []\n")
+            head = f"## Target\n{checks}" if checks else "## Status\nsuccess"
+            path.write_text(f"{head}\n## Branch\n{branch}\n## Verification\nunit-test-verified\nFindings: []\n")
             args += ["--handoff", path]
         self.write("complete", *args)
         return handle
 
     def merge(self, name):
         self.write("integrate", "--task", name, "--in-place")
+
+    def safe(self):
+        """The one worker with no store to wait for: its task "done" changed files, now integrated."""
+        self.work("done")
+        self.merge("done")
 
     def offered(self):
         self.look()
@@ -94,30 +109,34 @@ class Closing(Workspace):
 
 
 class Safe(Closing):
-    def test_an_integrated_worker_and_one_that_changed_no_files_close_with_no_store(self):
-        self.open(build("merged"), research("read"))
-        self.work("merged")
-        self.merge("merged")
-        self.work("read")
+    def test_an_integrated_worker_closes_with_no_store(self):
+        self.open(build("done"))
+        self.safe()
         view = self.ok("next")
-        self.assertEqual([(i["agentId"], "storeHold" in i) for i in view["toClose"]],
-                         [("T-merged", False), ("T-read", False)])
+        self.assertEqual([(i["agentId"], "storeHold" in i) for i in view["toClose"]], [("T-done", False)])
         self.assertIn("use effect --intend archive", " ".join(view["doNow"]))
-        self.assertEqual(self.offered(), ({"T-merged", "T-read"}, {}))
-        for handle in ("T-merged", "T-read"):
-            op = self.intend(handle)["operation"]["id"]
-            self.assertTrue(self.write("effect", "--check", op)["authorized"])
-            self.look(handle, archived=True)
-            done = self.write("effect", "--settle", op, "--outcome", "done", "--evidence", "listing")
-            self.assertTrue(done["recordedClose"])
+        self.assertEqual(self.offered(), ({"T-done"}, {}))
+        op = self.intend("T-done")["operation"]["id"]
+        self.assertTrue(self.write("effect", "--check", op)["authorized"])
+        self.look("T-done", archived=True)
+        done = self.write("effect", "--settle", op, "--outcome", "done", "--evidence", "listing")
+        self.assertTrue(done["recordedClose"])
         view = self.ok("next")
         self.assertEqual((view["toClose"], view["storage"]["class"]), ([], "local-only"))
 
+    def test_the_stated_reason_holds_on_a_host_that_stops_listing_a_closed_worker(self):
+        reference = (SKILL / "references" / "lifecycle.md").read_text(encoding="utf-8")
+        exception = next(line for line in reference.splitlines() if line.startswith("**New effects:**"))
+        self.assertIn("since the repository keeps that result", exception)
+        reason = run.store_hold.__doc__
+        self.assertIn("stays in the repository", " ".join(reason.split()))
+        self.assertNotIn("host", reason)
+
     def test_closing_one_worker_leaves_other_effects_waiting_for_a_store(self):
-        self.open(research("read"))
-        self.work("read")
+        self.open(build("done"))
+        self.safe()
         self.look()
-        self.intend("T-read")
+        self.intend("T-done")
         for action, target, extra in (("push", "origin/work", {}), ("open-pr", "work", {}),
                                       ("transfer", "lead", {"recipient": "lead-2"}),
                                       ("delete", self.scratch_resource(), {})):
@@ -128,39 +147,40 @@ class Safe(Closing):
 
 
 class Held(Closing):
-    """Each test closes one safe worker beside the one that fails a condition."""
+    """Each test closes the safe worker "done" beside the one that fails a condition."""
 
-    def assertHeld(self, handle, reason, safe="T-read"):
+    def assertHeld(self, handle, reason, safe="T-done"):
         offered, holds = self.offered()
         self.assertEqual(offered, {safe})
         self.assertIn(reason, holds.get(handle) or self.intend(handle, call=self.refused))
         self.assertIn(reason, self.intend(handle, call=self.refused))
 
     def test_an_attempt_that_did_not_finish(self):
-        self.open(research("read"), research("broke"))
-        self.work("read")
+        self.open(build("done"), research("broke"))
+        self.safe()
         self.work("broke", result="error")
         self.assertHeld("T-broke", "broke attempt 1 did not finish")
         held = next(i for i in self.ok("next")["toClose"] if i["agentId"] == "T-broke")
         self.assertIn("--store outside the workspace", held["storeHold"])
 
     def test_a_handoff_that_is_gone(self):
-        self.open(research("read"), research("lost"))
-        self.work("read")
+        self.open(build("done"), research("lost"))
+        self.safe()
         self.work("lost")
         (self.workspace / self.row("lost")["handoffPath"]).unlink()
         self.assertHeld("T-lost", "recover the missing handoff")
 
     def test_unique_evidence(self):
-        self.open(research("read"), research("notes"))
-        self.work("read")
+        self.open(build("done"), build("notes"))
+        self.safe()
         self.work("notes")
+        self.merge("notes")
         self.look("T-notes", uniqueEvidence=["draft"])
         self.assertHeld("T-notes", "preserve unique evidence")
 
     def test_work_that_is_not_integrated(self):
-        self.open(research("read"), build("open"))
-        self.work("read")
+        self.open(build("done"), build("open"))
+        self.safe()
         self.work("open")
         self.assertHeld("T-open", "not recorded as integrated")
 
@@ -168,8 +188,8 @@ class Held(Closing):
         for how in ("replaced", "removed"):
             with self.subTest(how):
                 self.setUp()
-                self.open(research("read"), build("old"), build("new"))
-                self.work("read")
+                self.open(build("done"), build("old"), build("new"))
+                self.safe()
                 self.work("old")
                 kept = [t for t in self.tasks if t["name"] != "old"]
                 old = [{**self.tasks[1], "supersededBy": ["new"]}] if how == "replaced" else []
@@ -178,34 +198,47 @@ class Held(Closing):
                 self.assertHeld("T-old", "old attempt 1 changed files and is not recorded as integrated")
 
     def test_a_retained_worker(self):
-        self.open(research("read"), research("kept"), research("later"))
-        self.work("read")
+        self.open(build("done"), build("kept"), research("later"))
+        self.safe()
         self.work("kept")
+        self.merge("kept")
         self.write("classify", "--handle-id", "T-kept", "--as", "retained", "--note", "questions",
                    "--until", "task:later")
         self.assertHeld("T-kept", "retained until task:later")
 
     def test_close_workers_false_without_the_owner_agreeing(self):
-        self.open(research("read"), research("other"), closeWorkers=False)
-        self.work("read")
+        self.open(build("done"), build("other"), closeWorkers=False)
+        self.safe()
         self.work("other")
-        self.grant("archive", "T-read")
+        self.merge("other")
+        self.grant("archive", "T-done")
         offered, _ = self.offered()
-        self.assertEqual(offered, {"T-read"})
+        self.assertEqual(offered, {"T-done"})
         self.assertIn("no authenticated grant allows archive", self.intend("T-other", call=self.refused))
 
+    def test_a_handoff_that_is_a_workers_whole_result(self):
+        for who, branch in (("reader", "(no branch)"), ("reader", UNPUSHED),
+                            ("verifier", "(no branch)"), ("verifier", UNPUSHED)):
+            with self.subTest(who=who, branch=branch):
+                self.setUp()
+                name = "read" if who == "reader" else "check"
+                self.open(build("done"), research(name) if who == "reader" else verify(name, "done"))
+                self.safe()
+                self.work(name, branch=branch, checks=None if who == "reader" else "done")
+                self.assertHeld(f"T-{name}", f"{name} attempt 1 changed no files, so its handoff is its only result")
+
     def test_an_adopted_worker_even_with_the_owner_agreeing(self):
-        self.open(research("read"))
-        self.work("read")
+        self.open(build("done"))
+        self.safe()
         self.write("adopt", "--handle-id", "T-old", "--note", "Work retained in the report")
         self.workers["T-old"] = {"handle": "T-old", "state": "idle", "archived": False, "uniqueEvidence": []}
         self.grant("archive", "T-old")
         self.assertHeld("T-old", "no task of this run was dispatched to it")
 
     def test_a_store_that_is_not_current_holds_a_safe_worker_too(self):
-        self.open(research("read"))
-        self.work("read")
-        self.assertEqual(self.offered(), ({"T-read"}, {}))
+        self.open(build("done"))
+        self.safe()
+        self.assertEqual(self.offered(), ({"T-done"}, {}))
         store = tempfile.TemporaryDirectory()
         self.addCleanup(store.cleanup)
         self.env["ORCHESTRATE_STORE"] = store.name
@@ -214,4 +247,4 @@ class Held(Closing):
             checkpoint.write_text("{")
         offered, holds = self.offered()
         self.assertEqual(offered, set())
-        self.assertIn("Hold external effects", holds["T-read"])
+        self.assertIn("Hold external effects", holds["T-done"])
