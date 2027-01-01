@@ -247,8 +247,10 @@ def prohibited(grants, effects, known):
 
 def told(run):
     """A run's grants and prohibitions as recorded, for a reader that cannot see the owner's messages: a release counts
-    only when the run verified it."""
-    return [{**g, "revoked": (g["revoked"] or {}).get("observation") and g["revoked"]} if g["effect"] == "deny" else g
+    only when the run verified it and has not noticed since that it changed."""
+    gone = intake.noticed(run.workspace)
+    return [{**g, "revoked": None} if g["effect"] == "deny" and g["revoked"] and (
+        not g["revoked"].get("observation") or g["revoked"]["source"] in gone) else g
             for g in lifecycle.load(run.workspace)["grants"]]
 
 

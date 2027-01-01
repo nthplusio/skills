@@ -696,6 +696,18 @@ def keep_reader(workspace):
         pass  # a run the command cannot read either; the command says why
 
 
+def notice_releases(workspace, recorded=False):
+    """After a command, tell the runs below which of the owner's releases no longer hold here."""
+    view = intake.recorded_view.set(recorded)
+    try:
+        intake.notice(workspace, Run)
+    except (Refusal, lifecycle().LifecycleError, sibling("persistence").Refusal, OSError, ValueError, KeyError, TypeError,
+            AttributeError):
+        pass  # a run with no goal, or one whose messages this command cannot read
+    finally:
+        intake.recorded_view.reset(view)
+
+
 def saved_facts(root, harness):
     """Snapshot the delegate operations from one harness-discovery entry."""
     harnesses = (discovered(root) or {}).get("harnesses", {})
@@ -6824,6 +6836,11 @@ def main(argv=None):
             print(json.dumps({**err.report, "rules": standing_rules(args.workspace)}, indent=2))
         print(f"error: {err}", file=sys.stderr)
         return 1
+    finally:
+        for workspace in ([args.workspace] if hasattr(args, "workspace") else
+                          sibling("persistence").run_dirs(Path(args.root).resolve() / ".orchestrate")
+                          if args.command == "resume" else ()):
+            notice_releases(workspace, args.command in ("next", "stop-check"))
 
 
 if __name__ == "__main__":

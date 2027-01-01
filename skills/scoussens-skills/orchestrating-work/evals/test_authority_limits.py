@@ -740,6 +740,41 @@ class StoppedAbove(authority.Stack):
         for op in ops.values():
             self.ok("effect", "--check", op, *self.write_args())
 
+    def edit_boss(self, source, **fields):
+        """The owner edits a message to the other lead, who then runs next."""
+        file = Path(self.briefs.name) / "boss.json"
+        host = json.loads(file.read_text())
+        next(m for m in host["messages"] if m["id"] == source).update(fields)
+        file.write_text(json.dumps(host))
+        below, env, self.workspace = self.workspace, self.env, self.above
+        self.env = {**env, "ORCHESTRATE_OBSERVATIONS": str(file)}
+        self.ok("next")
+        self.workspace, self.env = below, env
+
+    def test_an_edited_release_above_holds_below_until_it_is_put_back(self):
+        ops = self.inherited()
+        self.quality("freeze")
+        self.record_above("pause", "hold", "Hold until I say go", release="I say go")
+        self.record_above("resume", "go", "Go", "--pause-ref", "hold", at=0, pauseRef="hold")
+        ident = self.told_boss("no", "grant", "grant", *OWNER, "--action", "push", "--target", "work", "--deny",
+                               action="push", target="work", effect="deny")["grant"]["id"]
+        self.told_boss("yes", "revoke", "grant", *OWNER, "--revoke", ident, words="Lifted", at=0, grant=ident)
+        self.everyone_says()
+        self.ok("effect", "--check", ops["push"], *self.write_args())
+        self.edit_boss("go", text="Keep waiting", revision="v2")
+        self.by_the_boss(lambda: self.ok("next"))  # a command that cannot read the owner's messages notices nothing
+        self.everyone_says(**dict.fromkeys(stack.FLAGS.values(), False))
+        for action, op in ops.items():
+            for why in (self.again(action, self.refused), self.refused("effect", "--check", op, *self.write_args())):
+                self.assertIn("is paused", why)
+        self.edit_boss("go", text="Go", revision="v1")
+        self.everyone_says()
+        self.edit_boss("yes", text="Not yet", revision="v2")
+        self.assertIn("prohibited push", self.refused("effect", "--check", ops["push"], *self.write_args()))
+        self.ok("effect", "--check", ops["open-pr"], *self.write_args())
+        self.edit_boss("yes", text="Lifted", revision="v1")
+        self.ok("effect", "--check", ops["push"], *self.write_args())
+
     def test_after_a_transfer_the_run_above_must_dispatch_the_new_lead(self):
         self.effect("push", "work")
         run = self.state()["run"]["runId"]
