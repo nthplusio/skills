@@ -1,12 +1,13 @@
 """Capacity follows a worker across release, replacement and changes to the plan."""
 
+import json
 import shlex
 import subprocess
 import sys
 
 from test_acceptance import GoalRuns, WORKER
 from test_operations import ENV, FIT
-from test_run import DECISIONS, SKILL, ago, task
+from test_run import DECISIONS, SKILL, SONNET, ago, task
 import test_operations
 import test_receipts
 
@@ -381,6 +382,27 @@ class Capacity(GoalRuns):
         self.ok(*bind)
         self.ok("dispatch", "--task", "dates", "--handle-id", "T-old", "--brief", brief, "--route", "transfer",
                 "--collect", "report")
+
+    def test_a_seat_model_that_moved_does_not_rerun_a_task_a_plan_only_left_out(self):
+        notes = {**self.research, "name": "notes", "seatReason": "Record what was compared"}
+        self.start(self.research, notes)
+        self.enter()
+        self.observe()
+        self.attempt("notes")
+        finished = self.row("notes")
+        self.plan(self.research)
+        self.ok("sync", seen=False)
+        config = self.root / ".nthplusio-skills/config.json"
+        settings = json.loads(config.read_text())
+        seats = settings["sections"]["orchestrate"]["seats"]
+        seats[notes["seat"]] = f"{SONNET}@high"
+        config.write_text(json.dumps(settings))
+        self.plan(self.research, notes)
+        self.ok("sync", "--refresh-settings", seen=False)
+        row = self.row("notes")
+        self.assertNotEqual(row["offer"]["model"], finished["offer"]["model"])
+        self.assertEqual((row["status"], row["resultStatus"], row["handoffPath"]),
+                         (finished["status"], "success", finished["handoffPath"]))
 
     def test_an_unreadable_quality_record_never_keeps_a_title_that_may_have_been_briefed(self):
         # A seated run refuses to load without its record. A run without seats still syncs.

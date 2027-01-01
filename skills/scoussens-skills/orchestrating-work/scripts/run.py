@@ -137,6 +137,7 @@ import intake  # noqa: E402
 DECLARATION = SKILL / "config" / "orchestrate.section.json"
 ASSETS = SKILL / "assets"
 SCHEMA_VERSION = 11
+RESULT_STATUS = {"finished": "handed-off", "error": "error", "cancelled": "cancelled"}  # a task's status for each result
 EFFORTS = ["low", "medium", "high", "xhigh", "max"]
 PASSED = ("live-ui-verified", "unit-test-verified", "type-check-only")
 VERDICTS = PASSED + ("verifier-blocked", "verifier-failed", "not-verified")
@@ -3423,13 +3424,20 @@ def cmd_sync(args):
                 run.rows[name] = new_row(task, run.plan)
                 added.append(name)
                 continue
-            row["offer"] = launch_terms(task)
+            offered, row["offer"] = row.get("offer"), launch_terms(task)
             if row["status"] == "pruned":
-                # Put back in the plan: it runs again, and the attempts it already spent still count.
-                row.update(status="pending", resultStatus=None, verification=None, verifiedAttempt=None,
-                           integration=None, whereabouts=None, handoffPath=None, agentId=None, handleKind=None,
-                           handleTerm=None, inspected=None, headCommit=None, startedAt=None, finishedAt=None, lastUpdate=now())
-                row.pop("evidence", None)
+                # A seat's model may have moved while the task was away; that is not a change to its entry.
+                same = offered and offered == launch_terms({**task, "model": offered.get("model")} if "seat" in task else task)
+                if same:  # what it recorded still stands, and its status is the one that record gave it
+                    ended = row["history"][-1].get("result") if row["finishedAt"] else None
+                    row.update(status=RESULT_STATUS.get(ended, "pending"), lastUpdate=now())
+                else:
+                    # Put back changed: it runs again, and the attempts it already spent still count.
+                    row.update(status="pending", resultStatus=None, verification=None, verifiedAttempt=None,
+                               integration=None, whereabouts=None, handoffPath=None, agentId=None, handleKind=None,
+                               handleTerm=None, inspected=None, headCommit=None, startedAt=None, finishedAt=None,
+                               lastUpdate=now())
+                    row.pop("evidence", None)
                 restored.append(name)
             if row["status"] == "pending":
                 row.update(model=task["model"], dependsOn=needs(task), type=task["type"],
@@ -4196,7 +4204,7 @@ def cmd_complete(args):
                     run.quality["findings"].update(new)
         if text is not None:
             attempt.setdefault("findingIds", []).extend(new)
-        status = {"finished": "handed-off", "error": "error", "cancelled": "cancelled"}[args.result]
+        status = RESULT_STATUS[args.result]
         unreadable = args.result == "finished" and found["problems"]
         row.update(status=status, finishedAt=now(), lastUpdate=now(),
                    handoffPath=str(stored.relative_to(run.workspace)) if stored else None,
