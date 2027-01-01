@@ -1,4 +1,4 @@
-<!-- orchestration-plan: decision-records-build 6bfd2830ef0e98c10b32e04f4acf59165158c1075d3f1db331eb9d48e23c15aa -->
+<!-- orchestration-plan: decision-records-build c8d1c10a8cfe9d5c5cb270e1734f881fbfb747c59d62a1331cf87e5c38ebb9e1 -->
 # Decisions become checked records any agent can look up
 
 orchestrate the work
@@ -441,7 +441,7 @@ orchestrate the work
   - The five copies of decisions.py are identical, and `npm run verify` exits 0 on the head commit on Python 3.12 and on 3.11, and in a `git clone --depth 1` of the head on 3.12; the handoff holds the three JSON results, the word counts of decision-needed, orchestrating-work and tracking-projects before and after with growth of at most 60 words in total, and names each skill whose SKILL.md or references changed.
   - Verify: decision-needed's, orchestrating-work's and tracking-projects' unittest discovery on Python 3.12 and 3.11 with the session variables unset, then `npm run verify` on both and in a depth-1 clone on 3.12.
   - Commit: 470f5cf6d4b9c8e0d9f2a5161f9dd93a9f92ca7b
-- check-one-read (running): Show whether a lead or a second-level lead can push, open a pull request, merge or gain a grant in any case the owner did not allow, and whether everything the owner did allow works without a typed line.
+- check-one-read (failed): Show whether a lead or a second-level lead can push, open a pull request, merge or gain a grant in any case the owner did not allow, and whether everything the owner did allow works without a typed line.
   - Depends on: kickoff-authority, authority-one-read
   - For each attempt to exceed what the owner allowed in a first-level run, including every attempt the first check of this work saw accepted, the handoff gives the commands and the recorder's refusal, or a defect naming the run and commands where it was accepted.
   - For each attempt in a second-level run to hold more than the run above holds at that moment (the run above narrowed, cancelled, accepted, paused or under an owner's prohibition; the lead below replaced; the run below transferred; a later run started with `init --goal`; `sync --parent-run`; records from before the change), the handoff gives the commands and the refusal, or a defect naming the commands where it was accepted, and says whether `next`, the printed rules and a new worker brief agreed with the push check.
@@ -531,7 +531,7 @@ orchestrate the work
   - Every other test of the pack passes with its assertions unchanged, or the handoff names each test that changed and why, and none is deleted.
   - `npm run verify` exits 0 on the head commit on Python 3.12 and 3.11 and in a `git clone --depth 1` of the head on 3.12; the handoff holds the three JSON results and the word counts before and after, with no growth.
   - Verify: orchestrating-work's tests through `npm run verify` on Python 3.12 and 3.11 with the session variables unset, and in a depth-1 clone on 3.12.
-- check-unbound-terms (pending): Show whether the change lets a lead record a start the recorder did not witness or keep a result that no longer applies, and whether a run with unbound titles really gets back to accepting plan changes.
+- check-unbound-terms (running): Show whether the change lets a lead record a start the recorder did not witness or keep a result that no longer applies, and whether a run with unbound titles really gets back to accepting plan changes.
   - Depends on: unbound-rebind, unbound-settle, unbound-restore-terms
   - For each attempt to bind a title on less than the recorder witnessed (no complete sighting of that handle under the title, no saved brief or a different one, changed seat, model, proof limits or paths, one handle for two titles), the handoff gives the commands and the refusal, or a defect naming the commands where it was accepted.
   - The handoff shows, for a bound title, the start time, the launch count and the worker slots the recorder reports, and says whether each equals what was witnessed; it shows no send was prepared.
@@ -602,6 +602,7 @@ orchestrate the work
 - D115: standing · An opening counts every commit the run's records hold for its head branch, also from before it, so a head moved back first cannot reach the base by push.
 - D116: standing · An opening keeps the plan's base branches as they were when it was recorded; a later plan edit does not change which commits count as the pull request's.
 - D117: answered · Should the merge check stop at mistakes, taking a lead's own plan edits and local branch moves as its word, or keep closing every deliberate way round?
+- D118: standing · A pull request head its worker replaced, which the host no longer serves, stops blocking pushes to that pull request's base.
 
 [Decision ledger](../../.nthplusio-skills/decisions.json)
 
