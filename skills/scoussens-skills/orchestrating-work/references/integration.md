@@ -65,7 +65,7 @@ The receipt compares the paths those commits changed with the task's `pathsAllow
 
 ## Merge a stacked branch
 
-Moving a task's branch to other tasks' work is a merge, even by push. With `authority.mergeStack`, merge a branch into one this run pushed once `integrate` has recorded every task on it, passed independent checks that name full commits hold everything it brings, and CI passed on its head. After a merge into it, check its new head. Follow [the effect protocol](lifecycle.md) with:
+Moving a task's branch to other tasks' work, or a pull request's head to its base, is a merge, even by push. With `authority.mergeStack`, merge a branch into one this run pushed once `integrate` has recorded every task on it, passed independent checks that name full commits hold everything it brings, and CI passed on its head. After a merge into it, check its new head. Follow [the effect protocol](lifecycle.md) with:
 
 ```
 --intend merge --target <integration branch> --source <branch> --commit <its head SHA> \
@@ -99,4 +99,4 @@ A final check passes for one commit, not for a branch. When the run's root is in
 
 ## Finish
 
-Run the final check on the integration branch (step 7 of the skill). Update the branch against the base under the repository's own policy and rerun what that touched. Opening the pull request, merging it and deleting worker branches are separate actions; do each only with the authority you settled in step 1, and confirm no agent still has work on a branch before you delete it. Close worker agents as `toClose` lists them (step 6 of the skill), after fetching what `closing.retain` names.
+Run the final check on the integration branch (step 7 of the skill). Update the branch against the base under the repository's own policy and rerun what that touched. Opening the pull request, merging it and deleting worker branches are separate actions; do each only with the authority you settled in step 1, and confirm no agent still has work on a branch before you delete it. Record an opening with `--intend open-pr --target <head branch> --base <base branch>`. Close worker agents as `toClose` lists them (step 6 of the skill), after fetching what `closing.retain` names.

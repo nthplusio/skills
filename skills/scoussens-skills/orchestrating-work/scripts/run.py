@@ -41,7 +41,7 @@ Usage:
   run.py record-close <workspace> --writer ID --seen TOKEN --evidence OBSERVATION
   run.py grant <workspace> --writer ID --seen TOKEN --principal P --source-channel C --source-ref REF --authenticated
                (--action A --target T [--deny] [--until TIME] | --revoke GRANT)
-  run.py effect <workspace> --writer ID (--intend ACTION --target T [--detail TEXT] |
+  run.py effect <workspace> --writer ID (--intend ACTION --target T [--base BRANCH] [--detail TEXT] |
                 --settle OP --outcome done|absent|failed --evidence TEXT)
   run.py classify <workspace> --writer ID --handle-id ID --as related|unrelated|unknown|retained --note TEXT
                   [--until task:NAME|decision:ID|follow-up:ID]... [--review TEXT]
@@ -5972,6 +5972,8 @@ def cmd_effect(args):
                     f"; this run began before merge was one. {stack.ASK_AGAIN}" if action == "merge" else ""))
             if action != "merge" and (args.source or args.ci_passed):
                 raise Refusal("--source and --ci-passed only apply to a merge")
+            if action != "open-pr" and args.base:
+                raise Refusal("--base only applies to open-pr")
             merge = {key: op.get(key) for key in ("source", "commit", "ci")} if op else \
                 {"source": args.source, "commit": args.commit, "ci": args.ci_passed}
             needs_store = run.tracks_closeout or action == "delete"
@@ -6044,7 +6046,10 @@ def cmd_effect(args):
                 elif row["status"] == "pending" or run.retry_reason(row):
                     title = lifecycle().launch_title(run.meta["runId"], row)
             op, new = lc.intend(data, action, target, grant, detail=args.detail, commit=args.commit, title=title,
-                                source=args.source, ci=args.ci_passed)
+                                source=args.source, ci=args.ci_passed,
+                                base=args.base and stack.bare(args.base, stack.remotes(top_of(run.meta["root"]))))
+            if new and action == "open-pr" and not args.base:
+                raise Refusal("name the branch the pull request merges into with --base")
             if new and action == "launch":
                 launch_gate(run, target, "launch", effect=op["id"])
             if new and action == "delete":
@@ -6763,6 +6768,7 @@ def build_parser():
     p.add_argument("--source", metavar="BRANCH", help="the pushed branch a merge takes into --target")
     p.add_argument("--ci-passed", metavar="JSON", help="CI's result for --commit, for a merge; see "
                                                                   "references/integration.md")
+    p.add_argument("--base", metavar="BRANCH", help="the branch a pull request from --target merges into, for open-pr")
     p.add_argument("--target")
     p.add_argument("--detail")
     p.add_argument("--check", metavar="OP", help="check authority and freshness again right before executing OP")

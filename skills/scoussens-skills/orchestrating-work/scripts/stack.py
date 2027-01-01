@@ -410,20 +410,37 @@ def push_fault(run, data, top, target, known, commit):
 
 
 def moves(run, top, target, known, commit):
-    """(the task whose own branch this push moves to other tasks' recorded work, the branch that holds the commit), or None.
+    """(how this push moves a task's own branch to other tasks' recorded work, the branch that holds it, its head), or None.
     What lies under the task's starting commits or the head its worker handed off is the task's. What integrate recorded for
     it is not proof, since one commit can be recorded for several."""
     remote, name = remote_of(target, known), bare(target, known)
     for row in (r for r in run.rows.values() if bare(r["branch"], known).casefold() == name.casefold()):
+        how = f"moves {target}, the branch of {row['name']}, to work recorded for other tasks"
         if not (seen := heads(top, remote)):
-            return row["name"], None
+            return how, None, commit
         refs, default, _ = seen
         mine = [row["startCommit"], row["headCommit"], *(e["start"] for e in row.get("landed", []))]
         new = outside(top, commit, known_here(top, [*guarded(run, refs, default, known), *filter(None, [refs.get(name), *mine])]))
         others = [(e["start"], e["tip"], e["commit"]) for r in run.rows.values() if r is not row for e in (
             *r.get("landed", []), *([{**r["integration"], "start": r["startCommit"]}] if r["integration"] else []))]
         if new is None or own(top, others) & set(new):
-            return row["name"], next((b for b, head in refs.items() if head == commit and b != name), None)
+            return how, next((b for b, head in refs.items() if head == commit and b != name), None), commit
+
+
+def opened(run, data, top, target, known, commit):
+    """(how this push brings the head of a pull request the run recorded as opened to its base, its branch, its head), or
+    None. The base is the lead's word. An opening from before it was asked for names none."""
+    remote, name = remote_of(target, known), bare(target, known)
+    found = [op for op in data["operations"] if op["action"] == "open-pr" and op["status"] not in ("absent", "failed")
+             and bare(op.get("base"), known).casefold() == name.casefold()]
+    if not found or not top:
+        return None
+    refs, default = (heads(top, remote) or copies(top, remote))[:2]
+    for op in found if not reserved(run, name, known, default) else ():
+        at, source = remote_of(op["target"], known), bare(op["target"], known)
+        head = (refs if at == remote else (heads(top, at) or copies(top, at))[0]).get(source)
+        if inside(top, head, commit) and not inside(top, head, refs.get(name)):
+            return f"brings {source} to {target}, the base of its pull request", source, head
 
 
 def ci_fault(text, head):
@@ -550,15 +567,16 @@ def authorize(run, data, action, target, grants, merge, held):
     if allowed and not grant:
         fault = (merge_fault(run, data, top, target, known, merge) if action == "merge" else
                  push_fault(run, data, top, target, known, merge["commit"]) if action == "push" else None)
-        if not fault and action == "push" and (moved := moves(run, top, target, known, merge["commit"])):
+        if action == "push" and (moved := opened(run, data, top, target, known, merge["commit"]) or (
+                None if fault else moves(run, top, target, known, merge["commit"]))):
             # That lands stacked work, whatever it is called, so it takes what a merge takes.
+            how, source, head = moved
             may, fault, _ = lifecycle.authorize(None, "merge", target, grants, legacy=held.authority)
             if may:
-                fault = merge_fault(run, data, top, target, known, {"source": moved[1], "commit": merge["commit"]})
+                fault = merge_fault(run, data, top, target, known, {"source": source, "commit": head})
             elif not held.authority.get("mergeStack"):
                 fault = f"authority.mergeStack is not true, and {fault}"
-            fault = (f"this push moves {target}, the branch of {moved[0]}, to work recorded for other tasks, which is a merge. "
-                     f"Use --intend merge: {fault}")
+            fault = f"this push {how}, which is a merge. Use --intend merge: {fault}"
         if fault:
             return False, fault, None
     return allowed, why, grant

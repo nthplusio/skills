@@ -35,6 +35,8 @@ class Effects(Repository):
     def effect(self, action, target, *extra, call=None):
         if action == "push" and "--commit" not in extra:
             extra += ("--commit", self.git("rev-parse", "main"))
+        if action == "open-pr" and "--base" not in extra:
+            extra += ("--base", "main")
         return (call or self.ok)("effect", "--intend", action, f"--target={target}", *extra, *self.write_args())
 
     def settle(self, op):

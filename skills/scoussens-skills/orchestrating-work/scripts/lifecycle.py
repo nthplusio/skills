@@ -406,7 +406,8 @@ def complete_view(data, at=None):
 # Operations and receipts
 # --------------------------------------------------------------------------
 
-def intend(data, action, target, grant, at=None, detail=None, commit=None, title=None, source=None, ci=None):
+def intend(data, action, target, grant, at=None, detail=None, commit=None, title=None, source=None, ci=None,
+           base=None):
     """Save the intent of an external effect before it runs. (operation, new). An open operation on the same
     action and target is returned instead of a second one, so a repeated intent never duplicates the effect."""
     if data["epoch"]["needsEntry"]:
@@ -415,6 +416,8 @@ def intend(data, action, target, grant, at=None, detail=None, commit=None, title
         if op["action"] == action and op["target"] == target and op["status"] in ("intended", "uncertain", "done"):
             if source and op.get("source") != source:
                 continue  # Another branch merges into the same one.
+            if base and op.get("base", base) != base:
+                continue  # Another pull request from the same branch.
             if op["status"] == "done" and commit and op.get("commit") and commit != op["commit"]:
                 continue
             if op["status"] == "done" and title and op.get("title") != title:
@@ -423,7 +426,7 @@ def intend(data, action, target, grant, at=None, detail=None, commit=None, title
     op = {"id": short_id("op", action, target, len(data["operations"])), "action": action, "target": target,
           "grant": grant, "detail": detail, "epoch": data["epoch"]["id"], "intendedAt": at or now(),
           "status": "intended", "receipt": None, "note": None}
-    op.update({key: value for key, value in (("commit", commit), ("source", source), ("ci", ci)) if value})
+    op.update({key: value for key, value in (("commit", commit), ("source", source), ("ci", ci), ("base", base)) if value})
     data["operations"].append(op)
     return op, True
 

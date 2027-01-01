@@ -964,6 +964,106 @@ class Limits(authority.Stack):
         self.assertIn("prohibited push", self.refused("effect", "--check", op, *self.write_args()))
 
 
+class Opened(authority.Stack):
+    """A push that lands a pull request this run recorded as opened takes what a merge takes."""
+
+    def setUp(self):
+        super().setUp()
+        self.replan(task("a"), task("b"))
+
+    def replan(self, *tasks, authority=STACKS):
+        self.plan(*tasks, authority=authority)
+        self.ok("sync", seen=False)
+
+    def open(self, branch=TOP, base=INTO):
+        op = self.effect("open-pr", branch, "--base", base)["operation"]
+        self.settle(op["id"])
+        return op
+
+    def test_an_opening_names_its_base_branch(self):
+        self.assertIn("--base", self.refused("effect", "--intend", "open-pr", "--target", TOP, *self.write_args()))
+        self.assertIn("--base only applies", self.denied("push", INTO, "--base", "main"))
+        op = self.open(base=f"origin/{INTO}")
+        self.assertEqual(op["base"], INTO)
+        self.assertEqual([o["base"] for o in self.lifecycle()["operations"] if o["action"] == "open-pr"], [INTO])
+        # Once more on the same base is the same opening, and another base is another one.
+        self.assertEqual(self.effect("open-pr", TOP, "--base", INTO)["operation"]["id"], op["id"])
+        self.assertFalse(self.effect("open-pr", TOP, "--base", "orch/demo/next")["duplicate"])
+
+    def test_a_push_of_its_head_to_its_base_takes_what_a_merge_takes(self):
+        early = self.effect("push", "orch/demo/next", "--commit", self.second)["operation"]["id"]
+        self.open()
+        self.open(base="orch/demo/Next")
+        spellings = (INTO, f"origin/{INTO}", f"refs/heads/{INTO}", f"refs/remotes/origin/{INTO}")
+
+        def lands(commit, *reasons):
+            for target in spellings:
+                with self.subTest(target=target, reasons=reasons):
+                    why = self.denied("push", target, "--commit", commit)
+                    for reason in ("is a merge", *reasons):
+                        self.assertIn(reason, why)
+        lands(self.tip, "--ci-passed")
+        self.record()
+        lands(self.tip, "--ci-passed")
+        self.git("checkout", "-q", "-b", "lead", "main")
+        self.git("merge", "-q", "--no-ff", "-m", "by hand", TOP)
+        by_hand = self.git("rev-parse", "HEAD")
+        self.record("a", by_hand)
+        lands(by_hand, "--ci-passed")
+        self.assertTrue(self.ok("effect", "--check", early, *self.write_args())["authorized"])
+        self.replan(task("a"), task("b"), authority=ALLOWS)
+        lands(self.tip, "mergeStack is not true")
+        self.replan(task("a"), task("b"), task("check", "verifier", verifies="a"))
+        self.assertIn("no passed independent check", self.held())
+        self.check()
+        lands(self.tip, "--ci-passed")
+        op = self.merge()["operation"]["id"]
+        self.assertTrue(self.ok("effect", "--check", op, *self.write_args())["authorized"])
+        self.rule("mine", "push", INTO)
+        self.assertTrue(self.effect("push", INTO, "--commit", self.tip)["operation"]["grant"])
+
+    def test_an_opening_after_the_intent_stops_the_push_at_its_check(self):
+        self.record()
+        op = self.effect("push", INTO, "--commit", self.tip)["operation"]["id"]
+        self.open()
+        self.assertIn("is a merge", self.refused("effect", "--check", op, *self.write_args()))
+
+    def test_its_own_branch_and_work_of_no_open_pull_request_stay_pushes(self):
+        self.record()
+        tip = self.work("b")
+        self.record("b", tip)
+        self.open()
+        self.pushed(TOP, self.tip)
+        self.pushed(INTO, tip)
+        # To a branch that is not its base, and to its base once that holds the head, it lands nothing.
+        self.pushed("orch/demo/next", self.tip)
+        self.git("checkout", "-q", "-b", "lead", tip)
+        self.git("merge", "-q", "--no-ff", "-m", "merged", TOP)
+        merged = self.git("rev-parse", "HEAD")
+        self.git("push", "-q", "origin", f"{merged}:refs/heads/{INTO}")
+        self.write("docs/plans/demo.md", "the plan\n")
+        self.pushed(INTO, self.commit("docs: plan", "docs/plans/demo.md"))
+
+    def test_an_opening_that_never_happened_or_names_no_base_covers_nothing(self):
+        self.record()
+        op = self.effect("open-pr", TOP, "--base", INTO)["operation"]["id"]
+        self.assertIn("is a merge", self.denied("push", INTO, "--commit", self.tip))
+        self.ok("effect", "--settle", op, "--outcome", "absent", "--evidence", "none there", *self.write_args())
+        self.effect("push", INTO, "--commit", self.tip)
+        # As the recorder before the base wrote it. Opening it again adds none.
+        old = self.effect("open-pr", TOP, "--base", INTO)["operation"]
+        data = self.lifecycle()
+        del data["operations"][-1]["base"]
+        (self.workspace / "lifecycle.json").write_text(json.dumps(data))
+        self.assertTrue(self.ok("effect", "--check", old["id"], *self.write_args())["authorized"])
+        again = self.effect("open-pr", TOP, "--base", INTO)
+        self.assertTrue(again["duplicate"])
+        self.assertNotIn("base", again["operation"])
+        self.settle(old["id"])
+        self.pushed("orch/demo/next", self.tip)
+        self.assertTrue(self.effect("push", INTO, "--commit", self.tip)["duplicate"])
+
+
 class AskedAgain(test_intake.CardFixture):
     """S4 put to the owner again on a decision card, in a run whose kickoff answers allowed nothing."""
 
@@ -996,7 +1096,7 @@ class AskedAgain(test_intake.CardFixture):
         self.ok("reply-card", "--part", key, "--source-ref", ref, "--principal", "owner", "--text", words, *self.writer())
 
     def open_pr(self, call):
-        return call("effect", "--intend", "open-pr", "--target", "work", *self.writer())
+        return call("effect", "--intend", "open-pr", "--target", "work", "--base", "main", *self.writer())
 
     def test_the_owners_letter_on_the_same_options_widens_the_plan_and_a_later_one_narrows_it(self):
         self.assertIn("link-ruling", self.open_pr(self.refused))
@@ -1008,11 +1108,11 @@ class AskedAgain(test_intake.CardFixture):
         # The owner's edit of that message takes the permission away before any sync.
         said = self.said[-1]
         self.publish(self.said[0], {**said, "editedAt": ago(0), "protocolMessageVersion": 2})
-        self.refused("effect", "--intend", "open-pr", "--target", "other", *self.writer())
+        self.refused("effect", "--intend", "open-pr", "--target", "other", "--base", "main", *self.writer())
         self.publish(*self.said)
         self.ask("D3", *S4)
         self.say("D3", "D3b")
-        self.assertIn("no authenticated grant", self.refused("effect", "--intend", "open-pr", "--target", "other", *self.writer()))
+        self.assertIn("no authenticated grant", self.refused("effect", "--intend", "open-pr", "--target", "other", "--base", "main", *self.writer()))
         self.assertEqual(self.edit(pushBranches=True, openPullRequest=True)["openPullRequest"], False)
 
     def test_an_answer_to_anything_else_widens_nothing(self):
@@ -1063,15 +1163,15 @@ class AskedAgain(test_intake.CardFixture):
             subprocess.run([sys.executable, "-B", str(SCRIPT), "checkpoint", "--root", self.root, "--handle", "sublead"],
                            env=self.env, capture_output=True, check=True)
             self.workspace = below
-            done = call("effect", "--intend", "open-pr", "--target", name, "--writer", "sublead",
-                        "--seen", self.ok("next")["token"])
+            done = call("effect", "--intend", "open-pr", "--target", name, "--base", "main", "--writer",
+                        "sublead", "--seen", self.ok("next")["token"])
             self.workspace = above
             return done
         opens("first", self.ok)
         said = list(self.said)
         self.publish(said[0], {**said[1], "editedAt": ago(0), "protocolMessageVersion": 2})
         self.enter()
-        self.refused("effect", "--intend", "open-pr", "--target", "own", *self.writer())
+        self.refused("effect", "--intend", "open-pr", "--target", "own", "--base", "main", *self.writer())
         for name in ("first", "second"):
             self.assertIn(f"the run above, {above.resolve()}, no longer holds openPullRequest", opens(name, self.refused))
         self.assertFalse(self.ok("next")["authority"]["openPullRequest"])
@@ -1107,7 +1207,7 @@ class AskedAgain(test_intake.CardFixture):
             self.workspace = below
 
         def other(name):
-            return ("effect", "--intend", "open-pr", "--target", name, *self.writer())
+            return ("effect", "--intend", "open-pr", "--target", name, "--base", "main", *self.writer())
         self.use("above")
         self.plan(task("slice"), rootSlug="above", repoUrl=None, baseBranch=None)
         self.use("slice")
