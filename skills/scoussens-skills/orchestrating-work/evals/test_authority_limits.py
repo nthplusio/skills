@@ -1138,6 +1138,54 @@ class Opened(authority.Stack):
         self.head_moves(heads[0])
         self.pushed(INTO, self.second)
 
+    def replaced_head(self):
+        """(b's recorded work, a head of a's pull request its worker replaced before the lead fetched it)."""
+        other = self.work("b")
+        self.record()
+        self.record("b", other)
+        self.open()
+        worker = self.remote + "/clone"
+        self.git("clone", "-q", "-b", TOP, self.remote, worker)
+        self.git("-C", worker, "commit", "-q", "--allow-empty", "-m", "more")
+        self.git("-C", worker, "push", "-q")
+        replaced = self.git("-C", worker, "rev-parse", "HEAD")
+        self.assertIn(f"fetch {TOP}", self.denied("push", INTO, "--commit", other))
+        self.git("-C", worker, "commit", "-q", "--amend", "--allow-empty", "-m", "better")
+        self.git("-C", worker, "push", "-q", "-f")
+        self.git("fetch", "-q", "origin")
+        return other, replaced
+
+    def lacks(self, commit):
+        return subprocess.run(["git", "-C", str(self.root), "cat-file", "-e", commit], capture_output=True).returncode != 0
+
+    def test_a_replaced_head_the_remote_dropped_stops_no_push_to_the_base(self):
+        other, replaced = self.replaced_head()
+        self.git("-C", self.remote, "gc", "-q", "--prune=now")
+        # What the recorder can see of the pull request still takes a merge.
+        for commit in (self.tip, self.git("rev-parse", f"origin/{TOP}")):
+            self.assertIn("is a merge", self.denied("push", INTO, "--commit", commit))
+        self.assertTrue(self.lacks(replaced))
+        self.pushed(INTO, other)
+
+    def test_a_shallow_checkout_or_an_unreadable_remote_does_not_show_that_a_head_is_gone(self):
+        other, replaced = self.replaced_head()
+        self.git("-C", self.remote, "gc", "-q", "--prune=now")
+        self.git("fetch", "-q", "--depth", "1", "origin", "main")
+        self.assertIn("`git fetch --unshallow origin`", self.denied("push", INTO, "--commit", other))
+        self.git("fetch", "-q", "--unshallow", "origin")
+        self.git("config", "remote.origin.uploadpack", "false")
+        self.assertIn(f"`git fetch origin {replaced}`", self.denied("push", INTO, "--commit", other))
+        self.git("config", "--unset", "remote.origin.uploadpack")
+        self.pushed(INTO, other)
+
+    def test_a_replaced_head_the_remote_still_serves_is_fetched_first(self):
+        other, replaced = self.replaced_head()
+        for _ in range(2):  # Asking for it does not bring it into the checkout.
+            self.assertIn(f"`git fetch origin {replaced}`", self.denied("push", INTO, "--commit", other))
+            self.assertTrue(self.lacks(replaced))
+        self.git("fetch", "-q", "origin", replaced)
+        self.pushed(INTO, other)
+
     def test_an_opening_with_no_head_on_record_takes_it_when_first_read(self):
         self.record()
         self.open()

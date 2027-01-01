@@ -4,7 +4,10 @@ lifecycle.authorize decides grants and prohibitions. This module adds what a gra
 answers cannot reach, every spelling a prohibition may use, and the proof a merge of stacked work rests on."""
 
 import json
+import os
 import re
+import subprocess
+import tempfile
 from pathlib import Path
 from typing import NamedTuple
 
@@ -492,11 +495,28 @@ def heads_now(run, data, top, remote, name, known, *commits):
     return found
 
 
+def unfetched(top, remote, commit):
+    """The command that brings a commit this checkout lacks, or None when the remote has dropped it: then no complete checkout
+    gets it again. Only the remote can say so. Asking downloads what it still has, so that goes to a folder thrown away."""
+    if (recorder.git(top, "rev-parse", "--is-shallow-repository") or "").strip() != "false":
+        return f"git fetch --unshallow {remote}"
+    objects = (recorder.git(top, "rev-parse", "--path-format=absolute", "--git-path", "objects") or "").rstrip("\n")
+    with tempfile.TemporaryDirectory() as aside:
+        others = os.pathsep.join(filter(None, [objects, os.environ.get("GIT_ALTERNATE_OBJECT_DIRECTORIES")]))
+        asked = subprocess.run(
+            ["git", "-C", str(top), "fetch", "--dry-run", "--no-tags", "--no-auto-gc", "--no-recurse-submodules", remote, commit],
+            capture_output=True, env={**os.environ, "LC_ALL": "C", "GIT_OBJECT_DIRECTORY": aside,
+                                      "GIT_ALTERNATE_OBJECT_DIRECTORIES": others})
+    gone = re.search(rf"(not our ref|unadvertised object) {commit}", asked.stderr.decode("utf-8", "replace"))
+    return None if asked.returncode and gone else f"git fetch {remote} {commit}"
+
+
 def opened(run, data, top, target, known, commit):
     """(how this push brings commits of an opened pull request to its base, its branch, its head), or None. What the base,
     the default branch, the plan's base branches at the opening or the run's plan record hold is not the pull request's.
-    Every head on record counts, wherever the branch points now. The base is the lead's word. An opening from before it was
-    asked for names none, and one whose head branch is gone from the remote is closed."""
+    Every head on record counts, wherever the branch points now, until neither this checkout nor the remote has it. The base
+    is the lead's word. An opening from before it was asked for names none, and one whose head branch is gone from the remote
+    is closed."""
     remote, name = remote_of(target, known), bare(target, known)
     ops, kept = openings(run, data, known)
     found = {(remote_of(op["target"], known), plain(op["target"], known), tuple(op["bases"])) for op in ops
@@ -514,11 +534,11 @@ def opened(run, data, top, target, known, commit):
         counted = (*live.values(), *data.get("heads", {}).get(branch, ()), *kept.get(branch, ()))
         for head in dict.fromkeys(counted) if live else ():
             source, adds = next((b for b, c in live.items() if c == head), next(iter(live))), outside(top, head, held)
-            if adds is None:
+            if adds is None and (command := unfetched(top, at, head)):
                 return (f"may bring commits of {source} to {target}, the base of its pull request; fetch {source} at "
-                        f"{head[:12]} to see"), source, head
+                        f"{head[:12]} with `{command}` to see"), source, head
             # Under the lead's merge of this work lies other work too, so that commit counts by itself.
-            if new is None or any(not plan_record_only(run, top, c) for c in {*adds, *landed} & set(new)):
+            if new is None or any(not plan_record_only(run, top, c) for c in {*(adds or ()), *landed} & set(new)):
                 return f"brings commits of {source} to {target}, the base of its pull request", source, head
 
 
