@@ -575,7 +575,12 @@ def assigned(text):
     """A digest of what a brief says from the run's goal to its working rules: the goal, the task, its boundaries and
     its criteria. Neither how to report, where to save the brief nor another task's new criteria changes it."""
     found = re.search(r"^## The run's goal.*?(?=^## Working rules$)", text, re.M | re.S)
-    return found and sha(re.sub(rf"^({re.escape(MARKER)} \S+) \(criteria \S+$", r"\1", found[0], flags=re.M))
+    return found and sha(own_criteria(found[0]))
+
+
+def own_criteria(text):
+    """text without the record-wide digest on its criteria block, which another task's criteria change."""
+    return re.sub(rf"^({re.escape(MARKER)} \S+) \(criteria \S+$", r"\1", text, flags=re.M)
 
 
 def current_assignment(run, name, issued):

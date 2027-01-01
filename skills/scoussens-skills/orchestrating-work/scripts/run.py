@@ -1019,6 +1019,20 @@ def new_row(task, plan):
             "whereabouts": None, "inspected": None, "headCommit": None, "history": []}
 
 
+def briefed_with(run, row):
+    """The run's goal, this task's starting ref and the criteria it answers, as they stand now. A task put back in the
+    plan keeps its result only while these hold. None when the frozen criteria cannot be read."""
+    if run.quality_fault:
+        return None
+    quality, name = sibling("quality"), row["name"]
+    record = run.quality or quality.freeze(None, run.plan)[0]
+    criteria = quality.block(record, run.plan, run.ledger, name)
+    if not run.final(row):  # a final check answers to every criterion, as at binding
+        criteria = quality.own_criteria(criteria)
+    ref = run.tasks[name].get("startingRef") or run.plan.get("baseBranch")
+    return plan_digest([run.plan.get("goal"), ref, criteria])
+
+
 def launch_terms(task):
     return {**{k: task[k] for k in ("seat", "model", "fit", "pathsAllowed", "pathsForbidden") if k in task},
             "definition": plan_digest(task)}
@@ -3426,10 +3440,11 @@ def cmd_sync(args):
                 added.append(name)
                 continue
             offered, row["offer"] = row.get("offer"), launch_terms(task)
+            briefed = briefed_with(run, row) if row["history"] else None
             if row["status"] == "pruned":
                 # A seat's model may have moved while the task was away; that is not a change to its entry.
                 same = offered and offered == launch_terms({**task, "model": offered.get("model")} if "seat" in task else task)
-                if same:  # what it recorded still stands, and its status is the one that record gave it
+                if same and briefed and briefed == row.get("briefedWith"):  # what it recorded still stands, and its status is the one that record gave it
                     ended = row["history"][-1].get("result") if row["finishedAt"] else None
                     row.update(status=RESULT_STATUS.get(ended, "pending"), lastUpdate=now())
                 else:
@@ -3440,6 +3455,8 @@ def cmd_sync(args):
                                lastUpdate=now())
                     row.pop("evidence", None)
                 restored.append(name)
+            if briefed:
+                row["briefedWith"] = briefed
             if row["status"] == "pending":
                 row.update(model=task["model"], dependsOn=needs(task), type=task["type"],
                            startingRef=task.get("startingRef") or run.plan.get("baseBranch", "workspace"))
@@ -4017,6 +4034,7 @@ def cmd_dispatch(args):
                                "where": args.where, "route": args.route, "collect": assignment["collect"],
                                "onLeadModel": on_lead_model(kind), "closed": None,
                                "briefPath": str(stored.relative_to(run.workspace)) if stored else None})
+        row["briefedWith"] = briefed_with(run, row)
         attempt = row["history"][-1]
         if digest and (digest == assignment["issued"].get("digest") or change):
             attempt["reservation"]["issued"] = assignment["issued"]
