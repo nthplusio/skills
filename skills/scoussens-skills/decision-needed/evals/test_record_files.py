@@ -274,6 +274,20 @@ class ConflictFiles(RecordsTest):
     def disputed(self):
         return [entry["id"] for entry in json.loads(self.ok("list", "--json").out) if entry.get("conflict")]
 
+    def test_a_second_answer_given_with_its_own_sentence_is_still_recorded(self):
+        self.fresh("to-confirm")
+        self.add("First?")
+        self.ok("shown", "--all", "--where", "reply 1")
+        self.ok("migrate")
+        own = ("--choice", "other", "--holds")
+        self.ok("answer", "D1", "--ruling", "Later, and in red.", *own, "The change waits.")
+        done = self.run_cli("answer", "D1", "--holds", "The change waits a week.")  # a sentence alone
+        self.assertEqual((done.code, "To confirm" in done.out), (0, True), done.err)
+        self.assertEqual(self.disputed(), [])
+        self.refused(self.run_cli(*self.SECOND, "No, ship it now.", *own, "The change ships now."), "conflict recorded")
+        self.assertEqual(self.disputed(), ["D1"])
+        self.assertEqual(DECISIONS.load(self.ledger)["entries"][0]["ruling"]["text"], "Later, and in red.")
+
     def test_a_conflict_is_recorded_and_found_at_version_7_and_at_version_8(self):
         for version in (7, 8):
             with self.subTest(version=version):

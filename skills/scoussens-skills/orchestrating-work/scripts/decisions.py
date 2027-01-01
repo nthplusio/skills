@@ -2710,8 +2710,8 @@ def cmd_answer(args):
     if entry["kind"] != "ask":
         raise Refusal(f"{entry['id']} is a choice the agent made, which the owner vetoes; run veto {entry['id']} "
                       "with the owner's words")
-    if to_confirm(entry) and args.holds is not None:
-        reword(args, path, ledger, entry)
+    if to_confirm(entry) and args.holds is not None and args.ruling is None and args.ruling_file is None:
+        reword(args, path, ledger, entry)  # a sentence alone; other words from the owner are a second answer
         return
     if entry["status"] == "answered":
         if not entry["supersededBy"] and args.source == "owner" and (args.where or "").strip():
