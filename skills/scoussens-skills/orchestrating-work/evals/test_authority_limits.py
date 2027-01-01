@@ -1147,6 +1147,63 @@ class Opened(authority.Stack):
         self.head_moves(self.first)
         self.assertIn("is a merge", self.denied("push", INTO, "--commit", self.tip))
 
+    def lands_as_a_merge_only(self, commit):
+        """A push of this earlier head to the base is refused; once its branch holds it again, a checked merge is not."""
+        for target in (INTO, f"refs/heads/{INTO}"):
+            self.assertIn("is a merge", self.denied("push", target, "--commit", commit))
+        self.head_moves(commit)
+        self.replan(task("a"), task("b"), task("check", "verifier", verifies="a"))
+        self.check(at=commit)
+        self.assertIn("is a merge", self.denied("push", INTO, "--commit", commit))
+        op = self.merge(commit=commit)["operation"]
+        self.assertIsNone(op["grant"])
+        self.assertTrue(self.ok("effect", "--check", op["id"], *self.write_args())["authorized"])
+
+    def test_a_head_the_lead_pushed_before_the_opening_counts(self):
+        # The task's branch has another name by now, so only the push says that this one held it.
+        self.head_moves(self.tip)
+        self.integrate("a", "--commit", self.tip, "--ref", TOP)
+        self.edit_state(lambda state: next(r for r in state["tasks"] if r["name"] == "a").update(branch="orch/demo/renamed"))
+        self.head_moves(self.first)
+        self.open()
+        self.assertIn("is a merge", self.denied("push", INTO, "--commit", self.tip))
+
+    def test_a_head_recorded_for_its_task_before_the_opening_counts(self):
+        self.record()
+        self.head_moves(self.first)
+        self.open()
+        self.lands_as_a_merge_only(self.tip)
+
+    def test_a_head_on_record_counts_for_an_earlier_opening_and_in_another_run(self):
+        self.record()
+        self.head_moves(self.first, by_lead=False)
+        self.open()
+        data = self.lifecycle()
+        data.pop("heads", None)
+        (self.workspace / "lifecycle.json").write_text(json.dumps(data))
+        self.assertIn("is a merge", self.denied("push", INTO, "--commit", self.tip))
+        goal = json.loads((self.workspace / "parent.json").read_text())["goal"]
+        self.workspace = self.workspace.parent / "next"
+        self.workspace.mkdir()
+        self.plan(task("c", pathsAllowed=["packages/a/**"]), rootSlug="next", authority=STACKS)
+        self.ok("init", "--goal", goal)
+        self.dispatch("c", "--handle-kind", "thread", "--route", "push", "--start-commit", self.second)
+        self.finish("c", authority.PASS)
+        self.integrate("c", "--commit", self.tip, "--ref", self.tip)
+        self.assertIn("is a merge", self.denied("push", "orch/demo/integration", "--commit", self.tip))
+
+    def test_other_recorded_work_under_the_leads_merge_of_it_stays_a_push(self):
+        other = self.work("b")
+        self.record("b", other)
+        self.git("checkout", "-q", "-b", "lead", other)
+        self.git("merge", "-q", "--no-ff", "-m", "both", TOP)
+        both = self.git("rev-parse", "HEAD")
+        self.record("a", both)
+        self.open()
+        self.assertIn("is a merge", self.denied("push", INTO, "--commit", both))
+        self.pushed(INTO, other)
+        self.pushed("orch/demo/next", both)
+
     def test_its_head_counts_however_the_opening_spells_it(self):
         self.record()
         for head in (TOP.upper(), f"origin/{TOP.upper()}", f"heads/{TOP}", f"{TOP}/", f"refs/heads/{TOP}"):

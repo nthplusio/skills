@@ -444,12 +444,33 @@ def openings(run, data):
             and op["status"] not in ("absent", "failed")], kept
 
 
+def on_record(run, data, top, name, known):
+    """(the heads this goal's runs hold on record for a branch named as plain does, the commits integrate recorded for its
+    tasks): what a push to it was authorized for, and what its worker handed off or integrate read there."""
+    ops, rows = list(data["operations"]), list(run.rows.values())
+    for path in intake.goal_runs(run)[1:]:
+        try:
+            rows += recorder.read_json(path / "state.json", "state.json")["tasks"] if (path / "state.json").exists() else []
+        except recorder.Refusal as err:
+            raise Refusal(str(err))
+        ops += lifecycle.load(path)["operations"]
+    found, landed = [op.get("commit") for op in ops if op["action"] == "push" and plain(op["target"], known) == name], []
+    for row in rows:
+        last = row.get("integration") or {}
+        if name in (plain(row["branch"], known), plain(last.get("ref"), known)):
+            work = [*row.get("landed", []), last]
+            found += [row.get("headCommit"), *(entry.get("tip") for entry in work)]
+            landed += [entry.get("commit") for entry in work]
+    return known_here(top, filter(None, found)), set(landed) - {None}
+
+
 def heads_now(run, data, top, remote, name, known, *commits):
     """{branch: commit} on the remote for the head branch of a pull request, named as plain does. Each is kept on this run's
-    record, with the commits a push to it was authorized for, so moving the branch hides none."""
+    record, with every head on_record finds and the commits a push to it is authorized for, so moving the branch hides none."""
     found = {b: c for b, c in (heads(top, remote) or copies(top, remote))[0].items() if plain(b, known) == name}
     kept = data.get("heads", {}).get(name, [])
-    if new := [c for c in dict.fromkeys((*found.values(), *commits)) if c and c not in kept]:
+    seen = (*found.values(), *on_record(run, data, top, name, known)[0], *commits)
+    if new := [c for c in dict.fromkeys(seen) if c and c not in kept]:
         data.setdefault("heads", {})[name] = kept + new
         lifecycle.save(run.workspace, data)
     return found
@@ -473,12 +494,15 @@ def opened(run, data, top, target, known, commit):
     new = outside(top, commit, held)
     for at, branch in sorted(found, key=str):
         live = heads_now(run, data, top, at, branch, known)
-        for head in dict.fromkeys((*live.values(), *kept.get(branch, ()))) if live else ():
+        landed = on_record(run, data, top, branch, known)[1]
+        counted = (*live.values(), *data.get("heads", {}).get(branch, ()), *kept.get(branch, ()))
+        for head in dict.fromkeys(counted) if live else ():
             source, adds = next((b for b, c in live.items() if c == head), next(iter(live))), outside(top, head, held)
             if adds is None:
                 return (f"may bring commits of {source} to {target}, the base of its pull request; fetch {source} at "
                         f"{head[:12]} to see"), source, head
-            if new is None or any(not plan_record_only(run, top, c) for c in set(adds) & set(new)):
+            # Under the lead's merge of this work lies other work too, so that commit counts by itself.
+            if new is None or any(not plan_record_only(run, top, c) for c in {*adds, *landed} & set(new)):
                 return f"brings commits of {source} to {target}, the base of its pull request", source, head
 
 
