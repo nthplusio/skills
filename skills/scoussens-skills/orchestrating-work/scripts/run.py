@@ -5524,7 +5524,7 @@ def cmd_observe(args):
             worker["inbox"] = {"id": lifecycle().short_id("inbox", handle, exact), "brief": exact,
                                "digest": hashlib.sha256(text.rstrip().encode()).hexdigest(),
                                "criteria": sibling("quality").received_criteria(text),
-                               "assigned": sibling("quality").assigned(text)}
+                               "assigns": sibling("quality").assigned(text)}
         if isinstance(given, dict):
             try:
                 sibling("resources").inventory(data, obs, given, run.meta["runId"])

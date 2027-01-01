@@ -421,7 +421,7 @@ class Capacity(GoalRuns):
         records = self.workspace / "lifecycle.json"  # as an older release observed the saved copy, without what it assigns
         older = json.loads(records.read_text())
         for seen in (w for obs in older["observations"] for w in obs["workers"] if "inbox" in w):
-            del seen["inbox"]["assigned"]
+            del seen["inbox"]["assigns"]
         records.write_text(json.dumps(older))
         self.assertIn("observe --inbox T-old", self.refused(*bind))
         test_receipts.with_inboxes(self, worker, inboxes={"T-old": brief})
@@ -455,6 +455,77 @@ class Capacity(GoalRuns):
                 refusal = self.refused("reserve", "--task", "dates", "--reuse", "T-old")
                 self.assertIn(f"original {term}", refusal)
                 self.assertFalse([other for other in changes if other != term and f"original {other}" in refusal], refusal)
+
+    def briefed_before_notes_moved(self, kind, newer, commit="3f2a9c1"):
+        """A task listed working, with no reserve, under the title it was briefed under before the plan and the place of
+        notes' result moved. kind: a task that depends on notes, a check of notes or the final check. With newer, notes
+        failed once before the brief and handed off on a second attempt after it. A check of notes cannot see it
+        integrated before it passes, so there its place moves when notes hands off a commit."""
+        notes = {**self.research, "name": "notes", "seatReason": "Record what was compared",
+                 "pathsAllowed": ["notes/**"]}
+        late = {"dependency": {**self.research, "pathsAllowed": ["dates/**"]},
+                "check": {**self.review, "verifies": "notes"}, "final check": self.review}[kind]
+        late = {**late, "dependsOn": ["notes"]}
+        other = {**self.research, "name": "other", "seatReason": "Investigate the alternate source"}
+        self.start(notes, late, other)
+        self.enter()
+        self.observe()
+
+        def start_notes(number):
+            self.ok("reserve", "--task", "notes")
+            path = self.root / "notes.md"
+            path.write_text(self.quality("brief", "--task", "notes").stdout)
+            self.send_assignment("notes", f"T-notes-{number}", "--brief", path, "--route", "transfer",
+                                 "--collect", "report")
+            self.observe()
+
+        def end_notes(number, result="finished", at=None):
+            report = self.root / "notes-handoff.md"
+            report.write_text(HANDOFF.replace("(no branch)", f"`orch/demo/notes at {at} (not pushed)`" if at else
+                                              "(no branch)"))
+            self.ok("complete", "--task", "notes", "--result", result, "--handoff", report, "--attempt", number,
+                    "--handle-id", f"T-notes-{number}")
+
+        start_notes(1)
+        if newer:
+            end_notes(1, "error")
+        elif kind != "check":
+            end_notes(1)
+        brief = self.root / "original.md"
+        brief.write_text(self.quality("brief", "--task", late["name"]).stdout)
+        captured = ago(0)
+        title = f"{self.state()['run']['runId']} {late['name']} a1"
+        self.plan(notes, late, {**other, "scopedGoal": "Compare more dates"})
+        self.ok("sync", seen=False)
+        if newer:
+            start_notes(2)
+            end_notes(2, at=commit)
+        elif kind == "check":
+            end_notes(1, at=commit)
+        if kind != "check":
+            self.ok("integrate", "--task", "notes", "--commit", commit)
+        worker = {**WORKER, "handle": "T-old", "title": title, "state": "working", "archived": False,
+                  "environment": "native", "routes": ["transfer"], "collect": ["report"]}
+        test_receipts.with_inboxes(self, worker, inboxes={"T-old": brief}, observedAt=captured)
+        return late["name"], brief
+
+    def test_an_unbound_title_binds_when_only_the_place_of_another_result_moved(self):
+        for kind, newer in (("dependency", False), ("dependency", True), ("check", False), ("final check", False)):
+            with self.subTest(kind=kind, newer=newer):
+                self.setUp()
+                name, brief = self.briefed_before_notes_moved(kind, newer)
+                self.ok("reserve", "--task", name, "--reuse", "T-old")
+                self.ok("dispatch", "--task", name, "--handle-id", "T-old", "--brief", brief, "--route", "transfer",
+                        "--collect", "report")
+
+    def test_an_unbound_check_does_not_bind_once_what_it_checks_has_a_newer_attempt(self):
+        # The second check's newer attempt names no commit, so its brief reads as it did.
+        for kind, commit in (("check", "3f2a9c1"), ("check", None), ("final check", "3f2a9c1")):
+            with self.subTest(kind=kind, commit=commit):
+                self.setUp()
+                name, _ = self.briefed_before_notes_moved(kind, True, commit)
+                self.assertIn("brief it differently", self.refused("reserve", "--task", name, "--reuse", "T-old"))
+                self.ok("release", "--task", name, "--evidence", "Notes handed off again after its brief")
 
     def test_release_is_refused_while_reserve_would_bind_the_unbound_title(self):
         sync, _, worker, brief, captured = self.late_worker()

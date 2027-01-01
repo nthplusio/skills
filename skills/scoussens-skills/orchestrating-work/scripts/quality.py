@@ -573,9 +573,17 @@ def brief_text(record, plan, ledger, meta, rows, name, report, save_to, candidat
 
 def assigned(text):
     """A digest of what a brief says from the run's goal to its working rules: the goal, the task, its boundaries and
-    its criteria. Neither how to report, where to save the brief nor another task's new criteria changes it."""
+    its criteria. Neither how to report, where to save the brief, another task's new criteria nor the place another
+    task's result is at changes it."""
     found = re.search(r"^## The run's goal.*?(?=^## Working rules$)", text, re.M | re.S)
-    return found and sha(own_criteria(found[0]))
+    return found and sha(unplaced(own_criteria(found[0])))
+
+
+def unplaced(text):
+    """text without where a check looks and where the results it builds on are, which move as those tasks go on."""
+    text = re.sub(r"(?<=^Check it at: )\S+(?=\n(?:Its recipe: |\n## Criteria$))", "", text, flags=re.M)
+    return re.sub(r"(?<=^## Results you build on\n)(?:- .*\n)+(?=\n\Z)",
+                  lambda found: re.sub(r": \S+$", "", found[0], flags=re.M), text, flags=re.M)
 
 
 def own_criteria(text):
@@ -588,6 +596,12 @@ def current_assignment(run, name, issued):
     final check answers to every criterion, so its block must also be the one it was issued, as at dispatch."""
     record = {**run.quality, "briefs": {**run.quality["briefs"], name: issued}}
     _, task = task_scopes(run.plan, name)
+    if task["type"] == "verifier":  # a check briefed before a later attempt of what it checks was not briefed on it
+        moment = recorder().lifecycle().moment
+        checked = [task["verifies"]] if task.get("verifies") else task.get("dependsOn") or []
+        if any(h["attempt"] > 1 and moment(h["startedAt"]) > moment(issued["at"])
+               for other in checked for h in run.rows.get(other, {}).get("history", [])):
+            return None
     if (task["type"] == "verifier" and not task.get("verifies")
             and sha(block(record, run.plan, run.ledger, name)) != issued.get("criteria")):
         return None

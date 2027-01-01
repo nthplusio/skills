@@ -226,7 +226,7 @@ def first_refusal(snapshot, assignment, handle, stage, at):
             if state.get("conflict"):
                 return refuse("brief", f"reconcile conflicting inbox copies for {handle}. Do not send work again")
             moved = stage == "reserve" and binding and binding.get("plan") != assignment["plan"]
-            if not (inbox := state.get("inbox")) or moved and not inbox.get("assigned"):
+            if not (inbox := state.get("inbox")) or moved and not inbox.get("assigns"):
                 return refuse("brief", f"retrieve {handle}'s saved brief and observe --inbox {shlex.quote(handle)} FILE "
                               "with a complete listing. Do not send work again")
             if not assignment["issued"]:
@@ -235,7 +235,7 @@ def first_refusal(snapshot, assignment, handle, stage, at):
             if handle in assignment["excluded"]:
                 return refuse("independence", f"{handle} contributed to the work; choose an independent worker")
             if moved:
-                if inbox["assigned"] != assignment["assigned"]:
+                if inbox["assigns"] != assignment["assigned"]:
                     return refuse("assignment", f"restore the original issued brief for {name}: the current plan would "
                                   "brief it differently. Do not send work or launch again")
                 assignment["plan"] = binding["plan"]  # the plan its worker was briefed under
