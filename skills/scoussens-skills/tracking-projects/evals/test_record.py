@@ -542,10 +542,10 @@ class NoSecondCopy(Scratch):
                 self.use(layout)
                 done = self.check(BEFORE)
                 self.assertEqual(done.returncode, 1)
-                self.moves_named(done.stdout.splitlines(), flags=layout == "version 7")
+                self.moves_named(done.stdout.splitlines(), one_file=layout == "version 7")
 
-    def moves_named(self, lines, flags):
-        """flags: whether the ledger is one that takes a closed decision as flags, without a form."""
+    def moves_named(self, lines, one_file):
+        """one_file: whether the ledger is version 7, which has no To confirm line to show the owner."""
         def about(title):
             found = [l for l in lines if title in l]
             self.assertEqual(len(found), 1, (title, lines))
@@ -559,22 +559,20 @@ class NoSecondCopy(Scratch):
         self.assertIn("summary line", about("Waiting on the owner"))
         ruling = about("The owner approved building ticket 96")
         self.assertRegex(ruling, r"decisions\.py answer <id> --at 2026-11-04")
-        if flags:
-            # a closed decision goes in as one row, with none of a card's fields
-            self.assertRegex(about("Do saved layouts survive"), r"run decisions\.py import --question \"Do saved layouts survive a local reset\?\" --ruling \"<[^<>]+>\" --at 2026-11-05T12:00:00\+00:00 --where ")
-            self.assertRegex(about("Sign out"), r"run decisions\.py import --question \"Sign out\" --ruling ")
-            for title in ("Do saved layouts survive", "Sign out", "Follow-up post to the architect"):
-                self.assertNotRegex(about(title), r"decisions\.py (new|submit|shown|answer|withdraw)")
-            self.assertRegex(about("Follow-up post to the architect"), r"run decisions\.py import --question \"Follow-up post to the architect\" --withdrawn \"<[^<>]+>\" --at ")
-            self.assertRegex(ruling, r"decisions\.py import --question .* --ruling .* --at 2026-11-04")
+        for title in ("Do saved layouts survive", "Sign out"):
+            self.assertRegex(about(title), r"new --template direction > <form file>, fill words .*holds .*"
+                                           r"decisions\.py import <form file> --at 2026-11-05")
+            if one_file:
+                self.assertNotIn("decisions.py shown", about(title))
+            else:
+                self.assertRegex(about(title), r"decisions\.py import <form file> --at 2026-11-05.*decisions\.py shown ")
+        self.assertRegex(about("Follow-up post to the architect"),
+                         r"new --template choice .*decisions\.py import <form file> --withdrawn ")
+        self.assertNotIn("import --question", "".join(lines))
+        self.assertRegex(ruling, r"new --template direction.*decisions\.py import <form file> --at 2026-11-04")
+        if one_file:
             self.assertNotIn("--choice", ruling)
         else:
-            for title in ("Do saved layouts survive", "Sign out"):
-                self.assertRegex(about(title), r"new --template direction > <form file>, fill words .*holds .*"
-                                               r"decisions\.py import <form file> --at 2026-11-05.*decisions\.py shown ")
-            self.assertRegex(about("Follow-up post to the architect"),
-                             r"new --template choice .*decisions\.py import <form file> --withdrawn ")
-            self.assertNotIn("import --question", "".join(lines))
             self.assertRegex(ruling, r"--choice <a letter, or other> --holds .*new --template direction")
 
     def test_printed_moves_name_fields_and_send_sources_to_the_notes_file(self):

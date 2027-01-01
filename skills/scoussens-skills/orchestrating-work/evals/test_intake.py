@@ -124,7 +124,7 @@ class AmpSavedFile(SavedFile, AmpFixture):
 
     def ledger(self, *args):
         test_run.keep_version_7(args, self.root / ".nthplusio-skills/decisions.json")
-        subprocess.run([sys.executable, "-B", test_run.DECISIONS, *args, "--ledger",
+        subprocess.run([sys.executable, "-B", test_run.DECISIONS, *test_run.on_form(args), "--ledger",
                         self.root / ".nthplusio-skills/decisions.json"], env=self.env, capture_output=True, check=True)
 
     def type(self, words):
@@ -182,7 +182,7 @@ class CardFixture(RequestFixture):
 
     def ledger(self, *args):
         test_run.keep_version_7(args, self.root / ".nthplusio-skills/decisions.json")
-        return subprocess.check_output([sys.executable, "-B", test_run.DECISIONS, *args, "--ledger",
+        return subprocess.check_output([sys.executable, "-B", test_run.DECISIONS, *test_run.on_form(args), "--ledger",
                                         self.root / ".nthplusio-skills/decisions.json"], env=self.env, text=True).strip()
 
     def show(self, key="D1", options=("Use UTC", "Keep local time"), *, at=None, question="Which time zone?",
@@ -2021,9 +2021,9 @@ class AmpOriginals(RequestFixture):
         route = ("route", "--request", key, "--role", "lead", "--disposition", "lead", "--lead-action", "record-ruling")
         self.refused(*route, "--reason", "D79a default", *self.writer())
         test_run.keep_version_7(("import",), self.root / ".nthplusio-skills/decisions.json")
-        subprocess.run([sys.executable, "-B", SCRIPT.with_name("decisions.py"), "import", "--ledger",
+        subprocess.run(test_run.on_form([sys.executable, "-B", SCRIPT.with_name("decisions.py"), "import", "--ledger",
                         self.root / ".nthplusio-skills/decisions.json", "--kind", "ask", "--question", "Which default?",
-                        "--ruling", words, "--where", "ruling", "--at", self.message["createdAt"]],
+                        "--ruling", words, "--where", "ruling", "--at", self.message["createdAt"]]),
                        check=True, capture_output=True, env=self.env)
         self.ok("link-ruling", "--decision", "D1", "--purpose", "design", *source, *self.writer())
         self.refused(*route, "--reason", "Run a new experiment", *self.writer())
@@ -2375,9 +2375,9 @@ class FullPool(RequestFixture):
         self.assertEqual(self.query("clear")["held"], [])
         self.assertNotIn("speed", self.ok("next")["launchable"])
         test_run.keep_version_7(("import",), self.root / ".nthplusio-skills/decisions.json")
-        subprocess.run([sys.executable, "-B", SCRIPT.with_name("decisions.py"), "import", "--ledger",
+        subprocess.run(test_run.on_form([sys.executable, "-B", SCRIPT.with_name("decisions.py"), "import", "--ledger",
                         self.root / ".nthplusio-skills/decisions.json", "--kind", "ask", "--question", "How fast?",
-                        "--ruling", self.speed, "--where", "M-original", "--at", self.message["createdAt"]],
+                        "--ruling", self.speed, "--where", "M-original", "--at", self.message["createdAt"]]),
                        check=True, capture_output=True, env=self.env)
         call = ("brief", "--task", "speed")
         self.assertIn("link-ruling", self.quality(*call, "--decision", "D1").stderr)
@@ -3046,9 +3046,9 @@ class Intake(GoalRuns):
         host = self.original("first", "directive", words, scope=scope, purpose=purpose, changed=False, **fields)
         key = self.record("directive", "first", words, "--scope", scope)["id"]
         test_run.keep_version_7(("import",), self.root / ".nthplusio-skills/decisions.json")
-        subprocess.run([sys.executable, "-B", SCRIPT.with_name("decisions.py"), "import", "--ledger",
+        subprocess.run(test_run.on_form([sys.executable, "-B", SCRIPT.with_name("decisions.py"), "import", "--ledger",
                         self.root / ".nthplusio-skills/decisions.json", "--kind", "ask", "--question", "What is allowed?",
-                        "--ruling", words, "--where", "first", "--at", host["messages"][-1]["at"]],
+                        "--ruling", words, "--where", "first", "--at", host["messages"][-1]["at"]]),
                        check=True, capture_output=True, env=self.env)
         self.write("link-ruling", "--source-ref", "first", "--principal", "owner", "--purpose", purpose, "--decision", "D1")
         return key
@@ -3775,9 +3775,9 @@ class Intake(GoalRuns):
         host = self.original(source, kind, words, scope="one", purpose="amend", criterion="R1")
         key = self.record(kind, source, words, "--scope", "one")["id"] if directive else None
         test_run.keep_version_7(("import",), self.root / ".nthplusio-skills/decisions.json")
-        subprocess.run([sys.executable, "-B", test_run.DECISIONS, "import", "--ledger",
+        subprocess.run(test_run.on_form([sys.executable, "-B", test_run.DECISIONS, "import", "--ledger",
                         self.root / ".nthplusio-skills/decisions.json", "--kind", "ask", "--question", "Which dates?",
-                        "--ruling", words, "--where", source, "--at", host["messages"][-1]["at"]],
+                        "--ruling", words, "--where", source, "--at", host["messages"][-1]["at"]]),
                        check=True, capture_output=True, env=self.env)
         self.write("link-ruling", "--source-ref", source, "--principal", "owner", "--purpose", "amend", "--decision", decision)
         amended = self.quality("amend", "--criterion", "R1", "--decision", decision, "--text", words)
@@ -3944,9 +3944,9 @@ class Intake(GoalRuns):
         self.withdraw(self.refused)
         ledger = self.root / ".nthplusio-skills/decisions.json"
         test_run.keep_version_7(("import",), self.root / ".nthplusio-skills/decisions.json")
-        subprocess.run([sys.executable, "-B", SCRIPT.with_name("decisions.py"), "import", "--ledger", ledger,
+        subprocess.run(test_run.on_form([sys.executable, "-B", SCRIPT.with_name("decisions.py"), "import", "--ledger", ledger,
                         "--kind", "ask", "--question", "How many sources?", "--ruling", words,
-                        "--where", "third", "--at", host["messages"][-1]["at"]], check=True, capture_output=True, env=self.env)
+                        "--where", "third", "--at", host["messages"][-1]["at"]]), check=True, capture_output=True, env=self.env)
         amend = ("amend", "--criterion", "R1", "--decision", "D1", "--text", words)
         self.assertIn("link-ruling", self.quality(*amend).stderr)
         self.write("link-ruling", "--source-ref", "third", "--principal", "owner", "--purpose", "amend", "--decision", "D1")

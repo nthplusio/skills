@@ -55,7 +55,7 @@ cards its rules name.
 | An ask stops mattering | `withdraw D4 --reason "<why, and what replaced it>"`; the overview lists it under Stopped. `submit` and `withdraw` take `--at` when it happened earlier |
 | The decision page or its notes change | Follow `decision-needed` to refresh the page and notes and record publication. Publishing the project overview does not count. |
 | The owner needs another page beside the overview, such as an archive of older decisions | `link "<its name>" <its URL>`; the overview lists it under its title |
-| A decision was closed before the ledger held it | Fill a form, then `import <form> --ruling "<the owner's own words>" --at <time with offset> [--id D19]`, or `--withdrawn "<why>"` for one that was stopped; a `direction` form holds the words and takes only `--at`. A version 7 ledger takes `import --question "<what was decided>"` in place of the form |
+| A decision was closed before the ledger held it | Fill a form, then `import <form> --ruling "<the owner's own words>" --at <time with offset> [--id D19]`, or `--withdrawn "<why>"` for one that was stopped; a `direction` form holds the words and takes only `--at`. |
 
 A ruling is answered once. When the owner changes their mind, `submit` a new ask or
 choice that quotes the new ruling. `decisions.py` refuses with one line starting

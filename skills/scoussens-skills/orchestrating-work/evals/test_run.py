@@ -2780,6 +2780,23 @@ def asked(question, options=OPTIONS, *, because=BECAUSE, recommend=0, why=WHY, n
                              "blocks": list(blocks), "after": list(after)}))
 
 
+def on_form(argv):
+    """argv as decisions.py takes it: in an import, --question, which says what was decided, becomes a filled form of
+    that ask, since import takes no decision without one. Any other command comes back as given."""
+    argv = list(argv)
+    if "import" not in argv or "--question" not in argv:
+        return argv
+    if "--kind" in argv:  # the tests import only asks, which is what the form says
+        at = argv.index("--kind")
+        assert argv[at + 1] == "ask", argv
+        del argv[at:at + 2]
+    at = argv.index("--question")
+    form = asked(argv[at + 1])[1]
+    del argv[at:at + 2]
+    argv.insert(argv.index("import") + 1, form)
+    return argv
+
+
 def action(question, *steps, because, why, now, if_wait="The work stays where it is.", blocks=()):
     """The arguments that save an ask for steps only the owner can take."""
     return ("submit", filed({"template": "action", "question": question, "why": why, "now": now, "steps": list(steps),
@@ -2821,7 +2838,7 @@ class Decisions(Workspace):
     def decide(self, *args, cwd=None, ledger=True):
         where = ["--ledger", str(self.ledger)] if ledger else []
         keep_version_7(args, self.ledger)
-        done = subprocess.run([sys.executable, "-B", str(DECISIONS), *map(str, args), *where],
+        done = subprocess.run([sys.executable, "-B", str(DECISIONS), *map(str, on_form(args)), *where],
                               capture_output=True, text=True, env=self.env, cwd=cwd or self.cwd)
         self.assertEqual(done.returncode, 0, done.stderr)
         return done.stdout.strip()
