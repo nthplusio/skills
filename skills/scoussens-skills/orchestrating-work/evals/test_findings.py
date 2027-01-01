@@ -683,8 +683,9 @@ class StopRulesInRecords(StopRules):
         self.assertEqual(self.ok("next")["delivery"], "accepted-with-limits")
         tip, good = self.git("rev-parse", "HEAD"), record.read_bytes()
         changed = json.loads(good)
-        changed["ruling"]["text"] = "Continue instead"
+        changed["ruling"]["words"] = "Continue instead"
         record.write_text(json.dumps(changed))
+        self.assertEqual(self.ledger()["entries"][1]["ruling"]["text"], "Continue instead")  # still a ledger
         self.git("commit", "-qm", "different ruling", "--", record)
         self.assertEqual(self.ok("next")["delivery"], "open")
         record.write_bytes(good)
