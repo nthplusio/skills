@@ -60,7 +60,9 @@ class MixedRound(unittest.TestCase):
             ledger.record_assessment(rid, item, REPO)
 
         key = f'write:{REPO}:21:update-branch:{HEAD}'
-        ident = test_owner_decisions.OwnerDecisionTests().ask('accept ' + key, key)
+        owner = test_owner_decisions.NewProjectOwnerDecisionTests()  # no ledger yet, so the ask starts one at version 8
+        owner.files = Path.cwd().parent  # where the ask's form is written, outside the checkout
+        ident = owner.ask('accept ' + key, key)
         ledger.check_authority(permission, REPO, 21, 'update-branch', HEAD)
         with contextlib.redirect_stderr(io.StringIO()):
             self.assertNotEqual(ledger.decisions.main(['answer', ident, '--source', 'owner', '--where', 'message-3',
