@@ -1,4 +1,4 @@
-<!-- orchestration-plan: decision-records-build 301ba6da924b9b9be66f38a0e3880003099ead06a310a6f75601a9f0c6bc250d -->
+<!-- orchestration-plan: decision-records-build fb60ea8e0d6db5dc2dfe0cfdaad81030a9b7caa735e728c30718804254acffcb -->
 # Decisions become checked records any agent can look up
 
 orchestrate the work
@@ -271,7 +271,7 @@ orchestrate the work
   - `npm run verify` exits 0 in a `git clone --depth 1` of the head commit after `npm ci`, with Python 3.12 as `python3`; the handoff holds its JSON result.
   - Verify: In a depth-1 clone of the head: test_upgrade.py on Python 3.12 and 3.11, then `npm run verify` on 3.12. In the full checkout: orchestrating-work's discovery.
   - Commit: 7c6878802015d2a0db786f6390a55344e6567848
-- kickoff-authority (success): Let a run do what its owner settled at kickoff without typed permission lines: push its branches, open its pull request, keep its records, and merge its own stacked branches into its integration branch once each has passed its independent check and CI, while merging into the default branch stays the owner's.
+- kickoff-authority (integrated): Let a run do what its owner settled at kickoff without typed permission lines: push its branches, open its pull request, keep its records, and merge its own stacked branches into its integration branch once each has passed its independent check and CI, while merging into the default branch stays the owner's.
   - Depends on: review-fixes
   - In a run whose plan has `authority.pushBranches` and `openPullRequest` true and no grants, `effect --intend push` and `effect --intend open-pr` are authorized; with either false and no grant the same effect is refused; a live owner prohibition refuses it even when the plan says true. Tests cover all three and fail on the starting commit where the behaviour changed.
   - With no store set, the hold on external effects names one command the lead can run without the owner, and after that command a push is authorized; no recorder text asks for an owner-approved store; an effect is still refused while no verified durable checkpoint exists.
@@ -279,6 +279,7 @@ orchestrate the work
   - A run recorded on the starting commit, loaded by the head, authorizes and refuses push, open-pr, archive and merge exactly as the starting commit did.
   - `npm run verify` exits 0 on the head commit on Python 3.12 and on 3.11; the handoff holds both JSON results and the word counts of orchestrating-work's SKILL.md and references before and after, with growth of at most 150 words.
   - Verify: orchestrating-work's unittest discovery on Python 3.12 and 3.11 with the session variables unset, then `npm run verify` on both.
+  - Commit: 5062f98cffca3cd6e48bc8fccdba6d433de1c220
 - grant-by-letter (success): Let the owner give a permission the kickoff answers do not cover by answering a card with a letter, so no run needs an exact typed permission line, while a typed line keeps working.
   - Depends on: kickoff-authority
   - A card written with a grant on one option, shown, and answered by that option's letter through the verified answer path records a grant with the same action, target, goal scope and expiry a typed line would record, citing the owner's message; `effect --intend` for that action and target is then authorized. A test shows it and fails on the starting commit.
@@ -524,7 +525,7 @@ orchestrate the work
   - A push that brings into the integration branch what a plan base branch gained on the remote after the opening is authorized as on the starting commit, and every test in test_authority_limits.py, test_kickoff_authority.py and test_goal_gate.py passes with its assertions unchanged, or the handoff names each test that changed and why, and none is deleted.
   - `npm run verify` exits 0 on the head commit on Python 3.12 and 3.11 and in a `git clone --depth 1` of the head on 3.12; the handoff holds the three JSON results and the word counts before and after, with growth of at most 10 words.
   - Verify: orchestrating-work's tests through `npm run verify` on Python 3.12 and 3.11 with the session variables unset, and in a depth-1 clone on 3.12.
-- unbound-restore-terms (success): Keep a returning task's result only when nothing it was briefed with changed while it was away, so that no result stands for a starting ref, goal or criterion it was not produced under.
+- unbound-restore-terms (running): Keep a returning task's result only when nothing it was briefed with changed while it was away, so that no result stands for a starting ref, goal or criterion it was not produced under.
   - Depends on: unbound-settle
   - A test finishes a task with a handoff, syncs a plan without it, and syncs it back with its entry unchanged three times: with the plan's `baseBranch` changed, with the goal changed, and with a run-level criterion amended while it was away. Each time the task is pending with no result, verification, integration or handoff pointer, and in the first its row holds the new starting ref. Each case fails on the starting commit of this task.
   - The test of unbound-rebind that returns a task with nothing changed still passes unchanged: status, result, verification, integration and handoff pointer are kept.
@@ -549,11 +550,11 @@ orchestrate the work
 - O7 · current (planned) · R4, A4 · Each decision is one script-written JSON file behind the same `load()`, with a token over the records (pull request 2) · record-files, check-pr2
 - O8 · current (planned) · R6 · An answer in the owner's own words is kept verbatim with one `holds` sentence shown once (pull request 2) · own-words, check-pr2
 - O9 · current (planned) · R9 · A ledger changes format only through an explicit `migrate`, rehearsed on the copy (pull request 2) · record-files, forms, check-pr2
-- O10 · upcoming (planned) · R7, A2 · Bounded lookups `find`, `show`, `trace` and `for-task`, with partial supersession traced (pull request 3) · lookups, brief-snapshot, check-final · waits on trials-final, kickoff-authority, authority-one-read
-- O11 · upcoming (planned) · R10 · `check --docs` reports citations of superseded decisions (pull request 4) · doc-check, check-final · waits on trials-final, kickoff-authority, authority-one-read
-- O12 · upcoming (planned) · R11 · `stop-check` holds the lead until a new ruling has a follow-up or a recorded 'nothing follows' (pull request 4) · ruling-follow-up, check-final · waits on trials-final, kickoff-authority, authority-one-read
-- O13 · upcoming (planned) · R12 · The two skills' reading load on the last pull request's head is within 10% of main · callers, lookups, check-final · waits on trials-final, kickoff-authority, authority-one-read
-- O14 · upcoming (planned) · R5 · A ruling supersedes a named part of an earlier decision in the same save, and `trace` shows that history (pull requests 2 and 3) · forms, lookups, check-final · waits on trials-final, kickoff-authority, authority-one-read
+- O10 · upcoming (planned) · R7, A2 · Bounded lookups `find`, `show`, `trace` and `for-task`, with partial supersession traced (pull request 3) · lookups, brief-snapshot, check-final · waits on trials-final, authority-one-read
+- O11 · upcoming (planned) · R10 · `check --docs` reports citations of superseded decisions (pull request 4) · doc-check, check-final · waits on trials-final, authority-one-read
+- O12 · upcoming (planned) · R11 · `stop-check` holds the lead until a new ruling has a follow-up or a recorded 'nothing follows' (pull request 4) · ruling-follow-up, check-final · waits on trials-final, authority-one-read
+- O13 · upcoming (planned) · R12 · The two skills' reading load on the last pull request's head is within 10% of main · callers, lookups, check-final · waits on trials-final, authority-one-read
+- O14 · upcoming (planned) · R5 · A ruling supersedes a named part of an earlier decision in the same save, and `trace` shows that history (pull requests 2 and 3) · forms, lookups, check-final · waits on trials-final, authority-one-read
 - O15 · current (planned) · R13 · Pull requests 2, 3 and 4 are open with full verification passing and trials no worse than main · trials-pr2, trials-pr3, trials-final, check-pr2, check-final
 
 ## Decisions
