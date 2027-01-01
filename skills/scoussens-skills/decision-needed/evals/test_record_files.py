@@ -4,6 +4,7 @@ import copy
 import json
 import os
 from pathlib import Path
+import re
 import shlex
 import subprocess
 import sys
@@ -244,6 +245,52 @@ class CheckedRecords(RecordsTest):
                     self.file("D1").with_name(name).unlink()
 
 
+class DamagedLedgerFile(RecordsTest):
+    """What a refusal says to do about a decisions.json that cannot be read."""
+
+    DAMAGE = {"cut off": lambda text: text[:len(text) // 2], "emptied": lambda text: "",
+              "an unknown field": lambda text: text.replace("{", '{"theme": "dark",', 1)}
+
+    def test_after_migrate_the_repair_keeps_every_record(self):
+        self.add("First?")
+        self.ok("migrate")
+        self.add("Second?")
+        self.ok("shown", "--all", "--where", "reply 1")
+        self.ok("answer", "D1", "--ruling", "D1a")
+        good, kept = self.ledger.read_text(encoding="utf-8"), DECISIONS.load(self.ledger)
+        for name, damage in self.DAMAGE.items():
+            with self.subTest(damage=name):
+                self.ledger.write_text(damage(good), encoding="utf-8")
+                said = self.run_cli("check")
+                self.refused(said, "from a Git commit", "Do not copy decisions.json.bak over it", "before migrate")
+                self.assertNotIn("holds the copy", said.err)
+                self.ledger.write_text(re.search(r"write (\{.*?\}) into it", said.err)[1], encoding="utf-8")
+                self.ok("check")
+                self.assertEqual(DECISIONS.load(self.ledger), kept)
+
+    def test_a_one_file_ledger_is_still_restored_from_its_backup(self):
+        for question in ("First?", "Second?", "Third?"):
+            self.add(question)
+        good, hint = self.ledger.read_text(encoding="utf-8"), "decisions.json.bak beside it holds the copy"
+        for records in ((), ("D1",)):  # none, then what a migrate that stopped part way leaves
+            for name, damage in self.DAMAGE.items():
+                with self.subTest(records=records, damage=name):
+                    for ident in records:
+                        self.ledger.with_suffix("").mkdir(exist_ok=True)
+                        (self.ledger.with_suffix("") / f"{ident}.json").write_text("{}")
+                    self.ledger.write_text(damage(good), encoding="utf-8")
+                    self.refused(self.run_cli("check"), hint)
+
+    def test_a_migration_stopped_part_way_in_a_new_clone_leaves_the_backup_to_restore(self):
+        self.add("First?")
+        self.add("Second?")
+        self.ledger.with_name("decisions.json.bak").unlink()  # Git does not carry it to a clone
+        (self.ledger.with_suffix("") / "D2.json.tmp").mkdir(parents=True)  # so the second record cannot be written
+        self.refused(self.run_cli("migrate"), "cannot be written")
+        self.ledger.write_text("", encoding="utf-8")
+        self.refused(self.run_cli("check"), "decisions.json.bak beside it holds the copy")
+
+
 class AfterAMerge(RecordsTest):
     """Two branches that each add a decision meet in one file name, and one command repairs what is left."""
 
@@ -414,6 +461,55 @@ class MergeAcrossLayouts(RecordsTest):
                 after = DECISIONS.load(self.ledger)["entries"]
                 self.assertEqual(next(e for e in after if e["question"] == "Then?")["after"], [by_question["Added?"]])
                 self.assertEqual(self.add("Next?"), "D5")
+
+
+    def migrate_merge(self):
+        """Run what the refusal names up to its migrate --merge, and return what that one did."""
+        said = self.run_cli("check")
+        *steps, merge = said.err.partition("Run ")[2].partition(", then ")[0].split(" && ")
+        for step in steps:
+            self.shell(step)
+        return self.run_cli(*shlex.split(merge)[1:], ledger=False)
+
+    def test_a_claimed_card_on_either_side_holds_the_merge(self):
+        def claim(question, claimed, migrating):
+            if migrating:
+                self.ok("migrate")
+            self.add(question)
+            if claimed:
+                self.ok("shown", "D2", "--claim")
+
+        for side in ("the version 7 file", "the records"):
+            with self.subTest(claimed_in=side):
+                if side == "the records":
+                    self.git("merge", "--abort")
+                    self.git("reset", "-q", "--hard", "HEAD~1")
+                    self.git("branch", "-qD", "theirs")
+                    self.git("clean", "-qfd", "decisions")
+                self.merge(lambda: claim("Moved?", side == "the records", True),
+                           lambda: claim("Added?", side == "the version 7 file", False))
+                conflicted = self.files()
+                self.refused(self.migrate_merge(), "nothing was changed", "D2 is claimed", "merge again")
+                self.assertEqual(self.files(), conflicted)
+
+    def test_a_renumbered_card_the_owner_saw_is_named_to_tell_them(self):
+        def moved():
+            self.ok("migrate")
+            self.add("Moved?")
+            self.add("More?")
+
+        def added():
+            self.add("Unseen?")
+            self.add("Seen?")
+            self.ok("shown", "D3", "--where", "reply 2")
+
+        self.merge(moved, added)
+        done = self.migrate_merge()
+        self.assertEqual(done.code, 0, done.err)
+        self.assertEqual(self.questions()["D5"], "Seen?")
+        told = done.out.partition("tell the owner")[2]
+        self.assertRegex(told, r"\bD3\b.*\bD5\b")
+        self.assertNotRegex(told, r"\bD2\b|\bD4\b")
 
 
 class Migrate(RecordsTest):

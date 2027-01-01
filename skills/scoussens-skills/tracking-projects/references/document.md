@@ -106,11 +106,8 @@ state:
 | Ruling row in Done | the `ruling` of the entry it settled | `answer` ([how](decisions.md#record-what-happens-next)) or `veto` on that entry, or as Owner ruled when the ledger lacks the decision |
 
 `import` records a decision that is already closed, and `--id D19` keeps a
-number the owner already knows it by. The table is for a new or version 8
-ledger. A version 7 ledger takes no form here: `import --question <what was
-decided> --ruling-file <words> --at <time> --where <message>`, with `--kind
-decided` for a veto and `--withdrawn <why>` instead of the words for a stopped
-ask. `record.py check` prints the commands your ledger takes.
+number the owner already knows it by. A version 7 ledger has no line to show
+after `import`. `record.py check` prints the commands your ledger takes.
 
 An older item that is still open maps its fields to the `choice` form: Context
 to `why` and `now`, each of its Options to an entry of `options`,
