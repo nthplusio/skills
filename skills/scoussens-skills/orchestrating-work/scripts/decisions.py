@@ -1204,13 +1204,15 @@ def write_changed(path, ledger):
 
 
 def lay_out(path, ledger):
-    """Write a whole ledger as version 8. The records come first: until the settings replace the file at path,
-    that file still holds the whole ledger, so a write that stops part way changes nothing. It is kept as
-    <path>.bak, which no later save of a version 8 ledger touches."""
+    """Write a whole ledger as version 8. Until the settings replace the file at path, that file still holds the
+    whole ledger, so a write that stops part way changes nothing. It is kept as <path>.bak, which no later save of a
+    version 8 ledger touches, before the first record: a record beside no such copy then means the move finished."""
     settings, records = divided(ledger)
+    if path.exists():
+        write_atomically(path.with_name(path.name + ".bak"), path.read_bytes(), keep_previous=False, like=path)
     for ident, record in records.items():
         write_atomically(record_path(path, ident), encoded(record), keep_previous=False, like=path)
-    write_atomically(path, encoded(ordered(settings)), keep_previous=True)
+    write_atomically(path, encoded(ordered(settings)), keep_previous=False)
 
 
 def save(path, ledger):

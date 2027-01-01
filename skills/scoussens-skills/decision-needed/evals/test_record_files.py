@@ -281,6 +281,15 @@ class DamagedLedgerFile(RecordsTest):
                     self.ledger.write_text(damage(good), encoding="utf-8")
                     self.refused(self.run_cli("check"), hint)
 
+    def test_a_migration_stopped_part_way_in_a_new_clone_leaves_the_backup_to_restore(self):
+        self.add("First?")
+        self.add("Second?")
+        self.ledger.with_name("decisions.json.bak").unlink()  # Git does not carry it to a clone
+        (self.ledger.with_suffix("") / "D2.json.tmp").mkdir(parents=True)  # so the second record cannot be written
+        self.refused(self.run_cli("migrate"), "cannot be written")
+        self.ledger.write_text("", encoding="utf-8")
+        self.refused(self.run_cli("check"), "decisions.json.bak beside it holds the copy")
+
 
 class AfterAMerge(RecordsTest):
     """Two branches that each add a decision meet in one file name, and one command repairs what is left."""
