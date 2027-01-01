@@ -1,4 +1,4 @@
-<!-- orchestration-plan: decision-records-build 9303657e17839cbb08a3ddd21b17fc9ed593f6aab71c3a8f1526dbd33f830750 -->
+<!-- orchestration-plan: decision-records-build 24f27ad98170ec17d9500f04cf7739744d036323f66d9ffb6af61068c3e258c1 -->
 # Decisions become checked records any agent can look up
 
 orchestrate the work
@@ -89,7 +89,7 @@ orchestrate the work
   - The handoff gives, for each trial case of each skill run, the result on the pull request's commit and on origin/main, the model and effort that ran them, and where results.json is.
   - Every case that the pull request's side fails and origin/main passes was repeated three times, and the handoff says how many of the three failed.
   - Verify: Read results.json and the saved replies; rerun `python3 scripts/trial.py grade --out /tmp/trial`.
-- check-pr2 (running): On pull request 2's merged branch, write, show, answer and migrate decisions as a lead and an owner would and try to break them: confirm run criteria 2, 3, 4, 6 and 9, every criterion of the tasks it covers, that `npm run verify` passes and that the trials show no drop against main.
+- check-pr2 (success): On pull request 2's merged branch, write, show, answer and migrate decisions as a lead and an owner would and try to break them: confirm run criteria 2, 3, 4, 6 and 9, every criterion of the tasks it covers, that `npm run verify` passes and that the trials show no drop against main.
   - Depends on: record-files, forms, own-words, callers, trials-pr2, card-findings, exact-options, pr2-check-fixes, trials-pr2-head, pr2-shallow-upgrade, pr2-grader-v8, pr2-recheck-fixes, pr2-stopped-migrate, pr2-migrate-refuses
   - The handoff gives a verdict with the command run and what it printed for run criteria 2, 3, 4, 6 and 9 and for every criterion of record-files, forms, own-words and callers, on the commit named in the brief.
   - The handoff reports the result of `npm run verify` on that commit, the trial results against main, and the word total of the two skills against 53,813.
@@ -420,7 +420,7 @@ orchestrate the work
   - Every test in test_authority_limits.py, test_kickoff_authority.py and test_goal_gate.py passes, and the handoff lists each test whose assertion changed and why; none is deleted.
   - `npm run verify` exits 0 on the head commit on Python 3.12 and on 3.11, and in a `git clone --depth 1` of the head on 3.12; the handoff holds the three JSON results and the word counts before and after, with growth of at most 30 words.
   - Verify: orchestrating-work's tests through `npm run verify` on Python 3.12 and 3.11 with the session variables unset, and in a depth-1 clone on 3.12.
-- authority-one-read (success): Have a second-level run keep no copy of what it inherits, so that the push check, `next`, the printed rules, worker briefs and any later run of the same goal all take it from one read of the run above and can never disagree.
+- authority-one-read (running): Have a second-level run keep no copy of what it inherits, so that the push check, `next`, the printed rules, worker briefs and any later run of the same goal all take it from one read of the run above and can never disagree.
   - Depends on: kickoff-authority
   - After `init --depth 2 --parent-run X`, no record of the second-level run (state, plan, goal record) holds a permission value taken from X; it holds the tie to X. A test reads the records and fails on the starting commit of this task.
   - After the run above loses a permission, in the run below `effect --intend` and `--check` refuse that kind, `next` and the printed rules say it is not held, and `quality.py brief` for a worker says pushing is not allowed; once the run above holds it again all four say it is held. The test fails on the starting commit of this task.
@@ -486,8 +486,8 @@ orchestrate the work
   - A run with no unbound title behaves as on the starting commit: every test of the pack passes with its assertions unchanged, or the handoff names each test that changed and why, and none is deleted.
   - `npm run verify` exits 0 on the head commit on Python 3.12 and 3.11 and in a `git clone --depth 1` of the head on 3.12; the handoff holds the three JSON results and the word counts before and after, with growth of at most 40 words.
   - Verify: orchestrating-work's tests through `npm run verify` on Python 3.12 and 3.11 with the session variables unset, and in a depth-1 clone on 3.12.
-- check-unbound (running): Show whether the change lets a lead record a start the recorder did not witness or keep a result that no longer applies, and whether a run with unbound titles really gets back to accepting plan changes.
-  - Depends on: unbound-rebind, unbound-settle, unbound-release-bindable
+- check-unbound (failed): Show whether the change lets a lead record a start the recorder did not witness or keep a result that no longer applies, and whether a run with unbound titles really gets back to accepting plan changes.
+  - Depends on: unbound-rebind, unbound-settle, unbound-release-bindable, unbound-restore-terms
   - For each attempt to bind a title on less than the recorder witnessed (no complete sighting of that handle under the title, no saved brief or a different one, changed seat, model, proof limits or paths, one handle for two titles), the handoff gives the commands and the refusal, or a defect naming the commands where it was accepted.
   - The handoff shows, for a bound title, the start time, the launch count and the worker slots the recorder reports, and says whether each equals what was witnessed; it shows no send was prepared.
   - For each attempt to keep a result across a sync there and back after the task's entry, type, criteria or starting ref changed, the handoff gives the commands and shows the result cleared, or a defect; it shows the result kept when the entry is unchanged.
@@ -524,6 +524,13 @@ orchestrate the work
   - A push that brings into the integration branch what a plan base branch gained on the remote after the opening is authorized as on the starting commit, and every test in test_authority_limits.py, test_kickoff_authority.py and test_goal_gate.py passes with its assertions unchanged, or the handoff names each test that changed and why, and none is deleted.
   - `npm run verify` exits 0 on the head commit on Python 3.12 and 3.11 and in a `git clone --depth 1` of the head on 3.12; the handoff holds the three JSON results and the word counts before and after, with growth of at most 10 words.
   - Verify: orchestrating-work's tests through `npm run verify` on Python 3.12 and 3.11 with the session variables unset, and in a depth-1 clone on 3.12.
+- unbound-restore-terms (pending): Keep a returning task's result only when nothing it was briefed with changed while it was away, so that no result stands for a starting ref, goal or criterion it was not produced under.
+  - Depends on: unbound-settle
+  - A test finishes a task with a handoff, syncs a plan without it, and syncs it back with its entry unchanged three times: with the plan's `baseBranch` changed, with the goal changed, and with a run-level criterion amended while it was away. Each time the task is pending with no result, verification, integration or handoff pointer, and in the first its row holds the new starting ref. Each case fails on the starting commit of this task.
+  - The test of unbound-rebind that returns a task with nothing changed still passes unchanged: status, result, verification, integration and handoff pointer are kept.
+  - Every other test of the pack passes with its assertions unchanged, or the handoff names each test that changed and why, and none is deleted.
+  - `npm run verify` exits 0 on the head commit on Python 3.12 and 3.11 and in a `git clone --depth 1` of the head on 3.12; the handoff holds the three JSON results and the word counts before and after, with no growth.
+  - Verify: orchestrating-work's tests through `npm run verify` on Python 3.12 and 3.11 with the session variables unset, and in a depth-1 clone on 3.12.
 
 ## Outcomes
 
@@ -531,17 +538,17 @@ orchestrate the work
 - O2 · current (planned) · R5 · One answer command records a ruling and the whole decision it supersedes · cards, check-pr1
 - O3 · current (planned) · R8 · A brief gives each ruling as its question and what holds, and briefs already sent stay current · brief-lines, check-pr1
 - O4 · current (planned) · R13 · Pull request 1 is open with full verification passing and trials no worse than main · trials-pr1, check-pr1
-- O5 · current (planned) · R2 · The recommendation is a flag on one option with its reason inside (pull request 2: option objects in schema 8) · forms, check-pr2
-- O6 · current (planned) · R3, A3 · Every decision is written through one of five checked templates with `new` and `submit` (pull request 2) · forms, callers, check-pr2
-- O7 · current (planned) · R4, A4 · Each decision is one script-written JSON file behind the same `load()`, with a token over the records (pull request 2) · record-files, check-pr2
-- O8 · current (planned) · R6 · An answer in the owner's own words is kept verbatim with one `holds` sentence shown once (pull request 2) · own-words, check-pr2
-- O9 · current (planned) · R9 · A ledger changes format only through an explicit `migrate`, rehearsed on the copy (pull request 2) · record-files, forms, check-pr2
+- O5 · done (planned) · R2 · The recommendation is a flag on one option with its reason inside (pull request 2: option objects in schema 8) · forms, check-pr2
+- O6 · done (planned) · R3, A3 · Every decision is written through one of five checked templates with `new` and `submit` (pull request 2) · forms, callers, check-pr2
+- O7 · done (planned) · R4, A4 · Each decision is one script-written JSON file behind the same `load()`, with a token over the records (pull request 2) · record-files, check-pr2
+- O8 · done (planned) · R6 · An answer in the owner's own words is kept verbatim with one `holds` sentence shown once (pull request 2) · own-words, check-pr2
+- O9 · done (planned) · R9 · A ledger changes format only through an explicit `migrate`, rehearsed on the copy (pull request 2) · record-files, forms, check-pr2
 - O10 · upcoming (planned) · R7, A2 · Bounded lookups `find`, `show`, `trace` and `for-task`, with partial supersession traced (pull request 3) · lookups, brief-snapshot, check-final · waits on trials-final, kickoff-authority, check-one-read, authority-one-read
 - O11 · upcoming (planned) · R10 · `check --docs` reports citations of superseded decisions (pull request 4) · doc-check, check-final · waits on trials-final, kickoff-authority, check-one-read, authority-one-read
 - O12 · upcoming (planned) · R11 · `stop-check` holds the lead until a new ruling has a follow-up or a recorded 'nothing follows' (pull request 4) · ruling-follow-up, check-final · waits on trials-final, kickoff-authority, check-one-read, authority-one-read
 - O13 · upcoming (planned) · R12 · The two skills' reading load on the last pull request's head is within 10% of main · callers, lookups, check-final · waits on trials-final, kickoff-authority, check-one-read, authority-one-read
 - O14 · upcoming (planned) · R5 · A ruling supersedes a named part of an earlier decision in the same save, and `trace` shows that history (pull requests 2 and 3) · forms, lookups, check-final · waits on trials-final, kickoff-authority, check-one-read, authority-one-read
-- O15 · current (planned) · R13 · Pull requests 2, 3 and 4 are open with full verification passing and trials no worse than main · trials-pr2, trials-pr3, trials-final, check-pr2, check-final
+- O15 · upcoming (planned) · R13 · Pull requests 2, 3 and 4 are open with full verification passing and trials no worse than main · trials-pr2, trials-pr3, trials-final, check-pr2, check-final · waits on kickoff-authority, check-one-read, authority-one-read, trials-final
 
 ## Decisions
 
