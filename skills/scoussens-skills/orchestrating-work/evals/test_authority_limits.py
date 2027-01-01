@@ -116,6 +116,47 @@ class PushCommits(authority.Stack):
         self.rule("mine", "push", TOP)
         self.assertTrue(self.effect("push", TOP, "--commit", tip)["operation"]["grant"])
 
+    def test_what_integrate_records_for_a_task_does_not_make_other_work_that_tasks(self):
+        self.tasks = [task("a"), task("b", dependsOn=["a"])]
+        self.plan(*self.tasks, authority=STACKS)
+        self.ok("sync", seen=False)
+        self.record("a")
+
+        def recorded_for_a(name, commit):
+            self.integrate("a", "--commit", commit, "--ref", TOP)
+            for target in (TOP, f"origin/{TOP}", f"refs/heads/{TOP}"):
+                with self.subTest(name, target=target):
+                    why = self.denied("push", target, "--commit", commit)
+                    self.assertIn("is a merge", why)
+                    self.assertIn("--intend merge", why)
+        other = self.work("b", self.tip)
+        recorded_for_a("another task's head, recorded for nobody else", other)
+        self.git("checkout", "-q", "-b", "squash", self.tip)
+        self.git("merge", "-q", "--squash", "orch/demo/b")
+        self.write("deploy/everything.env")
+        squash = self.commit("squashed", "packages", "deploy")
+        recorded_for_a("a squash of it with a file no task owns", squash)
+        self.record("b", other)
+        self.git("checkout", "-q", "-b", "again", self.tip)
+        self.git("merge", "-q", "--squash", "orch/demo/b")
+        again = self.commit("the same change once more")
+        recorded_for_a("its change committed again", again)
+        # The same commits on a branch of the run are integration, and a's own head is still a's.
+        self.pushed(INTO, again)
+        self.pushed(TOP, self.tip)
+
+    def test_a_branch_its_worker_did_not_push_goes_out_as_handed_off(self):
+        self.tasks = [task("a"), task("b"), task("c")]
+        self.plan(*self.tasks, authority=STACKS)
+        self.ok("sync", seen=False)
+        for name, at in (("b", False), ("c", True)):
+            self.dispatch(name, "--handle-kind", "thread", "--route", "push", "--start-commit", self.second)
+            branch = f"orch/demo/{name}"
+            tip = self.branch(branch, self.second, f"packages/{name}/new.py")
+            self.finish(name, authority.PASS.replace("`feature/actual`", f"`{branch}`" + (f" at `{tip}`" if at else "")))
+            self.record(name, tip)
+            self.pushed(branch, tip)
+
 
 class MergeProof(authority.Stack):
     def final(self, name, branch, commit):

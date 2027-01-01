@@ -410,20 +410,23 @@ def push_fault(run, data, top, target, known, commit):
 
 
 def moves(run, top, target, known, commit):
-    """(how this push moves a task's own branch to other tasks' recorded work, the branch that holds it, its head), or None.
-    What lies under the task's starting commits or the head its worker handed off is the task's. What integrate recorded for
-    it is not proof, since one commit can be recorded for several."""
+    """(how this push moves a task's own branch to work that is not the task's, the branch that holds it, its head), or None.
+    The task's is what lies under its starting commits and what its worker handed off: the commit the handoff names, else
+    what the handed-off branch held when integrate read it. The commit integrate recorded for the task is the lead's."""
     remote, name = remote_of(target, known), bare(target, known)
     for row in (r for r in run.rows.values() if bare(r["branch"], known).casefold() == name.casefold()):
-        how = f"moves {target}, the branch of {row['name']}, to work recorded for other tasks"
+        how = f"moves {target}, the branch of {row['name']}, to work its worker did not hand off"
         if not (seen := heads(top, remote)):
             return how, None, commit
         refs, default, _ = seen
         mine = [row["startCommit"], row["headCommit"], *(e["start"] for e in row.get("landed", []))]
-        new = outside(top, commit, known_here(top, [*guarded(run, refs, default, known), *filter(None, [refs.get(name), *mine])]))
+        held = known_here(top, [*guarded(run, refs, default, known), *filter(None, [refs.get(name), *mine])])
         others = [(e["start"], e["tip"], e["commit"]) for r in run.rows.values() if r is not row for e in (
             *r.get("landed", []), *([{**r["integration"], "start": r["startCommit"]}] if r["integration"] else []))]
-        if new is None or own(top, others) & set(new):
+        new, read = outside(top, commit, held), row["integration"] or {}
+        if not row["headCommit"] and read.get("tip") and bare(read["ref"], known) == name:
+            held.append(read["tip"])
+        if new is None or own(top, others) & set(new) or stray(run, top, commit, held):
             return how, next((b for b, head in refs.items() if head == commit and b != name), None), commit
 
 
