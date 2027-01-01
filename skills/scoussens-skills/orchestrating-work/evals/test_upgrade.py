@@ -489,7 +489,8 @@ class Upgrade(base.Workspace):
         question = "When should it ship?"
         first = ("add", "--question", question, *OLD_FIELDS) if self.legacy else base.asked(question)
         # An earlier skill left a version 7 ledger, and today's would start at version 8 where history is missing.
-        base.keep_version_7(first, self.ledger)
+        if not self.legacy:
+            base.keep_version_7(self.ledger)
         self.decision(*first, skill=self.old)
         self.cli("init", self.workspace, "--writer", "lead", "--root", self.root, "--watchdog", skill=self.old)
         self.write("review-decisions", "--impact", "Record the basis", "--area", "A1", "settled", "Use the same format",

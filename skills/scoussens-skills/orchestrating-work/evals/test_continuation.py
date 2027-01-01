@@ -4,6 +4,7 @@ run.py stop-check: whether a lead may end its turn. Every case is a synthetic ru
 
 from datetime import datetime, timedelta, timezone
 import json
+import shutil
 import subprocess
 import sys
 import unittest
@@ -75,11 +76,13 @@ class Checkpoint(base.Workspace):
         self.ok("inspect", *[part for name in names for part in ("--task", name)], "--state", state, *extra)
 
     def decide(self, *args):
-        base.keep_version_7(args, self.ledger)
-        done = subprocess.run([sys.executable, "-B", str(base.DECISIONS), *map(str, args), "--ledger", str(self.ledger)],
-                              capture_output=True, text=True, env=self.env, cwd=self.root)
-        self.assertEqual(done.returncode, 0, done.stderr)
-        return done.stdout.strip()
+        said = []
+        for command in base.as_recorded(self.ledger, args):
+            done = subprocess.run([sys.executable, "-B", str(base.DECISIONS), *command, "--ledger", str(self.ledger)],
+                                  capture_output=True, text=True, env=self.env, cwd=self.root)
+            self.assertEqual(done.returncode, 0, done.stderr)
+            said.append(done.stdout.strip())
+        return said[0]
 
     def ask(self, *tasks):
         ident = self.decide(*base.asked("Which branch?", blocks=[f"demo/{name}" for name in tasks]))
@@ -221,6 +224,7 @@ class Watchdog(Checkpoint):
         self.ask("elsewhere")
         other = self.ledger.with_name("decisions-team.json")
         other.write_bytes(self.ledger.read_bytes())
+        shutil.copytree(self.ledger.with_suffix(""), other.with_suffix(""))  # with its decisions, one file each
         out = self.ok("next")
         self.assertIn(str(other), out["decisions"]["fault"])
         self.assertEqual(out["launchable"], [])

@@ -6,7 +6,7 @@ import sys
 
 from test_acceptance import GoalRuns, WORKER
 from test_operations import ENV, FIT
-from test_run import DECISIONS, SKILL, ago, decided, keep_version_7, task
+from test_run import DECISIONS, SKILL, ago, decided, task
 import test_operations
 import test_receipts
 
@@ -254,7 +254,6 @@ class Capacity(GoalRuns):
         result = self.attempt("dates")
 
         def decide(*args):
-            keep_version_7(args, self.root / ".nthplusio-skills/decisions.json")
             subprocess.run([sys.executable, "-B", DECISIONS, *args, "--ledger",
                             self.root / ".nthplusio-skills/decisions.json"], check=True, capture_output=True, env=self.env)
 

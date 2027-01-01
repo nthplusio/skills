@@ -556,11 +556,13 @@ class SeatedCriteria(base.Workspace):
         self.decide("shown", self.ident, "--where", "reply 1")
 
     def decide(self, *args):
-        base.keep_version_7(args, self.ledger)
-        done = subprocess.run([sys.executable, "-B", str(base.DECISIONS), *map(str, args), "--ledger", str(self.ledger)],
-                              capture_output=True, text=True, env=self.env, cwd=self.root)
-        self.assertEqual(done.returncode, 0, done.stderr)
-        return done.stdout.strip()
+        said = []
+        for command in base.as_recorded(self.ledger, args):
+            done = subprocess.run([sys.executable, "-B", str(base.DECISIONS), *command, "--ledger", str(self.ledger)],
+                                  capture_output=True, text=True, env=self.env, cwd=self.root)
+            self.assertEqual(done.returncode, 0, done.stderr)
+            said.append(done.stdout.strip())
+        return said[0]
 
     def write(self, command, *args):
         return self.ok(command, *args, "--writer", "lead", "--seen", self.ok("next")["token"])

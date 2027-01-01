@@ -22,6 +22,7 @@ import test_acceptance
 from test_acceptance import GoalRuns
 import test_run
 from test_run import SCRIPT, action, ago, asked, choices, filed, revised
+import decisions  # test_run puts scripts/ on the path
 
 
 def ask_card(question, options, *, why="Dates differ", now="Unsettled", block="one/dates"):
@@ -76,7 +77,7 @@ class SavedFile:
                             "feature", "--source-ref", source, "--principal", self.principal, *self.writer())
 
     def decided(self, words, at):
-        self.ledger("import", "--kind", "ask", "--question", "Which source wins?", "--ruling", words, "--where", "M-saved", "--at", at)
+        self.ledger(*test_run.imported("Which source wins?", words, where="M-saved", at=at))
 
     def link(self, purpose):
         return self.run_cli("link-ruling", "--decision", "D1", "--purpose", purpose, "--conversation", "planner",
@@ -123,9 +124,10 @@ class AmpSavedFile(SavedFile, AmpFixture):
     host, lead, principal = "Amp", "lead", "owner"
 
     def ledger(self, *args):
-        test_run.keep_version_7(args, self.root / ".nthplusio-skills/decisions.json")
-        subprocess.run([sys.executable, "-B", test_run.DECISIONS, *args, "--ledger",
-                        self.root / ".nthplusio-skills/decisions.json"], env=self.env, capture_output=True, check=True)
+        ledger = self.root / ".nthplusio-skills/decisions.json"
+        for command in test_run.as_recorded(ledger, args):
+            subprocess.run([sys.executable, "-B", test_run.DECISIONS, *command, "--ledger", ledger],
+                           env=self.env, capture_output=True, check=True)
 
     def type(self, words):
         self.sent = getattr(self, "sent", 0) + 1
@@ -181,9 +183,10 @@ class CardFixture(RequestFixture):
         return f"Limit goal {goal} to {limit} worker {starts}.", f"Remove the worker start limit for goal {goal}."
 
     def ledger(self, *args):
-        test_run.keep_version_7(args, self.root / ".nthplusio-skills/decisions.json")
-        return subprocess.check_output([sys.executable, "-B", test_run.DECISIONS, *args, "--ledger",
-                                        self.root / ".nthplusio-skills/decisions.json"], env=self.env, text=True).strip()
+        ledger = self.root / ".nthplusio-skills/decisions.json"
+        return [subprocess.check_output([sys.executable, "-B", test_run.DECISIONS, *command, "--ledger", ledger],
+                                        env=self.env, text=True).strip()
+                for command in test_run.as_recorded(ledger, args)][0]
 
     def show(self, key="D1", options=("Use UTC", "Keep local time"), *, at=None, question="Which time zone?",
              claim=False, block="one/dates"):
@@ -679,8 +682,8 @@ class AmpCardReplies(CardFixture):
         self.env["ORCHESTRATE_OBSERVATIONS"] = str(self.host_file)
         self.publish()
         at = ago(0)
-        self.ledger("import", "--kind", "ask", "--question", f"Worker start limit for goal {self.goal}?",
-                    "--ruling", "D1a", "--where", "M-original", "--at", at)
+        self.ledger(*test_run.imported(f"Worker start limit for goal {self.goal}?", "D1a", where="M-original", at=at,
+                                       option=self.launch_options()[0]))
         host = self.original("M-original", "ruling", "D1a", at=at, conversation="planner", purpose="budget", ceiling=None)
         self.host_file.write_text(json.dumps({**host, "host": "Amp"}))
         why = self.refused("link-ruling", "--decision", "D1", "--purpose", "budget", "--conversation", "planner",
@@ -813,12 +816,12 @@ class NumberedReplies(CardFixture):
         self.publish(card)
         self.enter()
         path = self.root / ".nthplusio-skills/decisions.json"
-        original = path.read_bytes()
+        original = test_run.ledger_bytes(path)
         for words in ("a", "B", "(c)", "option d.", "a please", "I pick b", "D1a and b", "b. Keep local time"):
             self.publish(card, self.answer(words))
             why = self.refused("reply-card", *self.source, "--text", words, "--part", "D1", *self.writer())
             self.assertIn("card number", why)
-            self.assertEqual(path.read_bytes(), original)
+            self.assertEqual(test_run.ledger_bytes(path), original)
 
     def test_replaced_card_in_same_message_invalidates_every_part(self):
         first = self.show()
@@ -860,12 +863,12 @@ class NumberedReplies(CardFixture):
         self.enter()
         for cards, key in (((one, two), "D1"), ((one, hidden, two), "D2"), ((two,), "D2")):
             with self.subTest(displays=len(cards)):
-                before = path.read_bytes()
+                before = test_run.ledger_bytes(path)
                 self.publish(*cards, answer)
                 self.enter()
                 why = self.refused("reply-card", *self.source, "--part", key, "--text", words, *self.writer())
                 self.assertIn("D7a, D8b", why)
-                self.assertEqual(path.read_bytes(), before)
+                self.assertEqual(test_run.ledger_bytes(path), before)
                 if key == "D1":
                     revised(self.ledger, "replace", "D1", now="New information")
                     self.ledger("render")
@@ -951,7 +954,7 @@ class NamedButtons(unittest.TestCase):
                 body = "\n\n".join(c["content"][1]["text"] for c in cards)
                 cards[0]["content"][1]["text"] = f"{body}\n\n<suggested-replies>\n{words}\n</suggested-replies>"
                 path = case.root / ".nthplusio-skills/decisions.json"
-                before = path.read_bytes()
+                before = test_run.ledger_bytes(path)
                 messages = [cards[0]]
                 for index, shortcut in enumerate(("All recommended", "  ALL  RECOMMENDED. ", "aLl\nrecommended")):
                     messages.append(case.answer(shortcut, protocolMessageID=f"shortcut-{index}"))
@@ -963,7 +966,7 @@ class NamedButtons(unittest.TestCase):
                                            "--text", shortcut["content"][0]["text"], "--part", key, *case.writer())
                         self.assertIn("one ready-made reply", why)
                         self.assertIn("D7a, D8b", why)
-                    self.assertEqual(path.read_bytes(), before)
+                    self.assertEqual(test_run.ledger_bytes(path), before)
                 case.publish(*messages, case.answer(words))
                 case.enter()
                 for key, letter in zip(keys, "aba"):
@@ -1336,14 +1339,14 @@ class AmpCardButtons(CardFixture):
         self.publish(first, second, third)
         self.enter()
         path = self.root / ".nthplusio-skills/decisions.json"
-        original = path.read_bytes()
+        original = test_run.ledger_bytes(path)
         for words in ("D1a. Use UTC", "D1a", "2 b", "D3b D1a", "2 and 3 both a", "Confirm D1a, D3b"):
             with self.subTest(words=words):
                 self.publish(first, second, third, self.answer(words))
                 self.assertFalse([r for r in json.loads(self.lookup().stdout) if r["kind"] == "ruling"])
                 why = self.refused("reply-card", *self.source, "--text", words, *self.writer())
                 self.assertIn("D3", why)
-                self.assertEqual(path.read_bytes(), original)
+                self.assertEqual(test_run.ledger_bytes(path), original)
                 self.assertFalse(self.ok("next")["decisionQueue"]["pendingReplies"])
         self.assertIn("D3", self.lookup("confirm", "D1").stderr)
         self.assertIn("D3", self.link("D2", reject=True))
@@ -1352,7 +1355,8 @@ class AmpCardButtons(CardFixture):
             rows = json.loads(self.lookup().stdout)
             self.assertEqual([(r["part"], r["shownIn"]) for r in rows if r["kind"] == "ruling"], [("D3", "card-D3")])
         self.ok("reply-card", *self.source, "--text", words, *self.writer())
-        self.assertEqual([e["status"] for e in json.loads(path.read_bytes())["entries"]], ["superseded", "superseded", "answered"])
+        self.assertEqual([e["status"] for e in decisions.load(path)["entries"]],
+                         ["superseded", "superseded", "answered"])
 
     def test_bare_choice_never_uses_replacement_time_to_guess_the_card(self):
         first = self.show(at=ago(6))
@@ -1369,7 +1373,7 @@ class AmpCardButtons(CardFixture):
         self.observe()
         card = self.show(claim=True)
         path = self.root / ".nthplusio-skills/decisions.json"
-        original = path.read_bytes()
+        original = test_run.ledger_bytes(path)
         card_form = json.loads(self.ledger("new", "--from", "D1"))
         for change in ({"question": "Which country?"}, {"options": choices(("Time here", "Time there"), "It fits.")}):
             edit = filed({**card_form, **change})
@@ -1377,7 +1381,7 @@ class AmpCardButtons(CardFixture):
                                      env=self.env, capture_output=True, text=True)
             self.assertNotEqual(attempt.returncode, 0)
             self.assertIn("replace D1", attempt.stderr)
-            self.assertEqual(path.read_bytes(), original)
+            self.assertEqual(test_run.ledger_bytes(path), original)
         self.publish(card, self.answer("D1a"))
         self.refused("reply-card", *self.source, "--text", "D1a", *self.writer())
         self.ok("reconcile-card", "--claim", self.claim, "--receipt", "card-D1", *self.writer())
@@ -1690,6 +1694,7 @@ class AmpCardButtons(CardFixture):
         self.ok("reconcile-card", "--claim", self.claim, "--receipt", "card-D1", *self.writer())
         self.ok("reply-card", *self.source, "--text", words, *self.writer())
         self.reserve_dates()
+        self.assertTrue(decisions.in_records(self.root / ".nthplusio-skills/decisions.json"))  # version 8
 
     def test_only_the_option_sets_a_limit(self):
         zero, release = self.launch_options()
@@ -2186,11 +2191,14 @@ class AmpOriginals(RequestFixture):
         self.ok("record", "--kind", "directive", *source, "--text", words, *self.writer())
         route = ("route", "--request", key, "--role", "lead", "--disposition", "lead", "--lead-action", "record-ruling")
         self.refused(*route, "--reason", "D79a default", *self.writer())
-        test_run.keep_version_7(("import",), self.root / ".nthplusio-skills/decisions.json")
-        subprocess.run([sys.executable, "-B", SCRIPT.with_name("decisions.py"), "import", "--ledger",
-                        self.root / ".nthplusio-skills/decisions.json", "--kind", "ask", "--question", "Which default?",
-                        "--ruling", words, "--where", "ruling", "--at", self.message["createdAt"]],
-                       check=True, capture_output=True, env=self.env)
+        # The words name another ledger's decision by letter, so no option may repeat them: they are the owner's own.
+        default = "Keep the current default."
+        for command in ((*test_run.imported("Which default?", words, where="ruling", at=self.message["createdAt"],
+                                            option=default), "--choice", "other", "--holds", default),
+                        ("shown", "D1", "--where", "reply")):
+            subprocess.run([sys.executable, "-B", SCRIPT.with_name("decisions.py"), *command,
+                            "--ledger", self.root / ".nthplusio-skills/decisions.json"],
+                           check=True, capture_output=True, env=self.env)
         self.ok("link-ruling", "--decision", "D1", "--purpose", "design", *source, *self.writer())
         self.refused(*route, "--reason", "Run a new experiment", *self.writer())
         self.ok(*route, "--reason", "D79a default", *self.writer())
@@ -2540,10 +2548,9 @@ class FullPool(RequestFixture):
         self.assertTrue(self.ok(*attach, *self.writer())["unchanged"])
         self.assertEqual(self.query("clear")["held"], [])
         self.assertNotIn("speed", self.ok("next")["launchable"])
-        test_run.keep_version_7(("import",), self.root / ".nthplusio-skills/decisions.json")
-        subprocess.run([sys.executable, "-B", SCRIPT.with_name("decisions.py"), "import", "--ledger",
-                        self.root / ".nthplusio-skills/decisions.json", "--kind", "ask", "--question", "How fast?",
-                        "--ruling", self.speed, "--where", "M-original", "--at", self.message["createdAt"]],
+        subprocess.run([sys.executable, "-B", SCRIPT.with_name("decisions.py"),
+                        *test_run.imported("How fast?", self.speed, where="M-original", at=self.message["createdAt"]),
+                        "--ledger", self.root / ".nthplusio-skills/decisions.json"],
                        check=True, capture_output=True, env=self.env)
         call = ("brief", "--task", "speed")
         self.assertIn("link-ruling", self.quality(*call, "--decision", "D1").stderr)
@@ -2731,11 +2738,11 @@ class CardGaps(CardFixture):
         ledger = self.root / ".nthplusio-skills/decisions.json"
         goal = self.workspace.parent / "goals" / f"{self.goal}.json"
         mark = [sys.executable, "-B", test_run.DECISIONS, "shown", "D1", "--where", "the report", "--ledger", ledger]
-        before, opened = ledger.read_bytes(), goal.read_text()
+        before, opened = test_run.ledger_bytes(ledger), goal.read_text()
         done = subprocess.run(mark, env=self.env, capture_output=True, text=True)
         self.assertEqual(done.returncode, 1, done.stdout)
         self.assertIn(f"reconcile-card --claim {self.claim}", done.stderr)
-        self.assertEqual(ledger.read_bytes(), before)
+        self.assertEqual(test_run.ledger_bytes(ledger), before)
         # Once the goal closes, nobody can reconcile, so the place can be recorded by hand.
         goal.write_text(json.dumps({**json.loads(opened), "status": "cancelled"}))
         subprocess.run(mark, env=self.env, check=True, capture_output=True)
@@ -2794,7 +2801,7 @@ class ChoiceLines(CardFixture):
         return (call or self.ok)("reconcile-card", "--claim", claim["id"], "--receipt", ref, *self.writer())
 
     def shown(self):
-        entries = json.loads((self.root / ".nthplusio-skills/decisions.json").read_text())["entries"]
+        entries = decisions.load(self.root / ".nthplusio-skills/decisions.json")["entries"]
         return {e["id"]: e["shown"]["where"] for e in entries if e["shown"]}
 
     def owed(self):
@@ -2818,6 +2825,7 @@ class ChoiceLines(CardFixture):
         self.assertEqual(self.reconcile(claim, "report")["receipt"]["state"], "delivered")
         self.assertEqual(self.shown(), {"D1": "report"})
         self.assertNotIn(claim["id"], self.owed())
+        self.assertTrue(decisions.in_records(self.root / ".nthplusio-skills/decisions.json"))  # version 8
 
     def test_only_the_leads_exact_line_sent_after_the_claim_counts(self):
         self.choose("Keep the newer date.")
@@ -2832,13 +2840,13 @@ class ChoiceLines(CardFixture):
         self.publish(*messages)
         self.assertEqual(self.listed(), [("early", "D1")])
         ledger = self.root / ".nthplusio-skills/decisions.json"
-        before = ledger.read_bytes()
+        before = test_run.ledger_bytes(ledger)
         for ref, reason in (("early", "predates the claim"), ("reworded", "differs from the ledger's words"),
                             ("added", "differs from the ledger's words"), ("fenced", "cannot read"),
                             ("other", "holds no line for D1"), ("quoted", "not a message of the lead's")):
             with self.subTest(ref=ref):
                 self.assertIn(reason, self.reconcile(claim, ref, call=self.refused))
-                self.assertEqual(ledger.read_bytes(), before)
+                self.assertEqual(test_run.ledger_bytes(ledger), before)
                 self.assertIn(claim["id"], self.owed())
 
     def test_one_message_confirms_a_question_and_two_lines(self):
@@ -2863,7 +2871,7 @@ class ChoiceLines(CardFixture):
         self.publish(report)
         self.reconcile(claims["D1"], "report")
         ledger = self.root / ".nthplusio-skills/decisions.json"
-        before = ledger.read_bytes()
+        before = test_run.ledger_bytes(ledger)
 
         number, conversation = count(), [report]  # the export only grows, as a real one does
 
@@ -2881,9 +2889,9 @@ class ChoiceLines(CardFixture):
                             ("veto D2", False), ("veto D1", True)):
             with self.subTest(words=words, before_the_line=when):
                 self.assertIn("Ambiguous or qualified answer", veto(words, before=when, call=self.refused))
-                self.assertEqual(ledger.read_bytes(), before)
+                self.assertEqual(test_run.ledger_bytes(ledger), before)
         ref = veto("VETO d1.")
-        entry = json.loads(ledger.read_text())["entries"][0]
+        entry = decisions.load(ledger)["entries"][0]
         self.assertEqual((entry["status"], entry["ruling"]["text"], entry["ruling"]["where"]),
                          ("vetoed", "VETO d1.", ref))
         rows = [(r["kind"], r["part"]) for r in json.loads(self.lookup().stdout) if r["kind"] in ("ruling", "veto")]
@@ -2963,15 +2971,15 @@ class UnseenClaims(CardFixture):
         claim = self.lead()["presentations"][0]
         self.assertEqual(claim["state"], "refused")
         self.assertIn("HTML tag", claim["refused"])
-        self.assertEqual(json.loads(ledger.read_text())["entries"][0]["shown"]["where"],
+        self.assertEqual(decisions.load(ledger)["entries"][0]["shown"]["where"],
                          "Claimed for delivery; no receipt yet")
         self.assertNotIn(self.claim, self.owed())
         early = self.answer("D1a")
         self.publish(linked, early)
         self.enter()
-        before = ledger.read_bytes()
+        before = test_run.ledger_bytes(ledger)
         self.refused("reply-card", *self.source, "--text", "D1a", *self.writer())
-        self.assertEqual(ledger.read_bytes(), before)
+        self.assertEqual(test_run.ledger_bytes(ledger), before)
         again = self.claimed()
         plain = self.sent("plain", self.body)
         self.publish(linked, early, plain)
@@ -3114,14 +3122,14 @@ class RequirementCards(CardFixture):
         self.amend("--text", "Name each source.", target=("--add-to", "run"), refused="already made its change")
         self.amend("--retire", key="D2")
         self.assertEqual(self.requirements(), {"R2": "Name each source."})
-        self.ledger("import", "--kind", "ask", "--question", "Drop R2?", "--ruling", "Drop it", "--where", "T-other", "--at", ago(0))
+        self.ledger(*test_run.imported("Drop R2?", "Drop it", where="T-other", at=ago(0)))
         self.amend("--retire", key="D3", target=("--criterion", "R2"), refused="Change requirement R1")
 
     def test_a_label_in_a_saved_file_cannot_change_a_requirement(self):
         self.env["ORCHESTRATE_OBSERVATIONS"] = str(self.host_file)
         self.publish()
         at = ago(0)
-        self.ledger("import", "--kind", "ask", "--question", "Drop R1?", "--ruling", "Drop it", "--where", "M-original", "--at", at)
+        self.ledger(*test_run.imported("Drop R1?", "Drop it", where="M-original", at=at))
         host = self.original("M-original", "ruling", "Drop it", at=at, conversation="planner", purpose="amend", criterion="R1")
         self.host_file.write_text(json.dumps({**host, "host": "Amp"}))
         self.ok("link-ruling", "--decision", "D1", "--purpose", "amend", "--conversation", "planner", *self.source, *self.writer())
@@ -3158,9 +3166,8 @@ class ThreeExactOptions(CardFixture):
     def offer_third(self, question, options, *, quoted=False):
         """Write the card on the approval form, claim and deliver it, and answer with its third option. A launch
         limit takes the whole option beside the letter."""
-        if self.version == 8:
-            self.ledger("import", "--question", "Keep the old notes?", "--ruling", "No", "--at", ago(0))
-            self.ledger("migrate")
+        if self.version == 7:
+            test_run.keep_version_7(self.root / ".nthplusio-skills/decisions.json")
         form = json.loads(self.ledger("new", "--template", "approval"))
         form.update(question=question, why="Dates differ", now="Unsettled", blocks=["one/dates"],
                     options=[{"text": text} for text in options])
@@ -3471,10 +3478,9 @@ class Intake(GoalRuns):
     def link_directive(self, words, purpose, scope, **fields):
         host = self.original("first", "directive", words, scope=scope, purpose=purpose, changed=False, **fields)
         key = self.record("directive", "first", words, "--scope", scope)["id"]
-        test_run.keep_version_7(("import",), self.root / ".nthplusio-skills/decisions.json")
-        subprocess.run([sys.executable, "-B", SCRIPT.with_name("decisions.py"), "import", "--ledger",
-                        self.root / ".nthplusio-skills/decisions.json", "--kind", "ask", "--question", "What is allowed?",
-                        "--ruling", words, "--where", "first", "--at", host["messages"][-1]["at"]],
+        subprocess.run([sys.executable, "-B", SCRIPT.with_name("decisions.py"),
+                        *test_run.imported("What is allowed?", words, where="first", at=host["messages"][-1]["at"]),
+                        "--ledger", self.root / ".nthplusio-skills/decisions.json"],
                        check=True, capture_output=True, env=self.env)
         self.write("link-ruling", "--source-ref", "first", "--principal", "owner", "--purpose", purpose, "--decision", "D1")
         return key
@@ -4200,10 +4206,9 @@ class Intake(GoalRuns):
         kind = "directive" if directive is True else directive or "ruling"
         host = self.original(source, kind, words, scope="one", purpose="amend", criterion="R1")
         key = self.record(kind, source, words, "--scope", "one")["id"] if directive else None
-        test_run.keep_version_7(("import",), self.root / ".nthplusio-skills/decisions.json")
-        subprocess.run([sys.executable, "-B", test_run.DECISIONS, "import", "--ledger",
-                        self.root / ".nthplusio-skills/decisions.json", "--kind", "ask", "--question", "Which dates?",
-                        "--ruling", words, "--where", source, "--at", host["messages"][-1]["at"]],
+        subprocess.run([sys.executable, "-B", test_run.DECISIONS,
+                        *test_run.imported("Which dates?", words, where=source, at=host["messages"][-1]["at"]),
+                        "--ledger", self.root / ".nthplusio-skills/decisions.json"],
                        check=True, capture_output=True, env=self.env)
         self.write("link-ruling", "--source-ref", source, "--principal", "owner", "--purpose", "amend", "--decision", decision)
         amended = self.quality("amend", "--criterion", "R1", "--decision", decision, "--text", words)
@@ -4369,10 +4374,9 @@ class Intake(GoalRuns):
         self.write(*resolve, "--unaffected", "--disclosed", "fiction", reject=True)
         self.withdraw(self.refused)
         ledger = self.root / ".nthplusio-skills/decisions.json"
-        test_run.keep_version_7(("import",), self.root / ".nthplusio-skills/decisions.json")
-        subprocess.run([sys.executable, "-B", SCRIPT.with_name("decisions.py"), "import", "--ledger", ledger,
-                        "--kind", "ask", "--question", "How many sources?", "--ruling", words,
-                        "--where", "third", "--at", host["messages"][-1]["at"]], check=True, capture_output=True, env=self.env)
+        subprocess.run([sys.executable, "-B", SCRIPT.with_name("decisions.py"),
+                        *test_run.imported("How many sources?", words, where="third", at=host["messages"][-1]["at"]),
+                        "--ledger", ledger], check=True, capture_output=True, env=self.env)
         amend = ("amend", "--criterion", "R1", "--decision", "D1", "--text", words)
         self.assertIn("link-ruling", self.quality(*amend).stderr)
         self.write("link-ruling", "--source-ref", "third", "--principal", "owner", "--purpose", "amend", "--decision", "D1")

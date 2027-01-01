@@ -10,7 +10,8 @@ import sys
 import test_acceptance as goals
 import test_continuation as checkpoint
 import test_reviews
-from test_run import SCRIPT, ago, asked, decided
+from test_run import SCRIPT, ago, asked, decided, keep_version_7
+import decisions  # test_run puts scripts/ on the path
 
 
 class RulingFollowUp(goals.GoalRuns):
@@ -31,7 +32,7 @@ class RulingFollowUp(goals.GoalRuns):
                   acceptanceCriteria=["Do not invent a date"], **more)
 
     def ask(self, question="Which time zone?"):
-        return self.decide(*asked(question, blocks=["one/dates"]))
+        return self.decide(*asked(question, ("Use UTC", "Use local time"), blocks=["one/dates"]))
 
     def show(self, key):
         self.ok("review-decisions", "--impact", "Compare dates", "--area", "R1", "research", "dates")
@@ -76,6 +77,7 @@ class RulingFollowUp(goals.GoalRuns):
                 self.decide("drop", follow, "--reason", "Ask again")
                 self.enter()
                 self.assertEqual(list(self.held()), [key])
+        self.assertTrue(decisions.in_records(self.ledger))  # version 8
 
     def test_the_turn_end_hook_and_a_paused_run_still_hold_the_ruling(self):
         self.answered()
@@ -104,8 +106,10 @@ class RulingFollowUp(goals.GoalRuns):
         self.assertEqual(list(self.held()), [key, other])
         self.decide("supersede", key, "--by", other, "--reason", "The calendar settles the zone")
         self.assertEqual(list(self.held()), [other])
+        self.assertTrue(decisions.in_records(self.ledger))  # version 8
 
     def test_a_ruling_recorded_without_the_mark_is_never_held(self):
+        keep_version_7(self.ledger)
         key = self.answered()
         self.assertEqual(list(self.held()), [key])
         path, = (self.workspace.parent / "goals").glob("*.json")
