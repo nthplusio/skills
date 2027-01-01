@@ -76,6 +76,33 @@ class SnapshotTests(unittest.TestCase):
         self.assertEqual(case.pushes, 1)
         self.assertEqual([r['action'] for r in ledger.writes(REPO)], ['comment', 'push-fix'])
 
+    def test_version_8_decision_records_are_restored_and_stale_ones_refused(self):
+        form = self.root / 'choice.json'
+        form.write_text(json.dumps({'template': 'decided', 'decided': 'Keep the cache for a day.', 'by': 'the lead',
+                                    'why': 'The owner was away.', 'undo': 'revert it'}))
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(ledger.decisions.main(['submit', str(form)]), 0)
+        decision = ledger.decisions.default_path()
+        self.assertTrue(ledger.decisions.in_records(decision))  # a new ledger keeps one record per decision
+
+        def held():
+            path = ledger.decisions.default_path()
+            records = {file.name: file.read_text() for file in ledger.decisions.record_paths(path).values()}
+            return ledger.decisions.load(path), records
+
+        whole, records = held()
+        self.assertEqual((list(records), [e['id'] for e in whole['entries']]), (['D1.json'], ['D1']))
+        self.invoke('save')
+        self.clean()
+        stale = ledger.decisions.record_path(ledger.decisions.default_path(), 'D9')  # as another checkout left it
+        stale.parent.mkdir(parents=True)
+        stale.write_text(records['D1.json'])
+        self.assertIn('clean evidence workspace', self.invoke('restore', ok=False))
+        self.assertFalse(Path('authority.json').exists())
+        stale.unlink()
+        self.invoke('restore')
+        self.assertEqual(held(), (whole, records))
+
     def test_damage_or_wrong_generation_never_restores(self):
         point = self.root / 'checkpoint.json'
         point.write_text(json.dumps({'generation': 2, 'lead': 'lead1', 'files': [{'path': 'runs/job/parent.json'}]}))

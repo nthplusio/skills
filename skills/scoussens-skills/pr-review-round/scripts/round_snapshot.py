@@ -69,7 +69,8 @@ def roots(config):
 def allowed(group, name, decision):
     return ((group == 'state' and STATE.fullmatch(name)) or (group == 'run' and name in RUN)
             or (group == 'decision' and name == decision.name)
-            or (group == 'notes' and re.fullmatch(r'D\d+\.(?:md|conflict\.json)', name)))
+            # beside the notes: each decision's record, which holds it in a version 8 ledger, and a disputed answer
+            or (group == 'notes' and re.fullmatch(r'D\d+\.(?:md|json|conflict\.json)', name)))
 
 
 def contents(config):

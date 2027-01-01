@@ -4,7 +4,7 @@ Resolve `evidence.retain_before_close`, `evidence.transfer` and `compaction.rest
 
 ## Save and test recovery
 
-After intake, keep `scope.json`, `scope.related.json`, `authority.json` and the current `assessments.json` in `$RUN`. Include `assignments.json` when using helpers and `report-ref.json` with the report's stable address and revision after delivery. Retain raw evidence and source separately. Check all records for credentials, private links and unrelated material before approving the destination: the snapshot includes this repository's round history and configured decision ledger, notes and dispute records. The script rejects symlinks and common credential patterns, not every possible secret.
+After intake, keep `scope.json`, `scope.related.json`, `authority.json` and the current `assessments.json` in `$RUN`. Include `assignments.json` when using helpers and `report-ref.json` with the report's stable address and revision after delivery. Retain raw evidence and source separately. Check all records for credentials, private links and unrelated material before approving the destination: the snapshot includes this repository's round history and configured decision ledger, its record of each decision, notes and dispute records. The script rejects symlinks and common credential patterns, not every possible secret.
 
 ```sh
 snapshot() { python3 "$S/round_snapshot.py" "$@" --repo "$REPO" --round "$RID" --run "$RUN" --store "$STORE"; }
