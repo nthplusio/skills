@@ -1088,6 +1088,21 @@ class Opened(authority.Stack):
             self.git("-C", self.remote + "/clone", *command)
         self.assertIn(f"fetch {TOP}", self.denied("push", INTO, "--commit", self.tip))
 
+    def test_an_opening_in_another_run_of_the_goal_counts(self):
+        self.record()
+        first, goal = self.workspace, json.loads((self.workspace / "parent.json").read_text())["goal"]
+        self.workspace = first.parent / "next"
+        self.workspace.mkdir()
+        self.plan(task("next"), rootSlug="next", authority=STACKS)
+        self.ok("init", "--goal", goal)
+        op = self.effect("open-pr", TOP, "--base", INTO)["operation"]["id"]
+        second, self.workspace = self.workspace, first
+        self.assertIn("is a merge", self.denied("push", INTO, "--commit", self.tip))
+        self.workspace = second
+        self.ok("effect", "--settle", op, "--outcome", "absent", "--evidence", "none there", *self.write_args())
+        self.workspace = first
+        self.pushed(INTO, self.tip)
+
     def test_an_opening_after_the_intent_stops_the_push_at_its_check(self):
         self.record()
         op = self.effect("push", INTO, "--commit", self.tip)["operation"]["id"]

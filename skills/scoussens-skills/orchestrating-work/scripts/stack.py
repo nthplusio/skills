@@ -430,13 +430,22 @@ def moves(run, top, target, known, commit):
             return how, next((b for b, head in refs.items() if head == commit and b != name), None), commit
 
 
+def openings(run, data):
+    """Every pull request a run of this goal recorded as opened."""
+    found = list(data["operations"])
+    if hasattr(run, "goal"):
+        for workspace in persistence.runs_of(persistence.records_of(run.workspace), {run.goal["id"]})[0]:
+            if workspace.resolve() != run.workspace.resolve():
+                found += lifecycle.load(workspace)["operations"]
+    return [op for op in found if op["action"] == "open-pr" and op["status"] not in ("absent", "failed")]
+
+
 def opened(run, data, top, target, known, commit):
     """(how this push brings commits of an opened pull request to its base, its branch, its head), or None. What the base,
     the owner's branches or the run's plan record hold is not the pull request's. The base is the lead's word. An opening
     from before it was asked for names none, and one whose head branch is gone from the remote is closed."""
     remote, name = remote_of(target, known), bare(target, known)
-    found = [op for op in data["operations"] if op["action"] == "open-pr" and op["status"] not in ("absent", "failed")
-             and bare(op.get("base"), known).casefold() == name.casefold()]
+    found = [op for op in openings(run, data) if bare(op.get("base"), known).casefold() == name.casefold()]
     if not found or not top or not commit or recorder.commit_of(top, commit) != commit:
         return None
     refs, default = (heads(top, remote) or copies(top, remote))[:2]
