@@ -237,7 +237,8 @@ def first_refusal(snapshot, assignment, handle, stage, at):
             if moved:
                 if inbox["assigns"] != assignment["assigned"]:
                     return refuse("assignment", f"restore the original issued brief for {name}: the current plan would "
-                                  "brief it differently. Do not send work or launch again")
+                                  "brief it differently, or what it checks has a later attempt. Do not send work or "
+                                  "launch again")
                 assignment["plan"] = binding["plan"]  # the plan its worker was briefed under
             assignment.update(inbox=inbox, receipt=inbox["receipt"])
         if gate["kind"] == "unbound" and stage == "reserve" and gate["handle"] == handle:
