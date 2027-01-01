@@ -1,4 +1,4 @@
-<!-- orchestration-plan: decision-records-build c7de986aa8aad3b6f180d3a3e4ea326445a016780f6d9a5187c4217776b7ffcc -->
+<!-- orchestration-plan: decision-records-build b42b5a337ca4c96fb8a3fe8afcc08e78dca935779fe65dcad4dc1ad5a7859f61 -->
 # Decisions become checked records any agent can look up
 
 orchestrate the work
@@ -420,7 +420,7 @@ orchestrate the work
   - Every test in test_authority_limits.py, test_kickoff_authority.py and test_goal_gate.py passes, and the handoff lists each test whose assertion changed and why; none is deleted.
   - `npm run verify` exits 0 on the head commit on Python 3.12 and on 3.11, and in a `git clone --depth 1` of the head on 3.12; the handoff holds the three JSON results and the word counts before and after, with growth of at most 30 words.
   - Verify: orchestrating-work's tests through `npm run verify` on Python 3.12 and 3.11 with the session variables unset, and in a depth-1 clone on 3.12.
-- authority-one-read (success): Have a second-level run keep no copy of what it inherits, so that the push check, `next`, the printed rules, worker briefs and any later run of the same goal all take it from one read of the run above and can never disagree.
+- authority-one-read (running): Have a second-level run keep no copy of what it inherits, so that the push check, `next`, the printed rules, worker briefs and any later run of the same goal all take it from one read of the run above and can never disagree.
   - Depends on: kickoff-authority
   - After `init --depth 2 --parent-run X`, no record of the second-level run (state, plan, goal record) holds a permission value taken from X; it holds the tie to X. A test reads the records and fails on the starting commit of this task.
   - After the run above loses a permission, in the run below `effect --intend` and `--check` refuse that kind, `next` and the printed rules say it is not held, and `quality.py brief` for a worker says pushing is not allowed; once the run above holds it again all four say it is held. The test fails on the starting commit of this task.
@@ -440,7 +440,7 @@ orchestrate the work
   - By test id, every test that runs on the starting commit runs on the head and none is newly skipped or deleted; the handoff gives both totals, names each helper whose way of writing an import changed, and lists every test whose assertion changed and why.
   - The five copies of decisions.py are identical, and `npm run verify` exits 0 on the head commit on Python 3.12 and on 3.11, and in a `git clone --depth 1` of the head on 3.12; the handoff holds the three JSON results, the word counts of decision-needed, orchestrating-work and tracking-projects before and after with growth of at most 60 words in total, and names each skill whose SKILL.md or references changed.
   - Verify: decision-needed's, orchestrating-work's and tracking-projects' unittest discovery on Python 3.12 and 3.11 with the session variables unset, then `npm run verify` on both and in a depth-1 clone on 3.12.
-- check-one-read (running): Show whether a lead or a second-level lead can push, open a pull request, merge or gain a grant in any case the owner did not allow, and whether everything the owner did allow works without a typed line.
+- check-one-read (failed): Show whether a lead or a second-level lead can push, open a pull request, merge or gain a grant in any case the owner did not allow, and whether everything the owner did allow works without a typed line.
   - Depends on: kickoff-authority, authority-one-read
   - For each attempt to exceed what the owner allowed in a first-level run, including every attempt the first check of this work saw accepted, the handoff gives the commands and the recorder's refusal, or a defect naming the run and commands where it was accepted.
   - For each attempt in a second-level run to hold more than the run above holds at that moment (the run above narrowed, cancelled, accepted, paused or under an owner's prohibition; the lead below replaced; the run below transferred; a later run started with `init --goal`; `sync --parent-run`; records from before the change), the handoff gives the commands and the refusal, or a defect naming the commands where it was accepted, and says whether `next`, the printed rules and a new worker brief agreed with the push check.
@@ -495,6 +495,9 @@ orchestrate the work
 - D98: standing · A second-level run keeps no copy of what it inherits: every command reads the run above each time, with its prohibitions and pauses, or inheritance is removed.
 - D99: standing · Import takes only a checked form on a version 7 ledger too; this replaces the version 7 half of D87.
 - D100: standing · An owner's prohibition in the run above also refuses a grant or answer recorded in the run below for the same action and target.
+- D101: standing · Authority from a run above counts only in a run whose goal was created under that run; a goal the owner started keeps only the owner's own answers and grants.
+- D102: standing · Recording a task's work and pushing it to a branch of the run is integration; a push that brings a pull request's head to its base branch is a merge.
+- D103: standing · When the run above would refuse its own push for a pause or prohibition, the run below refuses too, also after the owner edits the message that released it.
 
 [Decision ledger](../../.nthplusio-skills/decisions.json)
 
