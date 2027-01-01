@@ -1234,12 +1234,8 @@ class AskedAgain(test_intake.CardFixture):
         self.assertEqual(done["authority"], {**wider, "mergeStack": False})
         return above, self.workspace
 
-    def test_a_second_level_run_gets_what_a_linked_answer_gave_the_run_above(self):
-        self.slice_below()
-
-    def test_an_edited_answer_above_holds_below_until_it_is_given_again(self):
-        above, below = self.slice_below()
-
+    def opener(self, above, below):
+        """What opens a pull request in the run below, then returns to the run above."""
         def opens(name, call):
             subprocess.run([sys.executable, "-B", str(SCRIPT), "checkpoint", "--root", self.root, "--handle", "sublead"],
                            env=self.env, capture_output=True, check=True)
@@ -1248,6 +1244,14 @@ class AskedAgain(test_intake.CardFixture):
                         "sublead", "--seen", self.ok("next")["token"])
             self.workspace = above
             return done
+        return opens
+
+    def test_a_second_level_run_gets_what_a_linked_answer_gave_the_run_above(self):
+        self.slice_below()
+
+    def test_an_edited_answer_above_holds_below_until_it_is_given_again(self):
+        above, below = self.slice_below()
+        opens = self.opener(above, below)
         opens("first", self.ok)
         said = list(self.said)
         self.publish(said[0], {**said[1], "editedAt": ago(0), "protocolMessageVersion": 2})
@@ -1266,6 +1270,26 @@ class AskedAgain(test_intake.CardFixture):
         self.env["ORCHESTRATE_OBSERVATIONS"] = str(self.root / "missing.json")
         self.ok("sync", *self.writer())
         opens("third", self.ok)
+
+    def test_an_edit_any_run_of_the_goal_above_noticed_holds_below(self):
+        above, below = self.slice_below()
+        opens = self.opener(above, below)
+        self.use("two")
+        self.plan(self.research, self.review, rootSlug="two", repoUrl=None, baseBranch=None,
+                  acceptanceCriteria=["Do not invent a date"])
+        self.ok("init", "--goal", self.goal)
+        self.enter()
+        two, said = self.workspace, self.said[1]
+        opens("first", self.ok)
+        self.publish(self.said[0], {**said, "editedAt": ago(0), "protocolMessageVersion": 2})
+        self.workspace = two
+        self.ok("sync", *self.writer())
+        self.assertFalse((above / "noticed.json").exists())
+        self.assertIn(f"the run above, {above.resolve()}, no longer holds openPullRequest", opens("second", self.refused))
+        self.publish(*self.said)
+        self.workspace = two
+        self.ok("sync", *self.writer())
+        opens("second", self.ok)
 
     def test_the_owners_answer_below_counts_whatever_the_run_above_holds(self):
         wider = {"pushBranches": True, "openPullRequest": True, "mergeStack": True, "offLimits": []}

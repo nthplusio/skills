@@ -45,13 +45,13 @@ def newest_answer(run):
 
 def card_answer(run, live):
     """What that answer allows, as {flag: true}, or None when none is linked. One that cannot be verified allows nothing.
-    Without live, it counts as the run recorded it, unless that run noticed since that it no longer holds: a lead below
-    cannot read the owner's messages again."""
+    Without live, it counts as the run recorded it, unless a run of its goal noticed since that it no longer holds: a
+    lead below cannot read the owner's messages again."""
     if not (newest := newest_answer(run)):
         return None
     try:
         link = run.goal["rulings"][newest]
-        if not live and link["observation"]["source"] in intake.noticed(run.workspace):
+        if not live and link["observation"]["source"] in intake.noticed(*intake.goal_runs(run)):
             return {}
         proof = directives.authority(run, newest, "design") if live else link["observation"]
         if link["ruling"] != quality.fingerprint(run.ledger, newest) or intake.on_leads_word(run, proof):
@@ -254,7 +254,7 @@ def prohibited(grants, effects, known):
 def told(run):
     """A run's grants and prohibitions as recorded, for a reader that cannot see the owner's messages: a release counts
     only when the run verified it and has not noticed since that it changed."""
-    gone = intake.noticed(run.workspace)
+    gone = intake.noticed(*intake.goal_runs(run))
     return [{**g, "revoked": None} if g["effect"] == "deny" and g["revoked"] and (
         not g["revoked"].get("observation") or g["revoked"]["source"] in gone) else g
             for g in lifecycle.load(run.workspace)["grants"]]

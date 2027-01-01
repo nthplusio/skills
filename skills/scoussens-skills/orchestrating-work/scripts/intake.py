@@ -808,7 +808,7 @@ def pauses(run, live=True):
             if not (old := event.get("observation")):
                 continue
             if not live:
-                if event["source"] not in noticed(run.workspace):
+                if event["source"] not in noticed(*goal_runs(run)):
                     held.pop(scope)
                 continue
             try:
@@ -823,15 +823,23 @@ def pauses(run, live=True):
     return held
 
 
-def noticed(workspace):
-    """The releases and S4 answers this run found changed or gone when it last read the owner's messages."""
-    path = Path(workspace) / "noticed.json"
-    try:
-        return set(json.loads(path.read_bytes())["releases"])
-    except FileNotFoundError:
-        return set()
-    except (ValueError, KeyError, TypeError):
-        raise Refusal(f"{path} cannot be read; its lead deletes it, then runs next")
+def goal_runs(run):
+    """The workspace of every run of this run's goal, its own first."""
+    found = store.runs_of(store.records_of(run.workspace), {run.goal["id"]})[0] if hasattr(run, "goal") else []
+    return [run.workspace, *(path for path in found if path.resolve() != run.workspace.resolve())]
+
+
+def noticed(*workspaces):
+    """The releases and S4 answers these runs found changed or gone when they last read the owner's messages."""
+    found = set()
+    for path in (Path(workspace) / "noticed.json" for workspace in workspaces):
+        try:
+            found.update(json.loads(path.read_bytes())["releases"])
+        except FileNotFoundError:
+            continue
+        except (ValueError, KeyError, TypeError):
+            raise Refusal(f"{path} cannot be read; its lead deletes it, then runs next")
+    return found
 
 
 def notice(workspace, load):
