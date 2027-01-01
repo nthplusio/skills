@@ -43,6 +43,10 @@ class RecordsTest(base.CliTest):
     def files(self):
         return {"decisions.json": self.ledger.read_bytes(), **self.records()}
 
+    def everything(self):
+        return {str(file.relative_to(self.ledger.parent)): file.read_bytes()
+                for file in self.ledger.parent.rglob("*") if file.is_file()}
+
     def lay_out(self):
         DECISIONS.lay_out(self.ledger, DECISIONS.load(self.ledger))
 
@@ -291,6 +295,99 @@ class DamagedLedgerFile(RecordsTest):
         self.refused(self.run_cli("check"), "decisions.json.bak beside it holds the copy")
 
 
+class StoppedMigration(RecordsTest):
+    """A migrate that stopped before its settings replaced decisions.json leaves records beside the one file."""
+
+    FINISH = "decisions.py migrate --ledger"
+
+    def setUp(self):
+        super().setUp()
+        for question in ("Answered?", "Shown?", "Unsent?", "Dropped?"):
+            self.add(question)
+        self.ok("shown", "D1", "D2", "--where", "reply 1")
+        self.ok("shown", "D4", "--claim")
+        self.ok("withdraw", "D4", "--reason", "No longer needed.")
+        self.ok("answer", "D1", "--ruling", "D1a")
+
+    def stop(self, scratch="decisions.json.tmp"):
+        """Run migrate with a directory in the place of one scratch file, so that write fails and no later one runs."""
+        blocked = self.ledger.parent / scratch
+        blocked.mkdir(parents=True)
+        self.refused(self.run_cli("migrate"), "cannot be written")
+        blocked.rmdir()
+
+    def test_nothing_saves_until_migrate_is_repeated(self):
+        form = json.dumps(self.form("New?")).encode("utf-8")
+        answer = ("answer", "D2", "--ruling", "D2a", "--source", "owner", "--where", "reply 2")
+        imported = ("import", "-", "--ruling", "a", "--at", "2026-12-14T09:30:00-06:00")
+        for scratch in ("decisions/D2.json.tmp", "decisions.json.tmp"):  # after the first record, and after the last
+            self.stop(scratch)
+            before = self.everything()
+            for command in (("submit", "-"), imported, answer, ("shown", "D3", "--where", "reply 2"),
+                            ("shown", "D3", "--claim"), ("edit", "D3", "--block", "demo/a")):
+                with self.subTest(scratch=scratch, command=command[:2]):
+                    said = self.run_cli(*command, stdin=form if "-" in command else None)
+                    self.refused(said, "nothing was saved", "migration stopped part way", self.FINISH)
+                    self.assertEqual(self.everything(), before)
+            for command in (("list",), ("card", "D2"), ("check",), ("summary",)):
+                with self.subTest(scratch=scratch, reads=command[0]):
+                    said = self.run_cli(*command)
+                    self.assertEqual(said.code, 0, said.err)
+                    self.assertTrue(said.out)
+                    self.assertIn(self.FINISH, said.err)
+        self.ok("migrate")
+        self.ok(*answer[:4])
+
+    def test_a_claim_saved_beside_the_records_can_still_be_confirmed(self):
+        start = self.ledger.read_bytes()
+        for ident, finish in (("D3", "decisions.py migrate --merge"), ("D5", self.FINISH)):  # a recorded one, a new one
+            with self.subTest(claimed=ident):
+                self.fresh(ident)
+                self.ledger.parent.mkdir()
+                self.ledger.write_bytes(start)
+                self.stop()
+                records, aside = self.ledger.with_suffix(""), self.ledger.parent / "aside"
+                records.rename(aside)  # so the claim saves, as from a copy of the script without this check
+                if ident == "D5":
+                    self.add("Later?")
+                self.ok("render")
+                self.ok("shown", ident, "--claim")
+                aside.rename(records)
+                shown = ("shown", ident, "--where", "reply 2")
+                self.refused(self.run_cli(*shown), f"{ident} is claimed", "move the D*.json records out of", finish)
+                records.rename(aside)
+                self.ok(*shown)
+                aside.rename(records)
+                self.assertIn(finish, self.run_cli("list").err)
+        self.ok("migrate")
+
+    def test_repeating_migrate_gives_what_an_uninterrupted_one_gives(self):
+        start = self.ledger.read_bytes()
+        self.ok("migrate")
+        whole = self.files()
+        for scratch, left in (("decisions/D2.json.tmp", 1), ("decisions.json.tmp", 4)):
+            with self.subTest(stopped_at=scratch):
+                self.fresh(f"stopped-{left}")
+                self.ledger.parent.mkdir()
+                self.ledger.write_bytes(start)
+                self.stop(scratch)
+                self.assertEqual((len(self.records()), self.ledger.read_bytes()), (left, start))
+                self.ok("migrate")
+                self.assertEqual(self.files(), whole)
+
+    def test_the_repair_of_a_damaged_file_after_a_stop_loses_nothing_saved(self):
+        self.stop()
+        saves = [self.run_cli("shown", "D3", "--claim"),
+                 self.run_cli("answer", "D2", "--ruling", "D2a", "--source", "owner", "--where", "reply 2")]
+        kept = DECISIONS.load(self.ledger)
+        self.ledger.write_text("", encoding="utf-8")
+        said = self.run_cli("check")
+        self.ledger.write_text(re.search(r"write (\{.*?\}) into it", said.err)[1], encoding="utf-8")
+        self.ok("check")
+        self.assertEqual(DECISIONS.load(self.ledger), kept)
+        self.assertEqual([save.code for save in saves], [1, 1])
+
+
 class AfterAMerge(RecordsTest):
     """Two branches that each add a decision meet in one file name, and one command repairs what is left."""
 
@@ -462,6 +559,42 @@ class MergeAcrossLayouts(RecordsTest):
                 self.assertEqual(next(e for e in after if e["question"] == "Then?")["after"], [by_question["Added?"]])
                 self.assertEqual(self.add("Next?"), "D5")
 
+    def test_a_conflict_settled_on_the_one_file_is_finished_with_migrate_merge(self):
+        def moved():
+            self.ok("migrate")
+            self.ok("answer", "D1", "--ruling", "D1a")
+
+        self.merge(moved, lambda: self.add("Added?"))
+        self.git("checkout", "--theirs", "decisions.json")
+        self.refused(self.run_cli("link", "Archive", "https://example.test/a"), "nothing was saved", "migrate --merge")
+        before = self.everything()
+        said = self.run_cli("migrate")
+        self.refused(said, "nothing was migrated", "D1.json", "migrate --merge")
+        self.assertEqual(self.everything(), before)
+        self.merge_as_told(said)
+        self.assertEqual(self.questions(), {"D1": "Shared?", "D2": "Added?"})
+        answered = DECISIONS.load(self.ledger)["entries"][0]
+        self.assertEqual((answered["status"], answered["ruling"]["text"]), ("answered", "D1a"))
+
+    def merge_as_told(self, said):
+        """Copy the migrated branch's settings where a refusal says to, and run the migrate --merge it names."""
+        copy_to, command = re.search(r"to (\S+), then run decisions\.py (migrate --merge .*?), and", said.err).groups()
+        Path(copy_to).write_text(self.git("show", "HEAD:./decisions.json"), encoding="utf-8")
+        self.assertEqual(self.run_cli(*shlex.split(command), ledger=False).code, 0)
+        self.ok("check")
+
+    def test_migrate_keeps_a_decision_only_the_migrated_branch_added(self):
+        def moved():
+            self.ok("migrate")
+            self.add("Moved?")
+            self.add("More?")
+
+        self.merge(moved, lambda: self.add("Added?"))
+        self.git("checkout", "--theirs", "decisions.json")
+        said = self.run_cli("migrate")
+        self.refused(said, "nothing was migrated", "D2.json", "D3.json", "migrate --merge")
+        self.merge_as_told(said)
+        self.assertEqual(sorted(self.questions().values()), ["Added?", "More?", "Moved?", "Shared?"])
 
     def migrate_merge(self):
         """Run what the refusal names up to its migrate --merge, and return what that one did."""
